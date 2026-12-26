@@ -22,9 +22,9 @@ the generators keeps the path list in step with them.
 
 from __future__ import annotations
 
-import json
 import re
-import tomllib
+
+from repowise.core.config_text import load_json, load_toml
 
 from .workspace.config import WORKSPACE_CONFIG_FILENAME, WORKSPACE_DATA_DIR
 
@@ -129,7 +129,7 @@ def _without_repowise(path: str, text: str) -> object:
     if not text.strip():
         return {}
     try:
-        data = tomllib.loads(text) if path.endswith(".toml") else json.loads(text)
+        data = (load_toml if path.endswith(".toml") else load_json)(text, path)
     except ValueError:
         # JSONC with comments, or a broken file: never repowise's alone, so it counts.
         return None

@@ -547,6 +547,9 @@ def grep_comment_candidates(
             [
                 "git",
                 "--no-pager",
+                # A path with a non-ASCII byte prints quoted, a name no file has.
+                "-c",
+                "core.quotepath=off",
                 "grep",
                 # --no-color: this output is parsed, so a user's
                 # ``color.ui=always`` git config must not wrap paths in ANSI
@@ -580,7 +583,7 @@ def grep_comment_candidates(
     except Exception:
         return []
     counts: Counter[str] = Counter()
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\n"):
         path, _, n = line.rpartition(":")
         if path and n.isdigit():
             counts[path] += int(n)

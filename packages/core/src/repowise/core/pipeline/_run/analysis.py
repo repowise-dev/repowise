@@ -17,7 +17,7 @@ from repowise.core.pipeline.phases._common import (
     limit_to_top_pagerank,
 )
 from repowise.core.pipeline.phases.analysis import INDEX_ONLY_RUN_REASON, STRUCTURAL_RUN_REASON
-from repowise.core.pipeline.progress import STAGE_ANALYSIS, emit_stage
+from repowise.core.pipeline.progress import STAGE_ANALYSIS, emit_stage, emit_warning
 from repowise.core.pipeline.resume import ResumePhase
 
 from .state import PipelineRun
@@ -32,6 +32,7 @@ async def run_analysis_phase(run: PipelineRun) -> None:
     run.skip_analysis = await _rehydrate_analysis(run)
     if not run.skip_analysis:
         await _compute_analysis(run)
+    _detect_api_contracts(run)
     _build_knowledge_graph(run)
     if run.resume_controller is not None and not run.skip_analysis:
         await _checkpoint_analysis(run)
@@ -39,7 +40,7 @@ async def run_analysis_phase(run: PipelineRun) -> None:
 
 def _limit_test_run(run: PipelineRun) -> None:
     # Same helper as ``run_generation`` so the two ``--test-run`` paths cannot drift.
-    if not (run.test_run and run.generate_docs):
+    if not run.limits_files:
         return
     run.parsed_files = limit_to_top_pagerank(
         run.parsed_files, run.graph_builder, n=TEST_RUN_FILE_LIMIT
@@ -132,6 +133,7 @@ async def _compute_analysis(run: PipelineRun) -> None:
             run.parsed_files,
             repo_path=run.repo_path,
             coverage_report_paths=run.coverage_report_paths,
+            clone_scan=run.clone_scan,
             progress=progress,
         ),
         _orch._run_decision_extraction(
@@ -159,6 +161,25 @@ async def _compute_analysis(run: PipelineRun) -> None:
     run.dead_code_failed = run.dead_code_report is None
     run.gen_dead_code_report = run.dead_code_report
     run.gen_decision_report = run.decision_report
+
+
+def _detect_api_contracts(run: PipelineRun) -> None:
+    """Flag framework-defined HTTP surfaces: the knowledge graph tags them and
+    they render as api_contract pages. The graph's own nodes stay as the
+    traverser flagged them, in an update too."""
+    from repowise.core.generation import detect_code_api_contracts as _detect_apis
+
+    progress = run.progress
+    try:
+        flipped = _detect_apis(run.parsed_files)
+        if flipped and progress:
+            progress.on_message("info", f"→ Detected {flipped} additional API contract file(s)")
+    except Exception as _api_err:
+        logger.warning("api_contract_detection_failed", error=str(_api_err))
+        emit_warning(
+            progress,
+            f"API contract detection skipped ({_api_err}); endpoint pages may be missing.",
+        )
 
 
 def _build_knowledge_graph(run: PipelineRun) -> None:

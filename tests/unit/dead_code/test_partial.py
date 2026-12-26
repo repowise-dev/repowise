@@ -78,7 +78,7 @@ class _Builder:
         return self._graph
 
 
-def _run_update_analysis(graph, git_meta_map, stored_git_meta):
+def _run_update_analysis(graph, git_meta_map, stored_git_meta, git_decay_map=None):
     from repowise.core.pipeline.incremental import run_partial_analysis
 
     _health, dead_code = run_partial_analysis(
@@ -88,6 +88,7 @@ def _run_update_analysis(graph, git_meta_map, stored_git_meta):
         [],
         [],
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
     )
     return dead_code
 
@@ -148,6 +149,17 @@ class TestStoredGitMetadataReachesTheAnalyzer:
         finding = {f.file_path: f for f in report.findings}["pkg/orphan.py"]
         assert not finding.safe_to_delete
         assert finding.confidence < 0.7
+
+    def test_an_idle_files_window_is_this_runs(self):
+        """Its stored count still holds commits that have left the 90 days."""
+        stored = {"pkg/orphan.py": {"commit_count_90d": 12, "age_days": 100}}
+        aged = {"pkg/orphan.py": {"commit_count_90d": 0, "age_days": 400}}
+        report = _run_update_analysis(_orphan_graph(), {"pkg/main.py": {}}, stored, aged)
+        finding = {f.file_path: f for f in report.findings}["pkg/orphan.py"]
+        fresh = _run_update_analysis(_orphan_graph(), {"pkg/main.py": {}, **aged}, {})
+        expected = {f.file_path: f for f in fresh.findings}["pkg/orphan.py"]
+        assert (finding.confidence, finding.age_days) == (expected.confidence, 400)
+        assert finding.confidence > 0.3
 
 
 class TestAuthoritativeScope:

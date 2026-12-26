@@ -6,6 +6,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Label } from "../ui/label";
 import { toFriendlyMessage } from "../lib/errors";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface RefactoringSettingsValue {
   enabled: boolean;
@@ -80,7 +81,7 @@ export function RefactoringModelToggle({ value, onToggle, setupHref }: Refactori
             {setupHref ? (
               <a
                 href={setupHref}
-                className="text-[var(--color-accent-primary)] underline-offset-2 hover:underline"
+                className={INLINE_LINK}
               >
                 Set one up
               </a>

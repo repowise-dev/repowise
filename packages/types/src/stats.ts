@@ -190,8 +190,9 @@ export interface StatsRecords {
   /** `import_count` present when graph metrics were materialized — the award
    *  is then "most imported"; without it, it degrades to the PageRank pick. */
   most_central_file?: { path: string; pagerank: number; import_count?: number };
-  /** Biggest strongly-connected import cycle, and how many exist. */
-  largest_cycle?: { files: number; cycle_count: number };
+  /** Biggest import cycle of production files, how many there are, and how many
+   *  of them run between folders (absent from an older server). */
+  largest_cycle?: { files: number; cycle_count: number; between_folders?: number };
   /** What fraction of this codebase is async, and what fraction is documented. */
   symbol_shape?: {
     total: number;

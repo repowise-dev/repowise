@@ -29,7 +29,7 @@ export function RepoCardCompact({
   removing,
 }: RepoCardCompactProps) {
   const inner = (
-    <Card className="group transition-colors hover:border-[var(--color-accent-primary)]/30">
+    <Card className="group transition-colors hover:border-[var(--color-border-hover)]">
       <CardContent className="p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
@@ -68,7 +68,7 @@ export function RepoCardCompact({
               </button>
             )}
             {href && (
-              <ChevronRight className="h-4 w-4 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)]" />
+              <ChevronRight className="h-4 w-4 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-text-primary)]" />
             )}
           </div>
         </div>

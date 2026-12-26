@@ -1,0 +1,182 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState, type ReactNode } from "react";
+import { useTranslations } from "next-intl";
+import { Layers } from "lucide-react";
+import type { WorkspaceBriefingResponse } from "@repowise-dev/api-client/workspace";
+import type { RepoRow } from "@repowise-dev/ui/overview";
+import { NAME_LINK, PageSection } from "@repowise-dev/ui/workspace/page-section";
+import { WorkspaceRepoRows } from "@repowise-dev/ui/workspace/workspace-repo-rows";
+import { repoRowsCopy } from "@/components/repos/repo-rows-copy";
+import { byChangeHref } from "@/lib/changes";
+import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
+import { useWorkspaceBriefing } from "@/lib/hooks/use-workspace-briefing";
+import { ConnectionsPicture, dependents, mapHref, useConnections } from "./repo-connections";
+import { SincePanel } from "./since-panel";
+import { firstSentence, pastEnd, repoHref, splitNames, type RepoIds } from "./work-items";
+
+/** Repositories the opening names when there is no written text; the picture has the rest. */
+const SENTENCES = 4;
+const NO_LINKS: WorkspaceBriefingResponse["links"] = [];
+
+/**
+ * The workspace Overview's body. One window, chosen in "What changed",
+ * drives the changes there and in the rows; the text and the picture do not
+ * depend on it, so they stay while a window loads.
+ */
+export function WorkspaceOverviewView({
+  name,
+  seenId,
+  status,
+  notice,
+  rows,
+  actions,
+  next,
+  sync,
+  footer,
+}: {
+  name: string;
+  /** What this browser keeps "last visit" under. */
+  seenId: string;
+  status: string;
+  notice?: ReactNode;
+  /** `size` stands in for a purpose nobody wrote. */
+  rows: { repo: RepoRow; repoId: string | null; size?: string | undefined }[];
+  /** What a row needs done, by alias. */
+  actions: Record<string, ReactNode>;
+  next: ReactNode;
+  sync: ReactNode;
+  footer: ReactNode;
+}) {
+  const t = useTranslations("views.workspace");
+  const tr = useTranslations("repoRows");
+  const { marker, kind, setKind } = useSinceWindow(seenId);
+  const { briefing, error, stalled, reload } = useWorkspaceBriefing(kind, marker);
+  useKeepSeen(seenId, marker, briefing?.window);
+  const [last, setLast] = useState<WorkspaceBriefingResponse | undefined>(undefined);
+  if (briefing && briefing !== last) setLast(briefing);
+  const shown = briefing ?? last;
+
+  const ids: RepoIds = Object.fromEntries(rows.flatMap((r) => (r.repoId ? [[r.repo.id, r.repoId]] : [])));
+  const key = rows.map((r) => r.repo.id).join("\n");
+  const aliases = useMemo(() => key.split("\n"), [key]);
+  const connections = useConnections(shown?.links ?? NO_LINKS, aliases);
+  const facts = new Map((shown?.repos ?? []).map((r) => [r.alias, r]));
+
+  return (
+    <>
+      <header className="grid items-start gap-x-14 gap-y-7 lg:grid-cols-[1.35fr_1fr]">
+        <div className="min-w-0">
+          <h1 className="text-[28px] font-semibold leading-tight text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+            {name}
+          </h1>
+          <About briefing={shown} connections={connections} aliases={aliases} ids={ids} />
+          <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">{status}</p>
+          {notice}
+        </div>
+        {/* Holds the picture's room until the first answer, so the page does not jump. */}
+        <div className={shown || error ? "min-w-0" : "min-h-56 min-w-0"}>
+          <ConnectionsPicture connections={connections} repos={aliases} ids={ids} />
+        </div>
+      </header>
+
+      <div className="grid gap-x-14 gap-y-9 lg:grid-cols-[1.45fr_1fr]">
+        <SincePanel
+          briefing={shown}
+          loading={!briefing && !error}
+          failed={!!error && !briefing}
+          stalled={stalled}
+          kind={kind}
+          marker={marker ?? null}
+          ids={ids}
+          onKind={setKind}
+          onRetry={reload}
+        />
+        {next}
+      </div>
+
+      <PageSection icon={Layers} title={t("reposTitle")} action={sync}>
+        <WorkspaceRepoRows
+          LinkComponent={Link}
+          copy={{
+            repository: t("rowsRepository"),
+            health: t("rowsHealth"),
+            changes: windowTitle(t, shown?.window),
+            changeCount: (count) => t("since.count", { count }),
+            connected: t("rowsConnected"),
+            rows: { ...repoRowsCopy(tr), lineMissing: t("lineMissingWorkspace") },
+          }}
+          rows={rows.map(({ repo, repoId, size }) => {
+            const fact = facts.get(repo.id);
+            const line = connections.line(repo.id);
+            return {
+              repo,
+              purpose: size ?? firstSentence(fact?.purpose ?? ""),
+              healthHref: repoId ? `/repos/${repoId}/code-health` : null,
+              changes: fact ? fact.changes : null,
+              changesHref: repoId ? byChangeHref(repoId) : null,
+              connected: line ?? (fact ? t("connect.none") : null),
+              connectedHref: line ? mapHref(repo.id) : null,
+              action: actions[repo.id],
+            };
+          })}
+        />
+        {footer}
+      </PageSection>
+    </>
+  );
+}
+
+/** The changes column's title, with the window its numbers are for. */
+function windowTitle(
+  t: ReturnType<typeof useTranslations<"views.workspace">>,
+  window: WorkspaceBriefingResponse["window"] | undefined,
+): string {
+  if (!window) return t("rowsChanges");
+  if (window.kind === "since") return t("since.rowSince");
+  const days = window.kind === "30d" ? 30 : 7;
+  const old = pastEnd(window.until);
+  return old ? t("since.rowDaysTo", { days, date: old }) : t("since.rowDays", { days });
+}
+
+/** What the repositories are together: the written text, else what depends on what. */
+function About({
+  briefing,
+  connections,
+  aliases,
+  ids,
+}: {
+  briefing: WorkspaceBriefingResponse | undefined;
+  connections: ReturnType<typeof useConnections>;
+  aliases: readonly string[];
+  ids: RepoIds;
+}) {
+  const t = useTranslations("views.workspace");
+  const link = (alias: string) => {
+    const href = repoHref(ids, alias);
+    const cls = "font-semibold text-[var(--color-text-primary)]";
+    return href ? (
+      <Link href={href} className={`${NAME_LINK} ${cls}`}>
+        {alias}
+      </Link>
+    ) : (
+      <span className={cls}>{alias}</span>
+    );
+  };
+  if (!briefing) return null;
+  const sentences = dependents(connections, aliases).slice(0, SENTENCES);
+  return (
+    <p className="mt-2 max-w-[38em] text-[15.5px] leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+      {briefing.overview
+        ? splitNames(briefing.overview, aliases).map((p, i) => <span key={i}>{p.repo ? link(p.repo) : p.text}</span>)
+        : sentences.length > 0
+          ? sentences.map((alias) => (
+              <span key={alias}>
+                {t.rich("connect.sentence", { repo: () => link(alias), does: connections.does(alias)! })}{" "}
+              </span>
+            ))
+          : t("noConnections")}
+    </p>
+  );
+}

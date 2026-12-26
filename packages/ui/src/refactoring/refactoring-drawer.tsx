@@ -308,7 +308,7 @@ function DrawerBody({
                     {href ? (
                       <a
                         href={href}
-                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         <FilePath path={f} mode="distinguishing" labels={blastLabels} />
                       </a>
@@ -329,7 +329,7 @@ function DrawerBody({
           hint={
             plan.validation
               ? plan.validation.total > 0
-                ? `${formatNumber(plan.validation.total)} tests`
+                ? `${formatNumber(plan.validation.total)} ${plan.validation.total === 1 ? "test" : "tests"}`
                 : "none guarding"
               : undefined
           }

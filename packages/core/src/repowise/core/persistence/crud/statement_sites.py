@@ -11,12 +11,12 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...evidence.statement_join import Clauses, Columns, SiteRelationship, StatementSite
 from ..models import StatementSiteRow, StatementSitesStamp
-from ._shared import _BATCH_SIZE
+from ._shared import _bulk_insert
 
 
 def _columns_json(columns: Columns | None) -> str | None:
@@ -69,8 +69,7 @@ async def replace_statement_sites(
     await session.execute(
         delete(StatementSiteRow).where(StatementSiteRow.repository_id == repository_id)
     )
-    for i in range(0, len(rows), _BATCH_SIZE):
-        await session.execute(insert(StatementSiteRow), rows[i : i + _BATCH_SIZE])
+    await _bulk_insert(session, StatementSiteRow, rows)
     await stamp_sites_fingerprint(session, repository_id, fingerprint, inputs)
     return len(rows)
 
@@ -92,13 +91,15 @@ async def stamp_sites_fingerprint(
     await session.flush()
 
 
-async def list_statement_sites(session: AsyncSession, repository_id: str) -> list[StatementSite]:
-    """The repository's stored statement sites, in the order they were read."""
-    result = await session.execute(
-        select(StatementSiteRow)
-        .where(StatementSiteRow.repository_id == repository_id)
-        .order_by(StatementSiteRow.ordinal)
-    )
+async def list_statement_sites(
+    session: AsyncSession, repository_id: str, files: Collection[str] | None = None
+) -> list[StatementSite]:
+    """The repository's stored statement sites (only those in *files*, when given),
+    in the order they were read."""
+    rows = select(StatementSiteRow).where(StatementSiteRow.repository_id == repository_id)
+    if files is not None:
+        rows = rows.where(StatementSiteRow.file_path.in_(files))
+    result = await session.execute(rows.order_by(StatementSiteRow.ordinal))
     return [
         StatementSite(
             file_path=row.file_path,

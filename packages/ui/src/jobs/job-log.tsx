@@ -42,7 +42,7 @@ export function JobLog({ entries, maxLines = 6 }: JobLogProps) {
       <div className="p-2 space-y-0.5 font-mono text-xs">
         {visible.map((e, i) => (
           <div key={i} className={cn("leading-5 truncate", levelClass(e.level))}>
-            <span className="text-[var(--color-accent-primary)] mr-1">›</span>
+            <span className="text-[var(--color-text-tertiary)] mr-1">›</span>
             {e.text}
           </div>
         ))}

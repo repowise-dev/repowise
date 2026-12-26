@@ -35,9 +35,19 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.66.0: workspaces
+
+- **The first `repowise update --workspace` takes longer, once.** It rebuilds the graph of every repo, also of one with no new commit, and says so. In a test before the release, six public repos (10,373 files) took 11 minutes and the update after that 5 seconds. An update you stop goes on with the repos that are left.
+- **A service goes by its package name**, not its folder. A dependency rule in `.repowise-workspace.yaml` written with the folder name still applies. Run `repowise workspace check` to see the name to write. When an old name could mean two services, a rule with `allow` covers neither until you name one ([how rules follow a name](../scale/WORKSPACES.md#architecture-conformance)).
+- **A repo outside a workspace reads its own contracts by default**, without a model. A workspace already links those of its members. Set `contracts.in_repo: false` to turn them off ([CONFIG.md](CONFIG.md#the-contracts-block)).
+
+### 0.66.0: a new default OpenAI model
+
+- **`openai` defaults to `gpt-6-luna`.** A config that names a model keeps it. Without one, `repowise update --full` or a new `repowise init` writes the model-written pages again once. Set `model: gpt-5.6-luna` to stay.
+
 ### 0.65.0: one refresh on update
 
-- Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health (`HEALTH_ANALYZER_VERSION` 49, Fix first 6, actions 6), rescans security (`SECURITY_SCANNER_VERSION` 11), re-walks git history (`GIT_HISTORY_VERSION` 7), re-parses each file (`PARSER_SCHEMA_VERSION` 17), rebuilds external call sites (`EXTERNAL_CALL_SITES_VERSION` 3) and re-extracts routes, and contracts where they are on (`CONTRACTS_VERSION` 20). `STORE_FORMAT_VERSION` is unchanged at 3. Database migrations 0164 to 0167 apply on their own.
+- Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health, rescans security, re-walks git history, re-parses each file and re-extracts routes, and contracts where they are on.
 - Health scores move where copied, generated, build or test-helper code stops counting as production. Its findings leave production health and Fix first.
 
 ### 0.65.0: smaller behaviour changes
@@ -145,6 +155,9 @@ pip install -U "repowise[litellm]"      # pip
 - `brain_method` is listed without a deduction.
 - Run `repowise update --full` to take a fast index to a full one.
 
+<details>
+<summary>0.57.0 and older</summary>
+
 ### 0.57.0: a wider git window and one provider order
 
 - Git history reads the newest 5,000 commits by default. An existing index keeps the `commit_limit` its `.repowise/config.yaml` records. Set `commit_limit: 5000` there to read the wider window.
@@ -183,6 +196,8 @@ pip install -U "repowise[litellm]"      # pip
 - Transcript mining is off by default. Turn it on with `repowise decision source set session --on`.
 - `repowise decision confirm` refuses a record whose body only restates its title. Add a reason with `repowise decision add --rationale`, or re-record it.
 
+</details>
+
 ### Git history is re-read once when its rules change
 
 When a release changes how git history becomes stored rows, the first `update` re-reads the full history once, with no page generation and no model calls. See [GIT_HOSTS.md](../start/GIT_HOSTS.md#upgrading).
@@ -206,4 +221,4 @@ When a release changes how git history becomes stored rows, the first `update` r
 
 ## See also
 
-- `docs/CHANGELOG.md` for full release notes.
+- [CHANGELOG.md](../CHANGELOG.md) for full release notes.

@@ -2,6 +2,7 @@ import { FileQuestion } from "lucide-react";
 import type { DocDriftUnavailable } from "@repowise-dev/types/doc-drift";
 
 import { EmptyState } from "../shared/empty-state";
+import type { DocDriftLabels } from "./doc-drift-labels";
 
 /**
  * The three refusals, rendered here rather than pre-gated by each host.
@@ -24,19 +25,19 @@ const COPY: Record<DocDriftUnavailable, Copy> = {
   not_computed: {
     title: "Documentation has not been checked yet",
     description:
-      "This index carries no drift results, so the pass has not run on it. It runs as part of an update. Until then this view cannot tell a repository with correct documentation from one nobody has looked at, and it will not guess.",
+      "This index holds no results for this check, so there is no telling whether the documents are correct. It runs as part of an update.",
     retryable: false,
   },
   index_predates_doc_drift: {
-    title: "This index predates documentation drift",
+    title: "This index is older than the documentation check",
     description:
-      "The index was built before this check existed, so there is nothing to read. Re-index the repository to populate it.",
+      "There is nothing to read yet. Re-index the repository to run it.",
     retryable: false,
   },
   drift_read_failed: {
-    title: "Could not read the drift results",
+    title: "Could not read the results",
     description:
-      "The index is there but the read failed, which usually means the database is locked by another process rather than that anything is missing. Re-indexing will not help; try again once the other process has finished.",
+      "The index is there but the read failed, usually because another process has the database locked. Re-indexing will not help; try again in a moment.",
     retryable: true,
   },
 };
@@ -50,7 +51,7 @@ const COPY: Record<DocDriftUnavailable, Copy> = {
 const UNKNOWN: Copy = {
   title: "Documentation drift is unavailable",
   description:
-    "The index could not answer, and gave a reason this version does not recognise. Updating Repowise may explain it.",
+    "The index gave a reason this version does not recognise. Updating Repowise may explain it.",
   retryable: true,
 };
 
@@ -65,21 +66,28 @@ export function DocDriftUnavailableState({
   reason,
   titleAs,
   onRetry,
+  labels,
 }: {
   reason: DocDriftUnavailable;
   titleAs?: "h2" | "h3";
   /** Offered only where retrying could change the answer. */
   onRetry?: (() => void) | undefined;
+  labels?: Pick<DocDriftLabels, "unavailable" | "retry"> | undefined;
 }) {
-  const copy = docDriftUnavailableCopy(reason);
+  // Whether to retry stays the shared copy's call; a host only translates it.
+  const copy = {
+    ...docDriftUnavailableCopy(reason),
+    ...labels?.unavailable[reason in COPY ? reason : "unknown"],
+  };
   return (
     <EmptyState
+      bare
       icon={<FileQuestion className="h-6 w-6" />}
       title={copy.title}
       description={copy.description}
       {...(titleAs ? { titleAs } : {})}
       {...(copy.retryable && onRetry
-        ? { action: { label: "Try again", onClick: onRetry } }
+        ? { action: { label: labels?.retry ?? "Retry", onClick: onRetry } }
         : {})}
     />
   );

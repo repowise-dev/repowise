@@ -118,7 +118,7 @@ export function EvidenceWordTag({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`${WORD_TAG_CLS} ${tone} hover:border-[var(--color-border-hover)] hover:text-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
+      className={`${WORD_TAG_CLS} ${tone} hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
     >
       {children}
     </button>

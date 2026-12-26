@@ -131,7 +131,7 @@ class Program:
         found: dict[str, dict[str, list[MemberInfo]]] = {}
         for info in self.index.declared(FUNCTIONS, 0):
             held = found.setdefault(info.space, {})
-            for name, members in info.members.items():
+            for name, members in info.members.each():
                 # The arms of an ``if`` that declare it are one function.
                 held.setdefault(name.removesuffix("()"), []).append(members[0])
         return found
@@ -155,7 +155,7 @@ class Program:
         return frozenset(
             name.removesuffix("()")
             for info in self.index.types.values()
-            for name, held in info.members.items()
+            for name, held in info.members.each()
             if any(param.mode == BY_REF for one in held for param in one.decl.params)
         )
 

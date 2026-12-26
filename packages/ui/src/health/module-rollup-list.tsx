@@ -5,6 +5,7 @@ import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-tab
 import { HealthBadge } from "./health-badge";
 import { formatScore } from "@repowise-dev/types/health";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface ModuleRollupRow {
   module: string;
@@ -138,7 +139,7 @@ export function ModuleRollupList({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className={ACTION_LINK}
           >
             {expanded ? "Show fewer" : `Show all ${modules.length}`}
           </button>

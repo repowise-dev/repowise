@@ -99,7 +99,6 @@ from .sweeps import (
     _sweep_stale_generated_pages,
     _symbol_names_by_file,
     clear_template_model_names,
-    sweep_absent_cycle_pages,
     sweep_absent_symbol_spotlights,
     sweep_deselected_file_keyed_pages,
     sweep_deselected_flow_pages,
@@ -115,6 +114,7 @@ from .tombstones import (
     TOMBSTONE_RETENTION,
     _log,
     mark_page_ids_stale,
+    mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
     reconcile_full_index_scope,
@@ -260,8 +260,12 @@ async def persist_document_sections(
     Sets ``result.document_section_pages`` to the rows written, for the caller
     to index once its session closes, and returns the section ids that went
     away, which leave FTS and the vector store with the other swept ids.
+    The run linked its pages to each other before the sections existed, so the
+    related pages are read again over all of them.
     """
+    from repowise.core.generation.related_pages import file_import_edges
     from repowise.core.ingestion.document_sections import sync_document_sections_sql
+    from repowise.core.persistence.crud import backfill_related_pages
 
     root = repo_path or getattr(result, "repo_path", "")
     if not root:
@@ -275,6 +279,12 @@ async def persist_document_sections(
         getattr(result, "source_map", None),
     )
     result.document_section_pages = pages
+    await backfill_related_pages(
+        session,
+        repo_id,
+        import_edges=file_import_edges(result.graph_builder),
+        pagerank=result.graph_builder.pagerank(),
+    )
     return obsolete
 
 
@@ -285,6 +295,7 @@ async def persist_pipeline_result(
     *,
     replace_full_git_history: bool = False,
     scan_commit_health: bool = True,
+    progress: Any | None = None,
 ) -> list[str]:
     """Persist all outputs from a :class:`PipelineResult` into the database.
 
@@ -307,6 +318,8 @@ async def persist_pipeline_result(
         A caller whose store outlives the run passes ``False`` and calls
         ``commit_health.refresh_commit_health_after_update(..., background=True)``
         after commit, so the scan neither holds the write lock nor the caller.
+    progress:
+        Told of the files the security scan failed on.
 
     Returns
     -------
@@ -347,7 +360,7 @@ async def persist_pipeline_result(
         current_health_paths=current_health_file_paths,
     )
 
-    symbol_count = await persist_ingestion(result, session, repo_id)
+    symbol_count = await persist_ingestion(result, session, repo_id, progress=progress)
     await _record_unindexed_submodules(result, session, repo_id)
     # Before the git rows: their fix flags and the change categories read them.
     await _store_fetched_issue_links(result, session, repo_id)
@@ -380,7 +393,7 @@ async def persist_pipeline_result(
     if scan_commit_health:
         await _refresh_commit_health(result, session, repo_id)
 
-    # Sweep structurally-keyed generated pages (module/layer/scc) that this
+    # Sweep structurally-keyed generated pages (module/layer/flow) that this
     # run did not reproduce — their ids drift between runs, so without the
     # sweep every re-index strands the previous set as duplicates. Full runs
     # only, same rule as _prune_stale_file_rows.

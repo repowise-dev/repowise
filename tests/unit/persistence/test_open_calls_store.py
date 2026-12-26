@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy import select, update
 
-from repowise.cli.commands.update_cmd.full_persist import FULL_UPDATE_STEPS
+from repowise.cli.commands.update_cmd.full_persist import INDEX_SAVE_STEPS
 from repowise.core.ingestion.open_calls import OPEN_CALLS_ATTR, OpenCalls
 from repowise.core.persistence.crud import (
     batch_upsert_graph_edges,
@@ -134,7 +134,7 @@ async def test_an_update_stores_what_a_full_index_stores(async_session, tmp_path
     )
     assert updated.patch_plan.eligible
     # The one step of both update writers.
-    assert OPEN_CALLS_STEP in INCREMENTAL_STEPS and OPEN_CALLS_STEP in FULL_UPDATE_STEPS
+    assert OPEN_CALLS_STEP in INCREMENTAL_STEPS and OPEN_CALLS_STEP in INDEX_SAVE_STEPS
     await OPEN_CALLS_STEP.run(
         SimpleNamespace(session=async_session, repo_id=repo.id, graph_builder=updated, timings=None)
     )

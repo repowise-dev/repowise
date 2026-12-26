@@ -4,6 +4,7 @@ import { ArrowLeftRight } from "lucide-react";
 import { PERF_BOUNDARY_LABEL } from "@repowise-dev/types/health";
 import type { C4IoKind } from "@repowise-dev/types/external-systems";
 import { formatTopPercentile } from "../lib/format";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export type BiomarkerDetailsRecord = Record<string, unknown>;
 
@@ -77,7 +78,7 @@ function PartnerLink({
             onPartnerSelect(path);
           }
         }}
-        className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-2 hover:decoration-current"
+        className={INLINE_LINK}
       >
         {inner}
       </a>
@@ -91,7 +92,7 @@ function PartnerLink({
           e.stopPropagation();
           onPartnerSelect(path);
         }}
-        className="text-left text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-2 hover:decoration-current"
+        className={`text-left ${INLINE_LINK}`}
       >
         {inner}
       </button>

@@ -12,7 +12,7 @@ import asyncio
 import os.path
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +23,17 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.support_paths import is_doc_or_config_path
 from repowise.core.symbol_spans import symbol_at
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._helpers import read_repo_file_text
-from repowise.server.mcp_server._line_hits import prefetch_word_scans, production_only, word_scan
+from repowise.server.mcp_server._line_hits import (
+    _GIT_GREP_SECONDS,
+    _git_paths,
+    _listed_files,
+    prefetch_word_scans,
+    production_only,
+    scan_flags,
+    word_scan,
+)
 from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server._query_shape import (
     _WORD_CHAIN_RE,
@@ -335,6 +343,7 @@ async def _anchor_symbol_hits(
     session_factory: Any = None,
     question: str = "",
     scope: str | None = None,
+    flags: FileTestFlags | None = None,
 ) -> tuple[list[dict], dict[str, Any]]:
     """Inject the defining file of a question-named indexed symbol into hits.
 
@@ -372,7 +381,8 @@ async def _anchor_symbol_hits(
     by_name: dict[str, list] = {}
     indexed_names: set[str] = set()
     rows = list(res.scalars().all())
-    homonyms["split"] = _split_definitions(rows)
+    flags = flags or FileTestFlags()
+    homonyms["split"] = _split_definitions(rows, flags)
     homonyms["split_at"] = _split_lines(rows, homonyms["split"])
     for row in rows:
         indexed_names.add(row.name)
@@ -393,8 +403,8 @@ async def _anchor_symbol_hits(
     unwritten = sorted(question_ids - indexed_names - _named_file_stems(question))
     guard: _TopicGuard | None = None
     if repo_root is not None:
-        origins = await _stored_origins(session_factory, repo_id, by_name)
-        guard = _TopicGuard(repo_root, hits, question, qids_lower, origins)
+        origins = await _stored_origins(session_factory, repo_id, by_name, flags)
+        guard = _TopicGuard(repo_root, hits, question, qids_lower, origins, flags)
         # The scans below run one after another; their git greps need not.
         await prefetch_word_scans(repo_root, _scanned_tokens(by_name, unwritten, prose=prose))
         if prose:
@@ -430,7 +440,9 @@ def _scanned_tokens(by_name: dict[str, list], unindexed: list[str], *, prose: bo
     return [*named, *absent[:_LITERAL_SCAN_MAX_TOKENS]]
 
 
-async def _stored_origins(session_factory: Any, repo_id: str, by_name: dict[str, list]) -> dict:
+async def _stored_origins(
+    session_factory: Any, repo_id: str, by_name: dict[str, list], flags: FileTestFlags
+) -> dict:
     """Stored ``code_origin`` of the candidate defs' files; ``{}`` without an index.
 
     The guard falls back to :func:`path_origin` for a file this leaves out.
@@ -442,7 +454,7 @@ async def _stored_origins(session_factory: Any, repo_id: str, by_name: dict[str,
     paths = {row.file_path for cands in by_name.values() for row in cands}
     try:
         async with get_session(session_factory) as session:
-            return await load_origins(session, repo_id, paths)
+            return await load_origins(session, repo_id, paths, test_flags=flags)
     except Exception:  # an origin lookup must never cost the anchoring
         return {}
 
@@ -467,16 +479,17 @@ def _def_key(row) -> tuple[str, str, int]:
 _SPLIT_MAX_FILES = 4
 
 
-def _split_definitions(rows: list) -> dict[str, list[str]]:
+def _split_definitions(rows: list, flags: FileTestFlags | None = None) -> dict[str, list[str]]:
     """Names defined in two to ``_SPLIT_MAX_FILES`` production files, with those files.
 
     Any kind counts: a constant defined twice is as ambiguous as a function.
     Test and doc copies do not, and overloads in one file are one place.
     """
+    flags = flags or FileTestFlags()
     files: dict[str, set[str]] = {}
     for row in rows:
         path = row.file_path
-        if path and not is_test_related_path(path, getattr(row, "language", None)):
+        if path and not flags.is_test_material(path, getattr(row, "language", None)):
             files.setdefault(row.name, set()).add(path)
     return {
         name: sorted(paths) for name, paths in files.items() if 1 < len(paths) <= _SPLIT_MAX_FILES
@@ -513,9 +526,11 @@ class _TopicGuard:
         question: str,
         qids_lower: set[str],
         origins: dict[str, str] | None = None,
+        flags: FileTestFlags | None = None,
     ):
         self.root = root
         self._origins = origins or {}
+        self.flags = flags or FileTestFlags()
         self.topical = {
             h["target_path"] for h in hits[:_ANCHOR_TOPICAL_FILES] if h.get("target_path")
         }
@@ -529,18 +544,20 @@ class _TopicGuard:
 
     def origin(self, path: str) -> str:
         """The stored ``code_origin`` of *path*, else :func:`path_origin`."""
-        return self._origins.get(path) or path_origin(path)
+        return self._origins.get(path) or path_origin(path, is_test=self.flags.get(path))
 
     async def _scan(self, token: str) -> tuple[list[dict], bool, list[str]]:
         """Every line writing *token*, scanned at most once per question."""
         if token not in self._scans:
-            self._scans[token] = await asyncio.to_thread(word_scan, self.root, token)
+            with scan_flags(self.flags):
+                self._scans[token] = await asyncio.to_thread(word_scan, self.root, token)
         return self._scans[token]
 
     async def lines(self, token: str) -> list[dict]:
         """Production lines writing *token*."""
         rows, _complete, _unread = await self._scan(token)
-        return production_only(rows)
+        with scan_flags(self.flags):
+            return production_only(rows)
 
     def unread(self) -> list[str]:
         """Why files went unread by any scan run so far, each reason once."""
@@ -553,7 +570,9 @@ class _TopicGuard:
         rows, complete, _unread = await self._scan(token)
         if scope:
             rows = [r for r in rows if in_scope(r["path"], scope)]
-        if rows and await asyncio.to_thread(_writes_as_code, self.root, rows, token):
+        if rows and await asyncio.to_thread(
+            _writes_as_code, self.root, rows, token, self.flags
+        ):
             return True
         return False if complete else None
 
@@ -589,7 +608,8 @@ class _TopicGuard:
             return False
         # Only a scan that read every file proves production never writes it.
         rows, complete, _unread = await self._scan(token)
-        return complete and not production_only(rows)
+        with scan_flags(self.flags):
+            return complete and not production_only(rows)
 
 
 # A name written the way test runners collect tests.
@@ -610,7 +630,9 @@ _SINGLE_QUOTE_STRING_SUFFIXES = _HASH_COMMENT_SUFFIXES | {
 }
 
 
-def _writes_as_code(root: Path | None, rows: list[dict], token: str) -> bool:
+def _writes_as_code(
+    root: Path | None, rows: list[dict], token: str, flags: FileTestFlags | None = None
+) -> bool:
     """Does any scanned row's file write *token* as code, not in a comment or docstring?
 
     A test line counts only when the name sits outside its strings: a question
@@ -621,10 +643,13 @@ def _writes_as_code(root: Path | None, rows: list[dict], token: str) -> bool:
     """
     word = re.compile(rf"(?<![\w$]){re.escape(token)}(?![\w$])")
     paths = dict.fromkeys(r["path"] for r in rows)
-    return any(_file_writes_as_code(root, path, word) for path in paths)
+    flags = flags or FileTestFlags()
+    return any(_file_writes_as_code(root, path, word, flags) for path in paths)
 
 
-def _file_writes_as_code(root: Path | None, path: str, word: re.Pattern) -> bool:
+def _file_writes_as_code(
+    root: Path | None, path: str, word: re.Pattern, flags: FileTestFlags
+) -> bool:
     """:func:`_writes_as_code` for one file, over every line of it: the scan
     cuts a file at a per-file line cap, and a write may sit past the cut."""
     text = None if is_doc_or_config_path(path) else read_repo_file_text(root, path)
@@ -634,7 +659,7 @@ def _file_writes_as_code(root: Path | None, path: str, word: re.Pattern) -> bool
     masked = _string_masked_lines(tuple(lines), backticks=False).all
     suffix = Path(path).suffix.lower()
     hash_comments = suffix in _HASH_COMMENT_SUFFIXES
-    test = is_test_related_path(path)
+    test = flags.is_test_material(path)
     for n, line in enumerate(lines, 1):
         if n in masked or not word.search(line) or _is_comment_line(line.lstrip(), hash_comments):
             continue
@@ -685,6 +710,38 @@ async def _names_nothing_in_code(token: str, guard: _TopicGuard, scope: str | No
     if "." in token or not _unmistakably_code(token):
         return False
     return await guard.written(token, scope) is False
+
+
+def names_no_file_mentions(root: Path | None, names: Collection[str]) -> tuple[str, ...]:
+    """Those of *names* that no file of the repository holds and no path carries.
+
+    :func:`_names_nothing_in_code` lets a comment or a file outside the scope
+    pass, which is enough to lower a grade but not to tell the reader the name
+    is missing. Any case, a singular and ``retry-policy`` for ``RetryPolicies``
+    count as holding it. Nothing is missing when git cannot say.
+    """
+    if root is None or not names:
+        return ()
+    paths = "\n".join(_listed_files(root))
+    return tuple(
+        n
+        for n in names
+        if n.isascii()
+        and not re.search(spelled := _any_spelling(n), paths, re.IGNORECASE)
+        and _git_paths(root, [*_MENTIONS_ARGS, spelled], _GIT_GREP_SECONDS, (0, 1)) == []
+    )
+
+
+_MENTIONS_ARGS = ("grep", "-l", "-z", "-i", "-I", "-E", "--no-color", "--untracked", "-e")
+
+
+def _any_spelling(name: str) -> str:
+    """A pattern, for git and Python alike, for *name* up to its plural ending."""
+    # Before the split, where the plural of an acronym (``userIDs``) is still whole.
+    singular = re.sub(r"(?<=\w{2})(?:ices|ves|ies|es|s)$", "", name, flags=re.IGNORECASE)
+    spelled = "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
+    # ``RowIndices`` of ``RowIndex``, ``Matrices`` of ``Matrix``, ``Services`` of ``Service``.
+    return f"{spelled}(ic|ex|ix)" if name.lower() == f"{singular}ices".lower() else spelled
 
 
 async def _trusted_over_topic(
@@ -964,7 +1021,9 @@ def drop_ruled_out_files(hits: list[dict], question: str) -> list[dict]:
     "Which code parses X outside foo.py" asks for everything but foo.py, which
     is also the file its words match best.
     """
-    ruled = [m.lower() for m in _RULED_OUT_RE.findall(question)]
+    ruled = [
+        m.lower().removeprefix("./") for m in _RULED_OUT_RE.findall(question.replace("\\", "/"))
+    ]
     if not ruled:
         return hits
 

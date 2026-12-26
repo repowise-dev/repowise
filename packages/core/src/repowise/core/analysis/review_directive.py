@@ -114,7 +114,8 @@ class CoveringTestEvidence:
     #: Uncapped. A surface decides how many to show.
     tests_to_run: tuple[str, ...] = ()
     basis: str | None = None  # measured | inferred | None
-    #: Why every test must run, when nothing narrower can be vouched for.
+    #: Why every test must run, when nothing narrower can be vouched for;
+    #: ``tests_to_run`` is then what to run first.
     run_all: str | None = None
 
 
@@ -225,12 +226,15 @@ def _actions(delta: ChangeHealthDelta, tests: CoveringTestEvidence) -> tuple[Rev
         )
     next_priority = len(actions)
     if tests.run_all:
+        named = bool(tests.tests_to_run)
+        lead = "Run these tests first, then every test" if named else "Run every test"
         actions.append(
             ReviewAction(
                 kind="run_tests",
                 priority=next_priority,
+                targets=tests.tests_to_run,
                 evidence_basis=tests.basis,
-                explanation=f"Run every test: {tests.run_all}",
+                explanation=f"{lead}: {tests.run_all}",
             )
         )
         next_priority += 1

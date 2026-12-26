@@ -116,8 +116,8 @@ _CUTS = [
     Cut(
         "used_by",
         "server/src/repowise/server/mcp_server/tool_context/targets.py",
-        "sorted(best_rank, key=lambda p: (-best_rank[p], p))",
-        "the source file's PageRank, before _MAX_USED_BY",
+        "sorted(best_rank, key=lambda p: (p in guessed, -best_rank[p], p))",
+        "known users before guesses, then the source file's PageRank, before _MAX_USED_BY",
     ),
 ]
 

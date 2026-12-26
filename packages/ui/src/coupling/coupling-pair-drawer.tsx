@@ -276,7 +276,7 @@ export function CouplingPairDrawer({
                       {linkForPath && (
                         <Anchor
                           href={linkForPath(path)}
-                          className="inline-flex items-center gap-1 font-medium text-[var(--color-accent-primary)] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                         >
                           <ExternalLink className="h-3 w-3" />
                           Open file page

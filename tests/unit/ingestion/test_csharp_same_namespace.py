@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.languages.csharp_same_namespace import (
@@ -550,3 +551,61 @@ class TestQualifiedNames:
         edge = g["src/F.cs"]["src/X.cs"]
         assert edge["hint_source"] == "qualified_name"
         assert sorted(edge["imported_names"]) == ["Bar", "Foo"]
+
+
+class TestNamesOutsideCode:
+    """A name in a comment or a directive is no use of the type."""
+
+    _POINT: ClassVar[dict[str, str]] = {
+        "Geo/Point.cs": "namespace Geo;\npublic class Point {}\n",
+    }
+
+    def _edge(self, text: str) -> dict | None:
+        texts = {**self._POINT, "Geo/PointConverter.cs": text}
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        return g.get_edge_data("Geo/PointConverter.cs", "Geo/Point.cs")
+
+    def test_a_name_only_in_comments_links_as_doc_comment(self) -> None:
+        edge = self._edge(
+            "namespace Geo;\n/// Converts a <see cref=\"Point\" />.\nclass PointConverter {}\n"
+        )
+        assert edge is not None and edge["hint_source"] == "doc_comment"
+
+    def test_a_name_in_code_keeps_its_hint_when_a_comment_repeats_it(self) -> None:
+        edge = self._edge("namespace Geo;\n// a Point\nclass PointConverter { Point p; }\n")
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_qualified_name_in_code_keeps_its_hint_too(self) -> None:
+        edge = self._edge("namespace Web;\nusing Geo;\n// a Point\nclass C { Geo.Point p; }\n")
+        assert edge is not None and edge["hint_source"] == "qualified_name"
+
+    def test_a_name_in_an_interpolated_string_is_code(self) -> None:
+        edge = self._edge('namespace Geo;\nclass C { string s = $"{Point.Zero}"; }\n')
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_url_in_a_string_opens_no_comment(self) -> None:
+        edge = self._edge('namespace Geo;\nclass C { string s = "http://x"; Point p; }\n')
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            '@"C:\\dir\\"; var u = "//x"',
+            '$@"say ""hi"" /* "',
+            '"""\n a " /* \n"""',
+            "'\"'; var u = \"//\"",
+            "'\\''; var u = '\"'; var v = \"//\"",
+        ],
+    )
+    def test_no_literal_opens_a_comment(self, literal: str) -> None:
+        edge = self._edge(f"namespace Geo;\nclass C {{ void F() {{ var s = {literal}; Point p; }} }}\n")
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_using_or_namespace_line_names_no_type(self) -> None:
+        for text in (
+            "using Acme.Geo.Point;\nnamespace Geo;\nclass C {}\n",
+            "namespace Geo\n{\n  using Acme.Point;\n  class C {}\n}\n",
+            "using Geo;\nnamespace Acme.Point { class C {} }\n",
+        ):
+            assert self._edge(text) is None

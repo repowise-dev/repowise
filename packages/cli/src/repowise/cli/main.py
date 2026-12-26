@@ -13,6 +13,9 @@ from repowise.core.blas_threads import limit_blas_threads
 limit_blas_threads()
 
 # ruff: noqa: E402 — the BLAS pin above is only effective before these run.
+import atexit
+import gc
+
 import click
 
 from repowise.cli import __version__
@@ -59,6 +62,15 @@ def cli(ctx: click.Context) -> None:
 
         silence_logs_for_machine_output_until_close()
 
+    if ctx.invoked_subcommand in _LEAVES_A_LARGE_HEAP:
+        atexit.register(gc.freeze)
+
+
+#: Commands that end with a repository's worth of objects in memory. At exit the
+#: interpreter would collect them one by one, for an OS that takes the memory
+#: anyway; frozen objects are skipped. A database or file still held in a
+#: cycle may then never be finalized, so the command closes those itself.
+_LEAVES_A_LARGE_HEAP = frozenset({"init", "update"})
 
 #: Commands whose log lines are part of what the user watches.
 _KEEPS_LOGS = frozenset({"augment", "serve", "watch", "mcp"})

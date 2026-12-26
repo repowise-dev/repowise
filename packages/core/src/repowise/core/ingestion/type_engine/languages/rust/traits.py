@@ -212,6 +212,8 @@ class Traits:
                         found.setdefault(held, set()).add(info.key)
             return {held: frozenset(keys) for held, keys in found.items()}
 
+        # The list of all names is one answer. Only what declares this one is read of it.
+        self._index.log.ask(("declaring", name))
         return self._index.answer(("holders",), compute, {}).get(name, frozenset())
 
     def _named(self, info: TypeInfo, name: str) -> tuple[MemberInfo, ...]:
@@ -621,6 +623,7 @@ class Traits:
             traits = (i for i in self._index.types.values() if i.kind == "trait")
             return frozenset(held for i in traits if not i.library for held in i.members)
 
+        self._index.log.ask(("declaring", name))
         return name in self._index.answer(("in_traits",), compute, frozenset())
 
     def _is_given_here(self, trait: Type, name: str) -> bool:

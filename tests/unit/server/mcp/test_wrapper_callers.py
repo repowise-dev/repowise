@@ -287,3 +287,55 @@ async def test_output_is_byte_identical_when_no_caller_is_a_wrapper(
     monkeypatch.setattr(call_graph, "forwarding_wrapper_callers", _none)
     without = await _callers(session, rid, "x.py::target")
     assert json.dumps(with_hop, sort_keys=False) == json.dumps(without, sort_keys=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("inner", "outer", "marked"),
+    [
+        ("import_scoped", "import_scoped", False),
+        ("receiver_global", "import_scoped", True),
+        ("import_scoped", "receiver_global", True),
+    ],
+)
+async def test_a_caller_through_a_wrapper_is_a_guess_when_either_call_is(
+    session, populated_db, inner, outer, marked
+):
+    rid = populated_db
+    session.add_all(
+        [
+            _sym(rid, "pkg/core.py::_load_impl", lines=(5, 40), language="python"),
+            _sym(rid, "pkg/api.py::load", lines=(12, 14), language="python"),
+            _sym(rid, "app/main.py::run", lines=(3, 20), language="python"),
+            _edge(rid, "pkg/api.py::load", "pkg/core.py::_load_impl", resolution_origin=inner),
+            _edge(rid, "app/main.py::run", "pkg/api.py::load", resolution_origin=outer),
+        ]
+    )
+    await session.flush()
+
+    direct, hop = (await _callers(session, rid, "pkg/core.py::_load_impl"))["callers"]
+    assert ("guess" in direct) is (inner == "receiver_global")
+    assert hop["via_wrapper"] == "pkg/api.py::load"
+    assert ("guess" in hop) is marked
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_a_known_chain_is_shown_by_that_one(session, populated_db):
+    rid = populated_db
+    session.add_all(
+        [
+            _sym(rid, "pkg/core.py::_load_impl", lines=(5, 40), language="python"),
+            _sym(rid, "pkg/a.py::load", lines=(12, 14), language="python"),
+            _sym(rid, "pkg/b.py::load", lines=(12, 14), language="python"),
+            _sym(rid, "app/main.py::run", lines=(3, 20), language="python"),
+            _edge(rid, "pkg/a.py::load", "pkg/core.py::_load_impl", resolution_origin="receiver_global"),
+            _edge(rid, "pkg/b.py::load", "pkg/core.py::_load_impl", resolution_origin="import_scoped"),
+            _edge(rid, "app/main.py::run", "pkg/a.py::load", resolution_origin="import_scoped"),
+            _edge(rid, "app/main.py::run", "pkg/b.py::load", resolution_origin="import_scoped"),
+        ]
+    )
+    await session.flush()
+
+    rows = (await _callers(session, rid, "pkg/core.py::_load_impl"))["callers"]
+    [hop] = [r for r in rows if "via_wrapper" in r]
+    assert (hop["via_wrapper"], hop.get("guess")) == ("pkg/b.py::load", None)

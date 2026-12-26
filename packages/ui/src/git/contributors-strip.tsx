@@ -89,7 +89,7 @@ export function ContributorsStrip({
           </span>
           <a
             href={ownersHref}
-            className="inline-flex items-center gap-1 text-xs font-normal text-[var(--color-accent-primary)] hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-normal text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             View owners <ArrowRight className="h-3 w-3" />
           </a>
@@ -119,12 +119,12 @@ export function ContributorsStrip({
               <span className="flex items-center gap-1">
                 <a
                   href={commitsHref}
-                  className="text-xs tabular-nums text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] transition-colors"
+                  className="text-xs tabular-nums text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
                 >
                   {provenance!.agentPctOfCovered != null && (
                     <>
                       at least{" "}
-                      <span className="font-semibold text-[var(--color-accent-primary)]">
+                      <span className="font-semibold text-[var(--color-text-primary)]">
                         {Math.round(provenance!.agentPctOfCovered)}%
                       </span>{" "}
                       of covered,{" "}

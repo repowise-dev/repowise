@@ -20,7 +20,7 @@ from repowise.core.test_paths import is_test_related_path, is_test_support_modul
 from .hubs import call_hub_files
 from .model import UNRELIABLE_CALL_ORIGINS
 
-NeedKind = Literal["declared", "callers", "importers", "known"]
+NeedKind = Literal["declared", "callers", "importers", "known", "chained"]
 
 
 class Need(NamedTuple):
@@ -30,6 +30,7 @@ class Need(NamedTuple):
     ``callers``: ``(caller, callee)`` along reliable execution edges into the nodes.
     ``importers``: ``(dependent, dependency)`` along file-dependency edges into the files.
     ``known``: the subset of the paths the index holds a node for.
+    ``chained``: the subset of the files some chain of imports leads to from a test.
     """
 
     kind: NeedKind
@@ -98,6 +99,23 @@ class ImportGraph:
             frontier = fresh
         return best
 
+    def loaded_by(self, tests: Collection[str]) -> frozenset[str]:
+        """The files any chain of imports leads to from one of *tests*, one pass over
+        the graph. A chain ends at another test, as the reverse walk's does."""
+        imports: dict[str, list[str]] = {}
+        for dependency, dependents in self.importers.items():
+            for dependent in dependents:
+                imports.setdefault(dependent, []).append(dependency)
+        found: set[str] = set()
+        frontier = list(tests)
+        while frontier:
+            for dependency in imports.get(frontier.pop(), ()):
+                if dependency not in found:
+                    found.add(dependency)
+                    if dependency not in tests:
+                        frontier.append(dependency)
+        return frozenset(found)
+
     def with_package_inits(self) -> ImportGraph:
         """This graph plus the edge every Python import adds: a module depends on each
         production ``__init__.py`` above it.
@@ -156,6 +174,8 @@ class WalkMaps:
             return [(c, n) for n in need.keys for c in self.callers.get(n, ())]
         if need.kind == "importers":
             return self.imports.edges_into(need.keys)
+        if need.kind == "chained":
+            return self.imports.loaded_by(self.test_files).intersection(need.keys)
         return {path for path in need.keys if path in self.files}
 
 

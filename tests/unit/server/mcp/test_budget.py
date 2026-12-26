@@ -1051,3 +1051,16 @@ def test_shed_in_rows_measures_the_response_once(monkeypatch) -> None:
 
     assert all(len(row["details"]) == 1 for row in rows[:5])
     assert whole == 1
+
+
+def test_a_dropped_user_list_takes_its_guess_count_with_it():
+    users = [f"src/pkg_{i:03d}/some_long_module_name.py" for i in range(40)]
+    docs = {"title": "Store", "summary": "s", "used_by": users, "used_by_guessed": 3}
+    target = {"target": "Store", "type": "symbol", "docs": docs}
+
+    kept = truncate_to_budget({"targets": {"Store": target}}, char_budget=9000)
+    assert kept["targets"]["Store"]["docs"]["used_by_guessed"] == 3
+
+    out = truncate_to_budget({"targets": {"Store": target}}, char_budget=600)
+    assert "docs.used_by" in out["dropped_blocks"]["Store"]
+    assert "used_by_guessed" not in out["targets"]["Store"]["docs"]

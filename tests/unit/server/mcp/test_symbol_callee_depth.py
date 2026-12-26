@@ -629,3 +629,22 @@ async def test_budget_a_deeper_hop_leaves_unspent_returns_to_the_direct_callees(
     served = {c["name"] for c in block["callees"]}
     assert "fat_one" in served, "the direct callee lost its body to the hop behind it"
     assert any(c["depth"] == 2 for c in block["callees"]), "hop 2 got nothing"
+
+
+async def test_a_guess_marks_its_callee_and_what_only_it_reaches(
+    session, repository, chain
+) -> None:
+    edge = await session.get(GraphEdge, "ce0")
+    edge.resolution_origin = "receiver_global"
+    await session.flush()
+    root = await _root(session, repository.id)
+
+    block = await _expand_callees(session, repository.id, root, chain, 3, None)
+    assert [(e["symbol_id"], e.get("guess")) for e in block["callees"]] == [
+        (f"{_FILE}::f1", True),
+        (f"{_FILE}::f2", True),
+    ]
+    edge.resolution_origin = "import_scoped"
+    await session.flush()
+    block = await _expand_callees(session, repository.id, root, chain, 3, None)
+    assert not any("guess" in e for e in block["callees"])

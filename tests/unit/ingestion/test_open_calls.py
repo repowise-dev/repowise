@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import networkx as nx
 import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.open_calls import OPEN_CALLS_ATTR, OpenCallLog, OpenCalls
+from repowise.core.ingestion.open_calls import (
+    OPEN_CALLS_ATTR,
+    OpenCall,
+    OpenCallLog,
+    OpenCalls,
+    stamp_open_calls,
+)
 from repowise.core.ingestion.resolution_basis import GUESSED_ORIGINS
 from repowise.core.ingestion.resolution_containment import STRICT_ENV
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -110,6 +117,30 @@ def test_a_renamed_import_is_open_under_the_name_of_its_declaration(tmp_path: Pa
     }
     graph = _built(tmp_path, files).graph()
     assert [call.name for call in open_calls(graph)] == ["save"]
+
+
+def test_only_a_caller_that_ignores_case_reaches_a_name_in_another_case() -> None:
+    graph = nx.DiGraph()
+    graph.add_node("Page.vb", node_type="file", language="vbnet")
+    graph.add_node("Page.cs", node_type="file", language="csharp")
+    graph.add_node("Store.cs::Store::Save", language="csharp", name="Save")
+    for path in ("Page.vb", "Page.cs"):
+        call = OpenCall("save", f"{path}::Load", 3, "receiver")
+        stamp_open_calls(graph, path, [call])
+    found = OpenCalls(graph).reaching("Store.cs::Store::Save")
+    assert [call.caller for call in found] == ["Page.vb::Load"]
+
+
+@pytest.mark.parametrize("caller", ["swift", "objectivec"])
+def test_a_call_into_a_kotlin_framework_reaches_it_and_never_the_reverse(caller: str) -> None:
+    graph = nx.DiGraph()
+    for path, language in (("App", caller), ("Clock", "kotlin")):
+        graph.add_node(path, node_type="file", language=language)
+        graph.add_node(f"{path}::tick", language=language, name="tick")
+        stamp_open_calls(graph, path, [OpenCall("tick", f"{path}::run", 3, "receiver")])
+    calls = OpenCalls(graph)
+    assert [call.caller for call in calls.reaching("Clock::tick")] == ["Clock::run", "App::run"]
+    assert [call.caller for call in calls.reaching("App::tick")] == ["App::run"]
 
 
 def test_an_override_is_reached_by_a_call_that_names_its_base(tmp_path: Path) -> None:

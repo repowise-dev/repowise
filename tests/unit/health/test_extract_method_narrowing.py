@@ -118,6 +118,7 @@ def test_a_guard_on_a_property_is_named_for_the_object_holding_it():
     # ``chat/source-citations.tsx``: ``!tc.result`` narrows the path, not ``tc``,
     # so a helper typed with any type a caller's ``tc`` has stops compiling.
     from repowise.core.analysis.health.complexity.languages import get_language_map
+    from repowise.core.analysis.health.dataflow.span import FunctionSpans
     from repowise.core.analysis.health.refactoring.extract_method import _def_lines
     from repowise.core.analysis.health.refactoring.narrowing import property_narrowings
     from repowise.core.ingestion.parser import _get_language
@@ -133,7 +134,11 @@ def test_a_guard_on_a_property_is_named_for_the_object_holding_it():
     start = next(i for i, ln in enumerate(lines, 1) if "const result" in ln)
     guard = next(i for i, ln in enumerate(lines, 1) if "!tc.result" in ln)
     found = property_narrowings(
-        fn.fn_node, get_language_map("typescript"), start, start + 2, {"seen", "tc"}, _def_lines(fn)
+        FunctionSpans(fn.fn_node, get_language_map("typescript")),
+        start,
+        start + 2,
+        {"seen", "tc"},
+        _def_lines(fn),
     )
     # ``seen.has`` is a callee, not a property the guard tests.
     assert found == {"tc": guard}
@@ -228,6 +233,7 @@ function f(calls: Call[], xs: number[], seen: Set<string>) {
 )
 def test_which_property_tests_narrow_a_span_input(guard, body, rebind, refused):
     from repowise.core.analysis.health.complexity.languages import get_language_map
+    from repowise.core.analysis.health.dataflow.span import FunctionSpans
     from repowise.core.analysis.health.refactoring.extract_method import _def_lines
     from repowise.core.analysis.health.refactoring.narrowing import property_narrowings
     from repowise.core.ingestion.parser import _get_language
@@ -242,7 +248,11 @@ def test_which_property_tests_narrow_a_span_input(guard, body, rebind, refused):
     fn = res.functions[0]
     line = next(i for i, ln in enumerate(src.splitlines(), 1) if "seen.add" in ln)
     found = property_narrowings(
-        fn.fn_node, get_language_map("typescript"), line, line, {"tc", "xs", "seen"}, _def_lines(fn)
+        FunctionSpans(fn.fn_node, get_language_map("typescript")),
+        line,
+        line,
+        {"tc", "xs", "seen"},
+        _def_lines(fn),
     )
     assert bool(found) is refused
 
@@ -257,6 +267,47 @@ def _ts_function(src: str):
     if not res.functions:
         pytest.skip("tree-sitter language pack missing for typescript")
     return res.functions[0], src.splitlines()
+
+
+def test_a_line_span_finds_its_statements_in_the_block_it_cuts():
+    from repowise.core.analysis.health.complexity.languages import get_language_map
+    from repowise.core.analysis.health.dataflow.span import FunctionSpans
+
+    fn, _ = _ts_function("""\
+    function f(a: number) {
+      if (a) { b();
+        c(); }
+      d(); e();
+    }
+    """)
+    spans = FunctionSpans(fn.fn_node, get_language_map("typescript"))
+
+    def texts(start, end):
+        return [n.text.decode().split("\n")[0] for n in spans.statements(start, end)]
+
+    # Both blocks cut lines 2..3: the outer one wins.
+    assert texts(2, 3) == ["if (a) { b();"]
+    assert texts(2, 2) == ["b();"]
+    assert texts(3, 3) == ["c();"]
+    # Of the statements sharing a line, the first one ending there closes the span.
+    assert texts(4, 4) == ["d();"]
+    assert texts(1, 4) == texts(3, 4) == texts(9, 9) == []
+
+
+def test_filtering_the_spans_of_a_function_walks_its_blocks_once(monkeypatch):
+    from repowise.core.analysis.health.dataflow import span as span_module
+    from repowise.core.analysis.health.refactoring.extract_method import _writable_spans
+
+    fn, _ = _ts_function(
+        "function f(a: string | null, out: string[]) {\n"
+        "  if (a === null) return;\n" + "  out.push(a);\n" * 40 + "}\n"
+    )
+    walks = []
+    walk = span_module.all_blocks
+    monkeypatch.setattr(span_module, "all_blocks", lambda *a: walks.append(1) or walk(*a))
+    spans = [Extraction(n, n + 3, ("a", "out"), (), 0, 0) for n in range(3, 39)]
+    assert len(_writable_spans(fn, spans, "typescript", set())) == len(spans)
+    assert len(walks) == 1
 
 
 def test_an_if_or_assert_the_span_runs_under_narrows_a_plain_name():

@@ -230,7 +230,7 @@ class Kotlin:
         if info.kind != "interface" or "fun" not in info.mods:
             return None
         index.log.ask(info.asked)
-        held = [m for same in info.members.values() for m in same if "abstract" in m.decl.mods]
+        held = [m for _, same in info.members.each() for m in same if "abstract" in m.decl.mods]
         return held[0] if len(held) == 1 else None
 
     def unwrapped(self, t: Type) -> Type:

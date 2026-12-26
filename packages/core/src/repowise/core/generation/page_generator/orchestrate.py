@@ -229,7 +229,6 @@ class _GenerationRun:
         self.sel_api_paths: set[str] = set()
         self.sel_infra_paths: set[str] = set()
         self.sel_module_groups: list[Any] = []
-        self.sel_scc_groups: list[Any] = []
         self._flow_plans: list[Any] | None = None
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
@@ -406,7 +405,6 @@ class _GenerationRun:
                     betweenness=self.betweenness,
                     community=self.community,
                     community_info=community_info_map,
-                    sccs=list(self.sccs),
                     git_meta_map=self.git_meta_map,
                     config=self.config,
                     kg_file_scores=kg_scores or None,
@@ -426,7 +424,6 @@ class _GenerationRun:
         self.sel_api_paths = set(selection.api_contract_paths)
         self.sel_infra_paths = set(selection.infra_paths)
         self.sel_module_groups = list(selection.module_groups)
-        self.sel_scc_groups = list(selection.scc_groups)
 
         # One model call names every concept group. It runs here, after the
         # partition exists and before any page id is computed, because naming
@@ -608,7 +605,6 @@ class _GenerationRun:
             counts["api_contract"]
             + counts["symbol_spotlight"]
             + counts["file_page"]
-            + counts["scc_page"]
             + counts["module_page"]
             + int(self.selection.emit_repo_overview)
             + counts["infra_page"]
@@ -808,6 +804,7 @@ class _GenerationRun:
                                     embed_items.append(item)
                         return result
                     except Exception as exc:
+                        self.gen.failed_page_ids.append(page_id)
                         if self.job_system is not None and self.job_id is not None:
                             with timed(self.timings, "generation.checkpoint"):
                                 self.job_system.fail_page(self.job_id, page_id, str(exc))
@@ -942,11 +939,6 @@ class _GenerationRun:
 
         # Reads manifests over the checkout: not on the loop a server answers from.
         await asyncio.to_thread(getattr, self, "external_systems")
-
-        # Level 3 (scc_page).
-        with timed(self.timings, "generation.llm.build.level3"):
-            level3 = _levels.build_level3_coros(self)
-        all_pages.extend(await self.run_level(level3, 3))
 
         # Level 4 (module_page), in waves: a map page reads how the pages of
         # its parts open, so the parts are written first.
@@ -1125,7 +1117,7 @@ class _GenerationRun:
 # How each structurally-keyed type derives its identity. Member-keyed types
 # hash the files they cover; a layer is identified by its curated id, which is
 # minted once and does not move.
-_MEMBER_KEYED_PREFIX = {"module_page": "module", "scc_page": "scc"}
+_MEMBER_KEYED_PREFIX = {"module_page": "module"}
 
 
 def _stamp_structural_keys(pages: list[GeneratedPage]) -> None:

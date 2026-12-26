@@ -10,25 +10,16 @@ import type {
   DocDriftResponse,
 } from "@repowise-dev/types/doc-drift";
 
-// jsdom has no layout engine; the shared table's virtualization path reads one.
-class RO {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-vi.stubGlobal("ResizeObserver", RO);
-
-/**
- * The findings table stacks into a card list beside the real table and lets CSS
- * pick one. jsdom applies no CSS, so a cell matches in both; scope by caption.
- * One table per document, so the caption names which.
- */
-const TABLE = { name: /Documentation assertions in docs\/architecture\.md/i };
-const CLI_TABLE = { name: /Documentation assertions in docs\/cli\.md/i };
+/** One section per document, named by its path. */
+const TABLE = { name: "docs/architecture.md" };
+const CLI_TABLE = { name: "docs/cli.md" };
 /** The detail panel and the prompt modal are both dialogs; name tells them apart. */
-const PANEL = /docs\/architecture\.md:42/;
+const PANEL = /architecture\.md\s*:42/;
+/** The one filter. */
+const KIND = "Kind of reference";
 const PROMPT = /Documentation fix prompt/i;
 
+const COVERAGE = /covers only references the check can follow/;
 const BASIS =
   "Covers only references this detector can resolve; uncheckable ones are neither counted nor reported.";
 
@@ -125,16 +116,16 @@ describe("DocDriftView", () => {
     );
     renderView(<DocDriftView adapter={makeAdapter({ listFindings })} />);
 
-    const table = await screen.findByRole("table", TABLE);
-    expect(within(table).getAllByText("new")).toHaveLength(1);
-    expect(screen.getByText(/1 appeared in the last update/)).toBeTruthy();
+    const table = await screen.findByRole("region", TABLE);
+    expect(within(table).getAllByText(/\(new\)/)).toHaveLength(1);
+    expect(screen.getByText(/1 new since the last update/)).toBeTruthy();
   });
 
   it("leads with the count and names the documents to edit", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
 
-    const table = await screen.findByRole("table", TABLE);
-    expect(screen.getByRole("heading", { name: "docs/architecture.md" })).toBeTruthy();
+    const table = await screen.findByRole("region", TABLE);
+    expect(screen.getByRole("heading", { name: /architecture\.md$/ })).toBeTruthy();
     expect(within(table).getByText("src/auth.py")).toBeTruthy();
   });
 
@@ -142,7 +133,7 @@ describe("DocDriftView", () => {
     // Most references in a real tree are uncheckable; a bare figure claims a
     // coverage this detector does not have.
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    expect(await screen.findByText(new RegExp(BASIS.slice(0, 40)))).toBeTruthy();
+    expect(await screen.findByText(COVERAGE)).toBeTruthy();
   });
 
   it("refuses rather than reporting an unchecked repository as clean", async () => {
@@ -157,7 +148,7 @@ describe("DocDriftView", () => {
       await screen.findByText(/has not been checked yet/i),
     ).toBeTruthy();
     // The one thing it must not render: an empty table reading as a clean tree.
-    expect(screen.queryByRole("table", TABLE)).toBeNull();
+    expect(screen.queryByRole("region", TABLE)).toBeNull();
     expect(screen.queryByText(/No documentation drift found/i)).toBeNull();
   });
 
@@ -186,8 +177,8 @@ describe("DocDriftView", () => {
       .mockResolvedValue(response());
     renderView(<DocDriftView adapter={makeAdapter({ listFindings })} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Try again/i }));
-    expect(await screen.findByRole("table", TABLE)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("region", TABLE)).toBeTruthy();
   });
 
   it("does not offer a retry where retrying cannot change the answer", async () => {
@@ -198,8 +189,8 @@ describe("DocDriftView", () => {
     });
     renderView(<DocDriftView adapter={adapter} />);
 
-    await screen.findByText(/predates documentation drift/i);
-    expect(screen.queryByRole("button", { name: /Try again/i })).toBeNull();
+    await screen.findByText(/older than the documentation check/i);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("degrades rather than unmounting on a cause it does not know", async () => {
@@ -249,50 +240,45 @@ describe("DocDriftView", () => {
     });
     renderView(<DocDriftView adapter={adapter} />);
 
-    expect(await screen.findByText(/Showing 2 of 40 findings/i)).toBeTruthy();
+    expect(await screen.findByText(/Showing the first 2 of 40/i)).toBeTruthy();
   });
 
   it("narrows the summary with the rows, not just the rows", async () => {
-    const listFindings = vi.fn(async (opts?: { min_confidence?: number }) =>
-      opts?.min_confidence === 0.7
+    const listFindings = vi.fn(async (opts?: { kind?: string }) =>
+      opts?.kind === "path"
         ? response({
             findings: [FINDINGS[0]!],
             findings_emitted: 1,
-            summary: {
-              findings_total: 1,
-              documents: 1,
-              confidence: { high: 1, medium: 0, low: 0 },
-              by_kind: { path: 1 },
-              findings_basis: BASIS,
-            },
+            summary: { ...response().summary!, findings_total: 1, documents: 1, by_kind: { path: 1 } },
           })
         : response(),
     );
     renderView(<DocDriftView adapter={makeAdapter({ listFindings })} />);
 
-    await screen.findByRole("table", TABLE);
-    fireEvent.change(screen.getByLabelText(/Minimum confidence/i), {
-      target: { value: "0.7" },
-    });
+    await screen.findByRole("heading", { name: /^2 references in 2 documents do not match/ });
+    fireEvent.change(screen.getByLabelText(KIND), { target: { value: "path" } });
 
-    await waitFor(() =>
-      expect(listFindings).toHaveBeenCalledWith(
-        expect.objectContaining({ min_confidence: 0.7 }),
-      ),
-    );
+    expect(
+      await screen.findByRole("heading", { name: /^1 reference in 1 document does not match/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", CLI_TABLE)).toBeNull();
   });
 
   it("keeps the reference filter clearable after it is used", async () => {
     // A selected filter that erases its own alternatives is a dead end.
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    await screen.findByRole("table", TABLE);
+    await screen.findByRole("region", TABLE);
 
-    const select = screen.getByLabelText(/Reference class/i);
+    const select = screen.getByLabelText(KIND);
     fireEvent.change(select, { target: { value: "path" } });
 
     await waitFor(() => {
       const options = within(select as HTMLSelectElement).getAllByRole("option");
-      expect(options.length).toBeGreaterThan(1);
+      expect(options.map((o) => o.textContent)).toEqual([
+        "All kinds (2)",
+        "Headings (1)",
+        "Files (1)",
+      ]);
     });
   });
 
@@ -308,8 +294,8 @@ describe("DocDriftView", () => {
     });
     renderView(<DocDriftView adapter={adapter} />);
 
-    await screen.findByRole("table", TABLE);
-    expect(screen.queryByLabelText(/Reference class/i)).toBeNull();
+    await screen.findByRole("region", TABLE);
+    expect(screen.queryByLabelText(KIND)).toBeNull();
   });
 
   it("shows the failure rather than an empty list when the fetch fails", async () => {
@@ -347,7 +333,7 @@ describe("DocDriftView", () => {
     const navigate = vi.fn();
     renderView(<DocDriftView adapter={makeAdapter({ navigate })} />);
 
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     fireEvent.click(within(table).getByText("src/auth.py"));
 
     expect(await screen.findByRole("dialog", { name: PANEL })).toBeTruthy();
@@ -356,20 +342,22 @@ describe("DocDriftView", () => {
 
   it("shows the evidence the row has no room for", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     fireEvent.click(within(table).getByText("src/auth.py"));
 
     // The line as written, the heading trail and the resolver's trace all
     // arrive with every finding and were previously discarded.
     expect(await screen.findByText(/The resolver lives in src\/auth\.py\./)).toBeTruthy();
     expect(screen.getByText("Architecture > Resolvers")).toBeTruthy();
-    expect(screen.getByText(/resolution: no-candidate/)).toBeTruthy();
+    // The verdict slug is said in words.
+    expect(screen.getByText(/No file in the repository has this name/)).toBeTruthy();
+    expect(screen.queryByText(/no-candidate/)).toBeNull();
   });
 
   it("shows the likely replacement only when the engine found one", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    const table = await screen.findByRole("table", TABLE);
-    const cliTable = screen.getByRole("table", CLI_TABLE);
+    const table = await screen.findByRole("region", TABLE);
+    const cliTable = screen.getByRole("region", CLI_TABLE);
     fireEvent.click(within(table).getByText("src/auth.py"));
 
     const panel = await screen.findByRole("dialog", { name: PANEL });
@@ -377,24 +365,24 @@ describe("DocDriftView", () => {
     expect(within(panel).getByText("src/auth/")).toBeTruthy();
     expect(within(panel).getByText("Became a package")).toBeTruthy();
 
-    fireEvent.click(within(cliTable).getByText("docs/cli.md#usage"));
-    const other = await screen.findByRole("dialog", { name: /docs\/cli\.md:7/ });
+    fireEvent.click(within(cliTable).getByText("#usage"));
+    const other = await screen.findByRole("dialog", { name: /cli\.md\s*:7/ });
     expect(within(other).queryByText("Likely now")).toBeNull();
   });
 
   it("repeats what a finding does and does not claim where the action is", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     fireEvent.click(within(table).getByText("src/auth.py"));
 
     const panel = await screen.findByRole("dialog", { name: PANEL });
-    expect(within(panel).getByText(new RegExp(BASIS.slice(0, 40)))).toBeTruthy();
+    expect(within(panel).getByText(/not a proven mistake/)).toBeTruthy();
   });
 
   it("reaches the document from the panel, not from the row", async () => {
     const navigate = vi.fn();
     renderView(<DocDriftView adapter={makeAdapter({ navigate })} />);
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     fireEvent.click(within(table).getByText("src/auth.py"));
 
     fireEvent.click(await screen.findByRole("link", { name: /Open document/i }));
@@ -407,26 +395,25 @@ describe("DocDriftView", () => {
 
   it("hands one finding to an agent from its row", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
 
     fireEvent.click(
       within(table).getByRole("button", {
-        name: /Fix docs\/architecture\.md:42 with an agent/i,
+        name: "Fix docs/architecture.md:42 with AI",
       }),
     );
 
     expect(await screen.findByRole("dialog", { name: PROMPT })).toBeTruthy();
-    // Only one: the row button stops propagation, so the row's own click
-    // handler never runs and the detail panel stays shut.
+    // Only one: the detail panel stays shut.
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 
   it("builds a prompt naming the document as the thing to edit", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     fireEvent.click(
       within(table).getByRole("button", {
-        name: /Fix docs\/architecture\.md:42 with an agent/i,
+        name: "Fix docs/architecture.md:42 with AI",
       }),
     );
 
@@ -441,9 +428,9 @@ describe("DocDriftView", () => {
 
   it("can hand the whole slice over at once", async () => {
     renderView(<DocDriftView adapter={makeAdapter()} />);
-    await screen.findByRole("table", TABLE);
+    await screen.findByRole("region", TABLE);
 
-    fireEvent.click(screen.getByRole("button", { name: /Fix 2 with an agent/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Fix these with AI" }));
     const prompt = (await screen.findByRole("dialog", { name: PROMPT })).textContent ?? "";
     expect(prompt).toContain("docs/architecture.md:42");
     expect(prompt).toContain("docs/cli.md:7");
@@ -458,35 +445,16 @@ describe("DocDriftView", () => {
     });
     renderView(<DocDriftView adapter={adapter} />);
 
-    const table = await screen.findByRole("table", TABLE);
+    const table = await screen.findByRole("region", TABLE);
     const headings = screen
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.querySelector("[data-path]")?.getAttribute("data-path"));
     expect(headings).toEqual(["docs/architecture.md", "docs/cli.md"]);
-    expect(screen.getByText("2 findings")).toBeTruthy();
-    expect(screen.getByText("1 finding")).toBeTruthy();
-
-    const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getByText(/^line /).textContent)).toEqual([
-      "line 3",
-      "line 42",
+    const rows = within(table).getAllByRole("listitem");
+    expect(rows.map((r) => within(r).getByText(/^Line /).textContent?.trim())).toEqual([
+      "Line 3",
+      "Line 42",
     ]);
-  });
-
-  it("narrows to one document on the server when one is picked", async () => {
-    const listFindings = vi.fn(async () => response());
-    renderView(<DocDriftView adapter={makeAdapter({ listFindings })} />);
-    await screen.findByRole("table", TABLE);
-
-    fireEvent.change(screen.getByLabelText(/^Document$/), {
-      target: { value: "docs/cli.md" },
-    });
-
-    await waitFor(() =>
-      expect(listFindings).toHaveBeenCalledWith(
-        expect.objectContaining({ document: "docs/cli.md" }),
-      ),
-    );
   });
 
   it("opens narrowed to a deep-linked document", async () => {
@@ -498,49 +466,130 @@ describe("DocDriftView", () => {
       />,
     );
 
-    await screen.findByRole("table", CLI_TABLE);
+    await screen.findByRole("region", CLI_TABLE);
     expect(listFindings).toHaveBeenCalledWith(
       expect.objectContaining({ document: "docs/cli.md" }),
     );
     // Rows follow the selection even when a host's server ignores the filter.
-    expect(screen.queryByRole("table", TABLE)).toBeNull();
+    expect(screen.queryByRole("region", TABLE)).toBeNull();
   });
 
-  it("keeps the previous document's rows while the next one loads", async () => {
-    let release: (r: DocDriftResponse) => void = () => {};
+  it("offers the way back from one document", async () => {
     const listFindings = vi.fn(async (opts?: { document?: string }) => {
-      if (opts?.document === "docs/cli.md") {
-        return new Promise<DocDriftResponse>((resolve) => (release = resolve));
-      }
-      const findings = FINDINGS.filter(
-        (f) => !opts?.document || f.file_path === opts.document,
-      );
+      const findings = FINDINGS.filter((f) => !opts?.document || f.file_path === opts.document);
       return response({ findings, findings_emitted: findings.length });
     });
     renderView(
-      <DocDriftView
-        adapter={makeAdapter({ listFindings })}
-        initialDocument="docs/architecture.md"
-      />,
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="docs/cli.md" />,
     );
-    await screen.findByRole("table", TABLE);
-    await screen.findByRole("option", { name: "docs/cli.md" });
+    await screen.findByRole("region", CLI_TABLE);
 
-    fireEvent.change(screen.getByLabelText(/^Document$/), {
-      target: { value: "docs/cli.md" },
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await screen.findByRole("region", TABLE)).toBeTruthy();
+  });
+
+  it("does not call a repository clean when only the chosen document is", async () => {
+    const listFindings = vi.fn(async (opts?: { document?: string }) =>
+      opts?.document
+        ? response({
+            findings: [],
+            findings_emitted: 0,
+            summary: { ...response().summary!, findings_total: 0, documents: 0, by_kind: {} },
+          })
+        : response(),
+    );
+    renderView(
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="README.md" />,
+    );
+
+    expect(await screen.findByText("Nothing to fix here")).toBeTruthy();
+    expect(screen.getByText(COVERAGE)).toBeTruthy();
+    expect(screen.queryByText(/No documentation drift found/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await screen.findByRole("region", TABLE)).toBeTruthy();
+  });
+
+  it("says each finding as one sentence, with no score", async () => {
+    const base = FINDINGS[0]!;
+    const findings: DocDriftFinding[] = [
+      base,
+      { ...base, id: "l", line_number: 50, kind: "link", target: "docs/a.md" },
+      { ...base, id: "h", line_number: 51, kind: "anchor", target: "docs/b.md#%E4%B8%8D" },
+      { ...base, id: "c", line_number: 52, kind: "command", target: "make:build", raw: "make build" },
+      { ...base, id: "s", line_number: 53, kind: "symbol", target: "Old", raw: "Old" },
+      { ...base, id: "g", line_number: 54, confidence: 0.5, origin: "path_no_candidate_in_guide" },
+      { ...base, id: "w", line_number: 55, confidence: 0.5 },
+      { ...base, id: "u", line_number: 56, kind: "someday" },
+    ].map((f, i) => (i === 0 ? f : { ...f, suggestion: null }));
+    const adapter = makeAdapter({
+      listFindings: vi.fn(async () => response({ findings, findings_emitted: findings.length })),
     });
+    renderView(<DocDriftView adapter={adapter} />);
 
-    // Filtering A's rows to B client-side would flash the empty state.
-    await waitFor(() =>
-      expect(listFindings).toHaveBeenCalledWith(
-        expect.objectContaining({ document: "docs/cli.md" }),
-      ),
+    const rows = within(await screen.findByRole("region", TABLE)).getAllByRole("listitem");
+    expect(rows.map((r) => within(r).getAllByRole("button")[0]!.textContent)).toEqual([
+      "Line 42 names src/auth.py, which does not existLikely now src/auth/",
+      "Line 50 links to docs/a.md, which does not exist",
+      "Line 51 links to the heading #不, which docs/b.md does not have",
+      "Line 52 names the command make build, which does not exist",
+      "Line 53 names Old, which is no longer in the code",
+      "Line 54 names src/auth.py, which does not exist (may be an example)",
+      "Line 55 names src/auth.py, which does not exist (less certain)",
+      "Line 56 names src/auth.py, which could not be found",
+    ]);
+  });
+
+  it("keeps to one document on a host whose server answers for the repository", async () => {
+    const listFindings = vi.fn(async (opts?: { kind?: string }) => {
+      if (opts?.kind) return new Promise<DocDriftResponse>(() => {});
+      return response({
+        findings: [...FINDINGS, { ...FINDINGS[1]!, id: "f3", kind: "path", target: "x.py" }],
+        findings_emitted: 3,
+        summary: { ...response().summary!, findings_total: 900, documents: 40 },
+      });
+    });
+    renderView(
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="docs/cli.md" />,
     );
-    expect(screen.queryByText("No findings in this slice")).toBeNull();
-    expect(screen.getByRole("table", TABLE)).toBeTruthy();
 
-    release(response({ findings: [FINDINGS[1]!], findings_emitted: 1 }));
-    expect(await screen.findByRole("table", CLI_TABLE)).toBeTruthy();
-    expect(screen.queryByRole("table", TABLE)).toBeNull();
+    // Its count, not the repository's, and the cap still said.
+    await screen.findByRole("heading", { name: /^2 references in 1 document/ });
+    expect(screen.getByText(/Showing the first 3 of 900/)).toBeTruthy();
+
+    // While the next answer loads, other documents' rows must not appear.
+    fireEvent.change(screen.getByLabelText(KIND), { target: { value: "path" } });
+    await waitFor(() => expect(listFindings).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("region", CLI_TABLE)).toBeTruthy();
+    expect(screen.queryByRole("region", TABLE)).toBeNull();
+  });
+
+  it("says the list was cut when a document has nothing in it", async () => {
+    const listFindings = vi.fn(async () =>
+      response({ summary: { ...response().summary!, findings_total: 900 } }),
+    );
+    renderView(
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="README.md" />,
+    );
+    await screen.findByText("Nothing to fix here");
+    expect(screen.getByText(/Showing the first 2 of 900/)).toBeTruthy();
+  });
+
+  it("names the one place a command was looked up", async () => {
+    const command = (id: string, target: string, raw: string, line_number: number) => ({
+      ...FINDINGS[0]!, id, kind: "command", target, raw, line_number,
+    });
+    const findings = [
+      command("m", "make:build", "make build", 1),
+      command("n", "npm:build", "npm run build", 2),
+    ];
+    const adapter = makeAdapter({
+      listFindings: vi.fn(async () => response({ findings, findings_emitted: 2 })),
+    });
+    renderView(<DocDriftView adapter={adapter} />);
+
+    fireEvent.click(await screen.findByText("make build"));
+    expect(await screen.findByText("No Makefile has a target with this name.")).toBeTruthy();
+    fireEvent.click(screen.getAllByText("npm run build")[0]!);
+    expect(await screen.findByText("No package.json has a script with this name.")).toBeTruthy();
   });
 });

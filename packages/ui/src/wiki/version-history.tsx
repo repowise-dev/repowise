@@ -41,7 +41,7 @@ export function VersionHistory({
               setSelectedVersion(null);
               setShowDiff(false);
             }}
-            className="flex items-center gap-1.5 text-xs text-[var(--color-accent-primary)] hover:underline"
+            className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             <ArrowLeft className="h-3 w-3" />
             Back to versions
@@ -80,10 +80,11 @@ export function VersionHistory({
   }
 
   return (
-    <div className="border border-[var(--color-border-default)] rounded-lg overflow-hidden">
+    <div className="border-t border-[var(--color-border-default)]">
       <button
         onClick={() => setExpanded((e) => !e)}
-        className="flex items-center justify-between w-full px-4 py-2 bg-[var(--color-bg-elevated)] hover:bg-[var(--color-bg-elevated)]/80 transition-colors"
+        aria-expanded={expanded}
+        className="flex items-center justify-between w-full py-3 transition-opacity hover:opacity-80"
       >
         <div className="flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
@@ -106,10 +107,10 @@ export function VersionHistory({
           {/* Current version */}
           <div className="flex items-center justify-between px-4 py-2 bg-[var(--color-selection-wash)]">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-mono text-[var(--color-accent-primary)]">
+              <span className="text-xs font-mono text-[var(--color-text-primary)]">
                 v{currentVersion}
               </span>
-              <Badge variant="accent" className="text-[10px]">
+              <Badge variant="outline" className="text-[10px]">
                 current
               </Badge>
             </div>

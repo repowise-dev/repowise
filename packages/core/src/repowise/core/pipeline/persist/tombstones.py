@@ -519,6 +519,45 @@ async def mark_deferred_pages(
     return await _persist.mark_page_ids_stale(session, repo_id, ids)
 
 
+async def mark_pages_pending(
+    session: Any, repo_id: str, page_ids: Iterable[str] | None
+) -> list[str]:
+    """Mark the fresh pages among *page_ids* (None: all) stale while this run rewrites them.
+
+    Returns the ids it marked, for :func:`restore_pending_pages`.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    fresh = select(Page.id).where(Page.repository_id == repo_id, Page.freshness_status == "fresh")
+    if page_ids is None:
+        ids = list(await session.scalars(fresh))
+    else:
+        ids = list(await scalars_in(session, fresh, Page.id, page_ids))
+    await _persist.mark_page_ids_stale(session, repo_id, ids)
+    return ids
+
+
+async def restore_pending_pages(session: Any, repo_id: str, page_ids: Iterable[str]) -> None:
+    """Undo :func:`mark_pages_pending` for the pages the run did not rewrite after all."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import Page
+
+    ids = list(page_ids)
+    for i in range(0, len(ids), _STALE_ID_CHUNK):
+        await session.execute(
+            update(Page)
+            .where(
+                Page.repository_id == repo_id,
+                Page.id.in_(ids[i : i + _STALE_ID_CHUNK]),
+                Page.freshness_status == "stale",
+            )
+            .values(freshness_status="fresh")
+        )
+
+
 def _is_expired(metadata_json: str | None, updated_at: datetime | None, cutoff: datetime) -> bool:
     """A deleted file's tombstone older than *cutoff*. A rename's never expires.
 

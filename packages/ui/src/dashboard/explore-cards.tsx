@@ -25,7 +25,7 @@ export function KnowledgeGraphCard({ href }: KnowledgeGraphCardProps) {
       >
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-            <Waypoints className="h-4 w-4 text-[var(--color-accent-primary)]" />
+            <Waypoints className="h-4 w-4 text-[var(--color-text-secondary)]" />
             Knowledge Graph
           </span>
           <ArrowRight className="h-4 w-4 text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5" />
@@ -34,7 +34,7 @@ export function KnowledgeGraphCard({ href }: KnowledgeGraphCardProps) {
           A living map of this codebase: layers, communities, entry points, and
           the paths between them, rebuilt on every index.
         </p>
-        <p className="mt-3 text-xs font-medium text-[var(--color-accent-primary)]">
+        <p className="mt-3 text-xs font-medium text-[var(--color-text-primary)]">
           Explore the map
         </p>
       </a>
@@ -69,7 +69,7 @@ export function AskAnythingCard({
   return (
     <Card className="flex h-full flex-col p-4">
       <span className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-        <MessageCircleQuestion className="h-4 w-4 text-[var(--color-accent-primary)]" />
+        <MessageCircleQuestion className="h-4 w-4 text-[var(--color-text-secondary)]" />
         Ask this codebase
       </span>
       <p className="mt-3 text-sm text-[var(--color-text-secondary)]">

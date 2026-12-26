@@ -176,7 +176,7 @@ export function CouplingTable({
         >
           <Anchor
             href={linkForPath(path)}
-            className={cn(cls, "hover:text-[var(--color-accent-primary)] hover:underline")}
+            className={cn(cls, "hover:text-[var(--color-text-primary)] hover:underline")}
           >
             {prefix}
             {labelFor(path)}

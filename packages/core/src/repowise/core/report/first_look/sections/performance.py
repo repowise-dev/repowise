@@ -48,6 +48,8 @@ async def collect(ctx: FirstLookContext) -> Collected:
     _, production_total = await list_performance_opportunities(
         ctx.session, ctx.repository_id, contexts=frozenset({"production"}), limit=1
     )
+    # The Fix first item that stands for each cause, for its place in Do next.
+    fixes = {f.source.opportunity_id: f.id for f in ctx.facts.fix_first if f.kind == "perf_fix"}
     items = []
     for row in rows:
         details = detail_map(row)
@@ -91,6 +93,7 @@ async def collect(ctx: FirstLookContext) -> Collected:
                 fingerprint=fingerprint(row.biomarker_type, level, runtime, bucket, len(steps)),
                 origin=ctx.origin(path),
                 priority=shared_priority(row.queue_value, "medium", level, bucket),
+                place=ctx.fix_place(fixes.get(row.opportunity_id, "")),
                 members=(Member("performance", row.opportunity_id),),
             )
         )

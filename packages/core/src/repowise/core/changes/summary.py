@@ -136,6 +136,13 @@ def build_input(repo_root: Path | str, row: Any, facts: Any, origins: Mapping[st
 # -- the reply ------------------------------------------------------------------
 
 
+def plain_copy(text: str) -> str:
+    """Model text as every surface shows it: no em dashes (the model is told so,
+    and held to it), and no half of a surrogate pair, which UTF-8 cannot store."""
+    text = text.encode("utf-8", "replace").decode()
+    return text.strip().replace(" — ", ", ").replace("—", ", ")
+
+
 def read_reply(content: str) -> dict[str, str] | None:
     """The kept fields of a reply, or ``None`` when it is not the asked-for JSON.
 
@@ -152,8 +159,7 @@ def read_reply(content: str) -> dict[str, str] | None:
     for key in FIELDS:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
-            # No em dashes in any surface's copy; the model is told so, and held to it.
-            out[key] = value.strip().replace(" — ", ", ").replace("—", ", ")
+            out[key] = plain_copy(value)
     if not out.get("headline"):
         return None
     out["headline"] = out["headline"][:HEADLINE_CHARS]

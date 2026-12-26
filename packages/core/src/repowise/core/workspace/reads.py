@@ -13,6 +13,7 @@ of a link is always read as ``consumer_contract_id or contract_id``.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.workspace.cross_repo import MAX_EDGES, MAX_EDGES_PER_REPO_PAIR
@@ -31,7 +32,8 @@ __all__ = [
     "link_row",
     "list_co_changes",
     "list_contracts",
-    "unmatched_reason",
+    "unmatched_paths",
+    "unmatched_row",
 ]
 
 
@@ -182,13 +184,42 @@ def list_contracts(
     }
 
 
-def unmatched_reason(
-    diagnostics: dict | None, repo: str, file_path: str, contract_id: str
-) -> str | None:
-    """Why one consumer matched nothing, from the system graph's diagnostics.
+def unmatched_paths(
+    contracts: Iterable[dict], rows: Iterable[dict]
+) -> dict[tuple[str, str, str], str]:
+    """The paths of the HTTP calls in *rows* whose id lost the letter case of the code, keyed
+    by ``(repo, file_path, contract_id)``: a reader searches for what the code says."""
+    asked = {(u["repo"], u["file_path"], u["contract_id"]) for u in rows}
+    paths: dict[tuple[str, str, str], str] = {}
+    for c in contracts:
+        if c.get("contract_type") != "http" or c.get("role") != "consumer":
+            continue
+        key = (c["repo"], c["file_path"], c["contract_id"])
+        if key not in asked:
+            continue
+        path = c["contract_id"].split("::", 2)[2]
+        # The name is the client, the method and the URL as written: keep its path.
+        written = re.sub(r"\$\{[^{}]*\}", "{param}", c.get("symbol_name", "").partition(" ")[2])
+        written = re.sub(r"^(?:[A-Za-z][\w+.-]*:)?//[^/]*", "", written).partition("?")[0]
+        cased, at = [], 0
+        for segment in path.split("/"):
+            found = segment and re.compile(
+                rf"(?:^|(?<=/)){re.escape(segment)}(?![\w-])", re.IGNORECASE
+            ).search(written, at)
+            cased.append(found.group() if found else segment)
+            at = found.end() if found else at
+        if (as_written := "/".join(cased)) != path:
+            paths.setdefault(key, as_written)
+    return paths
 
-    The reasons live in ``system_graph.json``, not ``contracts.json``, keyed by
-    the same ``(repo, file_path, contract_id)`` triple. None when no graph is
+
+def unmatched_row(
+    diagnostics: dict | None, repo: str, file_path: str, contract_id: str
+) -> dict[str, Any]:
+    """What the system graph's diagnostics know of one consumer that matched nothing.
+
+    The rows live in ``system_graph.json``, not ``contracts.json``, keyed by
+    the same ``(repo, file_path, contract_id)`` triple. Empty when no graph is
     built or the consumer did match. A consumer served inside its own service
     is listed apart and reads ``internal_only``.
     """
@@ -203,8 +234,8 @@ def unmatched_reason(
             and u.get("file_path") == file_path
             and u.get("contract_id") == contract_id
         ):
-            return u.get("reason")
-    return None
+            return u
+    return {}
 
 
 def contract_detail(
@@ -216,7 +247,7 @@ def contract_detail(
     file_path: str,
     contract_id: str,
 ) -> dict[str, Any] | None:
-    """One contract with its schema, its links and its unmatched reason, or None.
+    """One contract with its schema, its links and why it is unmatched, or None.
 
     The triple is the shareable identity, not a primary key: one file may call
     the same endpoint from two lines, and the first row wins. The links are
@@ -253,15 +284,16 @@ def contract_detail(
             and lk.get("provider_file") == file_path
         ]
 
-    reason = None
+    unmatched: dict[str, Any] = {}
     if role == "consumer" and not own:
-        reason = unmatched_reason(diagnostics, repo, file_path, contract_id)
+        unmatched = unmatched_row(diagnostics, repo, file_path, contract_id)
 
     return {
         "contract": contract_row(match),
         "contract_schema": match.get("schema"),
         "links": [link_row(lk) for lk in own],
-        "unmatched_reason": reason,
+        "unmatched_reason": unmatched.get("reason"),
+        "missing_route": unmatched.get("missing_route"),
     }
 
 
@@ -402,6 +434,29 @@ def breaking_changes_view(
     }
 
 
+def changes_between_repos(report: dict, severity: str) -> tuple[int, list[str]]:
+    """How many contract changes of *severity* reach a consumer in another
+    repository, and those repositories. ``impacted_consumers`` decides who is
+    reached: a change nobody is known to consume asks for no work, and naming a
+    table alike is not consuming it. Nor does a pair of schemas that could not
+    be compared, which is no known change."""
+    hit = [
+        reached
+        for c in report.get("changes", [])
+        if c.get("severity") == severity
+        and c.get("kind") != "schema_comparison_uncertain"
+        and (
+            reached := {
+                ic.get("repo")
+                for ic in c.get("impacted_consumers", [])
+                if not ic.get("same_name")
+            }
+            - {c.get("provider_repo"), None, ""}
+        )
+    ]
+    return len(hit), sorted(set().union(*hit))
+
+
 def _node_repo(node_id: str) -> str:
     """Repo alias for a system-graph node id (``repo`` or ``repo::service``)."""
     return node_id.split("::", 1)[0]
@@ -430,6 +485,8 @@ def conformance_for_repo(report: dict | None, repo: str) -> dict[str, list]:
 
 def conformance_view(report: dict, *, repo: str | None = None) -> dict[str, Any]:
     """The conformance report, narrowed to findings that involve *repo*."""
+    from repowise.core.workspace.conformance import MATCHER_KEYS
+
     # A report written before cycle totals were recorded has no total_cycles;
     # the listed count beats a default of zero beside a non-empty list.
     total_cycles = report.get("total_cycles", len(report.get("cycles", [])))
@@ -457,4 +514,6 @@ def conformance_view(report: dict, *, repo: str | None = None) -> dict[str, Any]
             {_node_repo(v.get("source", "")) for v in violations}
             | {_node_repo(v.get("target", "")) for v in violations}
         ),
+        # Like the rules they are in, these belong to the workspace, not to one repo.
+        **{key: report[key] for key in (*MATCHER_KEYS, "pattern_changes") if key in report},
     }

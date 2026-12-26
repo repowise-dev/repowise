@@ -49,7 +49,7 @@ def _check(tests: list[str], detail: Mapping[str, Any]) -> str:
     if tests:
         return "run the tests named here"
     if _validation(detail).get("prerequisite"):
-        return "run the test you added before the edit (no existing test reaches this function)"
+        return "run the test you found or added before the edit"
     return "run the tests under Verify"
 
 

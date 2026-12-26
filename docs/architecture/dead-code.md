@@ -230,6 +230,62 @@ Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
 call. Never deletion-ready (`REVIEW_ONLY_KINDS`).
 
+A method is left out when something Repowise cannot see may run it:
+
+- a call the resolver [could not decide](language-support.md#open-calls) that fits it
+- an attribute whose reader may call it (a route, a test, a serializer hook),
+  or a type marked for COM, a mapper or a tool host
+- a base type or interface from outside the repository, for a non-private
+  instance method, and any override of a method that is not in the repository
+- its name in markup, in a string, in a config value, or handed over as a
+  delegate
+- a project that ships as a package, for a public or protected method
+- a used overload with as many parameters, since the two are easy to confuse
+- a documentation page that embeds a region of its file (`snippet: name`)
+- a Unity project or package, where the engine and the scenes call methods by name
+
+A file outside the index is searched in its first 4 MB. A name written only after
+that is not seen.
+
+A method whose type is handed to a library, or a public one that the docs show
+being called, is held at `0.30`, below the default floor. C# methods are never
+`safe_to_delete`.
+
+Graded on 96 findings in four public C# repositories the rule had not been tuned
+on: 48 of 48 at `0.80` were unused, and 47 of 48 at `0.65`.
+
+## Salesforce Apex
+
+Apex has no imports, so a class is reached by name. Triggers, test classes,
+`global` and `webservice` members, entry annotations (`@AuraEnabled`,
+`@InvocableMethod`, `@RemoteAction`, `@future`, `@RestResource` and the `@Http`
+methods) and platform interfaces (`Schedulable`, `Queueable`,
+`Database.Batchable` and the like) are roots. A class is live when a live Apex
+file names it, any case, or when markup, a flow, a custom metadata record or a
+project config does (Visualforce, Aura, LWC `@salesforce/apex` imports,
+`Type.forName` strings). Access grants and package manifests are not uses.
+
+Apex calls a method by its written name, so methods are judged by the same
+name search. A public method is an unused export when no live file, metadata or
+config writes its name outside its declaration and no resolved call reaches it.
+A private method is an unused internal when its own file never writes its name.
+A Visualforce `{!total}` counts as a use of `getTotal()`.
+
+These methods are never judged:
+
+- constructors, `override` and `abstract` members, interface methods, `equals`,
+  `hashCode` and `toString`
+- functions of an anonymous-Apex script, and members with `@TestVisible`
+- non-private methods of a class with a platform ancestor, which may implement
+  that contract
+- non-private methods of a Visualforce controller no markup in the repository
+  names, since its page lives elsewhere
+
+A name a test writes is a use, so a method only tests call is not reported. The
+methods of a class file nothing live reaches are left to the class's finding. A
+callback name built at run time (`continuationMethod`) is not seen. No Apex
+finding is deletion-ready.
+
 ## Unused internals and zombie packages
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
@@ -327,6 +383,20 @@ full `update` (whose health step comes first) and after an `error_event` run is
 stored. An index that runs no health step does not re-check the rows it
 writes until the next of those.
 
+### Languages no pass judges
+
+A language the registry marks `dead_code_exempt` (COBOL, whose programs a
+scheduler, a CICS region or a dynamic `CALL` can run) gets no file, export or
+private-symbol finding. Its production files are counted instead, never read as
+a zero. `get_dead_code` names them in its headline and in
+`summary.not_judged` (`{language: files}`), `repowise dead-code` prints the
+same line, and the assessment report gives them an `unresolved` item. A
+repository whose production code is all in such languages gets no finding count
+at all: the CLI table reads "not judged", the assessment's `dead-code` item is
+`unresolved` and the dashboard shows "Not judged" instead of the all-clear. A
+COBOL paragraph that nothing reaches is still judged from the program text, at
+`0.3`, below what the index stores.
+
 ## Rule lists the user page summarises
 
 These lists back the short forms in [layers/DEAD_CODE.md](../layers/DEAD_CODE.md).
@@ -381,6 +451,9 @@ The code decides. Read the named modules when a list here disagrees.
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a
   `dynamic_uses` edge from the JVM dynamic hints.
+- **Linter arguments.** Arguments of a linter, formatter or type checker in a
+  `package.json` script (`eslint src/`, `tsc`) do not make files reachable,
+  because those tools read files without loading them.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,

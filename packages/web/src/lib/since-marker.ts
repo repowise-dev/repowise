@@ -2,7 +2,7 @@
  * Where a reader last looked at a repository's changes, kept in this browser.
  *
  * The local app has no accounts, so the "since you looked" marker lives in
- * localStorage, one per repository. It is the briefing's `window.cursor`
+ * localStorage, one per repository (and one per workspace). It is the briefing's `window.cursor`
  * (how far the change store had got, by identity) with `window.until` (the
  * newest change shown, for display), stored as JSON. "Since last visit" then
  * asks for the changes stored after the cursor, whatever their merge time:
@@ -73,10 +73,26 @@ function readMarker(value: string | null | undefined): Marker | null {
  */
 function cursorTime(cursor: string | null): number | null {
   if (!cursor) return null;
+  const parts = workspaceCursor(cursor);
+  if (parts) {
+    const times = parts.flatMap((c) => cursorTime(c) ?? []);
+    return times.length ? Math.max(...times) : null;
+  }
   const stamp = cursor.split("~")[0];
   const fraction = /\.(\d+)/.exec(stamp)?.[1] ?? "";
   const ms = parsed(stamp.replace(/\.\d+/, ""));
   return ms == null ? null : ms * 1000 + Number(fraction.padEnd(6, "0").slice(0, 6));
+}
+
+/** A workspace's cursor holds one per repository, as base64url JSON; null for a repository's own. */
+function workspaceCursor(cursor: string): string[] | null {
+  if (!cursor.startsWith("eyJ")) return null;
+  try {
+    const each: unknown = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")));
+    return Object.values(each as object).filter((c): c is string => typeof c === "string" && !c.startsWith("eyJ"));
+  } catch {
+    return null;
+  }
 }
 
 /** The stored marker (opaque; pass it back to the helpers here), or null on a first visit or unreadable storage. */
@@ -198,4 +214,15 @@ export function markerDate(marker: string | null): string | null {
 /** The cursor to send as `after`, or undefined for a time-only marker. */
 export function afterParam(marker: string): string | undefined {
   return readMarker(marker)?.cursor ?? undefined;
+}
+
+/** What to ask a briefing for: null while a `since` window has no marker to start from. */
+export function sinceQuery(
+  kind: BriefingWindowKind,
+  marker: string | null,
+): { window: BriefingWindowKind; since?: string; after?: string } | null {
+  if (kind !== "since") return { window: kind };
+  if (!marker) return null;
+  const after = afterParam(marker);
+  return { window: kind, since: sinceParam(marker), ...(after ? { after } : {}) };
 }

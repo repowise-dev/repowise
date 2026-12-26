@@ -219,6 +219,7 @@ async def _collect(
             read_source=checkout.read,
             scope_groups=plan.groups if plan else None,
             project_dirs=plan.project_dirs if plan else None,
+            known_tests=checkout.tests[0],
         )
         return await _decide(session, repo_id, out, *decide)
 
@@ -229,12 +230,12 @@ async def _decide(session, repo_id: str, out: dict, change, checkout, config, pl
     ``ranked`` holds the selected tests in run order, then with *prioritize*
     every other test of the suite.
     """
-    from repowise.core.analysis.test_ranking import ordered, rank_change, suite
+    from repowise.core.analysis.test_ranking import ordered, rank_change
 
     if plan is None:
         return out
     selection = select(change, out, config, checkout, plan)
-    everything = suite(checkout.tracked, checkout.roots) if prioritize else None
+    everything = checkout.tests[0] if prioritize else None
     out["ranked"] = await rank_change(
         session, repo_id, change, out, selection, checkout.read, everything=everything
     )

@@ -85,14 +85,10 @@ feeds the health layer and [bug-fix history](BUG_HISTORY.md). The index-backed
 
 ### The diff-shape score
 
-The score is a plain logistic over change metrics: lines added and deleted
-(`la`, `ld`), files, directories and subsystems touched, the entropy of churn
-across files, and the author's prior commit count (`exp`). Lines count by where
-each file comes from: production, build and tooling lines in full, test lines at
-a quarter, and prose docs, lockfiles, generated, vendored, docs example and data
-lines not at all (`features.lines_set_aside` names what was left out). So a
-README rewrite or a lockfile bump ranks as the small change it is. Drivers are
-stated relative to the model's baseline commit, not to this repo
+The score comes from the size of the change, how widely it is spread and how many
+commits the author has made here before. Test lines count a quarter. Docs, lockfiles, generated and vendored lines do
+not count (`features.lines_set_aside` names what was left out), so a README
+rewrite ranks as the small change it is
 ([the model](../architecture/change-risk.md#the-model)).
 
 The absolute score is calibrated on single commits, so a squash-merged PR or a
@@ -243,21 +239,16 @@ rank without gating), and the GitLab template as the `repowise-risk` job when
 
 ## Accuracy and limits
 
-- The score is a diff-size statistic. Lines added carries a weight 7.6x the next
-  feature, and `la` alone reproduces the full score within 0.12-0.16 points on every
-  repo tried.
-- Against churn alone the score adds little: leave-one-repo-out AUC on 4,102 commits
-  across 7 repositories (AG-SZZ labels) is 0.772 for the model and 0.766 for churn
-  alone, and the 95% CI of the gap includes zero.
-- The score does not rank danger. On 47 within-repo pairs of a small dangerous change
-  and a large boring one, built so size alone scores 0, the score picks the dangerous
-  one in 0 of 47 and fix density in 46 of 47. This is a falsification test, not an
-  accuracy estimate.
-- `fix_history` has no AUC of its own: SZZ labels are size-biased, so it scores near
-  chance against them.
-- The fix classifier is keyword based. It misses conventions outside its list (Django's
-  `Fixed #N` is the notable one) and drops genuine fixes whose subject says `docs` or
-  `style`; where a project's convention falls outside it, `fix_history` reads low.
+- The score measures size. Lines added decide most of it, and it does little
+  better than counting changed lines.
+- The score does not rank danger. Given a small dangerous change and a large
+  boring one, it picks the large one. `fix_history` is the signal that points at
+  the dangerous one.
+- `fix_history` has no accuracy figure of its own, because the available bug
+  labels favour large commits.
+- Bug fixes are found by keywords in the commit subject. Conventions outside the
+  list are missed (Django's `Fixed #N`), and so are fixes whose subject says
+  `docs` or `style`. In such a project `fix_history` reads low.
 - Absolute scores skew high on ranges and squash merges: the scale is one commit. Use
   the percentile.
 

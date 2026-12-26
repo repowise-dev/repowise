@@ -92,3 +92,61 @@ async def test_deleted_rows_leave_before_the_percentiles_are_ranked(async_sessio
         .all()
     )
     assert {r.file_path: r.churn_percentile for r in stored} == {"m0.py": 0.0, "m1.py": 1.0}
+
+
+async def test_both_rankings_agree_on_every_rank_and_hotspot(async_session) -> None:
+    """An update ranks its fresh rows in Python and stores them ranked in SQL."""
+    from repowise.core.ingestion.git_indexer._constants import (
+        HOTSPOT_HIGH_COMMITS_90D as HIGH,
+    )
+    from repowise.core.ingestion.git_indexer._constants import (
+        HOTSPOT_MIN_COMMITS_90D as LOW,
+    )
+    from repowise.core.ingestion.git_indexer._constants import (
+        HOTSPOT_MIN_TEMPORAL_SCORE as SCORE,
+    )
+    from repowise.core.ingestion.git_indexer.enrich import compute_percentiles
+
+    ranks = (
+        "churn_percentile",
+        "is_hotspot",
+        "change_entropy_pct",
+        "co_change_scatter_pct",
+        "prior_defect_pct",
+    )
+    # Quiet files, then ones on and beside each hotspot floor, every value twice or more.
+    busy = [(SCORE, LOW - 1), (SCORE, LOW), (SCORE / 2, LOW), (SCORE / 2, HIGH), (SCORE, LOW)]
+    rows = [
+        {
+            "file_path": f"{'Zz' if i % 3 else 'a'}{i:02}.py",
+            "temporal_hotspot_score": score,
+            "commit_count_90d": commits,
+            "change_entropy": (i % 4) / 4,
+            "co_change_mass": float(i % 5),
+            "prior_defect_count": i % 3,
+            "history_only": i % 11 == 0,
+        }
+        for i, (score, commits) in enumerate([(0.0, 0)] * 24 + busy * 2)
+    ]
+    repo = await insert_repo(async_session)
+    await upsert_git_metadata_bulk(async_session, repo.id, [dict(r) for r in rows])
+    await recompute_git_percentiles(async_session, repo.id)
+    stored = (
+        (
+            await async_session.execute(
+                select(GitMetadata).where(GitMetadata.repository_id == repo.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    ranked = [{**r, "is_hotspot": False} for r in reversed(rows)]
+    compute_percentiles(ranked)
+
+    top = {r["is_hotspot"] for r in ranked if r["churn_percentile"] >= 0.75}
+    assert top == {True, False}, "the floors must decide some of the top quartile"
+    for name in ranks:
+        assert {r.file_path: getattr(r, name) for r in stored} == pytest.approx(
+            {r["file_path"]: r[name] for r in ranked}
+        ), name

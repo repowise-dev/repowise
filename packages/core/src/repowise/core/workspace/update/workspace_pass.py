@@ -252,7 +252,7 @@ async def _select_stale_repos(
 
 async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bool, str | None]:
     """Return ``(is_stale, current_head)`` for one workspace member."""
-    from ...repo_config import config_fingerprint
+    from ...repo_config import config_fingerprint, health_scores_outdated
 
     # Check staleness against stored commit in state.json
     state = read_repo_state(abs_path)
@@ -267,6 +267,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     if not is_stale and (
         config_state_missing
         or (stored_config_fp is not None and stored_config_fp != config_fingerprint(abs_path))
+        # Without a HEAD no state is written, so it would be stale on every pass.
+        or (current_head and health_scores_outdated(abs_path, state))
     ):
         is_stale = True
 
@@ -500,6 +502,7 @@ def _write_repo_state(
         )
 
         state["config_fingerprint"] = config_fingerprint(path)
+        # Also after a re-score that failed: one try, not one on every pass.
         state["config_dependency_fingerprints"] = config_dependency_fingerprints(
             path, config=load_repo_config(path)
         )

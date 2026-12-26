@@ -4,6 +4,7 @@ import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { FilePath } from "../shared/file-path";
 import { shortCount } from "./numbers";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface RecordLinks {
   fileHref?: ((path: string) => string) | undefined;
@@ -158,7 +159,9 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
       key: "cycle",
       title: "Largest static import cycle",
       primary: "Files that import each other in a loop",
-      sub: `${formatNumber(c.cycle_count)} static import cycle${c.cycle_count === 1 ? "" : "s"} in total`,
+      sub: `${formatNumber(c.cycle_count)} static import cycle${c.cycle_count === 1 ? "" : "s"} in total${
+        c.between_folders === undefined ? "" : `, ${formatNumber(c.between_folders)} between folders`
+      }`,
       ...count(c.files, "files"),
     });
   }
@@ -226,7 +229,7 @@ function RecordTableRow({ row, A }: { row: RecordRow; A: React.ElementType }) {
           {row.href ? (
             <A
               href={row.href}
-              className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-accent-primary)] hover:decoration-current focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+              className={`focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${INLINE_LINK}`}
             >
               {text}
             </A>

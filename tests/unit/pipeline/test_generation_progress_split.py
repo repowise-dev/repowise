@@ -90,7 +90,7 @@ def test_free_page_types_are_the_ones_that_cost_nothing() -> None:
     These render from a Jinja template with no provider call. If a type ever
     moves tier, this is the assertion that should fail first.
     """
-    assert {"file_page", "symbol_spotlight", "api_contract", "scc_page"} <= _FREE_PAGE_TYPES
+    assert {"file_page", "symbol_spotlight", "api_contract", "infra_page"} <= _FREE_PAGE_TYPES
     assert "module_page" not in _FREE_PAGE_TYPES
     assert "repo_overview" not in _FREE_PAGE_TYPES
     assert "onboarding" not in _FREE_PAGE_TYPES

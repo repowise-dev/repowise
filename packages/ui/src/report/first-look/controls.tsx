@@ -106,7 +106,7 @@ export function ShareMenu({
           <ChevronDown aria-hidden className="size-4" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="grid w-[260px] gap-0.5 rounded-xl bg-[var(--color-bg-surface)] p-1.5">
+      <PopoverContent align="end" className="grid w-[260px] gap-0.5 rounded-xl p-1.5">
         <MenuRow icon={<Link2 />} label={copy.copyLink} hint={copy.copyLinkHint} onSelect={pick("link")} />
         <MenuRow icon={<Bot />} label={copy.copyForAgent} hint={copy.copyForAgentHint} onSelect={pick("agent")} />
         <hr className="mx-0.5 my-1 border-[var(--color-border-default)]" />
@@ -211,7 +211,7 @@ export function MarkMenu({
           {copy.mark}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="grid w-[230px] rounded-xl bg-[var(--color-bg-surface)] p-1.5">
+      <PopoverContent align="end" className="grid w-[230px] rounded-xl p-1.5">
         {asking ? (
           <form
             className="grid gap-2 p-1.5"

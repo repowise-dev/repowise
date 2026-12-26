@@ -7,6 +7,7 @@ import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import { cn } from "@/lib/utils/cn";
 import type { PluginStep, SetupMsg, SetupRow, SetupTone } from "./setup-rows";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * Status dots from the palette's fixed jobs: green done, amber attention,
@@ -28,7 +29,7 @@ const REVEAL =
 
 /** The same quiet underlined toggle as "Show files". */
 const TOGGLE =
-  "text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px]";
+  `text-xs font-medium ${INLINE_LINK}`;
 
 /** A `SetupMsg` in the reader's locale; doctor text passes through as is. */
 export function useSetupText() {
@@ -75,7 +76,7 @@ export function SetupRowView({ row, action, children }: Props) {
     <div
       id={row.id}
       data-row={row.id}
-      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-accent-muted)] motion-safe:transition-colors motion-safe:duration-700"
+      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-selection-wash)] motion-safe:transition-colors motion-safe:duration-700"
     >
       {/* Rule ids as extra anchors, so `#sync_hook_missing` lands here too. */}
       {row.anchors?.map((rule) => (

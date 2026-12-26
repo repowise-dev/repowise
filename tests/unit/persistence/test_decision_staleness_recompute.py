@@ -360,3 +360,30 @@ async def test_stale_means_what_decision_health_counts(session):
     assert [d.id for d in stale] == ["d1"]
     assert [d.id for d in health["stale_decisions"]] == ["d1"]
     assert health["summary"]["stale"] == 1
+
+
+async def test_the_changed_files_match_the_score_latest_first(session):
+    """The names read off the stored score are the files the score counted."""
+    import json
+
+    from repowise.core.persistence.crud.decision_staleness import changed_scope_files
+
+    files = ["src/old.py", "src/week.py", "src/today.py", "src/gone.py", "tests/test_a.py"]
+    rec = await _add_decision(session, files=files, staleness=0.0)
+    # The record is 30 days old, so two tracked files moved since.
+    for path, days in (("src/old.py", 60), ("src/week.py", 7), ("src/today.py", 0),
+                       ("tests/test_a.py", 0)):
+        await _add_git_metadata(session, path, days_ago=days, commits=1)
+    await recompute_decision_staleness(session, _REPO_ID, {})
+    assert rec.staleness_score == pytest.approx(0.75)
+
+    found = await changed_scope_files(session, _REPO_ID, [rec])
+    assert found == {"d1": ["src/today.py", "src/week.py", "src/gone.py"]}
+
+    # Edited after it was scored: the files moved in did not change since.
+    rec.affected_files_json = json.dumps(["src/old.py", "src/week.py", "src/week.py"])
+    rec.staleness_score = 1.0
+    assert await changed_scope_files(session, _REPO_ID, [rec]) == {"d1": ["src/week.py"]}
+
+    rec.source = "conventions"  # scored by its own share, not by commits
+    assert await changed_scope_files(session, _REPO_ID, [rec]) == {}

@@ -16,6 +16,7 @@ import {
   siblingFixLabel,
 } from "../presentation";
 import { Field, Section } from "./layout";
+import { ACTION_LINK, INLINE_LINK } from "../../../shared/link-styles";
 
 /** The fix itself: where it goes, what it buys, the code it changes, and the
  *  other causes on the same lines. */
@@ -144,7 +145,7 @@ export function MapLink({
   return (
     <a
       href={href}
-      className="inline-block rounded text-sm font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className={`inline-block rounded text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
     >
       Show this cause on the map
     </a>
@@ -169,7 +170,7 @@ function SiblingLink({
     <button
       type="button"
       onClick={() => onSelect(sibling.opportunity_id)}
-      className="rounded font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className={`rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
     >
       {label}
     </button>

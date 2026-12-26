@@ -201,7 +201,7 @@ async def test_update_records_skipped_files_as_degraded(tmp_path: Path, monkeypa
     async def no_write(ctx) -> None:
         return None
 
-    monkeypatch.setattr(persist_index, "_write", no_write)
+    monkeypatch.setattr(persist_index, "write_index", no_write)
     builder = SimpleNamespace(resolve_failures=[("calls", "bad.py", "KeyError")])
     degraded: list[str] = []
     await persist_index.persist_incremental_index(

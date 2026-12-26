@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { createTranslator } from "next-intl";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { NextIntlClientProvider, createTranslator } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "@/lib/api/client";
 import messages from "../../../messages/en.json";
@@ -9,6 +9,7 @@ import type { WorkspaceWelcomeFacts } from "@/components/welcome/workspace-welco
 const mocks = vi.hoisted(() => ({
   getWorkspace: vi.fn(),
   getWorkspaceCoChanges: vi.fn(),
+  getWorkspaceBriefing: vi.fn(),
   getWorkspaceActions: vi.fn(),
   listJobs: vi.fn(),
   welcome: vi.fn(),
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/api/workspace", () => ({
   getWorkspace: mocks.getWorkspace,
   getWorkspaceCoChanges: mocks.getWorkspaceCoChanges,
+  getWorkspaceBriefing: mocks.getWorkspaceBriefing,
 }));
 vi.mock("@/lib/api/actions", () => ({ getWorkspaceActions: mocks.getWorkspaceActions }));
 vi.mock("@/lib/api/jobs", () => ({ listJobs: mocks.listJobs }));
@@ -36,10 +38,21 @@ vi.mock("@/components/welcome/workspace-welcome", () => ({
     return null;
   },
 }));
-vi.mock("./sync-buttons", () => ({ SyncButton: () => null, RemoveWorkspaceRepoButton: () => null }));
+vi.mock("./sync-buttons", () => ({
+  SyncButton: ({ label }: { label: string }) => <button>{label}</button>,
+  RemoveWorkspaceRepoButton: () => <button>Remove</button>,
+}));
 vi.mock("./workspace-next-actions-panel", () => ({ WorkspaceNextActionsPanel: () => null }));
 
 import WorkspaceDashboardPage from "./page";
+
+async function show() {
+  return render(
+    <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+      {await WorkspaceDashboardPage()}
+    </NextIntlClientProvider>,
+  );
+}
 
 function repo(alias: string) {
   return {
@@ -61,6 +74,7 @@ afterEach(cleanup);
 beforeEach(() => {
   mocks.getWorkspaceCoChanges.mockResolvedValue(null);
   mocks.getWorkspaceActions.mockResolvedValue(null);
+  mocks.getWorkspaceBriefing.mockRejectedValue(new ApiClientError(404, "no route"));
   mocks.listJobs.mockResolvedValue([]);
 });
 
@@ -70,7 +84,7 @@ describe("the workspace page", () => {
       workspace_name: "estate",
       repos: [repo("zeta"), repo("alpha")],
     });
-    render(await WorkspaceDashboardPage());
+    await show();
     const facts = mocks.welcome.mock.calls.at(-1)?.[0] as WorkspaceWelcomeFacts;
     expect(facts.lowest?.name).toBe("zeta");
   });
@@ -85,23 +99,21 @@ describe("the workspace page", () => {
 
   it("says a loaded workspace with no repositories has none yet", async () => {
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [] });
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText("No repositories added yet")).toBeTruthy();
   });
 
   it("says recommendations failed to load rather than leaving the section out", async () => {
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
     mocks.getWorkspaceActions.mockRejectedValue(new ApiClientError(500, "boom"));
-    mocks.getWorkspaceCoChanges.mockRejectedValue(new ApiClientError(500, "boom"));
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText("Couldn't load recommendations.")).toBeTruthy();
-    expect(screen.getByText("Couldn't load co-changes.")).toBeTruthy();
   });
 
   it("leaves a section out when the server is too old to serve it", async () => {
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
     mocks.getWorkspaceActions.mockRejectedValue(new ApiClientError(404, "no route"));
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -110,7 +122,7 @@ describe("the workspace page", () => {
       workspace_name: "estate",
       repos: [{ ...repo("a"), index_behind: true }, { ...repo("b"), index_behind: false }],
     });
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText(/1 index is behind its checkout \(a\)/)).toBeTruthy();
     expect(screen.getByText("Index behind HEAD")).toBeTruthy();
     expect(screen.getByText(/· 1 index behind its checkout$/)).toBeTruthy();
@@ -118,46 +130,54 @@ describe("the workspace page", () => {
 
     // Not compared: indexed, but never called current, and no alarm either.
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
-    render(await WorkspaceDashboardPage());
-    expect(screen.getByText("Workspace · 1 repository · 1 file · all indexed")).toBeTruthy();
-    expect(screen.queryByRole("status")).toBeNull();
+    await show();
+    expect(screen.getByText("1 repository · 1 file · all indexed")).toBeTruthy();
     cleanup();
 
     mocks.getWorkspace.mockResolvedValue({
       workspace_name: "estate",
       repos: [{ ...repo("a"), index_behind: false }],
     });
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText(/· all indexed and current$/)).toBeTruthy();
   });
 
-  it("opens in triage order: status, figures, Do next, repositories, connections, details", async () => {
+  it("reads in order, with the root path behind a click", async () => {
     mocks.getWorkspace.mockResolvedValue({
       workspace_name: "estate",
       workspace_root: "/home/me/estate",
       repos: [repo("a")],
-      contract_summary: { total_contracts: 4, total_links: 2, by_type: { http: 4 } },
     });
-    mocks.getWorkspaceCoChanges.mockResolvedValue({ co_changes: [], total: 0, total_mined: 0 });
-    const { container } = render(await WorkspaceDashboardPage());
-    const headings = [...container.querySelectorAll("h2")].map((h) => h.textContent);
-    expect(headings).toEqual(["Repositories", "Connections", "Workspace details"]);
-    // The root path is there, behind a deliberate click.
-    expect(container.querySelector("details summary")?.textContent).toBe(
-      "Show the workspace root path",
-    );
+    const { container } = await show();
+    const headings = [...container.querySelectorAll("h1, h2")].map((h) => h.textContent);
+    expect(headings).toEqual(["estate", "What changed", "Repositories"]);
+    expect(container.querySelector("details summary")?.textContent).toBe("Show the workspace root path");
   });
 
-  it("counts only links between repositories where it says so", async () => {
+  it("offers a row's own button only where something needs doing", async () => {
     mocks.getWorkspace.mockResolvedValue({
       workspace_name: "estate",
-      repos: [repo("a")],
-      contract_summary: { total_contracts: 40, total_links: 23, links_between_repos: 1, by_type: { http: 40 } },
+      repos: [{ ...repo("a"), index_behind: false }, { ...repo("b"), index_behind: true }],
     });
-    mocks.getWorkspaceCoChanges.mockResolvedValue({ co_changes: [], total: 0, total_mined: 0 });
-    render(await WorkspaceDashboardPage());
-    expect(screen.getByText(/1 link matches a provider in one repository to a consumer in another/)).toBeTruthy();
-    expect(screen.queryByText(/23/)).toBeNull();
+    await show();
+    const section = screen.getByRole("heading", { name: "Repositories" }).closest("section")!;
+    expect(within(section).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sync workspace", "Sync now"]);
+  });
+
+  it("gives a repository's size in place of a purpose only when no model wrote its overview", async () => {
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      repos: [
+        { ...repo("a"), file_count: 41, top_language: "go", overview_written: false },
+        { ...repo("b"), file_count: 7, top_language: "unknown", overview_written: false },
+        { ...repo("c"), file_count: 9, top_language: "go", overview_written: true },
+        { ...repo("d"), file_count: 8, top_language: "go", overview_written: null },
+      ],
+    });
+    await show();
+    expect(screen.getByText("41 files, main language Go")).toBeTruthy();
+    expect(screen.getByText("7 files")).toBeTruthy();
+    expect(screen.queryByText(/^[89] files/)).toBeNull();
   });
 
   it("still counts an index whose re-sync failed as indexed", async () => {
@@ -168,7 +188,7 @@ describe("the workspace page", () => {
     mocks.listJobs.mockResolvedValue([
       { id: "j", repository_id: "a", status: "failed", error_message: "boom" },
     ]);
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText(/· all indexed and current$/)).toBeTruthy();
   });
 
@@ -177,7 +197,7 @@ describe("the workspace page", () => {
     mocks.listJobs.mockResolvedValue([
       { id: "j", repository_id: "a", status: "failed", error_message: "out of memory" },
     ]);
-    render(await WorkspaceDashboardPage());
+    await show();
     expect(screen.getByText("Index failed")).toBeTruthy();
     expect(screen.getByText(/The last index failed: out of memory/)).toBeTruthy();
   });

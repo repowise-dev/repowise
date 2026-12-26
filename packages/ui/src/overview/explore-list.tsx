@@ -1,4 +1,5 @@
 import * as React from "react";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface ExploreEntry {
   key: string;
@@ -41,12 +42,11 @@ export function ExploreList({
             className="group flex flex-col gap-0.5 py-2.5 text-xs no-underline transition-colors hover:bg-[var(--color-bg-elevated)] sm:flex-row sm:items-baseline sm:gap-4"
           >
             <span className="flex shrink-0 items-center gap-2 sm:w-44">
-              {/* The label carries the accent at rest, not only on hover. A row
-                  whose only affordance is a hover state reads as a table, and
-                  on touch there is no hover at all — the whole list would look
-                  like static data. Accent is this system's link colour, so this
-                  is the convention rather than an exception to it. */}
-              <span className="font-medium text-[var(--color-accent-primary)] group-hover:underline">
+              {/* The label is underlined at rest, not only on hover. A row whose
+                  only affordance is a hover state reads as a table, and on
+                  touch there is no hover at all: the whole list would look
+                  like static data. */}
+              <span className={`font-medium ${INLINE_LINK}`}>
                 {e.label}
               </span>
               {e.tag && (
@@ -60,7 +60,7 @@ export function ExploreList({
             </span>
             <span
               aria-hidden
-              className="hidden shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent-primary)] sm:block"
+              className="hidden shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-text-primary)] sm:block"
             >
               →
             </span>

@@ -9,6 +9,7 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
+from .loaders import rank_fresh_git_rows
 
 
 def _with_macro_reparsed(
@@ -628,12 +629,11 @@ def _traverse_repo(
     include_nested_repos: bool,
     timings: PhaseTimings | None,
 ) -> tuple[Any, list[Any], Any, list[str]]:
-    """Walk once, build file metadata in parallel, and derive repo structure.
+    """Walk once, build file metadata, and derive repo structure.
 
     Also returns every walked path, indexed or not, relative to the repo.
     """
     import os
-    from concurrent.futures import ThreadPoolExecutor
 
     from repowise.core.ingestion import FileTraverser
 
@@ -645,10 +645,7 @@ def _traverse_repo(
     )
     with timed(timings, "rebuild.traverse"):
         all_paths = list(traverser._walk())
-        workers = min(32, max(4, (os.cpu_count() or 4) * 2))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            maybe_infos = list(pool.map(traverser._build_file_info, all_paths))
-        file_infos = [file_info for file_info in maybe_infos if file_info is not None]
+        file_infos = [info for info in traverser.describe(all_paths) if info is not None]
         repo_structure = traverser.get_repo_structure(file_infos)
     # ``_walk`` joins every path onto the root, so slicing the root off is
     # ``relative_to`` without building a Path per walked file.
@@ -1102,6 +1099,16 @@ async def _index_changed_git_files(
         timings=timings,
     )
     git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
+    with timed(timings, "rebuild.git.ranks"):
+        try:
+            await rank_fresh_git_rows(
+                git_indexer.repo_path,
+                git_meta_map,
+                {} if idle_decay_sink is None else idle_decay_sink,
+                file_diffs,
+            )
+        except Exception as exc:  # the rows are good without a rank, and persist ranks them
+            log(f"[yellow]Changed files scored without their hotspot rank: {exc}[/yellow]")
     label_co_change_structure(graph_builder, git_meta_map)
     if idle_decay_sink:
         # Idle rows carry the same column and are persisted on their own path.

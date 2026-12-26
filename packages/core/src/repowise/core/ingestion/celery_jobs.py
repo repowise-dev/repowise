@@ -30,10 +30,10 @@ from .resolved_call import ResolvedCall
 __all__ = ["CeleryTasks", "celery_names", "starts_a_task", "task_uses", "uses_a_task_method"]
 
 #: Methods of a task that start it.
-_START_METHODS = frozenset({"delay", "apply_async"})
+START_METHODS = frozenset({"delay", "apply_async"})
 #: Methods that only name it, for a schedule or a chain another call starts.
 _SIGNATURE_METHODS = frozenset({"s", "si"})
-_TASK_METHODS = _START_METHODS | _SIGNATURE_METHODS
+_TASK_METHODS = START_METHODS | _SIGNATURE_METHODS
 
 _Kind = Literal["class", "app", "builder", "decorator"]
 #: What the ``celery`` package holds under these names, its older modules included.
@@ -189,7 +189,7 @@ def task_uses(tree: ast.Module, calls: list[CallSite]) -> list[CallSite]:
 
 
 def starts_a_task(call: CallSite) -> bool:
-    return call.target_name in _START_METHODS
+    return call.target_name in START_METHODS
 
 
 class _Scope:

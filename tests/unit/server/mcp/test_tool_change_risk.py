@@ -927,7 +927,7 @@ def test_the_patch_coverage_action_joins_the_directive(monkeypatch):
     )
 
 
-def test_a_degraded_selection_asks_for_every_test_with_its_summary(monkeypatch):
+def test_a_degraded_selection_asks_for_every_test_beside_its_summary(monkeypatch):
     def _broken(_path):
         raise RuntimeError("no comparison")
 
@@ -945,7 +945,10 @@ def test_a_degraded_selection_asks_for_every_test_with_its_summary(monkeypatch):
     }
 
     tool._attach_health(payload, delta, None, expand=False)
-    assert f"Run every test: {summary}" in payload["directive"]["next_actions"]
+    assert payload["directive"]["next_actions"] == [
+        "Run impacted_tests.tests_to_run first, then every other test, here or in CI."
+    ]
+    assert payload["impacted_tests"]["summary"] == summary
 
 
 def _full_patch(freshness: str, *, gate: str = "not_set", measured: int = 0) -> dict:

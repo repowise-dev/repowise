@@ -29,9 +29,12 @@ removed or weakened, and are therefore the evidence it works, are:
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from repowise.core.persistence.crud._shared import _SHARED_SET_ROWS
 from repowise.core.persistence.crud.graph import (
     _CENTRALITY_ATOL,
     batch_upsert_graph_node_membership,
@@ -286,6 +289,81 @@ async def test_a_loaded_row_reads_the_rewritten_values(async_session):
     assert held_other.community_id == 1, "the same key in another repo was not written"
     await async_session.commit()
     assert (await _nodes(async_session, repo.id))["a.py"]["community_id"] == 3
+
+
+@contextmanager
+def _node_updates(session) -> Iterator[list[str]]:
+    """The columns part of every UPDATE of ``graph_nodes`` run inside."""
+    statements: list[str] = []
+
+    def listener(conn, cursor, statement, *rest):
+        if statement.startswith("UPDATE graph_nodes"):
+            statements.append(statement.partition(" WHERE ")[0])
+
+    engine = session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+
+
+async def test_a_moved_score_rewrites_no_other_column(async_session):
+    """SQLite rewrites each index holding a column the statement names, moved or not."""
+    repo = await insert_repo(async_session)
+    names = [f"m.py::f{i}" for i in range(_SHARED_SET_ROWS + 1)]
+    await batch_upsert_graph_nodes(async_session, repo.id, [symbol_node(n) for n in names])
+    await async_session.commit()
+
+    moved = [symbol_node(n, pagerank=0.02) for n in names]
+    moved[-1]["community_id"] = 7  # the only row that moved these two columns
+    with _node_updates(async_session) as statements:
+        await batch_upsert_graph_nodes(async_session, repo.id, moved)
+
+    assert "UPDATE graph_nodes SET pagerank=?" in statements
+    assert len(statements) == 2, "the rows in common, then the one apart"
+    nodes = await _nodes(async_session, repo.id)
+    assert {nodes[n]["pagerank"] for n in names} == {0.02}
+    assert [n for n in names if nodes[n]["community_id"] == 7] == [names[-1]]
+
+
+async def test_a_drift_below_the_tolerance_is_neither_written_nor_shown(async_session):
+    """Beside a moved column, for a set of columns many rows share and for a rare one."""
+    repo = await insert_repo(async_session)
+    names = [f"m.py::f{i}" for i in range(_SHARED_SET_ROWS + 1)]
+    await batch_upsert_graph_nodes(async_session, repo.id, [symbol_node(n) for n in names])
+    await async_session.commit()
+    held = (await async_session.execute(select(GraphNode))).scalars().all()
+
+    drifted = 0.01 + _CENTRALITY_ATOL / 2
+    moved = [symbol_node(n, community_id=3, pagerank=drifted) for n in names]
+    moved[-1]["symbol_count"] = 5
+    await batch_upsert_graph_nodes(async_session, repo.id, moved)
+
+    assert {(n.community_id, n.pagerank) for n in held} == {(3, 0.01)}
+    await async_session.commit()
+    nodes = await _nodes(async_session, repo.id)
+    assert {nodes[n]["pagerank"] for n in names} == {0.01}
+
+
+async def test_rare_sets_of_moved_columns_share_one_statement(async_session):
+    repo = await insert_repo(async_session)
+    await batch_upsert_graph_nodes(
+        async_session, repo.id, [symbol_node(n) for n in ("a::f", "b::f")]
+    )
+    await async_session.commit()
+
+    with _node_updates(async_session) as statements:
+        await batch_upsert_graph_nodes(
+            async_session,
+            repo.id,
+            [symbol_node("a::f", pagerank=0.02), symbol_node("b::f", community_id=7)],
+        )
+
+    assert len(statements) == 1
+    nodes = await _nodes(async_session, repo.id)
+    assert nodes["a::f"]["pagerank"] == 0.02
+    assert nodes["b::f"]["community_id"] == 7
 
 
 async def test_a_large_mixed_change_set_lands_every_row(async_session):

@@ -16,14 +16,14 @@ from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core import stats_highlights as sh
-from repowise.core.persistence import crud
+from repowise.core.ingestion.cycles import between_folders
+from repowise.core.persistence import crud, get_scc_members
 from repowise.core.persistence.models import (
     GitCommit,
     GitFunctionBlame,
     GitMetadata,
     GraphMetric,
     GraphNode,
-    GraphNodeMembership,
     HealthFileMetric,
     WikiSymbol,
 )
@@ -46,20 +46,15 @@ async def _rows(session: AsyncSession, stmt: Any) -> list[Any]:
 
 
 async def _largest_cycle(session: AsyncSession, repo_id: str) -> dict[str, Any] | None:
-    """Largest import cycle, off the materialized SCC membership rows."""
-    sizes = (
-        await session.execute(
-            select(func.count())
-            .where(
-                GraphNodeMembership.repository_id == repo_id,
-                GraphNodeMembership.scc_size > 1,
-            )
-            .group_by(GraphNodeMembership.scc_id)
-        )
-    ).all()
-    if not sizes:
+    """Largest import cycle, how many there are, and how many run between folders."""
+    cycles = (await get_scc_members(session, repo_id)).values()
+    if not cycles:
         return None
-    return {"files": max(int(n) for (n,) in sizes), "cycle_count": len(sizes)}
+    return {
+        "files": max(map(len, cycles)),
+        "cycle_count": len(cycles),
+        "between_folders": sum(map(between_folders, cycles)),
+    }
 
 
 async def _most_central(session: AsyncSession, repo_id: str) -> dict[str, Any] | None:

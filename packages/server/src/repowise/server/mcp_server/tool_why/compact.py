@@ -5,16 +5,19 @@ commits, counts of suppressed lanes and the call that restores them. Agents act
 on the top rationale comment or the commit that names the change, and almost
 never on the rest, so the delivered form keeps those and one call for more.
 
+With a decision, the rules and their cards stay whole and only the cards'
+file history leaves, as in path mode: ``include=["history"]`` asks for it.
+
 A post-enforce hook, so only the MCP surface is compacted: ``repowise why``
 calls the tool directly and keeps its ``--full`` view.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from typing import Any
 
+from repowise.core.analysis.next_call import render_call
 from repowise.server.mcp_server._budget import register_post_enforce
 from repowise.server.mcp_server._why_relevance import (
     question_terms,
@@ -24,6 +27,7 @@ from repowise.server.mcp_server._why_relevance import (
 )
 from repowise.server.mcp_server.tool_why.basis import _stamp_answer_basis
 from repowise.server.mcp_server.tool_why.commit_bodies import keep_one_excerpt
+from repowise.server.mcp_server.tool_why.reference import _reference_coordinates
 
 #: Rationale comments kept, in the order the tool ranked them.
 RATIONALE_KEPT = 3
@@ -55,17 +59,19 @@ def compact_unanswered(result: dict[str, Any], call: Mapping[str, Any]) -> None:
         return
     # A search reply names its evidence or says it found none; the redirect adds nothing.
     result.pop("try_instead", None)
+    if "history" in (call.get("include") or []):
+        return
     targets = _targets(result, call)
     if _has_decision_rows(result):
-        _fold_recalls(result, targets)
+        _drop_history(result, call, targets)
+        _fold_recalls(result, targets, call)
         keep_one_excerpt(result)
         return
     rationale = [_rationale_row(r) for r in (result.get("code_rationale") or [])[:RATIONALE_KEPT]]
-    query = str(result.get("query") or call.get("query") or "")
-    commits = _key_commits(result, query, fill=bool(rationale))
+    commits = _key_commits(result, _query(result, call), fill=bool(rationale))
     for key in (*_DROPPED, "code_rationale", "key_commits"):
         result.pop(key, None)
-    _serve(result, rationale, commits, targets or _rationale_paths(rationale))
+    _serve(result, rationale, commits, targets or _rationale_paths(rationale), call)
     _stamp_answer_basis(result)
     if "_meta" in result:
         result["_meta"] = result.pop("_meta")  # Evidence first.
@@ -77,18 +83,40 @@ def _targets(result: dict[str, Any], call: Mapping[str, Any]) -> list[str]:
     return list(call.get("targets") or []) or named
 
 
-def _fold_recalls(result: dict[str, Any], targets: list[str]) -> None:
+def _drop_history(result: dict[str, Any], call: Mapping[str, Any], targets: list[str]) -> None:
+    """Take each card's file history off, keeping the commits the question's words score."""
+    cards = _cards(result)
+    if not any("origin" in card for card in cards):
+        return
+    shown = {_sha_key(row) for row in _archaeology(result)}
+    commits = _key_commits(result, _query(result, call), fill=True, shown=shown)
+    for card in cards:
+        card.pop("origin", None)
+    if commits:
+        result["key_commits"] = commits
+    result["more"] = _more(targets or list(result["target_context"]), call)
+
+
+def _query(result: dict[str, Any], call: Mapping[str, Any]) -> str:
+    return str(result.get("query") or call.get("query") or "")
+
+
+def _fold_recalls(result: dict[str, Any], targets: list[str], call: Mapping[str, Any]) -> None:
     """Replace several per-lane recalls with one ``more`` line.
 
     One recall is shorter than the line that would replace it, so it stays.
     """
     if targets and _count_recalls(result) > 1:
         _strip_recalls(result)
-        result["more"] = _more(targets)
+        result["more"] = _more(targets, call)
 
 
 def _serve(
-    result: dict[str, Any], rationale: list[Any], commits: list[dict], paths: list[str]
+    result: dict[str, Any],
+    rationale: list[Any],
+    commits: list[dict],
+    paths: list[str],
+    call: Mapping[str, Any],
 ) -> None:
     """Put the kept evidence, its verdict and the one call for more on *result*."""
     if rationale:
@@ -98,7 +126,7 @@ def _serve(
     if rationale or commits:
         result["reason"] = _REASON
     if paths and "next_call" not in result:
-        result["more"] = _more(paths)
+        result["more"] = _more(paths, call)
 
 
 def _rationale_paths(rationale: list[Any]) -> list[str]:
@@ -106,8 +134,13 @@ def _rationale_paths(rationale: list[Any]) -> list[str]:
     return paths[:1]
 
 
-def _more(paths: list[str]) -> str:
-    return f"get_why(targets={json.dumps(paths)}) for the full file history"
+def _more(paths: list[str], call: Mapping[str, Any]) -> str:
+    args: dict[str, Any] = {"targets": paths, "include": ["history"]}
+    _, repo = _reference_coordinates(call.get("reference") or {}, None, call.get("repo"))
+    # A file's history is read from one repository, never from "all".
+    if repo and repo != "all":
+        args["repo"] = repo
+    return f"{render_call('get_why', args)} for the full file history"
 
 
 def _children(value: Any) -> list[Any]:
@@ -150,14 +183,17 @@ def _rationale_row(row: Any) -> Any:
     return {k: row[k] for k in ("path", "lines", "comment") if k in row}
 
 
-def _key_commits(result: dict[str, Any], query: str, *, fill: bool) -> list[dict[str, Any]]:
+def _key_commits(
+    result: dict[str, Any], query: str, *, fill: bool, shown: Container[str] = ()
+) -> list[dict[str, Any]]:
     """The commits the question singled out, then the file's key commits it scores best.
 
     The archaeology lanes reaching here were already focused on the question,
     so they lead. A card's origin key commits are the file's most significant,
     whatever the question. They serve only when their messages carry its terms,
     and only beside evidence the question found (*fill*, or a focused commit):
-    they never turn a refusal into an answer.
+    they never turn a refusal into an answer. Commits in *shown* are served
+    elsewhere in the reply and take no place here.
     """
     focused, origin = _commit_pools(result)
     if not (fill or focused):
@@ -172,6 +208,7 @@ def _key_commits(result: dict[str, Any], query: str, *, fill: bool) -> list[dict
         key=lambda t: t[:2],
     )
     kept += [r for score, _, r in scored if score < 0]
+    kept = [r for r in kept if _sha_key(r) not in shown]
     rows = [_commit_row(r) for r in kept[:COMMITS_KEPT]]
     keep_one_excerpt({"key_commits": rows})
     return rows
@@ -179,14 +216,21 @@ def _key_commits(result: dict[str, Any], query: str, *, fill: bool) -> list[dict
 
 def _commit_pools(result: dict[str, Any]) -> tuple[list[dict], list[dict]]:
     """``(focused, origin)``: commits already chosen for the question, and the cards' key commits."""
-    cards = [c for c in (result.get("target_context") or {}).values() if isinstance(c, dict)]
-    blocks = [result.get("git_archaeology"), *(c.get("git_archaeology") for c in cards)]
-    focused = [
-        *(result.get("key_commits") or []),
-        *(row for block in blocks for row in _lane_rows(block)),
+    focused = [*(result.get("key_commits") or []), *_archaeology(result)]
+    origin = [
+        row for c in _cards(result) for row in (c.get("origin") or {}).get("key_commits") or []
     ]
-    origin = [row for c in cards for row in (c.get("origin") or {}).get("key_commits") or []]
     return _dicts(focused), _dicts(origin)
+
+
+def _cards(result: dict[str, Any]) -> list[dict]:
+    return _dicts(list((result.get("target_context") or {}).values()))
+
+
+def _archaeology(result: dict[str, Any]) -> list[dict]:
+    """The commits already mined for the question, top level and on the cards."""
+    blocks = [result.get("git_archaeology"), *(c.get("git_archaeology") for c in _cards(result))]
+    return _dicts([row for block in blocks for row in _lane_rows(block)])
 
 
 def _lane_rows(block: Any) -> list[Any]:

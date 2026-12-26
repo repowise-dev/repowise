@@ -210,7 +210,7 @@ function OpportunityRow({
         <FilePath
           path={opportunity.file_path}
           fold
-          className="flex text-sm text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]"
+          className="flex text-sm text-[var(--color-text-primary)] group-hover:underline underline-offset-2"
         />
         <span className="mt-1 block text-xs text-[var(--color-text-secondary)]">
           {opportunityLede(opportunity)}
@@ -265,7 +265,7 @@ function OpportunityRow({
           className={
             status === "open"
               ? "text-[var(--color-text-tertiary)]"
-              : "font-medium text-[var(--color-accent-primary)]"
+              : "font-medium text-[var(--color-text-primary)]"
           }
         >
           {STATUS_LABEL[status]}

@@ -15,12 +15,14 @@ hold, and a single-endpoint question is a no-op.
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, datetime
 
 import pytest
 
 from repowise.core.persistence.models import GraphEdge, Page, WikiSymbol
 from repowise.server.mcp_server._flow_path import expand_via_flow_path
+from repowise.server.mcp_server.tool_answer.confidence import _confidence_score
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -123,6 +125,44 @@ async def test_boosts_buried_endpoint_without_duplicating(session, repo_id):
     assert len(retr) == 1  # boosted in place, no duplicate row
     assert retr[0]["score"] > 3.0  # 0.7 * 5.0, was 0.05 — now rides into top-5
     assert combined[1]["target_path"] == _RETRIEVAL  # rose to rank 2
+
+
+async def test_placed_files_are_read_on_the_parents_confidence_scale(session, repo_id):
+    """A placed file's score is a share of its parent's, so it cannot tie it."""
+    session.add(_page(repo_id, _ANSWER))
+    session.add(_page(repo_id, _RETRIEVAL))
+    session.add(_symbol(repo_id, "get_answer", _ANSWER))
+    session.add(_edge(repo_id, _ANSWER, _RETRIEVAL, "imports"))
+    await session.commit()
+
+    buried = {"target_path": _RETRIEVAL, "score": 0.5, "_confidence_score_factor": 1.5}
+    for scale, rest in itertools.product(({"_confidence_score_factor": 0.5}, {}), ([], [buried])):
+        hits = [{"target_path": _ANSWER, "score": 5.0, **scale}, *(dict(h) for h in rest)]
+        combined, _ = await expand_via_flow_path(
+            session, repo_id, hits, "how does get_answer use retrieval", {"get_answer"}
+        )
+        placed = next(h for h in combined if h["target_path"] == _RETRIEVAL)
+        assert _confidence_score(placed) == pytest.approx(0.7 * _confidence_score(hits[0]))
+
+
+async def test_a_boosted_file_keeps_the_confidence_search_gave_it(session, repo_id):
+    """The link raises its rank; it must not make the parent look more dominant."""
+    session.add(_page(repo_id, _ANSWER))
+    session.add(_page(repo_id, _RETRIEVAL))
+    session.add(_symbol(repo_id, "get_answer", _ANSWER))
+    session.add(_edge(repo_id, _ANSWER, _RETRIEVAL, "imports"))
+    await session.commit()
+
+    hits = [
+        {"target_path": _ANSWER, "score": 5.0, "_confidence_score_factor": 0.7},
+        {"target_path": _RETRIEVAL, "score": 3.0},
+    ]
+    combined, _ = await expand_via_flow_path(
+        session, repo_id, hits, "how does get_answer use retrieval", {"get_answer"}
+    )
+    boosted = next(h for h in combined if h["target_path"] == _RETRIEVAL)
+    assert boosted["score"] == pytest.approx(3.5)
+    assert _confidence_score(boosted) == pytest.approx(3.0)
 
 
 async def test_single_anchor_is_noop(session, repo_id):

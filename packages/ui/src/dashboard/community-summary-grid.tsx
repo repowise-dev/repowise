@@ -75,7 +75,7 @@ function DetailPanel({ detail, isLoading, onClose, memberHref }: DetailPanelProp
                   {memberHref ? (
                     <a
                       href={memberHref(m.path)}
-                      className="flex min-w-0 text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="flex min-w-0 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       <FilePath path={m.path} fold />
                     </a>
@@ -164,7 +164,7 @@ export function CommunitySummaryGrid({
             Architecture Communities ({communities.length})
           </CardTitle>
           {prefix && (
-            <a href={`${prefix}/architecture?view=communities`} className="text-[10px] text-[var(--color-accent-primary)] hover:underline">
+            <a href={`${prefix}/architecture?view=communities`} className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
               View in Graph →
             </a>
           )}

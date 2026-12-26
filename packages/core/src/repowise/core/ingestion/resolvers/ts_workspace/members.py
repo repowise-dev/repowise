@@ -8,10 +8,11 @@ would register members pnpm never installs as fake intra-repo edges.
 from __future__ import annotations
 
 import contextlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.config_text import load_json
 
 from ..pnpm_workspace import read_pnpm_workspace_patterns
 from .exports import _build_exports_map
@@ -70,7 +71,7 @@ def _read_workspace_declaration(repo_path: Path) -> _WorkspaceDeclaration:
     if not root_pkg.is_file():
         return _WorkspaceDeclaration((), (), include_root=False)
     try:
-        data = json.loads(root_pkg.read_text(encoding="utf-8", errors="ignore"))
+        data = load_json(root_pkg.read_text(encoding="utf-8", errors="ignore"), root_pkg)
     except Exception:
         return _WorkspaceDeclaration((), (), include_root=False)
     if not isinstance(data, dict):
@@ -119,7 +120,7 @@ def build_workspace_info(repo_path: Path | None) -> dict[str, dict[str, Any]]:
         if not ws_pkg.is_file():
             continue
         try:
-            ws_data = json.loads(ws_pkg.read_text(encoding="utf-8", errors="ignore"))
+            ws_data = load_json(ws_pkg.read_text(encoding="utf-8", errors="ignore"), ws_pkg)
         except Exception:
             continue
         if not isinstance(ws_data, dict):

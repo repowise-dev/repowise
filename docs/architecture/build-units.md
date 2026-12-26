@@ -271,6 +271,59 @@ system graph had, until it is indexed again.
 Ceiling: a `package.json` or other manifest read only by the fallback shares its
 root's one unit, so its files are not told apart from another package's there.
 
+## Components from build units
+
+With no declaration file, [components](../layers/REPORTS.md#components-and-ownership) are
+derived from build units, then from module pages or top-level directories
+(`components/resolve.py`).
+
+- The units are the projects and modules build files declare, plus each folder that keeps
+  its members in type folders, such as a mainframe application's `cbl`, `cpy` and `jcl`
+  folders.
+- They are used when the units below the repo root hold at least half of the code files,
+  so a lone root manifest divides nothing.
+- Files outside every unit form one component, `outside-build-units`, so bus factor and
+  test reach still count them.
+- A component has the name its service has, so a Go module's component is `cart`, not its
+  whole path.
+- A repo those do not divide (every file at the root, or only layout and test directories
+  such as `src` and `test`) is one component named after the repo.
+
+## Third-party packages
+
+Units list in-repo dependencies only. Third-party packages are kept in a registry of
+their own, read by `ingestion/external_systems` from the manifests during indexing. No
+package is downloaded and no build tool runs.
+
+| Ecosystem | Manifests read |
+|-----------|----------------|
+| npm | `package.json` |
+| PyPI | `pyproject.toml` (PEP 621, optional dependencies, Poetry groups), `requirements*.txt` |
+| Composer | `composer.json` |
+| RubyGems | `Gemfile`, `*.gemspec` |
+| vcpkg, Conan | `vcpkg.json`, `conanfile.txt` |
+| Cargo | `Cargo.toml` |
+| Go | `go.mod` |
+| NuGet | `*.csproj`, `packages.config` |
+| Maven | `pom.xml`, Gradle build scripts |
+| CMake | `find_package(...)` calls in `CMakeLists.txt` |
+
+Each declaration keeps its name, version, the manifest it came from, and whether it is a
+dev dependency. A dependency on the repo's own packages is dropped. Two tags come from
+built-in name lists:
+
+- **Category**: `framework` (fastapi, react, spring, gin), `service` (a network dependency
+  such as stripe, openai, a cloud SDK, a database driver), `tool` (eslint, pytest, vite) or
+  `library`, the default for unknown packages.
+- **I/O kind**: `db`, `network`, `filesystem`, `subprocess` or `lock`, when the package is a
+  known boundary of that kind.
+
+The **Packages** tab lists them with the communities that import them and drills down to
+the importing files. The C4 view uses the same registry for its external boxes. It does
+not resolve transitive dependencies or lockfiles, and it does not match a package to a
+sibling workspace repo (that is
+[package matching](../reference/WORKSPACE_CONTRACTS.md#package-matching)).
+
 ## Declared versions
 
 `UnitFacts` holds what a unit's build files say about its platform, as

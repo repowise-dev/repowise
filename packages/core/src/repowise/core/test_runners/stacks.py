@@ -38,6 +38,8 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json
+
 from ..build_units.model import BuildUnitIndex
 from ..code_origin import code_origin, path_origin
 from ..fs_walk import INDEX_BLOCKED_DIRS, walk_repo
@@ -427,7 +429,7 @@ def _python_tool(
 ) -> tuple[str, tuple[str, ...], str, tuple[str, ...]]:
     """The unit's Python tool, its CI setup, its plain test command, and its workstation installs."""
     pyproject = files.get("pyproject.toml", "")
-    toml = parse_toml_or_none(pyproject) or {}
+    toml = parse_toml_or_none(pyproject, "pyproject.toml") or {}
     version = (
         ("  with:", "    python-version-file: .python-version")
         if ".python-version" in root else ("  with:", '    python-version: "3.12"   # adjust to your version')
@@ -491,7 +493,7 @@ def _installs_xdist(paths: list[str], files: dict[str, str]) -> bool:
     and PDM's dev dependencies. Ceiling: a Hatch environment's dependencies
     are not read, so a Hatch unit never gets the flag.
     """
-    toml = parse_toml_or_none(files.get("pyproject.toml", "")) or {}
+    toml = parse_toml_or_none(files.get("pyproject.toml", ""), "pyproject.toml") or {}
     project = toml.get("project") or {}
     extras = project.get("optional-dependencies") or {}
     groups = toml.get("dependency-groups") or {}
@@ -786,7 +788,7 @@ def _edit_node(
 def _node_package(files: dict[str, str]) -> tuple[dict, dict, dict]:
     """``package.json`` as a dict, its scripts, and its dependencies of both kinds."""
     try:
-        package = json.loads(files.get("package.json") or "{}")
+        package = load_json(files.get("package.json") or "{}", "package.json")
     except ValueError:
         package = {}
     package = package if isinstance(package, dict) else {}
@@ -1133,7 +1135,7 @@ _NEXTEST_NOTE = (
 
 def _nextest_junit(text: str) -> tuple[str, str] | None:
     """The (profile, junit_path) configured in nextest.toml, or None."""
-    data = parse_toml_or_none(text)
+    data = parse_toml_or_none(text, _NEXTEST_CONFIG)
     if not isinstance(data, dict):
         return None
     profiles = data.get("profile")
@@ -1472,7 +1474,7 @@ def _edit_phpunit(line: str, m: re.Match) -> CommandEdit:
 
 def _php(files: dict[str, str]) -> Stack:
     try:
-        composer = json.loads(files.get("composer.json") or "{}")
+        composer = load_json(files.get("composer.json") or "{}", "composer.json")
     except ValueError:
         composer = {}
     composer = composer if isinstance(composer, dict) else {}

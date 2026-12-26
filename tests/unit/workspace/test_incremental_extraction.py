@@ -642,6 +642,37 @@ async def test_table_named_in_another_file_updates_like_a_full_run(
     assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
 
 
+async def test_a_repo_that_starts_its_own_database_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    """A migration for other tables settles whose ``users`` the model names."""
+    alpha, beta = tmp_path / "alpha", tmp_path / "beta"
+    (beta / "schema.sql").write_text("CREATE TABLE users (id int);\n", encoding="utf-8")
+    tables = ("users", "pages", "links")
+    (alpha / "models.py").write_text(
+        "".join(f"class {t.title()}:\n    __tablename__ = '{t}'\n" for t in tables),
+        encoding="utf-8",
+    )
+    _commit_all(alpha, beta, message="tables")
+    first = await _first_run(workspace, tmp_path)
+
+    (alpha / "0001_first.py").write_text(
+        "op.create_table('pages')\nop.create_table('links')\n", encoding="utf-8"
+    )
+    _commit_all(alpha, message="migrate")
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    def between(store: ContractStore) -> set[str]:
+        found = [lk for lk in store.contract_links if lk.contract_type == "data"]
+        return {lk.consumer_file for lk in found if lk.consumer_repo != lk.provider_repo}
+
+    assert between(first) == {"models.py", "svc/db.py"}
+    assert between(updated) == set()
+    assert updated.contract_links == full.contract_links
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+
+
 # ---------------------------------------------------------------------------
 # MassTransit: the message-type index is part of the extraction fingerprint
 # ---------------------------------------------------------------------------

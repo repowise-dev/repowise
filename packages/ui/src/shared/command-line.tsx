@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { ACTION_LINK } from "./link-styles";
 
 /** A shell command with a copy button; when the clipboard is blocked it stays selectable. */
 export function CommandLine({ command }: { command: string }) {
@@ -61,7 +62,7 @@ export function FillCommand({ commands, labels }: { commands: readonly string[];
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="rounded text-xs text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
       >
         {open ? labels.hide : labels.show}
       </button>

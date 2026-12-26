@@ -35,6 +35,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...one_file import only_this_file
 from ...pyparse import parse_python
 from ...pytest_roots import DEFAULT_PYTHON_FUNCTIONS, _words, pytest_options
 from ...symbol_spans import symbol_at
@@ -820,9 +821,12 @@ def _add_fixture_injection_edges(
             uses = None if text is None else _request_name_uses(text)
             everywhere = everywhere or uses is None or bool(uses)
             continue
-        added, hidden, anywhere = _link_file(
-            graph, path, parsed, conftests, class_globs, read, scans
-        )
+        # A file that cannot be read may ask for a fixture no edge records.
+        added, hidden, anywhere = 0, True, False
+        with only_this_file("pytest fixtures", path):
+            added, hidden, anywhere = _link_file(
+                graph, path, parsed, conftests, class_globs, read, scans
+            )
         count += added
         everywhere = everywhere or anywhere
         if hidden:

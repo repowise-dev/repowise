@@ -89,15 +89,12 @@ once. Commits init did not scan for health are scanned by the next
 `repowise update`.
 
 **An update of a very large repository takes as long as the first index.**
-Every update reads the repository and runs repo-wide analysis. The graph is
-patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
-Go, C#, Kotlin, Rust, Ruby, PHP, Scala, Swift, C and C++. In Python,
-JavaScript, TypeScript, Go, C and C++ it is also patched when declarations or
-imports change and when files are added or removed, as long as the edit reaches
-no more than a fifth of the files. Everything else takes the full rebuild.
-`state.json` records under `graph_update` which path ran and why, how many
-files were edited and indexed, and, for an edit that reaches too many files,
-the name most of them share. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
+Every update reads the repository and runs repo-wide analysis. In most
+languages a body-only edit updates the graph in place. Larger edits can rebuild
+it. `state.json` says
+which ran, under `graph_update`. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always
+rebuild. Which edits are patched, per language:
+[updating the graph after an edit](../architecture/graph-algorithms.md#updating-the-graph-after-an-edit).
 
 **"The index at ... is damaged and cannot be read."** SQLite cannot read
 `.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
@@ -111,7 +108,7 @@ you hit provider rate limits.
 
 ## Answers
 
-**The agent does not see the repowise tools.** Restart the host; most read MCP
+**The agent does not see the repowise tools.** Restart the host, since most read MCP
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
 
@@ -120,6 +117,11 @@ on PATH, the host cannot start the server. Run the fix the row gives
 (`uv tool update-shell`, `pipx ensurepath`, or activate the virtual
 environment), then restart the host. `repowise agents refresh` repoints a
 pinned path that no longer exists.
+
+**Codex does not see the repowise tools.** Codex ignores the project's
+`.codex/config.toml` until you trust the folder. Run `codex` once in the
+repository and trust it, then restart Codex. `codex mcp list` should then show
+`repowise`. See [Codex](../agent/CODEX.md).
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
@@ -162,3 +164,9 @@ when you run them separately.
 **How do I remove repowise?** `repowise uninstall --dry-run` lists everything
 it wrote; `repowise uninstall` asks what to remove. The index is not selected
 by default because rebuilding it is the expensive part.
+
+## Still stuck?
+
+Ask on [Discord](https://discord.gg/cQVpuDB6rh), or open an issue on
+[GitHub](https://github.com/repowise-dev/repowise/issues) with the output of
+`repowise doctor`.

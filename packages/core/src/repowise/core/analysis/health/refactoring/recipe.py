@@ -457,17 +457,30 @@ def _move_method(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
 
 
 def _break_cycle(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
-    return [
-        _step(
-            "cut_import",
-            edge.get("from"),
-            None,
-            f"Remove the import of `{edge.get('to')}`: invert the dependency or move what both "
-            "need into a module neither imports. A function-local import only if it really "
-            "breaks the cycle.",
+    steps = []
+    for edge in (_dict(e) for e in _list(plan.get("cut_edges"))):
+        names = _strs(edge.get("names"))
+        only = f" (only {_code(names)})" if names else ""
+        steps.append(
+            _step(
+                "cut_import",
+                edge.get("from"),
+                None,
+                f"Remove the import of `{edge.get('to')}`{only}: invert the dependency or move "
+                "what both need into a module neither imports. A function-local import only if it "
+                f"really breaks the cycle.{_equal_cuts(plan)}",
+            )
         )
-        for edge in (_dict(e) for e in _list(plan.get("cut_edges")))
-    ]
+    return steps
+
+
+def _equal_cuts(plan: Mapping[str, Any]) -> str:
+    """The other single cuts that are as light as the one named, as a sentence."""
+    other = [_dict(e) for e in _list(plan.get("equal_cuts"))]
+    if not other:
+        return ""
+    links = " or ".join(f"`{e.get('to')}` from `{e.get('from')}`" for e in other)
+    return f" Cutting the import of {links} instead opens it as well."
 
 
 def _split_file(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
@@ -644,7 +657,7 @@ def verify_check(validation: Any) -> dict[str, Any]:
     elif total:
         text = f"The {total} guarding tests (not listed here) pass after the edit."
     else:
-        text = "No guarding test was found; the test added before the edit passes after it."
+        text = "No guarding test was listed; the test found or added before the edit passes after it."
     return {
         "kind": "verify",
         "text": text,

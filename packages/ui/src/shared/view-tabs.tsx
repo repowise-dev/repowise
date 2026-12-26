@@ -37,6 +37,20 @@ export interface ViewTabsProps {
   "aria-label"?: string;
 }
 
+/** The look of one tab in the row, for a host whose tabs are links to other routes. */
+export function viewTabClass(active: boolean): string {
+  return cn(
+    "inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-1 -mb-px text-sm font-medium ring-offset-[var(--color-bg-root)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] focus-visible:ring-offset-2",
+    active
+      ? "border-[var(--color-tab-active)] text-[var(--color-text-primary)]"
+      : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
+  );
+}
+
+/** A figure beside a tab's name: mono text, no ground. */
+export const VIEW_TAB_COUNT_CLASS =
+  "font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]";
+
 /**
  * The single borderless-underline tab row. Pure presentation: callers own URL
  * sync via `value`/`onValueChange`. Replaces the segmented primitive usage and
@@ -119,12 +133,7 @@ export function ViewTabs({
               {...(panelId ? { "aria-controls": panelId } : {})}
               tabIndex={active ? 0 : -1}
               onClick={() => onValueChange(tab.id)}
-              className={cn(
-                "inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-1 pb-2 -mb-px text-sm font-medium ring-offset-[var(--color-bg-root)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] focus-visible:ring-offset-2",
-                active
-                  ? "border-[var(--color-tab-active)] text-[var(--color-text-primary)]"
-                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
-              )}
+              className={cn(viewTabClass(active), "pb-2")}
             >
               {tab.icon != null && (
                 <span className="inline-flex shrink-0 items-center" aria-hidden>
@@ -136,7 +145,7 @@ export function ViewTabs({
                   that does not respond to anything — the count is a figure, and
                   figures the machine produced are set in mono. */}
               {tab.badge !== undefined && (
-                <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+                <span className={VIEW_TAB_COUNT_CLASS}>
                   {tab.badge}
                 </span>
               )}

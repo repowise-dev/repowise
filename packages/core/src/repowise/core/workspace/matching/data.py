@@ -49,32 +49,41 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
     return not embedded and not fixture
 
 
-def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contract]:
-    """*providers* in *reader*'s repo when that repo creates the table, else all of them.
+def own_schema_first(
+    providers: list[Contract], reader: Contract, scripts: SchemaScripts
+) -> list[Contract]:
+    """*providers* in *reader*'s repo when the table is that repo's own, else all of them.
 
     A repo that creates its table reads that one: another repo's table of the
-    same name (``users``, ``events``) is a second table. A repo that only models
-    or alters it may share another's, and keeps every candidate, as does one
-    whose tests alone create it (a fixture copies the shared schema).
+    same name (``users``, ``events``) is a second table. So does one that creates
+    the database of the service declaring the table, the reader's own when it
+    does (:meth:`.schemas.SchemaScripts.builds_database_of`): the step creating
+    this table was not read. Any other repo that only models or alters it may share
+    another's, and keeps every candidate, as does one whose tests alone create
+    it (a fixture copies the shared schema).
     """
     own = [p for p in providers if p.repo == reader.repo]
-    creates = any(p.meta.get("schema") == "create" and not in_test(p) for p in own)
-    return own if creates else providers
+    declared = [p for p in (reader, *own) if p.role == "provider" and not in_test(p)]
+    creates = any(p.meta.get("schema") == "create" for p in declared)
+    by_reader = [p for p in declared if p.service == reader.service] or declared
+    if creates or any(scripts.builds_database_of(p.repo, p.service) for p in by_reader):
+        return own
+    return providers
 
 
 def own_database(
     providers: list[Contract], reader: Contract, scripts: SchemaScripts
 ) -> list[Contract]:
     """*providers* that can declare *reader*'s own table: by its repo, then by its schema script."""
-    return scripts.of_own_database(own_schema_first(providers, reader), reader)
+    return scripts.of_own_database(own_schema_first(providers, reader, scripts), reader)
 
 
 def shared_table_pass(state: MatchState) -> None:
     """Link each service that only models a table to the one defining its schema.
 
     Only when exactly one service defines it (a migration or DDL creating or
-    altering it), counted in the modelling service's own repo when that repo
-    creates it (:func:`own_schema_first`): two services that each migrate
+    altering it), counted in the modelling service's own repo when the table is
+    that repo's own (:func:`own_schema_first`): two services that each migrate
     ``users`` are far more often two apps with their own databases than one
     shared table, and two services that only model a table say nothing about
     whose it is. A declaration in a test says nothing either way. Each modelling
@@ -93,7 +102,7 @@ def shared_table_pass(state: MatchState) -> None:
         best = [min(group, key=_rank) for group in by_service.values()]
         owners = [c for c in best if _rank(c)[0] < _MODEL_RANK]
         for other in best:
-            defining = own_schema_first(owners, other)
+            defining = own_schema_first(owners, other, state.schema_scripts)
             if len(defining) != 1:
                 continue
             owner = defining[0]
@@ -111,7 +120,7 @@ def qualified_table_pass(state: MatchState) -> None:
     One side of a workspace can qualify where the other does not: a migration
     or ORM records ``owners`` while another repo's SQL reads ``core.owners``.
     The bare name is the same table only when exactly one repo declares it, or
-    the consumer's own repo creates it (:func:`own_schema_first`):
+    the table is the consumer's own repo's (:func:`own_schema_first`):
     two repos with ``owners`` are two tables far more often than one, the same
     uniqueness rule :func:`shared_table_pass` applies to declarations. Only
     consumers no provider claimed are tried, and the link is ``exact_id`` for

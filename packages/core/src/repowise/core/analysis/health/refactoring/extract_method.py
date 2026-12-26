@@ -121,6 +121,7 @@ from ..dataflow import Extraction, find_extractions, get_defuse_dialect
 from ..dataflow.dialects.cpp import sizeof_arrays
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
 from ..dataflow.dialects.rust import mut_borrow_roots
+from ..dataflow.span import FunctionSpans
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
 from ..duplication.detector import clone_ranges
 from ..effort import effort_bucket
@@ -973,15 +974,17 @@ def _writable_spans(
 ) -> list[Extraction]:
     """*spans* without those whose helper cannot be written as planned; each
     drop adds its reason to *refused*. Without a tree no span was cut from one."""
-    if analysis.fn_node is None:
+    if analysis.fn_node is None or not spans:
         return list(spans)
     def_lines = _def_lines(analysis)
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
+    narrows = language in _NARROWING_LANGUAGES
+    fn_spans = FunctionSpans(analysis.fn_node, get_language_map(language)) if narrows else None
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines, borrows) or _passing_refusal(
+        reason = _unwritable(analysis, x, fn_spans, def_lines, borrows) or _passing_refusal(
             analysis, x, tied, sized
         )
         if reason is None:
@@ -994,14 +997,15 @@ def _writable_spans(
 def _unwritable(
     analysis: FunctionAnalysis,
     x: Extraction,
-    language: str | None,
+    fn_spans: FunctionSpans | None,
     def_lines: dict[str, list[int]],
     borrows: Mapping[str, frozenset[str]],
 ) -> str | None:
-    """Why *x*'s helper cannot be written as planned, None when it can."""
+    """Why *x*'s helper cannot be written as planned, None when it can.
+    *fn_spans* is None in a language that narrows no types."""
     if _assigns_outer_declaration(analysis, x):
         return OUTER_DECLARATION
-    if language in _NARROWING_LANGUAGES and _loses_narrowing(analysis, x, language, def_lines):
+    if fn_spans is not None and _loses_narrowing(analysis, x, fn_spans, def_lines):
         return NARROWING_LOST
     if borrows and _borrow_conflict(x, borrows):
         return BORROW_CONFLICT
@@ -1057,13 +1061,16 @@ def _assigns_outer_declaration(analysis: FunctionAnalysis, x: Extraction) -> boo
 
 
 def _loses_narrowing(
-    analysis: FunctionAnalysis, x: Extraction, language: str, def_lines: dict[str, list[int]]
+    analysis: FunctionAnalysis,
+    x: Extraction,
+    fn_spans: FunctionSpans,
+    def_lines: dict[str, list[int]],
 ) -> bool:
     """Whether a TypeScript narrowing the lines rely on stays behind in the
     function, or one the code after them relies on leaves with them
     (``narrowing``)."""
     inside = range(x.start_line, x.end_line + 1)
-    args = (analysis.fn_node, get_language_map(language), x.start_line, x.end_line)
+    args = (fn_spans, x.start_line, x.end_line)
     uses = [u for bdu in analysis.def_use.blocks.values() for u in bdu.uses if not u.echo]
     # Names the function never binds (a module's): the helper reads them unnarrowed.
     free = {u.name for u in uses if u.line in inside} - set(def_lines)
@@ -1092,8 +1099,7 @@ def _narrow(
         return {}
     def_lines = _def_lines(analysis)
     found = narrowings(
-        analysis.fn_node,
-        get_language_map(language),
+        FunctionSpans(analysis.fn_node, get_language_map(language)),
         extraction.start_line,
         extraction.end_line,
         set(extraction.params),

@@ -97,13 +97,31 @@ def test_a_failed_write_leaves_no_temp_and_keeps_the_old_file(monkeypatch, tmp_p
     target = tmp_path / "config.json"
     target.write_text("old", encoding="utf-8")
 
-    def _refuse_replace(self: Path, _dst: Path) -> None:
+    def _refuse_replace(_src: str, _dst: Path) -> None:
         raise PermissionError(13, "Access is denied")
 
-    monkeypatch.setattr(Path, "replace", _refuse_replace)
+    monkeypatch.setattr(os, "replace", _refuse_replace)
 
     with pytest.raises(PermissionError):
         atomic_write_text(target, "new")
 
     assert target.read_text(encoding="utf-8") == "old"
     assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+
+def test_a_reader_holding_the_file_for_a_moment_does_not_lose_the_write(
+    monkeypatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "config.json"
+    target.write_text("old", encoding="utf-8")
+    replace, refusals = os.replace, [PermissionError(13, "Access is denied")] * 2
+
+    def _held(src: str, dst: Path) -> None:
+        if refusals:
+            raise refusals.pop()
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _held)
+    atomic_write_text(target, "new")
+
+    assert target.read_text(encoding="utf-8") == "new"

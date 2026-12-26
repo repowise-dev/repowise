@@ -15,6 +15,7 @@ from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 
 from repowise.core.providers.llm.anthropic import AnthropicProvider, _to_anthropic_messages
 from repowise.core.providers.llm.base import GeneratedResponse, ProviderError, RateLimitError
+from repowise.core.providers.llm.specs import PROVIDER_SPECS
 
 # ---------------------------------------------------------------------------
 # Construction
@@ -329,6 +330,25 @@ async def test_stream_chat_ends_with_the_calls_usage():
     events = [e async for e in provider.stream_chat([], [], "sys")]
 
     assert [(e.type, e.input_tokens, e.output_tokens) for e in events] == [("usage", 250, 80)]
+
+
+@pytest.mark.parametrize("model", PROVIDER_SPECS["anthropic"].models)
+async def test_requests_carry_nothing_the_listed_models_reject(model):
+    """They answer 400 to sampling parameters, thinking settings and a forced tool."""
+    provider = AnthropicProvider(api_key="sk-ant-test", model=model)
+    provider._client = MagicMock()
+    provider._client.messages.stream = MagicMock(return_value=_finished_stream([]))
+    usage = MagicMock(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    reply = MagicMock(content=[TextBlock(type="text", text="hi")], usage=usage, stop_reason="end_turn")
+    provider._client.messages.create = AsyncMock(return_value=reply)
+
+    tool = {"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}
+    [e async for e in provider.stream_chat([], [tool], "sys")]
+    await provider.generate("sys", "user")
+
+    allowed = {"model", "max_tokens", "system", "messages"}
+    assert set(provider._client.messages.stream.call_args.kwargs) == allowed | {"tools"}
+    assert set(provider._client.messages.create.call_args.kwargs) == allowed
 
 
 async def test_stream_chat_marks_the_system_prompt_cacheable():

@@ -20,11 +20,6 @@ distributed. Modulus is a large prime under 2**63.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass
-
-from .tokenizer import Token
-
 # Pinned constants — changing these invalidates any persisted hashes.
 _BASE = 1_000_003
 _MODULUS = 9_223_372_036_854_775_783  # largest prime < 2**63
@@ -38,17 +33,6 @@ def _token_hash(tok_kind: str) -> int:
         h ^= ch
         h = (h * 1099511628211) % _MODULUS
     return h
-
-
-@dataclass(frozen=True, slots=True)
-class WindowHash:
-    """One rolling-hash window with origin file + line span."""
-
-    file_path: str
-    hash_value: int
-    start_index: int  # token index of the window's first token
-    start_line: int
-    end_line: int
 
 
 # One window as a plain tuple: (hash_value, start_index, start_line, end_line).
@@ -89,34 +73,3 @@ def window_rows(
         h = ((h - kind_hashes[i - 1] * base_pow) * base + kind_hashes[last]) % modulus
         append((h, i, start_lines[i], end_lines[last]))
     return out
-
-
-def rolling_hashes(
-    file_path: str,
-    tokens: list[Token],
-    window: int,
-) -> list[WindowHash]:
-    """Compute rolling hashes for every window of length *window*.
-
-    Returns an empty list when the file has fewer tokens than the
-    window size — callers filter clone candidates by minimum size
-    upstream so the empty-result case is well-defined.
-    """
-    rows = window_rows(
-        [t.kind for t in tokens],
-        [t.start_line for t in tokens],
-        [t.end_line for t in tokens],
-        window,
-    )
-    return [
-        WindowHash(file_path=file_path, hash_value=h, start_index=si, start_line=sl, end_line=el)
-        for h, si, sl, el in rows
-    ]
-
-
-def index_by_hash(hashes: Iterable[WindowHash]) -> dict[int, list[WindowHash]]:
-    """Group windows by their hash so collisions are easy to walk."""
-    bucket: dict[int, list[WindowHash]] = {}
-    for w in hashes:
-        bucket.setdefault(w.hash_value, []).append(w)
-    return bucket

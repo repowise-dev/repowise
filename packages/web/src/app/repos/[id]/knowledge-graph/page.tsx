@@ -3,8 +3,8 @@
 /**
  * Knowledge Graph: `/repos/[id]/knowledge-graph`. A repository that runs as
  * several connected services opens on those services, and every other one on
- * its code. Which it is comes from the server (`services_first.show`), never
- * from what the page counts.
+ * its code, with a switch when some of its parts are connected. Which it is
+ * comes from the server (`services_first`), never from what the page counts.
  */
 
 import { use, useCallback, useEffect, useRef, useState } from "react";
@@ -23,7 +23,7 @@ import { CodeMap } from "./code-map";
 // Most repositories open on their code, so only those with a services view load it.
 const ServicesView = dynamic(() => import("./services-view").then((m) => m.ServicesView), { loading: Waiting });
 
-/** Params of each view; a link that names a place in the code opens the code. */
+/** Params of each view; a link that names a place in one opens that view. */
 const CODE_PARAMS = ["focus", "since", "window", "component"];
 const SERVICE_PARAMS = ["node", "with", "system"];
 
@@ -34,6 +34,16 @@ const SERVICE_PARAMS = ["node", "with", "system"];
  * it is megabytes that a repository opening on its services does not need.
  */
 const RUN_VIEW_SOON_MS = 200;
+
+type View = "services" | "code";
+
+/** The view a link asks for: by name, or by a place in it. */
+function viewAsked(params: { get(key: string): string | null; has(key: string): boolean }): View | null {
+  const named = params.get("view");
+  if (named === "services" || named === "code") return named;
+  if (CODE_PARAMS.some((key) => params.has(key))) return "code";
+  return SERVICE_PARAMS.some((key) => params.has(key)) ? "services" : null;
+}
 
 /** Whether `on` has held for `ms`. */
 function useLasts(on: boolean, ms: number): boolean {
@@ -66,14 +76,15 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
   const { data: run, isLoading } = useRepoRunView(repoId);
   useZoomMap(useLasts(isLoading, RUN_VIEW_SOON_MS) ? repoId : null);
 
-  const saysCode = searchParams.get("view") === "code";
-  const wantsCode = saysCode || CODE_PARAMS.some((key) => searchParams.has(key));
-  const services = run?.available && run.services_first.show ? run : null;
-  // Clearing the place a link named must not flip the page to the services.
-  const keepCode = Boolean(services) && wantsCode && !saysCode;
+  const services = run?.available && (run.services_first.show || run.services_first.offer) ? run : null;
+  const first: View = services?.services_first.show ? "services" : "code";
+  const asked = viewAsked(searchParams);
+  const shown = asked ?? first;
+  // Clearing the place a link named must not flip the page to the other view.
+  const keep = services && asked && asked !== first && !searchParams.has("view") ? asked : null;
   useEffect(() => {
-    if (keepCode) editParams((p) => p.set("view", "code"), "replace");
-  }, [keepCode, editParams]);
+    if (keep) editParams((p) => p.set("view", keep), "replace");
+  }, [keep, editParams]);
   // The two views are separate pages, so the switch is drawn anew, once the view has loaded, and has to be given its focus back.
   const chose = useRef(false);
   const bar = useCallback((el: HTMLDivElement | null) => {
@@ -81,14 +92,13 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
     chose.current = false;
     el.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
   }, []);
-  const shown = wantsCode ? "code" : "services";
-  const choose = (view: "services" | "code") => {
+  const choose = (view: View) => {
     // The switch also reports a click on the view that is open.
     if (view === shown) return;
     chose.current = true;
     editParams((p) => {
       for (const key of [...CODE_PARAMS, ...SERVICE_PARAMS, "view"]) p.delete(key);
-      if (view === "code") p.set("view", "code");
+      if (view !== first) p.set("view", view);
     }, "push");
   };
   const switcher = services && (
@@ -105,8 +115,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
     </div>
   );
 
-  if (wantsCode) return <CodeMap repoId={repoId} switcher={switcher} />;
   // Which view opens is not known yet, so neither is drawn.
-  if (isLoading) return <Waiting />;
-  return services ? <ServicesView repoId={repoId} run={services} switcher={switcher} /> : <CodeMap repoId={repoId} />;
+  if (isLoading && asked !== "code") return <Waiting />;
+  return services && shown === "services" ? <ServicesView repoId={repoId} run={services} switcher={switcher} /> : <CodeMap repoId={repoId} switcher={switcher} />;
 }

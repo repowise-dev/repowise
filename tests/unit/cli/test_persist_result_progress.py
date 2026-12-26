@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from repowise.cli.commands.init_cmd.persistence import persist_result
 from repowise.core.generation.models import GeneratedPage
+from repowise.core.ingestion import GraphBuilder
 
 
 class _RecordingProgress:
@@ -64,7 +65,7 @@ def _result(pages: list[GeneratedPage]) -> SimpleNamespace:
     return SimpleNamespace(
         repo_name="r",
         index_persisted_incrementally=True,
-        graph_builder=None,
+        graph_builder=GraphBuilder(),
         parsed_files=[],
         file_infos=[],
         generated_pages=pages,

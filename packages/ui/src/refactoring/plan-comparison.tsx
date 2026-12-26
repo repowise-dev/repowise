@@ -21,7 +21,7 @@ export function PlanComparison({ plan, fileHref }: PlanComparisonProps) {
   // red and the second in the type's hue spent two colours restating that, and
   // red in particular is reserved for a health band. Both halves are labelled
   // instead.
-  const accent = "var(--color-accent-fill)";
+  const accent = "var(--color-text-secondary)";
   return (
     <div className="relative grid gap-3 md:grid-cols-2">
       {/* before */}

@@ -52,6 +52,7 @@ from ...symbol_body import body_digest, body_parts, body_rows, crowded_long_line
 from ..asserts.lexicon import assert_dialect as _assert_dialect
 from ..mocks.lexicon import mock_dialect as _mock_dialect
 from ..perf.eager_defaults import eager_defaults
+from ..perf.unbounded_reduction import unbounded_reductions
 from .assertions import _collect_assertion_facts
 from .ast_utils import (
     _collect_function_nodes,
@@ -74,7 +75,7 @@ from .dispatch import (
 )
 from .file_scan import scan_file
 from .gating import is_gated_off, module_false_constants
-from .languages import get_language_map
+from .languages import LanguageNodeMap, get_language_map
 from .markup import markup_rows, rows_in_ranges, rows_within
 from .mock_walk import _count_mock_setup, file_may_contain_mocks
 
@@ -235,7 +236,7 @@ def walk_file(
         name = _find_function_entry_name(fn_node, lmap)
         params = _parameter_list(fn_node)
         typed, scalar = typed_param_counts(params, lmap)
-        dispatch = dispatch_points(body, lmap)
+        dispatch = dispatch_points(body, lmap, scan.branches)
         # One memo of each statement's decision points for both guard passes.
         guard_points: dict[int, int] = {}
         fc = FunctionComplexity(
@@ -274,8 +275,8 @@ def walk_file(
             bare_called_names=bare_called,
             dispatch_share=dispatch_share(dispatch.points, ccn),
             dispatch_arm=dispatch.arm,
-            exit_guards=exit_guard_repeats(body, lmap, guard_points),
-            copy_guards=copy_guard_repeats(body, lmap, guard_points),
+            exit_guards=exit_guard_repeats(body, lmap, guard_points, scan.branches),
+            copy_guards=copy_guard_repeats(body, lmap, guard_points, scan.branches),
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),
@@ -310,17 +311,36 @@ def walk_file(
         from ..apex_markers import apex_marker_hits
 
         perf_hits = [*perf_hits, *apex_marker_hits(tree.root_node)]
+    named = [(fn_node, fc_by_node_id[fn_node.id].name) for fn_node in fn_nodes]
     return FileComplexity(
         functions=functions,
         classes=classes,
         file_nloc=scan.lines.file_nloc,
         error_handling_hits=scan.error_handling_hits,
         perf_hits=perf_hits,
+        unbounded_reductions=_unbounded_reductions(
+            abs_path, named, language, lmap, io_boundary_names
+        ),
         io_boundary_names=io_boundary_names,
         perf_fn_facts=perf_fn_facts,
-        has_inline_tests=_detect_inline_tests(source, language),
+        has_inline_tests=detect_inline_tests(source, language),
         rust_test_line_ranges=scan.rust_test_line_ranges,
     )
+
+
+def _unbounded_reductions(
+    abs_path: str,
+    named: list[tuple[Node, str | None]],
+    language: str,
+    lmap: LanguageNodeMap,
+    io_names: dict[str, str],
+) -> list[PerfHit]:
+    """The file's ``unbounded_read_reduced_in_memory`` hits; a failure costs only them."""
+    try:
+        return unbounded_reductions(named, language, lmap, io_names)
+    except Exception as exc:
+        log.debug("unbounded_reduction_failed", path=abs_path, error=str(exc))
+        return []
 
 
 def _stamp_bodies(
@@ -447,7 +467,7 @@ def walk_file_complexity(
 _RUST_INLINE_TEST_MARKERS = (b"#[cfg(test)]", b"#[test]")
 
 
-def _detect_inline_tests(source: bytes, language: str) -> bool:
+def detect_inline_tests(source: bytes, language: str) -> bool:
     """True when *source* carries co-located tests the filename can't reveal.
 
     Currently Rust-only. Pure substring scan (no extra parse); returns False

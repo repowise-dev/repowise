@@ -8,7 +8,7 @@ Inferred reach and impacted-test lists stay out.
 
 from __future__ import annotations
 
-from repowise.core.analysis.actions.model import fingerprint
+from repowise.core.analysis.actions.model import action_id, fingerprint
 from repowise.core.analysis.actions.rules.code import is_fragile
 
 from ..context import FirstLookContext
@@ -73,6 +73,7 @@ async def collect(ctx: FirstLookContext) -> Collected:
             prompt=PromptRef("first_look_item"),
             fingerprint=fingerprint(round(f.line_coverage_pct), f.fix_commits_90d // 5),
             origin=ctx.origin(f.path),
+            place=ctx.places.get(action_id("fragile_file", f.path)),
         )
         for f in fragile
     )

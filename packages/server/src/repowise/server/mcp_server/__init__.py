@@ -422,21 +422,32 @@ def _annotations(safety: str) -> Any:
     return ToolAnnotations(**SAFETY_TO_ANNOTATION_HINTS[safety])
 
 
-def _register_tools(names: Iterable[str] | None = None) -> None:
+def _register_tools(names: Iterable[str] | None = None, *, defer: bool = False) -> None:
     """Import the tool modules and load plugins, so the registry holds those tools.
 
     Every tool module when *names* is ``None``, else only the modules serving
     those names (a module may register more tools than the ones asked for).
-    Imported in :data:`_TOOL_MODULES` order.
+    Imported in :data:`_TOOL_MODULES` order. The default tools register from
+    ``_declared``; with *defer* the code that answers them stays unimported,
+    for ``_tool_loading`` to load later.
     """
+    from repowise.core.registry.tool_selection import DEFAULT_TOOLS
+    from repowise.server.mcp_server import _tool_loading
+
     wanted = None if names is None else set(names)
     for name, module in _TOOL_MODULES.items():
         if wanted is not None and name not in wanted:
             continue
+        declared = name in DEFAULT_TOOLS
         try:
-            # Read the name, not just the module: a tool package re-exports its
-            # tool lazily, and that read is what imports and registers it.
-            getattr(importlib.import_module(f"{__name__}.{module}"), name)
+            if declared and defer:
+                _tool_loading.defer(name)
+            else:
+                # Read the name, not just the module: a tool package re-exports
+                # its tool lazily, and that read is what imports it.
+                getattr(importlib.import_module(f"{__name__}.{module}"), name)
+            if declared:
+                importlib.import_module(f"{__name__}._declared.{module}")
         except ImportError as exc:
             # One tool's optional dependency must not take the whole surface
             # down: a host respawns a server that dies at import, forever.
@@ -579,7 +590,7 @@ async def load_full_surface() -> None:
         await asyncio.to_thread(ensure_full_surface)
 
 
-def ensure_surface(names: Iterable[str] | None) -> Any:
+def ensure_surface(names: Iterable[str] | None, *, defer: bool = False) -> Any:
     """Attach the tools *names* can enable to the FastMCP server; every tool when ``None``.
 
     The stdio server boots through here with the names its selection can
@@ -587,6 +598,8 @@ def ensure_surface(names: Iterable[str] | None) -> Any:
     surface imports only those tool modules: each pulls in its own analysis
     stack, and the full set was most of a server's start-up time. A no-op once
     a surface is attached; :func:`ensure_full_surface` completes a narrowed one.
+    *defer* is for a host that runs ``_tool_loading`` once it serves: the
+    default tools are listed before the code that answers them is imported.
     """
     global _surface_applied, _surface_complete
     from repowise.server.mcp_server._server import mcp as _mcp
@@ -599,7 +612,7 @@ def ensure_surface(names: Iterable[str] | None) -> Any:
                 ensure_full_surface()
             return _mcp
 
-        _register_tools(names)
+        _register_tools(names, defer=defer)
 
         from repowise.core.registry import mcp_tool_registry
         from repowise.server.mcp_server._tool_selection import snapshot_full_surface

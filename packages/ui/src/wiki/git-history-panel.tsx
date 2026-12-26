@@ -236,7 +236,7 @@ export function GitHistoryPanel({ git }: GitHistoryPanelProps) {
                     {commit.message}
                   </p>
                   <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                    <span className="font-mono text-[10px] text-[var(--color-accent-primary)]">
+                    <span className="font-mono text-[10px] text-[var(--color-text-tertiary)]">
                       {commit.sha.slice(0, 7)}
                     </span>
                     <span className="text-[10px] text-[var(--color-text-tertiary)] truncate max-w-[120px]" title={commit.author}>
