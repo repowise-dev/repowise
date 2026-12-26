@@ -50,7 +50,7 @@ async def _build(
 
     parts = []
     for alias, root in repos:
-        async with repo_index_session(root) as opened:
+        async with repo_index_session(root, required=True) as opened:
             if opened is None:
                 if scope["kind"] == "repo":
                     raise click.ClickException(

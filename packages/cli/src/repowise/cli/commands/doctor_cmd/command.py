@@ -51,13 +51,21 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         line = suggested_line(len(suggested), path) if suggestions_unlocked(repo_path) else None
         if line:
             console.print(f"[dim]{line}[/dim]")
-        console.print(_next_line(repo_path))
+        console.print(_next_line(repo_path, checks))
     if not all_ok:
         raise IntendedExit(1, "check_failed")
 
 
-def _next_line(repo_path: Path) -> str:
-    """Where doctor hands over: ``repowise next``, with the setup steps the last read left."""
+def _next_line(repo_path: Path, checks: list[DoctorCheck]) -> str:
+    """Where doctor hands over: ``repowise next``, with the setup steps the last read left.
+
+    An index that cannot be read comes first: ``next`` reads it too.
+    """
+    from rich.markup import escape
+
+    database = next((c for c in checks if c.id == "database" and not c.ok), None)
+    if database is not None and database.fix:
+        return f"[bold]Next:[/bold] {escape(database.fix)}"
     from repowise.core.analysis.actions.rules._text import plural
     from repowise.core.setup_state import read_setup_state
 
