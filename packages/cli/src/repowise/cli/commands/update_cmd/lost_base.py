@@ -123,7 +123,7 @@ async def _stored_files(repo_path: Path) -> set[str]:
     from repowise.core.persistence.crud.external_systems import indexed_file
     from repowise.core.persistence.models import GraphNode
 
-    async with repo_index_session(repo_path) as opened:
+    async with repo_index_session(repo_path, required=True) as opened:
         if opened is None:
             return set()
         session, repository_id = opened

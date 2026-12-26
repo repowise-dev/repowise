@@ -40,7 +40,7 @@ def _repo_root(path: str | None) -> Path:
 
 
 async def _with_index(root: Path, fn: Any) -> Any:
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             raise click.ClickException(_NO_INDEX)
         session, repo_id = opened
