@@ -208,6 +208,7 @@ def _rounded(number: float) -> float:
 
 
 def _is_run_time(text: str) -> bool:
+    """Runs happen after the fixture's last commit, which lies in the past."""
     return text[:10] > LAST_COMMIT_AT.date().isoformat()
 
 

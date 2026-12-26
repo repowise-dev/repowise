@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from itertools import pairwise
 from pathlib import Path
 
@@ -948,7 +948,9 @@ def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
     deadline = time.monotonic() + 800
     try:
         for side, process in sides.items():
-            code = process.wait(timeout=max(1, deadline - time.monotonic()))
+            code = None  # out of time: the log below says how far it came
+            with suppress(subprocess.TimeoutExpired):
+                code = process.wait(timeout=max(1, deadline - time.monotonic()))
             log = (out / f"{side}.log").read_text(encoding="utf-8", errors="replace")
             assert code == 0, f"{side}:\n{log[-4000:]}"
     finally:
