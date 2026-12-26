@@ -109,7 +109,7 @@ def _rewrite_with_model(root: Path, yes: bool) -> bool:
     provider._cost_tracker = tracker
 
     async def write() -> Any:
-        async with repo_index_session(root) as opened:
+        async with repo_index_session(root, required=True) as opened:
             if opened is None:
                 raise click.ClickException(f"No index for {root}. Run `repowise init` there first.")
             session, repo_id = opened
@@ -201,7 +201,7 @@ async def _run(root: Path, fmt: str, since_last: bool, prompt: bool = False) -> 
     from repowise.core.report.first_look.write import RENDERED, render_document
     from repowise.core.report.render import render_json, report_renderers
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             raise click.ClickException(f"No index for {root}. Run `repowise init` there first.")
         session, repo_id = opened

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ....ingestion.git_indexer.function_blame import BlameIndex
 from ....test_paths import is_test_related_path
@@ -11,6 +12,9 @@ from ...graph_view import HasEdge
 from ..complexity import ClassComplexity, ErrorHandlingHit, FunctionComplexity, PerfHit
 from ..duplication import ClonePair
 from ..models import Severity
+
+if TYPE_CHECKING:
+    from .function_hotspot import HotspotCandidate
 
 
 @dataclass
@@ -101,10 +105,13 @@ class FileContext:
     # must treat ``None`` (and an empty index) as the documented
     # "no signal" outcome and emit zero findings.
     blame_index: BlameIndex | None = None
-    # Repo-wide p80 of per-function modification counts, computed by the
-    # engine across every function in the analyze() call. ``None`` when
-    # blame is unavailable or no functions exist. ``function_hotspot``
-    # uses this as the churn threshold for its top-quintile gate.
+    # The file's functions changed often enough for some bar to make them a
+    # hotspot (``function_churn``). Empty without blame.
+    hotspot_candidates: Sequence[HotspotCandidate] = ()
+    # Repo-wide p80 of per-function modification counts (``function_churn``).
+    # ``None`` when blame is unavailable or no functions exist.
+    # ``function_hotspot`` uses this as the churn threshold for its
+    # top-quintile gate.
     repo_function_mod_p80: int | None = None
     # Distinct non-bot contributors active in the repo's trailing 90-day
     # window, computed once by the engine from ``top_authors_json``

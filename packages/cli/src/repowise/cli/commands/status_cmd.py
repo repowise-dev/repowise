@@ -34,6 +34,7 @@ from repowise.cli.ui.mode_names import (
     scope_line,
 )
 from repowise.cli.ui.subscription import upgrade_route
+from repowise.core.damaged_index import damaged_index
 from repowise.core.decision_lanes import lanes_label, pending_decision_lanes
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.fs_walk import UnlistableDirectoryError
@@ -315,6 +316,8 @@ def _mapping_report(repo_path: Path) -> dict[str, Any]:
     try:
         report = run_async(_query())
     except Exception as exc:  # a store that will not open cannot describe the tree
+        if damaged_index(exc):
+            raise
         return {
             "repository_id": None,
             "indexed_root": None,
@@ -525,7 +528,9 @@ def _query_health(repo_path: Path) -> dict | None:
 
     try:
         return run_async(_q()) or None
-    except Exception:
+    except Exception as exc:
+        if damaged_index(exc):
+            raise
         return None
 
 
@@ -690,13 +695,15 @@ def _shows_upgrade_row(scope: dict) -> bool:
 
 
 def _load_actions(repo_path: Path) -> dict | None:
-    """The stored next-actions view, or ``None``; never raises (see ``next_cmd``)."""
+    """The stored next-actions view, or ``None``; only a damaged index raises."""
     try:
         from repowise.cli.commands.next_cmd import load_view
 
         # Every setup step, past the cap, so the running-system line finds its row.
         return load_view(repo_path, keep_setup=True)
-    except Exception:
+    except Exception as exc:
+        if damaged_index(exc):
+            raise
         return None
 
 
@@ -839,6 +846,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             "stale": None,
             "commits_behind": None,
             "mapping_valid": None,
+            "damage": None,
         }
         if not row["indexed"]:
             rows.append(row)
@@ -851,6 +859,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             abs_path, entry.last_commit_at_index
         )
         repo_state = load_state(abs_path)
+        mapping_valid, damage = _member_mapping(abs_path)
         row.update(
             files=file_count,
             symbols=symbol_count,
@@ -864,10 +873,27 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             commits_behind=behind,
             # False when the index cannot describe this checkout, even though
             # .repowise/ exists (issue #1748).
-            mapping_valid=_mapping_report(abs_path)["mapping_valid"],
+            mapping_valid=mapping_valid,
+            damage=damage,
         )
         rows.append(row)
     return rows
+
+
+def _member_mapping(repo_path: Path) -> tuple[bool, dict | None]:
+    """One member's ``mapping_valid``, and what is wrong with its index file if it is damaged.
+
+    A damaged member is a row, not the end of the run: the others still show.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    try:
+        return _mapping_report(repo_path)["mapping_valid"], None
+    except DBAPIError as exc:
+        damage = damaged_index(exc)
+        if damage is None:
+            raise
+        return False, {"error": damage[0], "remedy": damage[1]}
 
 
 def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
@@ -921,6 +947,9 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
 
         if not row["indexed"]:
             table.add_row(label, "-", "-", "-", "-", "-", "-", "[yellow]not indexed[/yellow]")
+            continue
+        if row["damage"]:
+            table.add_row(label, "-", "-", "-", "-", "-", "-", "[red]damaged index[/red]")
             continue
 
         page_count = row["pages"]
@@ -984,10 +1013,18 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
     summary = f"\n  {indexed}/{len(rows)} repos indexed. Default: {ws_config.default_repo}"
     if total_stale:
         summary += f". [yellow]{total_stale} stale[/yellow]"
-    broken = [r for r in rows if r.get("mapping_valid") is False]
+    damaged = [r for r in rows if r["damage"]]
+    if damaged:
+        from rich.markup import escape
+
+        summary += f". [red]{len(damaged)} with a damaged index[/red]"
+    broken = [r for r in rows if r.get("mapping_valid") is False and not r["damage"]]
     if broken:
         summary += f". [red]{len(broken)} with a broken path mapping[/red]"
     console.print(summary)
+    for r in damaged:
+        console.print(f"  [red]{r['alias']}[/red]: {escape(r['damage']['error'])}")
+        console.print(f"    {escape(r['damage']['remedy'])}")
 
     # A count that disagrees with the checkout is the cheap preflight #1748 asks
     # for, and it is invisible in the row above: both numbers look fine on their
@@ -1070,6 +1107,20 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
+    # Read first: a damaged index ends the run here, before a table that reads
+    # healthy. Any other error is held until the state table is printed: on a
+    # wiki.db whose schema predates the current models a reader should still get
+    # the sync state that tells them the index is old.
+    counts: dict[str, int] = {}
+    total_db_tokens = 0
+    page_query_error: Exception | None = None
+    if has_db:
+        try:
+            counts, total_db_tokens = run_async(_query_pages(repo_path))
+        except Exception as exc:
+            if fmt == "json" or damaged_index(exc):
+                raise
+            page_query_error = exc
     git_history_is_stale = _refresh_git_history_coverage(
         scope,
         _query_git_history_file_count(repo_path)
@@ -1092,9 +1143,6 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     legacy_vectors = legacy_store_notice(vectors_dir(repo_path))
 
     if fmt == "json":
-        counts, total_db_tokens = (
-            run_async(_query_pages(repo_path)) if has_db else ({}, 0)
-        )
         mapping = _mapping_report(repo_path)
         emit_json(
             {
@@ -1152,19 +1200,6 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         )
     if legacy_vectors is not None:
         notices.print(f"[yellow]{legacy_vectors}[/yellow]")
-
-    # The page query runs first so the state table can show its totals, but
-    # its error is held until the state table is printed: on a wiki.db whose
-    # schema predates the current models it raises, and a reader should still
-    # get the sync state that tells them the index is old.
-    counts: dict[str, int] = {}
-    total_db_tokens = 0
-    page_query_error: Exception | None = None
-    if has_db:
-        try:
-            counts, total_db_tokens = run_async(_query_pages(repo_path))
-        except Exception as exc:
-            page_query_error = exc
 
     # Totals from the live rows when the query worked. state.json counts
     # tombstoned pages too, and its token total is stamped only by init, so

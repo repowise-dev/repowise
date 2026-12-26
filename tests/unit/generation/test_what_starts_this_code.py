@@ -43,6 +43,15 @@ def _section(listed: EntryList, *plans: FlowPlan) -> str:
     return starts_section(start_groups(listed, plans), "shop")
 
 
+def test_every_method_of_a_route_links_its_walkthrough() -> None:
+    get, post = _route("GET /orders"), _route("POST /orders")
+    plan = replace(
+        _plan(get, "Orders"), public="GET or POST /orders", names=(get.name, post.name)
+    )
+    (group,) = start_groups(_listed(get, post), [plan])
+    assert [start.title for start in group.starts] == ["Orders", "Orders"]
+
+
 def test_each_kind_found_is_a_group_in_a_fixed_order() -> None:
     section = _section(
         _listed(

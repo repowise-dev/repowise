@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 # The shared single-flight guards: ``update_single_repo_index`` bypasses the CLI
 # lock acquisition, so the workspace pass takes the per-repo lock itself.
+from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import (
     lock_age_seconds as _lock_age_seconds,
 )
@@ -227,6 +228,8 @@ async def _select_stale_repos(
             # behind; reconcile it so the server stops reporting "index behind checkout".
             # One member's damaged index must not stop the others.
             error: str | None = None
+            if (abs_path / ".repowise").is_dir():
+                create_repowise_dir(abs_path)
             if restamp_up_to_date:
                 try:
                     await reconcile_repo_head_commit(abs_path, current_head)
@@ -327,7 +330,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             # Ensure the .repowise/ dir exists before the pipeline runs so
             # first-time indexing has a place to put wiki.db and state.json.
-            (path / ".repowise").mkdir(parents=True, exist_ok=True)
+            create_repowise_dir(path)
 
             # Per-repo single-flight lock. The post-commit hook fires a
             # new ``repowise update`` for every commit; without this guard,

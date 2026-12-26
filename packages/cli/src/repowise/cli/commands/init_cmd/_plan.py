@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -244,9 +243,10 @@ def _leave_repo_as_it_was(run: InitRun) -> None:
     """Remove the ``.repowise/`` this run made, when nothing has been put in it."""
     if not run.repowise_dir_created:
         return
+    from repowise.core.repo_config import remove_unused_repowise_dir
+
     # Not empty means the picker saved a key there, and that stays.
-    with contextlib.suppress(OSError):
-        (run.repo_path / ".repowise").rmdir()
+    remove_unused_repowise_dir(run.repo_path)
 
 
 def _until_enter(

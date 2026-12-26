@@ -40,6 +40,7 @@ from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.providers.llm.resolve import background_model_allowed
+from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 from repowise.server.job_events import JobEventBuffer, create_event_buffer
 
@@ -764,7 +765,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     if spec.is_initial_index:
         # First index of an API-registered repo: make sure the repo-local
         # data directory exists before the pipeline writes artifacts.
-        (Path(spec.repo_path) / ".repowise").mkdir(parents=True, exist_ok=True)
+        create_repowise_dir(spec.repo_path)
         if docs.deterministic:
             run.progress.on_message(
                 "info",

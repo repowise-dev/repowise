@@ -101,7 +101,9 @@ rebuild. Which edits are patched, per language:
 **"The index at ... is damaged and cannot be read."** SQLite cannot read
 `.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
 that exist) to another folder, then run `repowise init` again. Wiki pages and
-decisions stored only in that file are not carried over.
+decisions stored only in that file are not carried over. With `--format json` a
+command prints this as `error` and `remedy`. `risk` and the gates, which also
+answer without an index, name the damage on stderr and go on.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files

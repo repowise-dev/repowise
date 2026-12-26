@@ -24,11 +24,21 @@ Everything Repowise knows about your repository, created at the repo root by
 └── .env                 # API keys (gitignored automatically)
 ```
 
-`.repowise/` is a local cache that `init` can rebuild. Add it to your
-`.gitignore` if you like (Repowise does not edit that file). Only
-[`decisions.yaml`](#repowisedecisionsyaml) is meant to be committed. The secrets
-`.env` and `events.key` are ignored by `.repowise/.gitignore`, so they stay out
-of git even where `.repowise/` is committed.
+The index is a local cache that `init` can rebuild, and Repowise keeps it out of
+git: `init` writes `.repowise/.gitignore`, which ignores everything in the
+folder, the secrets `.env` and `events.key` included, except the files a team
+shares:
+
+- `config.yaml`, `components.yaml`, `teams.yaml`, `policies.yaml`,
+  `health-rules.json`
+- [`decisions.yaml`](#repowisedecisionsyaml) and `security-dismissals.yaml`
+- your own wiki styles under `styles/`
+
+Commit the ones you want to share, or add `.repowise/` to the root `.gitignore`
+to share none. A repository whose own rules already ignore the index gets no
+`.repowise/.gitignore`. An index made by an earlier version gets it on its next
+`init` or `update`. One you edited is left as it is, and a file git already
+tracks stays tracked.
 
 ## `config.yaml`
 
