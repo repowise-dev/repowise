@@ -1,12 +1,11 @@
 "use client";
 
-import { useState } from "react";
 import { splitPath } from "../lib/path-parts";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { isWeak, type FileMarks, type ReachedFile } from "./blast-map-model";
 import { waysInto, type MapModule, type ModuleMap } from "./module-map-model";
-import { ACTION, DIM, HealthText, NameBreaks, PathRef, SMALL, type Href } from "./review-parts";
+import { ACTION, DIM, HealthText, NameBreaks, PathRef, SMALL, useShowAll, type Href } from "./review-parts";
 import { count } from "./review-status";
 
 const FIRST = 12;
@@ -23,14 +22,16 @@ function rowsOf(module: MapModule): Row[] {
   return [...module.changed, ...reached];
 }
 
-/** "Reached: 9 files through server/mcp_server, 3 files through other files in this module." */
+/** "On the index's shortest paths: 9 files through server/mcp_server, 3 files through other files in this module." */
 export function reachedWords(map: ModuleMap, module: MapModule): string {
-  const { ways, inside } = waysInto(map, module);
   if (module.reached.length === 0) return "Changed here. No other file in it is reached.";
-  const parts = ways.slice(0, WAYS).map((w) => `${count(w.files, "file")} through ${w.id}`);
+  const { ways, inside, tests } = waysInto(map, module);
+  const label = (id: string) => map.modules.find((m) => m.id === id)?.label ?? id;
+  const parts = ways.slice(0, WAYS).map((w) => `${count(w.files, "file")} through ${label(w.id)}`);
   if (ways.length > WAYS) parts.push(`more through ${count(ways.length - WAYS, "other module")}`);
   if (inside > 0) parts.push(`${count(inside, "file")} through other files in this module`);
-  return `Reached: ${parts.join(", ")}.`;
+  if (tests > 0) parts.push(`${count(tests, "file")} through test files`);
+  return `On the index's shortest paths: ${parts.join(", ")}.`;
 }
 
 const CELL = "py-[7px] pr-4 align-top max-sm:inline max-sm:py-0 max-sm:pr-2";
@@ -47,14 +48,14 @@ export function ModuleFiles({
   fileHref: Href;
   onClose: () => void;
 }) {
-  const [all, setAll] = useState(false);
+  const { all, showAll, list } = useShowAll<HTMLTableSectionElement>(FIRST);
   const rows = rowsOf(module);
   const shown = all ? rows : rows.slice(0, FIRST);
   return (
     <div className="mt-6 border-t border-[var(--color-border-hover)] pt-[18px]">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
         <h3 className="text-lg font-medium text-[var(--color-accent-secondary)] [overflow-wrap:anywhere]">
-          <NameBreaks text={module.id} />
+          <NameBreaks text={module.label} />
         </h3>
         <button type="button" className={ACTION} onClick={onClose}>
           Close
@@ -66,14 +67,14 @@ export function ModuleFiles({
       <table className="mt-3 w-full border-collapse text-xs leading-normal text-[var(--color-text-secondary)] max-sm:block">
         <thead className="max-sm:sr-only">
           <tr className={cn("text-left", DIM)}>
-            {["File", "Health", "Distance", "Reached through"].map((h) => (
+            {["File", "Health", "Distance", "Shortest path through"].map((h) => (
               <th key={h} scope="col" className="pb-1.5 pr-4 pt-1 font-normal">
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="max-sm:block">
+        <tbody ref={list} className="max-sm:block">
           {shown.map((f) => (
             <tr key={f.path} className="border-t border-[var(--color-border-default)] max-sm:block max-sm:py-2">
               <td className={cn(CELL, "w-[44%] max-sm:block max-sm:w-auto")}>
@@ -96,7 +97,7 @@ export function ModuleFiles({
         </tbody>
       </table>
       {rows.length > shown.length && (
-        <button type="button" className={cn(ACTION, "mt-3")} onClick={() => setAll(true)}>
+        <button type="button" className={cn(ACTION, "mt-3")} onClick={showAll}>
           Show all {formatNumber(rows.length)}
         </button>
       )}

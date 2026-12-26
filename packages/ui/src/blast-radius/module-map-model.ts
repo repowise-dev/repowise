@@ -1,14 +1,17 @@
 /**
  * Where a change reaches, module by module: one node per module, in the column
  * where the change first reaches it, and one link per pair of modules a file is
- * reached through. Pure and deterministic; `module-map-layout.ts` places it.
+ * reached through. The index names one import per reached file, on a shortest
+ * path back to the change, so a link is a way the change gets there, never the
+ * only one. Pure and deterministic; `module-map-layout.ts` places it.
  *
  * Tests are never on it: a test that imports the change is a test to run, and
  * `readReach` already keeps those apart.
  */
 
 import { formatNumber } from "../lib/format";
-import { isWeak, moduleOf, type FileMarks, type Reach, type ReachedFile } from "./blast-map-model";
+import { isWeak, type FileMarks, type Reach, type ReachedFile } from "./blast-map-model";
+import { moduleOf } from "./module-names";
 
 /** A column with more modules than this folds the smallest into one "N more modules". */
 export const COLUMN_FOLD = 9;
@@ -20,6 +23,8 @@ const GATE_SHARE = 0.4;
 
 export interface MapModule {
   id: string;
+  /** The name to show; the id is longer. */
+  label: string;
   /** Imports between the change and the module's nearest file; 0 when the change is in it. */
   distance: number;
   changed: FileMarks[];
@@ -32,18 +37,23 @@ export interface MapLink {
   key: string;
   from: string;
   to: string;
-  /** Files at the `to` end imported straight from the `from` end. */
+  /** Files at the `to` end whose shortest path back leads straight to the `from` end. */
   files: number;
-  /** Every file whose way back to the change runs over this link: the line's thickness. */
+  /** Every file whose way back to the change runs over this link, once each. */
+  over: ReadonlySet<string>;
+  /** How many those are: the line's thickness. */
   flow: number;
 }
 
 export interface ModuleMap {
   modules: MapModule[];
   links: MapLink[];
-  /** Modules with changed files that nothing imports: named under the map, not drawn. */
+  /**
+   * Modules whose changed files add no other file to the map: named under it, not
+   * drawn. Not "nothing imports them": a file that does may be reached another way.
+   */
   idle: MapModule[];
-  /** The one file most of the reach passes through, when there is one. */
+  /** The one file most of the shortest paths pass through, when there is one. */
   gate: { path: string; files: number } | null;
 }
 
@@ -62,23 +72,20 @@ function wayBack(file: ReachedFile, byPath: ReadonlyMap<string, ReachedFile>): R
 }
 
 function linkModules(files: ReachedFile[], ways: ReachedFile[][], known: ReadonlyMap<string, MapModule>): MapLink[] {
-  const links = new Map<string, MapLink>();
+  const links = new Map<string, Omit<MapLink, "over" | "flow">>();
   const keyOf = (f: ReachedFile) => (f.via ? `${moduleOf(f.via)}>${f.module}` : "");
   for (const f of files) {
     if (!f.via) continue;
     const from = moduleOf(f.via);
     if (from === f.module || !known.has(from)) continue;
     const key = keyOf(f);
-    const link = links.get(key) ?? { key, from, to: f.module, files: 0, flow: 0 };
+    const link = links.get(key) ?? { key, from, to: f.module, files: 0 };
     link.files += 1;
     links.set(key, link);
   }
-  for (const way of ways)
-    for (const key of new Set(way.map(keyOf))) {
-      const link = links.get(key);
-      if (link) link.flow += 1;
-    }
-  return [...links.values()];
+  const over = new Map([...links.keys()].map((key) => [key, new Set<string>()]));
+  for (const way of ways) for (const step of way) over.get(keyOf(step))?.add(way[0]!.path);
+  return [...links.values()].map((l) => ({ ...l, over: over.get(l.key)!, flow: over.get(l.key)!.size }));
 }
 
 /** The file one import from the change that most files pass through. */
@@ -95,7 +102,7 @@ function findGate(files: ReachedFile[], ways: ReachedFile[][]): ModuleMap["gate"
 export function buildModuleMap(reach: Reach): ModuleMap {
   const byId = new Map<string, MapModule>();
   const at = (id: string): MapModule => {
-    const found = byId.get(id) ?? { id, distance: Infinity, changed: [], reached: [], poor: 0 };
+    const found = byId.get(id) ?? { id, label: reach.labels.get(id) ?? id, distance: Infinity, changed: [], reached: [], poor: 0 };
     byId.set(id, found);
     return found;
   };
@@ -128,7 +135,6 @@ export function buildModuleMap(reach: Reach): ModuleMap {
 
 /** One thing drawn: a module, or a column's folded rest. */
 export interface MapNode extends MapModule {
-  label: string;
   /** Position of its column, 0 on the left. */
   column: number;
   /** How many modules a "N more modules" node stands for; 0 for a module. */
@@ -180,10 +186,10 @@ function joinLinks(links: MapLink[], nodeOf: ReadonlyMap<string, string>): MapLi
     const to = nodeOf.get(l.to)!;
     if (from === to) continue;
     const key = `${from}>${to}`;
-    const link = joined.get(key) ?? { key, from, to, files: 0, flow: 0 };
-    link.files += l.files;
-    link.flow += l.flow;
-    joined.set(key, link);
+    const link = joined.get(key) ?? { key, from, to, files: 0, over: new Set<string>(), flow: 0 };
+    // A file's way back can run over two links that are now one: it still counts once.
+    const over = new Set([...link.over, ...l.over]);
+    joined.set(key, { ...link, files: link.files + l.files, over, flow: over.size });
   }
   return [...joined.values()];
 }
@@ -199,7 +205,7 @@ export function viewOf(map: ModuleMap, opened: ReadonlySet<number>): MapView {
       .sort((a, b) => size(b) - size(a) || a.id.localeCompare(b.id));
     const kept = all.length > COLUMN_FOLD && !opened.has(distance) ? COLUMN_FOLD - 1 : all.length;
     for (const m of all.slice(0, kept)) {
-      nodes.push({ ...m, label: m.id, column, folded: 0 });
+      nodes.push({ ...m, column, folded: 0 });
       nodeOf.set(m.id, m.id);
     }
     if (kept === all.length) return;
@@ -251,11 +257,15 @@ export function distanceWords(distance: number): string {
   return distance === 1 ? "1 step away" : `${distance} steps away`;
 }
 
-/** How a module's files are reached: through which modules, busiest first, and from inside itself. */
-export function waysInto(map: ModuleMap, module: MapModule): { ways: { id: string; files: number }[]; inside: number } {
+/**
+ * Where the shortest paths into a module's files come from: other modules, busiest
+ * first, files in the module itself, and tests, which are on no map.
+ */
+export function waysInto(map: ModuleMap, module: MapModule): { ways: { id: string; files: number }[]; inside: number; tests: number } {
   const ways = map.links
     .filter((l) => l.to === module.id)
     .sort((a, b) => b.files - a.files || a.from.localeCompare(b.from))
     .map((l) => ({ id: l.from, files: l.files }));
-  return { ways, inside: module.reached.length - ways.reduce((n, w) => n + w.files, 0) };
+  const inside = module.reached.filter((f) => f.via && moduleOf(f.via) === module.id).length;
+  return { ways, inside, tests: module.reached.length - inside - ways.reduce((n, w) => n + w.files, 0) };
 }

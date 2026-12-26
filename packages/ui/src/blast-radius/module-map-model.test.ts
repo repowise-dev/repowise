@@ -21,22 +21,22 @@ describe("buildModuleMap", () => {
       [{ path: s("b/1.py"), is_hotspot: false, health_score: 2, module: null }],
     );
     expect(map.modules.map((m) => [m.id, m.distance, m.reached.length, m.poor])).toEqual([
-      ["s/core", 0, 0, 0],
-      ["s/a", 1, 2, 0],
-      ["s/b", 2, 1, 1],
+      ["packages/s/core", 0, 0, 0],
+      ["packages/s/a", 1, 2, 0],
+      ["packages/s/b", 2, 1, 1],
     ]);
     // Flow counts every file whose way back runs over the link, not only the ones at its end.
     expect(map.links.map((l) => [l.key, l.files, l.flow])).toEqual([
-      ["s/core>s/a", 1, 3],
-      ["s/b>s/a", 1, 1],
-      ["s/a>s/b", 1, 2],
+      ["packages/s/core>packages/s/a", 1, 3],
+      ["packages/s/b>packages/s/a", 1, 1],
+      ["packages/s/a>packages/s/b", 1, 2],
     ]);
   });
 
-  it("sets apart changed modules nothing imports, and changed tests", () => {
+  it("sets apart changed modules that add no file to the map, and changed tests", () => {
     const map = mapOf([at("a/1.py", 1, CORE)], [CORE, "docs/guide/a.md", "tests/unit/test_x.py"]);
     expect(map.idle.map((m) => m.id)).toEqual(["docs/guide"]);
-    expect(map.modules.map((m) => m.id)).toEqual(["s/core", "s/a"]);
+    expect(map.modules.map((m) => m.id)).toEqual(["packages/s/core", "packages/s/a"]);
   });
 
   it("names the one file most of the reach passes through, only when it carries enough of it", () => {
@@ -53,7 +53,12 @@ describe("buildModuleMap", () => {
 
   it("says how a module is reached, busiest way first, and from inside itself", () => {
     const map = mapOf([at("a/1.py", 1, CORE), at("a/2.py", 2, s("a/1.py")), at("a/3.py", 2, s("a/1.py"))]);
-    expect(waysInto(map, map.modules.find((m) => m.id === "s/a")!)).toEqual({ ways: [{ id: "s/core", files: 1 }], inside: 2 });
+    expect(waysInto(map, map.modules.find((m) => m.id === "packages/s/a")!)).toEqual({ ways: [{ id: "packages/s/core", files: 1 }], inside: 2, tests: 0 });
+  });
+
+  it("does not call a file reached by way of a test reached from inside its module", () => {
+    const map = mapOf([{ path: "tests/helpers.py", depth: 1, via: CORE }, at("a/1.py", 2, "tests/helpers.py")]);
+    expect(waysInto(map, map.modules.find((m) => m.label === "s/a")!)).toEqual({ ways: [], inside: 0, tests: 1 });
   });
 });
 
@@ -71,10 +76,24 @@ describe("viewOf", () => {
     const column = view.nodes.filter((n) => n.distance === 1);
     expect(column).toHaveLength(COLUMN_FOLD);
     // The biggest module leads; the smallest are the ones folded.
-    expect(column[0]!.id).toBe("s/m00");
+    expect(column[0]!.id).toBe("packages/s/m00");
     expect(column.at(-1)).toMatchObject({ id: "more:1", label: "4 more modules", folded: 4 });
     expect(column.at(-1)!.reached).toHaveLength(4);
-    expect(view.links.find((l) => l.to === "s/last")!.from).toBe("more:1");
+    expect(view.links.find((l) => l.to === "packages/s/last")!.from).toBe("more:1");
+  });
+
+  it("counts a file once on a line that stands for two", () => {
+    // m10 and m11 fold together, and the last file's way back leaves that fold twice.
+    const map = mapOf([
+      ...Array.from({ length: 9 }, (_, i) => ["1", "2"].map((n) => at(`m0${i}/${n}.py`, 1, CORE))).flat(),
+      at("m10/1.py", 1, CORE),
+      at("m11/1.py", 1, CORE),
+      at("far/1.py", 2, s("m10/1.py")),
+      at("m11/2.py", 3, s("far/1.py")),
+      at("far/2.py", 4, s("m11/2.py")),
+    ]);
+    const link = viewOf(map, new Set()).links.find((l) => l.from === "more:1" && l.to === "packages/s/far")!;
+    expect([link.files, link.flow]).toEqual([2, 3]);
   });
 
   it("shows every module of a column the reader opened", () => {
@@ -89,11 +108,11 @@ describe("viewOf", () => {
     ]);
     const view = viewOf(crossed, new Set());
     expect(view.busiestOnly).toBe(true);
-    expect(view.drawn.filter((l) => l.to === "s/b").map((l) => l.from)).toEqual(["s/a3"]);
-    expect(view.links.filter((l) => l.to === "s/b")).toHaveLength(7);
+    expect(view.drawn.filter((l) => l.to === "packages/s/b").map((l) => l.from)).toEqual(["packages/s/a3"]);
+    expect(view.links.filter((l) => l.to === "packages/s/b")).toHaveLength(7);
     // Pointing at it still lights all of them, and the way back to the change.
-    expect(litBy(view, "s/b").links).toHaveLength(8);
-    expect(litBy(view, "s/b").nodes.has("s/core")).toBe(true);
+    expect(litBy(view, "packages/s/b").links).toHaveLength(8);
+    expect(litBy(view, "packages/s/b").nodes.has("packages/s/core")).toBe(true);
   });
 });
 
@@ -101,9 +120,9 @@ describe("treeOf", () => {
   it("nests each module once, under the busiest way into it", () => {
     const [root, ...rest] = treeOf(viewOf(mapOf([at("a/1.py", 1, CORE), at("b/1.py", 2, s("a/1.py"))]), new Set()));
     expect(rest).toEqual([]);
-    expect(root!.node.id).toBe("s/core");
-    expect(root!.children[0]!.node.id).toBe("s/a");
-    expect(root!.children[0]!.children[0]!.node.id).toBe("s/b");
+    expect(root!.node.id).toBe("packages/s/core");
+    expect(root!.children[0]!.node.id).toBe("packages/s/a");
+    expect(root!.children[0]!.children[0]!.node.id).toBe("packages/s/b");
   });
 });
 
@@ -128,7 +147,7 @@ describe("layoutMap", () => {
 
   it("gives a line that skips a column its own lane, clear of the modules there", () => {
     const map = layoutMap(view, 1000, 200, sizes);
-    const lane = Number(/L600 ([\d.]+)/.exec(map.paths.get("s/core>s/d")!)![1]);
+    const lane = Number(/L600 ([\d.]+)/.exec(map.paths.get("packages/s/core>packages/s/d")!)![1]);
     for (const n of view.nodes.filter((x) => x.column === 1)) {
       const top = map.tops.get(n.id)!;
       expect(lane < top || lane > top + 60).toBe(true);

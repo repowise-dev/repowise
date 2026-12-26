@@ -2,7 +2,7 @@
 
 /** The small pieces every section of the review page is made of. */
 
-import { Fragment, useId, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, RotateCw } from "lucide-react";
 import { cn } from "../lib/cn";
 import { splitPath } from "../lib/path-parts";
@@ -33,6 +33,23 @@ export function NameBreaks({ text }: { text: string }) {
       <wbr />
     </Fragment>
   ));
+}
+
+/**
+ * A list cut to its first rows. The button that shows the rest goes away with
+ * the click, so focus moves to the first row it showed, never to the page.
+ */
+export function useShowAll<T extends HTMLElement>(first: number) {
+  const list = useRef<T>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    const row = all ? list.current?.children[first] : undefined;
+    if (!(row instanceof HTMLElement)) return;
+    const link = row.querySelector<HTMLElement>("a[href], button");
+    if (!link) row.tabIndex = -1;
+    (link ?? row).focus();
+  }, [all, first]);
+  return { all, showAll: () => setAll(true), list };
 }
 
 /** A file: its name, linked when the host has a page for it, then the folder, quieter. It wraps, never cuts. */

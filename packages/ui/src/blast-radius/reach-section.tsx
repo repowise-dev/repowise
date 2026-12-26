@@ -8,11 +8,12 @@ import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
-import { moduleOf, type Reach } from "./blast-map-model";
+import type { Reach } from "./blast-map-model";
 import { ModuleFiles, reachedWords } from "./module-files";
 import { MAP_DOT, ModuleMap, nodeIn } from "./module-map";
 import { DOTS_MAX } from "./module-map-layout";
 import { buildModuleMap, COLUMN_FOLD, viewOf, type MapView, type ModuleMap as Modules } from "./module-map-model";
+import { moduleOf } from "./module-names";
 import { ACTION, BODY, DIM, FOCUS, H2, INK, NameBreaks, SECTION, type Href } from "./review-parts";
 import { count } from "./review-status";
 import type { WholeReach } from "./use-reach";
@@ -67,18 +68,18 @@ function Legend() {
   );
 }
 
-/** What the reach comes to, in one sentence: the file it all passes through when there is one. */
+/** What the reach comes to, in one sentence: the file most shortest paths go through when there is one. */
 function Lead({ reach, map }: { reach: Reach; map: Modules | null }) {
   // Shares are of every reached file, so one is named only once all of them are read.
   if (map?.gate && reach.modules !== null) {
     const { path, files } = map.gate;
     return (
       <>
-        {formatNumber(files)} of the {formatNumber(reach.files.length)} files are reached through one file,{" "}
+        The index's shortest path to {formatNumber(files)} of the {formatNumber(reach.files.length)} files goes through{" "}
         <span className={cn("font-mono text-xs", INK)} title={path}>
           <NameBreaks text={splitPath(path).name} />
         </span>{" "}
-        in {moduleOf(path)}.
+        in {reach.labels.get(moduleOf(path))}.
       </>
     );
   }
@@ -104,9 +105,11 @@ function notDrawn(reach: Reach, map: Modules): string | null {
   const tests = reach.changed.filter((c) => c.isTest).length;
   if (tests > 0) parts.push(count(tests, "changed test file"));
   // A file newer than the index may well be imported: that is said on its own line.
-  const idle = map.idle.map((m) => ({ id: m.id, files: m.changed.filter((c) => !c.notIndexed).length })).filter((m) => m.files > 0);
-  if (idle.length > 0)
-    parts.push(`${count(idle.reduce((n, m) => n + m.files, 0), "changed file")} nothing imports, in ${idle.map((m) => m.id).join(", ")}`);
+  const idle = map.idle.map((m) => ({ label: m.label, files: m.changed.filter((c) => !c.notIndexed).length })).filter((m) => m.files > 0);
+  if (idle.length > 0) {
+    const files = idle.reduce((n, m) => n + m.files, 0);
+    parts.push(`${count(files, "changed file")} that ${files === 1 ? "adds" : "add"} no other file to the map, in ${idle.map((m) => m.label).join(", ")}`);
+  }
   return parts.length > 0 ? `Not drawn: ${parts.join(", ")}.` : null;
 }
 
@@ -117,14 +120,18 @@ function linesNote(view: MapView): string | null {
   return null;
 }
 
-/** Why there is no map: nothing imports the change, only tests do, or the index has not read it yet. */
+/**
+ * Why there is no map: no file outside the change imports it, only tests do, or
+ * the index has not read it yet. Changed files that import each other are not
+ * in the answer, so it speaks of unchanged files only.
+ */
 function noReachWords(reach: Reach): string {
   const source = reach.changed.filter((c) => !c.isTest);
   if (source.length > 0 && source.every((c) => c.notIndexed))
     return "Every changed file is newer than the index, so what the change reaches is not known yet.";
   if (reach.testsTotal > 0)
-    return `Only ${count(reach.testsTotal, "test file")} ${reach.testsTotal === 1 ? "imports" : "import"} the changed files, so there is no map to draw.`;
-  return "Nothing in the index imports the changed files, so there is no map to draw.";
+    return `Outside the change, only ${count(reach.testsTotal, "test file")} ${reach.testsTotal === 1 ? "imports" : "import"} the changed files, so there is no map to draw.`;
+  return "No unchanged file in the index imports the changed files, so there is no map to draw.";
 }
 
 function Section({ lead, legend, children }: { lead: ReactNode; legend?: boolean; children?: ReactNode }) {
@@ -225,7 +232,7 @@ function DrawnMap({
         )}
       </div>
       <p role="status" className="sr-only">
-        {module ? `${module.id}. ${reachedWords(modules, module)} Files listed under the map.` : ""}
+        {module ? `${module.label}. ${reachedWords(modules, module)} Files listed under the map.` : ""}
       </p>
       {module && <ModuleFiles key={module.id} map={modules} module={module} fileHref={fileHref} onClose={close} />}
     </div>

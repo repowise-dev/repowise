@@ -2,13 +2,13 @@
 
 /** The three short lists beside each other: what to read first, who to ask, what usually moves with this. */
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { riskySpots, type Reach } from "./blast-map-model";
 import { missingPartners, missingPartnersTotal, ownerName } from "./blast-prompt-input";
-import { ACTION, DIM, H3, HealthText, INK, NameBreaks, PathRef, SECTION, type Href } from "./review-parts";
+import { ACTION, DIM, H3, HealthText, INK, NameBreaks, PathRef, SECTION, useShowAll, type Href } from "./review-parts";
 import { count } from "./review-status";
 import type { ReachResult } from "./use-reach";
 
@@ -28,13 +28,13 @@ function Aside({
   /** A line under the rows, folded or not. */
   note?: string | null;
 }) {
-  const [all, setAll] = useState(false);
+  const { all, showAll, list } = useShowAll<HTMLUListElement>(FIRST);
   const shown = all ? rows : rows.slice(0, FIRST);
   return (
     <div className="min-w-0">
       <h3 className={cn("mb-1", H3)}>{title}</h3>
       {rows.length === 0 && <p className={cn("py-2 text-xs leading-[1.55]", DIM)}>{empty}</p>}
-      <ul className="divide-y divide-[var(--color-border-default)]">
+      <ul ref={list} className="divide-y divide-[var(--color-border-default)]">
         {shown.map((r) => (
           <li key={r.key} className="py-2 text-xs leading-[1.55] text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
             {r.body}
@@ -42,7 +42,7 @@ function Aside({
         ))}
       </ul>
       {rows.length > shown.length && (
-        <button type="button" className={cn(ACTION, "mt-1.5")} onClick={() => setAll(true)}>
+        <button type="button" className={cn(ACTION, "mt-1.5")} onClick={showAll}>
           {rows.length < total ? `Show ${formatNumber(rows.length)} of ${formatNumber(total)}` : `Show all ${formatNumber(total)}`}
         </button>
       )}

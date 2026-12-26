@@ -94,24 +94,25 @@ export function ChangedFilesList({ result, reach, fileHref }: { result: Result; 
 }
 
 interface Group {
+  id: string;
   name: string;
   depth: number;
   files: ReachedFile[];
   risk: number;
 }
 
-function groupByModule(files: ReachedFile[]): Group[] {
-  const byName = new Map<string, Group>();
+function groupByModule({ files, labels }: Reach): Group[] {
+  const byId = new Map<string, Group>();
   for (const f of files) {
-    const g = byName.get(f.module) ?? { name: f.module, depth: f.depth, files: [], risk: 0 };
+    const g = byId.get(f.module) ?? { id: f.module, name: labels.get(f.module) ?? f.module, depth: f.depth, files: [], risk: 0 };
     g.files.push(f);
     g.depth = Math.min(g.depth, f.depth);
     g.risk += attention(f);
-    byName.set(f.module, g);
+    byId.set(f.module, g);
   }
-  for (const g of byName.values())
+  for (const g of byId.values())
     g.files.sort((a, b) => a.depth - b.depth || attention(b) - attention(a) || a.path.localeCompare(b.path));
-  return [...byName.values()].sort((a, b) => a.depth - b.depth || b.risk - a.risk || b.files.length - a.files.length);
+  return [...byId.values()].sort((a, b) => a.depth - b.depth || b.risk - a.risk || b.files.length - a.files.length);
 }
 
 function steps(depth: number): string {
@@ -193,18 +194,18 @@ function ModuleRow({
 export function AffectedByModule({ reach, fileHref }: { reach: Reach; fileHref: Href }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const groups = useMemo(() => groupByModule(reach.files), [reach]);
+  const groups = useMemo(() => groupByModule(reach), [reach]);
   const q = query.trim().toLowerCase();
   const shown = q
     ? groups
-        .map((g) => ({ ...g, files: g.name.toLowerCase().includes(q) ? g.files : g.files.filter((f) => f.path.toLowerCase().includes(q)) }))
+        .map((g) => ({ ...g, files: `${g.id} ${g.name}`.toLowerCase().includes(q) ? g.files : g.files.filter((f) => f.path.toLowerCase().includes(q)) }))
         .filter((g) => g.files.length > 0)
     : groups;
-  const toggle = (name: string) =>
+  const toggle = (id: string) =>
     setOpen((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
 
@@ -221,10 +222,10 @@ export function AffectedByModule({ reach, fileHref }: { reach: Reach; fileHref: 
       <ul className="divide-y divide-[var(--color-border-default)]">
         {shown.map((g) => (
           <ModuleRow
-            key={g.name}
+            key={g.id}
             g={g}
-            expanded={open.has(g.name) || (q !== "" && shown.length <= 3)}
-            onToggle={() => toggle(g.name)}
+            expanded={open.has(g.id) || (q !== "" && shown.length <= 3)}
+            onToggle={() => toggle(g.id)}
             fileHref={fileHref}
           />
         ))}

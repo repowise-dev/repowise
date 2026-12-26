@@ -282,11 +282,31 @@ describe("the module map", () => {
     const table = screen.getByRole("table");
     expect(within(table).getByRole("link", { name: s_("a/1.py") })).toHaveAttribute("href", `/f/${s_("a/1.py")}`);
     expect(within(table).getByText("x.py")).toBeInTheDocument();
-    expect(screen.getByText("Reached: 1 file through s/core.")).toBeInTheDocument();
+    expect(screen.getByText("On the index's shortest paths: 1 file through s/core.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(document.activeElement).toBe(a);
     expect(a).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("never says a changed file is unimported, and says most paths go through one file only as shortest paths", async () => {
+    const other = s_("other/y.py");
+    const hub = s_("a/hub.py");
+    // `other` is imported by the hub too: the index names only the first of its imports.
+    const rows = [{ path: hub, depth: 1, via: CORE }, ...Array.from({ length: 12 }, (_, i) => ({ path: s_(`b/${i}.py`), depth: 2, via: hub }))];
+    const analyze = vi.fn(async () => ({ ...RESULT, transitive_affected: rows }));
+    renderView(<ImpactView adapter={makeAdapter({ analyze })} initialFiles={[CORE, other]} />);
+    expect(await screen.findByText("Not drawn: 1 changed file that adds no other file to the map, in s/other.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/nothing imports|reached through one file/);
+    expect(document.body).toHaveTextContent("The index's shortest path to 13 of the 13 files goes through hub.py in s/a.");
+  });
+
+  it("moves focus to the first row that Show all brings", async () => {
+    const analyze = vi.fn(async () => ({ ...RESULT, transitive_affected: Array.from({ length: 14 }, (_, i) => ({ path: s_(`a/${String(i).padStart(2, "0")}.py`), depth: 1, via: CORE })) }));
+    renderView(<ImpactView adapter={makeAdapter({ analyze, fileHref: (p) => `/f/${p}` })} initialFiles={[CORE]} />);
+    fireEvent.click(await node(/^s\/a/));
+    fireEvent.click(screen.getByRole("button", { name: "Show all 14" }));
+    expect(document.activeElement).toHaveAccessibleName(s_("a/12.py"));
   });
 
   it("dims what a pointed module does not touch", async () => {
@@ -326,11 +346,11 @@ describe("the module map", () => {
 
   it("says why there is no map when nothing imports the change, or only tests do", async () => {
     const first = renderView(<ImpactView adapter={makeAdapter()} initialFiles={["docs/a.md"]} />);
-    expect(await screen.findByText(/^Nothing in the index imports the changed files/)).toBeInTheDocument();
+    expect(await screen.findByText(/^No unchanged file in the index imports the changed files/)).toBeInTheDocument();
     first.unmount();
     const tests = vi.fn(async () => ({ ...RESULT, transitive_affected: [{ path: "tests/test_x.py", depth: 1, via: CORE }] }));
     renderView(<ImpactView adapter={makeAdapter({ analyze: tests })} initialFiles={[CORE]} />);
-    expect(await screen.findByText(/^Only 1 test file imports the changed files/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Outside the change, only 1 test file imports the changed files/)).toBeInTheDocument();
   });
 });
 

@@ -10,6 +10,7 @@
 
 import type { AffectedSignal, BlastRadiusResponse, ChangeBlastRadiusResponse } from "@repowise-dev/types/blast-radius";
 import { HEALTH_BAND_LABEL, formatScore, isWeakHealthBand, bandForScore } from "@repowise-dev/types/health";
+import { moduleLabels, moduleOf } from "./module-names";
 
 type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[] } & Partial<
     Pick<ChangeBlastRadiusResponse, "transitive_total" | "reach_summary">
@@ -32,6 +33,7 @@ export interface FileMarks {
 export interface ReachedFile extends FileMarks {
   depth: number;
   via: string | null;
+  /** Its module's id, by `moduleOf`; `Reach.labels` has the name to show. */
   module: string;
 }
 
@@ -50,7 +52,12 @@ export interface Reach {
   /** Modules reached, by the rule the map draws them; null while only part of the files is read. */
   modules: number | null;
   maxHop: number;
-  /** Changed files something imports directly. */
+  /** The name to show for each module on the page, changed or reached. */
+  labels: ReadonlyMap<string, string>;
+  /**
+   * Changed files a reached file is one import from. A floor: each reached file
+   * names one of its imports, so a changed file missing here may be imported too.
+   */
   imported: Set<string>;
 }
 
@@ -77,31 +84,6 @@ export function appendPage<R extends Result & { next_offset?: number | null }>(r
     test_gaps: [...new Set([...result.test_gaps, ...page.test_gaps])],
     next_offset: page.next_offset ?? null,
   };
-}
-
-const CONTAINERS = new Set(["packages", "apps", "libs", "services", "crates", "modules", "plugins"]);
-
-/**
- * A file's module, the one rule this page uses: its package, then the first
- * folder under the package's source root.
- * `packages/server/src/repowise/server/mcp_server/x.py` is
- * `server/mcp_server`; a file at the package's root is `server (top)`.
- *
- * A path heuristic, deliberately: it reads the common monorepo and `src/`
- * layouts with no index field.
- */
-export function moduleOf(path: string): string {
-  const dirs = path.split("/").slice(0, -1);
-  if (dirs.length === 0) return "(root)";
-  const inContainer = CONTAINERS.has(dirs[0]!) && dirs.length > 1;
-  const pkg = dirs[inContainer ? 1 : 0]!;
-  let rest = dirs.slice(inContainer ? 2 : 1);
-  if (rest[0] === "src" || rest[0] === "lib") rest = rest.slice(1);
-  // A namespace or import root that repeats the package's name (`repowise/server`,
-  // `server`) is the package itself, not a folder in it.
-  const own = rest.slice(0, 3).indexOf(pkg);
-  if (own >= 0) rest = rest.slice(own + 1);
-  return rest.length > 0 ? `${pkg}/${rest[0]}` : `${pkg} (top)`;
 }
 
 const TEST_PATH = /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb)$|\.(test|spec)\.[cm]?[jt]sx?$/;
@@ -181,8 +163,10 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     else
       files.push({ ...marks(t.path), untested: false, depth: t.depth, via: t.via ?? null, module: moduleOf(t.path) });
   }
+  const changed = changedFiles.map(marks).sort(byAttentionThenPath);
   const loaded = {
-    changed: changedFiles.map(marks).sort(byAttentionThenPath),
+    changed,
+    labels: moduleLabels([...changed.filter((c) => !c.isTest).map((c) => moduleOf(c.path)), ...files.map((f) => f.module)]),
     files,
     tests,
     filesTotal: files.length,

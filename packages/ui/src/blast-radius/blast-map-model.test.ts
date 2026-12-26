@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlastRadiusResponse, ChangeBlastRadiusResponse, TransitiveEntry } from "@repowise-dev/types/blast-radius";
-import { appendPage, hasEdges, isTestFile, moduleOf, readReach, riskySpots } from "./blast-map-model";
+import { appendPage, hasEdges, isTestFile, readReach, riskySpots } from "./blast-map-model";
 import { reviewStatus } from "./review-status";
 
 function result(
@@ -113,18 +113,6 @@ describe("readReach", () => {
     const reach = readReach(result([{ path: "a/b.py", depth: 1 }]), ["c.py"]);
     expect(reach.files[0]!.healthScore).toBeNull();
     expect(reach.files[0]!.isHotspot).toBeNull();
-  });
-
-  it("names a module by its package and the first folder in it", () => {
-    const names = {
-      "packages/server/src/repowise/server/mcp_server/x.py": "server/mcp_server",
-      "packages/server/src/repowise/server/x.py": "server (top)",
-      "packages/ui/src/blast-radius/a.ts": "ui/blast-radius",
-      "src/web/a.ts": "src/web",
-      "docs/guide/a.md": "docs/guide",
-      "README.md": "(root)",
-    };
-    for (const [path, name] of Object.entries(names)) expect(moduleOf(path)).toBe(name);
   });
 
   it("lets the index say what is a test, so product code named like one counts as code", () => {

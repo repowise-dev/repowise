@@ -11,6 +11,7 @@ export * from "./blast-radius-results";
 export * from "./impact-adapter";
 export * from "./impact-view";
 export * from "./blast-map-model";
+export * from "./module-names";
 export * from "./change-picker";
 export * from "./review-status";
 export * from "./affected-files";
