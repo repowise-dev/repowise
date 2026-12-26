@@ -410,7 +410,6 @@ export function DecisionReviewLanes({
               onRowClick={(d) => setOpenId(d.id)}
               selectedKey={openId}
               caption={`${SECTION_LABEL[lane]} decisions`}
-              bare
               className="border-y border-[var(--color-border-subtle)]"
             />
           </div>
@@ -763,21 +762,19 @@ function renderDateCell(at: string) {
 function renderDecisionCell(d: DecisionRecord) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {/* Not truncated: the title is the primary label of an attention row. */}
-        <span className="font-medium text-[var(--color-text-primary)]">
-          {stripMarkdown(d.title)}
-        </span>
-        {/* Marked only where it is an exception. */}
-        <RecordMarks decision={d} />
-        {d.verification && d.verification !== "exact" && (
-          <VerificationBadge verification={d.verification} iconOnly />
-        )}
-        <DecisionOrigin decision={d} />
-      </div>
+      {/* Not truncated: the title is the primary label of an attention row. */}
+      <p className="font-medium text-[var(--color-text-primary)]">{stripMarkdown(d.title)}</p>
       <p className="line-clamp-2 text-xs text-[var(--color-text-secondary)]">
         {stripMarkdown(d.decision || d.title)}
       </p>
+      {/* On a line of their own, so they stand in one place on every row. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 empty:hidden">
+        <RecordMarks decision={d} />
+        {d.verification && d.verification !== "exact" && (
+          <VerificationBadge verification={d.verification} />
+        )}
+        <DecisionOrigin decision={d} />
+      </div>
       <DecisionAppliedLine decision={d} />
     </div>
   );

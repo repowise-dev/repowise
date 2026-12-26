@@ -10,6 +10,7 @@ import { hostedLink } from "@/lib/hosted";
 import type { RepoResponse } from "@/lib/api/types";
 import { SETTINGS_LINK, SettingsBlock, repoSettingsHref, setupRepos } from "@/components/settings/settings-groups";
 import { McpToolsSummary } from "@/components/settings/mcp-tools-section";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { SetupPrompt, StatusDot, useSetupText } from "./setup-row";
 import { agentListRows, allRows, type SetupRow } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
@@ -41,7 +42,7 @@ function SetupSettingRow({
             <StatusDot tone={row.tone} />
             {text(row.status)}
           </span>
-          <span className="[overflow-wrap:anywhere]">{text(row.detail)}</span>
+          <span className="[overflow-wrap:anywhere]">{withInlineCode(text(row.detail))}</span>
         </>
       }
     >

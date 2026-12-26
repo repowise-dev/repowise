@@ -13,6 +13,7 @@ import type {
 } from "@repowise-dev/types/health";
 import type { DecisionRecordResponse } from "@repowise-dev/api-client/types";
 import type { SymbolResponse } from "@repowise-dev/api-client/types";
+import { formatScore } from "@repowise-dev/types/health";
 import type { SymbolDetailResponse } from "@repowise-dev/types/symbols";
 
 /** Max governing decisions surfaced on a file hover. */
@@ -23,7 +24,7 @@ const MAX_SYMBOL_DECISIONS = 2;
 
 /** Renders a score, or a dash when the dimension is absent from the payload. */
 function fmt(value: number | null | undefined): string {
-  return value == null ? "-" : value.toFixed(1);
+  return value == null ? "-" : formatScore(value);
 }
 
 /** True when a finding's 1-based line span covers the given 0-based line. */

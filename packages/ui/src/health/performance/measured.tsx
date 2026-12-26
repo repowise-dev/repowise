@@ -52,7 +52,6 @@ import type { StepAsks } from "./states";
 import {
   overviewRun,
   RunOverview,
-  SplitBar,
   WindowClaim,
   type LowSignalPromptBuilder,
 } from "./run-overview";
@@ -63,7 +62,6 @@ import {
   POSITION_TAG,
   runHistory,
   runSeconds,
-  runShares,
   secondsText,
   skippedText,
   truncatedCount,
@@ -82,22 +80,6 @@ import { ACTION_LINK } from "../../shared/link-styles";
  */
 
 const sha7 = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
-
-/** Where the run spent its time: repo code, libraries, waits and the rest. Null without the split. */
-export function RunSplit({ run }: { run: MeasuredRun | null }) {
-  const shares = run ? runShares(run) : null;
-  if (!run || !shares) return null;
-  return (
-    <div className="max-w-xs">
-      <SplitBar shares={shares} legend label={`Where the ${run.workload_name} run spent its time`} />
-    </div>
-  );
-}
-
-/** The split for a lede's figure footer: null without a run that has one. */
-export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
-  return run?.repo_self_share != null ? <RunSplit run={run} /> : null;
-}
 
 /** The lede's sentence for the run: how much of it repo code can move. */
 export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {

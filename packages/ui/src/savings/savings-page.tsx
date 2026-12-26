@@ -79,7 +79,7 @@ export function SavingsPageBody({
       </div>
       <section className="mt-14">
         <div className="border-b border-[var(--color-border-default)] pb-3">
-          <h2 className="text-[18px] font-semibold text-[var(--color-text-primary)]">{copy.jobsTitle}</h2>
+          <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.jobsTitle}</h2>
           <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{copy.jobsSub}</p>
         </div>
         <SavingsJobs data={savings} copy={copy} {...(notSetUp ? { notSetUp } : {})} />

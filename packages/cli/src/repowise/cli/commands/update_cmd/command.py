@@ -594,6 +594,7 @@ def update_command(
     force single-repo mode and --workspace to force workspace mode.
     """
     options: dict[str, Any] = dict(
+        full=full,
         provider_name=provider_name,
         model=model,
         reasoning=reasoning,
@@ -626,7 +627,6 @@ def update_command(
             workspace=workspace,
             no_workspace=no_workspace,
             repo_alias=repo_alias,
-            full=full,
             progress=progress,
             refresh_git=refresh_git,
             **options,
@@ -1579,6 +1579,11 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         console.print(
             "[yellow]Document extractors changed since this index was built; "
             "re-reading the files they claim.[/yellow]"
+        )
+    if not opts.include_working_tree and run.state.get("working_tree_paths"):
+        # A --working-tree run records its own list in ``_collect_working_tree``.
+        run.state["working_tree_paths"] = run.detector.unsettled_working_tree_paths(
+            run.state["working_tree_paths"], run.file_diffs
         )
 
     # Loaded already when git is current; otherwise load now so old structural

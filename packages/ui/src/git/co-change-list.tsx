@@ -5,7 +5,7 @@ import { FilePath } from "../shared/file-path";
 import { ACTION_LINK } from "../shared/link-styles";
 
 interface CoChangeListProps {
-  partners: Array<{ file_path: string; co_change_count: number }>;
+  partners: Array<{ file_path: string; co_change_count: number; frequency?: number }>;
   /**
    * Number of rows rendered when collapsed. The control toggles to the
    * full list — partners are already trimmed server-side by ``min_count``
@@ -30,9 +30,11 @@ export function CoChangeList({ partners, previewCount = 5 }: CoChangeListProps) 
         <div key={p.file_path} className="space-y-0.5">
           <div className="flex items-center justify-between text-xs">
             <FilePath path={p.file_path} fold className="flex-1 text-[var(--color-text-secondary)]" />
-            <span className="text-[var(--color-text-tertiary)] tabular-nums shrink-0 ml-1">
-              {p.co_change_count}&times;
-            </span>
+            {p.frequency != null ? (
+              <span className="text-[var(--color-text-tertiary)] tabular-nums shrink-0 ml-1">
+                {p.frequency}&times;
+              </span>
+            ) : null}
           </div>
           <div className="h-1 w-full rounded-full bg-[var(--color-bg-elevated)]">
             <div

@@ -312,7 +312,7 @@ def test_a_stale_model_free_page_is_structural_everywhere(tmp_path: Path) -> Non
     assert asyncio.run(stale_page_count(repo_path, model_written=False)) == 1
     assert load_stale_update_targets(repo_path) == ([], {"onboarding:app"})
     detail = _stale_pages_row(repo_path).detail
-    assert detail.startswith("1 stale (1 structural)")
+    assert detail.startswith("1 stale (1 structural): content no longer matches")
     assert "pricing" not in detail
 
     # A model wrote this one: update must not render a stub over its prose.

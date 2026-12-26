@@ -206,7 +206,7 @@ function commitRows(r: StatsRecords, commit: Href): RecordRow[] {
   return rows;
 }
 
-const MICRO = "font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+const MICRO = "font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
 
 /** One record: name, holder (linked when it has a page) and figure. */
 function RecordTableRow({ row, A }: { row: RecordRow; A: React.ElementType }) {

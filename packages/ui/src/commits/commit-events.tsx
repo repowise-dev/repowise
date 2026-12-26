@@ -2,6 +2,8 @@ import type { CloudEvent } from "@repowise-dev/types/events";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import { MICRO } from "../health/tokens";
+import { SlashBreaks } from "../shared/file-path";
+import { FoldedList } from "../shared/folded-list";
 
 /** What each event kind means, in English. A host passes its own words through `labels`. */
 export const COMMIT_EVENT_KIND_LABEL: Record<string, string> = {
@@ -70,22 +72,28 @@ export function CommitEvents({
         <p className={MICRO}>{l.title}</p>
         <p className="text-xs text-[var(--color-text-tertiary)]">{l.description}</p>
       </div>
-      <ul className="divide-y divide-[var(--color-border-default)] text-xs">
+      <FoldedList className="text-xs">
         {events.map((e) => {
           const kind = field(e, "repowise.kind");
           const severity = field(e, "repowise.severity");
           const where = field(e, "repowise.component") || evidenceFile(e);
           return (
-            <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
-              <span className="min-w-0 flex-1 font-medium text-[var(--color-text-primary)]">{l.kind(kind)}</span>
-              <span className="font-mono text-[var(--color-text-secondary)]">{where || l.repository}</span>
-              {(SEVERITIES as readonly string[]).includes(severity) && (
-                <SeverityMark severity={severity as Severity} label={l.severity(severity as Severity)} />
-              )}
+            <li key={e.id} className="flex items-baseline gap-3 py-1.5">
+              <span className="w-16 shrink-0">
+                {(SEVERITIES as readonly string[]).includes(severity) && (
+                  <SeverityMark severity={severity as Severity} label={l.severity(severity as Severity)} />
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="mr-3 text-[var(--color-text-primary)]">{l.kind(kind)}</span>
+                <span className={where ? "font-mono text-[var(--color-text-secondary)] [overflow-wrap:break-word]" : "text-[var(--color-text-tertiary)]"}>
+                  {where ? <SlashBreaks text={where} /> : l.repository}
+                </span>
+              </span>
             </li>
           );
         })}
-      </ul>
+      </FoldedList>
     </section>
   );
 }

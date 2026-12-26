@@ -11,7 +11,6 @@ import { FilePath } from "../../shared/file-path";
 import { InfoTip } from "../../shared/info-tip";
 import { CLICKABLE_ROW_CLS, clickableRowProps } from "../../shared/responsive-table";
 import { RowPromptAction } from "../row-prompt-action";
-import { MICRO } from "../tokens";
 import { ActionabilityMark } from "./actionability-mark";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
@@ -90,7 +89,6 @@ function ActionLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   }
   return (
     <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-      <span className={`${MICRO} mr-1.5`}>Action</span>{" "}
       <span>{fixStrategyLabel(fix.strategy)}</span>
       {gain ? <span>, saves {gain}</span> : null}
     </p>
@@ -110,12 +108,7 @@ function MetaLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   if (effort) parts.push(<span key="effort">{effort} effort</span>);
   if (fix) {
     parts.push(
-      <span key="safety" className="inline-flex items-center gap-1">
-        {fix.safety === "proven" ? (
-          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--color-success)]" />
-        ) : null}
-        {FIX_SAFETY_LABEL[fix.safety]}
-      </span>,
+      <span key="safety">{FIX_SAFETY_LABEL[fix.safety]}</span>,
     );
   }
   parts.push(<span key="reach">{affectedSummary(opportunity)}</span>);

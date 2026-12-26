@@ -110,7 +110,7 @@ export function OwnerTable({
                     <button
                       type="button"
                       onClick={() => onSortChange(c.key as OwnerSortKey)}
-                      className="tracking-[0.12em] hover:text-[var(--color-text-primary)]"
+                      className="rounded uppercase tracking-[inherit] hover:text-[var(--color-text-primary)]"
                     >
                       {head}
                       {active && <span aria-hidden> ↓</span>}

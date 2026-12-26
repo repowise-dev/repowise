@@ -10,6 +10,7 @@ import click
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
+    load_state,
     resolve_explicit_provider_or_prompt,
     run_async,
     unchosen_provider,
@@ -171,8 +172,8 @@ def _stated_embedder(run: InitRun) -> str:
     return f"{embedder_label(name, run.repo_path)} ({reason})"
 
 
-def _verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> None:
-    """One tiny generate call, so a bad key fails before the index is built."""
+def verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> None:
+    """One tiny generate call, so a bad key fails before the run does any work."""
     from repowise.core.providers.llm.base import ProviderError
     from repowise.core.providers.llm.error_hints import describe_provider_error
 
@@ -205,16 +206,21 @@ def _verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> No
 
 def _validation_fix(provider_name: str, repo_path: Any) -> str:
     """The ways past a provider that failed its check, starting where its key came from."""
+    from repowise.core.docs_mode import resolve_docs_mode
     from repowise.core.providers.llm.resolve import resolve_api_key
 
     try:
         _key, source = resolve_api_key(provider_name, repo_path)
     except Exception:  # the fix line must never replace the real error
         source = None
-    way_round = (
-        "another provider with --provider, or run `repowise init --no-prose` "
-        "to build the documentation from code with no model."
-    )
+    way_round = "another provider with --provider"
+    if repo_path is not None and resolve_docs_mode(load_state(repo_path)) != "none":
+        way_round += ". The documentation this repo already has is unchanged."
+    else:
+        way_round += (
+            ", or run `repowise init --no-prose` "
+            "to build the documentation from code with no model."
+        )
     if source:
         return (
             f"The {provider_name} key was read from {source}: check it there, or choose {way_round}"
@@ -237,4 +243,4 @@ def resolve_docs_provider(run: InitRun) -> None:
     # Nothing to verify when there is no provider: this run renders from
     # templates and never calls a model.
     if run.provider is not None:
-        _verify_provider(run.provider, run.resolved_reasoning, run.repo_path)
+        verify_provider(run.provider, run.resolved_reasoning, run.repo_path)

@@ -511,7 +511,7 @@ def test_local_classes_do_not_cost_a_base_its_other_implementations(tmp_path):
         return {target for source, target in _edges(graph, "dispatches_to")}
 
     assert dispatched(2) == {"Leaf::convert", "make::L0::convert", "make::L1::convert"}
-    assert dispatched(30) == {"Leaf::convert"}
+    assert dispatched(60) == {"Leaf::convert"}
 
 
 def test_a_member_of_a_class_is_not_used_by_a_function_s_namesake(tmp_path):
