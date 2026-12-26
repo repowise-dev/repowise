@@ -356,6 +356,7 @@ def _build_page(
             "start_line": sec.start_line,
             "end_line": sec.end_line,
             "is_extracted": sec.is_extracted,
+            "related_pages": [],  # as the update that links all pages leaves it
         }
     )
     return Page(

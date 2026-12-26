@@ -716,6 +716,23 @@ async def test_persist_pipeline_helper_hands_sections_to_the_caller(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_first_index_stores_a_section_as_an_update_leaves_it(tmp_path):
+    """An update links every page anew: a section must not change for that alone."""
+    from repowise.core.persistence.crud import backfill_related_pages
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    async with get_session(sf) as session:
+        await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
+        stored = select(Page.id, Page.metadata_json).order_by(Page.id)
+        first = (await session.execute(stored)).all()
+        assert first
+        assert await backfill_related_pages(session, "repo-1") == 0
+        assert (await session.execute(stored)).all() == first
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_sections_stay_out_of_page_listings_and_counts(tmp_path):
     from sqlalchemy import func
 
