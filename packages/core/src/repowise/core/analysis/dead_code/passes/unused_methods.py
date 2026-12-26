@@ -99,7 +99,13 @@ class UnusedMethodPass:
         }
         verdicts = self._searched(self._unreached(dead))
         dead = self._unreached(verdicts.keys())
-        return [self._finding(node, verdicts[node], dead) for node in sorted(dead)]
+        # Overloads on one line share name and span, so a reader cannot tell them apart.
+        shown: dict[tuple, DeadCodeFindingData] = {}
+        for node in sorted(dead):
+            found = self._finding(node, verdicts[node], dead)
+            at = (found.file_path, found.symbol_name, found.start_line, found.end_line)
+            shown.setdefault(at, found)
+        return list(shown.values())
 
     # -- candidates -------------------------------------------------------
 

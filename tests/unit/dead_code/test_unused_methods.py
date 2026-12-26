@@ -15,7 +15,7 @@ from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 _MAIN = "public static class Program {{\n  public static void Main() {{ {} }}\n}}\n"
 
 
-def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str, DeadCodeFindingData]:
+def _findings(root: Path, files: dict[str, str], floor: float) -> list[DeadCodeFindingData]:
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text, encoding="utf-8")
@@ -28,7 +28,36 @@ def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str,
         builder.build(), parsed_files=parsed, repo_root=root, source_map=sources
     )
     report = analyzer.analyze({"min_confidence": floor})
-    return {f.symbol_name: f for f in report.findings if f.kind is DeadCodeKind.UNUSED_METHOD}
+    return [f for f in report.findings if f.kind is DeadCodeKind.UNUSED_METHOD]
+
+
+def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str, DeadCodeFindingData]:
+    return {f.symbol_name: f for f in _findings(root, files, floor)}
+
+
+def test_overloads_on_one_line_are_one_finding(tmp_path: Path) -> None:
+    source = (
+        "public class Cache {\n"
+        "  public void Purge(int a) { } public void Purge(string s) { }\n"
+        "  public void Expire(int a) { }\n"
+        "  public void Expire(string s) { }\n}\n"
+    )
+    found = _findings(tmp_path, {"Cache.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    assert sorted((f.symbol_name, f.start_line) for f in found) == [
+        ("Expire", 3),
+        ("Expire", 4),
+        ("Purge", 2),
+    ]
+
+
+def test_signatures_the_repository_marks_as_vendored_are_not_judged(tmp_path: Path) -> None:
+    files = {
+        "engine/stubs/net/list.cs": "public class List {\n  public void Sort() { }\n}\n",
+        "Program.cs": _MAIN.format(""),
+    }
+    assert set(_methods(tmp_path / "plain", files)) == {"Sort"}
+    marks = {".gitattributes": "engine/stubs/** linguist-vendored\n"}
+    assert not _methods(tmp_path / "marked", files | marks)
 
 
 def test_a_method_only_dead_methods_use_is_dead(tmp_path: Path) -> None:
