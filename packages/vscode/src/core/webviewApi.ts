@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { getActions } from "@repowise-dev/api-client/actions";
 import {
   getChurnComplexity,
   getHealthOverview,
@@ -60,6 +61,7 @@ import {
   type SettingValue,
 } from "../shared/webviewMessages";
 import type { RepowiseContext } from "./context";
+import { hasMcpProviderApi } from "./hostApi";
 import { commitsMatch, getCurrentBranchName, resolveLiveHead } from "./gitApi";
 import { opportunityPrompt, planPrompt } from "./planPrompt";
 
@@ -232,7 +234,10 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
    */
   async function homeSummary(): Promise<HomeSummary> {
     const id = repoId();
-    const [overview, trend, refactor, decisions, liveCommit, branch] =
+    // With the provider API the extension registers the MCP server itself, so
+    // only an editor without it can be left with no agent on the index.
+    const registered = hasMcpProviderApi();
+    const [overview, trend, refactor, decisions, liveCommit, branch, actions] =
       await Promise.allSettled([
         cached("health:overview:25", () => getHealthOverview(id, 25)),
         cached("health:trend:20", () => getHealthTrend(id, 20)),
@@ -246,6 +251,8 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
         ),
         resolveLiveHead(ctx.workspace.repoRoot ?? ""),
         getCurrentBranchName(ctx.workspace.repoRoot ?? ""),
+        // Not cached: connecting an agent moves no commit, so the row would stay.
+        registered ? null : getActions(id),
       ]);
 
     const summary = overview.status === "fulfilled" ? overview.value.summary : null;
@@ -289,6 +296,8 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
             ? (overview.value.meta?.last_indexed_at ?? null)
             : null,
       },
+      agentMissing:
+        actions.status === "fulfilled" && actions.value?.setup?.agent?.state === "none",
     };
   }
 

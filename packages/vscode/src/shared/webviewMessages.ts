@@ -262,6 +262,8 @@ export interface HomeSummary {
     branch: string | null;
     lastIndexedAt: string | null;
   };
+  /** This editor cannot register the MCP server itself, and no agent reaches the index. */
+  agentMissing: boolean;
 }
 
 /**
