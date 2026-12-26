@@ -631,6 +631,69 @@ async def test_vendored_and_generated_documents_get_no_sections(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_conduct_and_changelog_documents_get_no_sections(tmp_path):
+    engine, sf = await _section_db(tmp_path)
+    skipped = (
+        "CODE_OF_CONDUCT.md",
+        "code_of_conduct.rst",
+        "CHANGES.md",
+        "docs/CHANGELOG.md",
+        "deep/nested/HISTORY.txt",
+        "NEWS",
+    )
+    for rel in ("docs/guide.md", *skipped, "CONTRIBUTING.md", "SECURITY.md"):
+        _write(tmp_path, rel, _DOC)
+    async with get_session(sf) as session:
+        written, _ = await sync_document_sections_sql(
+            session,
+            "repo-1",
+            tmp_path,
+            _parsed("docs/guide.md", *skipped, "CONTRIBUTING.md", "SECURITY.md"),
+        )
+        await session.commit()
+    assert {row.target_path for row in written} == {
+        "docs/guide.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+    }
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_conduct_and_changelog_sections_are_tombstoned_on_update(
+    tmp_path, monkeypatch
+):
+    """A file that already has sections loses them once the rule skips it."""
+    from repowise.core.ingestion import document_sections
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "CHANGELOG.md", _DOC)
+    monkeypatch.setattr(document_sections, "is_conduct_or_changelog_name", lambda name: False)
+    async with get_session(sf) as session:
+        written, _ = await sync_document_sections_sql(
+            session, "repo-1", tmp_path, _parsed("CHANGELOG.md")
+        )
+        await session.commit()
+    assert written
+    monkeypatch.setattr(
+        document_sections, "is_conduct_or_changelog_name", lambda name: True
+    )
+    async with get_session(sf) as session:
+        _, obsolete = await sync_document_sections_sql(
+            session, "repo-1", tmp_path, _parsed("CHANGELOG.md")
+        )
+        await session.commit()
+        remaining = (
+            await session.execute(
+                select(Page).where(Page.page_type == "document_section")
+            )
+        ).scalars().all()
+    assert obsolete == [row.id for row in written]
+    assert remaining == []
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
     """A changed file resyncs even when its old section rows sit in the identity map."""
     engine, sf = await _section_db(tmp_path)
