@@ -167,7 +167,8 @@ def test_a_held_lock_leaves_the_index_to_its_holder(world) -> None:  # noqa: F81
     from repowise.cli.main import cli
 
     result = CliRunner().invoke(cli, ["doctor", str(repo), "--no-workspace", "--repair"])
-    assert "left to the run that is writing it" in " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "Not updated: another repowise run is writing" in " ".join(result.output.split())
     assert load_state(repo)["last_sync_commit"] == base
     assert lock.is_file()
 

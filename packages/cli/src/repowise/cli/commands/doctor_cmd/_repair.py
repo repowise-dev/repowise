@@ -229,9 +229,23 @@ def _update_index(ctx: CheckContext) -> bool:
         # The update holds it until the process exits; the store repair and
         # the next workspace repo need it free.
         release_own_update_lock(ctx.repo_path)
-    if UpdateOutcome.DEFERRED in outcomes:
-        console.print("[yellow]Code index left to the run that is writing it.[/yellow]")
+    if UpdateOutcome.DEFERRED in outcomes and _still_behind(ctx.repo_path):
+        console.print(
+            "[yellow]Not updated: another repowise run is writing this index, which is still "
+            "behind HEAD. That run or the next `repowise update` brings it up to date.[/yellow]"
+        )
+        return False
     return UpdateOutcome.PRUNE_REFUSED not in outcomes
+
+
+def _still_behind(repo_path: _DoctorPath) -> bool:
+    """Whether the index names another commit than HEAD, read again."""
+    from repowise.cli.helpers import load_state
+
+    from ._checks.core import _index_freshness_row
+
+    row = _index_freshness_row(repo_path, load_state(repo_path))
+    return row is not None and row.level == "warn"
 
 
 def _embeds_at_a_cost(repo_path: _DoctorPath) -> bool:
