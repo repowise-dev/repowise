@@ -857,7 +857,7 @@ def save_full_state_and_config(
 
     head = get_head_commit(repo_path)
     state = load_state(repo_path)
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, repo_path)
     clear_index_ahead(state)
     state["last_sync_commit"] = head
     state["total_pages"] = run_async(_count_db_pages())

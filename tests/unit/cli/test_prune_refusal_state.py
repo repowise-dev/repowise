@@ -407,6 +407,29 @@ def test_an_unreadable_hold_record_means_a_full_retry(repo, spoil):
     assert not path.exists()
 
 
+def test_a_later_hold_is_not_judged_on_the_files_of_a_resolved_one(repo):
+    from repowise.cli.commands.update_cmd.persistence import save_prune_hold
+    from repowise.core.pipeline.incremental.prune import (
+        PruneHoldError,
+        clear_prune_refusal,
+        standing_hold,
+    )
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    _lose(root)
+    state = {"last_sync_commit": old}
+    save_prune_hold(root, state, PruneHoldError(held=HeldPrune({"f10.py"}, room=5)))
+    # A retry that stops before the prune leaves the same hold open.
+    save_prune_hold(root, state, PruneHoldError(["Git re-index"]))
+    assert standing_hold(root, state)
+
+    clear_prune_refusal(state, root)
+    save_prune_hold(root, state, PruneHoldError(["Git re-index"]))
+    assert "prune_refused_at" in state
+    assert not standing_hold(root, state)
+
+
 def test_enough_new_files_end_a_standing_hold(repo):
     from repowise.core.pipeline.incremental.prune import save_hold_evidence, standing_hold
     from repowise.core.pipeline.persist import HeldPrune

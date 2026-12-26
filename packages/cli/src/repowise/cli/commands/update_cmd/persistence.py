@@ -960,7 +960,7 @@ def _persist_index_only_update(
         new_state["pending_repair"] = unchecked_repair
     # A hold recorded by an earlier run survives anything short of a run that
     # actually cleared the stale rows; only a clean persist may drop it.
-    clear_prune_refusal(new_state)
+    clear_prune_refusal(new_state, repo_path)
     if failed_steps:
         prior = {**new_state, "last_sync_commit": state.get("last_sync_commit")}
         record_repair_marker(new_state, prior, failed_steps)

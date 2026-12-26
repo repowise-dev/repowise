@@ -456,7 +456,7 @@ def _write_repo_state(
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
     state = read_repo_state(path)
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, path)
 
     # Falsy, not absent: an explicit null survives a
     # membership test and strands the pointer permanently.

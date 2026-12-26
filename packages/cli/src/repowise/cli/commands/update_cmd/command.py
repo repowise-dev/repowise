@@ -2952,7 +2952,7 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
 
     # ``_docs_update`` recorded the marker, before the pointer moves here. A clean run
     # leaves an earlier one for the index-only update that widens to it.
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, repo_path)
     if docs.failed_steps:
         # A failed render retries at this commit.
         state.pop(STALE_PAGES_PLANNED_KEY, None)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -83,7 +84,8 @@ def save_hold_evidence(repo_path: Path, held: HeldPrune | None) -> None:
     """Record what a refusal was judged on, for :func:`standing_hold`.
 
     A cache: without it the next update judges the whole deletion again. A run
-    that refused no files, *held* ``None``, leaves it as it is.
+    that refused no files, *held* ``None``, leaves it as it is: it still belongs
+    to the open hold, since :func:`clear_prune_refusal` takes it away.
     """
     from repowise.core.fsutils import atomic_write_text
     from repowise.core.git_refs import is_shallow, resolve, tracked_paths_at
@@ -150,8 +152,11 @@ def standing_hold(repo_path: Path, state: dict) -> bool:
     return 0 < len(tracked_paths_at(root, "HEAD")) < until_files
 
 
-def clear_prune_refusal(state: dict) -> None:
+def clear_prune_refusal(state: dict, repo_path: Path) -> None:
     """A successful prune or authoritative rebuild resolves only the prune debt."""
+    # A later hold must not be judged on the files of this one.
+    with suppress(OSError):
+        (repo_path / ".repowise" / HOLD_EVIDENCE_FILENAME).unlink(missing_ok=True)
     state.pop(PRUNE_REFUSED_AT, None)
     marker = state.get("pending_repair")
     steps = marker.get("steps") if isinstance(marker, dict) else None
