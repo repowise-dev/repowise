@@ -143,17 +143,64 @@ def _closes_angle(text: str, index: int) -> bool:
     return text[index] == ">" and text[index - 1 : index] != "-"
 
 
-# A string literal, raw and multi-line forms included. One in a default value may
-# hold the commas and brackets that delimit parameters.
-_STRING = re.compile(
-    r'''(?P<raw>#+)".*?"(?P=raw)|"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"''', re.DOTALL
-)
+_STRING_START = re.compile(r'(#*)("""|")')
+
+
+def _blank_strings(text: str) -> str:
+    """*text* with each string literal emptied.
+
+    One in a default value may hold the commas and brackets that delimit parameters.
+    """
+    kept = []
+    at = 0
+    while start := _STRING_START.search(text, at):
+        end = _string_end(text, start)
+        kept.append(text[at : start.end()] if end is None else text[at : start.start()] + '""')
+        at = start.end() if end is None else end
+    return "".join(kept) + text[at:]
+
+
+def _string_end(text: str, start: re.Match[str]) -> int | None:
+    """Where the literal opened by *start* ends, None when it does not.
+
+    An interpolation, ``\\(..)``, may hold literals of its own.
+    """
+    # The literals and interpolations open at this point, the latter as a bracket depth.
+    inside: list[re.Match[str] | int] = [start]
+    at = start.end()
+    while at < len(text):
+        innermost = inside[-1]
+        if isinstance(innermost, int):
+            if nested := _STRING_START.match(text, at):
+                inside.append(nested)
+                at = nested.end()
+                continue
+            inside[-1] = innermost + {"(": 1, ")": -1}.get(text[at], 0)
+            at += 1
+            if inside[-1] == 0:
+                inside.pop()
+            continue
+        hashes, quotes = innermost.groups()
+        if text.startswith(quotes + hashes, at):
+            at += len(quotes + hashes)
+            inside.pop()
+            if not inside:
+                return at
+        elif text.startswith("\\" + hashes, at):
+            at += 1 + len(hashes)
+            if text.startswith("(", at):
+                inside.append(0)
+            else:
+                at += 1
+        else:
+            at += 1
+    return None
 
 
 @lru_cache(maxsize=4096)
 def parameters(signature: str) -> tuple[Parameter, ...] | None:
     """The parameters of a stored signature, None when it holds no closed list."""
-    pieces = signature_parameters(_STRING.sub('""', signature))
+    pieces = signature_parameters(_blank_strings(signature))
     if pieces is None:
         return None
     found = []

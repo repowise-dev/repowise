@@ -148,6 +148,13 @@ class TestSwiftParser:
         call = next(c for c in result.calls if c.target_name == "setup")
         assert call.caller_symbol_id == inits[2].id
 
+    def test_an_implicitly_unwrapped_initialiser_keeps_its_mark(self, parser: ASTParser) -> None:
+        src = b"class R {\n    init!(raw: String) {}\n}\n"
+        fi = _make_file_info("swift_pkg/R.swift", "swift")
+        result = parser.parse_file(fi, src)
+        init = next(s for s in result.symbols if s.name == "init")
+        assert init.signature == "init!(raw: String)"
+
     def test_a_single_initialiser_keeps_the_plain_id(self, parser: ASTParser) -> None:
         src = b"class One {\n    init(a: Int) {}\n}\n"
         fi = _make_file_info("swift_pkg/One.swift", "swift")
@@ -177,7 +184,17 @@ class TestSwiftParser:
 
     @pytest.mark.parametrize(
         "default",
-        ['")"', '", "', '"a: b"', r'"\")"', '#"a")b"#', '"""\n  a, "b")\n  """'],
+        [
+            '")"',
+            '", "',
+            '"a: b"',
+            r'"\")"',
+            '#"a")b"#',
+            '"""\n  a, "b")\n  """',
+            r'"\(xs.map { "a" }.joined(separator: ", "))"',
+            r'"\(f("\(g(", "))"))"',
+            r'#"\(x, "\#(f(", "))"#',
+        ],
     )
     def test_a_string_default_does_not_change_the_count(
         self, parser: ASTParser, default: str
