@@ -945,6 +945,7 @@ def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
                 stdout=sink,
                 stderr=subprocess.STDOUT,
             )  # fmt: skip
+    # Both run at once, so one deadline does; it ends before pytest's, which would leave them.
     deadline = time.monotonic() + 800
     try:
         for side, process in sides.items():

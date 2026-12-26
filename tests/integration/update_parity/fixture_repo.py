@@ -295,6 +295,8 @@ def _git(root: Path, *args: str, author: str = "Ada", when: datetime = _START) -
 
 def build(root: Path) -> list[str]:
     """Write the repository into *root*. Returns the first commit to index and one per step."""
+    # The comparison takes every date after the last commit for the time of a run.
+    assert datetime.now(UTC) > LAST_COMMIT_AT
     root.mkdir(parents=True)
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "core.autocrlf", "false")
