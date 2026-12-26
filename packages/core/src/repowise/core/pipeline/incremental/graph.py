@@ -394,9 +394,13 @@ def _plan_non_source(
     index_moved: bool = True,
 ) -> tuple[str | None, frozenset[str]]:
     """Check the update's config, data and unindexed files (:mod:`.config_inputs`)."""
+    from repowise.core.ingestion.cpp_active_arms import database_reads
+
     from .config_inputs import html_config_refusal, plan_non_source_changes
 
     root = Path(repo_path)
+    if read := database_reads(root, {*unparsed, *changed, *(presence_changed or ())}):
+        return f"{min(read)}: a compile database reads this file", frozenset()
     resolver = getattr(graph_builder, "_tsconfig_resolver", None)
     config_reads = set()
     for path in getattr(resolver, "read_paths", ()):
@@ -404,7 +408,7 @@ def _plan_non_source(
             config_reads.add(Path(path).resolve().relative_to(root.resolve()).as_posix())
         except ValueError:
             continue
-    refusal = html_config_refusal(changed, config_reads, root)
+    refusal = html_config_refusal(changed, config_reads)
     if refusal is not None:
         return refusal, frozenset()
     return plan_non_source_changes(

@@ -2303,10 +2303,13 @@ _PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["w
         ),
         # A compile database can pass any file with ``@``.
         pytest.param(
-            {"compile_commands.json": "[]\n"},
-            "web/index.html",
-            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
-            "web/index.html: a compile database may pass it as a response file",
+            {
+                "compile_commands.json": '[{"file": "a.c", "command": "cc @web/flags.html -c a.c"}]\n',
+                "web/flags.html": "-Iinc/a\n",
+            },
+            "web/flags.html",
+            "-Iinc/b\n",
+            "web/flags.html: a compile database reads this file",
             id="compile-database",
         ),
     ],
