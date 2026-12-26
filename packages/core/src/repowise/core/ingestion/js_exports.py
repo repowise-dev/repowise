@@ -231,6 +231,8 @@ class JsScopes:
         self._blocks: list[tuple[int, int]] = []
         #: name declared in a block -> the block's opening and the declaration's line, each time
         self._declared: dict[str, list[tuple[int, int]]] = {}
+        #: names declared outside every block, other than by a ``require``
+        self.top_level: set[str] = set()
         opened: list[int] = []
         found = [*re.finditer(r"[{}]", self._code), *_DECLARES_RE.finditer(self._code)]
         for m in sorted(found, key=re.Match.start):
@@ -239,8 +241,11 @@ class JsScopes:
             elif m[0] == "}":
                 if opened:
                     self._blocks.append((opened.pop(), m.start()))
-            elif opened:
+            else:
                 names = _LISTED_RE.findall(m[1]) if m[1][0] in "{[" else [m[1]]
+                if not opened:
+                    self.top_level.update(names)
+                    continue
                 for name in names:
                     self._declared.setdefault(name, []).append(
                         (opened[-1], self._lines.at(m.start()))
@@ -248,6 +253,8 @@ class JsScopes:
         # A brace that never closes stood in a regex literal, and opens no block.
         unclosed = set(opened)
         for name, found_in in self._declared.items():
+            if any(d[0] in unclosed for d in found_in):
+                self.top_level.add(name)
             self._declared[name] = [d for d in found_in if d[0] not in unclosed]
 
     def is_parameter(self, line: int, name: str) -> bool:

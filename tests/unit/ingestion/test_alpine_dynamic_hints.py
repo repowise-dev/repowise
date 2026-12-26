@@ -103,6 +103,31 @@ class TestSameNameIsNotALink:
         }
         assert _links(tmp_path, files) == {("app.js", "components/rich-text.js")}
 
+    @pytest.mark.parametrize(
+        ("app", "more"),
+        [
+            # A parameter hides the import.
+            ("import { menu } from './menu'\nfunction f(menu) {\n  %s\n}\n", {}),
+            ("import * as menu from './ui'\n%s\n", {"ui.js": "export const a = 1\n"}),
+            ("import menu from 'menu.js'\n%s\n", {}),
+            ("// Alpine.data('menu', menu)\n", {}),
+            # The barrel exports another module's definition, not its own private one.
+            (
+                "import { menu } from './ui'\n%s\n",
+                {
+                    "ui.js": "const menu = 1\nexport { menu } from './real'\n",
+                    "real.js": "export { nav as menu }\nfunction nav() {}\n",
+                },
+            ),
+        ],
+    )
+    def test_another_meaning_in_the_registering_file(
+        self, tmp_path: Path, app: str, more: dict[str, str]
+    ) -> None:
+        app = app.replace("%s", "Alpine.data('menu', menu)")
+        files = {"app.js": app, "menu.js": "export function menu() {}\n", **more}
+        assert _links(tmp_path, files) & {("app.js", "menu.js"), ("app.js", "ui.js")} == set()
+
     def test_a_global_two_scripts_define(self, tmp_path: Path) -> None:
         files = {
             "app.js": "Alpine.data('menu', menu)\n",
@@ -115,7 +140,7 @@ class TestSameNameIsNotALink:
         files = {
             "app.js": "Alpine.data('menu', menu)\n",
             "private.js": "import x from './x'\nfunction menu() {}\n",
-            "nested.js": "(function () {\n  function menu() {}\n})()\n",
+            "nested.js": "(function () {\nfunction menu() {}\n})()\n",
             "tests/menu.test.js": "function menu() {}\n",
         }
         assert _links(tmp_path, files) == set()
@@ -126,8 +151,10 @@ class TestReachableDefinitions:
         ("binding", "more"),
         [
             ("import { menu } from './ui/menu'", {}),
-            ("import { menu as nav } from './ui/menu.js'", {}),
+            ("import menu from './ui/menu.js?v=2'", {}),
+            ("import {\n  open, // first\n  menu,\n} from './ui/menu.js'", {}),
             ("import menu from '@/ui/menu'", {}),
+            ("import menu from '$ui/menu'", {}),
             ("const { menu } = require('./ui/menu')", {}),
             ("const { menu } = await import('./ui/menu.js')", {}),
             ("import { menu } from './ui'", {"ui/index.js": "export { menu } from './menu'\n"}),
@@ -138,7 +165,7 @@ class TestReachableDefinitions:
             ),
             (
                 "import { menu } from './ui'",
-                {"ui/index.js": "import { menu } from './menu'\nexport { menu }\n"},
+                {"ui/index.js": "import { menu as m } from './menu'\nexport { m as menu }\n"},
             ),
             # Star exports that lead back to each other end.
             (
@@ -151,20 +178,38 @@ class TestReachableDefinitions:
         ],
     )
     def test_imports(self, tmp_path: Path, binding: str, more: dict[str, str]) -> None:
-        name = "nav" if " as nav" in binding else "menu"
         files = {
-            "app.js": f"{binding}\nAlpine.data('menu', {name})\n",
+            "app.js": f"{binding}\nAlpine.data('menu', menu)\n",
             "ui/menu.js": "export default function menu() {}\n",
             "other.js": "function menu() {}\n",
             **more,
         }
         assert _links(tmp_path, files) == {("app.js", "ui/menu.js")}
 
-    def test_a_global_of_one_script(self, tmp_path: Path) -> None:
+    def test_an_alias_two_apps_share(self, tmp_path: Path) -> None:
+        app = "import menu from '@/ui/menu'\nAlpine.data('menu', menu)\n"
+        menu = "export default function menu() {}\n"
+        files = {f"{d}/src/{f}": t for d in "ab" for f, t in (("app.js", app), ("ui/menu.js", menu))}
+        assert _links(tmp_path, files) == {
+            ("a/src/app.js", "a/src/ui/menu.js"),
+            ("b/src/app.js", "b/src/ui/menu.js"),
+        }
+
+    @pytest.mark.parametrize(
+        "app",
+        [
+            "if (menu) {\n  Alpine.data('menu', menu)\n}\n",
+            "function toggle(menu) {}\nAlpine.data('menu', menu)\n",
+            "// const menu is in menu.js\nAlpine.data('menu', menu)\n",
+        ],
+    )
+    @pytest.mark.parametrize("menu", ["function menu() {}\n", "  function menu() {}\n"])
+    def test_a_global_of_one_script(self, tmp_path: Path, app: str, menu: str) -> None:
         files = {
-            "app.js": "if (menu) {\n  Alpine.data('menu', menu)\n}\n",
-            "menu.js": "function menu() {}\n",
+            "app.js": app,
+            "menu.js": menu,
             "chart.js": "function draw() {\n  const menu = 1\n}\n",
+            "widget.js": "export function menu() {}\n",
         }
         assert _links(tmp_path, files) == {("app.js", "menu.js")}
 
