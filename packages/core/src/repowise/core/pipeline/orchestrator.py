@@ -234,6 +234,7 @@ async def run_pipeline(
     coverage_report_paths: list[Path] | None = None,
     derive_environment_facts: bool = False,
     issue_links: Sequence[Any] = (),
+    require_files: bool = False,
 ) -> PipelineResult:
     """Run the repowise indexing/analysis/generation pipeline.
 
@@ -292,6 +293,11 @@ async def run_pipeline(
         checkpoint and never stores these links, so pass them only to a run
         without one, as a host indexing a fresh checkout does.
 
+    require_files:
+        Raise ``NothingToIndexError`` right after the walk when it finds no file to
+        index, before anything is written. Off by default: a workspace member or a
+        hosted repo may be empty now and get its files later.
+
     Returns
     -------
     PipelineResult
@@ -332,6 +338,7 @@ async def run_pipeline(
         resume_controller=resume_controller,
         coverage_report_paths=coverage_report_paths,
         issue_links=tuple(issue_links),
+        require_files=require_files,
     )
 
     # The stage modules import this module, so they load here, at the call:

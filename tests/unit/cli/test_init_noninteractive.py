@@ -8,6 +8,8 @@ EOF on the first question.
 
 from __future__ import annotations
 
+import sqlite3
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -457,12 +459,62 @@ class TestAdvancedExcludeMergesWithFlag:
         assert got == ["build/"]
 
 
-def test_an_empty_folder_stops_before_anything_is_wired(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("name", [None, "notes.txt"])
+def test_a_folder_with_nothing_to_index_stops_after_the_scan(tmp_path, monkeypatch, name) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    if name:
+        (tmp_path / name).write_text("words", encoding="utf-8")
     result = CliRunner().invoke(cli, ["init", str(tmp_path), "--no-prose", "--yes"])
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert "No source files to index" in result.output
     assert "repowise init <path>" in result.output
+    assert "Phase 2" not in result.output
+    assert not (tmp_path / ".repowise").exists()
+
+
+def test_excludes_that_leave_nothing_keep_the_index_as_it_was(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    _a_source_file(tmp_path)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "one"]):
+        subprocess.run([*git, *args], cwd=tmp_path, check=True, capture_output=True)
+    run = ["init", str(tmp_path), "--no-prose", "--yes"]
+    assert CliRunner().invoke(cli, run).exit_code == 0
+    state = (tmp_path / ".repowise" / "state.json").read_bytes()
+
+    result = CliRunner().invoke(cli, [*run, "-x", "*"])
+
+    assert result.exit_code == 1
+    assert "No source files to index" in result.output
+    assert (tmp_path / ".repowise" / "state.json").read_bytes() == state
+    with sqlite3.connect(tmp_path / ".repowise" / "wiki.db") as db:
+        assert db.execute("select count(*) from graph_nodes").fetchone()[0]
+
+
+def test_nothing_to_index_keeps_a_folder_that_was_there(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    (tmp_path / ".repowise").mkdir()
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.write_text("language: en\n", encoding="utf-8")
+    result = CliRunner().invoke(cli, ["init", str(tmp_path), "--no-prose", "--yes"])
+    assert result.exit_code == 1
+    assert config.read_text(encoding="utf-8") == "language: en\n"
+
+
+def test_nothing_to_index_keeps_a_key_saved_during_the_run(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands.init_cmd import command
+
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    real = command.index_repository
+
+    def with_a_key(run) -> None:
+        (tmp_path / ".repowise" / ".env").write_text("OPENAI_API_KEY=sk-fake\n", encoding="utf-8")
+        real(run)
+
+    monkeypatch.setattr(command, "index_repository", with_a_key)
+    result = CliRunner().invoke(cli, ["init", str(tmp_path), "--no-prose", "--yes"])
+    assert "No source files to index" in result.output
+    assert (tmp_path / ".repowise" / ".env").exists()
 
 
 def test_a_folder_without_git_says_what_is_missing(tmp_path, monkeypatch) -> None:
