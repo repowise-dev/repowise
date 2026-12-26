@@ -895,7 +895,9 @@ def upgrade_to_full(
             outcome=outcome,
             provider_block=provider_block,
         )
-        if provider is not None and run_async(no_model_page(repo_path)):
+        # Without a failed page, a repo with no model page is one that has none to write.
+        nothing_written = bool(outcome.get("stub_fallbacks")) and run_async(no_model_page(repo_path))
+        if nothing_written:
             withdraw_model_claim(state, cfg)
         if embedder_name and embedder_name != cfg.get("embedder"):
             from repowise.cli.helpers import save_config_partial
@@ -909,6 +911,11 @@ def upgrade_to_full(
         save_state(repo_path, state, full_index=True, read_every_file=False)
 
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
+        if nothing_written:
+            raise reasoned_error(
+                "The model wrote no page: every one it was asked for failed.",
+                reason="all_pages_failed",
+            )
     finally:
         release_update_lock(repo_path)
 
@@ -1008,12 +1015,13 @@ def _keyless_embedder_name(cfg: dict[str, Any], repo_path: Path | None = None) -
 def _report_upgrade(
     elapsed: float, generated_pages: list[Any], outcome: dict[str, Any], *, keyless: bool = False
 ) -> None:
+    failed = outcome.get("stub_fallbacks", 0)
     how = "built from code" if keyless else "written"
     console.print(
         f"[bold green]Upgrade complete[/bold green] in {elapsed:.1f} s: "
-        f"{len(generated_pages)} documentation pages {how}, full git history."
+        f"{len(generated_pages) - failed} documentation pages {how}, full git history."
     )
-    _report_placeholders(outcome.get("stub_fallbacks", 0), outcome.get("stub_reasons", []))
+    _report_placeholders(failed, outcome.get("stub_reasons", []))
     if outcome["search"]["semantic"] != "available":
         console.print(
             "[yellow]Semantic search is off.[/yellow] Run "

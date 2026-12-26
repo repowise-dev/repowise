@@ -9,6 +9,8 @@ in core so the OSS server and hosted share it.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -110,13 +112,15 @@ async def run_scoped_generation(
     yes: bool,
     dry_run: bool,
     gate_cost: Any,
+    check_provider: Callable[[], None],
     interactive: bool = False,
 ) -> GenerateOutcome | None:
     """Resolve the scope, gate on cost, generate, persist, and heal.
 
     Returns ``None`` when there was nothing to do (empty scope) or the run was a
     ``--dry-run``. ``gate_cost`` is injected (the upgrade flow's estimator +
-    confirm) so this module stays free of the cost-gate UI.
+    confirm) so this module stays free of the cost-gate UI. ``check_provider``
+    raises when the provider refuses a call; it runs once there is work to do.
     """
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.cli.providers import (
@@ -231,6 +235,8 @@ async def run_scoped_generation(
         )
         if not proceed:
             return None
+        # In a thread, because the check runs its own event loop.
+        await asyncio.to_thread(check_provider)
 
         # Construct the tracker directly (we are already in the event loop, so
         # the run_async-based build_cost_tracker helper would fail here).

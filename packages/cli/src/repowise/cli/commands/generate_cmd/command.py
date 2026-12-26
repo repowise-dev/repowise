@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -387,10 +388,6 @@ def run_generate(
         provider_name, model, repo_path, reasoning, dry_run=dry_run, yes=yes
     )
     config = _generation_config(cfg, concurrency, reasoning)
-    if not dry_run:
-        from repowise.cli.commands.init_cmd._provider import verify_provider
-
-        verify_provider(provider, resolve_reasoning(reasoning, cfg), repo_path)
     exclude_patterns = list(cfg.get("exclude_patterns") or [])
 
     embedder_name, embedder_upgraded = _announce_embedder(cfg, repo_path, provider)
@@ -416,6 +413,7 @@ def run_generate(
                 yes=yes,
                 dry_run=dry_run,
                 gate_cost=_make_gate(dry_run, embedder_name or "mock"),
+                check_provider=_provider_check(provider, resolve_reasoning(reasoning, cfg), repo_path),
                 interactive=interactive,
             )
         )
@@ -519,6 +517,17 @@ def _generate_provider(
             f"[/cyan]{source}"
         )
     return provider
+
+
+def _provider_check(provider: Any, reasoning: str, repo_path: Path) -> Callable[[], None]:
+    """``init``'s one small call that fails the run when the key or model is refused."""
+
+    def check() -> None:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, reasoning, repo_path)
+
+    return check
 
 
 def _generation_config(cfg: dict, concurrency: int, reasoning: str | None) -> Any:

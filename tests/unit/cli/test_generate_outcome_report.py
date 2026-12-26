@@ -136,8 +136,6 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     import click
     import pytest
 
-    from repowise.cli.commands.init_cmd import _provider
-
     failed = {STUB_FALLBACK_ERROR: "not signed in"}
     all_failed = _outcome(
         generated_pages=[_page(f"module_page:m{i}", **failed) for i in range(3)],
@@ -149,7 +147,6 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     monkeypatch.setattr(command, "load_config", lambda p: {})
     monkeypatch.setattr(command, "has_documentation", lambda p: None)
     monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: None)
-    monkeypatch.setattr(_provider, "verify_provider", lambda *a: None)
     monkeypatch.setattr(command, "_generation_config", lambda *a: None)
     monkeypatch.setattr(command, "_announce_embedder", lambda *a: ("openai", True))
     monkeypatch.setattr(command, "_reembed_after_upgrade", lambda *a: pytest.fail("re-embedded"))
@@ -217,33 +214,64 @@ def test_a_windows_nul_stdin_is_not_asked_the_cascade_question(monkeypatch) -> N
     assert interactive is False
 
 
-def test_a_refused_key_stops_the_run_before_it_starts(monkeypatch, tmp_path) -> None:
+async def test_a_refused_key_stops_the_run_before_any_page(monkeypatch, tmp_path) -> None:
     import click
     import pytest
 
+    from repowise.cli.commands.generate_cmd import engine
+    from repowise.core.pipeline import scoped_generation
     from repowise.core.providers.llm.base import ProviderError
+
+    calls: list[str] = []
 
     class _Refused:
         provider_name = "openai"
         model_name = "m"
 
         async def generate(self, *args, **kwargs):
+            calls.append("check")
             raise ProviderError("openai", "401", status_code=401)
 
-    monkeypatch.setattr(command, "resolve_repo_path", lambda p: tmp_path)
-    monkeypatch.setattr(command, "load_dotenv", lambda p: None)
-    monkeypatch.setattr(command, "load_state", lambda p: {"last_sync_commit": "abc"})
+    async def rehydrate(*a, **k):
+        return SimpleNamespace(parsed_files=[], records=[], deps={})
 
-    async def documented(path):
-        return True
+    async def generation(*a, **k):
+        pytest.fail("generation started")
 
-    monkeypatch.setattr(command, "has_documentation", documented)
-    monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: _Refused())
-    monkeypatch.setattr(
-        command, "run_scoped_generation", lambda *a, **k: pytest.fail("generation started")
+    planned = {"module_page:a"}
+    plan = SimpleNamespace(
+        generate_ids=planned, unknown_page_ids=(), cost_plans=[], stale_ids=set()
     )
+    monkeypatch.setattr(scoped_generation, "rehydrate_repo", rehydrate)
+    monkeypatch.setattr(scoped_generation, "execute_scoped_generation", generation)
+    monkeypatch.setattr(engine, "resolve_scope", lambda **k: plan)
+    monkeypatch.setattr(engine, "narrow_to_model_written", lambda p, records: p)
+    monkeypatch.setattr("repowise.core.decision_lanes.plan_decision_lanes", lambda *a: None)
+    (tmp_path / ".repowise").mkdir()
 
+    async def run(*, accepted: bool):
+        return await engine.run_scoped_generation(
+            tmp_path,
+            _Refused(),
+            None,
+            intent=None,
+            cascade_mode="none",
+            exclude_patterns=[],
+            embedder_name="mock",
+            yes=True,
+            dry_run=False,
+            gate_cost=lambda *a, **k: accepted,
+            check_provider=command._provider_check(_Refused(), "auto", tmp_path),
+        )
+
+    # A declined cost, and a selection with no pages, spend no call.
+    assert await run(accepted=False) is None
+    plan.generate_ids = set()
+    assert await run(accepted=True) is None
+    assert calls == []
+
+    plan.generate_ids = planned
     with pytest.raises(click.ClickException) as exc:
-        command.run_generate(str(tmp_path), unwritten=True, yes=True)
+        await run(accepted=True)
     assert exc.value.reason == "provider_validation_failed"
     assert not (tmp_path / ".repowise" / "state.json").exists()

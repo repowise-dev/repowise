@@ -368,7 +368,7 @@ Sent on `command_run` when a failure ends the run.
 | `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
-| `all_pages_failed` | Every page generate planned failed, so none was written. |
+| `all_pages_failed` | Every page the model was asked for failed, so none was written. |
 | `source_not_configured` | The source named by --source lacks a setting it needs. |
 | `source_refused` | The source's far side refused a value its settings hold. |
 | `source_unavailable` | The source's far side could not be reached. |

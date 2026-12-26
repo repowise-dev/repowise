@@ -584,6 +584,8 @@ def withdraw_model_claim(
     """Record in *state* that no model wrote any page: the wiki is still built from code."""
     state.pop("provider", None)
     state.pop("model", None)
+    # A finished upgrade would outrank the pending one recorded below.
+    state.pop("full_upgrade", None)
     state.update(docs_mode_state_fields("deterministic"))
     return stamp_index_scope(
         state,

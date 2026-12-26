@@ -283,7 +283,7 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 - Selection flags combine as a union. With none on a terminal, a chooser shows written, unwritten and stale pages, then confirms cost.
 - It writes only model pages (concept tree, overview, architecture diagram, onboarding). Structural pages refresh on `repowise update`.
 - The first `generate` on a keyless or `--no-prose` index also reads decisions from PRs, git history and comments, priced on its own line.
-- One tiny model call checks the key first, as `init` does. A refused key stops the run before any page is touched.
+- Once there is something to write and the cost is accepted, one tiny model call checks the key, as `init` does. A refused key stops the run before any page is touched.
 - When every page fails, the run exits 1, records no model and `status` keeps saying "Built from code".
 - Over `embedder: mock` it picks a real embedder from the environment and re-embeds the whole wiki (no LLM).
 
