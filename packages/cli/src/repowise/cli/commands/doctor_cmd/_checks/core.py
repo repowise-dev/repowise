@@ -352,12 +352,11 @@ def _index_freshness_row(repo_path: _DoctorPath, state: dict) -> DoctorCheck | N
         return _check(
             name,
             True,
-            f"last_sync_commit {indexed[:8]} is not in this repository's history, so "
-            "'repowise update' has no base to diff from; pass a commit the index "
-            "covers with --since",
+            f"indexed at {indexed[:8]}, which is no longer in this repository's history; "
+            "the next 'repowise update' rebuilds the index",
             check_id=check_id,
             warn=True,
-            fix="repowise update --since <ref>",
+            fix="repowise update",
         )
     return _check(
         name,

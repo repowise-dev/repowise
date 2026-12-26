@@ -257,6 +257,8 @@ class _RepoStaleness:
     head: str | None
     status: str
     state: dict[str, Any]
+    # Its commit is gone from git: only the single-repo path rebuilds and says so.
+    lost: bool = False
 
 
 def _scan_workspace(
@@ -287,7 +289,9 @@ def _scan_workspace(
         if repo.is_stale:
             scan.stale_count += 1
             scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
-            if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
+            if repo.indexed and (
+                repo.lost or _wants_docs_update(repo.state, index_only, docs_flag)
+            ):
                 scan.docs_aliases.add(entry.alias)
         # Up-to-date repos collapse into one count line unless -v lists them.
         if repo.indexed and not repo.is_stale:
@@ -325,6 +329,9 @@ def _repo_staleness(
     from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
 
+    from .lost_base import member_lost
+    from .mode import _resolve_index_only_mode
+
     is_stale, head, behind = check_repo_staleness(abs_path, stored)
     indexed = (abs_path / ".repowise").is_dir()
     repo_state = load_state(abs_path) if indexed else {}
@@ -338,7 +345,9 @@ def _repo_staleness(
     )
     prune_held = PRUNE_REFUSED_AT in repo_state
     unfinished = index_left_ahead(repo_state, index_only=index_only, docs_flag=docs_flag)
-    is_stale = is_stale or config_stale or prune_held or unfinished
+    no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state)
+    lost = indexed and member_lost(abs_path, repo_state, head, docs=not no_docs)
+    is_stale = is_stale or config_stale or prune_held or unfinished or lost
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
@@ -351,7 +360,7 @@ def _repo_staleness(
         is_stale=is_stale,
         prune_held=prune_held,
     )
-    return _RepoStaleness(indexed, is_stale, head, status, repo_state)
+    return _RepoStaleness(indexed, is_stale, head, status, repo_state, lost)
 
 
 def _staleness_label(

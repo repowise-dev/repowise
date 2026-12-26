@@ -411,7 +411,12 @@ async def refresh_externals(ctx: IncrementalPersist) -> None:
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(
-            ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            full_scope=ctx.reconcile_full_scope,
+            log=ctx.log,
         )
 
 

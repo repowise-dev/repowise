@@ -1063,14 +1063,25 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     )
     if not run.index_only and PRUNE_REFUSED_AT in state:
         _defer_docs_while_prune_held(run)
-    run.index_ahead = read_index_ahead(state, docs=not (run.index_only or opts.defer_docs))
+    from .lost_base import commit_lost, start_rebuild
+
+    run.head = get_head_commit(repo_path)
+    synced = state.get("last_sync_commit")
+    lost = bool(opts.since is None and run.head and commit_lost(repo_path, synced))
+    run.index_ahead = read_index_ahead(
+        state, docs=not (run.index_only or opts.defer_docs or lost)
+    )
+    if lost:
+        start_rebuild(run)
+        return
     # ``or``, not a ``get`` default: ``last_docs_commit`` can be an explicit null.
     base_ref = opts.since or (
-        state.get("last_sync_commit")
-        if run.index_only
-        else state.get("last_docs_commit") or state.get("last_sync_commit")
+        synced if run.index_only else state.get("last_docs_commit") or synced
     )
-    run.head = get_head_commit(repo_path)
+    if synced and base_ref != synced and opts.since is None and commit_lost(repo_path, base_ref):
+        # The index is fine; the wiki catches up from what its pages were written from.
+        run.docs_base_lost = True
+        base_ref = synced
 
     # A present but null pointer: the index was built where there was no commit.
     if base_ref is None and "last_sync_commit" in state:
@@ -1144,8 +1155,7 @@ def _verify_sync_base(run: UpdateRun) -> None:
 def _raise_missing_sync_base(run: UpdateRun, exc: Exception) -> None:
     message = (
         f"Sync base '{run.base_ref}' is not in the git history of {run.repo_path}. "
-        "Run 'repowise update --since <reachable ref>' to diff from a reachable commit, "
-        "or 'repowise init' to rebuild the index."
+        "Pass a commit git has with --since, or run 'repowise update' without it."
     )
     if run.emitter is not None:
         run.emitter.error(message)
@@ -1340,7 +1350,7 @@ def _at_sync_base(run: UpdateRun) -> bool:
     run must go on to record it as ``last_sync_commit``. Nor is an index that a
     stopped docs run left ahead: the files it holds may have gone back.
     """
-    if run.index_ahead is not None:
+    if run.index_ahead is not None or run.docs_base_lost:
         return False
     if run.content_baseline is not None:
         return run.head is None and not run.content_diffs
@@ -1413,7 +1423,7 @@ def _announce_rework(run: UpdateRun) -> None:
         )
     if run.history_stale:
         console.print(_history_stale_reason(run.state.get(GIT_HISTORY_VERSION_KEY)))
-    if run.refresh_git:
+    if run.refresh_git and not run.index_lost:
         console.print("[yellow]Re-reading Git history within the current index scope.[/yellow]")
 
 
@@ -1547,6 +1557,11 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
 
     if run.content_baseline is not None:
         changed = run.content_diffs
+    elif run.index_lost:
+        from .lost_base import every_file
+
+        with timed(run.timings, "detect_changes"):
+            changed = every_file(run)
     else:
         try:
             with timed(run.timings, "detect_changes"):
@@ -2025,11 +2040,20 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     _stage(run, "plan_pages")
 
     run.timings.start("plan_pages")
+    # Pages an older renderer wrote: the cascade only reaches changed files.
+    stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
+    file_diffs = run.file_diffs
+    if run.index_lost or run.docs_base_lost:
+        from .lost_base import changed_since_written
+
+        # A new renderer moves every page's hash, and marks what a model writes itself.
+        moved = [] if run.renderer_changed else stale_renderer_paths
+        file_diffs = changed_since_written(run, moved)
     cascade_budget = opts.cascade_budget
     if cascade_budget is None:
         from repowise.core.ingestion.change_detector import compute_adaptive_budget
 
-        cascade_budget = compute_adaptive_budget(run.file_diffs, run.file_count)
+        cascade_budget = compute_adaptive_budget(file_diffs, run.file_count)
         if opts.verbose:
             console.print(f"Adaptive cascade budget: [cyan]{cascade_budget}[/cyan]")
     run.cascade_budget = cascade_budget
@@ -2042,21 +2066,18 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     from .deterministic import load_stale_file_page_ages
 
     run.affected = run.detector.get_affected_pages(
-        run.file_diffs,
+        file_diffs,
         run.graph_builder.graph(),
         run.cascade_budget,
         pagerank=run.graph_builder.pagerank(),
         stale_pages=load_stale_file_page_ages(run.repo_path),
     )
-
-    # Pages an older renderer wrote: the cascade only reaches changed files.
-    stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
     run.timings.stop("plan_pages")
     from .stale_targets import stale_flow_pages, stale_front_pages
 
-    stale_flow_pages(run, dry_run=opts.dry_run)
+    stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
     if not opts.dry_run:
-        stale_front_pages(run)
+        stale_front_pages(run, file_diffs)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
@@ -2150,6 +2171,7 @@ def _widen_for_full_render(run: UpdateRun) -> None:
     if run.full_generation or run.renderer_changed:
         # A generation-config, renderer or upgrade rebuild re-renders the full page set.
         affected.regenerate = [pf.file_info.path for pf in run.parsed_files]
+        _drop_from_decay(affected, set(affected.regenerate))
     if run.renderer_changed and not run.full_generation and not run.index_only:
         # A model run: the levels a model writes are only marked stale, for an opt-in
         # `generate --stale`.
@@ -2449,8 +2471,8 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     )
     if run.config.generation_changed and len(degraded) > degraded_before_render:
         raise RuntimeError(
-            "Configuration-driven page generation failed; the previous "
-            "fingerprint was retained so the next update retries."
+            "Page generation for the whole wiki failed; the previous "
+            "state was retained so the next update retries."
         )
 
     if out.pages:
@@ -2560,7 +2582,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     # Render-time embedding is off on a config run, so any count is the re-embed's.
     config_embed_failed = config.generation_changed and (
         _store_left_behind(pages.render_stats, config_vector_store)
-        or _waits_for_another_model(run)
+        or (not run.index_lost and _waits_for_another_model(run))
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
@@ -2631,6 +2653,10 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
     if pages.docs_deferred:
         return None
     if not (config.traversal_changed or config.generation_changed):
+        return None
+    if run.index_lost:
+        # Real vectors stay: their changed pages are owed to the next update.
+        pages.render_stats["unembedded"] = True
         return None
     vector_store = _build_update_vector_store(
         run.repo_path,
@@ -3305,6 +3331,13 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         return _full_upgrade(opts, run)
     _load_sync_base(opts, run)
     _check_config_and_renderer(run)
+    if run.index_lost:
+        from .lost_base import rebuild_everything
+
+        if opts.dry_run:
+            console.print("[yellow]Dry run: the index would be rebuilt. No changes made.[/yellow]")
+            return _emit_done(run, UpdateOutcome.DRY_RUN)
+        opts = rebuild_everything(opts, run)
     if not opts.defer_docs:
         resolve_wiki_rebuild(opts, run)
     _collect_working_tree(opts, run)
@@ -3369,7 +3402,7 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if _nothing_to_do(run):
         return _no_changed_files(opts, run)
 
-    if run.config.health_changed:
+    if run.config.health_changed and not run.index_lost:
         console.print("[yellow]Config files changed. Re-running health analysis.[/yellow]")
     if _config_change_only(run):
         return _config_only_update(opts, run)

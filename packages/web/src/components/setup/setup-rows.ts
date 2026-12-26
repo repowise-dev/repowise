@@ -171,13 +171,12 @@ const plainTitle = (title: string) => title.replace(/`/g, "");
 // -- index -------------------------------------------------------------------
 
 /**
- * The indexed commit was rebased or reset away: plain `update` has no base to
- * diff from and refuses, so name a commit the index covers with `--since`, as
- * doctor's `index-freshness` row does.
+ * The indexed commit was rebased or reset away: the next `update` rebuilds the
+ * index, as doctor's `index-freshness` row says.
  */
 function indexMissingRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const indexed = shortSha(s.index.indexed_commit);
-  const command = "repowise update --since <ref>";
+  const command = "repowise update";
   return {
     id: "index-behind",
     tone: "attention",
@@ -189,7 +188,7 @@ function indexMissingRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     prompt: {
       repoName: o.repoName,
       title: "Index is behind",
-      state: `The index is at commit ${indexed}, which is no longer in this repository's history (a rebase or reset), so a plain update has no base to diff from. Pick the newest commit the index still covers and pass it with --since.`,
+      state: `The index is at commit ${indexed}, which is no longer in this repository's history (a rebase or reset), so the next update rebuilds the index from the current files.`,
       command,
       verify: "status",
       fix: true,
