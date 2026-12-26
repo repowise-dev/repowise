@@ -442,7 +442,9 @@ def test_config_embed_failure_is_counted_not_raised():
 
     pages = [_config_page("a"), _config_page("b")]
 
-    assert _embed_config_pages(_FailingStore(), pages) == (2, "ConnectionError")
+    outcome = _embed_config_pages(_FailingStore(), pages)
+
+    assert (len(outcome.failed), outcome.error_type) == (2, "ConnectionError")
 
 
 def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):

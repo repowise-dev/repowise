@@ -190,7 +190,7 @@ def test_pages_planned_notice_warns_a_code_wiki_with_a_provider_of_the_model_run
     monkeypatch.setattr(command, "_surface_reindex_recommendation", lambda *a, **k: None)
     monkeypatch.setattr(slot_notice, "surface_missing_slots", lambda *a, **k: None)
     monkeypatch.setattr(commit_limit_notice, "surface_pinned_commit_limit", lambda *a, **k: None)
-    monkeypatch.setattr(command, "_emit_done", lambda run, outcome: outcome)
+    monkeypatch.setattr(command, "_emit_done", lambda run, outcome, **_kw: outcome)
     run = _run(tmp_path, wiki_rebuild=False)
     run.state = {"docs_mode": "deterministic"}
     run.stale_pages_planned = 3

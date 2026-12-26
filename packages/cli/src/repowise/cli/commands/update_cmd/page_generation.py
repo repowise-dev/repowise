@@ -132,6 +132,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
     docs.full_stats = {
         "embed_failed_pages": generator.embed_failed_pages,
         "embed_error_type": getattr(generator, "embed_error_type", None),
+        "embed_refused_pages": getattr(generator, "embed_refused_pages", 0),
     }
     if checkpointer.failure:
         run.degraded.append(f"Per-page crash checkpointing: {checkpointer.failure}")

@@ -16,6 +16,7 @@ import pytest
 from repowise.cli.commands.update_cmd import command
 from repowise.cli.commands.update_cmd.incremental import (
     _refuse_unsafe_vector_refresh,
+    _replace_changed_model,
     _vector_refresh_required,
 )
 
@@ -134,6 +135,47 @@ def test_required_matches_the_two_vector_store_builds(tmp_path):
     assert not _vector_refresh_required(
         _run(tmp_path, index_only=True, rebuild=False, state=template)
     )
+
+
+@pytest.mark.parametrize(("generation", "models"), [(True, "new"), (False, "mixed")])
+def test_a_model_of_the_same_width_replaces_the_store_only_in_a_full_refresh(
+    tmp_path, monkeypatch, generation, models
+):
+    said: list[str] = []
+    monkeypatch.setattr("repowise.cli.helpers.warn", said.append)
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
+
+    def store(model):
+        embedder = SimpleNamespace(dimensions=2, _model_name=model)
+        return NumpyVectorStore(tmp_path / "vectors", embedder=embedder)
+
+    asyncio.run(store("old").upsert_vectors([("decision:a", [1.0, 0.0], {"title": "A"})]))
+    changed = store("new")
+    run = _run(tmp_path, traversal=True, generation=generation)
+    _replace_changed_model(run, changed)
+    asyncio.run(changed.upsert_vectors([("b", [0.0, 1.0], {"title": "B"})]))
+
+    recorded = read_vector_manifest(tmp_path / "vectors")["embedder"]
+    assert models in recorded
+    kept = {"b"} if generation else {"decision:a", "b"}
+    assert asyncio.run(changed.list_page_ids()) == kept
+    # Only the changed decisions are embedded by an update.
+    assert ["repowise reindex" in message for message in said] == [True] * generation
+
+
+def test_a_store_that_names_no_model_is_not_replaced(tmp_path):
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    unnamed = NumpyVectorStore(tmp_path / "vectors", embedder=object())
+    asyncio.run(unnamed.upsert_vectors([("a", [1.0, 0.0], {"title": "A"})]))
+    embedder = SimpleNamespace(dimensions=2, _model_name="new")
+    store = NumpyVectorStore(tmp_path / "vectors", embedder=embedder)
+    run = _run(tmp_path)
+    _replace_changed_model(run, store)
+    asyncio.run(store.upsert_vectors([("b", [0.0, 1.0], {"title": "B"})]))
+
+    assert asyncio.run(store.list_page_ids()) == {"a", "b"}
 
 
 def _stub_update_steps(monkeypatch):
