@@ -11,6 +11,7 @@ import pytest
 
 from repowise.core.analysis.health.coverage import TestCoverage
 from repowise.core.persistence.crud import save_test_coverage
+from repowise.core.persistence.crud.analysis import coverage_map
 from repowise.core.persistence.crud.analysis.coverage_map import (
     PerTestMap,
     PerTestMapError,
@@ -196,3 +197,29 @@ def test_plain_json_loads_and_unused_tests_are_dropped() -> None:
 def test_a_map_cut_at_either_cap_reads_as_truncated(pairs, cut):
     summary = {"pair_count": pairs, "source_file_count": 2_700}
     assert map_is_truncated(summary) is cut
+
+
+async def test_a_stored_map_cut_at_the_old_cap_reads_as_truncated(async_session, monkeypatch):
+    # Cut at 3 rows: a's 2 are kept, b reaches the cap and is kept whole (4 rows
+    # over 2 source files), c is dropped.
+    monkeypatch.setattr(coverage_map, "_OLD_MAX_TEST_COVERAGE_ROWS", 3)
+    repo = await insert_repo(async_session)
+    records = [
+        _rec(f"tests/test_{name}.py::test", source, [1], f"tests/test_{name}.py")
+        for name in ("a", "b", "c")
+        for source in ("src/foo.py", "src/bar.py")
+    ]
+
+    saved = await save_test_coverage(
+        async_session, repo.id, records, source_format="coverage.py", max_rows=3
+    )
+    summary = await coverage_map.get_test_coverage_summary(async_session, repo.id)
+
+    assert saved.dropped_tests == ("tests/test_c.py::test",)
+    assert (summary["pair_count"], summary["source_file_count"]) == (4, 2)
+    assert map_is_truncated(summary) is True
+
+    # Stored whole under the current cap, the same report is not cut.
+    await save_test_coverage(async_session, repo.id, records, source_format="coverage.py")
+    summary = await coverage_map.get_test_coverage_summary(async_session, repo.id)
+    assert map_is_truncated(summary) is False
