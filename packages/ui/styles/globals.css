@@ -971,6 +971,16 @@ body {
   }
 }
 
+/* The review map's lines, drawn once from the change outwards. */
+@keyframes review-map-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 @keyframes graph-marching-ants {
   to {
     stroke-dashoffset: -20;

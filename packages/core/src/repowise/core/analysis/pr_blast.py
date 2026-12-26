@@ -330,6 +330,7 @@ class PRBlastRadiusAnalyzer:
         exclude_spec: Any = None,
         *,
         with_graph: bool = False,
+        deleted: Collection[str] = (),
     ) -> dict:
         """Return full blast-radius analysis for the given changed files.
 
@@ -344,6 +345,9 @@ class PRBlastRadiusAnalyzer:
             through (``via``), and add ``affected_signals``: per affected
             file, its hotspot verdict, health score and module. Off by
             default, so the MCP reply that reuses this analysis keeps its size.
+            A screen's ``test_impact`` holds only tests that can still run.
+        deleted:
+            The paths the change removes: a test among them is not one to run.
         """
         if exclude_spec is None:
             repo_path = (
@@ -405,6 +409,9 @@ class PRBlastRadiusAnalyzer:
             ),
         }
         if with_graph:
+            from repowise.core.analysis.test_impact import without_missing_tests
+
+            result["test_impact"] = test_impact = without_missing_tests(test_impact, deleted)
             result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))
         return result
 
