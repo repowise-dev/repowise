@@ -2,7 +2,7 @@
 
 /**
  * The system page: the map in bands with the chosen part's answers beside it,
- * or, when there is too much to draw at a readable size, systems with their
+ * or, when there are too many parts for boxes, dots with names; systems with their
  * direct neighbours. The table of every part is always there.
  *
  * Presentation only. The host fetches the graph, keeps `state` in its URL and
@@ -226,11 +226,11 @@ function useTrace(view: SystemView, part: SystemPart | undefined, answers: PartA
 }
 
 /** A trace is drawn over every kind of link it follows, whatever the reader had turned off, but for one with too many lines. */
-function filterWith(filter: MapFilter, tracing: ShownTrace | null, view: SystemView): MapFilter {
+function filterWith(filter: MapFilter, tracing: ShownTrace | null, view: SystemView, dots: boolean): MapFilter {
   if (!tracing) return filter;
   const steps = new Map(tracing.trace.steps.flatMap((ids, step) => ids.map((id) => [id, step] as const)));
   const over = view.others.filter((l) => wentOver([l], tracing.mode, steps)).map((l) => l.role);
-  const drawn = [...new Set(over)].filter((role) => fitsMap(view.others, role));
+  const drawn = [...new Set(over)].filter((role) => dots || fitsMap(view.others, role));
   return { hidden: new Set(), roles: new Set([...filter.roles, ...RUN_ROLES, ...drawn]) };
 }
 
@@ -240,15 +240,14 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   const width = useWidth(root);
   const measure = useMeasure();
   const view = useMemo(() => buildView(graph, runView, outsideFrom), [runView, graph, outsideFrom]);
-  const drawable = useMemo(() => isDrawable(view), [view]);
+  const dots = useMemo(() => !isDrawable(view), [view]);
   const { part, system, missing } = chosenIn(view, state);
   const chosen = part ?? system;
   const selected = part?.id ?? null;
-  // An open system stands in for the map, and lists stand in for one that does not fit.
-  const drawn = drawable && !system;
-  const listed = !drawn && !chosen;
+  // An open system stands in for the map.
+  const drawn = !system;
   const wide = width >= WIDE;
-  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, { ...state, part: selected }, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", drawable);
+  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, { ...state, part: selected }, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", !dots);
 
   const answers = useMemo(() => (selected ? answersFor(view, selected) : null), [view, selected]);
   const impact = useImpact(host.loadImpact, part?.service ?? null);
@@ -261,7 +260,7 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   }, [tracing, selected]);
   const [chosenFilter, setFilter] = useState<{ view: SystemView; filter: MapFilter } | null>(null);
   const filter = useMemo(() => (chosenFilter?.view === view ? chosenFilter.filter : startingFilter(view)), [chosenFilter, view]);
-  const shown = useMemo(() => filterWith(filter, tracing, view), [filter, tracing, view]);
+  const shown = useMemo(() => filterWith(filter, tracing, view, dots), [filter, tracing, view, dots]);
 
   useKeys(searchBox, () => {
     if (tracing) trace.stop();
@@ -304,6 +303,7 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
       {drawn ? (
         <SystemCanvas
           view={view}
+          dots={dots}
           selected={selected}
           filter={shown}
           onFilter={(next) => {
@@ -332,8 +332,8 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
           {panel}
         </>
       )}
-      {listed && <SystemsList view={view} onOpen={openSystem} copy={copy} />}
-      {(drawn || listed) && <Gaps view={view} evidence={evidence} copy={copy} />}
+      {drawn && dots && <SystemsList view={view} onOpen={openSystem} copy={copy} />}
+      {drawn && <Gaps view={view} evidence={evidence} copy={copy} />}
       <Parts view={view} system={system} selected={selected} onShow={show} copy={copy} />
       <p role="status" className="sr-only">
         {chosen ? copy.announcePart(chosen.label) : copy.announceAll}
@@ -342,15 +342,10 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   );
 }
 
-/** What stands in for a map that does not fit: why, and the systems to open. */
+/** Under a map of many parts: the systems they form, to open one. */
 function SystemsList({ view, onOpen, copy }: { view: SystemView; onOpen: (s: SystemGroup) => void; copy: SystemPageCopy }) {
   const systems = view.systems.filter((s) => s.parts.length > 1);
-  return (
-    <>
-      <p className={NOTE}>{systems.length > 0 ? copy.tooLarge : copy.tooLargeParts}</p>
-      {systems.length > 0 && <SystemsTable systems={systems} onOpen={onOpen} copy={copy} />}
-    </>
-  );
+  return systems.length > 0 ? <SystemsTable systems={systems} onOpen={onOpen} copy={copy} /> : null;
 }
 
 /** The table of every part, or of the open system's. */
