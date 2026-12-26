@@ -451,8 +451,14 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # produced by the same model, and still matches on its subject, reuse
         # the stored content without an LLM call.
         if self._config.cache_enabled and target_path is not None:
+            prior = self._prior_pages.get(compute_page_id(page_type, target_path))
+            # The overview can name a removed symbol even when its map and
+            # summaries hash the same. Other pages have their own evidence
+            # keys and may still be reusable after a cascade.
+            if page_type == "repo_overview" and prior and prior.freshness_status == "stale":
+                prior = None
             reused = reuse_prior_response(
-                self._prior_pages.get(compute_page_id(page_type, target_path)),
+                prior,
                 model_name=self._provider.model_name,
                 reuse_content_hash=reuse_content_hash,
                 prompt=user_prompt + source_salt,
