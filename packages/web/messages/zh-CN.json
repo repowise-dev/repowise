@@ -2217,7 +2217,7 @@
     "nextAgent": "下一步：你的智能体",
     "finish": "在设置中完成",
     "repo": {
-      "title": "我们已为 <em>{name}</em> 绘制地图",
+      "title": "我们已为 {name} 绘制地图",
       "lede": "{files, plural, other {# 个文件}}和 {years, plural, other {# 年}}的历史，都在本机读取，没有任何内容离开本机。",
       "ledeNoHistory": "{files, plural, other {# 个文件}}，都在本机读取，没有任何内容离开本机。",
       "standout": "值得关注",
@@ -2270,7 +2270,7 @@
       }
     },
     "agent": {
-      "title": "你的智能体可以读取<em>这张地图</em>",
+      "title": "你的智能体可以读取这张地图",
       "lede": "它会先询问 repowise，因此读得更少，猜得更少。",
       "none": "本机未发现编程智能体。安装一个后，在这里连接它，或运行 repowise agents add。",
       "connected": "已连接。重启它，然后就这个仓库问它一个问题。",
@@ -2311,7 +2311,7 @@
       "teamTitle": "为团队运行？",
       "teamBody": "托管版 repowise 会在每次推送时建立索引、审查拉取请求，并为你的团队提供一个仪表板。",
       "teamLink": "了解托管版",
-      "title": "现在<em>问它</em>一个问题",
+      "title": "现在问它一个问题",
       "lede": "把其中一个粘贴到 {agent}。每个问题都针对此仓库，所以回答也关于你的代码。",
       "ledeAny": "把其中一个粘贴到你的智能体。每个问题都针对你的代码，回答也一样。",
       "ledeWorkspace": "把它粘贴到你的智能体。它跨这些仓库提问，回答会说明它们如何配合。",
@@ -2319,8 +2319,8 @@
     },
     "nextAsk": "下一步：提问",
     "workspace": {
-      "title": "我们已绘制 {name} 中的<em>{count} 个仓库</em>",
-      "titleNoName": "我们已绘制<em>{count} 个仓库</em>",
+      "title": "我们已绘制 {name} 中的 {count} 个仓库",
+      "titleNoName": "我们已绘制 {count} 个仓库",
       "lede": "{files} 个文件及其共享历史，均在本机读取，没有任何内容离开本机。",
       "agentLede": "一个工作区服务器即可回答其中每个仓库的问题。",
       "standout": "跨仓库",

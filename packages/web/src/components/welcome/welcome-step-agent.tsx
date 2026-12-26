@@ -12,7 +12,7 @@ import {
   MOMENT_BODY,
   MOMENT_CAPTION,
   MOMENT_LINK,
-  MOMENT_MICRO,
+  MOMENT_HEADING,
 } from "@/components/layout/moment-shell";
 
 type SetupAgent = NonNullable<SetupResponse["agents"]>[number];
@@ -89,7 +89,7 @@ export function WelcomeStepAgent({
 
   return (
     <section aria-labelledby="welcome-agents">
-      <h3 id="welcome-agents" className={`${MOMENT_MICRO} mb-3`}>
+      <h3 id="welcome-agents" className={`${MOMENT_HEADING} mb-3`}>
         {t("listLabel")}
       </h3>
       {agents.length === 0 ? (

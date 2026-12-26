@@ -6,7 +6,6 @@ import { useSearchParams } from "next/navigation";
 import useSWR, { type SWRConfiguration } from "swr";
 import { useFormatter, useTranslations } from "next-intl";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@repowise-dev/ui/ui/dialog";
-import { seriesColor } from "@repowise-dev/ui/shared/series";
 import { workspacePrompt } from "@repowise-dev/ui/onboarding/first-prompts";
 import { getOnboardingState, updateOnboardingState } from "@/lib/api/setup";
 import { getWorkspaceFirstCalls, getWorkspaceSetup, type WorkspaceSetupResponse } from "@/lib/api/workspace";
@@ -16,18 +15,17 @@ import { decideWelcome } from "@/lib/welcome-moment";
 import {
   MOMENT_BODY,
   MOMENT_CAPTION,
-  MOMENT_CARD,
   MOMENT_DISPLAY,
-  MOMENT_EMPHASIS,
+  MOMENT_EYEBROW,
   MOMENT_ENTER,
   MOMENT_FIGURE,
   MOMENT_GROUND,
   MOMENT_GUTTER,
   MOMENT_LINK,
-  MOMENT_MICRO,
   MOMENT_SHEET,
   MomentBand,
-  MomentLabel,
+  MOMENT_HEADING,
+  MOMENT_LIST,
 } from "@/components/layout/moment-shell";
 import { nextAsk, withFirstCalls, type FirstCalls } from "./first-call-wait";
 import { FIRST_CALL_POLL_MS, SIZE, StepFooter, advancesOnEnter } from "./welcome-dialog";
@@ -167,7 +165,7 @@ export function WorkspaceWelcomeDialog({
       >
         <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <MomentBand tone="welcome">
-            <p className={`${MOMENT_MICRO} pr-10`}>{t("eyebrow")}</p>
+            <p className={`${MOMENT_EYEBROW} pr-10`}>{t("eyebrow")}</p>
             <div key={step} className={MOMENT_ENTER}>
               <WorkspaceStepText step={step} facts={facts} headingRef={heading} />
             </div>
@@ -237,19 +235,18 @@ function WorkspaceStepText({
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const t = useTranslations("welcome");
-  const em = (chunks: ReactNode) => <span style={MOMENT_EMPHASIS}>{chunks}</span>;
   return (
     <>
-      <DialogTitle ref={headingRef} tabIndex={-1} className={`${MOMENT_DISPLAY} mt-3 outline-none`}>
+      <DialogTitle ref={headingRef} tabIndex={-1} className={`${MOMENT_DISPLAY} mt-1 outline-none`}>
         {step === "repos" &&
           (facts.name
-            ? t.rich("workspace.title", { count: facts.repoCount, name: facts.name, em })
-            : t.rich("workspace.titleNoName", { count: facts.repoCount, em }))}
-        {step === "agent" && t.rich("agent.title", { em })}
-        {step === "ask" && t.rich("ask.title", { em })}
+            ? t("workspace.title", { count: facts.repoCount, name: facts.name })
+            : t("workspace.titleNoName", { count: facts.repoCount }))}
+        {step === "agent" && t("agent.title")}
+        {step === "ask" && t("ask.title")}
       </DialogTitle>
       <DialogDescription
-        className={`${MOMENT_BODY} mt-3 max-w-[56ch] text-[var(--color-text-secondary)] [text-wrap:pretty]`}
+        className={`${MOMENT_BODY} mt-2 max-w-[56ch] text-[var(--color-text-secondary)] [text-wrap:pretty]`}
       >
         {step === "repos" && t("workspace.lede", { files: facts.fileCount })}
         {step === "agent" && t("workspace.agentLede")}
@@ -266,11 +263,10 @@ const mono = (chunks: ReactNode) => <span className="font-mono text-[0.95em]">{c
 function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; onNavigate: () => void }) {
   const t = useTranslations("welcome.workspace");
   const format = useFormatter();
-  const cards: { key: string; series: number; label: string; value: string; unit: string; caption: ReactNode; href: string; open: string }[] = [];
+  const cards: { key: string; label: string; value: string; unit: string; caption: ReactNode; href: string; open: string }[] = [];
   if (facts.contractLinks != null && facts.contractLinks > 0) {
     cards.push({
       key: "contracts",
-      series: 1,
       label: t("contracts.label"),
       value: format.number(facts.contractLinks),
       unit: t("contracts.unit", { count: facts.contractLinks }),
@@ -282,7 +278,6 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
   if (facts.topCoChange) {
     cards.push({
       key: "coChanges",
-      series: 3,
       label: t("coChanges.label"),
       value: format.number(facts.topCoChange.sessions),
       unit: t("coChanges.unit", { count: facts.topCoChange.sessions }),
@@ -294,7 +289,6 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
   if (facts.lowest) {
     cards.push({
       key: "lowest",
-      series: 2,
       label: t("lowest.label"),
       value: facts.lowest.value,
       unit: "",
@@ -306,7 +300,6 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
   if (facts.notIndexed.length > 0) {
     cards.push({
       key: "notIndexed",
-      series: 4,
       label: t("notIndexed.label"),
       value: format.number(facts.notIndexed.length),
       unit: t("notIndexed.unit", { count: facts.notIndexed.length }),
@@ -322,19 +315,19 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
   if (cards.length === 0) return null;
   return (
     <section aria-labelledby="workspace-standout">
-      <h3 id="workspace-standout" className={`${MOMENT_MICRO} mb-3`}>
+      <h3 id="workspace-standout" className={`${MOMENT_HEADING} mb-3`}>
         {t("standout")}
       </h3>
-      <ul className="grid grid-cols-1 gap-3 min-[561px]:grid-cols-2 min-[561px]:[&>li:last-child:nth-child(odd)]:col-span-2">
+      <ul className="grid grid-cols-1 gap-x-8 gap-y-5 min-[561px]:grid-cols-2">
         {cards.map((c) => (
-          <li key={c.key} className={`${MOMENT_CARD} flex min-w-0 flex-col p-4`}>
-            <MomentLabel color={seriesColor(c.series)}>{c.label}</MomentLabel>
-            <p className="mt-2 flex items-baseline gap-2">
+          <li key={c.key} className={"flex min-w-0 flex-col border-t border-[var(--color-border-default)] pt-3"}>
+            <p className="text-xs text-[var(--color-text-tertiary)]">{c.label}</p>
+            <p className="mt-1 flex items-baseline gap-2">
               <span className={MOMENT_FIGURE}>{c.value}</span>
               {c.unit && <span className="text-xs text-[var(--color-text-secondary)]">{c.unit}</span>}
             </p>
             <p className={`${MOMENT_CAPTION} mt-1 [overflow-wrap:anywhere]`}>{c.caption}</p>
-            <Link href={c.href} onClick={onNavigate} className={`${MOMENT_LINK} mt-auto self-start pt-3`}>
+            <Link href={c.href} onClick={onNavigate} className={`${MOMENT_LINK} mt-auto self-start pt-2`}>
               {c.open}
             </Link>
           </li>
@@ -368,7 +361,7 @@ function WorkspaceAgent({
   const members = (setup?.repos ?? []).filter((r) => r.status === "available");
   return (
     <section aria-labelledby="workspace-agent">
-      <h3 id="workspace-agent" className={`${MOMENT_MICRO} mb-3`}>
+      <h3 id="workspace-agent" className={`${MOMENT_HEADING} mb-3`}>
         {tw("membersLabel")}
       </h3>
       {members.length === 0 ? (
@@ -408,9 +401,9 @@ function WorkspaceAsk({ members }: { members: string[] }) {
   const questions = members.length > 0 ? [workspacePrompt(members)] : [];
   if (questions.length === 0) return null;
   return (
-    <ul className={`${MOMENT_CARD} divide-y divide-[var(--color-border-default)]`}>
+    <ul className={MOMENT_LIST}>
       {questions.map((q) => (
-        <li key={q} className="flex items-center justify-between gap-4 py-1 pl-4 pr-2">
+        <li key={q} className="flex items-center justify-between gap-4 py-1">
           <span className={`${MOMENT_BODY} min-w-0 py-2 text-[var(--color-text-primary)] [overflow-wrap:anywhere]`}>{q}</span>
           <CopyQuestion text={q} />
         </li>

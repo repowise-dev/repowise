@@ -2404,7 +2404,7 @@
     "nextAgent": "Next: your agent",
     "finish": "Finish in Setup",
     "repo": {
-      "title": "We mapped <em>{name}</em>",
+      "title": "We mapped {name}",
       "lede": "{files, plural, one {# file} other {# files}} and {years, plural, one {# year} other {# years}} of history, read on this machine. Nothing left it.",
       "ledeNoHistory": "{files, plural, one {# file} other {# files}}, read on this machine. Nothing left it.",
       "standout": "What stood out",
@@ -2457,7 +2457,7 @@
       }
     },
     "agent": {
-      "title": "Your agent can read <em>this map</em>",
+      "title": "Your agent can read this map",
       "lede": "It asks repowise first, so it reads less and guesses less.",
       "none": "No coding agent found on this machine. Install one, then connect it here or run repowise agents add.",
       "connected": "Connected. Restart it, then ask it one question about this repo.",
@@ -2498,7 +2498,7 @@
       "teamTitle": "Running this for a team?",
       "teamBody": "Hosted repowise indexes on every push, reviews pull requests and gives your team one dashboard.",
       "teamLink": "See hosted",
-      "title": "Now <em>ask it</em> something",
+      "title": "Now ask it something",
       "lede": "Paste one into {agent}. Each one is about this repo, so the answer is about your code.",
       "ledeAny": "Paste one into your agent. Each one is about your code, so the answer is too.",
       "ledeWorkspace": "Paste it into your agent. It asks across these repos, so the answer shows how they fit together.",
@@ -2506,8 +2506,8 @@
     },
     "nextAsk": "Next: ask it",
     "workspace": {
-      "title": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em> in {name}",
-      "titleNoName": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em>",
+      "title": "We mapped {count, plural, one {# repo} other {# repos}} in {name}",
+      "titleNoName": "We mapped {count, plural, one {# repo} other {# repos}}",
       "lede": "{files, plural, one {# file} other {# files}} and their shared history, read on this machine. Nothing left it.",
       "agentLede": "One workspace server answers about every repo in it.",
       "standout": "Across repos",

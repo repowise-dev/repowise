@@ -64,7 +64,7 @@ describe("WhatsNewModal", () => {
   });
 
   it("leads with the release, its numbers and highlights", () => {
-    render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" fresh />);
+    render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" />);
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("v0.57.0")).toBeTruthy();
     expect(within(dialog).getByRole("link", { name: "#3860" }).getAttribute("href")).toBe(
@@ -86,7 +86,7 @@ describe("WhatsNewModal", () => {
     expect(within(dialog).getByRole("link", { name: /^Models from Settings/ }).getAttribute("href")).toBe(
       "/settings",
     );
-    expect(within(dialog).getAllByText("New")).toHaveLength(3);
+    expect(within(dialog).queryByText("New")).toBeNull();
   });
 
   it("leads with the highlights, then the summary, the numbers and every change", () => {
