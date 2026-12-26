@@ -67,7 +67,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import hashlib
 import os
 import re
 import symtable
@@ -81,7 +80,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.pyparse import parse_python, symtable_python
 
@@ -678,7 +677,7 @@ class NameFacts(FileFacts[Any]):
     def local_names(self, source: str) -> frozenset[str]:
         """:func:`local_names` of *source*."""
         try:
-            return self.fact(("local", _digest(source)), lambda: _read_local_names(source))
+            return self.fact(("local", text_digest(source)), lambda: _read_local_names(source))
         except (SyntaxError, ValueError):
             return frozenset()
 
@@ -686,15 +685,11 @@ class NameFacts(FileFacts[Any]):
         self, source: str, here: tuple[str, ...]
     ) -> tuple[tuple[str, tuple[str, ...], str], ...]:
         """:func:`_reexports` of *source*."""
-        key = ("reexports", _digest(source), here)
+        key = ("reexports", text_digest(source), here)
         try:
             return self.fact(key, lambda: _read_reexports(source, here))
         except (SyntaxError, ValueError):
             return ()
-
-
-def _digest(source: str) -> bytes:
-    return hashlib.sha1(source.encode("utf-8", "surrogatepass"), usedforsecurity=False).digest()
 
 
 def entry_names(

@@ -12,13 +12,13 @@ from repowise.core.analysis import conftest_routes
 from repowise.core.analysis.conftest_routes import (
     ConftestFacts,
     NameFacts,
-    _digest,
     _judge_routes,
     _Route,
     conftest_use,
     entry_names,
     local_names,
 )
+from repowise.core.file_facts import text_digest
 
 ROUTE = ["src/app/store.py"]
 
@@ -831,7 +831,7 @@ def test_a_search_over_other_entries_keeps_what_the_last_one_read(tmp_path: Path
     _names(tmp_path, {"src/app/new.py": "A = 1\n"})
     held = NameFacts(tmp_path)._stored
     assert {_FACADE["src/app/console.py"], "A = 1\n"} <= {
-        text for text in (*_FACADE.values(), "A = 1\n") if ("local", _digest(text)) in held
+        text for text in (*_FACADE.values(), "A = 1\n") if ("local", text_digest(text)) in held
     }
 
     # A run that reads nothing new leaves them all, however many it did not use.
@@ -844,7 +844,7 @@ def test_a_search_over_other_entries_keeps_what_the_last_one_read(tmp_path: Path
     facts = NameFacts(tmp_path)
     facts.local_names("B = 1\n")
     facts.save(spare=1)
-    assert list(NameFacts(tmp_path)._stored) == [("local", _digest("B = 1\n"))]
+    assert list(NameFacts(tmp_path)._stored) == [("local", text_digest("B = 1\n"))]
 
 
 def test_names_read_under_other_builtins_are_not_taken(tmp_path: Path, monkeypatch) -> None:
@@ -861,4 +861,4 @@ def test_a_text_that_does_not_parse_is_read_again_next_time(tmp_path: Path) -> N
     assert facts.reexports("def broken(:\n", ()) == ()
     facts.local_names("A = 1\n")
     facts.save()
-    assert list(NameFacts(tmp_path)._stored) == [("local", _digest("A = 1\n"))]
+    assert list(NameFacts(tmp_path)._stored) == [("local", text_digest("A = 1\n"))]
