@@ -327,7 +327,7 @@ def _repo_staleness(
         and (
             repo_state.get("config_fingerprint") is None
             or repo_state.get("config_fingerprint") != config_fingerprint(abs_path)
-            or health_scores_outdated(abs_path, repo_state)
+            or (head and health_scores_outdated(abs_path, repo_state))
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state

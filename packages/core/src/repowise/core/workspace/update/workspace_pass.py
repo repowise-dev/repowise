@@ -267,7 +267,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     if not is_stale and (
         config_state_missing
         or (stored_config_fp is not None and stored_config_fp != config_fingerprint(abs_path))
-        or health_scores_outdated(abs_path, state)
+        # Without a HEAD no state is written, so it would be stale on every pass.
+        or (current_head and health_scores_outdated(abs_path, state))
     ):
         is_stale = True
 

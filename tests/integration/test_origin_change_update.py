@@ -24,6 +24,7 @@ from repowise.core.persistence.crud import http_routes
 from repowise.core.pipeline import held_routes
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.pipeline.incremental import rescore
+from repowise.core.repo_config import config_dependency_fingerprints, config_fingerprint
 from repowise.core.workspace import repo_routes, statement_sites
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
@@ -32,6 +33,7 @@ from repowise.core.workspace.update import (
     update_single_repo_index,
     update_workspace,
 )
+from repowise.core.workspace.update.workspace_pass import _repo_is_stale
 
 _APP = """\
 from flask import Flask, request
@@ -368,6 +370,20 @@ def test_a_workspace_scores_a_member_whose_only_change_is_a_mark(repo: Path) -> 
     assert _stored(repo)["origins"]["web/app.py"] == "generated"
     assert update().skipped_reason == "up_to_date"
     assert not _repo_staleness(repo, head, False).is_stale
+
+
+def test_a_marked_member_without_a_head_is_not_stale(tmp_path: Path) -> None:
+    """Its state is never written, so it would be updated on every pass."""
+    (tmp_path / ".repowise").mkdir()
+    state = {
+        "config_fingerprint": config_fingerprint(tmp_path),
+        "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
+    }
+    (tmp_path / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert not asyncio.run(_repo_is_stale(tmp_path, False))[0]
+    assert not _repo_staleness(tmp_path, None, False).is_stale
 
 
 @pytest.mark.parametrize("member", ["scoring fails", "docs only"])
