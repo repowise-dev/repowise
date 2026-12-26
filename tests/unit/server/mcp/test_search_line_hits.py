@@ -938,6 +938,18 @@ def test_a_non_ascii_needle_in_a_longer_word_is_not_a_word_match(scan_repo):
     assert _line_hits._files_holding(scan_repo, "\u00e9", word=True) == []
 
 
+def test_non_ascii_patterns_preserve_word_and_glob_filters(scan_repo):
+    guide = scan_repo / "docs" / "guide.md"
+    for encoding in ("utf-8", "latin-1"):
+        guide.write_text("caféine café\n", encoding=encoding)
+        assert _line_hits._files_holding(
+            scan_repo, "café", word=True, globs=("docs/*.md",)
+        ) == ["docs/guide.md"]
+        assert _line_hits._files_holding(scan_repo, "café", globs=("src/*.py",)) == []
+        guide.write_text("caféine\n", encoding=encoding)
+        assert _line_hits._files_holding(scan_repo, "café", word=True) == []
+
+
 def test_non_ascii_needle_in_a_non_utf8_file_needs_the_python_scan(scan_repo):
     (scan_repo / "docs" / "guide.md").write_bytes(
         "Dernière mise à jour\n".encode("latin-1")

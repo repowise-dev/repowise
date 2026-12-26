@@ -280,7 +280,9 @@ def _is_utf8(data: bytes) -> bool:
     return True
 
 
-def _git_output(root: Path, args: list[str], timeout: float, ok: tuple[int, ...]) -> str | None:
+def _git_output(
+    root: Path, args: list[str], timeout: float, ok: tuple[int, ...], *, data: bytes | None = None
+) -> str | None:
     """What a git command prints, or ``None`` on failure."""
     from repowise.server.mcp_server import _state
 
@@ -290,7 +292,8 @@ def _git_output(root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
         proc = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if data is None else None,
+            input=data,
             timeout=timeout,
             check=False,
         )
@@ -302,10 +305,10 @@ def _git_output(root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
 
 
 def _git_paths(
-    root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
+    root: Path, args: list[str], timeout: float, ok: tuple[int, ...], *, data: bytes | None = None
 ) -> list[str] | None:
     """The NUL-separated paths a git command prints outside pruned dirs, or ``None`` on failure."""
-    printed = _git_output(root, args, timeout, ok)
+    printed = _git_output(root, args, timeout, ok, data=data)
     if printed is None:
         return None
     return [p for p in dict.fromkeys(printed.split("\0")) if p and not _pruned(p)]
@@ -359,24 +362,30 @@ def _git_files_holding(
     likely holds it in, its latin-1 bytes too — while a file holding it in
     some other encoding only the Python scan can report.
     """
-    # A leading dash is safe: each pattern follows its own ``-e``.
     if "\n" in needle or "\0" in needle:
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
     # untracked files are listed once (see :func:`_untracked_files`) and read here.
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--no-color", "-F"]
-    patterns = [needle]
-    if not needle.isascii():
-        with contextlib.suppress(UnicodeEncodeError):
-            patterns.append(needle.encode("latin-1").decode("utf-8", "surrogateescape"))
     if word:
         args += ["-w"]
-    args += [x for p in patterns for x in ("-e", p)]
+    data = None
+    if os.name == "nt" and not needle.isascii():
+        # Windows argv cannot carry raw latin-1 bytes. Give git one pattern per line.
+        data = needle.encode("utf-8") + b"\n"
+        with contextlib.suppress(UnicodeEncodeError):
+            data += needle.encode("latin-1") + b"\n"
+        args += ["-f", "-"]
+    else:
+        args += ["-e", needle]
+        if not needle.isascii():
+            with contextlib.suppress(UnicodeEncodeError):
+                args += ["-e", needle.encode("latin-1").decode("utf-8", "surrogateescape")]
     if globs:
         args += ["--", *globs]
     # Exit 1 is "no file matched".
-    tracked = _git_paths(root, args, _GIT_GREP_SECONDS, (0, 1))
+    tracked = _git_paths(root, args, _GIT_GREP_SECONDS, (0, 1), data=data)
     if tracked is None:
         return None
     untracked = _untracked_holding(root, needle, word=word, globs=globs)
