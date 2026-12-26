@@ -10,6 +10,7 @@ and are not listed.
 
 from __future__ import annotations
 
+from repowise.core.analysis.conftest_routes import _NAMES_FILENAME as _CONFTEST_NAMES
 from repowise.core.analysis.dead_code.token_cache import _CACHE_FILENAME as _DEAD_CODE_TOKENS
 from repowise.core.analysis.decisions.rationale_harvest import _FILENAME as _RATIONALE_HARVEST
 from repowise.core.analysis.doc_drift.extract_cache import _CACHE_FILENAME as _DOC_DRIFT_EXTRACT
@@ -70,6 +71,7 @@ SEALED_FILES: tuple[str, ...] = (
     _DEAD_CODE_TOKENS,
     _DOC_DRIFT_EXTRACT,
     _TEST_MOCKS,
+    _CONFTEST_NAMES,
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,
