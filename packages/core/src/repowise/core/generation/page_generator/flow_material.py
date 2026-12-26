@@ -39,6 +39,7 @@ _ROOT_EXTRA = 10  # the root's head: where options are unpacked and the run is s
 _WINDOW = 2
 _MAX_CATCHES = 4  # clauses shown for one function
 _CATCH = re.compile(r"(?:^|\})\s*(?:except|catch|rescue)\b")
+_NO_CODE = re.compile(r"\s*(?:\{?\s*$|#|//|/\*|\*)")
 # Lines above a definition: decorators and annotations, comments, attributes.
 _NOT_DEF = ("@", "#", "//", "/*", "*", "[")
 _USER_DOC_DIRS = frozenset(
@@ -97,13 +98,17 @@ def _clauses(lines: list[str], start: int, end: int) -> list[int]:
 
 
 def _catches(lines: list[str], clauses: list[int], end: int) -> set[int]:
-    """The first of *clauses*, each with the line that opens its body.
+    """The first of *clauses*, each with the first code line of its body.
 
     Without them an error the function handles reads as one that ends the operation.
     """
     first = clauses[:_MAX_CATCHES]
-    bodies = (n + 2 if lines[n : n + 1] and lines[n].strip() == "{" else n + 1 for n in first)
-    return {*first, *(n for n in bodies if n <= end)}
+    # A brace of its own, a blank line or a comment does not say what the clause does.
+    bodies = (
+        next((n for n in range(clause + 1, end + 1) if not _NO_CODE.match(lines[n - 1])), clause)
+        for clause in first
+    )
+    return {*first, *bodies}
 
 
 def _wanted_lines(
