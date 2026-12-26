@@ -376,3 +376,54 @@ class TestPythonNames:
         assert _deps({"lib": lib, "api": api}) == [
             ("api", "lib", "requirements.txt", "pip_package", "lib")
         ]
+
+
+class TestPythonRequirementPaths:
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "-e ../api",
+            "--editable ../api",
+            "--editable=../api",
+            "../api",
+            "-e ../api[dev]",
+            "../api[dev] ; python_version >= '3.11'",
+        ],
+    )
+    def test_a_requirements_path_into_a_sibling_resolves_by_path(
+        self, tmp_path: Path, line: str
+    ) -> None:
+        api, web = tmp_path / "api", tmp_path / "web"
+        _text(api / "pyproject.toml", '[project]\nname = "demo-api"\n')
+        _text(web / "requirements-dev.txt", f"{line}\n")
+        assert _deps({"api": api, "web": web}) == [
+            ("web", "api", "requirements-dev.txt", "pip_path", "")
+        ]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "-r ../api/requirements.txt",
+            "-c ../api/constraints.txt",
+            "--index-url https://example.com/simple",
+            "-e git+https://example.com/api.git#egg=demo-api",
+            "https://example.com/api.tar.gz",
+            "-e .",
+            "./vendored/lib",
+        ],
+    )
+    def test_lines_that_install_no_sibling_give_nothing(self, tmp_path: Path, line: str) -> None:
+        api, web = tmp_path / "api", tmp_path / "web"
+        _text(api / "pyproject.toml", '[project]\nname = "demo-api"\n')
+        _text(web / "requirements.txt", f"{line}\n")
+        assert _deps({"api": api, "web": web}) == []
+
+    def test_a_name_dependency_still_resolves_beside_a_path_line(self, tmp_path: Path) -> None:
+        api, lib, web = tmp_path / "api", tmp_path / "lib", tmp_path / "web"
+        _text(api / "pyproject.toml", '[project]\nname = "demo-api"\n')
+        _text(lib / "pyproject.toml", '[project]\nname = "demo-lib"\n')
+        _text(web / "requirements.txt", "-e ../api\ndemo-lib==1.0\n")
+        assert _deps({"api": api, "lib": lib, "web": web}) == [
+            ("web", "api", "requirements.txt", "pip_path", ""),
+            ("web", "lib", "requirements.txt", "pip_package", "demo-lib"),
+        ]
