@@ -300,6 +300,7 @@ async def _incremental_repo_update(
         source_map,
         graph_builder,
         git_meta_map,
+        git_decay_map=git_decay_map,
         health=not rescore_health,
         timings=timings,
     )
@@ -534,6 +535,7 @@ async def _partial_analysis(
     graph_builder: Any,
     git_meta_map: dict,
     *,
+    git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
 ) -> tuple[Any, Any, Any]:
@@ -577,6 +579,7 @@ async def _partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
         coverage_map=stored_coverage_map,

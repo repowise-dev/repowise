@@ -797,14 +797,12 @@ class GitIndexer:
         tier), receives a decay-only partial metadata row for every *idle*
         (unchanged) file with commits in the recent window. Incremental updates
         otherwise re-score only the changed files, so idle files never get
-        their time-decayed history fields (``temporal_hotspot_score``, the 90d
-        churn/commit windows, ``prior_defect_count``, ``change_entropy``,
-        ``co_change_partners_json``) rewritten as the anchor advances, and
-        their scores could never recover. This recomputes just those fields
-        off the walks already loaded here; the persist path upserts them
-        field-by-field so ownership / age / authorship (correct only from the
-        full init walk) are left intact. Idle history-tier files get their
-        complete row instead (see ``_compute_idle_decay``).
+        their time-dependent fields (``DECAY_REFRESH_KEYS``) rewritten as the
+        anchor advances, and their scores could never recover. This recomputes
+        just those fields off the walks already loaded here; the persist path
+        upserts them field-by-field, so what blame decided (the primary owner)
+        stays. Idle history-tier files get their complete row instead (see
+        ``_compute_idle_decay``).
 
         ``timings`` is the run's phase table; each walk below records a
         ``rebuild.git.*`` row so a slow git step names itself.
@@ -1155,10 +1153,10 @@ class GitIndexer:
         """Decay-only partial rows for *idle_paths* (see ``index_changed_files``).
 
         Runs off the event loop. For each idle file, ``decay_meta`` recomputes
-        the window/decay churn fields from its precomputed commits (blame off →
+        the time-dependent fields from its precomputed commits (blame off →
         no git subprocess, no file stat), then the repo-wide co-change / entropy
         / prior-defect signals are overlaid. Only :data:`DECAY_REFRESH_KEYS` are
-        kept so the field-wise upsert leaves full-history columns untouched. A
+        kept so the field-wise upsert leaves the other columns untouched. A
         signal absent from a walk resolves to its recovered baseline (``0`` /
         ``[]``) so, e.g., a file whose only fix aged out drops to zero.
         History-tier files are the exception: their row is complete, flagged
@@ -1187,7 +1185,19 @@ class GitIndexer:
                     resolve=people,
                 )
                 continue
-            meta = decay_meta(fp, commit_index.get(fp, []), as_of_ts, cut)
+            try:
+                meta = decay_meta(
+                    fp,
+                    commit_index.get(fp, []),
+                    as_of_ts,
+                    cut,
+                    people,
+                    commit_limit=self.commit_limit,
+                )
+            except Exception as exc:
+                # This file keeps its stored row; the others still age.
+                logger.warning("idle_refresh_failed", path=fp, error=repr(exc))
+                continue
             meta["change_entropy"] = walk.entropy.get(fp, 0.0)
             meta["co_change_partners_json"] = json.dumps(walk.partners.get(fp, []))
             meta["co_change_partner_count"] = walk.partner_count.get(fp, 0)
