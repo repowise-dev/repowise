@@ -19,6 +19,7 @@ from ...analysis.public_api import stamp_public_api
 from ...build_units import BuildUnitIndex
 from ...cancellation import check_cancelled
 from ...pipeline.progress import emit_warning
+from ..build_reads import paths_inside, recording_opens
 from ..cohesion import (
     MODULE_DECLARATION_HINT,
     SAME_PACKAGE_HINT,
@@ -136,6 +137,8 @@ class GraphBuilder(
         self.external_call_sites: dict[str, list[ExternalCallSite]] | None = None
         self.external_call_scope: frozenset[str] | None = None
         self.external_calls_complete = True
+        # The repository files the patch planner and build() opened, or tried to.
+        self.build_reads: frozenset[str] = frozenset()
         # {declaration id: definition id} the seed snapshot stamped, for a
         # patch that re-resolves no file (``_resolve_calls``). None unseeded.
         self._seeded_pairings: dict[str, str] | None = None
@@ -599,12 +602,15 @@ class GraphBuilder(
             # full build has, linked or not.
             self._drop_unreferenced_seed_nodes()
 
-        run = BuildRun(self.resolver_context(self._graph), mode, scope_set, progress)
-        self._prepare_resolution(run)
-        for graph_pass in PASSES:
-            if graph_pass.run is not None and graph_pass.runs(mode):
-                graph_pass.run(self, run)
-        self._finish_build(run)
+        with recording_opens() as opened:
+            run = BuildRun(self.resolver_context(self._graph), mode, scope_set, progress)
+            self._prepare_resolution(run)
+            for graph_pass in PASSES:
+                if graph_pass.run is not None and graph_pass.runs(mode):
+                    graph_pass.run(self, run)
+            self._finish_build(run)
+        if self._repo_path is not None:
+            self.build_reads |= paths_inside(self._repo_path, opened)
         return self._graph
 
     def _prepare_resolution(self, run: BuildRun) -> None:

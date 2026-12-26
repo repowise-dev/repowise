@@ -1219,6 +1219,7 @@ async def _run_ingestion(
             graph_builder.import_resolutions,
             source_map,
             engine_reads=graph_builder.engine_reads,
+            build_reads=graph_builder.build_reads,
         )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.

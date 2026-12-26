@@ -463,6 +463,7 @@ def _rerouted_files(
     targets_of: Callable[[str], list[tuple[str, ...]]],
     edited: Collection[str],
     resolutions: dict[str, tuple],
+    unindexed_moved: bool,
 ) -> tuple[set[str], set[str]]:
     """Unedited files whose imports now land elsewhere, and the names they carry.
 
@@ -470,13 +471,18 @@ def _rerouted_files(
     alone, and only ever to a file of its own stem: it reroutes only when a
     file of that stem was added or removed. Another language's import reaches
     a C/C++ file only by spelling its path or stem, so when only C/C++ files
-    moved, an import that spells none of their stems cannot reroute.
+    moved, an import that spells none of their stems cannot reroute. A file
+    outside the index that came or went (*unindexed_moved*) may be any language's.
     """
     from repowise.core.ingestion.graph._stem import stem_key
 
     moved = {p for p in parsed_files if p not in resolutions} | {p for p in resolutions if p not in parsed_files}
     moved_stems = {stem_key(p) for p in moved}
-    only_c_moved = bool(moved) and all(PurePosixPath(p).suffix.lower() in _C_EXTENSIONS for p in moved)
+    only_c_moved = (
+        bool(moved)
+        and not unindexed_moved
+        and all(PurePosixPath(p).suffix.lower() in _C_EXTENSIONS for p in moved)
+    )
     # An import can also bind differently because a file of its own language
     # changed what it declares, whatever moved.
     edited_languages = {_family(parsed_files[p]) for p in edited if p in parsed_files}
@@ -850,7 +856,9 @@ def expand_scope(
     )
     scope |= _importers(seed, owners, plan.importers_of)
     targets_of = _import_lookup(graph_builder, resolutions)
-    rerouted, carried = _rerouted_files(parsed_files, targets_of, set(plan.scope), resolutions)
+    rerouted, carried = _rerouted_files(
+        parsed_files, targets_of, set(plan.scope), resolutions, plan.unindexed_moved
+    )
     scope |= rerouted
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]

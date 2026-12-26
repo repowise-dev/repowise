@@ -8,8 +8,9 @@ configs, lockfiles, assets and data files.
 - A file no build step opens or looks for cannot change the graph. Lockfiles,
   images and CI workflow files are of this kind. A file the build only looks
   for (``requirements.txt``) changes it when added or removed, not when edited.
-  An unindexed image, font or repo metadata file (``CODEOWNERS``) added or
-  removed is inert too, unless that creates or deletes its directory.
+  Adding or removing any other file moves at most the imports that resolve to
+  it, which a refreshing patch resolves again, unless that creates or deletes
+  a directory some resolver decides from (:data:`_FOLDER_LANGUAGES`).
   :func:`presence_read` names the files some step opens or looks for, by name,
   glob or directory, from the readers under ``ingestion/`` (resolvers,
   warmups, framework edges, dynamic hints) plus the traverser, the tech stack
@@ -32,9 +33,11 @@ configs, lockfiles, assets and data files.
   is indexed source, so its digest (source sets, the modules and builds it
   names) only ever refuses a patch.
 
-Ceiling: a new by-name reader in the graph build must be added here, or its
-file's edits would patch around it. Upgrade path: route every manifest read
-through one helper that this module can enumerate.
+The names listed here are a first guess. What decides is the record of the files
+the last build opened or tried to open (:mod:`repowise.core.ingestion.build_reads`):
+a file in it always counts as read, under any name, so a reader nobody listed
+costs a full build, not a stale edge. Ceiling: a step that only asks whether a
+path exists leaves no record and must be named here.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ import hashlib
 import json
 import os
 import tomllib
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -124,12 +127,20 @@ _UNREAD_REPOWISE_NAMES = frozenset({"decisions.yaml"})
 # the reads of a full build for the source languages here.
 _UNWALKED_LANGUAGES = frozenset(
     {"markdown", "asciidoc", "json", "yaml", "toml"}
-    | {"typescript", "javascript", "go", "graphql", "proto"}
+    | {"typescript", "javascript", "go", "graphql", "proto", "html", "sql"}
 )
 
 # Languages whose files may be data no step reads: an edit to one is then
 # inert like prose, provided its parse is empty and it is not read by name.
 DATA_LANGUAGES = frozenset({"json", "yaml", "toml"})
+
+# Indexed files whose text no resolver reads but which a step may take as its
+# config, whatever they are called.
+_CONFIG_LIKE_LANGUAGES = DATA_LANGUAGES | {"html", "sql"}
+
+# Languages whose resolvers decide from which directories exist: Rails autoload
+# roots, JVM source sets, Swift targets.
+_FOLDER_LANGUAGES = frozenset({"ruby", "java", "kotlin", "scala", "swift"})
 
 
 @cache
@@ -460,42 +471,43 @@ def _unread_unindexed(path: str) -> bool:
     return language in (None, "unknown") or language in _UNWALKED_LANGUAGES
 
 
-# Languages of an unindexed file whose presence no graph step checks, on top
-# of files the registry cannot name (images, fonts, ``CODEOWNERS``,
-# ``.editorconfig``). JSON stays out: ``tsconfig`` ``extends`` and
-# ``package.json`` entries probe JSON files by path.
-_PRESENCE_INERT_LANGUAGES = frozenset({"markdown", "asciidoc", "yaml", "toml"})
+def _looked_for(path: str) -> bool:
+    """Whether a step looks for *path* by name, glob or directory.
+
+    :func:`presence_read`, plus the lockfiles and package manifests the build
+    only looks for.
+    """
+    name = PurePosixPath(path).name.lower()
+    return (
+        presence_read(path)
+        or name in _LOCKFILE_NAMES
+        or name.endswith(".lock")
+        or any(fnmatch.fnmatchcase(name, pattern) for pattern in _PRESENCE_ONLY_GLOBS)
+    )
 
 
 def _presence_inert(path: str) -> bool:
-    """Whether adding or removing this unindexed file is invisible to every graph step.
+    """Whether adding or removing this unindexed file moves only what a refreshing patch redoes.
 
-    Narrower than :func:`_unread_unindexed`: no step may look for it by name,
-    glob or directory (:func:`presence_read`, which also covers the language
-    directories an edit in place ignores), and lockfiles and package
-    manifests the build only looks for stay out. Steps that probe a path
-    written in a manifest (``package.json`` entries, tsconfig paths) are the
-    dynamic-hint and framework passes, which a refreshing patch re-runs on
-    the live tree.
+    Nothing looks for it (:func:`_looked_for`), and no step walks the disk for
+    its language. A path written in an import or a manifest is probed by the
+    import resolvers, framework edges and dynamic hints, all run again on the
+    live tree.
     """
     from repowise.core.ingestion.languages.registry import REGISTRY
 
+    if _looked_for(path):
+        return False
     pure = PurePosixPath(path)
-    name = pure.name.lower()
-    if presence_read(path) or name in _LOCKFILE_NAMES or name.endswith(".lock"):
-        return False
-    if any(fnmatch.fnmatchcase(name, pattern) for pattern in _PRESENCE_ONLY_GLOBS):
-        return False
     language = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
-    return language in (None, "unknown") or language in _PRESENCE_INERT_LANGUAGES
+    return language in (None, "unknown") or language in _UNWALKED_LANGUAGES
 
 
 def _keeps_its_directory(root: Path, path: str, presence_changed: Collection[str]) -> bool:
     """Whether *path*'s directory existed before the change and still exists.
 
-    Several resolvers decide from which directories exist (Rails autoload
-    roots, JVM source sets, workspace member globs), so a file whose add or
-    removal creates or deletes its directory is not presence-inert. A removed
+    Asked where a resolver decides from which directories exist
+    (:data:`_FOLDER_LANGUAGES`). A removed
     file's directory must still be on disk; an added file's must hold
     something the change did not add, or have lost a file it removed.
     Ceiling: an untracked entry in the directory counts as having been there
@@ -533,6 +545,7 @@ def _unindexed_refusal(
     ignores: list[str],
     root: Path | None = None,
     config_reads: Collection[str] = (),
+    folders_decide: bool = True,
 ) -> str | None:
     """Why an unindexed change could reach the graph; manifests go to *views*.
 
@@ -544,10 +557,10 @@ def _unindexed_refusal(
     the first, so it clears on the indexed set alone.
 
     A file edited in place clears when no step reads it
-    (:func:`_unread_unindexed`) and no tsconfig does (*config_reads*). An added
-    or removed one clears when it is :func:`_presence_inert`, no tsconfig read
-    or looked for it, and it keeps its directory; that needs the checkout at
-    *root*.
+    (:func:`_unread_unindexed`) and the last build did not (*config_reads*). An
+    added or removed one clears when it is :func:`_presence_inert`, the last
+    build did not try to open it, and, where *folders_decide*, it keeps its
+    directory; that needs the checkout at *root*.
     """
     for path in sorted(unparsed):
         if has_projection(path):
@@ -559,7 +572,7 @@ def _unindexed_refusal(
                 root is None
                 or path in config_reads
                 or not _presence_inert(path)
-                or not _keeps_its_directory(root, path, presence_changed)
+                or (folders_decide and not _keeps_its_directory(root, path, presence_changed))
             ):
                 return f"{path}: an unindexed file was added or removed"
         elif (name := PurePosixPath(path).name.lower()) in (".gitignore", ".repowiseignore"):
@@ -599,18 +612,48 @@ def _cleared_edits(
     return cleared
 
 
-def html_config_refusal(changed: dict[str, Any], config_reads: Collection[str]) -> str | None:
-    """Why an edited HTML page may be another step's input, or ``None``.
+def config_like_refusal(
+    languages: Mapping[str, str],
+    moved: Collection[str],
+    config_reads: Collection[str],
+    presence_changed: Collection[str] | None,
+    root: Path,
+    folders_decide: bool,
+) -> str | None:
+    """Why a page, query or data file may be another step's input, or ``None``.
 
-    A page edit patches as the page's own parse (its ``src`` and ``href``
-    references), so a step that reads the file as config would keep a stale
-    view: a ``tsconfig`` ``extends`` naming it (*config_reads*), or a file
-    some step opens by name or directory (``META-INF/services``).
+    *languages* are the changed, added and removed indexed files. A page or a
+    query patches as its own parse, and an added or removed data file as its
+    path alone, so a step that takes the file as its config would keep a stale
+    view: a ``tsconfig`` ``extends`` naming it (*config_reads*, the files the
+    last build opened or tried to), a file a step finds by name or directory
+    (``META-INF/services``). An edit to a data file is judged by
+    :func:`_cleared_edits`. *moved* are the added and removed paths.
     """
-    for path in sorted(p for p, parsed in changed.items() if parsed.file_info.language == "html"):
-        if presence_read(path) or path in config_reads:
-            return f"{path}: a graph step reads this html file as config"
+    for path, language in sorted(languages.items()):
+        if not is_config_like(language):
+            continue
+        if path not in moved and language in DATA_LANGUAGES:
+            continue
+        if path in config_reads or (_looked_for(path) if path in moved else presence_read(path)):
+            return f"{path}: a graph step reads this {language} file as config"
+        if (
+            path in moved
+            and folders_decide
+            and not _keeps_its_directory(root, path, presence_changed or moved)
+        ):
+            return f"{path}: a resolver may look for its folder"
     return None
+
+
+def is_config_like(language: str) -> bool:
+    """Whether a step may take an indexed file of *language* as its config."""
+    return language in _CONFIG_LIKE_LANGUAGES
+
+
+def decides_from_folders(languages: Iterable[str]) -> bool:
+    """Whether a repository of these languages has a resolver that looks at directories."""
+    return not _FOLDER_LANGUAGES.isdisjoint(languages)
 
 
 def plan_non_source_changes(
@@ -624,14 +667,15 @@ def plan_non_source_changes(
     record: dict[str, Any] | None,
     index_moved: bool = True,
     root: Path | None = None,
+    folders_decide: bool = True,
 ) -> tuple[str | None, frozenset[str]]:
     """``(refusal, cleared)`` for the non-source part of an update.
 
     *unparsed* are changed paths the walk does not index now and did not
     before. Each must be a file no graph step opens, edited in place (not in
     *presence_changed*, the added, deleted and renamed paths; ``None`` when
-    unknown), a file no step looks for, added or removed in a directory that
-    stays (checked in the checkout at *root*), or a manifest whose recorded
+    unknown), a file no step looks for, added or removed (where *folders_decide*,
+    in a directory that stays in the checkout at *root*), or a manifest whose recorded
     view is unchanged. A ``.gitignore``
     qualifies when the walk indexes the files the last build did, give or
     take the paths in *presence_changed* (*index_moved* false), and the build
@@ -640,7 +684,7 @@ def plan_non_source_changes(
     *cleared* are the indexed data and manifest files in *changed* whose edit
     no graph step can see: an empty parse before and after, and either no
     reader at all (not read by name, not in *config_reads*, the files the
-    tsconfig resolver loaded) or an unchanged recorded view.
+    last build opened or tried to) or an unchanged recorded view.
 
     *current* and *record* are :func:`record_inputs` for this tree and for
     the last build; when both exist they must match whatever changed.
@@ -648,7 +692,14 @@ def plan_non_source_changes(
     views: list[str] = []
     ignores: list[str] = []
     refusal = _unindexed_refusal(
-        unparsed, presence_changed, views, index_moved, ignores, root, config_reads
+        unparsed,
+        presence_changed,
+        views,
+        index_moved,
+        ignores,
+        root,
+        config_reads,
+        folders_decide,
     )
     if refusal is not None:
         return refusal, frozenset()
