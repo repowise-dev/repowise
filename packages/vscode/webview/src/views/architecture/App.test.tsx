@@ -15,7 +15,6 @@ afterEach(cleanup);
 function mockHost(): { host: WebviewHost; api: Record<string, ReturnType<typeof vi.fn>> } {
   const api = {
     fullGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
-    architectureCommunityGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
     communities: vi.fn().mockResolvedValue([]),
     communitySlice: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
     deadCodeGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
@@ -57,7 +56,6 @@ describe("useArchitectureData", () => {
     await waitFor(() => expect(result.current.fullGraph.isLoading).toBe(false));
     expect(api.fullGraph).toHaveBeenCalledTimes(1);
     expect(api.communities).toHaveBeenCalled();
-    expect(api.architectureCommunityGraph).not.toHaveBeenCalled();
     expect(api.deadCodeGraph).not.toHaveBeenCalled();
     expect(api.hotFilesGraph).not.toHaveBeenCalled();
     expect(api.communitySlice).not.toHaveBeenCalled();
