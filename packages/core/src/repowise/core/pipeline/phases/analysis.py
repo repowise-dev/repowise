@@ -284,13 +284,13 @@ def start_clone_scan(
     process, or when the machine has no core or memory for a second one: the
     pass then runs it itself.
     """
-    from repowise.core.analysis.health.duplication.isolation import CloneScanAhead
+    from repowise.core.analysis.health.duplication.isolation import CloneScanAhead, runs_apart
     from repowise.core.ingestion.git_indexer.indexer import git_worker_count
 
     from .ingestion import parse_pool_workers
 
     files = len(parsed_files)
-    if not CloneScanAhead.runs_apart(files):
+    if not runs_apart(files):
         return None
     if min(parse_pool_workers(files), git_worker_count(files)) < 2:
         return None

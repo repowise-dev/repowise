@@ -26,10 +26,12 @@ from __future__ import annotations
 from typing import Any
 
 from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialect
+from repowise.core.ingestion.languages import REGISTRY
 
 from .mock_facts import UnreadTestError
 
-JS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_TS_SUFFIXES = tuple(REGISTRY.extensions_for(("typescript",)))
+JS_SUFFIXES = (*_TS_SUFFIXES, *REGISTRY.extensions_for(("javascript",)))
 
 # Nodes a closed factory may hold beyond calls, functions and ``undefined``:
 # literals and the containers that only arrange them.
@@ -98,7 +100,7 @@ def _parse(path: str, data: bytes) -> Any:
     from repowise.core.ingestion.parser import _get_language
     from repowise.core.ingestion.parser.grammars import grammar_tag_for
 
-    tag = "typescript" if path.lower().endswith((".ts", ".tsx", ".mts", ".cts")) else "javascript"
+    tag = "typescript" if path.lower().endswith(_TS_SUFFIXES) else "javascript"
     language = _get_language(grammar_tag_for(tag, path))
     if language is None:
         raise UnreadTestError(path)

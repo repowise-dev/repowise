@@ -342,7 +342,7 @@ def test_a_run_finds_the_same_clones_either_way(tmp_path, files, monkeypatch) ->
         return real(self)
 
     monkeypatch.setattr(CloneScanAhead, "report", report)
-    monkeypatch.setattr(CloneScanAhead, "runs_apart", staticmethod(lambda _files: True))
+    monkeypatch.setattr(isolation, "runs_apart", lambda files, threshold=1: files >= threshold)
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 4, raising=False)
     monkeypatch.setattr(indexer, "_available_memory_bytes", lambda: 8 << 30)
