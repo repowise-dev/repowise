@@ -1,8 +1,10 @@
-"""``repowise doctor --repair``: settings, store drift, agents, Claude Code registration."""
+"""``repowise doctor --repair``: settings, stale index, store drift, agents, Claude Code entry."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path as _DoctorPath
+from types import SimpleNamespace
 
 from repowise.cli.helpers import console, run_async
 
@@ -190,6 +192,94 @@ async def _repair_stores(ctx: CheckContext) -> int:
     return repaired
 
 
+def _update_index(ctx: CheckContext) -> bool:
+    """Bring an index behind HEAD up to date, the way ``update --index-only`` does.
+
+    ``False`` when it did not finish; the other repairs run either way.
+    """
+    from rich.markup import escape
+
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome, run_update
+    from repowise.cli.commands.update_cmd.pending import update_pending_commits
+    from repowise.core.update_lock import release_own_update_lock
+
+    started = time.time()
+    outcomes = []
+
+    def update(path: _DoctorPath, _covered: bool = True) -> None:
+        # Doctor spends nothing: pages a paid embedder would read wait.
+        defer_docs = _embeds_at_a_cost(path)
+        outcomes.append(
+            run_update(path=str(path), no_workspace=True, index_only=True, defer_docs=defer_docs)
+        )
+        if defer_docs and outcomes[-1] is not UpdateOutcome.DEFERRED:
+            console.print("[dim]Its wiki pages wait for the next `repowise update`.[/dim]")
+
+    console.print("\n[bold]Updating the code index...[/bold]")
+    try:
+        update(ctx.repo_path)
+        # A commit made meanwhile was turned away by this update's lock.
+        target = SimpleNamespace(repo_path=ctx.repo_path, is_workspace=False)
+        update_pending_commits(target, started, update)
+    except (Exception, SystemExit) as exc:
+        reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+        console.print(f"[red]The update did not finish:[/red] {escape(str(reason))}")
+        return False
+    finally:
+        # The update holds it until the process exits; the store repair and
+        # the next workspace repo need it free.
+        release_own_update_lock(ctx.repo_path)
+    if UpdateOutcome.DEFERRED in outcomes and _still_behind(ctx.repo_path):
+        console.print(
+            "[yellow]Not updated: another repowise run is writing this index, which is still "
+            "behind HEAD. That run or the next `repowise update` brings it up to date.[/yellow]"
+        )
+        return False
+    return UpdateOutcome.PRUNE_REFUSED not in outcomes
+
+
+def _still_behind(repo_path: _DoctorPath) -> bool:
+    """Whether the index names another commit than HEAD, read again."""
+    from repowise.cli.helpers import load_state
+
+    from ._checks.core import _index_freshness_row
+
+    row = _index_freshness_row(repo_path, load_state(repo_path))
+    return row is not None and row.level == "warn"
+
+
+def _embeds_at_a_cost(repo_path: _DoctorPath) -> bool:
+    """Whether an update of this repo could call a paid embedder."""
+    from repowise.cli.commands.update_cmd.owed_vectors import embedder_of_run
+    from repowise.cli.helpers import load_config
+    from repowise.cli.providers.embedders import is_free_embedder
+
+    cfg = load_config(repo_path)
+    return not all(
+        is_free_embedder(embedder_of_run(repo_path, cfg, index_only=index_only))
+        for index_only in (True, False)
+    )
+
+
+def _reread_drift(ctx: CheckContext) -> bool:
+    """The update moved the stores, so the drift the checks found no longer holds.
+
+    ``False`` when it could not be read: the store repair then has nothing to go by.
+    """
+    from rich.markup import escape
+
+    from ._checks.stores import _reconcile
+
+    try:
+        ctx.drift = run_async(_reconcile(ctx.repo_path, ctx.repowise_dir))[0]
+    except Exception as exc:
+        ctx.drift = StoreDrift()
+        reason = escape(f"{type(exc).__name__}: {exc}")
+        console.print(f"[red]Store repair skipped:[/red] {reason}")
+        return False
+    return True
+
+
 def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
     has_mismatches = ctx.drift.has_mismatches()
     if has_mismatches:
@@ -199,7 +289,8 @@ def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
         if ctx.stale_guidance:
             console.print(f"[yellow]{ctx.stale_guidance}[/yellow]")
     elif not (
-        ctx.registration_wedged
+        ctx.index_behind
+        or ctx.registration_wedged
         or ctx.agents_need_refresh
         or ctx.invalid_settings
         or ctx.retired_settings
@@ -298,8 +389,11 @@ def _remove_legacy_vector_store(legacy: _DoctorPath) -> None:
     console.print(f"[green]Removed the old vector store at {legacy}.[/green]")
 
 
-def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
-    """Invalid settings, then store drift, agent integrations and the Claude Code entry.
+def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> bool:
+    """Invalid settings, a stale index, then store drift, agents and the Claude Code entry.
+
+    Returns ``False`` when the update of an index behind HEAD did not finish,
+    or the stores could not be compared after it.
 
     *repo_ok* is the repo's overall health. When it is False, the
     "nothing to do" branch points at the failing rows instead of
@@ -309,6 +403,11 @@ def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
         _reset_invalid_settings(ctx)
     if ctx.retired_settings:
         _remove_retired_settings(ctx)
+    updated = True
+    if ctx.index_behind:
+        # First: the update moves the stores the drift repair reconciles.
+        updated = _update_index(ctx)
+        updated = _reread_drift(ctx) and updated
     _report_store_repair(ctx, repo_ok=repo_ok)
     if ctx.legacy_vector_dir is not None:
         _remove_legacy_vector_store(ctx.legacy_vector_dir)
@@ -316,3 +415,4 @@ def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
         _refresh_agents(ctx.repo_path)
     if ctx.registration_wedged:
         _reregister_claude(ctx.repo_path)
+    return updated
