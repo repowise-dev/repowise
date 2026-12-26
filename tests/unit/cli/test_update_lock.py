@@ -281,7 +281,7 @@ def test_deferred_repo_result_carries_the_lock_age(tmp_path: Path) -> None:
     )
 
 
-def test_unknown_probe_results_fall_back_to_wall_clock(
+def test_unknown_probe_preserves_a_fresh_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When liveness can't be determined, a fresh lock must stay honored."""
