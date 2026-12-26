@@ -246,7 +246,7 @@ The other workspace results have routes too:
 |---|---|
 | Counts | Providers and consumers per repo, by contract type |
 | `unmatched_consumers` | One row per file, contract id and [reason](../scale/WORKSPACES.md#extraction-diagnostics). `sites` counts the places in the file that make the call |
-| `unmatched_counts` | The figure the CLI, the Contracts page and the estate report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
+| `unmatched_counts` | The figure the CLI, the Contracts page and the Workspace report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
 | `in_service_consumers` | Calls whose only provider is in the same service (`internal_only`). They are served, so they are counted apart |
 | `orphan_providers` | Endpoints no repo consumes |
 | `weak_link_count` | Links with a confidence of 0.4 or less |

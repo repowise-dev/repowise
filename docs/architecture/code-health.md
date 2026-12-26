@@ -840,7 +840,7 @@ derives them from merged rows). `update_cmd/` takes the set from
 
 `function_hotspot` judges by a bar over the whole repository, the 80th percentile of
 changes per function. `repositories.function_churn` keeps the counts of every file
-(`function_churn.py`, packed JSON). An update puts in the counts of the files it blamed,
+(`function_churn.py`, packed JSON). An update replaces the counts of the files it changed,
 drops those of deleted files, takes the percentile again and judges every file by it from
 the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
 until the next full index.

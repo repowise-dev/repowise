@@ -35,6 +35,18 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.66.0: upgrade every copy that shares an index
+
+- **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: on SQLite its `update` reports degraded steps, and on PostgreSQL it gives no warning and rebuilds few pages. The next 0.66 `update` of each repo completes them.
+- If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
+
+### 0.66.0: one refresh on update
+
+- Run `repowise update` once. The first one takes longer than usual.
+- Health scores can move with no change in your code: files in folders named `examples`, `samples` or `demos` now count as examples, not production code, and a finding marked as a false positive no longer counts.
+- Some things wait for more than an `update`. Function hotspots are judged against the old bar until the next full index (`repowise init --force`, which writes every page again). A page keeps its old text and layout until its files change or `repowise update --full`, which can call the model.
+- If `update` had left pages out of semantic search, the first one embeds them. A page that changed only after its first 2,000 characters needs one `repowise reindex` (embedding calls).
+
 ### 0.66.0: workspaces
 
 - **The first `repowise update --workspace` takes longer, once.** It rebuilds the graph of every repo, also of one with no new commit, and says so. In a test before the release, six public repos (10,373 files) took 11 minutes and the update after that 5 seconds. An update you stop goes on with the repos that are left.

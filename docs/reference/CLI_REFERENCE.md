@@ -1680,7 +1680,7 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 
 ### `repowise report estate [PATH]`
 
-One document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
+The written Workspace report: one document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
 
 ```bash
 repowise report estate --format html --out estate.html
