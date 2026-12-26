@@ -636,6 +636,29 @@ describe("a server that pages the reached files", () => {
   });
 });
 
+describe("a first page of tests only", () => {
+  const tests = { path: "tests/test_a.ts", depth: 1, via: "src/core.ts" };
+  const page = (over: Partial<ChangeBlastRadiusResponse>): ChangeBlastRadiusResponse => ({
+    ...changeResult(["src/core.ts"]),
+    affected_signals: [{ path: tests.path, is_test: true } as never],
+    transitive_affected: [tests],
+    transitive_total: 2,
+    next_offset: 1,
+    ...over,
+  });
+
+  it.each([
+    ["with the server's counts", { files: 1, tests: 1, direct: 0, modules: 1, max_depth: 2, imported: ["src/core.ts"], by_depth: [0, 1] }],
+    ["without them", undefined],
+  ])("still offers to read on, %s", async (_name, reach_summary) => {
+    const analyzeChange = vi.fn(async (input: { offset?: number }) => (input.offset ? page({ transitive_affected: [{ path: "src/late.ts", depth: 2, via: tests.path }], next_offset: null, reach_summary } as never) : page({ reach_summary } as never)));
+    renderView(<ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })} />);
+    expect(await screen.findByText(/No source file is among the nearest 1 of 2 files/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Read more files" }));
+    expect(await screen.findByText(/goes straight through a test file/)).toBeInTheDocument();
+  });
+});
+
 describe("a cut test list", () => {
   it("says how many of the recommended tests it lists", async () => {
     const rec = (i: number) => ({
@@ -1029,5 +1052,28 @@ describe("what a host adds to the view", () => {
     const listChanges = vi.fn(async () => ({ ...CHANGES, default_id: null, changes: [] }));
     renderView(<ImpactView adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })} emptyState={false} />);
     expect(await screen.findByText(/There is no uncommitted work/)).toBeInTheDocument();
+  });
+});
+
+describe("the depth on screen", () => {
+  it("stays the one of the result shown, in the selector and the Markdown link, while another is read", async () => {
+    const analyzeChange = vi.fn(({ maxDepth }: { maxDepth: number }) =>
+      maxDepth === 3 ? Promise.resolve({ ...changeResult(["src/a.ts"]), transitive_affected: [{ path: "src/app.ts", depth: 1, via: "src/a.ts" }] }) : new Promise<ChangeBlastRadiusResponse>(() => {}),
+    );
+    const adapter = makeAdapter({
+      listChanges: vi.fn(async () => CHANGES),
+      analyzeChange,
+      changeMarkdownHref: ({ maxDepth }: { maxDepth: number }) => `/md?depth=${maxDepth}`,
+    });
+    renderView(<ImpactView adapter={adapter} />);
+    const select = await screen.findByRole("combobox", { name: "Looks up to" });
+    // jsdom has no scrolling, which the open list asks for.
+    Element.prototype.scrollIntoView ??= () => {};
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "1 import" }));
+    expect(await screen.findByText("Reading up to 1 import...")).toBeInTheDocument();
+    expect(select).toHaveTextContent("3 imports");
+    await openMore();
+    expect(await screen.findByRole("link", { name: /Markdown for agents/ })).toHaveAttribute("href", "/md?depth=3");
   });
 });

@@ -51,7 +51,10 @@ export interface ReviewBodyProps {
   health: HealthLane;
   markdownHref: string | undefined;
   fileHref: Href;
-  maxDepth: number;
+  /** How far the result on screen looks; the prompts and the Markdown are of this depth. */
+  depth: number;
+  /** The depth picked and still being read, if any. */
+  readingDepth: number | null;
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
   /** A verdict the host already holds for this change; it leads in place of the page's own. */
@@ -211,7 +214,7 @@ export function ReviewBody(p: ReviewBodyProps) {
         {prompts.panel}
       </section>
       <HealthCheckPanel state={p.check?.state} fileHref={fileHref} />
-      <ReachSection data={data} fileHref={fileHref} maxDepth={p.maxDepth} onDepth={p.onDepth} />
+      <ReachSection data={data} fileHref={fileHref} depth={p.depth} readingDepth={p.readingDepth} onDepth={p.onDepth} />
       <TestsSection tests={tests} />
       <ReviewAsides result={result} reach={reach} changed={changedFiles.length} fileHref={fileHref} />
       <Fold title="Changed files" hint={formatNumber(total)}>

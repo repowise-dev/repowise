@@ -21,7 +21,7 @@ import type { WholeReach } from "./use-reach";
 const DEPTHS = [1, 2, 3, 4, 5];
 
 /** How far the page looks, said as a sentence whose number can be changed. */
-function DepthLine({ value, onChange }: { value: number; onChange: (depth: number) => void }) {
+function DepthLine({ value, reading, onChange }: { value: number; reading: number | null; onChange: (depth: number) => void }) {
   return (
     <p className="flex flex-wrap items-center gap-x-1">
       <span id="review-depth">Looks up to</span>
@@ -44,6 +44,7 @@ function DepthLine({ value, onChange }: { value: number; onChange: (depth: numbe
         </SelectContent>
       </Select>
       <span>away.</span>
+      {reading !== null && <span>Reading up to {count(reading, "import")}...</span>}
     </p>
   );
 }
@@ -165,6 +166,22 @@ function MapReading() {
   );
 }
 
+/** How much of the reach is read, and the way to read on: shown even while no source file is among it. */
+function ReadMore({ data: { partial, error, reach } }: { data: WholeReach }) {
+  if (!partial) return null;
+  return (
+    <p>
+      {reach.files.length === 0 ? "No source file is among" : "Drawn from"} the nearest {formatNumber(partial.read)} of {formatNumber(partial.total)} files.{" "}
+      {partial.more && (
+        <button type="button" className={ACTION} onClick={partial.more} disabled={partial.loading}>
+          {partial.loading ? "Reading more..." : "Read more files"}
+        </button>
+      )}
+      {error && <span role="alert"> {error}</span>}
+    </p>
+  );
+}
+
 /** The drawn map with its notes and the picked module's files. */
 function DrawnMap({
   data,
@@ -177,7 +194,7 @@ function DrawnMap({
   fileHref: Href;
   depth: ReactNode;
 }) {
-  const { reach, partial } = data;
+  const { reach } = data;
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const [chosen, setChosen] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -189,6 +206,7 @@ function DrawnMap({
   };
   const lines = linesNote(view);
   const left = notDrawn(reach, modules);
+  const bridged = modules.throughTests.size;
   const fresh = newFilesNote(reach);
   const crowded = view.nodes.some((n) => Math.max(n.changed.length, n.reached.length) > DOTS_MAX);
   return (
@@ -202,19 +220,10 @@ function DrawnMap({
       />
       <div className={cn(NOTES, "[p+&]:mt-0.5")}>
         {left && <p>{left}</p>}
+        {bridged > 0 && <p>The shortest path to {count(bridged, "file")} goes straight through a test file, so no line shows it.</p>}
         {fresh && <p>{fresh}</p>}
         {crowded && <p>At most {formatNumber(DOTS_MAX)} dots are drawn for one module. The counts are whole.</p>}
-        {partial && (
-          <p>
-            Drawn from the nearest {formatNumber(partial.read)} of {formatNumber(partial.total)} files.{" "}
-            {partial.more && (
-              <button type="button" className={ACTION} onClick={partial.more} disabled={partial.loading}>
-                {partial.loading ? "Reading more..." : "Read more files"}
-              </button>
-            )}
-            {data.error && <span role="alert"> {data.error}</span>}
-          </p>
-        )}
+        <ReadMore data={data} />
         {depth}
         {opened.size > 0 && view.nodes.length > COLUMN_FOLD && (
           <p>
@@ -242,17 +251,21 @@ function DrawnMap({
 export function ReachSection({
   data,
   fileHref,
-  maxDepth,
+  depth: shownDepth,
+  readingDepth,
   onDepth,
 }: {
   data: WholeReach;
   fileHref: Href;
-  maxDepth: number;
+  /** How far the reach on screen looks. */
+  depth: number;
+  /** The depth picked and still being read, if any. */
+  readingDepth: number | null;
   onDepth: (depth: number) => void;
 }) {
   const { reach } = data;
   const modules = useMemo(() => (data.map === "ready" ? buildModuleMap(reach) : null), [data.map, reach]);
-  const depth = <DepthLine value={maxDepth} onChange={onDepth} />;
+  const depth = <DepthLine value={shownDepth} reading={readingDepth} onChange={onDepth} />;
   if (reach.filesTotal === 0) {
     const all = noReachWords(reach);
     const fresh = all.startsWith("Every") ? null : newFilesNote(reach);
@@ -260,6 +273,7 @@ export function ReachSection({
       <Section lead={all}>
         <div className={NOTES}>
           {fresh && <p>{fresh}</p>}
+          <ReadMore data={data} />
           {depth}
         </div>
       </Section>

@@ -31,6 +31,7 @@ export function reachedWords(map: ModuleMap, module: MapModule): string {
   if (ways.length > WAYS) parts.push(`more through ${count(ways.length - WAYS, "other module")}`);
   if (inside > 0) parts.push(`${count(inside, "file")} through other files in this module`);
   if (tests > 0) parts.push(`${count(tests, "file")} through test files`);
+  if (parts.length === 0) return `Reached: ${count(module.reached.length, "file")}.`;
   return `On the index's shortest paths: ${parts.join(", ")}.`;
 }
 

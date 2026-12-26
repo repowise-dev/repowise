@@ -578,7 +578,8 @@ function ResultPane({
             markdownHref={markdownHref}
             health={health}
             fileHref={fileHref}
-            maxDepth={maxDepth}
+            depth={analysis.depth}
+            readingDepth={loading && maxDepth !== analysis.depth ? maxDepth : null}
             onDepth={onDepth}
             loadPage={loadPage}
             lead={lead}
@@ -733,7 +734,7 @@ export function ImpactView({
   const healthState = healthLane(shownChange, Boolean(adapter.checkHealth), canCheck, Boolean(changesError), check?.state);
   const fileHref = adapter.fileHref ? (p: string) => adapter.fileHref!(p) : undefined;
   const loadPage = useLoadPage(adapter, state.analysis);
-  const markdownHref = markdownHrefFor(adapter, shownChange, maxDepth, check);
+  const markdownHref = markdownHrefFor(adapter, shownChange, state.analysis?.depth ?? maxDepth, check);
   const pickChange = (id: string) => {
     setSelection({ kind: "change", id });
     setFilesOpen(false);

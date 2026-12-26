@@ -53,29 +53,35 @@ export interface ModuleMap {
    * drawn. Not "nothing imports them": a file that does may be reached another way.
    */
   idle: MapModule[];
+  /** Reached files whose shortest path goes straight through a test: no line leads to them. */
+  throughTests: ReadonlySet<string>;
   /** The one file most of the shortest paths pass through, when there is one. */
   gate: { path: string; files: number } | null;
 }
 
-/** A file's way back to the change, nearest first, itself included. Guarded against a cycle in the data. */
-function wayBack(file: ReachedFile, byPath: ReadonlyMap<string, ReachedFile>): ReachedFile[] {
+/**
+ * The source files on a file's way back to the change, nearest first, itself
+ * included. The way goes on through a test, which is on no map. Guarded
+ * against a cycle in the data.
+ */
+function wayBack(file: ReachedFile, byPath: ReadonlyMap<string, ReachedFile>, testVia: Reach["testVia"]): ReachedFile[] {
   const way = [file];
   const seen = new Set([file.path]);
-  for (let at = file; at.via && !seen.has(at.via); ) {
-    const next = byPath.get(at.via);
-    if (!next) break;
-    seen.add(next.path);
-    way.push(next);
-    at = next;
+  for (let via = file.via; via && !seen.has(via); ) {
+    seen.add(via);
+    const next = byPath.get(via);
+    if (next) way.push(next);
+    via = next ? next.via : (testVia.get(via) ?? null);
   }
   return way;
 }
 
-function linkModules(files: ReachedFile[], ways: ReachedFile[][], known: ReadonlyMap<string, MapModule>): MapLink[] {
+function linkModules(files: ReachedFile[], ways: ReachedFile[][], known: ReadonlyMap<string, MapModule>, testVia: Reach["testVia"]): MapLink[] {
   const links = new Map<string, Omit<MapLink, "over" | "flow">>();
-  const keyOf = (f: ReachedFile) => (f.via ? `${moduleOf(f.via)}>${f.module}` : "");
+  const keyOf = (f: ReachedFile) => (f.via && !testVia.has(f.via) ? `${moduleOf(f.via)}>${f.module}` : "");
   for (const f of files) {
-    if (!f.via) continue;
+    // A test can share a module with source files, but it is no way in from that module.
+    if (!f.via || testVia.has(f.via)) continue;
     const from = moduleOf(f.via);
     if (from === f.module || !known.has(from)) continue;
     const key = keyOf(f);
@@ -120,8 +126,8 @@ export function buildModuleMap(reach: Reach): ModuleMap {
   for (const m of byId.values()) m.poor = [...m.changed, ...m.reached].filter(isWeak).length;
 
   const byPath = new Map(reach.files.map((f) => [f.path, f]));
-  const ways = reach.files.map((f) => wayBack(f, byPath));
-  const links = linkModules(reach.files, ways, byId);
+  const ways = reach.files.map((f) => wayBack(f, byPath, reach.testVia));
+  const links = linkModules(reach.files, ways, byId, reach.testVia);
   const leaves = new Set(links.map((l) => l.from));
   const isIdle = (m: MapModule) => m.reached.length === 0 && !leaves.has(m.id);
   const modules = [...byId.values()];
@@ -129,6 +135,7 @@ export function buildModuleMap(reach: Reach): ModuleMap {
     modules: modules.filter((m) => !isIdle(m)),
     idle: modules.filter(isIdle),
     links,
+    throughTests: new Set(reach.files.filter((f) => f.via && reach.testVia.has(f.via)).map((f) => f.path)),
     gate: findGate(reach.files, ways),
   };
 }
@@ -266,6 +273,7 @@ export function waysInto(map: ModuleMap, module: MapModule): { ways: { id: strin
     .filter((l) => l.to === module.id)
     .sort((a, b) => b.files - a.files || a.from.localeCompare(b.from))
     .map((l) => ({ id: l.from, files: l.files }));
-  const inside = module.reached.filter((f) => f.via && moduleOf(f.via) === module.id).length;
-  return { ways, inside, tests: module.reached.length - inside - ways.reduce((n, w) => n + w.files, 0) };
+  const tests = module.reached.filter((f) => map.throughTests.has(f.path)).length;
+  const inside = module.reached.filter((f) => f.via && !map.throughTests.has(f.path) && moduleOf(f.via) === module.id).length;
+  return { ways, inside, tests };
 }

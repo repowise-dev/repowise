@@ -181,3 +181,24 @@ describe("dotsOf", () => {
 it("says a distance in words", () => {
   expect([0, 1, 2].map(distanceWords)).toEqual(["Changed", "1 step away", "2 steps away"]);
 });
+
+describe("a file reached through a test", () => {
+  const helper = "packages/s/src/a/test_helper.py";
+  const rows = [
+    { path: helper, depth: 1, via: CORE },
+    at("a/app.py", 2, helper),
+    at("b/1.py", 3, s("a/app.py")),
+  ];
+
+  it("is no way in from inside its module, though the test is in the same one", () => {
+    const map = mapOf(rows);
+    const a = map.modules.find((m) => m.label === "s/a")!;
+    expect(waysInto(map, a)).toEqual({ ways: [], inside: 0, tests: 1 });
+    expect([...map.throughTests]).toEqual([s("a/app.py")]);
+  });
+
+  it("keeps its flow: the way back goes on past the test to the change", () => {
+    const map = mapOf([...rows, ...Array.from({ length: 12 }, (_, i) => ({ path: s(`c/${i}.py`), depth: 3, via: "tests/bridge.py" })), at("a/hub.py", 1, CORE), { path: "tests/bridge.py", depth: 2, via: s("a/hub.py") }]);
+    expect(map.gate).toEqual({ path: s("a/hub.py"), files: 13 });
+  });
+});

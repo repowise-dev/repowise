@@ -44,6 +44,8 @@ export interface Reach {
   files: ReachedFile[];
   /** Test files that import the change at any depth: run them, never count them as reach. */
   tests: string[];
+  /** Each test on a way back to the change, reached or changed, with the file it is reached through. */
+  testVia: ReadonlyMap<string, string | null>;
   /** Every source file reached; more than `files.length` when the server sent one page of them. */
   filesTotal: number;
   /** Every test file reached; more than `tests.length` when the server sent one page. */
@@ -154,18 +156,21 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
   const signals = new Map((result.affected_signals ?? []).map((s) => [s.path, s]));
   const marks = marksReader(result);
   const files: ReachedFile[] = [];
-  const tests: string[] = [];
+  const testVia = new Map<string, string | null>();
   for (const t of result.transitive_affected) {
     const signal = signals.get(t.path);
-    if (isTestFile(t.path, signal)) tests.push(t.path);
+    if (isTestFile(t.path, signal)) testVia.set(t.path, t.via ?? null);
     // "No test" is said of changed files only: whether a dependent is tested is
     // not about this change, and the direct-import rule behind it undercounts.
     else
       files.push({ ...marks(t.path), untested: false, depth: t.depth, via: t.via ?? null, module: moduleOf(t.path) });
   }
   const changed = changedFiles.map(marks).sort(byAttentionThenPath);
+  const tests = [...testVia.keys()];
+  for (const c of changed) if (c.isTest) testVia.set(c.path, null);
   const loaded = {
     changed,
+    testVia,
     labels: moduleLabels([...changed.filter((c) => !c.isTest).map((c) => moduleOf(c.path)), ...files.map((f) => f.module)]),
     files,
     tests,
