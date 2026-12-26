@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -349,11 +350,23 @@ def test_presence_read(path: str, read: bool) -> None:
         ("promql/testdata/functions.test", True),
         ("promql/parser/generated_parser.y", True),
         ("lezer-promql/src/promql.grammar", True),
-        # Live walks read unindexed source of known extensions.
+        # Live walks read unindexed source of these extensions.
         ("big/Generated.cs", False),
         ("app/models/user.rb", False),
-        ("web/generated/http.ts", False),
-        ("db/queries.sql.go", False),
+        ("src/Generated.java", False),
+        ("app/res/values/strings.xml", False),
+        # ...and none of these (test_no_step_opens_unindexed_source).
+        ("web/generated/http.ts", True),
+        ("web/dist/bundle.js", True),
+        ("db/queries.sql.go", True),
+        ("schema.graphql", True),
+        ("api/user.proto", True),
+        # Tool configs are source a step opens by name.
+        ("dist/vite.config.ts", False),
+        ("e2e/playwright.config.js", False),
+        ("site/nuxt.config.ts", False),
+        ("site/svelte.config.js", False),
+        ("src/main/resources/app.js", False),
         # Cleared only while the indexed set holds still (test_unindexed_edits_no_step_opens_are_patched).
         (".gitignore", False),
         (".repowiseIgnore", False),
@@ -569,7 +582,7 @@ def test_unindexed_edits_no_step_opens_are_patched(
             ".repowise/config.yaml: the graph build reads",
             id="repowise-config",
         ),
-        # Live walks open unindexed source, whatever made the walk skip it.
+        # No rule clears unindexed Python source.
         pytest.param(
             {"dist/gen.py": "def made():\n    return 2\n"}, "dist/gen.py: the graph build reads", id="unindexed-source"
         ),
@@ -604,6 +617,168 @@ def test_unindexed_edits_a_step_opens_fall_back(
 
     assert not patched.patch_plan.eligible
     assert reason in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+# Source the walk skips (``gen/`` is ignored), each file reached from indexed source
+# or a manifest the way real repositories reach generated or excluded code.
+_SKIPPED_SOURCE = {
+    "gen/index.ts": "export * from './client';\n",
+    "gen/client.ts": "export class Client { get() { return 1; } }\n",
+    "gen/bundle.js": "exports.run = function () { return 1; };\n",
+    "gen/schema.graphql": "type Query { user: User }\ntype User { id: ID }\n",
+    "gen/user.proto": 'syntax = "proto3";\nmessage User { string id = 1; }\n',
+    "gen/store/queries.go": "package store\n\nfunc Query() int { return 1 }\n",
+    "gen/store/queries_linux.go": "//go:build linux\n\npackage store\n\nfunc Extra() int { return 1 }\n",
+}
+_SKIPPED_SOURCE_TREE = {
+    **_TREE,
+    ".gitignore": "gen/\n",
+    "package.json": _package(main="./gen/bundle.js", exports={".": "./gen/bundle.js", "./c": "./gen/index.ts"}),
+    "tsconfig.json": '{"compilerOptions": {"baseUrl": ".", "paths": {"@gen/*": ["gen/*"]}}}\n',
+    "src/barrel.ts": "export * from '../gen';\nexport { Client } from '@gen/client';\n",
+    "src/use.ts": "import { Client } from './barrel';\nexport const got = new Client().get();\n",
+    "src/schema.ts": "import schema from '../gen/schema.graphql';\nexport default schema;\n",
+    "codegen.ts": "export default { schema: 'gen/schema.graphql', generates: { 'gen/client.ts': {} } };\n",
+    "buf.gen.yaml": "version: v1\nplugins:\n  - out: gen\n",
+    "go.work": "go 1.22\n\nuse .\n",
+    "cmd/store.go": (
+        'package main\n\nimport "example.com/app/gen/store"\n\n'
+        "//go:generate protoc --go_out=gen gen/user.proto\n"
+        "func load() int { return store.Query() }\n"
+    ),
+}
+_opened: list[str] | None = None
+
+
+def _note_open(event: str, args: tuple[Any, ...]) -> None:
+    if event == "open" and _opened is not None and isinstance(args[0], (str, Path)) and "w" not in (args[1] or ""):
+        _opened.append(str(args[0]))
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path this process opens to read during the test. The hook outlives it, switched off."""
+    sys.addaudithook(_note_open)
+    paths: list[str] = []
+    monkeypatch.setattr(sys.modules[__name__], "_opened", paths)
+    return paths
+
+
+def _skipped_source_read(tree: Path, opened: list[str]) -> set[str]:
+    reads = {Path(p).resolve() for p in opened}
+    assert (tree / "package.json").resolve() in reads  # the hook sees the build's reads
+    return {rel for rel in _SKIPPED_SOURCE if (tree / rel).resolve() in reads}
+
+
+def test_no_step_opens_unindexed_source(tmp_path: Path, opened: list[str]) -> None:
+    """What lets an edit to these files patch: no step of a full build reads them."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_SKIPPED_SOURCE_TREE, **_SKIPPED_SOURCE})
+    opened.clear()
+
+    built = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    assert not set(_SKIPPED_SOURCE) & set(built._parsed_files)
+    assert not _skipped_source_read(tree, opened)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        *({path: text + "\n" + text.replace("1", "2")} for path, text in _SKIPPED_SOURCE.items()),
+        {path: "// emptied\n" for path in _SKIPPED_SOURCE},
+        {"gen/index.ts": "export {};\n", "src/use.ts": "import { Client } from './barrel';\nnew Client();\n"},
+    ],
+    ids=[*_SKIPPED_SOURCE, "all-emptied", "with-a-source-edit"],
+)
+def test_unindexed_source_edits_are_patched(
+    tmp_path: Path, edits: dict[str, str | None], opened: list[str]
+) -> None:
+    """The update opens none of them either, whichever resolvers and hints it runs again."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_SKIPPED_SOURCE_TREE, **_SKIPPED_SOURCE})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    opened.clear()
+
+    patched = _update(tree, seed, edits)
+
+    assert not _skipped_source_read(tree, opened)
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+_GENERATED_MARK = "// Code generated by protoc-gen-go. DO NOT EDIT.\n\n"
+_GO_ROWS = "package main\n\nfunc rows() int { return 1 }\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "edits", "patches"),
+    [
+        # In or out of the index by its own text: planned as a Go file added or removed.
+        pytest.param(
+            {"cmd/rows.go": _GENERATED_MARK + _GO_ROWS}, {"cmd/rows.go": _GO_ROWS}, True, id="generated-marker-dropped"
+        ),
+        pytest.param(
+            {"cmd/rows.go": _GO_ROWS}, {"cmd/rows.go": _GENERATED_MARK + _GO_ROWS}, True, id="generated-marker-added"
+        ),
+        pytest.param(
+            {"gen/rows.ts": "export const rows = 1;\n", ".gitignore": "gen/\n"},
+            {"gen/rows.ts": "export const rows = 2;\n", ".gitignore": "dist/\n"},
+            False,
+            id="no-longer-ignored",
+        ),
+        pytest.param(
+            {"gen/rows.ts": "export const rows = 1;\n", ".gitignore": "dist/\n"},
+            {"gen/rows.ts": "export const rows = 2;\n", ".gitignore": "gen/\n"},
+            False,
+            id="now-ignored",
+        ),
+    ],
+)
+def test_source_that_enters_or_leaves_the_index_by_an_edit(
+    tmp_path: Path, before: dict[str, str | None], edits: dict[str, str | None], patches: bool
+) -> None:
+    """An edit that also changes whether the file is indexed is no edit in place."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **before})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    patched = _update(tree, _snapshot(first), edits)
+
+    path = next(iter(edits))
+    assert (path in first._parsed_files) != (path in patched._parsed_files)
+    assert patched.patch_plan.eligible is patches, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_an_unindexed_file_a_tsconfig_extends_falls_back(tmp_path: Path) -> None:
+    """Unindexed data clears only while no tsconfig reads it, whatever its name."""
+    tree = tmp_path / "repo"
+    _write(
+        tree,
+        {
+            ".gitignore": "gen/\n",
+            "tsconfig.json": '{"extends": "./gen/paths.json"}\n',
+            "gen/paths.json": '{"compilerOptions": {"baseUrl": "..", "paths": {"@x": ["src/a.ts"]}}}\n',
+            "src/a.ts": "export const x = 1;\n",
+            "src/b.ts": "export const x = 2;\n",
+            "src/use.ts": "import { x } from '@x';\nexport const y = x;\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert "gen/paths.json" not in first._parsed_files
+    assert first.graph().has_edge("src/use.ts", "src/a.ts")
+
+    patched = _update(
+        tree,
+        _snapshot(first),
+        {"gen/paths.json": '{"compilerOptions": {"baseUrl": "..", "paths": {"@x": ["src/b.ts"]}}}\n'},
+    )
+
+    assert not patched.patch_plan.eligible
+    assert patched.graph().has_edge("src/use.ts", "src/b.ts")
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
@@ -644,6 +819,11 @@ _OWN_NAME = {".repowise/config.yaml": "compile_commands: conf/db.json\n", "conf/
             },
             {"out/flags.txt": "-Iinc/b\n"},
             id="response-file-named-with-an-escape",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@out/flags.js"), "out/flags.js": "-Iinc/a\n"},
+            {"out/flags.js": "-Iinc/b\n"},
+            id="response-file-named-like-source",
         ),
         pytest.param(
             {"compile_commands.json": _database("@lib/flags.sh"), "lib/flags.sh": "-Iinc/a\n"},

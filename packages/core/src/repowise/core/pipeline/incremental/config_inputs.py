@@ -17,7 +17,8 @@ configs, lockfiles, assets and data files.
   is deliberately wide: a file it names wrongly only costs a full build.
   A file the walk does not index, edited in place, is narrower still: the
   readers that see only indexed files (the API-contract flag) never open it,
-  and neither does any step for prose and data opened by no name.
+  and neither does any step for prose, data and the source languages of
+  :data:`_UNWALKED_LANGUAGES` when no name or ``tsconfig`` leads to it.
 - ``.gitignore`` decides which files the walk indexes and which build
   outputs ``package.json`` names count as checked in (``git check-ignore``).
   An edit that leaves both as the last build had them cannot change the graph.
@@ -113,13 +114,18 @@ _LANGUAGE_READ_DIR_SEGMENTS = frozenset({"res", "resources"})
 # the exclude patterns.
 _UNREAD_REPOWISE_NAMES = frozenset({"decisions.yaml"})
 
-# Languages no graph step opens by extension or by walking a directory: prose
-# and data, which steps open only by name (manifests, configs) or under the
-# directories above. A file of one of these the walk does not index, edited
-# in place, is therefore not opened at all. Source languages stay out: live
-# walks open unindexed ``.py``, ``.cs``, ``.rb``, ``.go``, ``.ts`` files.
-# ``.mdx`` is matched by glob first (the TypeScript warmup reads it).
-_UNWALKED_LANGUAGES = frozenset({"markdown", "asciidoc", "json", "yaml", "toml"})
+# Languages whose unindexed files no graph step opens by extension or by
+# walking a directory: steps open them only by name (manifests, configs), under
+# the directories above or through a ``tsconfig``, so an edit in place to any
+# other is seen by nothing.
+# The other source languages stay out: resolvers walk the disk for ``.cs``,
+# ``.java``, ``.kt`` and ``.rb`` files. ``.mdx`` is matched by glob first (the
+# TypeScript warmup reads it). ``test_no_step_opens_unindexed_source`` watches
+# the reads of a full build for the source languages here.
+_UNWALKED_LANGUAGES = frozenset(
+    {"markdown", "asciidoc", "json", "yaml", "toml"}
+    | {"typescript", "javascript", "go", "graphql", "proto"}
+)
 
 # Languages whose files may be data no step reads: an edit to one is then
 # inert like prose, provided its parse is empty and it is not read by name.
@@ -433,9 +439,9 @@ _PRESENCE_ONLY_GLOBS = ("requirements*.txt",)
 def _unread_unindexed(path: str) -> bool:
     """Whether an unindexed file, edited in place, is one no graph step reads.
 
-    Live walks read unindexed files of known source extensions (an oversized
+    Live walks read unindexed files of some source extensions (an oversized
     ``.cs``, a gitignored ``.rb``), so only files the language registry cannot
-    name, prose and data no step opens by extension
+    name, languages no step opens by extension
     (:data:`_UNWALKED_LANGUAGES`), lockfiles, and manifests the build only
     looks for, qualify. The update has checked that the walk indexes the file
     neither now nor before, so readers of indexed files never see it.
@@ -537,9 +543,11 @@ def _unindexed_refusal(
     the checked-in builds with the record. A ``.repowiseIgnore`` decides only
     the first, so it clears on the indexed set alone.
 
-    An added or removed file clears when it is :func:`_presence_inert`, no
-    tsconfig read or looked for it (*config_reads*), and it keeps its
-    directory; that needs the checkout at *root*.
+    A file edited in place clears when no step reads it
+    (:func:`_unread_unindexed`) and no tsconfig does (*config_reads*). An added
+    or removed one clears when it is :func:`_presence_inert`, no tsconfig read
+    or looked for it, and it keeps its directory; that needs the checkout at
+    *root*.
     """
     for path in sorted(unparsed):
         if has_projection(path):
@@ -562,7 +570,7 @@ def _unindexed_refusal(
                 return f"{path}: it changed which files the walk indexes"
             if name == ".gitignore":
                 ignores.append(path)
-        elif not _unread_unindexed(path):
+        elif path in config_reads or not _unread_unindexed(path):
             return f"{path}: the graph build reads this file"
     return None
 
