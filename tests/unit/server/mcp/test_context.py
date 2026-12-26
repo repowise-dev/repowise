@@ -1105,3 +1105,68 @@ async def test_days_since_last_change_prefers_as_of_ts(session):
     last = datetime(2026, 3, 15)
     as_of = datetime(2026, 3, 25)
     assert await _days_since_last_change(session, "any-repo-id", last, as_of) == 10
+
+
+@pytest.mark.asyncio
+async def test_get_context_not_found_reports_file_on_other_branch(
+    setup_mcp, tmp_path, monkeypatch
+):
+    """A file that exists only on another local branch carries missing_path_hint fields."""
+    import subprocess
+
+    import repowise.server.mcp_server as mcp_mod
+    from repowise.server.mcp_server import get_context
+    from repowise.server.mcp_server.tool_context import resolution
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    _git("init", "-q", "-b", "main")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test User")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "billing.py").write_text("def charge(amount):\n    return amount\n")
+    _git("add", "-A")
+    _git("commit", "-qm", "init")
+    _git("checkout", "-qb", "feature")
+    (tmp_path / "app" / "refunds.py").write_text("def refund(amount):\n    return -amount\n")
+    _git("add", "-A")
+    _git("commit", "-qm", "refunds")
+    _git("checkout", "-q", "main")
+
+    prev_repo_path = mcp_mod._repo_path
+    mcp_mod._repo_path = str(tmp_path)
+    try:
+        result = await get_context(["app/refunds.py"])
+        miss = result["targets"]["app/refunds.py"]
+        assert "error" in miss
+        assert miss["on_branch"] == "feature"
+        assert "feature" in miss["note"]
+
+        # A real typo in the same repo still returns suggestions without on_branch.
+        typo = await get_context(["src/auth/service"])
+        typo_miss = typo["targets"]["src/auth/service"]
+        assert "error" in typo_miss
+        assert "on_branch" not in typo_miss
+        assert "src/auth/service.py" in typo_miss.get("suggestions", [])
+
+        # A folder that is there but not indexed was not removed with its old file.
+        _git("rm", "-q", "app/billing.py")
+        (tmp_path / "app").mkdir(exist_ok=True)
+        _git("commit", "-qm", "drop billing")
+        folder = (await get_context(["app"]))["targets"]["app"]
+        assert "removed_by_commit" not in folder
+
+        def no_git(*_args):
+            raise AssertionError("a symbol name asked git")
+
+        monkeypatch.setattr(resolution, "missing_path_hint", no_git)
+        assert "error" in (await get_context(["RefundService"]))["targets"]["RefundService"]
+    finally:
+        mcp_mod._repo_path = prev_repo_path

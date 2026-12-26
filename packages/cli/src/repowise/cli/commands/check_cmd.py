@@ -126,7 +126,7 @@ def _gather(root: Path, change: Any) -> dict[str, Any]:
     from repowise.core.policy.interim_evidence import gather_evidence
 
     async def go() -> dict[str, Any]:
-        async with repo_index_session(root, optional=True) as opened:
+        async with repo_index_session(root) as opened:
             if opened is None:
                 return await gather_evidence(root, change)
             session, repo_id = opened

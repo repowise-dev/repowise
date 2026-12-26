@@ -52,7 +52,7 @@ import { use, useCallback, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useQueryState, useQueryStates, parseAsStringLiteral } from "nuqs";
-import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
+import { PageFrame, PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
 import { ErrorBoundary } from "@repowise-dev/ui/shared";
 import { GraphView } from "@/components/architecture/graph-view";
@@ -251,18 +251,13 @@ export default function ArchitecturePage({
           </PageFrame>
         )}
         {activeTab === "coupling" && (
-          <PageFrame maxWidth="wide">
-            {/* The tab is already named Coupling, so the page carries the
-                disclaimer alone rather than a second page title. */}
-            <p className="max-w-[68ch] text-sm text-[var(--color-text-secondary)]">
-              {COUPLING_DISCLAIMER}
-            </p>
+          <PageShell maxWidth="wide" title={t("tabs.coupling")} description={COUPLING_DISCLAIMER}>
             {/* Contain a render throw to the tab instead of letting it reach
                 the route boundary and blank the page. */}
             <ErrorBoundary title={tCoupling("loadFailed")}>
               <CouplingTab repoId={repoId} />
             </ErrorBoundary>
-          </PageFrame>
+          </PageShell>
         )}
       </div>
     </div>

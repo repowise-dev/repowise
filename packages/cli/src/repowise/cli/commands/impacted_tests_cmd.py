@@ -198,7 +198,7 @@ async def _collect(
     decide = (change, checkout, config, plan, prioritize)
     if not (change.files or change.deleted):
         return await _decide(None, "", empty_result(0), *decide)
-    async with repo_index_session(Path(repo_path), optional=True) as opened:
+    async with repo_index_session(Path(repo_path)) as opened:
         if opened is None:
             out = empty_result(len(change.files) + len(change.deleted))
             out["no_index"] = True

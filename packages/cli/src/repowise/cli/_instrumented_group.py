@@ -127,10 +127,12 @@ def _report_reason(exc: BaseException) -> None:
 def _plain_stop(exc: BaseException, ctx: click.Context) -> Exception | None:
     """The message alone for a failure that says what to do, else ``None``.
 
-    A folder the walk could not list, or a damaged index. A traceback would bury it.
-    A run that owes stdout a JSON document gets the message as one, already printed.
+    A folder the walk could not list, a damaged index, or a dependency that
+    ``PYTHONPATH`` hides. A traceback would bury it. A run that owes stdout a JSON
+    document gets the message as one, already printed.
     """
     # Imported here: only a failed run pays for loading them.
+    from repowise.cli._hidden_dependency import hidden_dependency
     from repowise.cli.errors import failed_exit, reasoned_error
     from repowise.cli.output import emit_json, owes_document
     from repowise.core.damaged_index import damaged_index
@@ -143,6 +145,12 @@ def _plain_stop(exc: BaseException, ctx: click.Context) -> Exception | None:
             emit_json({"error": damage[0], "remedy": damage[1]})
             return failed_exit("store_unreadable")
         return reasoned_error(damage[0], reason="store_unreadable", next_step=damage[1])
+    if hidden := hidden_dependency(exc):
+        what = f"Repowise cannot run this command: {hidden[0]}"
+        if owes_document(ctx):
+            emit_json({"error": what, "remedy": hidden[1]})
+            return failed_exit("missing_dependency")
+        return reasoned_error(what, reason="missing_dependency", next_step=hidden[1])
     return None
 
 
@@ -164,6 +172,17 @@ def _own_args(argv: list[str]) -> list[str]:
     they are never recorded. The ``--`` itself stays, as the sign one was given.
     """
     return argv[: argv.index("--") + 1] if "--" in argv else argv
+
+
+#: What a first-time user runs, in order, shown above the full listing.
+START_HERE = (
+    ("init", "Index this repo and build its documentation"),
+    ("agents add", "Connect your coding agent"),
+    ("status", "See what the index holds"),
+    ("next", "See what is worth doing first"),
+    ("serve", "Open the dashboard in a browser"),
+    ("doctor", "Check the install when something is wrong"),
+)
 
 
 class InstrumentedGroup(click.Group):
@@ -231,6 +250,15 @@ class InstrumentedGroup(click.Group):
         """Every command name, resolved and unresolved, importing nothing."""
         self._load_plugin_commands()
         return sorted({*super().list_commands(ctx), *self._lazy_commands})
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        """The full listing, after the few commands to start with."""
+        names = self.list_commands(ctx)
+        start = [(f"repowise {cmd}", text) for cmd, text in START_HERE if cmd.split()[0] in names]
+        if start:
+            with formatter.section("Start here"):
+                formatter.write_dl(start)
+        super().format_commands(ctx, formatter)
 
     def get_command(self, ctx: click.Context, name: str) -> click.Command | None:
         """Resolve one command, importing its module on first use."""

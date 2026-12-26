@@ -9,6 +9,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
+import { TABLE_HEAD } from "../../shared/table-styles";
 import { placeWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { TEXT_LINK } from "./map-styles";
@@ -53,9 +54,9 @@ function FactTable({ title, columns, rows, bare = 0, copy }: FactTableProps) {
       <h2 className={TITLE}>{title}</h2>
       <table className="block w-full border-collapse text-left text-xs text-[var(--color-text-primary)] sm:table">
         <thead className="sr-only sm:not-sr-only sm:table-header-group">
-          <tr className="border-b border-[var(--color-border-hover)] text-[var(--color-text-secondary)]">
+          <tr className={cn(TABLE_HEAD, "border-b border-[var(--color-border-default)]")}>
             {[first, ...rest].map((c) => (
-              <th key={c.label} scope="col" className={cn("py-2 pr-4 font-medium", c.end && "text-right")}>
+              <th key={c.label} scope="col" className={cn("py-2 pr-4 font-normal", c.end && "text-right")}>
                 {c.label}
               </th>
             ))}

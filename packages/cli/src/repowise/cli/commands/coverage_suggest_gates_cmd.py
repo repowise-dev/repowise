@@ -128,7 +128,7 @@ async def _read_graph(root: Path) -> tuple[dict[str, int], str | None] | str:
 
     if not has_db_store(root):
         return "unavailable, no index (run `repowise init` to add them)"
-    async with repo_index_session(root, optional=True) as opened:
+    async with repo_index_session(root) as opened:
         if opened is None:
             return _UNREADABLE
         session, repo_id = opened

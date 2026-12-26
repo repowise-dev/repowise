@@ -54,7 +54,7 @@ def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
     from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 
     async def _do() -> Any:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -240,7 +240,7 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     )
 
     async def _do() -> tuple[Any, set[str], dict[str, str]] | None:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -312,7 +312,7 @@ def _load_recommendations(
     )
 
     async def _do() -> list[dict[str, Any]]:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return []
             session, repo_id = opened

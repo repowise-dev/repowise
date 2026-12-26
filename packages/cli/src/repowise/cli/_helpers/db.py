@@ -54,15 +54,15 @@ def _note_damage(damage: tuple[str, str]) -> None:
 
 @contextlib.asynccontextmanager
 async def repo_index_session(
-    root: Path, *, reconcile: bool = True, optional: bool = False
+    root: Path, *, reconcile: bool = True, required: bool = False
 ) -> AsyncIterator[tuple[AsyncSession, str] | None]:
     """Open the repo-local store for reading, yielding ``(session, repo_id)`` or ``None``.
 
     A scoring or scanning command must never fail because the index is absent
-    or locked, so those yield ``None`` instead. A damaged file raises: read as
-    absent, it would send the user to a command that cannot fix it. With
-    ``optional=True``, for a gate or score that also answers without an index, it
-    is named on stderr and yields ``None``. The schema is
+    or locked, so every storage error yields ``None`` instead. A damaged file is
+    also named on stderr. ``required=True`` is for a command whose answer is the
+    index: there the damage raises, since ``None`` would read as "no index yet"
+    and send the user to a command that cannot fix it. The schema is
     reconciled only when a catalogue read finds it behind the models: the
     reconcile costs a read command 0.3 s and writes to the store, so a current
     store skips it. A store still behind after it raises :class:`StaleIndexError`,
@@ -106,7 +106,7 @@ async def repo_index_session(
                 opened = (session, repo.id)
         except (SQLAlchemyError, OSError, LookupError) as exc:
             if damage := damaged_index(exc):
-                if not optional:
+                if required:
                     raise
                 _note_damage(damage)
             opened = None

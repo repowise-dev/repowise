@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { FileText, GitCommit } from "lucide-react";
-import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
+import { AdaptivePanel } from "../shared/adaptive-panel";
+import { SHEET_HEADING_CLASS, SheetHeading } from "../shared/sheet-parts";
 import { stripMarkdown } from "../lib/format";
 import { VerificationBadge } from "./verification-badge";
 import {
@@ -43,48 +44,39 @@ export function DecisionEvidenceDrawer({
   );
 
   return (
-    <Sheet open={open} onOpenChange={(o) => (!o ? onClose() : undefined)}>
-      <SheetContent
-        side="right"
-        closeLabel="Close evidence drawer"
-        className="w-full md:max-w-[680px]"
-        aria-describedby={undefined}
-      >
-        <header className="border-b border-[var(--color-border-default)] py-4 pl-5 pr-14">
-          <p className="font-mono text-caption uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-            Evidence
+    <AdaptivePanel
+      open={open}
+      onOpenChange={(o) => (!o ? onClose() : undefined)}
+      title={<SheetHeading name={decisionTitle ? stripMarkdown(decisionTitle) : "Decision evidence"} />}
+      titleClassName={SHEET_HEADING_CLASS}
+      eyebrow="Evidence"
+      closeLabel="Close evidence drawer"
+    >
+      <div className="px-4 pb-6">
+        {isLoading && (
+          <p className="py-8 text-center text-sm text-[var(--color-text-tertiary)]">
+            Loading evidence…
           </p>
-          <SheetTitle className="mt-1.5 break-words text-base font-medium leading-snug">
-            {decisionTitle ? stripMarkdown(decisionTitle) : "Decision evidence"}
-          </SheetTitle>
-        </header>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5">
-          {isLoading && (
-            <p className="py-8 text-center text-sm text-[var(--color-text-tertiary)]">
-              Loading evidence…
-            </p>
-          )}
-          {!isLoading && Boolean(error) && (
-            <p className="py-8 text-center text-sm text-[var(--color-outdated)]">
-              Couldn&apos;t load evidence.
-            </p>
-          )}
-          {!isLoading && !error && sorted && sorted.length === 0 && (
-            <p className="py-8 text-center text-sm text-[var(--color-text-tertiary)]">
-              No evidence rows recorded for this decision.
-            </p>
-          )}
-          {!isLoading && !error && sorted && sorted.length > 0 && (
-            <ul className="divide-y divide-[var(--color-border-default)]">
-              {sorted.map((row, i) => (
-                <EvidenceRow key={row.id} row={row} isPrimary={i === 0} fileHref={fileHref} />
-              ))}
-            </ul>
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
+        )}
+        {!isLoading && Boolean(error) && (
+          <p className="py-8 text-center text-sm text-[var(--color-outdated)]">
+            Couldn&apos;t load evidence.
+          </p>
+        )}
+        {!isLoading && !error && sorted && sorted.length === 0 && (
+          <p className="py-8 text-center text-sm text-[var(--color-text-tertiary)]">
+            No evidence rows recorded for this decision.
+          </p>
+        )}
+        {!isLoading && !error && sorted && sorted.length > 0 && (
+          <ul className="divide-y divide-[var(--color-border-default)]">
+            {sorted.map((row, i) => (
+              <EvidenceRow key={row.id} row={row} isPrimary={i === 0} fileHref={fileHref} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </AdaptivePanel>
   );
 }
 

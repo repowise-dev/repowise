@@ -20,6 +20,7 @@
 import { useState } from "react";
 import { AdaptivePanel } from "../shared/adaptive-panel";
 import { ApiError } from "../shared/api-error";
+import { SlashBreaks } from "../shared/file-path";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { toFriendlyMessage } from "../lib/errors";
 import { cn } from "../lib/cn";
@@ -276,8 +277,8 @@ function FileTitle({ path }: { path: string }) {
         {name}
       </span>
       {dir ? (
-        <span className="block break-all font-mono text-xs leading-snug text-[var(--color-text-tertiary)]">
-          {dir}
+        <span className="block break-words font-mono text-xs leading-snug text-[var(--color-text-tertiary)]">
+          <SlashBreaks text={dir} />
         </span>
       ) : null}
     </>

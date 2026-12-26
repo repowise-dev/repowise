@@ -30,7 +30,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, changeId } = await params;
   try {
     const change = await getChange(id, decodeURIComponent(changeId));
-    return { title: `${changeLabel(change)} — Change` };
+    return { title: `${changeLabel(change)} · Change` };
   } catch {
     return { title: "Change" };
   }

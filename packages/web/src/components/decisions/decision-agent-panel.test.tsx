@@ -67,7 +67,7 @@ describe("DecisionAgentPanel", () => {
     expect(await more.findByRole("menuitem", { name: "Record missed decisions" })).toBeTruthy();
     expect(more.queryByRole("menuitem", { name: "Move working agreements to CLAUDE.md" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(prompts.discover.text));
   });
 
@@ -76,7 +76,7 @@ describe("DecisionAgentPanel", () => {
     Object.assign(navigator, { clipboard: { writeText } });
     renderPanel();
 
-    await screen.findByRole("button", { name: "Copy prompt for your agent" });
+    await screen.findByRole("button", { name: "Copy prompt" });
     fireEvent.click(await openMore().findByRole("menuitem", { name: "Review all records" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Check every background record"));
   });
@@ -84,7 +84,7 @@ describe("DecisionAgentPanel", () => {
   it("leaves the whole-queue prompt out when the server refuses the kind or has nothing left", async () => {
     prompts.reviewAll = null;
     const refused = renderPanel();
-    await screen.findByRole("button", { name: "Copy prompt for your agent" });
+    await screen.findByRole("button", { name: "Copy prompt" });
     // Asked, refused, and nothing shows for it.
     await waitFor(() =>
       expect(vi.mocked(getDecisionAgentPrompt)).toHaveBeenCalledWith("r1", "review_all", undefined),
@@ -98,7 +98,7 @@ describe("DecisionAgentPanel", () => {
 
     prompts.reviewAll = { kind: "review_all", text: "", ids: [], count: 0 };
     renderPanel();
-    await screen.findByRole("button", { name: "Copy prompt for your agent" });
+    await screen.findByRole("button", { name: "Copy prompt" });
     expect(openMore().queryByRole("menuitem", { name: "Review all records" })).toBeNull();
   });
 

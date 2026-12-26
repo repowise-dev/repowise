@@ -813,6 +813,7 @@ def _stamp_full_init_scope(
 
 def save_full_state_and_config(
     *,
+    indexed_commit: str | None,
     repo_path: Path,
     result: Any,
     provider: Any,
@@ -855,11 +856,10 @@ def save_full_state_and_config(
         await _engine.dispose()
         return count
 
-    head = get_head_commit(repo_path)
     state = load_state(repo_path)
     clear_prune_refusal(state, repo_path)
     clear_index_ahead(state)
-    state["last_sync_commit"] = head
+    state["last_sync_commit"] = indexed_commit
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
@@ -872,7 +872,9 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), indexed_commit
+    )
     _stamp_full_init_scope(
         state,
         result,

@@ -66,7 +66,7 @@ export interface RepoRowsCopy {
 
 export const REPO_ROWS_COPY: RepoRowsCopy = {
   health: "Health",
-  noHealth: "No health snapshot yet — this repository has not been analysed.",
+  noHealth: "No health snapshot yet: this repository has not been analysed.",
   files: (n) => `${n} files`,
   docsFresh: (pct, pages) => `${pct}% of ${pages} doc pages fresh`,
   hotspots: (n) => `${n} hotspots`,

@@ -207,12 +207,24 @@ async def test_status_ends_on_damage_in_a_table_behind_the_pages(repo: Path, tab
 
 
 @pytest.mark.parametrize(
-    "command", [("risk", "HEAD"), ("impacted-tests", "HEAD"), ("coverage", "check")]
+    "command",
+    [
+        ("risk", "HEAD"),
+        ("impacted-tests", "HEAD"),
+        ("coverage", "check", "HEAD~1...HEAD"),
+        ("dead-code",),
+        ("components", "list"),
+        ("evidence", "setup"),
+    ],
+    ids=lambda command: command[0],
 )
 def test_a_command_that_answers_without_an_index_names_the_damage(
     repo: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
 ) -> None:
     monkeypatch.chdir(repo)
+    (repo / "app.py").write_text("def pay():\n    return 2\n", encoding="utf-8")
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
+    subprocess.run([*git, "commit", "-qam", "second"], check=True)
     without = CliRunner().invoke(cli, command)
     get_repo_db_path(repo).write_text("not a database", encoding="utf-8")
     _note_damage.cache_clear()
@@ -230,9 +242,9 @@ async def test_a_gate_goes_on_without_the_index_and_says_so(
     get_repo_db_path(repo).write_text("not a database", encoding="utf-8")
     _note_damage.cache_clear()
     for _ in range(2):
-        async with repo_index_session(repo, optional=True) as opened:
+        async with repo_index_session(repo) as opened:
             assert opened is None
     assert capsys.readouterr().err.count("Going on without it") == 1
     with pytest.raises(DBAPIError):
-        async with repo_index_session(repo):
+        async with repo_index_session(repo, required=True):
             pass

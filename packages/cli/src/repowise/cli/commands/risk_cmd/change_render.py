@@ -38,7 +38,7 @@ def _independent_changes_for(repo_path: str, result, revspec: str | None) -> dic
 
     async def read() -> dict | None:
         found = None
-        async with repo_index_session(root, optional=True) as opened:
+        async with repo_index_session(root) as opened:
             if opened is not None:
                 session, repo_id = opened
                 try:
@@ -60,7 +60,7 @@ def _impacted_tests_for(repo_path: str, result, revspec: str | None) -> dict:
     root = Path(git_refs.toplevel(repo_path) or repo_path).resolve()
 
     async def read() -> dict:
-        async with repo_index_session(root, optional=True) as opened:
+        async with repo_index_session(root) as opened:
             if opened is not None:
                 session, repo_id = opened
                 factory = create_session_factory(session.bind)
@@ -92,7 +92,7 @@ def _measured_for(subject: _Subject, result) -> dict | None:
         return None
 
     async def read() -> dict | None:
-        async with repo_index_session(root, optional=True) as opened:
+        async with repo_index_session(root) as opened:
             if opened is None:
                 return None
             session, repo_id = opened

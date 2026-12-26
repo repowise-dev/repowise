@@ -61,7 +61,7 @@ async def _read_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | N
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -83,7 +83,7 @@ async def _dismiss_setup(root: Path, dismissed: bool = True) -> bool:
     from repowise.core.persistence.crud.analysis.setup_facts import dismiss_setup
     from repowise.core.setup_state import write_setup_state
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened
@@ -450,7 +450,7 @@ async def _dismiss_seed(root: Path, dismissed: bool) -> bool:
     take it back; ``False`` with no index to write."""
     from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened

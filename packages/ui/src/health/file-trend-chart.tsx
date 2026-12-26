@@ -1,9 +1,10 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "../shared/empty-state";
 import { SCORE_FLOOR, type FileHealthTrend } from "@repowise-dev/types/health";
 import { formatDate } from "../lib/format";
-import { deltaColor, formatDelta, scoreTextColor } from "./tokens";
+import { MICRO, deltaColor, formatDelta, scoreTextColor } from "./tokens";
 
 export interface FileTrendChartProps {
   trend: FileHealthTrend | null | undefined;
@@ -64,7 +65,7 @@ export function FileTrendChart({ trend, height = 140, bare = false }: FileTrendC
   return (
     <section className="space-y-2">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-xs font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
+        <h3 className={MICRO}>
           Score over time
         </h3>
         {points.length >= 2 && (
@@ -92,7 +93,17 @@ function Chart({
   points: FileHealthTrend["points"];
   height: number;
 }) {
-  const W = 720;
+  // One unit is one pixel, so the axis text keeps its size on a phone.
+  const ref = useRef<SVGSVGElement>(null);
+  const [W, setW] = useState(720);
+  useEffect(() => {
+    if (!ref.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) setW(entry.contentRect.width);
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
   const H = height;
   const padL = 28;
   const padR = 12;
@@ -130,6 +141,7 @@ function Chart({
 
   return (
     <svg
+      ref={ref}
       viewBox={`0 0 ${W} ${H}`}
       width="100%"
       height={H}
@@ -150,7 +162,7 @@ function Chart({
           <text
             x={padL - 5}
             y={yScale(v) + 3}
-            fontSize={9}
+            fontSize={10}
             textAnchor="end"
             fill="currentColor"
             opacity={0.5}
@@ -175,7 +187,7 @@ function Chart({
           <text
             x={W - padR}
             y={yScale(SCORE_FLOOR) - 3}
-            fontSize={9}
+            fontSize={10}
             textAnchor="end"
             fill="var(--color-error)"
             opacity={0.7}
@@ -196,13 +208,13 @@ function Chart({
         className={endColor}
         fill="currentColor"
       />
-      <text x={padL} y={H - 6} fontSize={9} fill="currentColor" opacity={0.5}>
+      <text x={padL} y={H - 6} fontSize={10} fill="currentColor" opacity={0.5}>
         {fmtDate(first.taken_at)}
       </text>
       <text
         x={W - padR}
         y={H - 6}
-        fontSize={9}
+        fontSize={10}
         textAnchor="end"
         fill="currentColor"
         opacity={0.5}

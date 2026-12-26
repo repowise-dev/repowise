@@ -200,7 +200,7 @@ export function AttentionPanel({
             >
               {expanded
                 ? "Show fewer"
-                : `+${triage.length - previewCount} more items — show all`}
+                : `+${triage.length - previewCount} more items, show all`}
             </button>
           )}
 
