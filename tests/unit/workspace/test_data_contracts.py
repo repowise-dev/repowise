@@ -173,9 +173,7 @@ class TestOrmProviders:
         (runs,) = [c for c in contracts if c.contract_id == "data::runs"]
         assert runs.meta["schema"] == "create"
 
-    def test_alembic_helper_create_table_keeps_the_schema_keyword(
-        self, tmp_path: Path
-    ) -> None:
+    def test_alembic_helper_create_table_keeps_the_schema_keyword(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
             "alembic/versions/abc_init.py",
@@ -192,9 +190,7 @@ class TestOrmProviders:
         assert "data::core.owners" in ids
         assert "data::owners" not in ids
 
-    def test_alembic_untraceable_create_table_name_declares_nothing(
-        self, tmp_path: Path
-    ) -> None:
+    def test_alembic_untraceable_create_table_name_declares_nothing(self, tmp_path: Path) -> None:
         # A name that never reaches a literal at a same-file call site
         # stays skipped rather than guessed.
         _write(
@@ -208,6 +204,64 @@ class TestOrmProviders:
             "def upgrade(table):\n"
             "    _make(table)\n"
             "    op.create_table(TABLE)\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.contract_id.startswith("data::")] == []
+
+    def test_alembic_helper_with_a_multi_line_signature(self, tmp_path: Path) -> None:
+        # The closing ``):`` sits at the ``def`` indentation, as formatters
+        # leave it; that line is still signature, not the end of the body.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(\n"
+            "    name,\n"
+            "):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::runs" in ids
+
+    def test_alembic_helper_schema_parameter_is_traced(self, tmp_path: Path) -> None:
+        # ``schema=schema`` is not a literal, so the qualifier has to come
+        # from the same helper call site as the table name.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name, schema):\n"
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners", "core")\n'
+            '    _make(name="jobs", schema="audit")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::core.owners", "data::audit.jobs"} <= ids
+        assert "data::owners" not in ids
+        assert "data::jobs" not in ids
+
+    def test_alembic_untraceable_helper_schema_declares_nothing(self, tmp_path: Path) -> None:
+        # A schema that never reaches a literal at the call site must not
+        # leave the table recorded unqualified.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name, schema):\n"
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners", SCHEMA)\n',
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert [c for c in contracts if c.contract_id.startswith("data::")] == []
