@@ -240,6 +240,35 @@ async def test_get_context_not_found(setup_mcp):
 
 
 @pytest.mark.asyncio
+async def test_get_context_not_found_names_the_branch(setup_mcp, tmp_path):
+    """A file committed only on another branch is absent, not a typo (#8306).
+
+    The same miss get_risk answers with ``on_branch`` must carry that hint
+    here too, or an agent concludes the file does not exist.
+    """
+    import subprocess
+
+    from repowise.server.mcp_server import get_context
+
+    def git(*args: str, cwd: object = tmp_path) -> None:
+        subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
+
+    ident = ("-c", "user.email=t@t", "-c", "user.name=t")
+    git("init", "-q", "-b", "main")
+    git(*ident, "commit", "--allow-empty", "-m", "seed")
+    git("worktree", "add", "-q", "-b", "feature", str(tmp_path / "wt"), "main")
+    (tmp_path / "wt" / "only_there.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "only_there.py", cwd=tmp_path / "wt")
+    git(*ident, "commit", "-m", "add on the branch", cwd=tmp_path / "wt")
+
+    card = (await get_context(["only_there.py"]))["targets"]["only_there.py"]
+
+    assert "Target not found" in card["error"]
+    assert card["on_branch"] == "feature"
+    assert "branch feature has it" in card["note"]
+
+
+@pytest.mark.asyncio
 async def test_get_context_legacy_community_id_hint(setup_mcp):
     """Old community-ordinal module ids get a redirect to path-shaped ids."""
     from repowise.server.mcp_server import get_context
