@@ -31,13 +31,13 @@ from .._shared import _BATCH_SIZE, _now_utc
 
 # Upper bound on ``(test, source file)`` pairs persisted per repo: a trust
 # boundary, since the map is built from an uploaded report. Measured on this
-# repository's own suite with per-test contexts: 24.3 pairs and 25 covered
-# lines a pair per test, so a 50k-test suite is about 1.22M pairs (90 MB
-# stored). The cap is 1.6x that. Whole tests are kept, so a truncated map
-# stores at least this many pairs (at most one test's pairs more): readers
-# take ``pair_count >= MAX_TEST_COVERAGE_ROWS`` as "truncated" and run
-# everything rather than trust a map with tests missing.
-MAX_TEST_COVERAGE_ROWS = 2_000_000
+# repository's own suite in December 2026: 69k tests, 40.5 pairs a test, 2.80M
+# pairs (about 190 MB stored). The cap is 1.8x that; pairs a test grow with the
+# code base, so measure again before trusting it for long. Whole tests are
+# kept, so a truncated map stores at least this many pairs (at most one test's
+# pairs more): readers take ``pair_count >= MAX_TEST_COVERAGE_ROWS`` as
+# "truncated" and run everything rather than trust a map with tests missing.
+MAX_TEST_COVERAGE_ROWS = 5_000_000
 
 #: Rows per bulk insert statement.
 _BULK_ROWS = 5_000
