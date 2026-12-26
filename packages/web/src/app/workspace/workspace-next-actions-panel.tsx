@@ -10,6 +10,7 @@ import {
   WorkspaceNextActions,
   type WorkspaceNextActionsCopy,
 } from "@repowise-dev/ui/workspace/workspace-next-actions";
+import { useNextActionsCopy } from "@/components/overview/next-actions-panel";
 import { getActionPrompt } from "@/lib/api/actions";
 import { doNextHref } from "./do-next-href";
 
@@ -20,6 +21,7 @@ async function loadPrompt(repoId: string, action: NextAction, flavor: AgentPromp
 /** The list's own words in the active locale. The actions' text is the server's. */
 function useCopy(): WorkspaceNextActionsCopy {
   const t = useTranslations("views.workspace.next");
+  const rows = useNextActionsCopy();
   return useMemo(
     () => ({
       title: t("title"),
@@ -38,10 +40,12 @@ function useCopy(): WorkspaceNextActionsCopy {
       hideAll: t("hideAll"),
       allIn: (count, alias) => t("allIn", { count, alias }),
       openIn: (alias) => t("openIn", { alias }),
+      moreRepos: (count) => t("moreRepos", { count }),
       clearNote: t("clearNote"),
       notIncluded: (list) => t("notIncluded", { list }),
+      rows,
     }),
-    [t],
+    [t, rows],
   );
 }
 

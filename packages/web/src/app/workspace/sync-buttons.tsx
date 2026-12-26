@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { RefreshCw, Trash2, Zap } from "lucide-react";
 import { removeWorkspaceRepo, syncWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceSyncResult } from "@/lib/api/types";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -22,8 +22,9 @@ type SyncState =
 interface SyncButtonProps {
   alias?: string;
   label?: string;
-  /** `text` is for a list where most rows carry it: words, no box. */
-  variant?: "ghost" | "text";
+  /** `primary` is the page's one action, drawn as a repository's Sync. `text`
+   *  is for a list where most rows carry it: words, no box. */
+  variant?: "primary" | "ghost" | "text";
   fullResync?: boolean;
 }
 
@@ -64,6 +65,8 @@ export function SyncButton({
     label ?? (alias ? t("syncThisRepo") : t("syncWorkspace"));
 
   const running = state.kind === "running";
+  const primary = variant === "primary";
+  const Icon = primary ? Zap : RefreshCw;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -79,12 +82,12 @@ export function SyncButton({
       ) : (
         <Button
           size="sm"
-          variant="outline"
+          variant={primary ? "default" : "outline"}
           onClick={handleClick}
           disabled={running}
-          className="h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"
+          className={primary ? "h-8 gap-1.5 text-xs" : "h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"}
         >
-          <RefreshCw className={`h-3 w-3 ${running ? "motion-safe:animate-spin" : ""}`} />
+          <Icon className={`${primary ? "h-3.5 w-3.5" : "h-3 w-3"} ${running ? "motion-safe:animate-spin" : ""}`} />
           {running ? t("syncing") : buttonText}
         </Button>
       )}

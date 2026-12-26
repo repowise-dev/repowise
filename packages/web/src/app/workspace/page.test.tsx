@@ -42,7 +42,7 @@ vi.mock("./sync-buttons", () => ({
   SyncButton: ({ label }: { label: string }) => <button>{label}</button>,
   RemoveWorkspaceRepoButton: () => <button>Remove</button>,
 }));
-vi.mock("./workspace-next-actions-panel", () => ({ WorkspaceNextActionsPanel: () => null }));
+vi.mock("./workspace-next-actions-panel", () => ({ WorkspaceNextActionsPanel: () => <h2>Do next</h2> }));
 
 import WorkspaceDashboardPage from "./page";
 
@@ -150,8 +150,23 @@ describe("the workspace page", () => {
     });
     const { container } = await show();
     const headings = [...container.querySelectorAll("h1, h2")].map((h) => h.textContent);
-    expect(headings).toEqual(["estate", "What changed", "Repositories"]);
+    expect(headings).toEqual(["estate", "Repositories", "What changed"]);
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" }).textContent).toBe("DashboardWorkspace overview");
     expect(container.querySelector("details summary")?.textContent).toBe("Show the workspace root path");
+  });
+
+  it("puts Do next before what changed only when a repository has work that cannot wait", async () => {
+    mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
+    const order = async (act_now: number) => {
+      const week = { actions: [], total: 1, hidden: 0, by_tier: { act_now, plan: 1 } };
+      mocks.getWorkspaceActions.mockResolvedValue({ repos: [{ alias: "a", horizons: { week } }, { alias: "b", horizons: {} }], cross_repo: [] });
+      const { container } = await show();
+      const titles = [...container.querySelectorAll("h2")].map((h) => h.textContent);
+      cleanup();
+      return titles;
+    };
+    expect(await order(0)).toEqual(["Repositories", "What changed", "Do next"]);
+    expect(await order(1)).toEqual(["Repositories", "Do next", "What changed"]);
   });
 
   it("offers a row's own button only where something needs doing", async () => {
@@ -161,7 +176,8 @@ describe("the workspace page", () => {
     });
     await show();
     const section = screen.getByRole("heading", { name: "Repositories" }).closest("section")!;
-    expect(within(section).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sync workspace", "Sync now"]);
+    expect(within(section).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sync now"]);
+    expect(screen.getByRole("button", { name: "Sync workspace" })).toBeTruthy();
   });
 
   it("gives a repository's size in place of a purpose only when no model wrote its overview", async () => {

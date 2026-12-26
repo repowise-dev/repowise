@@ -1203,6 +1203,7 @@
         "showAll": "All next steps",
         "hideAll": "Show fewer",
         "openIn": "Open Do next in {alias}",
+        "moreRepos": "Show {count, number} more {count, plural, one {repository} other {repositories}}",
         "fromQuarter": "From the last 90 days of commits."
       },
       "status": {
@@ -1219,10 +1220,17 @@
       "detailsSetupLink": "Each repository's setup steps",
       "lineMissingWorkspace": "Nothing at this path. Restore the checkout there, or remove it from the workspace.",
       "openMap": "Open the system map",
+      "more": "More",
+      "less": "Less",
       "rowsRepository": "Repository",
       "rowsHealth": "Health, out of 10",
       "rowsChanges": "Changes",
       "rowsConnected": "Connected to",
+      "rowsFind": "Find a repository",
+      "rowsShowAll": "Show all {count, number}",
+      "rowsShowFewer": "Show fewer",
+      "rowsFound": "{count, plural, one {# repository} other {# repositories}} found",
+      "rowsNoMatch": "No repository matches “{query}”.",
       "noConnections": "No connection between these repositories has been found yet.",
       "connect": {
         "calls": "{count, plural, one {# call} other {# calls}}",
@@ -1239,7 +1247,8 @@
         "join": ", ",
         "sentence": "<repo></repo> {does}.",
         "picture": "How the repositories connect. {connections}",
-        "pictureMore": "{count, plural, one {# more connected repository is} other {# more connected repositories are}} on the system map.",
+        "dependedOn": "Most depended on",
+        "usedBy": "used by {count, plural, one {# repository} other {# repositories}}",
         "alone": "No connection found yet: <names></names>",
         "none": "No connection found yet",
         "data": "likely the same database",
@@ -1255,7 +1264,8 @@
         "loading": "Reading what changed…",
         "failed": "Could not load this window.",
         "showMore": "Show {count} more",
-        "from": "Work across repositories, from {count, plural, one {# change} other {# changes}} {range}.",
+        "from": "{work, plural, one {# piece of work} other {# pieces of work}} across repositories, from {count, plural, one {# change} other {# changes}} {range}",
+        "fromChanges": "{count, plural, one {# change} other {# changes}} {range}",
         "rangeSince": "since the newest one you saw, on {date}",
         "rangeDays": "in the {days} days up to {date}",
         "unsummarized": "{count, plural, one {# change has} other {# changes have}} no written summary, so work there may be missing here.",
@@ -2232,7 +2242,6 @@
       "showingAll": "Showing primary and auxiliary directories present in this indexed checkout"
     },
     "graph": {
-      "communitiesDescription": "Files that depend on each other more than on the rest of the repo, detected automatically. Circle size is how much code a group holds, and the nearer the centre, the nearer an entry point. Double-click a group to see the files inside it and what they depend on.",
       "filesDescription": "Every file, grouped into the communities it depends on most, with a band for each strong link between communities. Hover or select a file to see exactly what it imports and what imports it."
     },
     "map": {
@@ -2247,13 +2256,10 @@
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",
-        "seeAllGrouped": "See all of them grouped",
         "loadMore": "Load {count} more"
       },
       "scope": {
         "label": "Graph scope",
-        "communities": "Communities",
-        "communitiesHint": "One circle per detected community",
         "files": "Files",
         "filesHint": "Individual files and how they depend on each other",
         "tree": "Tree",
@@ -3020,7 +3026,6 @@
       },
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
-      "openRow": "Open {title}",
       "moreFor": "More for {title}",
       "emptyComplete": "No priority fixes found. Repowise ran {checks, plural, one {# check} other {# checks}} over this index.",
       "emptyPartial": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. Not checked: {missing}.",
@@ -3173,7 +3178,7 @@
       "healthScore": "Health {score}",
       "healthSteady": "Health {score}, steady",
       "healthMove": "Health {score} ({delta} this week)",
-      "healthScoringChanged": "Health {score} (scoring changed this week)",
+      "healthScoringChanged": "Health scoring changed this week, so the score is not compared with last week's.",
       "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part.",
       "coverageOutside": "Not listed: {count, plural, one {# break} other {# breaks}} made by commits outside this window's changes.",
       "mainChanges": "Main changes",
@@ -3672,8 +3677,8 @@
     "colCalls": "Calls",
     "colData": "Data and queues",
     "colChange": "If it changes",
-    "tooLarge": "Too many services and connections to draw at a readable size. Open a system or a service to see what surrounds it.",
-    "tooLargeParts": "Too many services and connections to draw at a readable size. Open a service to see what surrounds it.",
+    "keyDot": "A bigger dot is used by more",
+    "keyCrowded": "Point at a name to see its lines",
     "moreNames": "and {n, number} more",
     "showAll": "Show all {n, number}",
     "showMore": "Show {n, number} more",

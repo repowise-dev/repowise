@@ -210,6 +210,9 @@ export function BriefingPanel({
           {!failed && <ChangeBriefingSkeleton />}
         </>
       )}
+      {current && week?.health && week.scoringChanged && (
+        <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{t("healthScoringChanged")}</p>
+      )}
     </OverviewSection>
   );
 }
@@ -275,13 +278,13 @@ function BriefingControls({
 /**
  * The health score for the numbers line. Its move is the seven-day trend, so
  * it is told only beside the seven-day window, and never across a change of
- * scoring, when the score is shown alone.
+ * scoring, when the score is shown alone and a note under the briefing says why.
  */
 function healthText(week: WeekChange | undefined, b: Briefing, t: T): string {
   const h = week?.health;
   if (!week || !h) return "";
   const score = formatScore(h.now);
-  if (week.scoringChanged) return t("healthScoringChanged", { score });
+  if (week.scoringChanged) return t("healthScore", { score });
   // The move is the seven days to today; the briefing's seven days end at the
   // newest change. On a quiet repository those differ: the score alone then.
   const ends = b.window.until ? Math.abs(Date.parse(b.window.until) - week.until.getTime()) : Infinity;

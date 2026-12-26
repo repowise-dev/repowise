@@ -177,7 +177,7 @@ def _code_action(item: Item) -> str:
 
 def _lowest(item: Item) -> str:
     f = item.title_facts
-    lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
+    lines = f" over {plural(int(f['nloc']), 'code line')}" if f.get("nloc") else ""
     head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
     if not item.locations:
         return head

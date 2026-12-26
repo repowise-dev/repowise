@@ -424,9 +424,12 @@ folded row, each linked to the service whose code calls it.
   marks a likely match.
 - **What starts hidden.** Package links, equal table names and shared history. Package
   links show when no call, message or data link joins the parts. A kind with more than
-  200 lines is not drawn, and each part's panel still lists it.
-- **Too large to draw.** With more than 80 linked parts or 200 links, the page lists
-  systems, most used first. A [group](#groups) is one system.
+  200 lines is not drawn between boxes, and each part's panel still lists it.
+- **Large workspaces.** With more than 80 linked parts or 200 links, each part is a dot
+  with its name, in rows. A bigger dot is used by more. A long band folds behind a button,
+  every kind of link can be shown, and pointing at or choosing a part leaves only its
+  lines. The systems are listed under the map, most used first. A [group](#groups) is one
+  system.
 - **Panel.** A call opens to the file and line it was read from, on both sides when the
   code that serves it was found. The panel also says how many files of the repository
   could not be read.

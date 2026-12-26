@@ -1017,6 +1017,7 @@
         "showAll": "全部下一步",
         "hideAll": "收起",
         "openIn": "打开 {alias} 的下一步",
+        "moreRepos": "再显示 {count, number} 个仓库",
         "fromQuarter": "来自最近 90 天的提交。"
       },
       "status": {
@@ -1033,10 +1034,17 @@
       "detailsSetupLink": "每个仓库的设置步骤",
       "lineMissingWorkspace": "这个路径下没有内容。请把检出恢复到这里，或将它从工作区移除。",
       "openMap": "打开系统地图",
+      "more": "更多",
+      "less": "收起",
       "rowsRepository": "仓库",
       "rowsHealth": "健康度（满分 10）",
       "rowsChanges": "变更",
       "rowsConnected": "关联",
+      "rowsFind": "查找仓库",
+      "rowsShowAll": "显示全部 {count, number} 个",
+      "rowsShowFewer": "收起",
+      "rowsFound": "找到 {count} 个仓库",
+      "rowsNoMatch": "没有匹配“{query}”的仓库。",
       "noConnections": "尚未发现这些仓库之间的关联。",
       "connect": {
         "calls": "{count} 处调用",
@@ -1053,7 +1061,8 @@
         "join": "，",
         "sentence": "<repo></repo> {does}。",
         "picture": "仓库之间的关联。{connections}",
-        "pictureMore": "系统地图上还有 {count} 个有关联的仓库。",
+        "dependedOn": "被依赖最多",
+        "usedBy": "被 {count} 个仓库使用",
         "alone": "尚未发现关联：<names></names>",
         "none": "尚未发现关联",
         "data": "可能是同一数据库",
@@ -1069,7 +1078,8 @@
         "loading": "正在读取变更…",
         "failed": "无法加载此时间范围。",
         "showMore": "再显示 {count} 项",
-        "from": "跨仓库的工作，来自{range}的 {count} 个变更。",
+        "from": "{range}的 {count} 个变更中有 {work} 项跨仓库的工作",
+        "fromChanges": "{range}的 {count} 个变更",
         "rangeSince": "你上次看到的最新变更（{date}）以来",
         "rangeDays": "截至 {date} 的 {days} 天",
         "unsummarized": "{count} 个变更没有书面摘要，因此这里可能遗漏相关工作。",
@@ -2045,7 +2055,6 @@
       "showingAll": "显示此次索引检出中出现的全部主目录与辅助目录"
     },
     "graph": {
-      "communitiesDescription": "相互依赖程度高于对代码仓库其余部分的文件组，自动检出。圆的大小表示该组包含的代码量，越靠近中心越接近入口点。双击一个组即可查看其中的文件以及它们依赖什么。",
       "filesDescription": "每个文件按它最依赖的社区分组，社区之间的每条强连接用一条带表示。把鼠标悬停或选中某个文件，即可看到它导入了什么、又被谁导入。"
     },
     "map": {
@@ -2060,13 +2069,10 @@
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",
-        "seeAllGrouped": "按分组查看全部",
         "loadMore": "再加载 {count} 个"
       },
       "scope": {
         "label": "视图范围",
-        "communities": "社区",
-        "communitiesHint": "每个检测到的社区显示为一个圆",
         "files": "文件",
         "filesHint": "各个文件及其相互依赖",
         "tree": "树形",
@@ -2833,7 +2839,6 @@
       },
       "worthCheck": "建议核实",
       "inferred": "（推断）",
-      "openRow": "打开：{title}",
       "moreFor": "{title} 的更多操作",
       "emptyComplete": "没有发现需要优先修复的问题。Repowise 在此索引上运行了 {checks, number} 项检查。",
       "emptyPartial": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。未检查：{missing}。",
@@ -2986,7 +2991,7 @@
       "healthScore": "健康度 {score}",
       "healthSteady": "健康度 {score}，持平",
       "healthMove": "健康度 {score}（本周 {delta}）",
-      "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
+      "healthScoringChanged": "本周健康度评分方式有变化，因此不与上周的分数比较。",
       "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。",
       "coverageOutside": "未列出：{count} 个破坏性变更来自此时间窗口变更之外的提交。",
       "mainChanges": "主要变更",
@@ -3485,8 +3490,8 @@
     "colCalls": "调用",
     "colData": "数据与队列",
     "colChange": "如果它变更",
-    "tooLarge": "服务和连接太多，无法以可读的大小绘制。打开一个系统或服务，查看它周围的内容。",
-    "tooLargeParts": "服务和连接太多，无法以可读的大小绘制。打开一个服务，查看它周围的内容。",
+    "keyDot": "圆点越大，使用它的越多",
+    "keyCrowded": "指向某个名称以查看它的连线",
     "moreNames": "以及另外 {n, number} 个",
     "showAll": "显示全部 {n, number} 个",
     "showMore": "再显示 {n, number} 个",
