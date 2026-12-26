@@ -116,10 +116,10 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
             <>
               {" "}
               {foreign} time{foreign === 1 ? "" : "s"} vs {own} call{own === 1 ? "" : "s"} to its own
-              class — it belongs elsewhere.
+              class, so it belongs elsewhere.
             </>
           ) : (
-            " more than its own class — it belongs elsewhere."
+            " more than its own class, so it belongs elsewhere."
           )}
         </p>
       </div>
@@ -148,7 +148,7 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
           ) : null}
         </div>
         <p className="mb-2 text-2xs text-[var(--color-text-tertiary)]">
-          {count} top-level symbol{count === 1 ? "" : "s"} in one module — loosely related, no clear
+          {count} top-level symbol{count === 1 ? "" : "s"} in one module, loosely related, no clear
           seams.
         </p>
         <div className="flex flex-wrap gap-x-3 gap-y-1">

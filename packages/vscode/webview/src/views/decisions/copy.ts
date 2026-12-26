@@ -71,7 +71,7 @@ export const HERO = {
   addHeading: "Record the decisions this repository already follows",
   addDescription:
     "Your agent reads the code and history and records the rules it clearly follows, each with the quote and commit it came from. You see each one here as it lands.",
-  copy: "Copy prompt for your agent",
+  copy: "Copy prompt",
   copied: "Copied. Paste it into your agent.",
   copyFailed: "Couldn't copy. Select the preview and copy it by hand.",
   footnoteBefore: "Same text as ",

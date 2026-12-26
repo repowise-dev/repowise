@@ -171,7 +171,7 @@ function GeneratedResult({
       />
 
       <p className="text-[11px] text-[var(--color-text-tertiary)]">
-        Suggestion only — review the diff and apply it yourself or hand it to your coding agent.
+        Suggestion only: review the diff and apply it yourself or hand it to your coding agent.
       </p>
     </div>
   );

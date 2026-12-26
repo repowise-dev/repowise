@@ -87,8 +87,6 @@ export interface ResponsiveTableProps<T> {
   stacked?: "sm" | "md" | undefined;
   /** Extra classes on the outer wrapper. */
   className?: string | undefined;
-  /** @deprecated Tables have no outer border, so this has no effect. */
-  bare?: boolean | undefined;
 }
 
 const PRIORITY_CELL_CLS: Record<ColumnPriority, string> = {
