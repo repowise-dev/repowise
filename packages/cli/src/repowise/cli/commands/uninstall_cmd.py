@@ -110,10 +110,9 @@ def _shown_path(path: Path | str, repo_path: Path) -> str:
     if home.is_relative_to(repo_path):
         bases.reverse()  # home is, or is in, the repo: machine-wide rows still say so
     for base, prefix in bases:
-        try:
+        # The repo itself (a failed agent row) stays in full: "." names nothing.
+        if Path(path) != base and Path(path).is_relative_to(base):
             return escape(prefix + Path(path).relative_to(base).as_posix())
-        except ValueError:
-            continue
     return escape(str(path))
 
 

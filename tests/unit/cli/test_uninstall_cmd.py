@@ -807,3 +807,4 @@ def test_a_machine_wide_path_says_so_when_the_repo_holds_the_home_folder(repo: P
     assert _shown_path(home / ".repowise", home) == "~/.repowise"
     assert _shown_path(home / ".repowise", home.parent) == "~/.repowise"
     assert _shown_path("db.internal/repowise", repo) == "db.internal/repowise"
+    assert _shown_path(repo, repo) == str(repo)
