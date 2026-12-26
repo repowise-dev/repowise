@@ -436,6 +436,9 @@ describe("Report fixes: names, lists and the ribbon", () => {
     const { unmount } = renderReport({ report: only("The suite covers the parser well.") });
     expect(screen.getByText("92.4%")).toBeInTheDocument();
     unmount();
+    const other = renderReport({ report: only("192.4% more tests than last year.") });
+    expect(screen.getByText("92.4%")).toBeInTheDocument();
+    other.unmount();
     renderReport({ report: only("92.4% of lines covered.") });
     expect(screen.queryByText("92.4%")).toBeNull();
   });

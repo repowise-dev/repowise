@@ -85,7 +85,7 @@ export function FirstLookView({ repoId }: { repoId: string }) {
   if (isLoading) {
     return (
       <SkeletonRegion
-        className="mx-auto max-w-[1280px] space-y-3 p-[var(--page-pad)]"
+        className="mx-auto max-w-[1280px] space-y-3 p-[var(--page-pad,1rem)]"
         label={t("loading")}
         showLabel
       >

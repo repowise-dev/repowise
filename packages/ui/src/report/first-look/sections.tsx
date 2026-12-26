@@ -334,6 +334,10 @@ function MoreLink({ n, shown, href, h }: { n: number; shown: number; href: strin
   );
 }
 
+/** Whether a text gives this share as its own figure: "15.2%" does not state 5.2%. */
+const statesShare = (text: string, pct: number) =>
+  new RegExp(`(^|[^\\d.])${pct.toFixed(1).replace(".", "\\.")}%`).test(text);
+
 /** The measured shares. A single share is left out when the intro states its figure. */
 function Coverage({
   section,
@@ -348,7 +352,7 @@ function Coverage({
     [section.facts.line_pct, copy.linesCovered],
     [section.facts.branch_pct, copy.branchesCovered],
   ].filter((s): s is [number, string] => typeof s[0] === "number");
-  if (!stats.length || (stats.length === 1 && intro?.includes(`${stats[0]![0].toFixed(1)}%`))) return null;
+  if (!stats.length || (stats.length === 1 && intro && statesShare(intro, stats[0]![0]))) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-7">
       {stats.map(([pct, label]) => (
