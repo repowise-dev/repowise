@@ -32,7 +32,6 @@ const ARCHITECTURE_VIEWS_WITHOUT_CANVAS = new Set([
  * Hide the minimized pill on the Overview and on Architecture's Map canvas.
  *
  * The Overview has its own ask box beside the bar's Ask link. On the canvas,
- *
  * Sigma anchors its zoom/fit/layout stack bottom-right, and its height
  * above the viewport bottom moves with the legend footer, so no fixed lift
  * clears it. The breadcrumb's Ask link and the chat shortcut stay as the ways

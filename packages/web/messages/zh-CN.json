@@ -1432,7 +1432,7 @@
       "timeZoneNoMatch": "没有匹配的时区。",
       "timeZoneSaved": "日期现在按 {zone} 显示。",
       "chatDockLabel": "向 Repowise 提问",
-      "chatDockHint": "每个代码仓库页面右下角的对话胶囊按钮。隐藏它也会隐藏下面两个控件，但不影响完整的对话页面。",
+      "chatDockHint": "代码仓库页面右下角的对话胶囊按钮；页面自带提问框或右下角有地图控件时不显示。隐藏它也会隐藏下面两个控件，但不影响完整的对话页面。",
       "chatDockAria": "显示「向 Repowise 提问」对话胶囊",
       "chatAskLabel": "就此提问",
       "chatAskHint": "文件、符号、发现、决策或提交旁边的小对话按钮。隐藏后这些按钮会消失；对话胶囊和完整对话页面仍然可用。",

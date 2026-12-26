@@ -264,6 +264,7 @@ export function ChatDock({
   const { mode, draft, setMode, setDraft } = usePersistentDockState(storageKey);
   const [answerReady, setAnswerReady] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
+  const hintDone = useRef(false);
   const previousStreaming = useRef(isStreaming);
   const compactTextareaRef = useRef<HTMLTextAreaElement>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -298,10 +299,14 @@ export function ChatDock({
   }, [mode]);
 
   useEffect(() => {
-    if (!firstVisitHint || mode !== "minimized") return undefined;
+    // Without a pill nobody would see it, so it waits for a page that has one.
+    if (!firstVisitHint || mode !== "minimized" || hidePill || hintDone.current) return undefined;
     setHintVisible(true);
     onFirstVisitHintShown?.();
-    const timeout = window.setTimeout(() => setHintVisible(false), 7000);
+    const timeout = window.setTimeout(() => {
+      hintDone.current = true;
+      setHintVisible(false);
+    }, 7000);
     // Clears the flag as well as the timer: a host that stops passing the hint
     // once it has been seen would otherwise leave an empty label behind.
     return () => {
@@ -310,7 +315,7 @@ export function ChatDock({
     };
   // One introduction per host decision, not one per mode change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstVisitHint]);
+  }, [firstVisitHint, hidePill]);
 
   useEffect(() => {
     // Suppressed means nothing is rendered, so applying the command here would

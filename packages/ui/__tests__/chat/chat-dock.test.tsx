@@ -200,6 +200,16 @@ describe("ChatDock", () => {
     expect(screen.queryByRole("button", { name: "Open repository chat" })).toBeNull();
   });
 
+  it("keeps the first-visit hint for a page that shows the pill", () => {
+    const shown = vi.fn();
+    const hint = { firstVisitHint: "Press ? to open chat", onFirstVisitHintShown: shown };
+    const { rerender } = render(<ChatDock {...props({ hidePill: true, ...hint })} />);
+    expect(shown).not.toHaveBeenCalled();
+    rerender(<ChatDock {...props(hint)} />);
+    expect(screen.getByText("Press ? to open chat")).toBeInTheDocument();
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
   it("subtracts a desktop collision inset from expanded height", async () => {
     vi.stubGlobal(
       "matchMedia",
