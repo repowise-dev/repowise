@@ -190,7 +190,7 @@ def test_vector_store_refusal_prints_to_stderr(monkeypatch, tmp_path, capsys) ->
     assert providers.build_vector_store(tmp_path, MockEmbedder()) is None
 
     captured = capsys.readouterr()
-    assert "Search index left unchanged" in captured.err
+    assert "Search vectors left unchanged" in captured.err
     assert captured.out == ""
 
 

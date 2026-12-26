@@ -294,6 +294,8 @@ def _drift_detail(missing: set[str], orphaned: set[str]) -> tuple[bool, str]:
 
 def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
     """Sets ``ctx.drift`` for ``--repair``."""
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, read_debt
+
     rows: list[DoctorCheck] = []
     try:
         ctx.drift, stub_count, vector_store_error = run_async(
@@ -321,6 +323,14 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
             vec_detail += f" · {stub_count} stub(s) awaiting `repowise init --resume`"
         # --repair declines to re-embed a whole empty store; reindex does that.
         vec_fix = "repowise reindex" if drift.vector_store_empty and not drift.decision_rekey_pending else _REPAIR
+        owed = read_debt(ctx.repowise_dir / DEBT_FILENAME)
+        if owed is not None and owed.failed:
+            vec_detail += (
+                f" · {len(owed.failed)} changed page(s) not embedded yet: the next "
+                "`repowise update` with a working embedder does it"
+            )
+            if vec_fix == _REPAIR and not (drift.decision_rekey_pending or drift.orphaned_vector):
+                vec_fix = "repowise update"
         rows.append(
             _check(
                 "SQL ↔ Vector Store",

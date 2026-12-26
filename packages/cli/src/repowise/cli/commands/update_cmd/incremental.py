@@ -40,23 +40,9 @@ def _build_update_vector_store(
     """
     try:
         from repowise.cli.providers import build_embedder, build_vector_store, resolve_embedder
-        from repowise.cli.providers.vector_store import _mock_would_clobber, store_holds_vectors
-        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
-        from repowise.core.providers.embedding import is_semantic_embedder
 
         embedder = build_embedder(resolve_embedder(cfg.get("embedder"), repo_path=repo_path), repo_path)
-        store = build_vector_store(repo_path, embedder, summaries=summaries)
-        # A keyless run gets no store by design, and a keyless-width store it
-        # leaves alone needs no refresh; a refused write into a real one does.
-        store_dir = vectors_dir(repo_path)
-        if (
-            required
-            and store is None
-            and store_holds_vectors(store_dir)
-            and (is_semantic_embedder(embedder) or _mock_would_clobber(store_dir, embedder))
-        ):
-            raise RuntimeError(_REFRESH_REFUSED)
-        return store
+        return build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
         if degraded is not None:
             degraded.append(f"Decision vector store: {type(exc).__name__}: {exc}")
@@ -65,16 +51,12 @@ def _build_update_vector_store(
         return None
 
 
-_REFRESH_REFUSED = "the configured embedder cannot safely refresh the existing vector index"
-
-
 def _vector_refresh_required(run: Any) -> bool:
     """Whether this run fails when the vector index cannot take its writes.
 
     The docs path refreshes vectors on any traversal or generation change; an
     index-only run only when it re-renders a template wiki for a config
-    rebuild. Both vector-store builds take ``required`` from here, and so does
-    the up-front check, so the three cannot disagree.
+    rebuild. Both vector-store builds take ``required`` from here.
     """
     from repowise.core.docs_mode import resolve_docs_mode
 
@@ -115,67 +97,35 @@ def _replace_changed_model(run: Any, store: Any) -> None:
         )
 
 
-def _embedder_pinned_to_mock(cfg: dict) -> bool:
-    """Whether the run's embedder is mock by choice (env or config), which no key changes."""
-    import os
+def _waits_for_another_model(run: Any) -> bool:
+    """Whether the config names another embedding model than the stored vectors', out of reach now.
 
-    pinned = os.environ.get("REPOWISE_EMBEDDER", "").strip() or cfg.get("embedder") or ""
-    return str(pinned).strip().lower() == "mock"
-
-
-def _refuse_unsafe_vector_refresh(run: Any, *, can_prompt: bool) -> None:
-    """Stop before the index rebuild when the vector write later in this run would be refused.
-
-    The refusal in :func:`_build_update_vector_store` is right, but it fires in
-    the decision pass, after the index rebuild and analysis, so a run could
-    work for many minutes to fail on a fact it had at the start.
-
-    *can_prompt*: the docs pass may still ask for a provider key, and a key
-    typed there can give the embedder the key it lacks now. Such a run is left
-    to the late check unless the embedder is pinned to mock, which no key
-    changes.
+    Vectors of two models cannot be ranked together, so the refresh the config
+    asks for stays owed until that model can embed every page. A missing key
+    alone leaves the model the same: only the changed pages are owed then.
     """
-    from repowise.cli.errors import reasoned_error
-    from repowise.cli.providers import build_embedder, resolve_embedder
-    from repowise.cli.providers.vector_store import (
-        _mock_would_clobber,
-        existing_vector_dim,
-        store_holds_vectors,
-    )
-    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
-    from repowise.core.providers.embedding.base import MockEmbedder
+    from repowise.cli.providers import build_embedder
+    from repowise.cli.providers.embedders import same_model_without_key
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest, vectors_dir
+    from repowise.core.providers.embedding import is_semantic_embedder
+    from repowise.core.providers.embedding.registry import KEYLESS_EMBEDDERS
 
-    if not _vector_refresh_required(run):
-        return
-    pinned_mock = _embedder_pinned_to_mock(run.cfg)
-    if can_prompt and not pinned_mock:
-        return
-    store_dir = vectors_dir(run.repo_path)
-    # Only a real-width store can be clobbered: skip building the embedder
-    # (and repeating its fallback warning) for anything else.
-    if not store_holds_vectors(store_dir) or existing_vector_dim(store_dir) in (
-        None,
-        MockEmbedder.dimensions,
+    from .owed_vectors import embedder_of_run, holds_real_vectors
+
+    name = str(run.cfg.get("embedder") or "").strip()
+    if (
+        not name
+        or name.lower() in KEYLESS_EMBEDDERS
+        or not _vector_refresh_required(run)
+        or not holds_real_vectors(run.repo_path)
     ):
-        return
-    embedder = build_embedder(
-        resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path), run.repo_path
-    )
-    if not _mock_would_clobber(store_dir, embedder):
-        return
-    fix = (
-        "Name the embedder that built it (repowise config set embedder <name>)"
-        if pinned_mock
-        else "Set the API key for the embedder that built it"
-    )
-    message = (
-        f"Update stopped before rebuilding the index: {_REFRESH_REFUSED}. "
-        f"{store_dir} holds {existing_vector_dim(store_dir)}-wide vectors from a real "
-        f"embedder, and this run has none. {fix}, then run repowise update again."
-    )
-    if run.emitter is not None:
-        run.emitter.error(message)
-    raise reasoned_error(message, reason="embedder_cannot_refresh")
+        return False
+    recorded = (read_vector_manifest(vectors_dir(run.repo_path)) or {}).get("embedder")
+    if recorded is None or same_model_without_key(name, run.repo_path, recorded):
+        return False
+    # An index-only run lets REPOWISE_EMBEDDER beat the config.
+    used = embedder_of_run(run.repo_path, run.cfg, index_only=run.index_only)
+    return not is_semantic_embedder(build_embedder(used, run.repo_path))
 
 
 def _build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:

@@ -808,9 +808,21 @@ async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
         await fts.index_many(section_fts_rows(ctx.new_doc_pages))
 
 
+def _embeds(ctx: IncrementalPersist) -> bool:
+    # Never into the delete-only store: its mock embedder writes noise vectors.
+    return ctx.vector_store is not None and not ctx.vector_store_delete_only
+
+
 async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
     from repowise.core.ingestion.document_sections import embed_section_pages
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, owe_pages
+    from repowise.core.persistence.vector_store.numpy_store import holds_real_vectors
 
+    if not _embeds(ctx):
+        if holds_real_vectors(_vectors_dir(ctx)):
+            owed = _vectors_dir(ctx).parent / DEBT_FILENAME
+            owe_pages(owed, [page.id for page in ctx.new_doc_pages])
+        return
     with timed(ctx.timings, "persist.vectors"):
         await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
 
@@ -871,12 +883,8 @@ CLEANUP_STEPS: tuple[Step, ...] = (
     Step(
         "Document sections vector embedding",
         embed_doc_sections_vector,
-        # Never into the delete-only store: its mock embedder writes noise vectors.
-        when=lambda ctx: (
-            bool(ctx.new_doc_pages)
-            and ctx.vector_store is not None
-            and not ctx.vector_store_delete_only
-        ),
+        # A run over every file that embeds nothing leaves them to the next one that does.
+        when=lambda ctx: bool(ctx.new_doc_pages) and (_embeds(ctx) or ctx.reconcile_full_scope),
     ),
 )
 

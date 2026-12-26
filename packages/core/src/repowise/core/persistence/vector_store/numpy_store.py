@@ -231,6 +231,17 @@ def read_vector_manifest(store_dir: str | Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def holds_real_vectors(store_dir: str | Path) -> bool:
+    """Whether the store holds a real embedder's vectors, which a keyless run must not replace."""
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    manifest = read_vector_manifest(store_dir) or {}
+    return bool(manifest.get("segments")) and manifest.get("dim") not in (
+        None,
+        MockEmbedder.dimensions,
+    )
+
+
 def read_recorded_vector_dim(store_dir: str | Path) -> int | None:
     """The width the store's vectors have, or ``None`` when it holds none."""
     manifest = read_vector_manifest(store_dir)

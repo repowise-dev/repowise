@@ -140,6 +140,11 @@ embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`
 `repowise reindex`. `reindex` makes embedding calls only, no LLM calls, and
 also repairs a corrupted vector store.
 
+**`update` says "Search vectors left unchanged".** The index was refreshed, but
+this run could not set up the embedder that built the vectors. Set its API key,
+or install its package. The next `repowise update` embeds the pages that
+changed. Until then, full-text search covers them.
+
 ## FAQ
 
 **Do I need an API key?** No. Without one, repowise builds the graph, git

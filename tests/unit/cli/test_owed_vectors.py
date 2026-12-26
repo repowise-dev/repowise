@@ -220,3 +220,199 @@ def test_a_decision_a_reindex_could_not_embed_is_repaired(indexed) -> None:
     store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=embedder)
     assert page_id in asyncio.run(store.list_page_ids())
     assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+
+
+def _vector_files(repo: Path) -> dict[str, bytes]:
+    folder = repo / ".repowise" / "vectors"
+    return {p.name: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def key(indexed, monkeypatch):
+    """Takes the embedder's key away and gives it back."""
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+
+    repo, embedder = indexed
+
+    def set_key(present: bool) -> None:
+        built = embedder if present else KeylessEmbedder()
+        monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *_a, **_k: built)
+
+    return repo, embedder, set_key
+
+
+@pytest.mark.parametrize("config_edit", [False, True])
+def test_a_missing_key_leaves_the_vectors_and_owes_the_changed_pages(key, config_edit) -> None:
+    repo, embedder, set_key = key
+    before = _vector_files(repo)
+    set_key(False)
+    _edit(repo, "A newer text")
+    if config_edit:
+        with (repo / ".repowise" / "config.yaml").open("a", encoding="utf-8") as config:
+            config.write("wiki_style: concise\n")
+
+    code, output, _ = _update(repo, embedder)
+    assert code == 0 and output.count("Search vectors left unchanged") == 1, output
+    assert "repowise config set embedder" in output
+    assert _vector_files(repo) == before
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert load_state(repo)["last_sync_commit"] == head
+    debt = read_debt(repo / ".repowise" / DEBT_FILENAME)
+    assert debt is not None and PAGE in debt.failed
+    if not config_edit:
+        assert "file_page:beta.py" not in debt.failed
+    doctor = " ".join(CliRunner().invoke(cli, ["doctor", str(repo)]).output.split())
+    assert "not embedded yet" in doctor
+
+    set_key(True)
+    assert _update(repo, embedder)[0] == 0
+    assert "A newer text" in (_snippet(repo, embedder) or "")
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+    assert _update(repo, embedder)[::2] == (0, 0)
+
+
+@pytest.mark.parametrize("new_commit", [False, True])
+def test_another_working_model_adds_nothing_to_the_stored_vectors(
+    key, monkeypatch, new_commit
+) -> None:
+    from repowise.cli.providers.vector_store import _KEPT_NOTICE_SHOWN
+
+    repo, embedder, set_key = key
+    before = _vector_files(repo)
+    set_key(False)
+    _edit(repo, "A newer text")
+    assert _update(repo, embedder)[0] == 0
+    _KEPT_NOTICE_SHOWN.clear()  # the next update is another process
+
+    other = FakeEmbedder()
+    other._model_name = "other"  # same width
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *_a, **_k: other)
+    if new_commit:
+        _edit(repo, "The newest text")
+    code, output, requests = _update(repo, other)
+    assert (code, requests) == (0, 0), output
+    assert output.count("another embedding model wrote them") == 1
+    assert _vector_files(repo) == before
+    debt = read_debt(repo / ".repowise" / DEBT_FILENAME)
+    assert debt is not None and PAGE in debt.failed
+
+    set_key(True)
+    assert _update(repo, embedder)[0] == 0
+    newest = "The newest text" if new_commit else "A newer text"
+    assert newest in (_snippet(repo, embedder) or "")
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+
+
+def test_a_docs_update_without_a_key_owes_the_pages_it_wrote(key) -> None:
+    repo, embedder, set_key = key
+    before = _vector_files(repo)
+    set_key(False)
+    section = "document_section:guide.md#setup"
+    (repo / "guide.md").write_text(f"# Setup\n\n{'Install it, then run it. ' * 20}\n", "utf-8")
+    _git(repo, "add", "guide.md")
+    _edit(repo, "A newer text")
+    release_update_lock(repo)
+    result = CliRunner().invoke(
+        cli, ["update", str(repo), "--docs", "--provider", "mock", "--no-workspace", "--yes"]
+    )
+    assert result.exit_code == 0, result.output
+    assert _vector_files(repo) == before
+    debt = read_debt(repo / ".repowise" / DEBT_FILENAME)
+    assert debt is not None and {PAGE, section} <= debt.failed
+
+    set_key(True)
+    assert _update(repo, embedder)[0] == 0
+    assert "A newer text" in (_snippet(repo, embedder) or "")
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=embedder)
+    assert section in asyncio.run(store.list_page_ids())
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+
+
+def test_a_stopped_docs_update_still_owes_the_pages_it_stored(key, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import command
+
+    repo, embedder, set_key = key
+    set_key(False)
+    _edit(repo, "A newer text")
+    docs = ["update", str(repo), "--docs", "--provider", "mock", "--no-workspace", "--yes"]
+
+    def stopped(*_a, **_k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(command, "render_stale_structure", stopped)
+        release_update_lock(repo)
+        assert CliRunner().invoke(cli, docs).exit_code != 0
+    debt = read_debt(repo / ".repowise" / DEBT_FILENAME)
+    assert debt is not None and PAGE in debt.failed
+
+    set_key(True)
+    release_update_lock(repo)
+    assert CliRunner().invoke(cli, docs).exit_code == 0
+    assert "A newer text" in (_snippet(repo, embedder) or "")
+
+
+def test_a_decision_changed_without_a_key_is_embedded_later(key) -> None:
+    from repowise.cli.commands.update_cmd.owed_vectors import embed_owed_pages, owe_ids
+
+    repo, embedder, _set_key = key
+
+    async def add_decision() -> str:
+        async with repo_index_session(repo) as (session, repository_id):
+            record = DecisionRecord(
+                repository_id=repository_id, title="Use one store", decision="Keep one."
+            )
+            session.add(record)
+            await session.commit()
+            return f"decision:{record.id}"
+
+    decision = asyncio.run(add_decision())
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=embedder)
+    asyncio.run(store.embed_and_upsert(decision, "an earlier text", {}))
+    asyncio.run(store.close())
+    owe_ids(repo, [decision])
+    release_update_lock(repo)
+    outcome = embed_owed_pages(repo, "ollama")
+    assert outcome is not None and outcome.embedded == 1
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+
+
+@pytest.mark.parametrize("model_wiki", [False, True])
+def test_another_models_refresh_waits_for_its_key(key, model_wiki) -> None:
+    """The index moves on; the config edit and a model wiki's pages stay owed."""
+    repo, embedder, set_key = key
+    docs = ("--docs", "--provider", "mock", "--yes") if model_wiki else ("--index-only",)
+
+    def update():
+        release_update_lock(repo)
+        return CliRunner().invoke(cli, ["update", str(repo), *docs, "--no-workspace"])
+
+    if model_wiki:
+        _edit(repo, "A first text")
+        assert update().exit_code == 0
+    written = load_state(repo).get("last_docs_commit")
+    set_key(False)
+    _edit(repo, "A newer text")
+    config = repo / ".repowise" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("ollama", "openai"), encoding="utf-8")
+    before = _vector_files(repo)
+
+    result = update()
+    assert result.exit_code == 0, result.output
+    assert ("The wiki waits for the embedding model" in result.output) is model_wiki
+    assert _vector_files(repo) == before
+    if model_wiki:
+        assert load_state(repo)["last_docs_commit"] == written
+
+    set_key(True)
+    embedder._model_name = "another"
+    result = update()
+    assert result.exit_code == 0, result.output
+    assert load_state(repo).get("last_docs_commit") != written or not model_wiki
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=embedder)
+    assert asyncio.run(store.holds_current_vectors())
+    assert "A newer text" in (_snippet(repo, embedder) or "")
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()

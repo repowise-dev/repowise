@@ -356,7 +356,8 @@ def _render_pages(
 
     ``stats_out["embed_failed_pages"]`` accumulates the pages whose vectors
     failed to land, so the caller can fail the run instead of reporting a
-    healthy semantic index.
+    healthy semantic index. ``stats_out["unembedded"]`` says the run had no
+    store to embed them into.
 
     A configuration-driven rebuild embeds the finalized pages at persistence.
     It disables generation-time embedding to avoid embedding the same pages
@@ -409,10 +410,14 @@ def _render_pages(
         elif resolved_vector_store is None and embedder_name != "mock":
             from repowise.cli.providers import build_embedder, build_vector_store
 
+            from .owed_vectors import left_to_other_model
+
             try:
                 resolved_vector_store = build_vector_store(
                     repo_path, build_embedder(embedder_name, repo_path)
                 )
+                if left_to_other_model(repo_path, resolved_vector_store):
+                    resolved_vector_store = None
             except Exception as exc:  # embedding is optional; FTS still indexes
                 degraded.append(f"Page embedding: {exc}")
 
@@ -449,6 +454,8 @@ def _render_pages(
                 )
             )
         if stats_out is not None:
+            if embed_during_generation and resolved_vector_store is None:
+                stats_out["unembedded"] = True
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )

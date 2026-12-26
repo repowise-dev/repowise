@@ -796,7 +796,10 @@ def test_section_embedding_skips_the_delete_only_vector_store():
     from types import SimpleNamespace
 
     ctx = SimpleNamespace(
-        new_doc_pages=[object()], vector_store=object(), vector_store_delete_only=True
+        new_doc_pages=[object()],
+        vector_store=object(),
+        vector_store_delete_only=True,
+        reconcile_full_scope=False,
     )
     assert not step.when(ctx)
     ctx.vector_store_delete_only = False
@@ -823,10 +826,10 @@ def test_the_docs_mode_update_writes_sections_as_the_index_only_one_does():
 
 
 @pytest.mark.asyncio
-async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypatch):
+async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.cli.commands.update_cmd import full_persist, owed_vectors
     from repowise.core.ingestion import document_sections
 
     seen = []
@@ -838,9 +841,15 @@ async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypa
     step = next(
         s for s in full_persist.DOCS_CLEANUP if s.name == "Document sections vector embedding"
     )
-    store, page = object(), object()
-    ctx = SimpleNamespace(new_doc_pages=[page], decision_vector_store=None, timings=None)
-    assert not step.when(ctx)
+    owed = []
+    monkeypatch.setattr(owed_vectors, "owe_ids", lambda repo, ids: owed.append((repo, ids)))
+    store, page = object(), SimpleNamespace(id="document_section:guide")
+    ctx = SimpleNamespace(
+        repo_path=tmp_path, new_doc_pages=[page], decision_vector_store=None, timings=None
+    )
+    # Without a store the sections are owed, not embedded.
+    await step.run(ctx)
+    assert (owed, seen) == ([(tmp_path, [page.id])], [])
     ctx.decision_vector_store = store
     assert step.when(ctx)
     await step.run(ctx)

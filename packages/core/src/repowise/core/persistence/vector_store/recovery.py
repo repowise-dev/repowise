@@ -211,8 +211,9 @@ class EmbeddingDebt:
 
     #: Pages the embedder refused, with the :func:`_fingerprint` of the text it saw.
     refused: dict[str, str] = field(default_factory=dict)
-    #: Pages the provider or the store failed on. Named, because a change past the
-    #: stored opening of a page does not show in its row.
+    #: Pages the provider or the store failed on, or a run had no embedder for.
+    #: Named, because a change past the stored opening of a page does not show in
+    #: its row.
     failed: frozenset[str] = frozenset()
 
 
@@ -246,6 +247,12 @@ def write_debt(path: Path | None, debt: EmbeddingDebt | None) -> None:
     except OSError as exc:
         # Never in place of the outcome the caller has to report.
         logger.warning("%s was not saved: %s", path, exc)
+
+
+def owe_pages(path: Path, page_ids: Iterable[str]) -> None:
+    """Add pages a run stored without embedding them to what the store owes."""
+    debt = read_debt(path) or EmbeddingDebt()
+    write_debt(path, EmbeddingDebt(debt.refused, debt.failed | set(page_ids)))
 
 
 def _fingerprint(store: object, item: EmbeddingItem) -> str:
