@@ -794,20 +794,50 @@ def test_files_spelling_matches_whole_words_and_folds_stems() -> None:
     assert found == {"b.ts", "c.ts"}
 
 
-def test_too_large_a_reach_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("languages", "most"),
+    [
+        (("python",), 50),
+        (("typescript", "javascript", "go"), 50),
+        (("cpp",), 20),
+        (("rust",), 20),
+        # One file in a language with the low share is enough to keep it.
+        (("cpp", *["python"] * 19), 20),
+    ],
+)
+def test_too_large_a_reach_is_refused(languages: tuple[str, ...], most: int) -> None:
     from repowise.core.pipeline.incremental.affected import _scope_refusal
 
     files = {
-        f"f{i}.py": SimpleNamespace(
+        f"f{i}": SimpleNamespace(
             imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), celery_names=(), schema_refs=[],
-            file_info=SimpleNamespace(path=f"f{i}.py", language="python"), symbols=[],
+            file_info=SimpleNamespace(path=f"f{i}", language=languages[i % len(languages)]), symbols=[],
         )
         for i in range(100)
     }
 
-    assert _scope_refusal({f"f{i}.py" for i in range(20)}, files) is None
-    assert "reaches 21 of 100" in _scope_refusal({f"f{i}.py" for i in range(21)}, files)
-    assert _scope_refusal({f"f{i}.py" for i in range(8)}, dict(list(files.items())[:10])) is None
+    assert _scope_refusal({f"f{i}" for i in range(most)}, files) is None
+    assert f"reaches {most + 1} of 100" in _scope_refusal({f"f{i}" for i in range(most + 1)}, files)
+    assert _scope_refusal({f"f{i}" for i in range(8)}, dict(list(files.items())[:10])) is None
+
+
+@pytest.mark.parametrize(("edited", "patched"), [("app/clean.py", True), ("src/wipe.h", False)])
+def test_the_limit_in_a_mixed_repository_follows_the_files_to_redo(
+    tmp_path: Path, edited: str, patched: bool
+) -> None:
+    """Either edit reaches 13 of 39 files: C++ files beside Python do not lower its limit."""
+    files = {"app/clean.py": "def clean(raw):\n    return raw\n", "src/wipe.h": "int wipe(int raw);\n"}
+    for i in range(12):
+        files[f"app/m{i}.py"] = f"from app.clean import clean\n\ndef go{i}(raw):\n    return clean(raw)\n"
+        files[f"src/n{i}.cpp"] = f'#include "wipe.h"\nint run{i}(int raw) {{ return wipe(raw); }}\n'
+    files |= {f"app/apart{i}.py": f"def apart{i}():\n    return help{i}()\n" for i in range(15)}
+    repo = PatchedRepo(tmp_path, files)
+
+    plan, wrong, _ = repo.update({**files, edited: files[edited].replace("(", "_all(")})
+
+    assert not wrong, "\n".join(wrong)
+    assert plan.eligible is patched, plan.reason
+    assert (len(plan.scope) if patched else plan.reason) == (13 if patched else "the edit reaches 13 of 39 files")
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:

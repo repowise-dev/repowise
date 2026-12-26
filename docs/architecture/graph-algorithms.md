@@ -196,7 +196,7 @@ rebuild.
 | Edit | Patched in place for |
 |---|---|
 | Body-only: what other files can see does not change | Java, Python, JavaScript, TypeScript, Go, C#, Kotlin, Rust, Ruby, PHP, Scala, Swift, C, C++, Objective-C, shell, Dockerfile, HTML |
-| Declarations or imports change, or files are added or removed | Python, JavaScript, TypeScript, Go, C, C++, as long as the edit reaches no more than a fifth of the files |
+| Declarations or imports change, or files are added or removed | Python, JavaScript, TypeScript, Go, C, C++, as long as the edit reaches at most eight files, or half of the files with code to resolve. The half is a fifth when one of the files it reaches is code in a language other than Python, JavaScript, TypeScript or Go |
 
 `state.json` records under `graph_update` which path ran and why, how many files
 were edited and indexed, and, for an edit that reaches too many files, the name
