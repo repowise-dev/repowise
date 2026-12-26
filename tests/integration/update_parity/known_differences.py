@@ -29,6 +29,7 @@ def _of(prefix: str, *columns: str) -> tuple[str, ...]:
     return tuple(prefix + column for column in columns)
 
 
+_ADDED = ("add_files", "rename_a_file", "add_a_conftest_above_untouched_tests")
 _MOVED = ("delete_a_file", "rename_a_file")
 _COUNT_CHANGED = ("add_files", *_MOVED)
 _WHILE_GENERATED = (
@@ -51,7 +52,12 @@ BY_DESIGN = (
     ),
     Known(
         "how often a page was written",
-        ("wiki_pages[api_contract].version", "wiki_pages[file_page].version"),
+        (
+            "wiki_pages[changed api_contract].version",
+            "wiki_pages[api_contract].version",
+            "wiki_pages[changed file_page].version",
+            "wiki_pages[file_page].version",
+        ),
     ),
     Known(
         "only init writes the first look",
@@ -74,7 +80,10 @@ BY_DESIGN = (
     Known(
         "an update rewrites the pages of changed files, and leaves the others as they are",
         (
-            *_of("page_fts.", "+row", "content", "digest", "summary"),
+            *_of("page_fts[file_page].", "content", "summary"),
+            *_of("page_fts[module_page].", "content", "digest"),
+            "page_fts[onboarding].content",
+            *_of("page_fts[repo_overview].", "content", "summary"),
             "wiki_pages[api_contract].metadata_json/backlinks",
             *_of("wiki_pages[file_page].", "content", "source_hash", "summary"),
             *_of(
@@ -108,12 +117,40 @@ BY_DESIGN = (
                 "source_hash",
                 "summary",
             ),
-            "wiki_pages[symbol_spotlight].+row",
         ),
     ),
 )
 
 TO_FIX = (
+    Known(
+        "the page of an added file is written before the file has a layer",
+        (
+            "page_fts[changed file_page].content",
+            *_of(
+                "wiki_pages[changed file_page].",
+                "content",
+                "metadata_json/layer_role",
+                "source_hash",
+            ),
+        ),
+        _ADDED,
+    ),
+    Known(
+        "the same, where the layer is in the first paragraph",
+        ("page_fts[changed file_page].summary", "wiki_pages[changed file_page].summary"),
+        ("add_files", "add_a_conftest_above_untouched_tests"),
+    ),
+    Known(
+        "a page an update writes is linked only with the pages of the same run",
+        (
+            "wiki_pages[changed api_contract].metadata_json/backlinks",
+            *_of("wiki_pages[changed file_page].metadata_json/", "backlinks", "related_pages"),
+        ),
+    ),
+    Known(
+        "a function that becomes important gets no page of its own while its file is untouched",
+        ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),
+    ),
     Known(
         "a .gitattributes change does not reach the code origin of the files it names",
         (

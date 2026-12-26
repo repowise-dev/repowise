@@ -3,8 +3,10 @@
 A difference is ``(label, row, left, right)``. The label names the table, the kind of row
 where the table has kinds, and the column: ``health_findings[dry_violation].severity``,
 and the key inside a JSON object: ``wiki_pages[file_page].metadata_json/backlinks``.
+The page of a file the commit changed has a kind of its own: ``wiki_pages[changed file_page]``.
 ``-row`` is a row only the left store has, ``+row`` one only the right store has. A table or
-file nobody named here is compared, so a new one is covered from its first day.
+file nobody named here is compared, so a new one is covered from its first day. The vector
+store is not compared: these runs embed nothing.
 """
 
 from __future__ import annotations
@@ -87,7 +89,9 @@ ROW_KEYS: dict[str, tuple[str, ...]] = {
     "health_snapshots": (),
     "component_snapshots": ("component",),
 }
-KINDS = ("page_type", "biomarker_type", "node_type")
+KINDS = ("biomarker_type", "node_type", "page_type")
+# Tables with a row per page: the page's id starts with its kind.
+PAGE_IDS = {"wiki_pages": "id", "page_fts": "page_id"}
 
 FILES = (
     "contracts.json",
@@ -217,7 +221,9 @@ def _without_clocks(data: Any) -> Any:
 
 def _leaves(data: Any, path: str = "") -> Iterator[tuple[str, str]]:
     """Every leaf with its path. A list is a bag of whole items."""
-    if isinstance(data, dict):
+    if data in ({}, []):
+        yield path, json.dumps(data)
+    elif isinstance(data, dict):
         for key, value in data.items():
             yield from _leaves(value, f"{path}/{key}")
     elif isinstance(data, list):
@@ -239,17 +245,27 @@ def _parts(left: Any, right: Any) -> Iterator[tuple[str, Any, Any]]:
         return
     a, b = pair
     for key in sorted(a.keys() | b.keys()):
-        if a.get(key) != b.get(key):
+        if a.get(key, ...) != b.get(key, ...):
             yield f"/{key}", a.get(key), b.get(key)
 
 
-def _table_differences(table: str, left: _Store, right: _Store) -> Iterator[Difference]:
+def _page_kind(page_id: str, changed: frozenset[str]) -> str:
+    kind, _, target = page_id.partition(":")
+    return f"changed {kind}" if target.partition("::")[0] in changed else kind
+
+
+def _table_differences(
+    table: str, left: _Store, right: _Store, changed: frozenset[str]
+) -> Iterator[Difference]:
     columns, ours = left.rows(table)
     their_columns, theirs = right.rows(table)
     assert columns == their_columns, table
     kind = next((columns.index(k) for k in KINDS if k in columns), None)
+    page = PAGE_IDS.get(table)
 
     def label(values: tuple, column: str) -> str:
+        if page is not None:
+            return f"{table}[{_page_kind(values[columns.index(page)], changed)}].{column}"
         return f"{table}{'' if kind is None else f'[{values[kind]}]'}.{column}"
 
     for name in ours.keys() | theirs.keys():
@@ -277,12 +293,17 @@ def _file_differences(name: str, left: _Store, right: _Store) -> Iterator[Differ
         yield Difference(f"{name}:{where}", where, None, value)
 
 
-def compare(left_folder: Path, right_folder: Path) -> tuple[list[Difference], set[str]]:
-    """The differences, and the tables and files that held something to compare."""
+def compare(
+    left_folder: Path, right_folder: Path, changed: frozenset[str] = frozenset()
+) -> tuple[list[Difference], set[str]]:
+    """The differences, and the tables and files that held something to compare. *changed*
+    is the files the commit changed."""
     left, right = _Store(left_folder), _Store(right_folder)
     with closing(left.db), closing(right.db):
         assert left.columns.keys() == right.columns.keys()
-        found = [d for table in left.columns for d in _table_differences(table, left, right)]
+        found = [
+            d for table in left.columns for d in _table_differences(table, left, right, changed)
+        ]
         found += [d for name in FILES for d in _file_differences(name, left, right)]
         filled = {
             table

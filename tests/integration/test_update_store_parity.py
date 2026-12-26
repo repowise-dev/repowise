@@ -15,7 +15,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -25,7 +27,7 @@ from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 
-from .update_parity.fixture_repo import STEPS, build
+from .update_parity.fixture_repo import STEPS, build, changed_files
 from .update_parity.known_differences import KNOWN, matches
 from .update_parity.store_compare import Difference, compare, unknown_files
 
@@ -910,6 +912,10 @@ class Replays:
             name: (out / "update" / commit, out / "fresh" / commit)
             for name, commit in zip(("first", *_STEPS), commits, strict=True)
         }
+        self._changed = {
+            step: changed_files(out / "source", *pair)
+            for step, pair in zip(_STEPS, pairwise(commits), strict=True)
+        }
         self._found: dict[str, tuple[list[Difference], set[str]]] = {}
 
     def stores(self, step: str) -> tuple[Path, Path]:
@@ -917,7 +923,7 @@ class Replays:
 
     def compared(self, step: str) -> tuple[list[Difference], set[str]]:
         if step not in self._found:
-            self._found[step] = compare(*self._stores[step])
+            self._found[step] = compare(*self._stores[step], self._changed.get(step, frozenset()))
         return self._found[step]
 
 
@@ -939,9 +945,10 @@ def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
                 stdout=sink,
                 stderr=subprocess.STDOUT,
             )  # fmt: skip
+    deadline = time.monotonic() + 800
     try:
         for side, process in sides.items():
-            code = process.wait(timeout=800)
+            code = process.wait(timeout=max(1, deadline - time.monotonic()))
             log = (out / f"{side}.log").read_text(encoding="utf-8", errors="replace")
             assert code == 0, f"{side}:\n{log[-4000:]}"
     finally:

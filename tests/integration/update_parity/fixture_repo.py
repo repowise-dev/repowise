@@ -307,3 +307,7 @@ def build(root: Path) -> list[str]:
         _git(root, "commit", "-q", "-m", step.name, author=author, when=when)
         commits.append(_git(root, "rev-parse", "HEAD"))
     return commits[len(_BEFORE) - 1 :]
+
+
+def changed_files(root: Path, before: str, after: str) -> frozenset[str]:
+    return frozenset(_git(root, "diff", "--name-only", "--no-renames", before, after).splitlines())
