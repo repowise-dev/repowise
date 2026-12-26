@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 
 NAME = "sample_facts.pkl"
 
@@ -77,6 +77,13 @@ def test_two_runs_writing_at_once_leave_one_whole_file(tmp_path: Path) -> None:
         list(pool.map(lambda facts: _run(tmp_path, facts), runs * 5))
     assert [p.name for p in tmp_path.iterdir()] == [NAME]
     assert FileFacts(tmp_path, NAME, "code-1")._stored in runs
+
+
+def test_a_text_and_its_bytes_have_the_stored_key() -> None:
+    # Pinned: another value would orphan every key already on disk.
+    assert text_digest("caf\u00e9") == text_digest("caf\u00e9".encode())
+    assert text_digest("caf\u00e9").hex() == "f424452a9673918c6f09b0cdd35b20be8e6ae7d7"
+    assert text_digest("\ud800") == text_digest(b"\xed\xa0\x80")
 
 
 def test_the_fingerprint_follows_the_named_sources() -> None:

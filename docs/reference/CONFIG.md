@@ -1568,7 +1568,8 @@ and carries on.
 <!-- END GENERATED settings:env-indexing -->
 
 `REPOWISE_PARSE_WORKERS` defaults to the CPU count, at most 8. Each worker
-holds about 50 MB, and more than 8 is not measurably faster.
+holds about 50 MB, and more than 8 is not measurably faster. A run with little
+to parse, such as most updates, starts with fewer.
 
 #### Grammars offline
 

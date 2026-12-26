@@ -40,7 +40,7 @@ async def run_analysis_phase(run: PipelineRun) -> None:
 
 def _limit_test_run(run: PipelineRun) -> None:
     # Same helper as ``run_generation`` so the two ``--test-run`` paths cannot drift.
-    if not (run.test_run and run.generate_docs):
+    if not run.limits_files:
         return
     run.parsed_files = limit_to_top_pagerank(
         run.parsed_files, run.graph_builder, n=TEST_RUN_FILE_LIMIT
@@ -133,6 +133,7 @@ async def _compute_analysis(run: PipelineRun) -> None:
             run.parsed_files,
             repo_path=run.repo_path,
             coverage_report_paths=run.coverage_report_paths,
+            clone_scan=run.clone_scan,
             progress=progress,
         ),
         _orch._run_decision_extraction(

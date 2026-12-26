@@ -35,7 +35,7 @@ from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialec
 from repowise.core.ingestion.languages.python_modules import build_python_module_index
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.typescript import resolve_ts_js_import
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 
 from .mock_facts import MockFacts, UnreadTestError
 from .mocks_java import java_mocks, resolve_java_mocks
@@ -65,10 +65,13 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
     seen: dict[str, set[str | None]] = {}
     imported: set[str] = set()
     calls: list[ast.Call] = []
-    for node in ast.walk(tree):
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        todo += child_nodes(node)
         if isinstance(node, ast.Call):
             calls.append(node)
-        else:
+        elif isinstance(node, _BINDERS):
             _bind(node, seen, imported)
     aliases = _single_aliases(seen)
     found: set[str] = set()
@@ -121,6 +124,19 @@ def replaced_files(
         if hits:
             out[test] = frozenset(hits)
     return out
+
+
+#: The node kinds :func:`_bind` reads.
+_BINDERS = (
+    ast.Name,
+    ast.arg,
+    ast.Import,
+    ast.ImportFrom,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+)
 
 
 def _bind(node: ast.AST, seen: dict[str, set[str | None]], imported: set[str]) -> None:

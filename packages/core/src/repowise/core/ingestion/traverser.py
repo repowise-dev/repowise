@@ -46,6 +46,7 @@ from ..entry_candidacy import (
     is_header,
     not_an_execution_start,
 )
+from ..file_threads import map_files
 from ..fs_walk import (
     INDEX_BLOCKED_DIRS,
     UNITY_STATE_DIR_NAMES,
@@ -680,7 +681,7 @@ class FileTraverser:
     def traverse(self) -> Iterator[FileInfo]:
         """Yield FileInfo for every includable source file in the repo."""
         for abs_path in self._walk():
-            info = self._build_file_info(abs_path)
+            info = self._describe_one(abs_path)
             if info is not None:
                 with self._count_lock:
                     self.stats.included += 1
@@ -688,6 +689,38 @@ class FileTraverser:
                         self.stats.lang_counts.get(info.language, 0) + 1
                     )
                 yield info
+
+    def describe(
+        self,
+        paths: Sequence[Path],
+        *,
+        on_done: Callable[[int], None] | None = None,
+        on_error: Callable[[Path, Exception], None] | None = None,
+    ) -> list[FileInfo | None]:
+        """The FileInfo of each of *paths*, in their order; None for a file left out.
+
+        *on_done* hears how many files were just done. *on_error* takes a file that
+        could not be described, which then counts as left out; without it that raises.
+        """
+
+        def one(path: Path) -> FileInfo | None:
+            try:
+                return self._describe_one(path)
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                on_error(path, exc)
+                return None
+
+        return map_files(one, paths, on_done)
+
+    def _describe_one(self, abs_path: Path) -> FileInfo | None:
+        """:meth:`_build_file_info`, which reads the start of the file once."""
+        _START.path, _START.read = abs_path, None
+        try:
+            return self._build_file_info(abs_path)
+        finally:
+            _START.path = _START.read = None
 
     def get_repo_structure(self, files: list[FileInfo] | None = None) -> RepoStructure:
         """Analyse high-level repo structure including monorepo detection.
@@ -996,9 +1029,12 @@ class FileTraverser:
 
     def _in_ignored_tracked_dir(self, rel_str: str) -> bool:
         """Whether a gitignored directory kept for its tracked files holds *rel_str*."""
-        return bool(self._ignored_tracked_dirs) and any(
-            p.as_posix() in self._ignored_tracked_dirs for p in Path(rel_str).parents
-        )
+        end = rel_str.rfind("/") if self._ignored_tracked_dirs else -1
+        while end > 0:
+            if rel_str[:end] in self._ignored_tracked_dirs:
+                return True
+            end = rel_str.rfind("/", 0, end)
+        return False
 
     def _is_repo_boundary(self, rel_str: str, abs_path: Path) -> bool:
         """True (and counted) for an excluded submodule or a nested git repo."""
@@ -1083,13 +1119,14 @@ class FileTraverser:
         """The stats counter of the first path rule that excludes this file, if any."""
         if abs_path.suffix.lower() in _BLOCKED_EXTENSIONS:
             return "skipped_blocked_extension"
-        if self._root_gitignored(rel_str):
+        level = self._gitignore_excluded_by(Path(rel_str))
+        if self._root_gitignored(rel_str, level):
             return "skipped_gitignore"
         if self._extra_ignore.match_file(rel_str):
             return "skipped_extra_ignore"
         if self._extra_exclude.match_file(rel_str):
             return "skipped_extra_exclude"
-        if self._dir_ignore_drops(abs_path, rel_str):
+        if self._dir_ignore_drops(abs_path, rel_str, level):
             return "skipped_dir_ignore"
         if self._blocked_patterns.match_file(rel_str):
             return "skipped_blocked_pattern"
@@ -1097,20 +1134,18 @@ class FileTraverser:
             return "skipped_repowise_output"
         return None
 
-    def _root_gitignored(self, rel_str: str) -> bool:
+    def _root_gitignored(self, rel_str: str, level: str | None) -> bool:
         """Whether the root ``.gitignore`` (or a kept ignored dir) drops an untracked file."""
-        by_level = self._gitignore_excluded_by(Path(rel_str))
-        ignored = by_level == "root" or self._in_ignored_tracked_dir(rel_str)
+        ignored = level == "root" or self._in_ignored_tracked_dir(rel_str)
         return ignored and not self._is_tracked(rel_str)
 
-    def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
+    def _dir_ignore_drops(self, abs_path: Path, rel_str: str, level: str | None) -> bool:
         """Whether nested ignore files drop the file: the parent's ``.repowiseIgnore``
         by name, or a ``.gitignore`` in any directory above it."""
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        nested = self._gitignore_excluded_by(Path(rel_str)) == "nested"
-        return nested and not self._is_tracked(rel_str)
+        return level == "nested" and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
@@ -1473,13 +1508,38 @@ _C_COMMENT_RE = re.compile(rb"//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
 _OBJC_HEADER_SNIFF_BYTES = 16384
 
 
+class _Start(threading.local):
+    """The start of the file this thread describes, once something asked for it."""
+
+    path: Path | None = None
+    read: bytes | None = None
+
+
+_START = _Start()
+#: Enough for every check of an ordinary file.
+_START_BYTES = 16384
+
+
+def _file_start(abs_path: Path, size: int) -> bytes:
+    """The first *size* bytes of the file, read once while the walk describes it."""
+    if _START.path is not abs_path:
+        with open(abs_path, "rb") as f:
+            return f.read(size)
+    start = _START.read
+    # Shorter than asked for: that was the whole file.
+    if start is None or len(start) >= _START_BYTES < size:
+        with open(abs_path, "rb") as f:
+            start = f.read(max(size, _START_BYTES))
+        _START.read = start[:_START_BYTES]
+    return start[:size]
+
+
 def _head(abs_path: Path, source: bytes | None, size: int) -> bytes | None:
     """The first *size* bytes of *source* when given, else of the file; ``None`` if unreadable."""
     if source is not None:
         return source[:size]
     try:
-        with open(abs_path, "rb") as f:
-            return f.read(size)
+        return _file_start(abs_path, size)
     except OSError:
         return None
 
@@ -1698,8 +1758,7 @@ def _detect_by_shebang(abs_path: Path, source: bytes | None = None) -> LanguageT
 def _is_binary(abs_path: Path) -> bool:
     """Return True if the file contains null bytes in the first 8 KB."""
     try:
-        with open(abs_path, "rb") as f:
-            return b"\x00" in f.read(8192)
+        return b"\x00" in _file_start(abs_path, 8192)
     except OSError:
         return True
 
@@ -1792,8 +1851,12 @@ def _is_generated(abs_path: Path) -> bool:
     if any(name.endswith(sfx) for sfx in _GENERATED_SUFFIXES):
         return True
     try:
-        with open(abs_path, encoding="utf-8", errors="ignore") as f:
-            header = f.read(512)
+        start = _file_start(abs_path, _START_BYTES)
+        text = start.decode("utf-8", errors="ignore")
+        header = text.replace("\r\n", "\n").replace("\r", "\n")[:512]
+        if len(header) < 512 and len(start) == _START_BYTES:  # hardly any of it is UTF-8
+            with open(abs_path, encoding="utf-8", errors="ignore") as f:
+                header = f.read(512)
     except OSError:
         return False
     return is_generated_header(header)
@@ -1802,8 +1865,7 @@ def _is_generated(abs_path: Path) -> bool:
 def _read_head(abs_path: Path) -> bytes:
     """The first 4 KB of a file, which is what a content rule reads; empty if unreadable."""
     try:
-        with open(abs_path, "rb") as f:
-            return f.read(4096)
+        return _file_start(abs_path, 4096)
     except OSError:
         return b""
 
