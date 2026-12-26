@@ -123,9 +123,12 @@ class SqlAlchemyDjangoDialect:
         # literal prefix for the regex engine to skip ahead by.
         content = ctx.content
         seen: set[str] = set()
-        created = self._created_tables(content) if ctx.has_any(("op.create_table",)) else []
+        # The argument scan reads quotes and brackets, so a comment must not hold any.
+        created = (
+            self._created_tables(ctx.uncommented) if ctx.has_any(("op.create_table",)) else []
+        )
         out = dedup_emit(ctx, self.name, created, schema="create", seen=seen)
-        executed = self._executed_tables(content) if ctx.has_any(("op.execute",)) else []
+        executed = self._executed_tables(ctx.uncommented) if ctx.has_any(("op.execute",)) else []
         for schema_kind in ("create", "alter"):
             rows = [
                 (raw, ContractOrigin.DDL, line)
