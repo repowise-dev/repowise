@@ -85,8 +85,8 @@ _FILES = {
 }
 
 
-def _report(root: Path):
-    source_map = {rel: text.encode() for rel, text in _FILES.items()}
+def _report(root: Path, files: dict[str, str] = _FILES, entry: str = _ENTRY):
+    source_map = {rel: text.encode() for rel, text in files.items()}
     for rel, source in source_map.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +98,7 @@ def _report(root: Path):
     builder.set_source_map(source_map)
     graph = builder.build()
     # Stands in for the app's ``@main`` entry, which reaches the list view.
-    graph.nodes[_ENTRY]["is_entry_point"] = True
+    graph.nodes[entry]["is_entry_point"] = True
     analyzer = DeadCodeAnalyzer(
         graph,
         git_meta_map={},
@@ -132,6 +132,41 @@ def test_files_a_live_file_uses_names_or_extends_are_reachable(tmp_path: Path) -
 def test_a_type_only_a_comment_or_string_names_is_still_unreachable(tmp_path: Path) -> None:
     unreachable = _unreachable(_report(tmp_path))
     assert {"PartialAccountWithAvatar.swift", "Legacy.swift"} <= unreachable
+
+
+@pytest.mark.parametrize("folder", ["", "ios/"])
+@pytest.mark.parametrize("c_header", [False, True])
+@pytest.mark.parametrize(
+    ("setting", "reported"),
+    [
+        ('SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging-Header.h";', False),
+        ('SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/App/App-Bridging-Header.h";', False),
+        ('SWIFT_OBJC_BRIDGING_HEADER = "${PROJECT_DIR}/App/App-Bridging-Header.h";', False),
+        ('"SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]" = "App/App-Bridging-Header.h";', False),
+        ('SWIFT_OBJC_BRIDGING_HEADER = "$(TARGET_NAME)/App-Bridging-Header.h";', True),
+        ('SWIFT_OBJC_BRIDGING_HEADER = "";', True),
+        ('INFOPLIST_FILE = "App/App-Bridging-Header.h";', True),
+    ],
+)
+def test_a_bridging_header_an_xcode_project_names_is_reachable(
+    tmp_path: Path, folder: str, c_header: bool, setting: str, reported: bool
+) -> None:
+    files = {
+        f"{folder}App/main.swift": "let greeter = Greeter()\n",
+        f"{folder}App/App-Bridging-Header.h": '#import "Greeter.h"\n',
+        f"{folder}App/Unnamed.h": '#import "Greeter.h"\n',
+        f"{folder}Legacy/Greeter.h": "@interface Greeter\n@end\n",
+        f"{folder}Legacy/Greeter.m": '#import "Greeter.h"\n@implementation Greeter\n@end\n',
+    }
+    if c_header:  # brings in the C/C++ warmup, which resets the stamp
+        files[f"{folder}App/plain.h"] = "void plain(void);\n"
+    project = tmp_path / folder / "App.xcodeproj/project.pbxproj"
+    project.parent.mkdir(parents=True)
+    project.write_text(f"buildSettings = {{\n\t{setting}\n}};\n")
+
+    unreachable = _unreachable(_report(tmp_path, files, f"{folder}App/main.swift"))
+    assert ("App-Bridging-Header.h" in unreachable) is reported
+    assert "Unnamed.h" in unreachable
 
 
 def test_no_source_means_unchecked_and_reachable() -> None:

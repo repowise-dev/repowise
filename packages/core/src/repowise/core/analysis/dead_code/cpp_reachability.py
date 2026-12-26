@@ -282,7 +282,8 @@ def is_cpp_file_reachable(
         return True
 
     # Build-listed rescue: the file is compiled by a CMake target, MSBuild
-    # .vcxproj, or included by an .rc resource script.
+    # .vcxproj, included by an .rc resource script, or named by an Xcode
+    # project as a Swift bridging header.
     if graph.nodes.get(node, {}).get("build_listed"):
         return True
 
