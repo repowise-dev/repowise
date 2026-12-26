@@ -73,13 +73,16 @@ from .knowledge_graph import (
 )
 from .loaders import (
     as_full_index_git_rows,
+    load_hotspot_inputs,
     load_stored_coverage_map,
     load_stored_function_mod_p80,
     load_stored_git_meta,
     load_stored_git_rows,
     load_stored_performance_callers,
+    rank_hotspots,
 )
 from .persist_index import (
+    deleted_paths,
     persist_incremental_index,
 )
 from .prune import (
@@ -108,6 +111,8 @@ __all__ = [
     "as_full_index_git_rows",
     "build_filtered_changed_paths",
     "build_repo_graph",
+    "deleted_paths",
+    "load_hotspot_inputs",
     "load_stored_coverage_map",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",
@@ -119,6 +124,7 @@ __all__ = [
     "persist_incremental_index",
     "persist_partial_health",
     "prune_deleted_files",
+    "rank_hotspots",
     "rebuild_graph_and_git",
     "reconcile_commit_experience",
     "reconcile_commit_offsets",

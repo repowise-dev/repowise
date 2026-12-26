@@ -100,6 +100,66 @@ async def load_stored_git_rows(
         await engine.dispose()
 
 
+async def load_hotspot_inputs(repo_path: Any) -> dict[str, dict[str, Any]] | None:
+    """What the hotspot flag of every stored file is ranked from; ``None`` when unreadable.
+
+    Five columns, not the whole rows: this reads every file of the repository on
+    each update.
+    """
+    from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GitMetadata
+
+    if not _has_store(repo_path):
+        return None
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
+            rows = await session.execute(
+                select(
+                    GitMetadata.file_path,
+                    GitMetadata.temporal_hotspot_score,
+                    GitMetadata.commit_count_90d,
+                    GitMetadata.history_only,
+                    GitMetadata.is_hotspot,
+                ).where(GitMetadata.repository_id == repo.id)
+            )
+            return {row.file_path: dict(row._mapping) for row in rows}
+    except (SQLAlchemyError, OSError):
+        return None
+    finally:
+        await engine.dispose()
+
+
+def rank_hotspots(
+    stored: Mapping[str, dict],
+    fresh: Mapping[str, dict],
+    git_decay_map: Mapping[str, dict],
+    *,
+    gone: Collection[str],
+) -> set[str]:
+    """The hotspots of the rows ``persist_git_refresh`` is about to leave in the store."""
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+
+    rows = {}
+    for path in (stored.keys() | fresh.keys()) - set(gone):
+        # A decay row is partial, so it only refreshes a stored one.
+        row = {**stored.get(path, {}), **git_decay_map.get(path, {}), **fresh.get(path, {})}
+        rows[path] = {
+            key: row.get(key)
+            for key in ("temporal_hotspot_score", "commit_count_90d", "history_only")
+        }
+    compute_percentiles(list(rows.values()))
+    return {path for path, row in rows.items() if row.get("is_hotspot")}
+
+
 def as_full_index_git_rows(
     repo_path: Any,
     rows: Mapping[str, dict],

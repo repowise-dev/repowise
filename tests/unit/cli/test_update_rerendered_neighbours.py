@@ -243,7 +243,8 @@ def test_an_unreadable_store_is_not_read_as_no_history(tmp_path: Path) -> None:
     assert with_stored_git_meta(tmp_path, {"a.py": {}}, ["a.py", "b.py"]) is None
 
 
-def test_neighbours_keep_their_pages_when_git_rows_are_unreadable() -> None:
+@pytest.mark.parametrize("page_hotspots", [None, set()])
+def test_neighbours_keep_their_pages_when_git_rows_are_unreadable(page_hotspots) -> None:
     from repowise.cli.commands.update_cmd import command
 
     run = SimpleNamespace(
@@ -255,11 +256,14 @@ def test_neighbours_keep_their_pages_when_git_rows_are_unreadable() -> None:
         ),
         degraded=[],
         render_git_meta=None,
+        page_hotspots=page_hotspots,
     )
 
     command._keep_pages_without_git(run)
 
     assert run.affected.regenerate == ["changed.py", "new.py"]
+    # A page a model wrote is not marked: the next model run would pay for it.
+    assert run.affected.decay_only == ([] if page_hotspots is None else ["neighbour.py"])
     assert run.render_git_meta == run.git_meta_map
     assert run.degraded and "1 page(s) kept" in run.degraded[0]
 
@@ -283,8 +287,199 @@ def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatc
         exclude_patterns=[],
         full_generation=scope == "full_generation",
         renderer_changed=scope == "renderer_changed",
+        page_hotspots=None,
     )
 
     _analyze_changes(run)
 
-    assert run.render_git_meta == ({"every": {}} if scope else {"some": {}})
+    rows = "every" if scope else "some"
+    assert run.render_git_meta == {rows: {}}
+
+    # The rows a page reads carry the flags this run stores.
+    run.page_hotspots = {rows}
+    _analyze_changes(run)
+    assert run.render_git_meta == {rows: {"is_hotspot": True}}
+
+
+def _hotspot_run(tmp_path: Path, **over) -> tuple[SimpleNamespace, list[dict]]:
+    """A run over eight files of rising churn, f6 and f7 stored hot, f0 changed and now the hottest."""
+
+    def row(path: str, score: float, *, hot: bool) -> dict:
+        activity = {"commit_count_90d": 9, "temporal_hotspot_score": score}
+        return {"file_path": path, **activity, "is_hotspot": hot}
+
+    # git quotes the last name in a plain listing.
+    names = [*(f"f{i}.py" for i in range(7)), "caf\u00e9.py"]
+    rows = [row(name, float(i), hot=i >= 6) for i, name in enumerate(names)]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    for name in names:
+        (tmp_path / name).touch()
+
+    def parsed(name: str) -> SimpleNamespace:
+        info = SimpleNamespace(
+            path=name,
+            is_entry_point=False,
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_infra=False,
+            language="python",
+            size_bytes=9000,
+        )
+        return SimpleNamespace(file_info=info, symbols=[object()] * 5)
+
+    defaults = {
+        "repo_path": tmp_path,
+        "index_only": True,
+        "state": {"docs_mode": "deterministic"},
+        "git_meta_map": {"f0.py": row("f0.py", 50.0, hot=False)},
+        "git_decay_map": {},
+        "full_git_summaries": [],
+        "file_diffs": [SimpleNamespace(path="f0.py", status="modified")],
+        "working_tree_only": False,
+        "page_hotspots": None,
+        "timings": None,
+        "degraded": [],
+        "parsed_files": [parsed(name) for name in names],
+        "affected": AffectedPages(regenerate=["f0.py"], rename_patch=[], decay_only=["f6.py"]),
+    }
+    return SimpleNamespace(**{**defaults, **over}), rows
+
+
+def _plan_hotspots(run: SimpleNamespace, rows: list[dict], *, paged: list[str], defer=False):
+    from repowise.cli.commands.update_cmd.command import _add_moved_hotspots
+
+    _seed(run.repo_path, git_rows=rows, pages=[(f"file_page:{p}", p) for p in paged])
+    _add_moved_hotspots(SimpleNamespace(defer_docs=defer), run)
+
+
+def test_a_moved_hotspot_flag_reaches_every_page_of_its_update(tmp_path: Path) -> None:
+    from repowise.cli.commands.update_cmd.deterministic import with_page_hotspots
+
+    run, rows = _hotspot_run(tmp_path)
+
+    _plan_hotspots(run, rows, paged=["f0.py", "f6.py"])
+
+    # f0 took the place of f6, whose page nothing else in this update touches.
+    assert run.page_hotspots == {"f0.py", "caf\u00e9.py"}
+    assert run.affected.regenerate == ["f0.py", "f6.py"]
+    assert run.affected.decay_only == []
+
+    run.render_git_meta = {**{r["file_path"]: r for r in rows}, **run.git_meta_map}
+    run.git_decay_map = {"f5.py": {"file_path": "f5.py", "commit_count_90d": 1}}
+    shown = with_page_hotspots(run)
+    assert {path for path, meta in shown.items() if meta["is_hotspot"]} == run.page_hotspots
+    assert shown["f5.py"]["commit_count_90d"] == 1
+    # The rows the run stores are not the ones the pages read.
+    assert not run.git_meta_map["f0.py"]["is_hotspot"]
+
+
+def test_the_page_hotspots_are_the_ones_the_run_stores(tmp_path: Path) -> None:
+    """A deleted file leaves the ranking, as in the store."""
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.pipeline.incremental import deleted_paths
+    from repowise.core.pipeline.persist import persist_git_refresh
+
+    run, rows = _hotspot_run(tmp_path)
+    (tmp_path / "f6.py").unlink()
+    del run.parsed_files[6]
+    run.file_diffs.append(SimpleNamespace(path="f6.py", status="deleted"))
+    run.git_meta_map["f6.py"] = {**rows[6], "is_hotspot": False}
+    run.git_decay_map = {"f1.py": {"file_path": "f1.py", "temporal_hotspot_score": 60.0}}
+
+    _plan_hotspots(run, rows, paged=[r["file_path"] for r in rows])
+
+    async def stored_hotspots() -> set[str]:
+        from sqlalchemy import select
+
+        from repowise.core.persistence.crud import get_repository_by_path
+
+        engine = create_engine(resolve_db_url(tmp_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(tmp_path))
+                await persist_git_refresh(
+                    session,
+                    repo.id,
+                    run.git_meta_map,
+                    run.git_decay_map,
+                    None,
+                    gone_paths=deleted_paths(tmp_path, run.file_diffs),
+                )
+                hot = select(GitMetadata.file_path).where(GitMetadata.is_hotspot.is_(True))
+                return set((await session.execute(hot)).scalars())
+        finally:
+            await engine.dispose()
+
+    assert "f6.py" not in run.page_hotspots
+    assert run.page_hotspots == asyncio.run(stored_hotspots()) == {"f0.py", "f1.py"}
+    assert run.affected.regenerate == ["f0.py", "caf\u00e9.py", "f1.py"]
+
+
+def test_uncommitted_edits_move_no_hotspot_flag(tmp_path: Path) -> None:
+    run, rows = _hotspot_run(tmp_path, working_tree_only=True)
+
+    _plan_hotspots(run, rows, paged=["f0.py", "f6.py"])
+
+    assert run.page_hotspots == {"f6.py", "caf\u00e9.py"}
+    assert run.affected.regenerate == ["f0.py"]
+
+
+@pytest.mark.parametrize("found", [["f1.py"], []])
+def test_a_full_history_read_brings_its_own_flags(tmp_path: Path, found: list[str]) -> None:
+    run, rows = _hotspot_run(tmp_path, full_git_summaries=[object()])
+    run.git_meta_map = {path: {"file_path": path, "is_hotspot": True} for path in found}
+
+    _plan_hotspots(run, rows, paged=[r["file_path"] for r in rows])
+
+    assert run.page_hotspots == set(found)
+    assert run.affected.regenerate == ["f0.py", *sorted([*found, "f6.py", "caf\u00e9.py"])]
+
+
+def test_unreadable_hotspot_flags_are_reported(tmp_path: Path) -> None:
+    from repowise.cli.commands.update_cmd.command import _add_moved_hotspots
+
+    run, _rows = _hotspot_run(tmp_path)
+
+    _add_moved_hotspots(SimpleNamespace(defer_docs=False), run)
+
+    assert run.page_hotspots is None
+    assert run.degraded
+
+
+def test_moved_pages_are_written_when_the_stored_ones_are_unknown(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import persistence
+
+    monkeypatch.setattr(persistence, "file_page_paths", lambda _path: None)
+    run, rows = _hotspot_run(tmp_path)
+
+    _plan_hotspots(run, rows, paged=["f0.py", "f6.py"])
+
+    assert run.affected.regenerate == ["f0.py", "f6.py"]
+
+
+@pytest.mark.parametrize("why", ["no page", "no symbols"])
+def test_a_moved_flag_writes_no_page_a_full_index_leaves_out(tmp_path: Path, why: str) -> None:
+    run, rows = _hotspot_run(tmp_path)
+    if why == "no symbols":
+        run.parsed_files[6].symbols = []
+
+    _plan_hotspots(run, rows, paged=["f0.py"] if why == "no page" else ["f0.py", "f6.py"])
+
+    assert run.affected.regenerate == ["f0.py"]
+
+
+@pytest.mark.parametrize(
+    ("index_only", "docs_mode", "defer"),
+    [(False, "llm", False), (False, "deterministic", False), (True, "llm", False),
+     (True, "deterministic", True)],
+)  # fmt: skip
+def test_a_moved_flag_asks_no_model_for_a_page(
+    tmp_path: Path, index_only: bool, docs_mode: str, defer: bool
+) -> None:
+    run, rows = _hotspot_run(tmp_path, index_only=index_only, state={"docs_mode": docs_mode})
+
+    _plan_hotspots(run, rows, paged=["f0.py", "f6.py"], defer=defer)
+
+    assert run.page_hotspots is None
+    assert (run.affected.regenerate, run.affected.decay_only) == (["f0.py"], ["f6.py"])

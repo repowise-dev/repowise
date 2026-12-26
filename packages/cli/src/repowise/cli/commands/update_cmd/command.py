@@ -2009,6 +2009,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     if not opts.dry_run:
         stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
+    _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
 
@@ -2067,6 +2068,26 @@ def _add_stale_pages(
     if stale_extra:
         run.affected.regenerate = list(dict.fromkeys([*run.affected.regenerate, *stale_extra]))
         _drop_from_decay(run.affected, set(stale_extra))
+
+
+def _add_moved_hotspots(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Plan the pages of files whose hotspot flag this run moves, changed or not.
+
+    Only for pages built from code: a run with a model returns here, so a moved
+    flag alone never asks it for a page.
+    """
+    if not run.index_only or not can_regenerate_pages(run, opts):
+        return
+    from .deterministic import rank_page_hotspots
+
+    with timed(run.timings, "plan_pages.hotspots"):
+        moved = rank_page_hotspots(run)
+    planned = set(run.affected.regenerate)
+    moved = [path for path in moved if path not in planned]
+    if moved:
+        run.affected.regenerate.extend(moved)
+        _drop_from_decay(run.affected, set(moved))
+        console.print(f"Pages whose hotspot flag moved: [cyan]{len(moved)}[/cyan]")
 
 
 def _drop_from_decay(affected, rendered: set[str]) -> None:
@@ -2142,6 +2163,7 @@ def _analyze_changes(run: UpdateRun) -> None:
     from .deterministic import (
         hydrate_symbol_complexity,
         repo_wide_git_meta,
+        with_page_hotspots,
         with_stored_git_meta,
     )
 
@@ -2171,6 +2193,8 @@ def _analyze_changes(run: UpdateRun) -> None:
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
+    if run.page_hotspots is not None:
+        run.render_git_meta = with_page_hotspots(run)
 
 
 def _keep_pages_without_git(run: UpdateRun) -> None:
@@ -2179,6 +2203,9 @@ def _keep_pages_without_git(run: UpdateRun) -> None:
     current = set(run.git_meta_map) | {fd.path for fd in run.file_diffs}
     kept = [p for p in run.affected.regenerate if p not in current]
     run.affected.regenerate = [p for p in run.affected.regenerate if p in current]
+    if run.page_hotspots is not None:
+        # Built from code, so the next update writes them.
+        run.affected.decay_only = list(dict.fromkeys([*run.affected.decay_only, *kept]))
     run.render_git_meta = run.git_meta_map
     message = f"Stored git history unreadable: {len(kept)} page(s) kept as they were"
     console.print(f"[yellow]{message}[/yellow]")

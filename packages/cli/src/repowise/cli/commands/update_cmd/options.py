@@ -117,6 +117,8 @@ class UpdateRun:
     git_meta_map: Any = None
     # git_meta_map plus the stored rows of every re-rendered file; render only.
     render_git_meta: Any = None
+    # The files this run stores as hotspots; None when it renders no page from code.
+    page_hotspots: set[str] | None = None
     cascade_budget: int = field(init=False, repr=False)
     affected: Any = None
     partial_health_report: Any = None
