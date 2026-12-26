@@ -1,12 +1,7 @@
 "use client";
 
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import {
-  Expand,
-  MessageCircle,
-  Minus,
-  X,
-} from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -28,7 +23,6 @@ import { ActivityDot } from "../ui/activity-dot";
 import { cn } from "../lib/cn";
 import type { SourceReference } from "./source-citations";
 import { ChatComposer } from "./chat-composer";
-import { ChatContextIndicator } from "./chat-context-indicator";
 import { getChatContextPresentation, type ChatContext } from "./chat-context";
 import { ChatInterface } from "./chat-interface";
 import type { UnverifiedFigureCopy } from "./chat-message";
@@ -49,7 +43,7 @@ const DEFAULT_STATE: PersistedDockState = { mode: "minimized", draft: "" };
 const DEFAULT_COLLISION_INSET = "1rem";
 
 /** The minimized pill's minimum height; the pill and `CHAT_DOCK_PILL_REACH` both read it. */
-const PILL_MIN_HEIGHT = "2.75rem";
+const PILL_MIN_HEIGHT = "2.25rem";
 
 /**
  * How far the minimized dock reaches up from the viewport bottom at its
@@ -178,12 +172,8 @@ export interface ChatDockProps {
   firstVisitHint?: string;
   onFirstVisitHintShown?: () => void;
   suppressed?: boolean;
-  /** Hide the dock entirely. The host owns the preference and where it is
-   *  stored: this component's own persisted state is keyed per conversation,
-   *  so a visibility choice kept there would reset on the next new chat.
-   *  Omit to render no dismiss control at all. */
-  onDismiss?: () => void;
   modelSelectorSlot?: ReactNode;
+  /** The conversation list, as a button in the header of the expanded dock. */
   historySlot?: ReactNode;
   sendDisabled?: boolean;
   sendDisabledReason?: ReactNode;
@@ -205,8 +195,36 @@ export interface ChatDockProps {
   artifactOverrides?: Readonly<Record<string, ChatArtifact>>;
 }
 
-function contextIdentity(context: ChatContext) {
-  return `${context.kind}:${context.label}:${context.target ?? ""}`;
+/** What the chat is about: the file or page on screen, else the repository. */
+function subjectOf(context: ChatContext, repoName: string | undefined): string {
+  if (context.kind === "repository") return repoName ?? "this repository";
+  return context.targetKind === "path" && context.target ? context.target : context.label;
+}
+
+/** One title row for both open sizes: what this is, what it is about, its controls. */
+function DockHeader({ subject, working, children }: { subject: string; working: boolean; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <p className="min-w-0 flex-1 py-1 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+        <span className="mr-2 text-[15px] font-medium text-[var(--color-text-primary)]">Ask</span>
+        about {subject}
+      </p>
+      {working && (
+        <span role="status" className="px-1 text-xs text-[var(--color-text-tertiary)]">
+          Working
+        </span>
+      )}
+      {children}
+    </div>
+  );
+}
+
+function HeaderButton({ icon: Icon, label, title, onClick }: { icon: LucideIcon; label: string; title: string; onClick: () => void }) {
+  return (
+    <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" onClick={onClick} aria-label={label} title={title}>
+      <Icon className="h-4 w-4" />
+    </Button>
+  );
 }
 
 /** Portable persistent dock. Hosts provide one existing chat controller. */
@@ -226,7 +244,6 @@ export function ChatDock({
   firstVisitHint,
   onFirstVisitHintShown,
   suppressed = false,
-  onDismiss,
   modelSelectorSlot,
   historySlot,
   sendDisabled = false,
@@ -245,15 +262,14 @@ export function ChatDock({
   artifactOverrides,
 }: ChatDockProps) {
   const { mode, draft, setMode, setDraft } = usePersistentDockState(storageKey);
-  const [dismissedContext, setDismissedContext] = useState<string | null>(null);
   const [answerReady, setAnswerReady] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
+  const hintDone = useRef(false);
   const previousStreaming = useRef(isStreaming);
   const compactTextareaRef = useRef<HTMLTextAreaElement>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement>(null);
   const minimizedButtonRef = useRef<HTMLButtonElement>(null);
   const isMobile = useMobileDock();
-  const identity = contextIdentity(context);
   const dockOffsetStyle = {
     "--chat-dock-bottom-offset": collisionInset,
   } as CSSProperties;
@@ -266,8 +282,6 @@ export function ChatDock({
             "min(760px, calc(100dvh - var(--chat-dock-bottom-offset) - 1rem))",
         }),
   } as CSSProperties;
-
-  useEffect(() => setDismissedContext(null), [identity]);
 
   useEffect(() => {
     if (previousStreaming.current && !isStreaming && mode === "minimized") {
@@ -285,10 +299,14 @@ export function ChatDock({
   }, [mode]);
 
   useEffect(() => {
-    if (!firstVisitHint || mode !== "minimized") return undefined;
+    // Without a pill nobody would see it, so it waits for a page that has one.
+    if (!firstVisitHint || mode !== "minimized" || hidePill || hintDone.current) return undefined;
     setHintVisible(true);
     onFirstVisitHintShown?.();
-    const timeout = window.setTimeout(() => setHintVisible(false), 7000);
+    const timeout = window.setTimeout(() => {
+      hintDone.current = true;
+      setHintVisible(false);
+    }, 7000);
     // Clears the flag as well as the timer: a host that stops passing the hint
     // once it has been seen would otherwise leave an empty label behind.
     return () => {
@@ -297,7 +315,7 @@ export function ChatDock({
     };
   // One introduction per host decision, not one per mode change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstVisitHint]);
+  }, [firstVisitHint, hidePill]);
 
   useEffect(() => {
     // Suppressed means nothing is rendered, so applying the command here would
@@ -346,8 +364,8 @@ export function ChatDock({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [command, suppressed]);
 
-  const activeContext = dismissedContext === identity ? undefined : context;
-  const presentation = getChatContextPresentation(activeContext);
+  const presentation = getChatContextPresentation(context);
+  const subject = subjectOf(context, repoName);
 
   // Openers before the first question, the last answer's next steps after, so
   // the slot is never spent on a stale opener.
@@ -369,15 +387,7 @@ export function ChatDock({
 
   if (suppressed) return null;
 
-  const send = (text: string) => onSend(text, activeContext);
-  const removeCompactContext = () => {
-    setDismissedContext(identity);
-    window.requestAnimationFrame(() => compactTextareaRef.current?.focus());
-  };
-  const removeExpandedContext = () => {
-    setDismissedContext(identity);
-    window.requestAnimationFrame(() => expandedTextareaRef.current?.focus());
-  };
+  const send = (text: string) => onSend(text, context);
   const minimize = () => {
     setMode("minimized");
     window.requestAnimationFrame(() => minimizedButtonRef.current?.focus());
@@ -410,7 +420,7 @@ export function ChatDock({
     return (
       <div
         style={dockOffsetStyle}
-        className="group/dock fixed bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[calc(var(--z-toast)-1)]"
+        className="fixed bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[calc(var(--z-toast)-1)]"
       >
         <button
           ref={minimizedButtonRef}
@@ -424,23 +434,22 @@ export function ChatDock({
                 : "Open repository chat"
           }
           style={{ minHeight: PILL_MIN_HEIGHT }}
-          className="group flex items-center gap-2 rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] py-1.5 pl-1.5 pr-3 shadow-[var(--shadow-md)] outline-none transition-[border-color,box-shadow,transform] hover:border-[var(--color-border-hover)] hover:shadow-[var(--shadow-lg)] focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] motion-safe:hover:-translate-y-px motion-reduce:transition-none"
+          className="flex items-center gap-[7px] rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] pl-[9px] pr-[13px] outline-none transition-[border-color] hover:border-[var(--color-border-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] motion-reduce:transition-none"
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-bg-elevated)]">
-            <BrandMark
-              darkSrc={owlDarkSrc}
-              lightSrc={owlLightSrc}
-              size={25}
-              alt=""
-            />
-          </span>
-          <span className="text-xs font-medium text-[var(--color-text-primary)]">
-            {statusText ?? "Ask Repowise"}
+          <BrandMark darkSrc={owlDarkSrc} lightSrc={owlLightSrc} size={20} alt="" />
+          <span className="text-[13px] font-medium text-[var(--color-text-primary)]">
+            {statusText ?? "Ask"}
           </span>
           {hintVisible && !statusText && (
             <span className="hidden border-l border-[var(--color-border-default)] pl-2 text-xs text-[var(--color-text-tertiary)] sm:inline">
               {firstVisitHint}
             </span>
+          )}
+          {!hintVisible && !statusText && (
+            // The key that opens it, where there is a keyboard.
+            <kbd aria-hidden className="hidden font-mono text-xs text-[var(--color-text-tertiary)] pointer-fine:inline">
+              ?
+            </kbd>
           )}
           {statusText && (
             <span aria-hidden>
@@ -452,20 +461,6 @@ export function ChatDock({
             </span>
           )}
         </button>
-        {onDismiss && (
-          /* Quiet until wanted on a mouse: revealed on hover or focus. Always
-             shown on touch screens, where there is no hover, with a hit area
-             padded out to 36px around the small visible disc. */
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Hide Ask Repowise"
-            title="Hide Ask Repowise. Bring it back in Settings."
-            className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] text-[var(--color-text-tertiary)] shadow-[var(--shadow-md)] transition-opacity before:absolute before:-inset-1.5 before:content-[''] hover:text-[var(--color-text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] pointer-fine:opacity-0 pointer-fine:group-hover/dock:opacity-100 motion-reduce:transition-none"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
         <span className="sr-only" role="status" aria-live="polite">
           {statusText ?? ""}
         </span>
@@ -478,55 +473,23 @@ export function ChatDock({
       <aside
         style={dockOffsetStyle}
         aria-label="Repository chat"
-        className="panel-overlay fixed inset-x-3 bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] z-[calc(var(--z-toast)-1)] mx-auto w-auto max-w-[640px] rounded-2xl border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] px-3 pb-3 pt-2 shadow-[var(--shadow-lg)] sm:inset-x-auto sm:right-[max(1rem,env(safe-area-inset-right))] sm:w-[min(420px,calc(100vw-2rem))]"
+        className="panel-surface fixed inset-x-3 bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] z-[calc(var(--z-toast)-1)] mx-auto w-auto max-w-[640px] overflow-hidden rounded-xl border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] shadow-[var(--shadow-lg)] sm:inset-x-auto sm:right-[max(1rem,env(safe-area-inset-right))] sm:w-[min(420px,calc(100vw-2rem))]"
       >
-        <div className="flex min-w-0 items-center gap-1">
-          <p className="min-w-0 flex-1 truncate pl-1 text-xs text-[var(--color-text-tertiary)]">
-            {activeContext && activeContext.kind !== "repository"
-              ? activeContext.label
-              : repoName ?? "Repository"}
-          </p>
-          {isStreaming && (
-            <span role="status" className="text-xs text-[var(--color-text-tertiary)]">
-              Working
-            </span>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={expand}
-            aria-label="Expand repository chat"
-          >
-            <Expand className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={minimize}
-            aria-label="Minimize repository chat"
-          >
-            <Minus className="h-4 w-4" />
-          </Button>
-          {onDismiss && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={onDismiss}
-              aria-label="Hide Ask Repowise"
-              title="Hide Ask Repowise. Bring it back in Settings."
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          )}
+        <div className="py-2 pl-3.5 pr-2">
+          <DockHeader subject={subject} working={isStreaming}>
+            <HeaderButton icon={Maximize2} label="Expand repository chat" title="Expand" onClick={expand} />
+            <HeaderButton icon={X} label="Minimize repository chat" title="Close" onClick={minimize} />
+          </DockHeader>
         </div>
-        {activeContext && activeContext.kind !== "repository" && (
-          <ChatContextIndicator
-            context={activeContext}
-            onRemove={removeCompactContext}
-            className="pb-1 pt-0.5"
+        {draft.length === 0 && (
+          <ChatSuggestions
+            suggestions={chips}
+            onSelect={seedDraft}
+            layout="plain"
+            ariaLabel={
+              messages.length === 0 ? "Suggested questions" : "Next steps"
+            }
+            className="pb-1"
           />
         )}
         <ChatComposer
@@ -542,18 +505,8 @@ export function ChatDock({
           appearance="bare"
           autoFocus
           textareaRef={compactTextareaRef}
+          className="py-2 pl-2.5 pr-2"
         />
-        {draft.length === 0 && (
-          <ChatSuggestions
-            suggestions={chips}
-            onSelect={seedDraft}
-            layout="chips"
-            ariaLabel={
-              messages.length === 0 ? "Suggested questions" : "Next steps"
-            }
-            className="mt-2"
-          />
-        )}
       </aside>
     );
   }
@@ -576,7 +529,7 @@ export function ChatDock({
           onInteractOutside={(event) => {
             if (!isMobile) event.preventDefault();
           }}
-          className="panel-overlay fixed inset-x-0 bottom-0 z-[var(--z-modal)] flex h-[min(88dvh,760px)] flex-col overflow-hidden rounded-t-2xl border-t border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] pb-[env(safe-area-inset-bottom)] shadow-[var(--shadow-xl)] outline-none md:inset-x-auto md:bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] md:right-[max(1rem,env(safe-area-inset-right))] md:w-[min(520px,calc(100vw-2rem))] md:rounded-2xl md:border xl:w-[min(580px,calc(100vw-2rem))]"
+          className="panel-surface fixed inset-x-0 bottom-0 z-[var(--z-modal)] flex h-[min(88dvh,760px)] flex-col overflow-hidden rounded-t-xl border-t border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] pb-[env(safe-area-inset-bottom)] shadow-[var(--shadow-xl)] outline-none md:inset-x-auto md:bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] md:right-[max(1rem,env(safe-area-inset-right))] md:w-[min(520px,calc(100vw-2rem))] md:rounded-xl md:border xl:w-[min(580px,calc(100vw-2rem))]"
         >
           <DialogPrimitive.Title className="sr-only">
             Repository chat
@@ -584,53 +537,26 @@ export function ChatDock({
           <div className="flex justify-center py-2 md:hidden" aria-hidden>
             <div className="h-1 w-10 rounded-full bg-[var(--color-border-hover)]" />
           </div>
-          <header className="flex min-w-0 items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-bg-elevated)]">
-              <BrandMark darkSrc={owlDarkSrc} lightSrc={owlLightSrc} size={25} alt="" />
-            </span>
+          {/* `relative` places the conversation list, which opens under the whole row. */}
+          <header className="relative flex min-w-0 items-center gap-2 border-b border-[var(--color-border-default)] py-2 pl-3.5 pr-2">
+            <BrandMark darkSrc={owlDarkSrc} lightSrc={owlLightSrc} size={20} alt="" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-[var(--color-text-primary)]">
-                Ask Repowise
-              </p>
-              <p className="truncate text-xs text-[var(--color-text-tertiary)]">
-                {repoName ?? repoId}
-              </p>
+              <DockHeader subject={subject} working={isStreaming}>
+                {historySlot}
+                {onOpenFullChat && (
+                  <HeaderButton icon={ExternalLink} label="Full chat" title="Open the full chat page" onClick={onOpenFullChat} />
+                )}
+                <HeaderButton icon={Minimize2} label="Collapse repository chat" title="Make smaller" onClick={collapse} />
+                <HeaderButton icon={X} label="Minimize repository chat" title="Close" onClick={minimize} />
+              </DockHeader>
             </div>
-            {onOpenFullChat && (
-              <button
-                type="button"
-                onClick={onOpenFullChat}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-              >
-                <MessageCircle className="h-3.5 w-3.5" />
-                Full chat
-              </button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={collapse}
-              aria-label="Collapse repository chat"
-            >
-              <Minus className="h-4 w-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={minimize}
-              aria-label="Minimize repository chat"
-            >
-              <X className="h-4 w-4" />
-            </Button>
           </header>
           <div className="min-h-0 flex-1">
             <ChatInterface
               variant="dock"
               repoId={repoId}
               {...(repoName ? { repoName } : {})}
-              {...(activeContext ? { context: activeContext } : {})}
+              context={context}
               messages={messages}
               isStreaming={isStreaming}
               {...(error !== undefined ? { error } : {})}
@@ -639,11 +565,9 @@ export function ChatDock({
               {...(suggestions ? { suggestions } : {})}
               draft={draft}
               onDraftChange={setDraft}
-              onContextRemove={removeExpandedContext}
               composerRef={expandedTextareaRef}
               autoFocus
               modelSelectorSlot={modelSelectorSlot}
-              historySlot={historySlot}
               sendDisabled={sendDisabled}
               sendDisabledReason={sendDisabledReason}
               {...(assistantAvatarSrc ? { assistantAvatarSrc } : {})}

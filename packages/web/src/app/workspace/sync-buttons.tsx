@@ -6,6 +6,8 @@ import { useTranslations } from "next-intl";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { removeWorkspaceRepo, syncWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceSyncResult } from "@/lib/api/types";
+import { Button } from "@repowise-dev/ui/ui/button";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 
 /** The minimal translator shape `summarizeResults` needs; next-intl's `t` fits. */
@@ -20,7 +22,8 @@ type SyncState =
 interface SyncButtonProps {
   alias?: string;
   label?: string;
-  variant?: "primary" | "ghost";
+  /** `text` is for a list where most rows carry it: words, no box. */
+  variant?: "ghost" | "text";
   fullResync?: boolean;
 }
 
@@ -60,27 +63,31 @@ export function SyncButton({
   const buttonText =
     label ?? (alias ? t("syncThisRepo") : t("syncWorkspace"));
 
-  const baseClass =
-    "inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
-  const variantClass =
-    variant === "primary"
-      ? "bg-[var(--color-action-primary)] text-[var(--color-text-on-action)] hover:bg-[var(--color-action-primary-hover)] px-3 py-1.5"
-      : "border border-[var(--color-border-default)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] px-2.5 py-1";
+  const running = state.kind === "running";
 
   return (
-    <div className="flex items-center gap-2">
-      <button
-        type="button"
-        onClick={handleClick}
-        disabled={state.kind === "running"}
-        className={`${baseClass} ${variantClass}`}
-        aria-label={buttonText}
-      >
-        <RefreshCw
-          className={`h-3 w-3 ${state.kind === "running" ? "motion-safe:animate-spin" : ""}`}
-        />
-        {state.kind === "running" ? t("syncing") : buttonText}
-      </button>
+    <div className="flex flex-wrap items-center gap-2">
+      {variant === "text" ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          disabled={running}
+          className={`rounded-sm py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60 ${ACTION_LINK}`}
+        >
+          {running ? t("syncing") : buttonText}
+        </button>
+      ) : (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={handleClick}
+          disabled={running}
+          className="h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"
+        >
+          <RefreshCw className={`h-3 w-3 ${running ? "motion-safe:animate-spin" : ""}`} />
+          {running ? t("syncing") : buttonText}
+        </Button>
+      )}
       {state.kind === "ok" && (
         <span className="text-xs text-[var(--color-text-tertiary)]">
           {summarizeResults(t, state.results)}
