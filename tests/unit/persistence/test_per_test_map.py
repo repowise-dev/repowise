@@ -20,6 +20,7 @@ from repowise.core.persistence.crud.analysis.coverage_map import (
     get_per_test_map,
     is_per_test_map,
     load_per_test_map,
+    map_is_truncated,
     per_test_map_from_records,
     remap_per_test_map,
 )
@@ -179,3 +180,19 @@ def test_plain_json_loads_and_unused_tests_are_dropped() -> None:
     assert [t for t, _ in loaded.tests] == ["t1", "t2"]
     assert loaded.pair_count == 2
     assert not is_per_test_map(b"SF:src/a.py\nDA:1,1\nend_of_record\n")
+
+
+@pytest.mark.parametrize(
+    ("pairs", "cut"),
+    [
+        (1_999_999, False),
+        (2_000_000, True),  # cut at the cap before 0.66
+        (2_002_699, True),
+        (2_002_700, False),  # more than one test past it: never cut there
+        (4_999_999, False),
+        (5_000_000, True),
+    ],
+)
+def test_a_map_cut_at_either_cap_reads_as_truncated(pairs, cut):
+    summary = {"pair_count": pairs, "source_file_count": 2_700}
+    assert map_is_truncated(summary) is cut

@@ -39,6 +39,10 @@ from .._shared import _BATCH_SIZE, _now_utc
 # "truncated" and run everything rather than trust a map with tests missing.
 MAX_TEST_COVERAGE_ROWS = 5_000_000
 
+#: The cap before 0.66. A stored map keeps no flag that it was cut, so one cut
+#: there is told by its size (:func:`map_is_truncated`) until the next ingest.
+_OLD_MAX_TEST_COVERAGE_ROWS = 2_000_000
+
 #: Rows per bulk insert statement.
 _BULK_ROWS = 5_000
 
@@ -49,8 +53,16 @@ def map_is_truncated(summary: dict[str, Any]) -> bool:
     A cut keeps whole tests up to and past the cap (:func:`cap_test_map`), so a
     truncated map stores at least the cap's rows. Its readers take a file's
     missing tests as unknown then, never as untested.
+
+    A map cut at the older, lower cap holds that many rows plus less than one
+    test's, and a test has at most one row per source file. A whole map of
+    that size reads as cut too, which only runs more tests.
     """
-    return summary.get("pair_count", 0) >= MAX_TEST_COVERAGE_ROWS
+    pairs = summary.get("pair_count", 0)
+    past_old_cap = pairs - _OLD_MAX_TEST_COVERAGE_ROWS
+    return pairs >= MAX_TEST_COVERAGE_ROWS or (
+        0 <= past_old_cap < summary.get("source_file_count", 0)
+    )
 
 
 @dataclass(frozen=True)
