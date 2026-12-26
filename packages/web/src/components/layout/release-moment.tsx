@@ -51,7 +51,6 @@ export function ReleaseMoment({ firstRepoId = null }: { firstRepoId?: string | n
           if (!open) setMoment("none");
         }}
         version={preview ? null : version}
-        fresh
       />
     </>
   );

@@ -125,7 +125,8 @@ export function StatusMark({ repo, copy }: { repo: RepoRow; copy: RepoRowsCopy }
     return <Mark color="var(--color-warning)" label={copy.markNeedsIndex} />;
   }
   if (repo.indexBehind === true) {
-    return <Mark color="var(--color-caution)" label={copy.markBehind} />;
+    // Routine, and often true of every row at once: said in grey, without a dot.
+    return <span className="text-[11px] text-[var(--color-text-tertiary)]">{copy.markBehind}</span>;
   }
   return null;
 }

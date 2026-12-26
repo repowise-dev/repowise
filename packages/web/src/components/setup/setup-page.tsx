@@ -107,7 +107,7 @@ function SetupLoaded({
   if (view.allDone) {
     description = t("doneLede", {
       agent: firstCallerName(setup) ?? t("yourAgent"),
-      when: format.relativeTime(new Date(setup.calls.first_call_at ?? setup.setup?.first_call_at ?? Date.now())),
+      when: format.relativeTime(new Date(setup.calls.first_call_at ?? setup.setup?.first_call_at ?? Date.now()), new Date()),
     });
   } else if (view.progress) {
     description = t("progress", { done: view.progress.done, total: view.progress.total });
@@ -249,7 +249,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         firstCall
           ? t("eyebrow", {
               agent: agent ?? ts("yourAgent"),
-              when: format.relativeTime(new Date(firstCall)),
+              when: format.relativeTime(new Date(firstCall), new Date()),
             })
           : t("eyebrowNoCall")
       }

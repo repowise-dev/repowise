@@ -7,6 +7,7 @@ import { RefreshCw, Trash2, Zap } from "lucide-react";
 import { removeWorkspaceRepo, syncWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceSyncResult } from "@/lib/api/types";
 import { Button } from "@repowise-dev/ui/ui/button";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 
 /** The minimal translator shape `summarizeResults` needs; next-intl's `t` fits. */
@@ -21,8 +22,9 @@ type SyncState =
 interface SyncButtonProps {
   alias?: string;
   label?: string;
-  /** `primary` is the page's one action, drawn as a repository's Sync. */
-  variant?: "primary" | "ghost";
+  /** `primary` is the page's one action, drawn as a repository's Sync. `text`
+   *  is for a list where most rows carry it: words, no box. */
+  variant?: "primary" | "ghost" | "text";
   fullResync?: boolean;
 }
 
@@ -62,24 +64,33 @@ export function SyncButton({
   const buttonText =
     label ?? (alias ? t("syncThisRepo") : t("syncWorkspace"));
 
+  const running = state.kind === "running";
   const primary = variant === "primary";
   const Icon = primary ? Zap : RefreshCw;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button
-        size="sm"
-        variant={primary ? "default" : "outline"}
-        onClick={handleClick}
-        disabled={state.kind === "running"}
-        className={primary ? "h-8 gap-1.5 text-xs" : "h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"}
-        aria-label={buttonText}
-      >
-        <Icon
-          className={`${primary ? "h-3.5 w-3.5" : "h-3 w-3"} ${state.kind === "running" ? "motion-safe:animate-spin" : ""}`}
-        />
-        {state.kind === "running" ? t("syncing") : buttonText}
-      </Button>
+      {variant === "text" ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          disabled={running}
+          className={`rounded-sm py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60 ${ACTION_LINK}`}
+        >
+          {running ? t("syncing") : buttonText}
+        </button>
+      ) : (
+        <Button
+          size="sm"
+          variant={primary ? "default" : "outline"}
+          onClick={handleClick}
+          disabled={running}
+          className={primary ? "h-8 gap-1.5 text-xs" : "h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"}
+        >
+          <Icon className={`${primary ? "h-3.5 w-3.5" : "h-3 w-3"} ${running ? "motion-safe:animate-spin" : ""}`} />
+          {running ? t("syncing") : buttonText}
+        </Button>
+      )}
       {state.kind === "ok" && (
         <span className="text-xs text-[var(--color-text-tertiary)]">
           {summarizeResults(t, state.results)}

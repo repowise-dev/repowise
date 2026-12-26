@@ -13,7 +13,7 @@ import type { ChangelogEntry } from "@/lib/api/meta";
 import { useChangelog } from "@/lib/hooks/use-meta-version";
 import { highlightRepoId, isNewer } from "@/lib/release-moment";
 import { useTranslations } from "next-intl";
-import { MOMENT_GROUND, MOMENT_GUTTER, MOMENT_MICRO, MOMENT_SHEET } from "./moment-shell";
+import { MOMENT_EYEBROW, MOMENT_GROUND, MOMENT_GUTTER, MOMENT_HEADING, MOMENT_SHEET } from "./moment-shell";
 import { ReleaseHeader, ReleaseNotes, releaseName } from "./release-notes";
 import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
@@ -25,8 +25,6 @@ export interface WhatsNewModalProps {
   onOpenChange: (open: boolean) => void;
   /** Release to open on. Defaults to the newest entry in the changelog. */
   version?: string | null;
-  /** The reader just upgraded to `version`: its highlights read "New". */
-  fresh?: boolean;
   /** Also list releases newer than the running version (the upgrade banner). */
   includeNewer?: boolean;
   /** The running version: a release newer than it is not installed yet. */
@@ -41,7 +39,6 @@ export function WhatsNewModal({
   open,
   onOpenChange,
   version,
-  fresh = false,
   includeNewer = false,
   serverVersion,
   upgradeCommand,
@@ -72,7 +69,7 @@ export function WhatsNewModal({
 
   const title = (
     <DialogHeader>
-      <DialogTitle className={`${MOMENT_MICRO} pr-10`}>
+      <DialogTitle className={`${MOMENT_EYEBROW} pr-10`}>
         {t("whatsNewModal.title")}
       </DialogTitle>
       <DialogDescription className="sr-only">{t("whatsNewModal.description")}</DialogDescription>
@@ -81,13 +78,11 @@ export function WhatsNewModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Its own deeper ground and a glow band: a moment presents instead of
-          asking. */}
       <DialogContent
         data-moment
         className={`${MOMENT_GROUND} ${MOMENT_SHEET} min-[561px]:h-auto min-[561px]:max-w-3xl`}
       >
-        {/* One scroll for band and notes; the close button stays put. */}
+        {/* One scroll for art and notes; the close button stays put. */}
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {entry ? (
             <ReleaseHeader key={`h-${entry.version}`} entry={entry} title={title} />
@@ -135,7 +130,6 @@ export function WhatsNewModal({
                 entry={entry}
                 installed={!notInstalled}
                 repoId={highlightRepoId(pathname)}
-                fresh={fresh && entry === fallback}
                 onNavigate={() => onOpenChange(false)}
               />
             )}
@@ -156,7 +150,7 @@ export function WhatsNewModal({
   );
 }
 
-/** The switcher to earlier releases, as quiet version chips. */
+/** The switcher to earlier releases, as quiet links. */
 function EarlierReleases({
   entries,
   onSelect,
@@ -166,15 +160,15 @@ function EarlierReleases({
 }) {
   const t = useTranslations("shell.whatsNewModal");
   return (
-    <nav aria-label={t("earlier")} className="space-y-3">
-      <p className={MOMENT_MICRO}>{t("earlier")}</p>
-      <ul className="flex flex-wrap gap-2">
+    <nav aria-label={t("earlier")} className="space-y-2">
+      <h4 className={MOMENT_HEADING}>{t("earlier")}</h4>
+      <ul className="flex flex-wrap gap-x-5">
         {entries.map((e) => (
           <li key={e.version}>
             <button
               type="button"
               onClick={() => onSelect(e.version)}
-              className="inline-flex h-11 items-center gap-2 rounded-lg border border-[var(--color-border-default)] px-3 font-mono text-xs tabular-nums text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-border-hover)] hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] min-[561px]:h-8"
+              className="inline-flex h-11 items-center gap-2 rounded-sm text-xs tabular-nums text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] min-[561px]:h-8"
             >
               {releaseName(e.version, t("nextRelease"))}
               {e.label && <span className="text-[var(--color-text-tertiary)]">{e.label}</span>}
