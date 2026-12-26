@@ -122,8 +122,8 @@ responding, and `/mcp` in the agent should list `repowise`.
 ### 4. First questions
 
 `init` ends by printing a first question built from your repository (under
-**Next**, after the restart line). Paste that, or ask in plain language. The
-agent picks the tool.
+**Next**, after the restart line). Paste that, it names the tool to call, or ask
+in plain language and the agent picks the tool.
 
 | Ask | Tool it reaches for |
 |---|---|
@@ -249,8 +249,9 @@ directly.
 6. **Verify.** `repowise doctor` checks that the MCP server starts (the `MCP
    server responds` row). MCP tools appear only after the host restarts, or
    after `/mcp` in Claude Code, so ask once for a restart of the hosts in
-   `restart_hosts`. Then call `get_answer` with the summary's `first_prompt`
-   (every client lists `get_answer`). Any answer means the setup works.
+   `restart_hosts`. Then do what the summary's `first_prompt` asks: it names the
+   tool, and what to use when the host does not list that tool. A reply from
+   the tool means the setup works.
 7. **Documentation from a model, never spend unasked.** Show the estimate
    first: `repowise generate --provider claude_cli --dry-run` for a signed-in
    CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate

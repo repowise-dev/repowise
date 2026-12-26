@@ -1,8 +1,10 @@
 """First questions to ask a newly connected agent, built from index facts.
 
-Each names Repowise, so the agent reaches for its tools, and names the repo
-or one of its files, so the first answer is about the user's own code. No
-model call: the facts are ones the index already holds. ``packages/ui``
+Each names the Repowise tool that answers it from the index, with a fallback
+for a host that is not listed that tool, and names the repo or one of its
+files, so the first answer is about the user's own code. None leads to
+``get_answer``, which has no written answer without a model. No model call:
+the facts are ones the index already holds. ``packages/ui``
 mirrors :data:`FIRST_PROMPTS` in ``onboarding/first-prompts.ts``, held equal
 by a parity test.
 """
@@ -13,28 +15,34 @@ from __future__ import annotations
 #: ``{title}`` a recorded decision's title, ``{repos}`` a workspace's repos.
 FIRST_PROMPTS: dict[str, str] = {
     "tour": (
-        "Use Repowise to give me a tour of {repo}: what it does, its main modules, "
-        "and where I should start reading."
+        "Call Repowise's get_overview (or get_context on the main folders) and give me a tour "
+        "of {repo}: what it does, its main modules, and where I should start reading."
     ),
     "hotspot": (
-        "Before I change {path}, use Repowise to tell me what depends on it, "
-        "who knows it best, and what tends to break with it."
+        "Before I change {path}, call Repowise's get_risk on it (or get_context with callers "
+        "and ownership) and tell me what depends on it, who knows it best, and what tends to "
+        "break with it."
     ),
     "worst": (
-        "Use Repowise to explain why {path} is the least healthy file in {repo}, "
-        "and how to improve it safely."
+        "Call Repowise's get_health on {path} (or run `repowise health --file` on it) and "
+        "tell me why it is the least healthy file in {repo}, and how to improve it safely."
     ),
-    "risky": "Use Repowise to find the riskiest files to change in {repo}, and tell me why.",
+    "risky": (
+        "Call Repowise's get_overview for the riskiest files in {repo}, then get_risk on the "
+        "first (or run `repowise health`), and tell me why it is risky to change."
+    ),
     "decision": (
-        'Use Repowise to explain the decision "{title}" in {repo}: why it was made '
+        "Call Repowise's get_why to explain the decision \"{title}\" in {repo}: why it was made "
         "and which code follows it."
     ),
     "unused": (
-        "Use Repowise to find code in {repo} that nothing calls any more and is safe to delete."
+        "Call Repowise's get_dead_code (or run `repowise dead-code`) to find code in {repo} "
+        "that nothing calls any more and is safe to delete."
     ),
     "workspace": (
-        "Use Repowise to show me how {repos} depend on each other: the contracts "
-        "between them and which changes ripple."
+        "Call Repowise's get_overview with repo=\"all\" (or run `repowise workspace "
+        "diagnostics`) and show me how {repos} depend on each other: the contracts between "
+        "them and which changes ripple."
     ),
 }
 
