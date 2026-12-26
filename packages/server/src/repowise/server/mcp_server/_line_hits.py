@@ -350,6 +350,14 @@ def _files_holding(
     return memo[key]
 
 
+def _utf8_pattern(needle: str) -> bytes | None:
+    """A lone surrogate has no UTF-8 representation. Skip byte filtering in that case."""
+    try:
+        return needle.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _git_files_holding(
     root: Path, needle: str, *, word: bool = False, globs: tuple[str, ...] = ()
 ) -> list[str] | None:
@@ -371,9 +379,12 @@ def _git_files_holding(
     if word:
         args += ["-w"]
     data = None
+    encoded = _utf8_pattern(needle)
+    if encoded is None:
+        return None
     if os.name == "nt" and not needle.isascii():
         # Windows argv cannot carry raw latin-1 bytes. Give git one pattern per line.
-        data = needle.encode("utf-8") + b"\n"
+        data = encoded + b"\n"
         with contextlib.suppress(UnicodeEncodeError):
             data += needle.encode("latin-1") + b"\n"
         args += ["-f", "-"]
@@ -595,7 +606,7 @@ def _scan_quoted(root: Path, inner: str) -> tuple[list[dict[str, Any]], list[str
     if not any(char.isspace() for char in inner):
         quoted = re.compile(r"([\"'`])" + re.escape(inner) + r"\1")
         definition = _definition_re(inner, False).search
-        rows, why = _scan(root, files, quoted, definition, inner.encode("utf-8"))
+        rows, why = _scan(root, files, quoted, definition, _utf8_pattern(inner))
         if rows:
             return rows, reasons + why
         # A reason (a file too large to read) stays with the fallback's.
@@ -874,7 +885,7 @@ def scan_literal(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Matching lines in *files*, definitions first, and why they may not be all."""
     pattern = re.compile(_word_bounded(needle) if word else re.escape(needle))
-    return _scan(root, files, pattern, _definition_re(needle, word).search, needle.encode("utf-8"))
+    return _scan(root, files, pattern, _definition_re(needle, word).search, _utf8_pattern(needle))
 
 
 #: Thai to Lao, Khmer, kana, Han and Hangul, as ranges of a character class.

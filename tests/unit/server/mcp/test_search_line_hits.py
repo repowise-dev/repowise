@@ -938,6 +938,13 @@ def test_a_non_ascii_needle_in_a_longer_word_is_not_a_word_match(scan_repo):
     assert _line_hits._files_holding(scan_repo, "\u00e9", word=True) == []
 
 
+def test_lone_surrogate_falls_back_to_a_python_scan(scan_repo):
+    needle = "\udc80"
+    assert _line_hits._git_files_holding(scan_repo, needle) is None
+    assert _line_hits._scan_files(scan_repo, needle) == _line_hits._scan_files(scan_repo, None)
+    assert _line_hits._scan_listed(scan_repo, needle, False) == ([], [])
+
+
 def test_non_ascii_patterns_preserve_word_and_glob_filters(scan_repo):
     guide = scan_repo / "docs" / "guide.md"
     for encoding in ("utf-8", "latin-1"):
