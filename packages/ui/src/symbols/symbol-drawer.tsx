@@ -14,6 +14,8 @@ interface SymbolDrawerProps {
   onClose: () => void;
   /** The optional graph/git feeds are streamed in by the wrapper. */
   metricsLoading?: boolean;
+  /** The callers request failed. */
+  callsFailed?: boolean | undefined;
   /** This symbol's own page: the sheet's main action. */
   pageHref?: string | undefined;
   /** Build an href to a sibling symbol page. */
@@ -28,6 +30,7 @@ export function SymbolDrawer({
   data,
   onClose,
   metricsLoading,
+  callsFailed,
   pageHref,
   symbolHref,
   fileHref,
@@ -70,6 +73,7 @@ export function SymbolDrawer({
           )}
           <SymbolDetailBody
             data={data}
+            callsFailed={callsFailed}
             {...(metricsLoading != null ? { metricsLoading } : {})}
             {...(symbolHref ? { symbolHref } : {})}
           />

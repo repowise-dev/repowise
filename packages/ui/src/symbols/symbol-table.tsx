@@ -56,7 +56,7 @@ export interface SymbolTableProps {
   drawer?: ReactNode;
 }
 
-/** Core reports a method as critical from this complexity; below it the figure stays plain. */
+/** Where code health calls a method critical, bar its allowance for flat dispatch. */
 const VERY_COMPLEX = 25;
 
 const HEAD_CELL =

@@ -93,7 +93,7 @@ export function ModuleHealthDetailView({
         <FileSection
           first
           title="Top hotspots"
-          description="Complex files that change often, the most active first."
+          description="Files that change often, the most active first."
         >
           {module.top_hotspots.length === 0 ? (
             <Empty>No hotspots in this module.</Empty>
