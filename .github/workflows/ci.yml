@@ -373,7 +373,7 @@ jobs:
           key: repowise-index-${{ github.sha }}-full
 
       # Artifacts of this public repository can be downloaded by anyone, so
-      # local credentials and session logs stay out (CI writes none today).
+      # local credentials, keys and session logs stay out.
       # Already zstd-compressed, so the upload stores it as is.
       - name: Pack the index with the per-test map
         id: pack
@@ -382,7 +382,8 @@ jobs:
         run: |
           tar --zstd -cf "$RUNNER_TEMP/repowise-index.tar.zst" \
             --exclude='.repowise/.env*' --exclude=.repowise/credentials.json \
-            --exclude=.repowise/tokens.yaml --exclude=.repowise/sessions \
+            --exclude=.repowise/tokens.yaml --exclude=.repowise/events.key \
+            --exclude=.repowise/sessions \
             --exclude='.repowise/*.jsonl' .repowise
 
       - name: Publish the index with the per-test map
