@@ -189,6 +189,8 @@ class _Walk:
     index: Any
     weight: Callable[[str], float]
     read: LineReader | None
+    # The path of the file the flow starts in.
+    home: tuple[str, ...]
     kept: dict[str, list[str]] = field(default_factory=dict)
     sites: dict[str, CallSite] = field(default_factory=dict)
     one_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -197,8 +199,6 @@ class _Walk:
     other_calls: dict[str, list[int]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     source: dict[str, list[str]] = field(default_factory=dict)
-    # The path of the file the flow starts in.
-    home: tuple[str, ...] = ()
 
     def _is_plumbing(self, node: str) -> bool:
         return is_plumbing(self.index.attrs(node), node, self.home)
@@ -369,7 +369,6 @@ class _Walk:
         return chosen
 
     def expand(self, root: str) -> None:
-        self.home = PurePosixPath(self.index.attrs(root).get("file_path") or "").parts
         self.kept[root] = []
         self.sites[root] = UNPLACED
         self.factor[root] = 1.0
@@ -425,7 +424,8 @@ def trace(
     in the order they run, so step N's caller is always an earlier step and the
     list reads like the code runs.
     """
-    walk = _Walk(index, weight, read)
+    home = PurePosixPath(index.attrs(root).get("file_path") or "").parts
+    walk = _Walk(index, weight, read, home)
     walk.expand(root)
     steps: list[FlowStep] = []
 
