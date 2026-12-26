@@ -87,6 +87,8 @@ describe("FilePath", () => {
       const over = createEvent.pointerOver(node);
       Object.defineProperty(over, "pointerType", { value: pointerType });
       fireEvent(node, over);
+      // Back from the copy button beside it: a second enter with no leave between.
+      fireEvent(node, over);
       expect(container.querySelector("[data-path] > span")).toBe(node);
       if (press) fireEvent.pointerDown(node);
       await act(async () => {

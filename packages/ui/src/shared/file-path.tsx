@@ -359,9 +359,10 @@ export function FilePath({
   const armOnHover = useCallback(
     (e: React.PointerEvent) => {
       if (e.pointerType === "touch") return;
+      cancelHover();
       hoverTimer.current = setTimeout(() => reveal(true), TOOLTIP_DELAY_MS);
     },
-    [reveal],
+    [cancelHover, reveal],
   );
   useEffect(() => cancelHover, [cancelHover]);
   const full = pathWithLine(path, line) + (symbol ? `::${symbol}` : "");
