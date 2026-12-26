@@ -74,9 +74,9 @@ BRANCH_DISCOUNT = {
 # Callees that present, log or hint rather than do the operation's work.
 # Matched against the first word of a name, a file's words and folders: generic words only.
 _PLUMBING = frozenset(
-    ["output", "outputs", "logger", "logging", "ui", "console", "print", "echo", "hint", "hints", "mascot", "progress", "spinner", "banner", "emoji", "width", "color", "colour", "telemetry", "tip", "tips", "display", "panel", "notice", "notices", "announce"]
+    ["output", "outputs", "ui", "console", "print", "echo", "hint", "hints", "progress", "banner", "emoji", "width", "color", "colour", "tip", "tips", "display", "panel", "notice", "notices", "announce"]
 )
-# These say it wherever they stand in a name: ``setup_logging``, ``get_logger``.
+# These say it wherever they stand in a name: ``setup_logging``, ``getLogger``.
 _PLUMBING_ANYWHERE = frozenset(["logger", "logging", "mascot", "spinner", "telemetry"])
 _TOKEN_SPLIT = re.compile(r"[_\W]+|(?<=[a-z])(?=[A-Z])")
 
@@ -141,7 +141,7 @@ def reached_by_calls(steps: Sequence[FlowStep]) -> set[int]:
 
 
 def _tokens(text: str) -> list[str]:
-    return [t for t in _TOKEN_SPLIT.split(text.lower()) if t]
+    return [t.lower() for t in _TOKEN_SPLIT.split(text) if t]
 
 
 def _discount(site: CallSite) -> float:
@@ -158,11 +158,10 @@ def is_plumbing(attrs: dict, node: str, home: Sequence[str] = ()) -> bool:
     name = attrs.get("name") or node.rsplit("::", 1)[-1]
     parts = PurePosixPath(attrs.get("file_path") or "").parts
     shared = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(parts, home, strict=False)))
-    named = _tokens(name)
-    words = {*named[:1], *_PLUMBING_ANYWHERE.intersection(named)}
+    words, anywhere = set(_tokens(name)[:1]), set(_tokens(name))
     if own := parts[shared:]:
         words.update(_tokens(PurePosixPath(own[-1]).stem), (folder.lower() for folder in own[:-1]))
-    return bool(words & _PLUMBING)
+    return bool(words & _PLUMBING or (words | anywhere) & _PLUMBING_ANYWHERE)
 
 
 def _overload(node: str) -> str:

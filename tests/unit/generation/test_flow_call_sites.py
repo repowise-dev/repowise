@@ -131,6 +131,23 @@ def test_the_block_around_a_call_names_how_it_runs(source, context):
     assert _context(source) == context
 
 
+def test_an_escaped_backtick_ends_a_string_in_go_only():
+    script = "function run() {\n  if (ok) {\n    q(`Use \\`sql\\`\nselect 1\n`);\n    work();\n  }\n}"
+    assert _context(script) == "conditional"
+    go = """
+func run() {
+	if ok {
+		p(`\\`)
+		q(`
+select 1
+`)
+		work()
+	}
+}"""
+    lines = source_lines("go", go.strip().split("\n"))
+    assert call_context(lines, 7, 1, 2) == "conditional"
+
+
 def test_a_method_given_by_name_runs_as_the_callback():
     assert _context("void run() {\n  items.forEach(this::work);\n}", "work)") == "loop"
     assert _context("function run() {\n  load().catch(work);\n}", "work)") == "handler"

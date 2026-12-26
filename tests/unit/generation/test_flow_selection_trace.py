@@ -247,6 +247,8 @@ def test_a_name_presents_by_its_first_word_only():
         "_echo_line",
         "store_print_job",
         "_setup_logging",
+        "setupLogging",
+        "printSummary",
     ]
     kept = _kept("app/run.py::run", *(f"app/m{i}.py::{name}" for i, name in enumerate(names)))
     assert kept == {"validate_hex_color", "store_print_job"}

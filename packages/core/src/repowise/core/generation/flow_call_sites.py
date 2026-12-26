@@ -19,6 +19,8 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from repowise.core.ingestion.languages.families import calling_family
+
 #: How a call runs, the most direct first: the order one of several calls is picked by.
 CONTEXTS = ("always", "loop", "conditional", "handler", "cleanup", "early_exit", "with")
 
@@ -267,8 +269,14 @@ def _same_line(text: str, col: int) -> str | None:
 _SLASHES_COMPUTE = frozenset({"python", "perl", "julia", "lua", "luau"})
 
 
+_ESCAPED = re.compile(r"\\[\\`]")
+
+
 def source_lines(language: str | None, lines: list[str]) -> list[str]:
-    """*lines* as the readers here take them: ``//`` always starts a comment."""
+    """*lines* as the readers here take them: ``//`` always starts a comment, a backtick is a mark."""
+    # Only here does a backslash keep a backtick inside its string: Go's raw strings end there.
+    if language and calling_family(language) == "typescript":
+        return [_ESCAPED.sub("  ", t) for t in lines]
     return [t.replace("//", "/ ") for t in lines] if language in _SLASHES_COMPUTE else lines
 
 
