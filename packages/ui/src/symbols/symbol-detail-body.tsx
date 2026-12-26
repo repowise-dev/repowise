@@ -24,10 +24,10 @@ export interface SymbolDetailBodyProps {
   data: SymbolDetailData;
   /** Build an href to a sibling symbol page. */
   symbolHref?: (symbolId: string) => string;
-  /** Build an href to the parent file page. */
-  fileHref?: (filePath: string) => string;
   /** Opens what a change to this file reaches; wired by the host. */
   onOpenBlastRadius?: () => void;
+  /** The callers request failed: say so rather than "none found". */
+  callsFailed?: boolean | undefined;
   /** Loading flag for the optional graph/git feeds (the sheet streams them in). */
   metricsLoading?: boolean;
   className?: string;
@@ -78,22 +78,13 @@ function symbolStats(data: SymbolDetailData): RibbonStat[] {
   return stats;
 }
 
-function fileFact(data: SymbolDetailData, fileHref: SymbolDetailBodyProps["fileHref"]): Fact | null {
-  if (!fileHref) return null;
-  const path = data.identity.file_path;
-  const score = data.file_context?.health_score;
+function fileHealthFact(score: number | null | undefined): Fact | null {
+  if (score == null) return null;
   return {
-    label: "File",
+    label: "Code health of the file",
     value: (
       <>
-        <a href={fileHref(path)}>
-          <FilePath path={path} mode="full" accent />
-        </a>
-        {score != null && (
-          <span className="ml-2 whitespace-nowrap text-[var(--color-text-tertiary)]">
-            code health <span className={scoreTextColor(score)}>{formatScore(score)}</span> out of 10
-          </span>
-        )}
+        <span className={scoreTextColor(score)}>{formatScore(score)}</span> out of 10
       </>
     ),
   };
@@ -193,6 +184,7 @@ function HeritageSection({ heritage }: { heritage: SymbolDetailData["heritage"] 
   );
 }
 
+/** Ranked by a weight that favours recent commits, so no figure: it is not a commit count. */
 function CoChangesSection({ data }: { data: SymbolDetailData }) {
   const pairs = data.co_changes ?? [];
   if (pairs.length === 0) return null;
@@ -200,11 +192,8 @@ function CoChangesSection({ data }: { data: SymbolDetailData }) {
     <DetailSection title="Files that change with this one">
       <FoldedList>
         {pairs.map((p) => (
-          <li key={p.file_path} className="flex items-baseline justify-between gap-4 py-2 text-xs">
+          <li key={p.file_path} className="py-2 text-xs">
             <FilePath path={p.file_path} mode="full" />
-            <span className="shrink-0 tabular-nums text-[var(--color-text-tertiary)]">
-              {plural(Math.round(p.co_change_count), "time")}
-            </span>
           </li>
         ))}
       </FoldedList>
@@ -224,6 +213,7 @@ function DeadCodeSection({ findings }: { findings: SymbolDetailData["dead_code"]
             <span>
               {f.reason}
               {f.lines != null && ` (${plural(f.lines, "line")})`}
+              {f.safe_to_delete && ", safe to delete"}
             </span>
           </li>
         ))}
@@ -256,8 +246,8 @@ function DecisionsSection({ decisions }: { decisions: SymbolDetailData["governin
 export function SymbolDetailBody({
   data,
   symbolHref,
-  fileHref,
   onOpenBlastRadius,
+  callsFailed,
   metricsLoading,
   className,
 }: SymbolDetailBodyProps) {
@@ -287,6 +277,10 @@ export function SymbolDetailBody({
           <p role="status" className="text-xs text-[var(--color-text-tertiary)]">
             Loading calls…
           </p>
+        ) : callsFailed ? (
+          <p role="alert" className="text-xs text-[var(--color-text-secondary)]">
+            Could not load what calls this. Try again in a moment.
+          </p>
         ) : (
           <SymbolCallGraph
             callers={graph.callers}
@@ -302,7 +296,7 @@ export function SymbolDetailBody({
 
       <FactList
         facts={[
-          fileFact(data, fileHref),
+          fileHealthFact(data.file_context?.health_score),
           ...ownerFacts(data),
           fileActivityFact(data.git),
           ...graphFacts(graph),

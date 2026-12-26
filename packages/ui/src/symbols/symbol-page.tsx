@@ -2,6 +2,7 @@
 
 import { fileEntityPath, symbolEntityPath } from "../shared/entity/routes";
 import { EntityHeader } from "../shared/entity";
+import { FilePath } from "../shared/file-path";
 import type { BreadcrumbSegment } from "../shared/breadcrumb";
 import type {
   SymbolDetailData,
@@ -116,9 +117,12 @@ export function SymbolPage({
         <p className="text-xs text-[var(--color-text-secondary)]">
           {symbolWords({ ...s, fix_count: data.fix_count, fix_last_at: data.fix_last_at })}
         </p>
+        <a href={fileEntityPath(prefix, s.file_path)} className="block text-xs">
+          <FilePath path={s.file_path} line={s.start_line} mode="full" accent />
+        </a>
         {!s.docstring?.trim() && (
           <p className="text-sm text-[var(--color-text-secondary)]">
-            {`An undocumented ${s.kind.replace(/_/g, " ")} in ${s.file_path.split("/").pop()}, line ${s.start_line}.`}
+            {`This ${s.kind.replace(/_/g, " ")} has no docstring yet.`}
           </p>
         )}
       </div>
@@ -126,7 +130,6 @@ export function SymbolPage({
       <SymbolDetailBody
         data={normalizeSymbolDetailResponse(data)}
         symbolHref={(symId) => symbolEntityPath(prefix, symId)}
-        fileHref={(p) => fileEntityPath(prefix, p)}
         {...(onOpenBlastRadius ? { onOpenBlastRadius } : {})}
       />
     </div>
