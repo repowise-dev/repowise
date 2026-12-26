@@ -107,6 +107,11 @@ _PARENT_KINDS = frozenset(
 )
 
 
+def is_shared_type(sym: Symbol) -> bool:
+    """Whether another file can name *sym* as a parent: a type no function body holds."""
+    return sym.kind in _PARENT_KINDS and not is_local_definition(sym)
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedHeritage:
     """A heritage relation resolved to concrete symbol IDs."""
@@ -218,9 +223,7 @@ class HeritageResolver:
             local: list[Symbol] = []
 
             for sym in parsed.symbols:
-                if sym.kind in _PARENT_KINDS and is_local_definition(sym):
-                    local.append(sym)
-                elif sym.kind in _PARENT_KINDS:
+                if is_shared_type(sym):
                     # Distinct ids, not repeat sightings: a type and the `impl`
                     # block on it are two symbols under one name and one id.
                     prior = file_types.get(sym.name)
@@ -228,6 +231,8 @@ class HeritageResolver:
                         ambiguous.add(sym.name)
                     file_types[sym.name] = sym.id
                     self._global_types[sym.name].append(sym.id)
+                elif sym.kind in _PARENT_KINDS:
+                    local.append(sym)
 
             self._file_types[path] = file_types
             if local:

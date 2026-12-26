@@ -10,6 +10,7 @@ import json
 import pytest
 from sqlalchemy import select, update
 
+from repowise.core.analysis.health.marks import is_detected
 from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.persistence.crud import (
     replace_governance_findings,
@@ -162,6 +163,23 @@ async def test_a_triaged_governance_row_only_forces_a_rewrite_when_it_reopens(
     # The hotspot cooled: its triaged row waits, an open one goes.
     await replace_governance_findings(async_session, repo.id, [_gov_finding("src/y.py")])
     assert ("src/x.py" in await rows()) == (status == "acknowledged")
+
+
+async def test_a_gone_triaged_governance_row_is_noted_once(async_session):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-gone")
+    both = [_gov_finding("src/x.py"), _gov_finding("src/y.py")]
+    await replace_governance_findings(async_session, repo.id, both)
+    await async_session.execute(update(HealthFinding).values(status="acknowledged"))
+
+    async def detected() -> dict[str, bool]:
+        rows = (await async_session.execute(select(HealthFinding))).scalars()
+        return {row.file_path: is_detected(row) for row in rows}
+
+    for _ in range(2):
+        await replace_governance_findings(async_session, repo.id, both[1:])
+        assert await detected() == {"src/x.py": False, "src/y.py": True}
+    await replace_governance_findings(async_session, repo.id, both)
+    assert await detected() == {"src/x.py": True, "src/y.py": True}
 
 
 # ---------------------------------------------------------------------------

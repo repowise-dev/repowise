@@ -10,11 +10,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.generation.context.contexts import ModulePageContext
 from repowise.core.generation.context.graph_intelligence import build_symbol_index
 from repowise.core.generation.context.module_facts import (
+    _test_names,
     build_module_facts,
+    connections_markdown,
+    files_not_read,
     git_activity,
     importing_tests,
     module_base,
@@ -106,14 +110,44 @@ def test_parts_with_pages_of_their_own_are_the_parts_drawn():
     assert facts["child_pages"] == ctx.child_pages
 
 
+def _function(name, *marks):
+    return SimpleNamespace(name=name, kind="function", decorators=list(marks))
+
+
 def test_tests_that_import_the_module_are_listed_with_their_names():
     parsed = {"tests/test_shop.py": SimpleNamespace(symbols=[
-        SimpleNamespace(name="test_places_an_order"), SimpleNamespace(name="helper"),
+        _function("test_places_an_order"), _function("helper"),
     ])}
     assert importing_tests(_graph(), _FILES, parsed) == [
         {"file": "tests/test_shop.py", "tests": ["test_places_an_order"]}
     ]
     assert importing_tests(_graph(), ["src/shop/stock/reserve.py"], parsed) == []
+
+
+def test_annotated_tests_are_named_and_unknown_ones_said_to_be_unknown():
+    path = "tests/test_shop.py"
+    java = [_function("setUp", "@BeforeEach"), *(_function(f"lists{n}", "@Test") for n in range(6))]
+    (row,) = importing_tests(_graph(), _FILES, {path: SimpleNamespace(symbols=java)})
+    assert row == {"file": path, "tests": ["lists0", "lists1", "lists2", "lists3"], "more_tests": 2}
+    (row,) = importing_tests(_graph(), _FILES, {})
+    assert row == {"file": path, "tests": "names not known"}
+
+
+@pytest.mark.parametrize("mark", ["@Test", "@org.junit.Test", "[Fact]", "[DataTestMethod]", "#[tokio::test(flavor = 1)]"])
+def test_a_test_mark_names_the_test_beside_a_test_class(mark):
+    symbols = [
+        SimpleNamespace(name="TestBilling", kind="class", decorators=[]),
+        _function("rejects", mark),
+        _function("testAccepts"),
+    ]
+    assert _test_names(symbols) == ["rejects", "testAccepts"]
+
+
+@pytest.mark.parametrize(
+    "mark", ["@pytest.fixture", "#[cfg(test)]", "@BeforeTest", "@AfterTest", "@unittest.skip", "@Contest"]
+)
+def test_other_marks_do_not_make_a_test(mark):
+    assert _test_names([_function("setup", mark)]) == []
 
 
 def test_change_history_names_where_changes_and_fixes_cluster():
@@ -255,3 +289,46 @@ def test_the_facts_are_identical_under_any_hash_seed():
         for seed in ("1", "2", "3")
     }
     assert len(outputs) == 1
+
+
+def test_cut_lists_say_how_many_they_leave_out():
+    files = [f"src/shop/p{n}/core.py" for n in range(8)]
+    g = nx.DiGraph()
+    for a in files:
+        for b in files:
+            if a != b:
+                g.add_edge(a, b, edge_type="imports", imported_names=[f"n{k}" for k in range(6)])
+    for n in range(9):
+        g.add_edge(files[0], f"lib/l{n}/x.py", edge_type="imports", imported_names=[])
+        g.add_edge(f"tests/test_{n}.py", files[0], edge_type="imports", imported_names=[])
+        g.nodes[f"tests/test_{n}.py"]["is_test"] = True
+    ctx = _ctx(files)
+    ctx.tests = importing_tests(g, files, {})
+    facts = build_module_facts(ctx, [], g)
+
+    assert len(facts["imports_between_parts"]) == 12
+    assert facts["imports_between_parts_not_shown"] == 8 * 7 - 12
+    assert facts["imports_between_parts"][0]["more_names"] == 2
+    assert facts["depends_on_not_shown"] == 3
+    assert facts["tests_not_shown"] == 1
+    assert "used_by_not_shown" not in facts
+    assert connections_markdown(facts).endswith("and 3 more")
+
+
+def test_files_indexing_left_out_are_listed(tmp_path):
+    report = tmp_path / ".repowise" / "skipped_files.txt"
+    report.parent.mkdir()
+    report.write_text(
+        "# header\n"
+        "web/assets/main.js\t1,897 KB\tminified\n"
+        + "".join(f"web/gen/g{n}.ts\t\tgenerated\n" for n in range(7)),
+        encoding="utf-8",
+    )
+    assert files_not_read(tmp_path, ["web/assets/a.ts"]) == (
+        [{"file": "web/assets/main.js", "size": "1,897 KB", "reason": "minified"}],
+        0,
+    )
+    rows, more = files_not_read(tmp_path, ["web/gen/a.ts"])
+    assert (len(rows), more) == (5, 2)
+    assert files_not_read(tmp_path, ["other/a.ts", "main.py"]) == ([], 0)
+    assert files_not_read(None, ["web/assets/a.ts"]) == ([], 0)
