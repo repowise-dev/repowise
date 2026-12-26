@@ -222,6 +222,76 @@ def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
     assert "PlainDecorated.cs" in flagged
 
 
+def test_com_visible_true_holds_a_class_wherever_it_sits_in_an_attribute_list(
+    tmp_path: Path,
+) -> None:
+    guid = '[Guid("8A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D")]'
+    files = {
+        "Shell.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "OverlayIcon.cs": f"[ComVisible(true)]\n{guid}\npublic class OverlayIcon {{ }}\n",
+        "Qualified.cs": (
+            "[System.Runtime.InteropServices.ComVisibleAttribute(true)]\npublic class Qualified { }\n"
+        ),
+        "ShortQualified.cs": (
+            "[global::System.Runtime.InteropServices.ComVisible(true)]\n"
+            "public class ShortQualified { }\n"
+        ),
+        "FirstInList.cs": (
+            '[ComVisible(true), Guid("1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D")]\n'
+            "public class FirstInList { }\n"
+        ),
+        "LastInList.cs": (
+            '[Guid("2A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class LastInList { }\n"
+        ),
+        "SplitList.cs": (
+            '[\n    Guid("3A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"),\n    ComVisible( true )\n]\n'
+            "public class SplitList { }\n"
+        ),
+        "TypeTarget.cs": "[type: ComVisible(visibility: true)]\npublic class TypeTarget { }\n",
+        "Hidden.cs": f"[ComVisible(false)]\n{guid}\npublic class Hidden {{ }}\n",
+        "HiddenInList.cs": (
+            '[Guid("4A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(false)]\n'
+            "public class HiddenInList { }\n"
+        ),
+        "GuidOnly.cs": f"{guid}\npublic class GuidOnly {{ }}\n",
+        "LookAlike.cs": "[MyComVisible(true)]\npublic class LookAlike { }\n",
+        # A target other than type: applies to the whole list, never to the type.
+        "PropTarget.cs": (
+            '[property: DisplayName("X"), ComVisible(true)]\npublic record PropTarget(int X);\n'
+        ),
+        # Assembly-level files stay reachable; the public class is still an unused export.
+        "AsmList.cs": (
+            '[assembly: Guid("5A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class AsmList { }\n"
+        ),
+        "ModList.cs": (
+            '[module: Guid("6A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class ModList { }\n"
+        ),
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    held = {
+        "OverlayIcon.cs",
+        "Qualified.cs",
+        "ShortQualified.cs",
+        "FirstInList.cs",
+        "LastInList.cs",
+        "SplitList.cs",
+        "TypeTarget.cs",
+    }
+    assert flagged.isdisjoint(held), flagged & held
+    assert {
+        "Hidden.cs",
+        "HiddenInList.cs",
+        "GuidOnly.cs",
+        "LookAlike.cs",
+        "PropTarget.cs",
+        "AsmList.cs",
+        "ModList.cs",
+    } <= flagged, flagged
+
+
 #: A repository's own type finder, the library assembly scans and Razor's
 #: ``@addTagHelper``: shapes from nopCommerce, plus the controls.
 _HOST_FILES = {
