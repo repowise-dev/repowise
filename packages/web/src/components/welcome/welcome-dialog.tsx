@@ -49,7 +49,8 @@ export interface WelcomeDialogProps {
   fileCount: number;
   years: number | null;
   lenses: WelcomeLens[];
-  setup: SetupResponse | null;
+  /** Undefined while it loads; null when it could not be read. */
+  setup: SetupResponse | null | undefined;
   /** Index facts the first prompts name. */
   promptFacts: FirstPromptFacts;
   /** The step it opens on; the agent step when the first index's "connect your agent" opened it. */
@@ -112,7 +113,7 @@ export function WelcomeDialog(props: WelcomeDialogProps) {
   });
   const setup = live ?? props.setup;
   useEffect(() => {
-    setPolling(open && step === "agent" && waitingForFirstCall(setup));
+    setPolling(open && step === "agent" && waitingForFirstCall(setup ?? null));
   }, [open, step, setup]);
 
   return (
@@ -142,7 +143,7 @@ export function WelcomeDialog(props: WelcomeDialogProps) {
               <DialogDescription
                 className={`${MOMENT_BODY} mt-2 max-w-[56ch] text-[var(--color-text-secondary)] [text-wrap:pretty]`}
               >
-                <StepLede step={step} fileCount={props.fileCount} years={props.years} setup={setup} />
+                <StepLede step={step} fileCount={props.fileCount} years={props.years} setup={setup ?? null} />
               </DialogDescription>
             </div>
           </MomentBand>
@@ -156,7 +157,7 @@ export function WelcomeDialog(props: WelcomeDialogProps) {
               <WelcomeStepAsk
                 repoId={repoId}
                 repoName={props.repoName}
-                setup={setup}
+                setup={setup ?? null}
                 promptFacts={props.promptFacts}
               />
             )}
