@@ -29,6 +29,8 @@ def _printed(renderable: object, *, terminal: bool = False, **options: object) -
         ("  [cyan]  modified[/cyan]  app/[locale]/[[...slug]]/x.ts", "    modified  app/[locale]/[[...slug]]/x.ts"),
         # An unopened closing tag stops rich.
         ("[red]Skipped: no such key [/etc/app][/red]", "Skipped: no such key [/etc/app]"),
+        ("Skipped: no such key [/red]", "Skipped: no such key [/red]"),
+        (r"\\\\[id]", r"\\\\[id]"),
         (f"[dim]{escape('app/[id]/page.tsx')}[/dim]", "app/[id]/page.tsx"),
         ("[bold red]stop[/]", "stop"),
         ("see [link=https://example.com]the docs[/link]", "see the docs"),

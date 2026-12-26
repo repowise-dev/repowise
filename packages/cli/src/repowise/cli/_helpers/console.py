@@ -10,7 +10,7 @@ from typing import Any
 
 import click
 from rich.console import Console
-from rich.errors import MissingStyle
+from rich.errors import MarkupError, MissingStyle
 from rich.markup import RE_TAGS
 
 from repowise.cli.output import resolve_console_width
@@ -38,11 +38,16 @@ class _CliConsole(Console):
         """*text* with only its style tags read as markup.
 
         Rich drops a tag that names no style, which cuts the folder out of
-        ``app/[id]/page.tsx``, and stops at an unopened ``[/id]``.
+        ``app/[id]/page.tsx``, and stops at an unopened ``[/id]``. Text whose
+        style tags do not pair is shown as it is.
         """
-        if markup or (markup is None and self._markup):
-            text = RE_TAGS.sub(self._literal_unless_style, text)
-        return super().render_str(text, markup=markup, **options)
+        if not (markup or (markup is None and self._markup)):
+            return super().render_str(text, markup=markup, **options)
+        try:
+            literal = RE_TAGS.sub(self._literal_unless_style, text)
+            return super().render_str(literal, markup=markup, **options)
+        except MarkupError:
+            return super().render_str(text, markup=False, **options)
 
     def _literal_unless_style(self, found: re.Match[str]) -> str:
         whole, backslashes, tag = found.groups()
@@ -52,7 +57,7 @@ class _CliConsole(Console):
         try:
             self.get_style(tag.removeprefix("/"))
         except MissingStyle:
-            return f"{backslashes}\\[{tag}]"
+            return f"{backslashes * 2}\\[{tag}]"
         return whole
 
 
