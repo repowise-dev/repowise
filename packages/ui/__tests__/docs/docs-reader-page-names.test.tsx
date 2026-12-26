@@ -50,6 +50,10 @@ describe("page names in bold", () => {
     expect(length).toBe(5);
   });
 
+  it("are not a link inside a link", () => {
+    expect(namesIn(page("repo_overview:r", "Overview", { content: "Not anything else: [**Getting Started**](https://example.com)." }))).toEqual([]);
+  });
+
   it("stay plain in the repository's own documents", () => {
     expect(namesIn(page("document_section:d", "Readme", { content }))).toEqual([]);
   });

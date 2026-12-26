@@ -325,7 +325,7 @@ function buildComponents(
   ),
   strong: ({ node, children }) => {
     const name = extractText(children).trim();
-    const linked = node?.properties.dataRepeated ? null : resolve?.name(name);
+    const linked = node?.properties.dataPlain ? null : resolve?.name(name);
     return (
       <strong className="font-semibold text-[var(--color-text-primary)]">
         {linked ? (
@@ -345,7 +345,7 @@ function buildComponents(
   };
 }
 
-/** The part of a parsed page that `markRepeatedNames` reads. */
+/** The part of a parsed page that `markPlainNames` reads. */
 interface TextNode {
   type: string;
   tagName?: string;
@@ -355,22 +355,22 @@ interface TextNode {
 }
 
 /**
- * Marks a bold name that its section has already said, so running text links a
- * page once. Lists and tables are looked up, not read through: each name there
- * keeps its link.
+ * Marks the bold names that get no link: one that already sits in a link, and
+ * one that its section has said before, so running text links a page once.
+ * Lists and tables are looked up, not read through: each name there keeps its link.
  */
-function markRepeatedNames() {
+function markPlainNames() {
   return (tree: TextNode) => {
     let said = new Set<string>();
     const textOf = (node: TextNode): string => node.value ?? (node.children ?? []).map(textOf).join("");
-    const visit = (node: TextNode, prose: boolean) => {
+    const visit = (node: TextNode, prose: boolean, linked = false) => {
       if (node.tagName === "strong") {
         const name = textOf(node).trim();
-        if (prose && said.has(name)) node.properties = { ...node.properties, dataRepeated: true };
+        if (linked || (prose && said.has(name))) node.properties = { ...node.properties, dataPlain: true };
         said.add(name);
         return;
       }
-      for (const child of node.children ?? []) visit(child, prose);
+      for (const child of node.children ?? []) visit(child, prose, linked || node.tagName === "a");
     };
     for (const block of tree.children ?? []) {
       if (/^h[1-6]$/.test(block.tagName ?? "")) said = new Set();
@@ -379,7 +379,7 @@ function markRepeatedNames() {
   };
 }
 
-const REHYPE_PLUGINS = [markRepeatedNames];
+const REHYPE_PLUGINS = [markPlainNames];
 
 function extractText(node: unknown): string {
   if (typeof node === "string") return node;
