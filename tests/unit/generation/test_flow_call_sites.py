@@ -44,6 +44,12 @@ def _context(source: str, call: str = "work(") -> str:
         ("function run() {\n  return q(`\n    select\n      ${work(x)},\n    from t\n  `);\n}", "always"),
         ("function run() {\n  if (ok) {\n    q(`\n  select\n    ${work(x)}\n  `);\n  }\n}", "conditional"),
         ("function run() {\n  if (ok) q(`\n    select ${\n    work(x)}\n  `);\n}", "conditional"),
+        # A string above the call has an indent of its own.
+        ('def run():\n    if ok:\n        q = """\nselect *\nfor x\n"""\n        work(q)', "conditional"),
+        ('def run():\n    for x in y:\n        q("""\na\n""", """\nb\n""")\n        work()', "loop"),
+        ('def run():\n    q = """\n  if x:\n    a\n"""\n    work()', "always"),
+        ("func run() {\n\tif ok {\n\t\tq(`\nselect\n`)\n\t\twork()\n\t}\n}", "conditional"),
+        ('def run():\n    if f("""\na\n"""):\n        work()', "conditional"),
         ("fn run() {\n    let x = match m { Mode::A => work(), _ => 0 };\n}", "conditional"),
         ("int run() {\n    return switch (m) { case A -> work(); default -> 0; };\n}", "conditional"),
         ("int Run()\n{\n    return m switch { Mode.A => work(), _ => 0 };\n}", "conditional"),

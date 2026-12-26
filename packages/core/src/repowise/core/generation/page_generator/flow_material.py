@@ -244,7 +244,7 @@ def _phrases(plan: FlowPlan) -> tuple[list[str], list[str]]:
         return [public, f"`{public}`"], [last]
     if "." in public:
         return [public, f".{last}("], [last]
-    return [public], [last]
+    return list(plan.names) or [public], [last]
 
 
 def _section_score(sec: DocSection, phrases: list[str], heading_words: list[str]) -> float:

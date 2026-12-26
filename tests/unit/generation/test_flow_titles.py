@@ -7,7 +7,7 @@ import pytest
 
 from repowise.core.entries.model import CLI, FUNCTION, ROUTE, Entry
 from repowise.core.generation.flow_pages import FlowStep
-from repowise.core.generation.flow_titles import flow_titles, in_markdown
+from repowise.core.generation.flow_titles import flow_titles, in_markdown, joined_route
 
 
 def _titles(*flows: tuple[str, str, str, str, str]) -> list[str]:
@@ -50,6 +50,20 @@ def _title(name: str, doc: str = "") -> str:
 )
 def test_a_title_says_what_is_done_or_where(name: str, doc: str, title: str) -> None:
     assert _title(name, doc) == title
+
+
+@pytest.mark.parametrize(
+    ("names", "joined"),
+    [
+        (["GET /orders"], "GET /orders"),
+        (["GET /orders", "POST /orders"], "GET or POST /orders"),
+        (["GET /orders", "POST /orders", "PUT /orders"], "GET, POST or PUT /orders"),
+        # Registered for every method as well.
+        (["/orders", "POST /orders"], "/orders"),
+    ],
+)
+def test_a_route_is_named_with_every_method_it_serves(names: list[str], joined: str) -> None:
+    assert joined_route(names) == joined
 
 
 def test_a_declared_entry_keeps_the_name_a_person_types() -> None:

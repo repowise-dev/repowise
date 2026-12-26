@@ -317,26 +317,40 @@ def _place_call(
     return line, None
 
 
-def _string_start(lines: list[str], line: int, def_line: int) -> tuple[int, int] | None:
-    """Line and column where the string around *line* opens: words of a query are not blocks."""
-    quote, opened = "", (0, 0)
+def _folded(
+    lines: list[str], line: int, def_line: int
+) -> tuple[list[str], tuple[int, int] | None]:
+    """*lines* with each multi-line string above *line* folded into the line it opens on,
+    and the line and column where the one around *line* opens.
+
+    The text of a string has an indent of its own, and its words are not blocks.
+    """
+    if not any(mark in t for t in lines[def_line - 1 : line - 1] for mark in _MULTILINE_QUOTES):
+        return lines, None
+    out, quote, home, column = list(lines), "", 0, 0
     for number in range(def_line, line):
         text, at = lines[number - 1], 0
-        if not any(mark in text for mark in _MULTILINE_QUOTES):
-            continue
-        while True:
-            if quote:
-                close = text.find(quote, at)
-                if close < 0:
-                    break
-                quote, at = "", close + len(quote)
-            token = _TOKEN.search(text, at)
-            if token is None:
-                break
+        if quote:
+            out[number - 1] = ""
+            close = text.find(quote)
+            if close < 0:
+                continue
+            at = len(out[home - 1])
+            out[home - 1] += text[close + len(quote) :]
+        else:
+            home = number
+        quote = ""
+        while token := _TOKEN.search(out[home - 1], at):
             at = token.end()
-            if token.group() in _MULTILINE_QUOTES:
-                quote, opened = token.group(), (number, token.start())
-    return opened if quote else None
+            if token.group() not in _MULTILINE_QUOTES:
+                continue
+            close = out[home - 1].find(token.group(), at)
+            if close < 0:
+                quote, column = token.group(), token.start()
+                out[home - 1] = out[home - 1][:column] + '""'
+                break
+            at = close + len(token.group())
+    return out, (home, column) if quote else None
 
 
 def call_end(lines: list[str], line: int, start: re.Match[str] | None) -> tuple[int, int]:
@@ -370,7 +384,8 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     """How the call on *line* runs: one of :data:`CONTEXTS`."""
     if not line or line > len(lines):
         return "always"
-    if opened := _string_start(lines, line, def_line or 1):
+    lines, opened = _folded(lines, line, def_line or 1)
+    if opened:
         line, col = opened
     text = lines[line - 1]
     if _WITH.match(text):
@@ -436,7 +451,8 @@ def call_site(
         context = call_context(lines, line, def_line, col)
         end = call_end(lines, at, start)
         cleanup = context == "cleanup"
-        held = _deferred_by(lines, line, def_line or 1, col, end) if cleanup else []
+        above = _folded(lines, line, def_line or 1)[0] if cleanup else lines
+        held = _deferred_by(above, line, def_line or 1, col, end) if cleanup else []
         # The last ``defer`` runs first, and its body in order.
         order = (*(part for defer in reversed(held) for part in (1, -defer)), 0, *end)
         if not held and context == "cleanup" and re.match(r"\s*defer\b", lines[line - 1]):
