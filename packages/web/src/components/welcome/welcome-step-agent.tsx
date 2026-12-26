@@ -247,7 +247,7 @@ function RowAction({
     if (!callsKnown) return null;
     return (
       <span className="shrink-0 pl-3.5 text-xs text-[var(--color-text-tertiary)] min-[561px]:pl-0">
-        {firstCallAt ? t("firstCall", { when: format.relativeTime(new Date(firstCallAt)) }) : t("waiting")}
+        {firstCallAt ? t("firstCall", { when: format.relativeTime(new Date(firstCallAt), new Date()) }) : t("waiting")}
       </span>
     );
   }

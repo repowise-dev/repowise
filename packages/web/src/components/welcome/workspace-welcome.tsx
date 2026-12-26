@@ -374,7 +374,7 @@ function WorkspaceAgent({
                 {r.alias}
               </span>
               <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">
-                {r.first_call_at ? t("firstCall", { when: format.relativeTime(new Date(r.first_call_at)) }) : t("waiting")}
+                {r.first_call_at ? t("firstCall", { when: format.relativeTime(new Date(r.first_call_at), new Date()) }) : t("waiting")}
               </span>
             </li>
           ))}
