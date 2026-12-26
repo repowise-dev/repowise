@@ -172,11 +172,8 @@ def run_partial_analysis(
                 coverage_map=coverage_map,
             )
             if _health_scope:
-                _hcfg = HealthConfig.load(repo_path)
-                _analyzer_config = (
-                    _hcfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
-                    if _hcfg.has_overrides()
-                    else None
+                _analyzer_config = HealthConfig.analyzer_config(
+                    repo_path, [pf.file_info.path for pf in parsed_files]
                 )
                 _stored = None
                 # Without the stored git rows no file would read as a hotspot.

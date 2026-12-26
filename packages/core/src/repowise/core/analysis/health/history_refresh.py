@@ -105,7 +105,7 @@ def refresh_history(
     git_meta_by_path: dict[str, dict],
     languages: dict[str, str],
     repo_active_contributors_90d: int | None = None,
-    severity_overrides: dict[str, Severity] | None = None,
+    config: dict | None = None,
 ) -> list[RefreshedFile]:
     """Re-run the git-only markers over *metrics* and rescore each file.
 
@@ -114,7 +114,13 @@ def refresh_history(
     set then goes back through the shared scorer rather than having the
     organizational total patched in place: that category is capped across all
     of its markers at once, refreshed and kept alike.
+
+    *config* is the analyzer config a full index scores under, so a marker it
+    switches off or relabels is treated the same here.
     """
+    from .file_evaluator import _RunConfig  # it imports this module
+
+    run = _RunConfig.read(config)
     detectors = [b for b in registered_biomarkers() if b.name in REFRESHABLE_MARKERS]
     out: list[RefreshedFile] = []
 
@@ -136,13 +142,16 @@ def refresh_history(
             repo_active_contributors_90d=repo_active_contributors_90d,
         )
 
+        disabled = run.file_disabled(path)
         fresh: list[BiomarkerResult] = []
         for detector in detectors:
+            if detector.name in disabled:
+                continue
             try:
                 fresh.extend(detector.detect(ctx))
             except Exception:
                 continue
-        fresh = remap_severities(fresh, severity_overrides)
+        fresh = remap_severities(fresh, run.file_severity_overrides(path))
         out.append(
             replace_markers(
                 metric, findings_by_path.get(path, []), REFRESHABLE_MARKERS, fresh, ctx.language
