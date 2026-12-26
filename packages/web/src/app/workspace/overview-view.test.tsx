@@ -129,11 +129,31 @@ describe("the workspace overview", () => {
     await screen.findByText("Carts can be saved");
     expect(screen.getByRole("link", { name: "#9" }).getAttribute("href")).toBe("/repos/web-id/changes/pr-9");
     expect(screen.getByRole("link", { name: "0123456" })).toBeTruthy();
-    expect(text()).toContain("from 5 changes in the 7 days up to Dec 17, 2026.");
+    expect(text()).toContain("1 piece of work across repositories, from 5 changes in the 7 days up to Dec 17, 2026");
+    const title = screen.getByRole("button", { name: "Carts can be saved" });
+    const detail = document.getElementById(title.getAttribute("aria-controls")!)!;
+    expect([title.getAttribute("aria-expanded"), detail.hidden]).toEqual(["false", true]);
+    fireEvent.click(title);
+    expect([title.getAttribute("aria-expanded"), detail.hidden]).toEqual(["true", false]);
     expect(text()).toContain("1 change has no written summary");
-    // The repository's first mention in the text is a link to it.
+    // One sentence at first; the repository's first mention in the text is a link to it.
+    expect(text()).not.toContain("web calls api.");
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(text()).toContain("web calls api.");
+    // The text names these two, so their rows do not describe them again.
+    expect(screen.queryByText("The web service.")).toBeNull();
     expect(document.querySelector("header p a")!.getAttribute("href")).toBe("/repos/web-id/overview");
     expect(mocks.listChanges).not.toHaveBeenCalled();
+  });
+
+  it("lists three pieces of work, and the rest on request", async () => {
+    const changed = [1, 2, 3, 4].map((n) => ({ title: `Work ${n}`, detail: "Both sides.", changes: [] }));
+    mocks.getWorkspaceBriefing.mockResolvedValue(briefing({ prose_status: "ready", changed }));
+    show();
+    await screen.findByText("Work 3");
+    expect(screen.queryByText("Work 4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(screen.getByText("Work 4")).toBeTruthy();
   });
 
   it("keeps the text about the workspace when the changes were not written", async () => {

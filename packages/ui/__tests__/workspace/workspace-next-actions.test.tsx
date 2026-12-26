@@ -106,11 +106,12 @@ describe("WorkspaceNextActions", () => {
     expect(keys([data.repos[2]!])).toEqual(["one", "two", "three"]);
   });
 
-  it("gives a step its first reason only", () => {
+  it("gives a step every reason, and where it is", () => {
     const long = { ...action("z", "Split it"), impact: "It has many paths; easier to read; changed in 14 commits." };
     const repo = { ...data.repos[0]!, horizons: { week: horizon([long]), quarter: horizon([]) } };
     render(<WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} />);
-    expect(screen.getByText("It has many paths.")).toBeInTheDocument();
+    expect(screen.getByText("It has many paths; easier to read; changed in 14 commits.")).toBeInTheDocument();
+    expect(screen.getByText("src/a.py")).toBeInTheDocument();
   });
 
   it("keeps the rest behind one disclosure, linking each repository's list on the same time frame", () => {
@@ -125,8 +126,8 @@ describe("WorkspaceNextActions", () => {
       "href",
       "/repos/b1/overview?horizon=week",
     );
-    // A row in the list says which file; its repository is the heading.
-    expect(screen.getAllByText("src/a.py")).toHaveLength(2);
+    // Every row says which file, in the first steps and in the list.
+    expect(screen.getAllByText("src/a.py")).toHaveLength(4);
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
   });
 
@@ -169,7 +170,7 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} loadPrompt={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
-    expect(screen.getByText("It has many paths; easier to read.")).toBeInTheDocument();
+    expect(screen.getAllByText("It has many paths; easier to read.")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: /Copy prompt: Split it/ })).toHaveLength(2);
     rerender(<WorkspaceNextActions data={{ repos: [quiet("backend", "b1")], cross_repo: data.cross_repo }} {...props} />);
     expect(screen.queryByText("From the last 90 days of commits.")).toBeNull();

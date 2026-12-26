@@ -63,10 +63,13 @@ export function ConnectionsPicture({
   connections,
   repos,
   ids,
+  linkClass = `${INK_LINK} text-[13px]`,
 }: {
   connections: Connections;
   repos: readonly string[];
   ids: RepoIds;
+  /** The look of the way to the full map. */
+  linkClass?: string;
 }) {
   const t = useTranslations("views.workspace");
   const { links, does } = connections;
@@ -120,7 +123,7 @@ export function ConnectionsPicture({
           })}
         </p>
       )}
-      <Link href={SYSTEM_MAP} className={`${INK_LINK} text-[13px] print:hidden`}>
+      <Link href={SYSTEM_MAP} className={`${linkClass} print:hidden`}>
         {t("openMap")}
       </Link>
     </div>

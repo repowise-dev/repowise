@@ -3,9 +3,10 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { RefreshCw, Trash2, Zap } from "lucide-react";
 import { removeWorkspaceRepo, syncWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceSyncResult } from "@/lib/api/types";
+import { Button } from "@repowise-dev/ui/ui/button";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 
 /** The minimal translator shape `summarizeResults` needs; next-intl's `t` fits. */
@@ -20,6 +21,7 @@ type SyncState =
 interface SyncButtonProps {
   alias?: string;
   label?: string;
+  /** `primary` is the page's one action, drawn as a repository's Sync. */
   variant?: "primary" | "ghost";
   fullResync?: boolean;
 }
@@ -60,27 +62,24 @@ export function SyncButton({
   const buttonText =
     label ?? (alias ? t("syncThisRepo") : t("syncWorkspace"));
 
-  const baseClass =
-    "inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
-  const variantClass =
-    variant === "primary"
-      ? "bg-[var(--color-action-primary)] text-[var(--color-text-on-action)] hover:bg-[var(--color-action-primary-hover)] px-3 py-1.5"
-      : "border border-[var(--color-border-default)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] px-2.5 py-1";
+  const primary = variant === "primary";
+  const Icon = primary ? Zap : RefreshCw;
 
   return (
-    <div className="flex items-center gap-2">
-      <button
-        type="button"
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        size="sm"
+        variant={primary ? "default" : "outline"}
         onClick={handleClick}
         disabled={state.kind === "running"}
-        className={`${baseClass} ${variantClass}`}
+        className={primary ? "h-8 gap-1.5 text-xs" : "h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"}
         aria-label={buttonText}
       >
-        <RefreshCw
-          className={`h-3 w-3 ${state.kind === "running" ? "motion-safe:animate-spin" : ""}`}
+        <Icon
+          className={`${primary ? "h-3.5 w-3.5" : "h-3 w-3"} ${state.kind === "running" ? "motion-safe:animate-spin" : ""}`}
         />
         {state.kind === "running" ? t("syncing") : buttonText}
-      </button>
+      </Button>
       {state.kind === "ok" && (
         <span className="text-xs text-[var(--color-text-tertiary)]">
           {summarizeResults(t, state.results)}

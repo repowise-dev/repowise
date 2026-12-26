@@ -15,7 +15,7 @@ import { setupKey } from "@/components/setup/use-setup";
 import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** The list's own words in the active locale. The actions' text is the server's. */
-function useNextActionsCopy(): NextActionsCopy {
+export function useNextActionsCopy(): NextActionsCopy {
   const t = useTranslations("overview.next");
   const tSeverity = useTranslations("overview.attention.severity");
   return useMemo(
