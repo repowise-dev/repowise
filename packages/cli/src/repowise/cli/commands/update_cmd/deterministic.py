@@ -273,6 +273,35 @@ def repo_wide_git_meta(
     return as_full_index_git_rows(repo_path, full, git_meta_map, git_decay_map, exclude_patterns)
 
 
+def pages_with_moved_hotspots(run: Any) -> list[str]:
+    """Files outside the page plan whose page has a hotspot line this run makes wrong."""
+    from repowise.core.generation.selection.selector import file_page_eligible
+
+    from .persistence import _load_page_paths_and_hotspots
+
+    planned = set(run.affected.regenerate)
+    # An idle row carries a flag only when it moved; a full history read ranks every file.
+    flags = {
+        path: row["is_hotspot"]
+        for path, row in {**run.git_meta_map, **run.git_decay_map}.items()
+        if "is_hotspot" in row and path not in planned
+    }
+    if not flags:
+        return []
+    stored = run_async(_load_page_paths_and_hotspots(run.repo_path))
+    # Unknown pages: a page too many beats an old line no later update looks at.
+    paged, hot = stored or (flags.keys(), None)
+    return sorted(
+        path
+        for path, parsed in ((pf.file_info.path, pf) for pf in run.parsed_files)
+        if path in flags
+        and path in paged
+        and (hot is None or flags[path] != (path in hot))
+        # Without its flag a file with no symbols has no page: the persist retires it.
+        and file_page_eligible(parsed, is_hotspot=flags[path])
+    )
+
+
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,

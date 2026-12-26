@@ -2014,6 +2014,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     if not opts.dry_run:
         stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
+    _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
 
@@ -2072,6 +2073,24 @@ def _add_stale_pages(
     if stale_extra:
         run.affected.regenerate = list(dict.fromkeys([*run.affected.regenerate, *stale_extra]))
         _drop_from_decay(run.affected, set(stale_extra))
+
+
+def _add_moved_hotspots(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Plan the pages of files this run did not touch but whose hotspot flag it moves.
+
+    Only for pages built from code: a run with a model returns here, so a moved
+    flag alone never asks it for a page. Uncommitted edits store no git rows, so
+    they move no flag.
+    """
+    if run.working_tree_only or not run.index_only or not can_regenerate_pages(run, opts):
+        return
+    from .deterministic import pages_with_moved_hotspots
+
+    moved = pages_with_moved_hotspots(run)
+    if moved:
+        run.affected.regenerate.extend(moved)
+        _drop_from_decay(run.affected, set(moved))
+        console.print(f"Pages whose hotspot flag moved: [cyan]{len(moved)}[/cyan]")
 
 
 def _drop_from_decay(affected, rendered: set[str]) -> None:
@@ -2166,16 +2185,23 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
+    # A page built from code reads the rows this run stores; a model keeps its input.
+    rows = run.persisted_git_meta if run.index_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
         repo_wide_git_meta(
             run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
         )
         if run.full_generation or run.renderer_changed
-        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
+        else with_stored_git_meta(run.repo_path, rows, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
+    if run.index_only:
+        run.render_git_meta = {
+            path: {**row, **run.git_decay_map.get(path, {})}
+            for path, row in run.render_git_meta.items()
+        }
 
 
 def _keep_pages_without_git(run: UpdateRun) -> None:

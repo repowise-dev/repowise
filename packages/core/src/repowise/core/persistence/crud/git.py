@@ -276,8 +276,8 @@ _RANKED_GIT_FIELDS = (
 
 
 async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> dict[str, dict]:
-    """``{file_path: {field: value}}`` for the fields hotspots and percentiles are ranked by."""
-    return await _git_fields(session, repository_id, _RANKED_GIT_FIELDS)
+    """``{file_path: {field: value}}``: what files are ranked by, and the last hotspot flag."""
+    return await _git_fields(session, repository_id, (*_RANKED_GIT_FIELDS, "is_hotspot"))
 
 
 # Repo-wide-walk signals (co-change pairs, Hassan entropy). A pass that did
