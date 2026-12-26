@@ -27,6 +27,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
+from .loaders import gone_git_paths
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
 from .routes import refresh_routes, refresh_sites
 
@@ -233,36 +234,8 @@ async def persist_git(ctx: IncrementalPersist) -> None:
             ctx.git_decay_map,
             ctx.full_git_summary,
             keep_commit_health=not ctx.history_window_changed,
-            gone_paths=_deleted_paths(ctx),
+            gone_paths=gone_git_paths(ctx.repo_path, ctx.file_diffs),
         )
-
-
-def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
-    from repowise.core.pipeline.persist import _FileLiveness
-
-    if not ctx.repo_path:
-        return set()
-    liveness = _FileLiveness(ctx.repo_path, git_root_keyed=True)
-    top = liveness._git_toplevel()
-    try:
-        prefix = Path(ctx.repo_path).resolve().relative_to(top).as_posix() if top else ""
-    except ValueError:
-        return set()
-    candidates = {
-        f"{prefix}/{path}" if prefix else path
-        for fd in ctx.file_diffs or []
-        for path in (
-            fd.path if fd.status == "deleted" else None,
-            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
-        )
-        if path
-    }
-    return {path for path in candidates if not liveness.is_live(path)}
 
 
 async def capture_commits(ctx: IncrementalPersist) -> None:

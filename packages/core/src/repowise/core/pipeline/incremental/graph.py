@@ -9,6 +9,7 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
+from .loaders import rank_fresh_git_rows
 
 
 def _with_macro_reparsed(
@@ -1098,6 +1099,13 @@ async def _index_changed_git_files(
         timings=timings,
     )
     git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
+    with timed(timings, "rebuild.git.ranks"):
+        try:
+            await rank_fresh_git_rows(
+                git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs
+            )
+        except Exception as exc:  # the rows are good without a rank, and persist ranks them
+            log(f"[yellow]Changed files scored without their hotspot rank: {exc}[/yellow]")
     label_co_change_structure(graph_builder, git_meta_map)
     if idle_decay_sink:
         # Idle rows carry the same column and are persisted on their own path.
