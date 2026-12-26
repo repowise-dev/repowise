@@ -189,6 +189,27 @@ def test_a_chosen_model_still_meets_the_cost_gate(
     assert ("provider" in load_config(repo)) is written
 
 
+def test_an_unreachable_provider_is_an_error_not_a_traceback(
+    repo: Path, key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class APIConnectionError(Exception):
+        """Named as the SDKs name theirs."""
+
+    class Unreachable(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise APIConnectionError("Connection error.")
+
+    monkeypatch.setattr("repowise.core.providers.get_provider", lambda *_a, **_k: Unreachable())
+
+    result = _init(repo, "--yes", "--prose")
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    out = " ".join(result.output.split())
+    assert "Provider validation failed: Could not reach" in out
+    assert "repowise init --no-prose" in out
+
+
 @pytest.mark.parametrize("flags", [["--yes"], [], ["--yes", "--force"]])
 def test_written_documentation_is_kept_when_the_key_is_not_used(
     repo: Path, key: None, calls: list[str], flags: list[str]
@@ -217,6 +238,56 @@ def test_written_documentation_is_kept_when_the_key_is_not_used(
     # The next model update starts from the commit the pages describe.
     assert after["last_docs_commit"] == before["last_sync_commit"]
     assert "repowise update --provider anthropic" in " ".join(result.output.split())
+
+
+def test_kept_documentation_keeps_what_it_still_owes(
+    repo: Path, key: None, calls: list[str]
+) -> None:
+    """The new index settles its half; the pages still wait for a model."""
+    from repowise.core.upgrade import STORE_FORMAT_VERSION_KEY, pending_wiki_rebuilds
+
+    assert _init(repo, "--yes", "--prose").exit_code == 0
+    state = load_state(repo)
+    state["index_ahead"] = {"paths": ["pkg/util.py"], "config": {"traversal": "x"}}
+    state["renderer_fingerprint"] = "older"
+    state[STORE_FORMAT_VERSION_KEY] = 2
+    state_file = repo / ".repowise" / "state.json"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    owed = pending_wiki_rebuilds(state)
+    assert owed
+    (repo / ".repowise" / "config.yaml").write_text("wiki_style: caveman\n", encoding="utf-8")
+    generation = state["config_dependency_fingerprints"]["generation"]
+
+    assert _init(repo, "--yes").exit_code == 0
+
+    after = load_state(repo)
+    assert after["index_ahead"] == {**state["index_ahead"], "settled": True}
+    assert after["renderer_fingerprint"] == "older"
+    assert pending_wiki_rebuilds(after) == owed
+    assert after["config_dependency_fingerprints"]["generation"] == generation
+
+
+@pytest.mark.parametrize(
+    ("docs_mode", "saved", "wanted"),
+    [("deterministic", False, False), ("deterministic", True, True), ("llm", False, True)],
+)
+def test_background_work_leaves_a_found_key_alone(
+    repo: Path, key: None, docs_mode: str, saved: bool, wanted: bool
+) -> None:
+    """The change summaries an update starts, and the server's sync job."""
+    from repowise.core.changes.summary import summaries_wanted
+    from repowise.server.job_executor import _JobSpec, _resolve_llm_client
+
+    if saved:
+        _saved_provider(repo)
+    (repo / ".repowise").mkdir(exist_ok=True)
+    save_state(repo, {"docs_mode": docs_mode})
+    spec = _JobSpec("job", "repo", str(repo), {}, "sync", [], "comprehensive")
+
+    assert summaries_wanted(repo) is wanted
+    client, skipped = _resolve_llm_client(spec)
+    assert (client is not None) is wanted
+    assert skipped is None
 
 
 def _pages(repo: Path) -> list[tuple]:

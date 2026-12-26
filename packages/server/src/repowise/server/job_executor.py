@@ -39,6 +39,7 @@ from repowise.core.persistence.models import GenerationJob
 from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
+from repowise.core.providers.llm.resolve import background_model_allowed
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 from repowise.server.job_events import JobEventBuffer, create_event_buffer
 
@@ -598,8 +599,9 @@ async def _resolve_job_vector_store(app_state: Any, spec: _JobSpec) -> Any:
 def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
     """The job's chat provider, or ``None`` and why docs will be skipped.
 
-    Index-only jobs never ask for one. A job whose provider cannot be built
-    continues without it: ingestion and analysis still work.
+    Index-only jobs never ask for one. Nor does a sync, which a webhook or the
+    poll starts, when the only provider is a key nobody chose. A job whose
+    provider cannot be built continues without it: ingestion and analysis still work.
     """
     if spec.is_index_only:
         return None, None
@@ -608,10 +610,11 @@ def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
 
         # The repo id reaches the UI picker's per-repo choice, which a
         # path-only resolve would skip for auto-detection.
-        return (
-            get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id),
-            None,
-        )
+        client = get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id)
+        # Asked second: the call above moves a choice from the legacy store to config.yaml.
+        if spec.mode == "sync" and not background_model_allowed(spec.repo_path):
+            return None, None
+        return client, None
     except Exception as exc:
         from repowise.core.extras import MissingExtraError
 

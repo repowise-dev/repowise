@@ -52,6 +52,7 @@ from .persistence import (
     keep_prior_documentation,
     persist_result,
     save_full_state_and_config,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_completion
@@ -345,8 +346,12 @@ def _save_index_only_state(run: InitRun, base_state: dict[str, Any]) -> None:
         else None,
     )
     # After the config writes, so the first update doesn't false-positive.
+    prior_state = load_state(repo_path)
     stamp_fresh_index(base_state, repo_path, run.result)
-    save_state(repo_path, base_state, full_index=True)
+    if run.keep_written_docs:
+        save_kept_documentation_state(repo_path, base_state, prior_state)
+    else:
+        save_state(repo_path, base_state, full_index=True)
 
 
 def write_run_state(run: InitRun) -> None:

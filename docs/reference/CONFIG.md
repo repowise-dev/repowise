@@ -1321,6 +1321,8 @@ model and base URL the same way; first match wins:
 
 - `init` uses a provider from step 5 only with `--prose`. `update --full` does
   the same with `--yes` or no terminal, where `--provider` turns the model on.
+  Change summaries, briefing texts and the server's sync jobs use such a key
+  only when a model already wrote the repo's documentation.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only

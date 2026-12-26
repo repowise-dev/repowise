@@ -716,6 +716,29 @@ def inherits_default(repo_path: Path | str | None, provider: str, model: str | N
     )
 
 
+def found_key_provider(repo_path: Path | str | None) -> str | None:
+    """The provider *repo_path* resolves to only because its key was found, else ``None``.
+
+    A key is not a choice: the repo's config.yaml, the global default and
+    ``REPOWISE_PROVIDER`` each name a provider, a key exported for another tool does not.
+    """
+    selection = resolve_llm(repo_path)
+    return selection.provider if selection.provider_source == "autodetect" else None
+
+
+def background_model_allowed(repo_path: Path | str) -> bool:
+    """Whether work nobody started by hand may call the model *repo_path* resolves to.
+
+    Not with a key that was only found, unless a model already wrote this wiki.
+    """
+    if found_key_provider(repo_path) is None:
+        return True
+    from repowise.core.docs_mode import resolve_docs_mode
+    from repowise.core.workspace.state import read_repo_state
+
+    return resolve_docs_mode(read_repo_state(Path(repo_path))) == "llm"
+
+
 def record_index_selection(
     config: dict[str, Any], repo_path: Path | str, provider: str, model: str | None
 ) -> dict[str, Any]:
@@ -780,6 +803,7 @@ __all__ = [
     "LLMSelection",
     "UntrustedBaseUrlError",
     "apply_llm_selection",
+    "background_model_allowed",
     "base_url_trusted",
     "cached_read",
     "check_repo_base_url",
@@ -788,6 +812,7 @@ __all__ = [
     "first_found",
     "forget_cached",
     "found",
+    "found_key_provider",
     "global_config_path",
     "inherits_default",
     "key_origin",

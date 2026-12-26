@@ -945,6 +945,34 @@ def save_full_state_and_config(
     save_state(repo_path, state, full_index=True)
 
 
+def save_kept_documentation_state(
+    repo_path: Path, state: dict[str, Any], prior_state: dict[str, Any]
+) -> None:
+    """Save a finished init's *state* when it left the model-written pages alone.
+
+    The index is new and the pages are not, so what they still owe stays owed, as
+    after an index-only update: the files an unfinished update names, a generation
+    setting, a renderer change and a wiki rebuild.
+    """
+    from repowise.cli.commands.update_cmd.config_changes import retain_stale_buckets
+    from repowise.core.pipeline.index_ahead import carry_index_ahead
+    from repowise.core.upgrade import STORE_FORMAT_VERSION_KEY, WIKI_REBUILT_VERSION_KEY
+
+    carry_index_ahead(state, prior_state)
+    before = prior_state.get("config_dependency_fingerprints")
+    if isinstance(before, dict):
+        state["config_dependency_fingerprints"] = retain_stale_buckets(
+            before, state["config_dependency_fingerprints"], ("generation",)
+        )
+    # The store version too: a full index would mark a wiki rebuild it owes as done.
+    for key in ("renderer_fingerprint", STORE_FORMAT_VERSION_KEY, WIKI_REBUILT_VERSION_KEY):
+        if key in prior_state:
+            state[key] = prior_state[key]
+        else:
+            state.pop(key, None)
+    save_state(repo_path, state, read_every_file=True)
+
+
 def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> None:
     """Stamp what a just-finished init built, so the first update finds nothing to redo.
 

@@ -714,7 +714,8 @@ def _render_full_upgrade_dry_run(
     console.print(
         "  Documentation for the whole repository: written by the model after a cost "
         "preview, or built from code when no model is configured. Completed stages "
-        "are resumable. No changes made."
+        "are resumable. With --yes or no terminal, a key that is only found is not used. "
+        "No changes made."
     )
 
 

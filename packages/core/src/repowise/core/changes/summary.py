@@ -170,16 +170,20 @@ def read_reply(content: str) -> dict[str, str] | None:
 
 
 def summaries_wanted(repo_path: Path | str) -> bool:
-    """Whether summaries run here: the setting on, online, and a model configured.
+    """Whether summaries run here: the setting on, online, and a model chosen.
 
+    Nobody starts these by hand, so a key that was only found is not used.
     Constructs nothing and never raises: a broken config reads as no model.
     """
     from repowise.core.platform.offline import is_offline
     from repowise.core.providers.llm.registry import provider_available_for_repo
+    from repowise.core.providers.llm.resolve import background_model_allowed
     from repowise.core.settings.writers import current
 
     try:
         if not current(repo_path, "changes.summaries").value:
+            return False
+        if not background_model_allowed(repo_path):
             return False
     except Exception:
         return False

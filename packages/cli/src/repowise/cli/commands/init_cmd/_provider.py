@@ -174,6 +174,7 @@ def _stated_embedder(run: InitRun) -> str:
 def _verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> None:
     """One tiny generate call, so a bad key fails before the index is built."""
     from repowise.core.providers.llm.base import ProviderError
+    from repowise.core.providers.llm.error_hints import describe_provider_error
 
     with owl_status(console, f"  Verifying provider connection{glyph('ellipsis')}"):
         try:
@@ -185,12 +186,17 @@ def _verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> No
                     reasoning=reasoning,
                 )
             )
-        except ProviderError as exc:
+        except Exception as exc:
+            # An SDK's connection error is not a ProviderError; anything else is a bug.
+            hint = describe_provider_error(exc)
+            if hint is None and not isinstance(exc, ProviderError):
+                raise
             from repowise.cli.hints import maybe_hint
 
             maybe_hint("provider_fail")
+            unreachable = hint is not None and hint.kind == "unreachable"
             raise reasoned_error(
-                f"Provider validation failed: {exc}\n"
+                f"Provider validation failed: {hint.message if unreachable else exc}\n"
                 f"{_validation_fix(getattr(provider, 'provider_name', ''), repo_path)}",
                 reason="provider_validation_failed",
             ) from exc

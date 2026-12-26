@@ -47,17 +47,15 @@ def unchosen_provider(
 ) -> str | None:
     """The provider a run would use only because its key was found, else ``None``.
 
-    A key is not a choice. ``--provider``, ``--model``, the repo's config.yaml,
-    the global default and ``REPOWISE_PROVIDER`` each name one, so a run that
-    cannot ask may use those and must leave this one alone.
+    ``--provider`` and ``--model`` name one too, so a run that cannot ask may
+    use those and must leave this one alone.
     """
     # Blank is what a script passes for an unset variable, and names nothing.
     if (provider_name or "").strip() or (model or "").strip():
         return None
-    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.resolve import found_key_provider
 
-    selection = resolve_llm(repo_path)
-    return selection.provider if selection.provider_source == "autodetect" else None
+    return found_key_provider(repo_path)
 
 
 def unused_key_note(provider: str, repo_path: Path | None, command: str) -> str:

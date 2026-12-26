@@ -108,6 +108,7 @@ from .persistence import (
     apply_git_history_coverage_state,
     keep_prior_documentation,
     persist_result,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_workspace_completion
@@ -450,6 +451,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
 
     persist_warnings = _persist_repo_index(repo.path, index)
     head = get_head_commit(repo.path)
+    prior_state = load_state(repo.path)
     state = _repo_state(head, repo.path, ctx, index, docs, persist_warnings)
     # Fully indexed here (concept tree included), so stamp the terminal store
     # format rather than clamping below the reindex gate.
@@ -477,7 +479,10 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # After the config writes, which the config fingerprint reads. Unstamped,
     # the first update re-renders and re-scores every repo init just built.
     stamp_fresh_index(state, repo.path, result)
-    save_state(repo.path, state, full_index=True)
+    if docs.kept:
+        save_kept_documentation_state(repo.path, state, prior_state)
+    else:
+        save_state(repo.path, state, full_index=True)
 
     from repowise.cli.providers import embed_failure_message
 
