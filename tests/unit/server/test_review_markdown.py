@@ -264,3 +264,11 @@ def test_the_look_first_reason_counts_the_marked_files_one_import_away() -> None
         "**Look first.** 1 changed file changes often or has poor health, "
         "and 1 file one import away does too." in text
     )
+
+
+def test_tests_are_said_as_linked_not_imported_and_old_coverage_as_old() -> None:
+    old = {**_recommendation("tests/test_core.py", "measured"), "stale": True}
+    impact = {**_response().test_impact.model_dump(), "recommendations": [old], "recommendations_total": 1}
+    text = render_change_markdown(_response(test_impact=impact))
+    assert "`tests/test_core.py` (measured before the test file changed)" in text
+    assert "inferred from imports" not in text

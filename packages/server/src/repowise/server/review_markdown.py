@@ -23,7 +23,7 @@ from repowise.core.code_origin import path_origin
 
 if TYPE_CHECKING:
     from repowise.core.analysis.change_health.check import HealthCheck
-    from repowise.server.schemas.blast_radius import ChangeBlastRadiusResponse
+    from repowise.server.schemas.blast_radius import ChangeBlastRadiusResponse, TestRecommendation
 
 #: Rows per list. The page shows fewer; an agent gets enough to act on, and a
 #: count of the rest.
@@ -329,6 +329,12 @@ def _tests_limited(r: ChangeBlastRadiusResponse) -> bool:
     return impact.coverage.status in ("unavailable", "degraded") or impact.analysis.partial or impact.analysis.stale
 
 
+def _measured(t: TestRecommendation) -> str:
+    if t.basis != "measured":
+        return ""
+    return " (measured before the test file changed)" if t.stale else " (measured)"
+
+
 def _command(commands: list[str]) -> list[str]:
     """The commands that run the tests, whole, or a line saying why they are left out."""
     if not commands:
@@ -350,21 +356,21 @@ def _tests(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
         out.append(
             "No test found for these files; coverage data is limited here, so that does not mean none are needed."
             if _tests_limited(r)
-            else "No test runs or imports these files."
+            else "No test in the index reaches these files."
         )
         return out
     measured = impact.recommendations_by_primary_basis.get("measured", 0)
     out.append(
-        f"{plural(measured, 'test')} measured by coverage, the rest inferred from imports."
+        f"{plural(measured, 'test')} measured by coverage, the rest inferred from the code graph."
         if measured
-        else "Inferred from imports; no coverage data names them."
+        else "Inferred from the code graph; no coverage data names them."
     )
     if _tests_limited(r):
         out.append("Coverage data is limited here, so the list is a floor.")
     out += _command(r.test_commands or [])
     shown = impact.recommendations[:TESTS_LIMIT]
     rows = [
-        f"- {code(t.test_file or t.test_id)}" + (" (measured)" if t.basis == "measured" else "")
+        f"- {code(t.test_file or t.test_id)}" + _measured(t)
         for t in shown
     ]
     # The response lists a capped number itself, so the count comes from its total.
