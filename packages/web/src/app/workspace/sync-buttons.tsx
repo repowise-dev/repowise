@@ -3,10 +3,11 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { RefreshCw, Trash2, Zap } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
 import { removeWorkspaceRepo, syncWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceSyncResult } from "@/lib/api/types";
 import { Button } from "@repowise-dev/ui/ui/button";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 
 /** The minimal translator shape `summarizeResults` needs; next-intl's `t` fits. */
@@ -21,9 +22,8 @@ type SyncState =
 interface SyncButtonProps {
   alias?: string;
   label?: string;
-  /** `primary` is the page's one action, drawn as a repository's Sync. `text`
-   *  is for a list where most rows carry it: words, no box. */
-  variant?: "primary" | "ghost" | "text";
+  /** `text` is for a list where most rows carry it: words, no box. */
+  variant?: "ghost" | "text";
   fullResync?: boolean;
 }
 
@@ -63,8 +63,6 @@ export function SyncButton({
   const buttonText =
     label ?? (alias ? t("syncThisRepo") : t("syncWorkspace"));
 
-  const primary = variant === "primary";
-  const Icon = primary ? Zap : RefreshCw;
   const running = state.kind === "running";
 
   return (
@@ -74,22 +72,19 @@ export function SyncButton({
           type="button"
           onClick={handleClick}
           disabled={running}
-          className="rounded-sm py-1 text-xs text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:text-[var(--color-text-tertiary)] disabled:no-underline"
+          className={`rounded-sm py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60 ${ACTION_LINK}`}
         >
           {running ? t("syncing") : buttonText}
         </button>
       ) : (
         <Button
           size="sm"
-          variant={primary ? "default" : "outline"}
+          variant="outline"
           onClick={handleClick}
           disabled={running}
-          className={primary ? "h-8 gap-1.5 text-xs" : "h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"}
-          aria-label={buttonText}
+          className="h-7 gap-1.5 px-2.5 text-xs text-[var(--color-text-secondary)]"
         >
-          <Icon
-            className={`${primary ? "h-3.5 w-3.5" : "h-3 w-3"} ${running ? "motion-safe:animate-spin" : ""}`}
-          />
+          <RefreshCw className={`h-3 w-3 ${running ? "motion-safe:animate-spin" : ""}`} />
           {running ? t("syncing") : buttonText}
         </Button>
       )}
