@@ -39,6 +39,8 @@ export interface CommitDetailCardProps {
   fileHref?: ((path: string) => string) | undefined;
   /** The file link's word; English by default. */
   openFileLabel?: string | undefined;
+  /** The bug-fix mark's word; English by default. */
+  fixLabel?: string | undefined;
   LinkComponent?: React.ElementType | undefined;
   className?: string;
 }
@@ -56,6 +58,7 @@ export function CommitDetailCard({
   ledeCopy,
   fileHref,
   openFileLabel = "Open file",
+  fixLabel = "bug fix",
   LinkComponent,
   className,
 }: CommitDetailCardProps) {
@@ -71,7 +74,7 @@ export function CommitDetailCard({
 
   return (
     <div className={className}>
-      <CommitHeader commit={c} />
+      <CommitHeader commit={c} fixLabel={fixLabel} />
 
       <div className="mt-7">
         <HealthDeltaLede
@@ -176,13 +179,13 @@ export function CommitDetailCard({
   );
 }
 
-function CommitHeader({ commit: c }: { commit: CommitDetail }) {
+function CommitHeader({ commit: c, fixLabel }: { commit: CommitDetail; fixLabel: string }) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="font-mono text-xs text-[var(--color-text-secondary)]">{c.short_sha}</span>
         {c.is_fix && (
-          <span className="text-[11px] text-[var(--color-text-tertiary)]">bug fix</span>
+          <span className="text-[11px] text-[var(--color-text-tertiary)]">{fixLabel}</span>
         )}
         {c.agent_name && (
           <AgentBadge agentName={c.agent_name} tier={c.agent_autonomy_tier} confidence={c.agent_confidence} />

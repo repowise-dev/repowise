@@ -237,7 +237,7 @@ export default async function ConformancePage() {
                   <span className="font-mono text-[var(--color-warning)]">
                     {v.rule_source} !&gt; {v.rule_target}
                   </span>
-                  {v.rule_description ? `: ${v.rule_description}` : ""}
+                  {v.rule_description ? <>: {withInlineCode(v.rule_description)}</> : null}
                 </p>
               </li>
             ))}
