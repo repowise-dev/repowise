@@ -8,10 +8,11 @@ from pathlib import Path
 
 import click
 
-from repowise.cli.helpers import console, load_config
-
-_GLOBAL_CONFIG_DIR = Path.home() / ".repowise"
-
+from repowise.cli.helpers import console
+from repowise.core.providers.embedding.resolve import (
+    global_config_path,
+    read_global_embedder_config,
+)
 
 #: Embedders offered at the prompt, in menu order, with the env vars that
 #: carry their key. The first var is the one prompted for and set.
@@ -27,7 +28,7 @@ def _setup_embedder() -> None:
 
     Priority:
       1. Already set in environment → nothing to do.
-      2. Saved in ~/.repowise/config.yaml → restore it (and its API key).
+      2. Saved in the global config.yaml → restore it (and its API key).
       3. Prompt the user interactively → save choice for next time.
     """
     if os.environ.get("REPOWISE_EMBEDDER") or _restore_saved_embedder():
@@ -49,14 +50,14 @@ def _setup_embedder() -> None:
     os.environ["REPOWISE_EMBEDDER"] = choice
     api_key = _get_or_prompt_api_key(choice)
     _set_api_key_env(choice, api_key)
-    # Save choice (and key) to ~/.repowise/config.yaml for future runs.
+    # Save choice (and key) to the global config.yaml for future runs.
     _save_global_embedder(choice, api_key)
     console.print()
 
 
 def _restore_saved_embedder() -> bool:
     """Restore the embedder (and key) a previous serve/init saved globally."""
-    cfg = load_config(Path.home())
+    cfg = read_global_embedder_config()
     saved_embedder = cfg.get("embedder", "")
     if not saved_embedder or saved_embedder == "mock":
         return False
@@ -116,10 +117,10 @@ def _set_api_key_env(embedder: str, key: str) -> None:
 
 
 def _save_global_embedder(embedder: str, api_key: str) -> None:
-    """Persist embedder choice to ~/.repowise/config.yaml."""
-    _GLOBAL_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    config_path = _GLOBAL_CONFIG_DIR / "config.yaml"
+    """Persist embedder choice to :func:`global_config_path`."""
+    config_path = global_config_path()
     try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
         existing: dict = {}
         if config_path.exists():
             import yaml  # type: ignore[import-untyped]

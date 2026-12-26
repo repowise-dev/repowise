@@ -38,7 +38,12 @@ def _no_ambient_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     global-config tier reads a directory this test owns rather than the
     author's real ``~/.repowise/config.yaml``.
     """
-    for var in (*KEY_ENV_VARS, "REPOWISE_EMBEDDER", "REPOWISE_EMBEDDING_MODEL"):
+    for var in (
+        *KEY_ENV_VARS,
+        "REPOWISE_EMBEDDER",
+        "REPOWISE_EMBEDDING_MODEL",
+        "REPOWISE_CONFIG_DIR",
+    ):
         monkeypatch.delenv(var, raising=False)
     home = tmp_path / "home"
     home.mkdir()

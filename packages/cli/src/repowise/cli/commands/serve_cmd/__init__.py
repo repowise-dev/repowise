@@ -21,7 +21,6 @@ from ._advisory import (
     _update_advisory_tick,
 )
 from ._embedder import (
-    _GLOBAL_CONFIG_DIR,
     _get_or_prompt_api_key,
     _load_local_provider_config,
     _save_global_embedder,
@@ -50,7 +49,6 @@ from .command import serve_command
 
 __all__ = [
     "_GITHUB_REPO",
-    "_GLOBAL_CONFIG_DIR",
     "_MARKER_FILE",
     "_NODE_MIN_MAJOR",
     "_SERVE_LOCK_NAME",

@@ -72,8 +72,10 @@ _DETECT_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def global_config_path() -> Path:
-    """``~/.repowise/config.yaml``, resolved per call so tests can move home."""
-    return Path.home() / ".repowise" / "config.yaml"
+    """``config.yaml`` in :func:`~repowise.core.repo_config.global_config_dir`."""
+    from repowise.core.repo_config import global_config_dir
+
+    return global_config_dir() / "config.yaml"
 
 
 def _parse_yaml_mapping(path: Path) -> dict[str, Any]:
@@ -88,7 +90,7 @@ def _parse_yaml_mapping(path: Path) -> dict[str, Any]:
 
 
 def read_global_embedder_config() -> Mapping[str, Any]:
-    """``~/.repowise/config.yaml`` as a mapping, empty when absent or not one."""
+    """:func:`global_config_path` as a mapping, empty when absent or not one."""
     return cached_read(global_config_path(), _parse_yaml_mapping)
 
 
@@ -174,6 +176,8 @@ def embedder_reason(
     getenv: EnvLookup | None = None,
 ) -> str:
     """Why *name* was picked, in a few words: the flag, pin, or env key behind it."""
+    if source == "global" and os.environ.get("REPOWISE_CONFIG_DIR"):
+        return f"set in {global_config_path()}"
     if source != "autodetect":
         return _SOURCE_REASONS.get(source, source)
     lookup = getenv or repo_getenv(repo_path)
