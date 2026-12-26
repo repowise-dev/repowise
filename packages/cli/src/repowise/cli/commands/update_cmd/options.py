@@ -128,11 +128,23 @@ class UpdateRun:
     knowledge_graph_result: Any = None
     # The graph kept its shape: the refresh patches only the changed files' nodes.
     knowledge_graph_shape_unchanged: bool = False
+    # The stored graph is of other code: its refresh failed, or waits for the commit.
+    knowledge_graph_outdated: bool = False
 
     @property
     def sync_point(self) -> str | None:
         """What a once-per-commit stamp keys on: HEAD, or the content digest without one."""
         return self.head or self.content_digest
+
+    @property
+    def kg_data(self) -> dict | None:
+        """The knowledge graph a render reads. ``None``: the stored file, which is current.
+
+        Empty when there is no current one: a page then takes its layer from its path.
+        """
+        if self.knowledge_graph_result is not None:
+            return self.knowledge_graph_result.to_dict()
+        return {} if self.knowledge_graph_outdated else None
 
     @property
     def full_generation(self) -> bool:

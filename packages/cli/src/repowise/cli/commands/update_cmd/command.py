@@ -2299,43 +2299,35 @@ def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
 
 def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
     """Rebuild the knowledge graph when its fingerprint moved (not before a commit)."""
-    if not run.working_tree_only:
-        prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
-        run.knowledge_graph_shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
-        with timed(run.timings, "knowledge_graph"):
-            run.knowledge_graph_result = _refresh_knowledge_graph(
-                run.repo_path,
-                run.parsed_files,
-                run.graph_builder,
-                run.repo_structure,
-                run.git_meta_map,
-                run.dead_code_report,
-                prior_fingerprint,
-                [fd.path for fd in run.file_diffs],
-                run.git_decay_map,
-                run.exclude_patterns,
-            )
-    if run.knowledge_graph_result is None:
+    prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
+    shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
+    if run.working_tree_only:
+        run.knowledge_graph_outdated = not shape_unchanged
         return
-    if run.config.generation_changed:
-        # Generation reads the persisted KG, so publish it before rendering.
-        from repowise.cli.state_persistence import save_knowledge_graph_json
-
-        try:
-            save_knowledge_graph_json(run.repo_path, run.knowledge_graph_result)
-        except Exception as exc:
-            raise RuntimeError(
-                "Configuration-driven knowledge-graph refresh failed; the previous "
-                "fingerprint was retained so the next update retries."
-            ) from exc
-    elif run.renderer_changed or run.wiki_rebuild:
-        # A file's layer comes from the KG.
-        from repowise.cli.state_persistence import save_knowledge_graph_json
-
-        try:
-            save_knowledge_graph_json(run.repo_path, run.knowledge_graph_result)
-        except Exception as exc:
-            run.degraded.append(f"Knowledge-graph publish before render: {exc}")
+    run.knowledge_graph_shape_unchanged = shape_unchanged
+    failures: list[str] = []
+    with timed(run.timings, "knowledge_graph"):
+        run.knowledge_graph_result = _refresh_knowledge_graph(
+            run.repo_path,
+            run.parsed_files,
+            run.graph_builder,
+            run.repo_structure,
+            run.git_meta_map,
+            run.dead_code_report,
+            prior_fingerprint,
+            [fd.path for fd in run.file_diffs],
+            run.git_decay_map,
+            run.exclude_patterns,
+            failures,
+        )
+    run.knowledge_graph_outdated = bool(failures)
+    if failures and (run.config.generation_changed or (run.wiki_rebuild and not run.index_only)):
+        # The whole wiki, and paid for with a model: not without its layers.
+        raise RuntimeError(
+            f"The knowledge graph the wiki is rebuilt from could not be refreshed "
+            f"({failures[0]}); the next update retries."
+        )
+    run.degraded.extend(f"Knowledge graph refresh: {reason}" for reason in failures)
 
 
 @dataclass
@@ -2415,7 +2407,10 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     with timed(run.timings, "render"):
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
     out.renderer_render_ok = not (run.renderer_changed or run.wiki_rebuild) or (
-        bool(out.pages) and len(degraded) == degraded_before_render
+        bool(out.pages)
+        and len(degraded) == degraded_before_render
+        # Rendered without layers: the next run renders the wiki again.
+        and not run.knowledge_graph_outdated
     )
     if run.config.generation_changed and len(degraded) > degraded_before_render:
         raise RuntimeError(
@@ -2448,6 +2443,7 @@ def _render_template_page_set(
     )
 
     assert run.config is not None
+    kg_data = run.kg_data
     pages = regenerate_deterministic_pages(
         repo_path=run.repo_path,
         parsed_files=run.parsed_files,
@@ -2462,6 +2458,7 @@ def _render_template_page_set(
         dead_code_report=run.dead_code_report,
         prior_page_ids=prior_ids,
         full_scope=full_scope,
+        kg_data=kg_data,
         stats_out=out.render_stats,
         # Config persistence embeds the finalized pages (_embed_config_pages),
         # so a config run does not embed them twice here.
@@ -2484,6 +2481,7 @@ def _render_template_page_set(
                 degraded=run.degraded,
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=prior_ids,
+                kg_data=kg_data,
                 stats_out=out.render_stats,
                 # Same as above: a failed embed here would also land in
                 # ``degraded`` and abort a config run before anything is saved.
@@ -2986,7 +2984,9 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         run.config.curr_dependency_fps,
         ("generation",) if config_embed_failed else (),
     )
-    state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    if not run.knowledge_graph_outdated:
+        # Pages rendered without their layers do not settle a renderer change.
+        state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
     if not docs.failed_steps:
         # A run that left work behind keeps the old extractor stamp, so the
         # next update re-reads the files an extractor change moved.
