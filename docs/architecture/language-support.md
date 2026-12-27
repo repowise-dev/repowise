@@ -666,7 +666,8 @@ patterns. The same holds for Kotlin.
 
 In Java a type is found by its full name. Where two files declare one, the nearest to the
 calling file is meant. The overload is chosen as the language does it: first without
-boxing, then with it, then with variable arguments, and the most specific one wins. An
+boxing, then with it, then with variable arguments, and the most specific one wins. A
+`List<Integer>` does not go to a parameter of type `List<String>`. An
 argument nobody can type rules nothing out, so a call that several overloads may still
 take is left undecided. The members that Lombok and records add are part of the class. A
 method that a class outside the repo declares gives no edge, and a call into the JDK or a
