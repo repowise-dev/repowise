@@ -151,12 +151,6 @@ _IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "apex", "pascal"})
 # class method never means a member of that class, whatever the file declares.
 _BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES
 
-# In Go a bare ``foo()`` inside a method never means a member either (it needs a
-# receiver), so a top-level symbol of the name beats a same-named member. Unlike the
-# JS/TS set, this is top-level-*first*, not top-level-only: a name with no top-level
-# hit still falls back to the flat table, the only place that holds it.
-_BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"go"})
-
 # Languages where a call the caller's own class cannot answer is looked for on
 # its ancestors, for an explicit ``self``/``this`` receiver and an implicit one.
 #
@@ -586,7 +580,7 @@ class CallResolver(
         # Lazy per-file merged views of every imported file's symbol and
         # method tables, merged in sorted import order with first-wins so
         # shadowed names resolve deterministically.
-        self._merged_import_symbols: dict[str, dict[str, str]] = {}
+        self._merged_import_symbols: dict[tuple[str, bool], dict[str, str]] = {}
         self._merged_import_methods: dict[str, dict[tuple[str, str], str]] = {}
 
         self._init_receiver_typing_caches()
@@ -1185,21 +1179,23 @@ class CallResolver(
             return owned
         return self._published(file_path, name)
 
-    def _merged_symbols_for(self, file_path: str) -> dict[str, str]:
+    def _merged_symbols_for(self, file_path: str, *, top_level: bool = False) -> dict[str, str]:
         """Merged ``{name → symbol_id}`` across every file *file_path* imports.
 
         Sorted-path merge order with first-wins gives deterministic
         precedence for names exported by multiple imports.
         """
-        merged = self._merged_import_symbols.get(file_path)
+        key = (file_path, top_level)
+        merged = self._merged_import_symbols.get(key)
         if merged is None:
+            table = self._file_top_level if top_level else self._file_symbols
             merged = {}
             for imported_file in sorted(self._bare_name_import_sources(file_path)):
                 if imported_file.startswith("external:"):
                     continue
-                for name, sym_id in self._file_symbols.get(imported_file, {}).items():
+                for name, sym_id in table.get(imported_file, {}).items():
                     merged.setdefault(name, sym_id)
-            self._merged_import_symbols[file_path] = merged
+            self._merged_import_symbols[key] = merged
         return merged
 
     def _bare_name_import_sources(self, file_path: str) -> set[str]:
@@ -2030,11 +2026,12 @@ class CallResolver(
         # ``_file_symbols`` is flat and holds class members, but a JS/TS bare
         # call can only name a top-level binding: a same-named method must not
         # shadow an import (or hide a top-level function declared before it).
-        # Go shares the member rule but keeps the flat table as a fallback for
-        # names no top-level symbol claims.
-        if language in _BARE_CALL_SKIPS_MEMBERS_LANGUAGES or (
-            language in _BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES
-            and call.target_name in self._file_top_level.get(file_path, {})
+        # A Go bare call also needs a top-level name. Only a selector
+        # falling back by name may still match a method.
+        if (
+            language in _BARE_CALL_SKIPS_MEMBERS_LANGUAGES
+            or self._go_bare_call(file_path, call)
+            or (language == "go" and call.target_name in self._file_top_level.get(file_path, {}))
         ):
             table = self._file_top_level
         else:
@@ -2274,7 +2271,9 @@ class CallResolver(
     ) -> ResolvedCall | None:
         """2b: the symbol in any imported file (pre-merged lookup)."""
         target_name = call.target_name
-        sym_id = self._merged_symbols_for(file_path).get(target_name)
+        sym_id = self._merged_symbols_for(
+            file_path, top_level=self._go_bare_call(file_path, call)
+        ).get(target_name)
         # A data member is not callable, here as in tier 3.
         if sym_id is None or sym_id in self._non_callable_ids:
             return None
@@ -2390,6 +2389,8 @@ class CallResolver(
         (``_c_included_header_answers``).
         """
         language = self._language_of(file_path) or ""
+        if self._go_bare_call(file_path, call) and self._symbols_by_id[candidate].parent_name:
+            return None
         if language in _LEXICAL_BARE_NAME_LANGUAGES:
             # Repo-wide uniqueness says nothing about a lexically scoped name.
             return None
