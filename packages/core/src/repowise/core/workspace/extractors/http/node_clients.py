@@ -156,6 +156,8 @@ _SETTING_ANY = "http-client-settings"
 _REEXPORT_REF = "http-client-reexport-ref:"
 # ``export * from '<module>'`` entries: ``http-client-star:<barrel>:<target>``.
 _MOUNT_STAR = "http-client-star:"
+# A local export shadows any ``export *`` of the same name: the lookup stops there.
+_MOUNT_BLOCKED = "http-client-blocked"
 
 
 @dataclass(frozen=True)
@@ -372,9 +374,12 @@ def _is_setting(text: str | None) -> bool:
     return text is not None and text == setting_text(text[2:-1])
 
 
-def _settled(ctx: ScanContext, client: _Client, spec: str, imported: str) -> _Client:
-    module = _imported_module(ctx, spec) if _SETTING_ANY in ctx.mounts else None
-    entry = ctx.mounts.get(f"{_MOUNT_SETTING}{module}:{imported}", "") if module else ""
+def _settled(
+    ctx: ScanContext, client: _Client, origin_path: str | None, origin_name: str
+) -> _Client:
+    if _SETTING_ANY not in ctx.mounts or origin_path is None:
+        return client
+    entry = ctx.mounts.get(f"{_MOUNT_SETTING}{origin_path}:{origin_name}", "")
     key, _, tail = entry.partition("\n")
     setting = key if _is_setting(key) else _imported_constant(ctx.mounts, key)
     return replace(client, base=setting + tail) if _is_setting(setting) else client
@@ -386,39 +391,63 @@ class _FileClients:
     exported: dict[str, _Client]  # what it exports, by exported name (`default` too)
 
 
-def _mounted_client(ctx: ScanContext, module: str, imported: str) -> _Client | None:
+def _pure_spec_path(rel_path: str, spec: str) -> str | None:
+    """The repo-relative path a relative *spec* names, without asking the resolver."""
+    if not spec.startswith("."):
+        return None
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(rel_path), spec))
+    return None if joined.startswith("..") else _module_path(joined)
+
+
+def _spec_path(ctx: ScanContext, spec: str) -> str | None:
+    """The repo-relative module path *spec* names, matching what a file records as its own."""
+    found = _imported_module(ctx, spec)
+    return found if found is not None else _pure_spec_path(ctx.rel_path, spec)
+
+
+def _mounted_client(
+    ctx: ScanContext, module: str, imported: str, path: str | None
+) -> tuple[_Client, str | None, str] | None:
     """The instance *module* exports as *imported*, following barrel re-exports.
 
+    Returns the client and the module path and export name it came from, so the
+    caller can settle the base setting recorded by the file that created it.
     ``None`` when no mount names it, or when it is ambiguous: the star
     re-exports reach two different instances, or a mount value collides in the
     merged map. Walked with a visited set so cyclic barrels stay linear.
     """
-    stars: dict[str, list[str]] = {}
-    for key in ctx.mounts:
+    stars: dict[str, list[tuple[str, str | None]]] = {}
+    for key, value in ctx.mounts.items():
         if key.startswith(_MOUNT_STAR):
             barrel, _, target = key[len(_MOUNT_STAR) :].partition(":")
-            stars.setdefault(barrel, []).append(target)
-    pending = [(module, imported)]
-    seen: set[tuple[str, str]] = set()
-    found: _Client | None = None
+            _, _, target_path = value.partition("\n")
+            stars.setdefault(barrel, []).append((target, target_path or None))
+    pending = [(module, imported, path)]
+    seen: set[tuple[str, str, str | None]] = set()
+    found: tuple[_Client, str | None, str] | None = None
     while pending:
-        module, imported = pair = pending.pop()
+        module, imported, path = pair = pending.pop()
         if pair in seen:
             continue
         seen.add(pair)
         value = ctx.mounts.get(_key(module, imported))
+        if value == _MOUNT_BLOCKED:
+            continue  # a local export shadows any `export *` of this name
         if value is not None:
             if value.startswith(_REEXPORT_REF):
-                target, _, name = value[len(_REEXPORT_REF) :].partition("\n")
-                pending.append((target, name or imported))
+                target, _, tail = value[len(_REEXPORT_REF) :].partition("\n")
+                target_path, _, name = tail.partition("\n")
+                pending.append((target, name or imported, target_path or path))
             else:
-                client = _decode(value)
-                if found is not None and client != found:
+                resolved = (_decode(value), path, imported)
+                if found is not None and resolved != found:
                     return None
-                found = client
+                found = resolved
             continue
         if imported != "default":  # `export *` never re-exports a default
-            pending.extend((target, imported) for target in stars.get(module, ()))
+            pending.extend(
+                (target, imported, target_path) for target, target_path in stars.get(module, ())
+            )
     return found
 
 
@@ -435,11 +464,12 @@ def _imported_and_global_clients(
             receivers = http_client_receivers(content, local) if library.typed else [local]
             for name in receivers:
                 clients[name] = _Client(library, "", direct=True)
-        elif not _is_package(spec):
+        elif not _is_package(spec) and _MOUNT_ANY in ctx.mounts:
             module = _spec_module(ctx.rel_path, spec)
-            client = _mounted_client(ctx, module, imported)
-            if client is not None:
-                clients[local] = _settled(ctx, client, spec, imported)
+            mounted = _mounted_client(ctx, module, imported, _spec_path(ctx, spec))
+            if mounted is not None:
+                client, origin_path, origin_name = mounted
+                clients[local] = _settled(ctx, client, origin_path, origin_name)
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
@@ -550,9 +580,13 @@ def _file_clients(
 _REEXPORT_LIST_RE = re.compile(
     r"(?<![\w$])export\s*\{(?P<names>[^{}]*)\}\s*from\s*['\"](?P<spec>[^'\"]+)['\"]"
 )
-_STAR_EXPORT_RE = re.compile(
-    r"(?<![\w$])export\s*\*\s*from\s*['\"](?P<spec>[^'\"]+)['\"]"
+_STAR_EXPORT_RE = re.compile(r"(?<![\w$])export\s*\*\s*from\s*['\"](?P<spec>[^'\"]+)['\"]")
+# Local value exports and local export lists: these shadow a star-exported name.
+_LOCAL_EXPORT_RE = re.compile(
+    r"(?<![\w$])export\s+(?:declare\s+)?(?:const|let|var|function|class|enum|async\s+function)"
+    r"\s*\*?\s*(?P<name>[A-Za-z_$][\w$]*)"
 )
+_LOCAL_EXPORT_LIST_RE = re.compile(r"(?<![\w$])export\s*\{(?P<names>[^{}]*)\}(?!\s*from\b)")
 
 
 def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
@@ -565,15 +599,22 @@ def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
         if _is_package(spec):
             continue
         target = _spec_module(ctx.rel_path, spec)
+        target_path = _pure_spec_path(ctx.rel_path, spec) or ""
         for imported, exported in _named(m.group("names")):
-            out[_key(module, exported)] = f"{_REEXPORT_REF}{target}\n{imported}"
+            out[_key(module, exported)] = f"{_REEXPORT_REF}{target}\n{target_path}\n{imported}"
     for m in _STAR_EXPORT_RE.finditer(content):
         spec = m.group("spec")
         if _is_package(spec):
             continue
         target = _spec_module(ctx.rel_path, spec)
         if target != module:
-            out[f"{_MOUNT_STAR}{module}:{target}"] = target
+            target_path = _pure_spec_path(ctx.rel_path, spec) or ""
+            out[f"{_MOUNT_STAR}{module}:{target}"] = f"{target}\n{target_path}"
+    for m in _LOCAL_EXPORT_RE.finditer(content):
+        out[_key(module, m.group("name"))] = _MOUNT_BLOCKED
+    for m in _LOCAL_EXPORT_LIST_RE.finditer(content):
+        for _name, alias in _named(m.group("names")):
+            out[_key(module, alias)] = _MOUNT_BLOCKED
 
 
 def client_mounts(ctx: ScanContext) -> dict[str, str]:
@@ -587,8 +628,8 @@ def client_mounts(ctx: ScanContext) -> dict[str, str]:
     ):
         strings = file_strings(ctx)
         exported = _file_clients(ctx, _imports(content), strings).exported
-        out.update({_key(module, name): _encode(client) for name, client in exported.items()})
         path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
+        out.update({_key(module, name): _encode(client) for name, client in exported.items()})
         for name, client in exported.items():
             if (found := client.fallback) is None:
                 continue
@@ -773,7 +814,9 @@ def _separates_segment(before: str, name: str) -> bool:
         return False
     if _SEPARATOR_AFTER_BASE_RE.search(before):
         return True
-    return _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
+    return (
+        _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
+    )
 
 
 def _extract_client_call_contract(

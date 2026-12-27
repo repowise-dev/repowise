@@ -143,6 +143,19 @@ class TestInstances:
             ("axios", "GET", "/shop/api/orders", "API"),
         }
 
+    def test_a_barrel_followed_client_keeps_its_imported_setting(self, tmp_path: Path) -> None:
+        files = {
+            "package.json": "{}",
+            "src/config/env.ts": "const ENDPOINT = process.env.API ?? '';\nexport { ENDPOINT };\n",
+            "src/config/index.ts": "export { ENDPOINT } from './env';\n",
+            "src/lib/client.ts": self._CLIENT.replace("'./", "'@/"),
+            "src/lib/index.ts": "export { default as client } from './client';\n",
+            "src/orders.ts": "import { client } from '@/lib';\nclient.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/orders", "API"),
+        }
+
     def test_two_apps_with_one_client_module_each_read_their_own_setting(
         self, tmp_path: Path
     ) -> None:
@@ -232,7 +245,9 @@ class TestInstances:
         assert _calls(repo) == {("axios", "GET", "/d/users", "")}
 
     def test_an_instance_re_exported_by_a_barrel_is_followed(self, tmp_path: Path) -> None:
-        client = "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        client = (
+            "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        )
         files = {
             "web/client.ts": client,
             "web/index.ts": "export { api } from './client';\n",
@@ -250,7 +265,9 @@ class TestInstances:
             ("axios", "GET", "/v2/star", ""),
         }
 
-    def test_a_package_index_barrel_reaches_the_instance_with_the_bare_spec(self, tmp_path: Path) -> None:
+    def test_a_package_index_barrel_reaches_the_instance_with_the_bare_spec(
+        self, tmp_path: Path
+    ) -> None:
         files = {
             "src/api/client.ts": (
                 "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/api' });\n"
@@ -260,7 +277,37 @@ class TestInstances:
         }
         assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/users", "")}
 
-    def test_star_reexports_of_one_name_from_two_modules_are_ambiguous(self, tmp_path: Path) -> None:
+    def test_a_diamond_star_reexport_resolves_to_its_one_origin(self, tmp_path: Path) -> None:
+        client = (
+            "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        )
+        files = {
+            "web/shared.ts": client,
+            "web/b.ts": "export { api } from './shared';\n",
+            "web/c.ts": "export { api } from './shared';\n",
+            "web/index.ts": "export * from './b';\nexport * from './c';\n",
+            "web/use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v2/users", "")}
+
+    def test_a_local_non_client_export_shadows_a_star_reexport(self, tmp_path: Path) -> None:
+        files = {
+            "web/client.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/v2' });\n"
+                "export const other = axios.create({ baseURL: '/v3' });\n"
+            ),
+            "web/index.ts": (
+                "export const api = { get() { return null; } };\nexport * from './client';\n"
+            ),
+            "web/use-local.ts": "import { api } from './index';\napi.get('/users');\n",
+            "web/use-star.ts": "import { other } from './index';\nother.get('/other');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v3/other", "")}
+
+    def test_star_reexports_of_one_name_from_two_modules_are_ambiguous(
+        self, tmp_path: Path
+    ) -> None:
         make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
         files = {
             "a/client.ts": make.format("/a"),
