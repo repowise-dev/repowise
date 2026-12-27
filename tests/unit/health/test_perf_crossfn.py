@@ -640,7 +640,17 @@ def test_a_cached_function_called_with_a_new_argument_reads_again(tmp_path):
     }
 
 
-@pytest.mark.parametrize("decorator", ["app.cache", "retry", "lru_cache(maxsize=0)", "lru_cache(typed=True, maxsize=0)"])
+@pytest.mark.parametrize(
+    "decorator",
+    [
+        "app.cache",
+        "retry",
+        "lru_cache(maxsize=0)",
+        "lru_cache(typed=True, maxsize=0)",
+        "lru_cache(maxsize=False)",
+        "lru_cache(False)",
+    ],
+)
 def test_another_librarys_decorator_does_not_prove_one_read(tmp_path, decorator):
     source = _CACHED.format(decorator=decorator, parameter="", path="'l.json'", argument="")
     assert "direct -> labels" in _crossfn_chains(tmp_path, {"a.py": source})
@@ -659,11 +669,13 @@ def test_a_cache_of_another_module_does_not_prove_one_read(tmp_path):
 
 
 @pytest.mark.parametrize("batched_first", [True, False])
-def test_a_call_per_row_is_not_hidden_by_a_batched_call_of_the_same_helper(tmp_path, batched_first):
-    loops = [
-        "    for batch in batched(rows, 500):\n        save(batch)\n",
-        "    for row in rows:\n        save(row)\n",
-    ]
+@pytest.mark.parametrize(
+    "per_row", ["    for row in rows:\n        save(row)\n", "\n    [save(row) for row in rows]\n"]
+)
+def test_a_call_per_row_is_not_hidden_by_a_batched_call_of_the_same_helper(
+    tmp_path, batched_first, per_row
+):
+    loops = ["    for batch in batched(rows, 500):\n        save(batch)\n", per_row]
     source = "def save(p):\n    open(p).read()\n\ndef run(rows):\n"
     source += "".join(loops if batched_first else loops[::-1])
     walked, graph = _build(tmp_path, {"a.py": source})

@@ -1424,14 +1424,17 @@ class _PerfWalk:
         self, start: int, stmt_targets: dict[str, int]
     ) -> tuple[dict[str, int], dict[int, int]]:
         """``(targets, call line -> loop line)``: a statement loop's calls, then
-        the comprehension calls of a name no statement loop calls."""
+        the comprehension calls of a name no statement loop calls, or only one over
+        batches: a comprehension over batches is never recorded, so its call is per item."""
         lines = self.call_loop_lines.get(start, {})
         comp = self.comp_calls.get(start)
         if not comp:
             return stmt_targets, lines
         targets, lines = dict(stmt_targets), dict(lines)
+        facts = self.call_facts.get(start, {})
         for method, (line, comp_line) in comp.items():
-            if method not in targets:
+            kept = facts.get(targets.get(method, 0))
+            if method not in targets or (kept is not None and kept.chunked):
                 targets[method] = line
                 # A statement loop's call on the same line keeps its loop line.
                 lines.setdefault(line, comp_line)

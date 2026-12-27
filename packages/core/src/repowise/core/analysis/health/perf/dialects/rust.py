@@ -117,7 +117,10 @@ _RS_CHUNK_CALLS: frozenset[str] = frozenset(
     {"chunks", "chunks_mut", "chunks_exact", "chunks_exact_mut", "rchunks", "rchunks_exact"}
 )
 _RS_CHUNK_ADAPTORS: frozenset[str] = frozenset(
-    {"iter", "into_iter", "enumerate", "map", "zip", "skip", "take", "rev", "peekable"}
+    {
+        "iter", "into_iter", "enumerate", "map", "zip", "skip", "take", "rev", "peekable",
+        "filter", "inspect", "step_by", "chain",
+    }
 )
 
 
@@ -294,12 +297,17 @@ class RustPerfDialect(IterableSources):
         behind ``enumerate()``), or a range walked with ``step_by(500)``."""
         if node.type != "for_expression":
             return False
-        value = _deref(node.child_by_field_name("value"))
+        return self._yields_chunks(_deref(node.child_by_field_name("value")))
+
+    def _yields_chunks(self, value: Node | None) -> bool:
+        """Whether every item of the iterator *value* is a batch."""
         while value is not None and (call := self.call_parts(value)) is not None:
             name, receiver, args = call
             if name in _RS_CHUNK_CALLS or (name == "step_by" and _is_range(receiver)):
                 return len(args) == 1 and args[0].text != b"1"
             if name not in _RS_CHUNK_ADAPTORS:
+                return False
+            if name == "chain" and not (args and self._yields_chunks(_deref(args[0]))):
                 return False
             value = _deref(receiver)
         return False
