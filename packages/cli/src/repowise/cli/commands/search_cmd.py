@@ -22,7 +22,6 @@ switch the other adapter commands carry.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -377,21 +376,14 @@ def _fan_out(
     raw: dict[str, dict] = {}
     failures: list[str] = []
     from repowise.cli.ui import load_dotenv
+    from repowise.core.repo_env import dotenv_scope
 
     for rp in repo_paths:
         label = (labels or {}).get(rp, rp.name)
         # Per repo: a workspace holds several, each with its own .repowise/.env.
-        # load_dotenv never overwrites a variable that is already set, so the
-        # environment is restored after each repo. Without it the first repo's
-        # keys and endpoint would be reused for every repo after it, and for a
-        # repo that ships no .env at all.
-        before = dict(os.environ)
-        try:
+        with dotenv_scope():
             load_dotenv(rp)
             payload = _run_search(rp, query, limit, tool_mode)
-        finally:
-            os.environ.clear()
-            os.environ.update(before)
         raw[label] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 _warned_plugin_keys = False
@@ -191,6 +192,22 @@ def load_dotenv(repo_path: Path) -> None:
         _warn_addresses(env_file, list(unread))
 
 
+@contextmanager
+def dotenv_scope() -> Iterator[None]:
+    """Undo, on exit, what :func:`load_dotenv` added inside the block.
+
+    For a command that loads one repository after another: without it the first
+    repo's keys and addresses would serve every repo after it.
+    """
+    before = dict(os.environ), dict(_set_by_dotenv), dict(_withheld)
+    try:
+        yield
+    finally:
+        for live, saved in zip((os.environ, _set_by_dotenv, _withheld), before, strict=True):
+            live.clear()
+            live.update(saved)
+
+
 def loaded_from_repo_dotenv(key: str, value: str, repo_path: Path) -> bool:
     """Whether ``os.environ[key] == value`` came from *repo_path*'s own ``.env``.
 
@@ -364,6 +381,7 @@ def _strip_quotes(value: str) -> str:
 
 
 __all__ = [
+    "dotenv_scope",
     "is_address_var",
     "is_process_only_var",
     "load_dotenv",
