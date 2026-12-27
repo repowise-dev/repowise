@@ -208,6 +208,12 @@ def test_go_failed_test_is_not_counted_as_passing() -> None:
     assert "passing" not in distilled
 
 
+def test_go_run_without_results_is_left_raw() -> None:
+    raw = "\n".join(["=== RUN   TestSlow", "    slow_test.go:5: waiting"])
+    with pytest.raises(ValueError, match="not go test output"):
+        filter_registry.get("test_output").distill(raw, command="go test -v ./...")
+
+
 def test_go_crash_diagnostics_survive_exit_status() -> None:
     raw = "\n".join(
         [
