@@ -33,12 +33,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cannot load package", err)
 		os.Exit(1)
 	}
-	p := pkgs[0]
-	loc := func(pos token.Pos) location {
-		at := p.Fset.PositionFor(pos, false)
-		return location{filepath.Base(at.Filename), at.Line}
+	if err := json.NewEncoder(os.Stdout).Encode(compare(pkgs[0])); err != nil {
+		panic(err)
 	}
-	r := report{}
+}
+
+func collect(p *packages.Package, r *report, loc func(token.Pos) location) map[*types.Func]*ast.FuncDecl {
 	funcs := map[*types.Func]*ast.FuncDecl{}
 	for _, f := range p.Syntax {
 		r.Files = append(r.Files, loc(f.Pos()).File)
@@ -52,6 +52,16 @@ func main() {
 			}
 		}
 	}
+	return funcs
+}
+
+func compare(p *packages.Package) report {
+	loc := func(pos token.Pos) location {
+		at := p.Fset.PositionFor(pos, false)
+		return location{filepath.Base(at.Filename), at.Line}
+	}
+	r := report{}
+	funcs := collect(p, &r, loc)
 	for _, fn := range funcs {
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			if _, ok := node.(*ast.FuncLit); ok {
@@ -70,9 +80,7 @@ func main() {
 			return true
 		})
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
-		panic(err)
-	}
+	return r
 }
 
 func callee(info *types.Info, expr ast.Expr) *types.Func {
