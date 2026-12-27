@@ -170,6 +170,11 @@ class PipelineResult:
     failed or did not run (a resumed run that reused the persisted analysis
     included), so the final persist writes them as before."""
 
+    analysis_reused: bool = False
+    """True when this run's ANALYSIS phase reused persisted analysis rows via
+    ``ResumeController`` (so ``health_report`` stays ``None`` in memory and
+    the persisted rows are authoritative)."""
+
     authoritative_page_types: set[str] = field(default_factory=set)
     """Structural page types this run fully decided — i.e. its emitted set is
     "exactly these, possibly none". The stale-page sweep retires prior rows of
@@ -409,6 +414,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         analysis_persisted_incrementally=(
             resume_controller.analysis_persisted if resume_controller is not None else False
         ),
+        analysis_reused=run.skip_analysis,
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,
         issue_links=run.issue_links,

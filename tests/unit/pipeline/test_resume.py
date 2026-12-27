@@ -810,3 +810,235 @@ def test_only_the_init_holding_the_lock_owns_it(tmp_path):
     with init_in_progress(tmp_path):
         assert holds_init_lock(tmp_path)
     assert not holds_init_lock(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Issue #5161: resumed init must not mark persisted health unavailable
+# ---------------------------------------------------------------------------
+
+
+async def test_rehydrate_analysis_leaves_health_report_none_and_marks_reused(sf, tmp_path):
+    """_rehydrate_analysis leaves health_report None; _build_result exposes analysis_reused."""
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline._run.analysis import _rehydrate_analysis
+    from repowise.core.pipeline.orchestrator import _build_result
+
+    repo_id = await _make_repo(sf)
+    ledger = ResumeLedger(sf, repo_id)
+    await ledger.mark_completed(ResumePhase.INDEX)
+    await ledger.mark_completed(
+        ResumePhase.ANALYSIS,
+        metadata={"decision_extraction_completed": True, "decisions_count": 0},
+    )
+    ctrl = ResumeController(sf, repo_id, resume=True)
+
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        start=0.0,
+        file_infos=[],
+        parsed_files=[],
+        repo_structure=None,
+        source_map={},
+        graph_builder=None,
+        git_metadata_list=[],
+        git_meta_map={},
+        git_summary=None,
+        dead_code_report=None,
+        dead_code_failed=False,
+        decision_report=None,
+        health_report=None,
+        doc_drift_report=None,
+        execution_flow_report=None,
+        knowledge_graph_result=None,
+        generated_pages=None,
+        traversal_stats=None,
+        walk_excludes=None,
+        tech_items=[],
+        external_systems=[],
+        vector_store=None,
+        resume_controller=ctrl,
+        authoritative_page_types=set(),
+        preserved_page_ids=set(),
+        issue_links=(),
+        skip_analysis=False,
+        gen_dead_code_report=None,
+        gen_decision_report=None,
+        progress=None,
+    )
+
+    reused = await _rehydrate_analysis(run)
+    run.skip_analysis = reused
+
+    assert reused is True
+    assert run.health_report is None
+    result = _build_result(run)
+    assert result.health_report is None
+    assert result.analysis_reused is True
+
+
+def test_stamp_scope_resume_keeps_health_available_from_prior_scope(tmp_path):
+    """A resumed run reusing analysis over a finished init keeps unavailable empty."""
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.init_cmd._finish import _stamp_scope
+
+    result = SimpleNamespace(
+        health_report=None,
+        analysis_reused=True,
+        parsed_files=[],
+        generated_pages=[],
+        embed_failed_pages=0,
+        vector_store=None,
+        traversal_stats=None,
+        generation_scope=None,
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        result=result,
+        opts=SimpleNamespace(run_mode="standard", test_run=False),
+        provider=None,
+        scope_embedder=None,
+        resolved_commit_limit=500,
+        max_file_pages=None,
+    )
+    base_state = {
+        "index_scope": {"analysis": {"unavailable": [], "skipped": []}},
+    }
+
+    _stamp_scope(run, base_state, "deterministic")
+
+    assert base_state["index_scope"]["analysis"]["unavailable"] == []
+
+
+def test_stamp_scope_resume_preserves_prior_health_failure(tmp_path):
+    """When the prior scope explicitly recorded health unavailable, resume keeps it."""
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.init_cmd._finish import _stamp_scope
+
+    result = SimpleNamespace(
+        health_report=None,
+        analysis_reused=True,
+        parsed_files=[],
+        generated_pages=[],
+        embed_failed_pages=0,
+        vector_store=None,
+        traversal_stats=None,
+        generation_scope=None,
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        result=result,
+        opts=SimpleNamespace(run_mode="standard", test_run=False),
+        provider=None,
+        scope_embedder=None,
+        resolved_commit_limit=500,
+        max_file_pages=None,
+    )
+    base_state = {
+        "index_scope": {"analysis": {"unavailable": ["health"], "skipped": []}},
+    }
+
+    _stamp_scope(run, base_state, "deterministic")
+
+    assert base_state["index_scope"]["analysis"]["unavailable"] == ["health"]
+
+
+def test_stamp_scope_recomputed_or_failed_health_still_unavailable(tmp_path):
+    """A resume that recomputed analysis (or where health failed) lists 'health'."""
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.init_cmd._finish import _stamp_scope
+
+    result = SimpleNamespace(
+        health_report=None,
+        analysis_reused=False,
+        parsed_files=[],
+        generated_pages=[],
+        embed_failed_pages=0,
+        vector_store=None,
+        traversal_stats=None,
+        generation_scope=None,
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        result=result,
+        opts=SimpleNamespace(run_mode="standard", test_run=False),
+        provider=None,
+        scope_embedder=None,
+        resolved_commit_limit=500,
+        max_file_pages=None,
+    )
+    base_state = {
+        "index_scope": {"analysis": {"unavailable": [], "skipped": []}},
+    }
+
+    _stamp_scope(run, base_state, "deterministic")
+
+    assert base_state["index_scope"]["analysis"]["unavailable"] == ["health"]
+
+
+def test_stamp_scope_resume_without_prior_scope_checks_persisted_health_rows(tmp_path):
+    """Without a prior index_scope, resume checks wiki.db for persisted health rows."""
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.init_cmd._finish import _stamp_scope
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine
+    from repowise.core.persistence.models import HealthFileMetric
+
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+
+    async def _setup(with_health: bool) -> None:
+        engine = create_engine(get_db_url_for_repo(tmp_path))
+        try:
+            await init_db(engine)
+            session_factory = async_sessionmaker(
+                engine, expire_on_commit=False, class_=AsyncSession
+            )
+            async with get_session(session_factory) as session:
+                repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
+                if with_health:
+                    session.add(
+                        HealthFileMetric(
+                            repository_id=repo.id,
+                            file_path="src/a.py",
+                            score=9.0,
+                        )
+                    )
+        finally:
+            await engine.dispose()
+
+    result = SimpleNamespace(
+        health_report=None,
+        analysis_reused=True,
+        parsed_files=[],
+        generated_pages=[],
+        embed_failed_pages=0,
+        vector_store=None,
+        traversal_stats=None,
+        generation_scope=None,
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        result=result,
+        opts=SimpleNamespace(run_mode="standard", test_run=False),
+        provider=None,
+        scope_embedder=None,
+        resolved_commit_limit=500,
+        max_file_pages=None,
+    )
+
+    # No health rows yet -> still unavailable.
+    asyncio.run(_setup(with_health=False))
+    empty_state: dict = {}
+    _stamp_scope(run, empty_state, "deterministic")
+    assert empty_state["index_scope"]["analysis"]["unavailable"] == ["health"]
+
+    # Insert one persisted HealthFileMetric row -> available.
+    asyncio.run(_setup(with_health=True))
+    with_rows_state: dict = {}
+    _stamp_scope(run, with_rows_state, "deterministic")
+    assert with_rows_state["index_scope"]["analysis"]["unavailable"] == []

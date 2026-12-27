@@ -122,3 +122,37 @@ def test_scope_with_only_legacy_tips_reports_complete() -> None:
     assert compact["status"] == "complete"
     assert "degraded_analyses" not in compact
 
+
+def test_compact_scope_reports_complete_when_unavailable_empty_and_degraded_for_health() -> None:
+    from repowise.core.index_scope import compact_index_scope
+
+    base = {
+        "run_mode": "standard",
+        "git_tier": "full",
+        "docs_mode": "llm",
+        "index_scope": {
+            "git_commit_cap": 500,
+            "file_pages": {"eligible": 10, "generated": 10, "omitted": 0},
+            "provider": {"name": "openai", "model": "a-model", "embedder": "openai"},
+            "search": {"full_text": "available", "semantic": "available"},
+            "analysis": {"unavailable": [], "skipped": []},
+        },
+        "git_history_coverage": {"eligible_files": 10, "retained_commits": 50},
+        "full_upgrade": {"status": "complete", "completed_stages": ["generation"]},
+    }
+    clean = compact_index_scope(resolve_index_scope(base))
+    assert clean is not None
+    assert clean["status"] == "complete"
+    assert "degraded_analyses" not in clean
+
+    failed_state = {
+        **base,
+        "index_scope": {
+            **base["index_scope"],
+            "analysis": {"unavailable": ["health"], "skipped": []},
+        },
+    }
+    degraded = compact_index_scope(resolve_index_scope(failed_state))
+    assert degraded is not None
+    assert degraded["status"] == "degraded"
+    assert degraded["degraded_analyses"] == ["health"]
