@@ -152,20 +152,9 @@ class SwiftFile:
 
     def _type(self, node: Any, around: _Open, *, local: bool = False) -> None:
         kind = _kind(node)
-        at = child(node, "type_identifier")
-        target: TRef = None
-        if kind == "impl":
-            target = type_ref(child(node, "user_type", *TYPE_NODES))
-            shown = target[1] if target is not None and target[0] == "n" else "?"
-            name = f"<{shown}#{self._extended[shown]}>"
-            self._extended[shown] += 1
-            at = _last_name(child(node, "user_type"))
-        elif at is None:
+        at, name, target = self._head(node, kind)
+        if name is None:
             return
-        else:
-            name = simple(at)
-        if kind == "typealias":
-            target = type_ref(next((c for c in reversed(node.children) if c.type in TYPE_NODES), None))
         names, bounds = type_parameters(node)
         body = child(node, "class_body", "enum_class_body", "protocol_body")
         if kind == "protocol":
@@ -195,6 +184,22 @@ class SwiftFile:
             )
         if kind == "struct" and not any(m.name == INIT for m in held.members):
             held.members.append(_memberwise(held.members))
+
+    def _head(self, node: Any, kind: str) -> tuple[Any, str | None, TRef]:
+        """The node of the name of a type, the name, and what it extends or stands for."""
+        if kind == "impl":
+            target = type_ref(child(node, "user_type", *TYPE_NODES))
+            shown = target[1] if target is not None and target[0] == "n" else "?"
+            name = f"<{shown}#{self._extended[shown]}>"
+            self._extended[shown] += 1
+            return _last_name(child(node, "user_type")), name, target
+        at = child(node, "type_identifier")
+        if at is None:
+            return None, None, None
+        if kind != "typealias":
+            return at, simple(at), None
+        held = next((c for c in reversed(node.children) if c.type in TYPE_NODES), None)
+        return at, simple(at), type_ref(held)
 
     @staticmethod
     def _associated(

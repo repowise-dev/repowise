@@ -119,12 +119,7 @@ class Caller(Walker):
         if isinstance(receiver, Namespace):
             return self._global(name, env)
         if isinstance(receiver, TypeName):
-            if name == "self":
-                return ("y", receiver.type) if receiver.type is not None else None
-            inner = self.program.inside(receiver.type, name, ()) if receiver.type else None
-            if inner is not None and names_a_type(name):
-                return TypeName(inner)
-            return self._member(receiver.type, name) or self._given_static(receiver.type, name)
+            return self._select_static(receiver.type, name)
         t = self.type_of(receiver)
         if name == "self":
             return t
@@ -134,6 +129,15 @@ class Caller(Walker):
         if t is not None and t[0] == "t":
             return self._element(t, name)
         return self._member(t, name) or self._given(t, name)
+
+    def _select_static(self, t: Type, name: str) -> Value:
+        """What ``T.name`` is."""
+        if name == "self":
+            return ("y", t) if t is not None else None
+        inner = self.program.inside(t, name, ()) if t else None
+        if inner is not None and names_a_type(name):
+            return TypeName(inner)
+        return self._member(t, name) or self._given_static(t, name)
 
     def _member(self, t: Type, name: str) -> Value:
         hits = self.members(t, name)
@@ -345,9 +349,8 @@ class Caller(Walker):
         if outside or not self.index.runs_own(name) or (misfits and not own):
             self.answer(site, OUTSIDE)
             return None
-        between = tuple(s for h in own if (s := h.member.decl.symbol_id) is not None)
-        reason = "overload" if between else "member" if on is not None else "name"
-        self.answer(site, Answer(unknown=reason, candidates=tuple(dict.fromkeys(between))))
+        between = dict.fromkeys(s for h in own if (s := h.member.decl.symbol_id) is not None)
+        self.answer(site, _undecided(tuple(between), on))
         return None
 
     def _is_library(self, t: Type) -> bool:
@@ -388,11 +391,7 @@ class Caller(Walker):
             self.answer(site, Answer(unknown="name"))
             return None
         info = self.index.info(t)
-        generic = t
-        if info is not None and info.params and t[0] == "c" and None in t[2]:
-            # What the call or its place says of the type parameters is read off them.
-            generic = ("c", t[1], tuple(self._own(t, info)))
-        hits = [h for h in self.members(generic, INIT) if h.member.decl.kind == "constructor"]
+        hits = [h for h in self.members(self._generic(t, info), INIT) if h.member.decl.kind == "constructor"]
         fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
         best = self._best(fits, args) if fits else []
         made = [fit.member for fit in best] or [h.member for h in hits]
@@ -405,9 +404,13 @@ class Caller(Walker):
             gives = optional(t) if is_optional(gives) else t
         return gives
 
-    def _own(self, t: Any, info: TypeInfo) -> Iterator[Type]:
-        for held, p in zip(t[2], self.index.parameters(info), strict=False):
-            yield p if held is None else held
+    def _generic(self, t: Any, info: TypeInfo | None) -> Type:
+        """*t* with its own type parameters where nothing is written for them: what the
+        call or its place says of them is read off those."""
+        if info is None or not info.params or t[0] != "c" or None not in t[2]:
+            return t
+        pairs = zip(t[2], self.index.parameters(info), strict=False)
+        return ("c", t[1], tuple(p if held is None else held for held, p in pairs))
 
     def _made_by(
         self, t: Any, info: TypeInfo | None, made: list[MemberInfo], certain: bool
@@ -417,13 +420,19 @@ class Caller(Walker):
         if info is not None and not info.library:
             return Answer((info.symbol_id,)) if info.symbol_id else Answer(unknown="no_symbol")
         if t[0] in ("v", "p"):
-            owners = {self._declaring(m) for m in made}
-            symbols = tuple(s for s in owners if s is not None)
-            return Answer(symbols) if len(symbols) == 1 else OUTSIDE if not symbols else Answer(unknown="overload", candidates=symbols)
+            return self._made_above(made)
         own = tuple(dict.fromkeys(m.owner.symbol_id for m in made if not m.library and m.owner))
         if not certain or not own or any(m.library for m in made):
             return OUTSIDE
         return Answer((own[0],)) if len(own) == 1 and own[0] else Answer(unknown="overload")
+
+    def _made_above(self, made: list[MemberInfo]) -> Answer:
+        """The same for a type parameter: the one type that declares the initializer."""
+        owners = dict.fromkeys(self._declaring(m) for m in made)
+        symbols = tuple(s for s in owners if s is not None)
+        if len(symbols) > 1:
+            return Answer(unknown="overload", candidates=symbols)
+        return Answer(symbols) if symbols else OUTSIDE
 
     def _declaring(self, member: MemberInfo) -> str | None:
         """The symbol of the type *member* is declared in or for."""
@@ -444,6 +453,11 @@ class Caller(Walker):
             return self.open_type(value, function)
         finally:
             self._recording = recording
+
+
+def _undecided(between: tuple[str, ...], on: Type) -> Answer:
+    reason = "overload" if between else "member" if on is not None else "name"
+    return Answer(unknown=reason, candidates=between)
 
 
 def _is_static(hit: Hit) -> bool:

@@ -23,6 +23,7 @@ from .known import (
 )
 
 if TYPE_CHECKING:
+    from ...index import TypeInfo
     from .program import Program
 
 #: What a value of an outside protocol nobody read of the type may still go as.
@@ -33,16 +34,19 @@ def converts(a: Any, p: Any, relations: Relations, program: Program) -> int | No
     """How far an *a* is from the *p* that is wanted, None where it does not go there."""
     if a[0] == "p" or p[0] == "p":
         a, p = program.reduced(a), program.reduced(p)
-        if a is None or p is None or p[0] == "p":
+        if a is None or p is None or p[0] == "p" or a == p:
             return SAME if a == p else FREE
-        if a == p:
-            return SAME
     if p == ANY:
         return TO_ROOT
     if a[0] == "l":
         return _literal(a, p, relations, program)
     if is_optional(p) or is_optional(a) or a == NULL:
         return _optional(a, p, relations)
+    return _whole(a, p, relations, program)
+
+
+def _whole(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
+    """The same for an *a* and a *p* that are no literal and no optional."""
     if p[0] == "i":
         return _worst(relations.converts(a, part) for part in p[1])
     if a[0] == "i":
@@ -96,6 +100,11 @@ def _literal(a: Any, p: Any, relations: Relations, program: Program) -> int | No
         return 1
     if p[0] == "v" and p[1] not in relations.rigid:
         return FREE
+    return _written_as(base, protocols, p, relations)
+
+
+def _written_as(base: Any, protocols: Any, p: Any, relations: Relations) -> int | None:
+    """Whether a literal can be written for the type *p*, that says so by a protocol."""
     info = relations.index.info(p)
     if info is None:
         return FREE if p[0] == "x" else None
@@ -108,10 +117,10 @@ def _literal(a: Any, p: Any, relations: Relations, program: Program) -> int | No
 
 
 def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
+    if a[1] == p[1] and a[1] in COVARIANT:
+        score = _worst(map(relations.converts, a[2], p[2]))
+        return score if score is None else min(score, 2)
     if a[1] == p[1]:
-        if a[1] in COVARIANT:
-            score = _worst(map(relations.converts, a[2], p[2]))
-            return score if score is None else min(score, 2)
         return _worst(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))
     if POINTERS.get(a[1]) == p[1]:
         return _worst([1, *(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))])
@@ -126,21 +135,28 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
             pairs = zip(found[2][1:], p[2][1:], strict=False) if wanted.kind == "protocol" else ()
             fits = [_same(program.reduced(x), y, relations, program) for x, y in pairs if y is not None]
             return None if None in fits else depth + 1
-    if held.unknown:
-        return FREE
+    return FREE if held.unknown else _unsaid(a, p, wanted, held.unseen, relations)
+
+
+def _unsaid(a: Any, p: Any, wanted: TypeInfo, unseen: bool, relations: Relations) -> int | None:
+    """The same where nothing written makes the class *a* a *p*."""
     if p == ANY_OBJECT:
         info = relations.index.info(a)
         return 5 if info is not None and info.kind in ("class", "actor") else None
-    if wanted.name == "RawRepresentable" and wanted.library and not held.unseen:
-        # An ``enum`` with a raw type is one, any other type says so.
-        info = relations.index.info(a)
-        bases = relations.index.bases(info) if info is not None and info.kind == "enum" else ()
-        raw = relations.index.info(bases[0]) if bases else None
-        return 1 if raw is not None and raw.kind != "protocol" else None
+    if wanted.name == "RawRepresentable" and wanted.library and not unseen:
+        return 1 if _has_raw_type(a, relations) else None
     if wanted.kind != "protocol":
-        return FREE if held.unseen and wanted.library and not _is_library(a, relations) else None
+        return FREE if unseen and wanted.library and not _is_library(a, relations) else None
     # What a type is without saying so (``Sendable``), or what the stubs leave out.
     return _LIKELY if wanted.library else None
+
+
+def _has_raw_type(a: Any, relations: Relations) -> bool:
+    """An ``enum`` with a raw type is ``RawRepresentable``, any other type says so."""
+    info = relations.index.info(a)
+    bases = relations.index.bases(info) if info is not None and info.kind == "enum" else ()
+    raw = relations.index.info(bases[0]) if bases else None
+    return raw is not None and raw.kind != "protocol"
 
 
 def _is_library(t: Any, relations: Relations) -> bool:
@@ -181,13 +197,7 @@ class SwiftRelations(Relations):
         if a[0] == "l" and p[0] != "v":
             a = a[1]
         if p[0] == "v" and p[1] == owner:
-            a = self.program.reduced(a)
-            before = bound.get(p)
-            if a is None or a == NULL or before == a:
-                return
-            if before is None or self.converts(before, a) not in (None, FREE):
-                bound[p] = a
-            return
+            return self._bind(p, self.program.reduced(a), bound)
         if not mentions(p, owner):
             return
         if is_optional(p) and a is not None and not is_optional(a):
@@ -197,6 +207,13 @@ class SwiftRelations(Relations):
         if p[0] == "p":
             return None
         super().unify(p, a, owner, bound)
+
+    def _bind(self, p: Any, a: Type, bound: Bindings) -> None:
+        before = bound.get(p)
+        if a is None or a == NULL or before == a:
+            return
+        if before is None or self.converts(before, a) not in (None, FREE):
+            bound[p] = a
 
 
 def common(relations: Relations, program: Program, arms: list[Type]) -> Type:

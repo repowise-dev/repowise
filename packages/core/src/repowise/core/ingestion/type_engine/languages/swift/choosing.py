@@ -115,11 +115,9 @@ class Chooser:
                 self._unify(to, arg.type, owners, bound)
         self._equate(member, fixed, owners, bound)
         ret = self._seen(self._program.returned(member), fixed)
-        if wanted is not None:
-            said: Bindings = {}
-            self._unify(ret, wanted, owners, said)
-            for p, t in said.items():
-                bound.setdefault(p, t)
+        said: Bindings = {}
+        self._unify(ret, wanted, owners, said)
+        bound |= {p: t for p, t in said.items() if p not in bound}
         scores = self._scores(args, params, placed, asked, owners, bound)
         self._equate(member, fixed, owners, bound)
         if scores is None or not self._keeps_bounds(member, fixed, bound):
@@ -238,6 +236,13 @@ class Chooser:
             if to is None or to[0] in ("x", "v", "p") or expr[0] == "keypath":
                 return FREE
             return None
+        return self._closure_score(arg.open, asked, function, owners, bound)
+
+    def _closure_score(
+        self, held: Deferred, asked: Type, function: Any, owners: tuple[str, ...], bound: Bindings
+    ) -> int | None:
+        """How well the closure or the key path *held* goes as *function*."""
+        expr = held.expr
         names = expr[1] if expr[0] == "lambda" else (("$0", None),)
         if not takes_names(function, len(names)):
             return None
@@ -247,15 +252,13 @@ class Chooser:
             return SAME + 1
         if result is None or result[2] is None:
             return SAME
-        if not any(mentions(result[2], owner) for owner in owners):
-            if result[2] != VOID or expr[0] != "lambda" or expr[3]:
-                return SAME
-            # One expression goes for no value too, but for its value first.
-            gives = self._reader.trial(arg.open, function)
-            return SAME if gives is None or gives == VOID else 3
-        gives = self._reader.trial(arg.open, function)
-        self._unify(result[2], gives, owners, bound)
-        return SAME
+        if any(mentions(result[2], owner) for owner in owners):
+            self._unify(result[2], self._reader.trial(held, function), owners, bound)
+            return SAME
+        if result[2] != VOID or expr[0] != "lambda" or expr[3]:
+            return SAME
+        # One expression goes for no value too, but for its value first.
+        return SAME if self._reader.trial(held, function) in (None, VOID) else 3
 
     def _function_score(
         self,
@@ -384,11 +387,9 @@ class Chooser:
         near, far = a.scores[i], b.scores[i]
         if SAME in (near, far) and near != far:
             return 1 if near == SAME else -1
-        up, down = self._relate.converts(p, q), self._relate.converts(q, p)
-        if up is not None and down is None:
-            return 1
-        if down is not None and up is None:
-            return -1
+        up, down = (self._relate.converts(*pair) is not None for pair in ((p, q), (q, p)))
+        if up != down:
+            return 1 if up else -1
         return (near < far) - (near > far)
 
 
@@ -443,22 +444,11 @@ def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
     Arguments stand in the order of the parameters."""
     if params and params[0].mode == REST:
         return [0] * len(args)
-    placed: list[int] = []
-    at = 0
     listed = [arg for arg in args if arg.mode != TRAILING]
-    for i, arg in enumerate(listed):
-        label = arg.label or "_"
-        if i and arg.label is None and placed and params[placed[-1]].mode == VARIADIC:
-            placed.append(placed[-1])
-            continue
-        while at < len(params) and params[at].name != label:
-            if not _may_be_left_out(params[at]):
-                return None
-            at += 1
-        if at == len(params):
-            return None
-        placed.append(at)
-        at += 1
+    placed = _place_listed(params, listed)
+    if placed is None:
+        return None
+    at = placed[-1] + 1 if placed else 0
     closures = args[len(listed) :]
     if not closures:
         return placed if all(map(_may_be_left_out, params[at:])) else None
@@ -466,27 +456,53 @@ def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
     return placed + behind if behind is not None else None
 
 
+def _place_listed(params: Sequence[Param], listed: Sequence[Given]) -> list[int] | None:
+    """The parameters of the arguments between the parentheses."""
+    placed: list[int] = []
+    at = 0
+    for arg in listed:
+        if arg.label is None and placed and params[placed[-1]].mode == VARIADIC:
+            placed.append(placed[-1])
+            continue
+        found = _next_named(params, at, arg.label)
+        if found is None:
+            return None
+        placed.append(found)
+        at = found + 1
+    return placed
+
+
+def _next_named(params: Sequence[Param], at: int, label: str | None) -> int | None:
+    """The first parameter *label* from *at* on, if all before it may be left out."""
+    for i in range(at, len(params)):
+        if params[i].name == (label or "_"):
+            return i
+        if not _may_be_left_out(params[i]):
+            return None
+    return None
+
+
 def _place_closures(params: Sequence[Param], at: int, closures: Sequence[Given]) -> list[int] | None:
     """The parameters of the *closures* behind the parentheses: the first one goes to the
     first that takes a closure, the others by their labels."""
     for first in range(at, len(params)):
         if _is_closure(params[first]):
-            placed, to = [first], first + 1
-            for other in closures[1:]:
-                while to < len(params) and params[to].name != (other.label or "_"):
-                    if not _may_be_left_out(params[to]):
-                        break
-                    to += 1
-                if to == len(params) or params[to].name != (other.label or "_"):
-                    break
-                placed.append(to)
-                to += 1
-            else:
-                if all(map(_may_be_left_out, params[to:])):
-                    return placed
+            placed = _place_labelled(params, first, closures[1:])
+            if placed is not None:
+                return placed
         if not _may_be_left_out(params[first]):
             return None
     return None
+
+
+def _place_labelled(params: Sequence[Param], first: int, others: Sequence[Given]) -> list[int] | None:
+    placed = [first]
+    for other in others:
+        found = _next_named(params, placed[-1] + 1, other.label)
+        if found is None:
+            return None
+        placed.append(found)
+    return placed if all(map(_may_be_left_out, params[placed[-1] + 1 :])) else None
 
 
 def _may_be_left_out(param: Param) -> bool:

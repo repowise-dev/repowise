@@ -267,8 +267,7 @@ class SwiftReader(Caller):
     def _read_op(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, op, left, right = expr
         if op in _OPEN and (left is None or right is None):
-            t = self.plain(self.read(left if left is not None else right, env))
-            return ("c", _OPEN[op] if right is not None else FROM, (t,))
+            return self._open_range(op, left, right, env)
         a = self.type_of(self.read(left, env))
         b = self.given(right, env, self.program.reduced(a))
         held = common(self.relations, self.program, [a, b])
@@ -282,6 +281,10 @@ class SwiftReader(Caller):
         if held is None and a is not None and op == "+" and self.program.element(a) is not None:
             return self.program.reduced(a)
         return held if op[:1] in "+-*/%&|^" else None
+
+    def _open_range(self, op: str, left: Any, right: Any, env: Any) -> Type:
+        t = self.plain(self.read(left if left is not None else right, env))
+        return ("c", _OPEN[op] if right is not None else FROM, (t,))
 
     def _read_as(self, expr: Any, env: Any, _wanted: Type) -> Value:
         _, value, written, mode = expr

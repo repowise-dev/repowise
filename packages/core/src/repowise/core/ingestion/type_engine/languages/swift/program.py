@@ -21,6 +21,7 @@ from .known import is_optional
 from .names import Names
 
 if TYPE_CHECKING:
+    from ...values import Hit
     from .reading import SwiftReader
 
 _NOTHING = Ancestors((), False)
@@ -138,29 +139,32 @@ class Program:
         targs = tuple([self.index.resolve(arg, at) for arg in written]) if written else ()
         if before is None:
             return self.simple(name, targs, at)
-        if before[0] == "n" and before[3] is None:
-            module = before[1]
-            if module == "Swift" or module in self.names.modules:
-                around = self.simple(module, (), at)
-                if around is None or around[0] == "x":
-                    held = self.names.of_module(name, module, self.index)
-                    if len(held) == 1:
-                        return self.expanded(held[0], targs, None)
-                    return self._top(name, targs, at)
+        if before[0] == "n" and before[3] is None and self._is_module(before[1], at):
+            held = self.names.of_module(name, before[1], self.index)
+            if len(held) == 1:
+                return self.expanded(held[0], targs, None)
+            return self._top(name, targs, at)
         around = self.index.resolve(before, at)
         if around is None:
             return None
+        found = self.inside(around, name, targs)
+        if found is not None:
+            return found
         info = self.index.info(around)
         if info is not None and info.library:
             # The stubs leave out most of what the library's types hold.
-            return self.inside(around, name, targs) or ("x", f"{info.name}.{name}", targs)
+            return ("x", f"{info.name}.{name}", targs)
         if around[0] == "x":
-            return self.inside(around, name, targs) or ("x", f"{around[1]}.{name}", targs)
-        held = self.inside(around, name, targs)
-        if held is None and around[0] in ("v", "p"):
-            # The bound that has it may be one nobody wrote here.
-            return self.associated(around, name)
-        return held
+            return ("x", f"{around[1]}.{name}", targs)
+        # The bound that has it may be one nobody wrote here.
+        return self.associated(around, name) if around[0] in ("v", "p") else None
+
+    def _is_module(self, name: str, at: Place) -> bool:
+        """Whether *name* in front of a dot means a module: a type of the name comes first."""
+        if name != "Swift" and name not in self.names.modules:
+            return False
+        t = self.simple(name, (), at)
+        return t is None or t[0] == "x"
 
     def simple(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
         """The type a *name* without a dot means at *at*."""
@@ -222,9 +226,9 @@ class Program:
     def _held_by(self, held: Iterable[TypeInfo], name: str) -> TypeInfo | None:
         self.index.log.ask(("type", name))
         for around in held:
-            for arity in range(4) if around.nested else ():
-                if (found := around.nested.get((name, arity))) is not None:
-                    return found
+            found = _nested_in(around, name, 4)
+            if found is not None:
+                return found
         return None
 
     def inside(self, t: Type, name: str, targs: tuple[Type, ...], *, own: bool = True) -> Type:
@@ -242,9 +246,9 @@ class Program:
                 continue
             if above.kind == "protocol" and any(p is not None and p[2] == name for p in above.params):
                 return self.associated(t, name)
-            for arity in range(4) if above.nested else ():
-                if (held := above.nested.get((name, arity))) is not None:
-                    return self.expanded(held, targs, at)
+            held = _nested_in(above, name, 4)
+            if held is not None:
+                return self.expanded(held, targs, at)
         return None
 
     def _top(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
@@ -379,7 +383,6 @@ class Program:
             if t is None or t[0] not in ("c", "x"):
                 unseen, unknown = unseen or t is None, unknown or t is None
                 continue
-            is_protocol = self._is_protocol(t)
             if t[1] in seen:
                 continue
             seen.add(t[1])
@@ -387,33 +390,39 @@ class Program:
             if info is None:
                 unseen = True
                 chain.append(Ancestor(t, None, depth))
-                for e in self._of_outside(t[1]):
-                    chain.append(Ancestor(t, e, depth))
-                    # The protocols the repo makes it one of.
-                    above = [(base, depth + 1) for base in self.index.bases(e)]
-                    protocols += [a for a in above if self._is_protocol(a[0])]
+                parts = [Ancestor(t, e, depth) for e in self._of_outside(t[1])]
+                chain += parts
+                # The protocols the repo makes it one of.
+                above = [(base, depth + 1) for part in parts for base in self.index.bases(part.info)]
+                protocols += [a for a in above if self._is_protocol(a[0])]
                 continue
-            if is_protocol:
-                t = self.conforming(t, on)
-            own = [Ancestor(t, info, depth)]
-            behind = 1 if is_protocol else 0
-            held = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
+            behind = 0
+            if self._is_protocol(t):
+                t, behind = self.conforming(t, on), 1
+            own = Ancestor(t, info, depth)
+            parts = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
             # A type is asked for what it has, which hides what a protocol only requires.
-            chain += held + own if is_protocol and concrete else own + held
-            for part in own + held:
-                assert part.info is not None
-                fixed = self.index.bindings(part.info, t) if t is not None else {}
-                for base in self.index.bases(part.info):
-                    if part.info.kind == "enum" and not self._is_protocol(base):
-                        # The raw type of an ``enum``, unless nobody knows the name.
-                        unseen = unseen or base is None or base[0] == "x"
-                        continue
-                    above = (substitute(base, fixed), depth + 1 + behind)
-                    if self._is_protocol(base):
-                        protocols.append(above)
-                    else:
-                        level.append(above)
+            chain += [*parts, own] if behind and concrete else [own, *parts]
+            unseen = self._climb((own, *parts), depth + 1 + behind, level, protocols) or unseen
         return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
+
+    def _climb(
+        self, parts: Iterable[Ancestor], depth: int, level: list[Any], protocols: list[Any]
+    ) -> bool:
+        """Adds what *parts* derive from to *level* and *protocols*. Whether one of them
+        has a raw type nobody knows."""
+        unseen = False
+        for t, info, _ in parts:
+            assert info is not None
+            fixed = self.index.bindings(info, t) if t is not None else {}
+            for base in self.index.bases(info):
+                if self._is_protocol(base):
+                    protocols.append((substitute(base, fixed), depth))
+                elif info.kind != "enum":
+                    level.append((substitute(base, fixed), depth))
+                else:
+                    unseen = unseen or base is None or base[0] == "x"
+        return unseen
 
     def _is_protocol(self, t: Type) -> bool:
         info = self.index.types.get(t[1]) if t is not None and t[0] == "c" else None
@@ -449,14 +458,7 @@ class Program:
 
     def _associated(self, on: Any, name: str) -> Type:
         if on[0] == "v":
-            _, owner, own = on
-            protocol = self.protocol_of(owner) if own == "Self" else None
-            if protocol is not None and any(p is not None and p[2] == name for p in protocol.params):
-                p: Type = ("v", owner, name)
-                return self._fixed(p) or p
-            path = name if own == "Self" else f"{own}.{name}"
-            fixed = self.index.bounds(("v", owner, EQUAL + path))
-            return fixed[0] if fixed else self._said_above(on, name) or ("p", on, None, name)
+            return self._of_parameter(on, name)
         if on[0] in ("p", "i"):
             return self._said_above(on, name) or ("p", on, None, name)
         info = self.index.info(on)
@@ -470,6 +472,17 @@ class Program:
             ("sw witness", info.key, name), lambda: self._witness(generic, info, name), None
         )
         return self.reduced(substitute(held, self.index.bindings(info, on)))
+
+    def _of_parameter(self, on: Any, name: str) -> Type:
+        """The associated type *name* of a type parameter."""
+        _, owner, own = on
+        protocol = self.protocol_of(owner) if own == "Self" else None
+        if protocol is not None and any(p is not None and p[2] == name for p in protocol.params):
+            p: Type = ("v", owner, name)
+            return self._fixed(p) or p
+        path = name if own == "Self" else f"{own}.{name}"
+        fixed = self.index.bounds(("v", owner, EQUAL + path))
+        return fixed[0] if fixed else self._said_above(on, name) or ("p", on, None, name)
 
     def _said_above(self, on: Type, name: str) -> Type:
         """What a protocol above *on* fixes the associated type *name* to."""
@@ -493,13 +506,13 @@ class Program:
                 return p
         chain = self.index.ancestors(t).chain
         for at, above, _ in chain:
-            for arity in range(2) if above is not None and above.nested else ():
-                assert above is not None
-                if (held := above.nested.get((name, arity))) is not None:
-                    return self.expanded(held, (), at)
-        said = self._said_above(t, name)
-        if said is not None:
-            return said
+            held = _nested_in(above, name, 2) if above is not None else None
+            if held is not None:
+                return self.expanded(held, (), at)
+        return self._said_above(t, name) or self._inferred(t, chain, name)
+
+    def _inferred(self, t: Type, chain: Iterable[Ancestor], name: str) -> Type:
+        """The associated type *name* of *t* where no declaration has the name."""
         protocols = [
             (at, above)
             for at, above, _ in chain
@@ -522,21 +535,26 @@ class Program:
                 made = hit.member
                 if made.owner is None or self.protocol_of(made.owner.key) is not None:
                     continue
-                if len(made.decl.params) != len(required.decl.params):
-                    continue
                 if [p.name for p in made.decl.params] != [p.name for p in required.decl.params]:
                     continue
-                bound: dict[Any, Type] = {}
-                asked, given = self.index.signature(required), self.index.signature(made)
-                pairs = [*zip(asked.params, given.params, strict=True)]
-                pairs.append((asked.ret, substitute(self.returned(made), hit.bindings)))
-                for one, other in pairs:
-                    if is_optional(one) and not is_optional(other):
-                        one = one[2][0] if one is not None else None
-                    relations.unify(one, other, protocol.key, bound)
-                if bound.get(wanted) is not None:
-                    return bound[wanted]
+                found = self._matched(required, hit, protocol, relations).get(wanted)
+                if found is not None:
+                    return found
         return None
+
+    def _matched(
+        self, required: MemberInfo, hit: Hit, protocol: TypeInfo, relations: Relations
+    ) -> dict[Any, Type]:
+        """What the parameters of *protocol* are where *hit* does what *required* asks."""
+        bound: dict[Any, Type] = {}
+        asked, given = self.index.signature(required), self.index.signature(hit.member)
+        pairs = [*zip(asked.params, given.params, strict=True)]
+        pairs.append((asked.ret, substitute(self.returned(hit.member), hit.bindings)))
+        for one, other in pairs:
+            if one is not None and is_optional(one) and not is_optional(other):
+                one = one[2][0]
+            relations.unify(one, other, protocol.key, bound)
+        return bound
 
     def _mentioning(self, protocol: TypeInfo, wanted: Type) -> Iterator[MemberInfo]:
         for name in protocol.members:
@@ -586,20 +604,12 @@ class Program:
 
     def satisfied(self, owner: str, bounds: Any, fixed: Any, relations: Relations) -> bool:
         for name in {bound.param for bound in bounds}:
-            path = name.removeprefix(EQUAL).split(".")
-            own: Type = ("v", owner, path[0])
-            if own not in fixed:
-                # A function may ask more of what the type around it is written with.
-                own = next((p for p in fixed if p is not None and p[2] == path[0]), None)
-            t = fixed.get(own) or fixed.get(("v", owner, "Self"))
+            t = self._bounded(owner, name.removeprefix(EQUAL).split("."), fixed)
             if t is None:
                 continue
-            for part in path if own is None else path[1:]:
-                t = self.associated(t, part) if part != "Self" else t
-            t = self.reduced(t)
             for wanted in self.index.bounds(("v", owner, name)):
                 wanted = self.reduced(substitute(wanted, fixed))
-                if t is None or wanted is None:
+                if wanted is None:
                     continue
                 if wanted[0] == "x" and (held := self.index.info(t)) is not None and held.library:
                     # An outside module may make a type of the library whatever it declares.
@@ -610,4 +620,23 @@ class Program:
                     return False
         return True
 
+    def _bounded(self, owner: str, path: list[str], fixed: Any) -> Type:
+        """The type a bound of *owner* on *path*, as ``T.Element``, speaks of."""
+        own: Type = ("v", owner, path[0])
+        if own not in fixed:
+            # A function may ask more of what the type around it is written with.
+            own = next((p for p in fixed if p is not None and p[2] == path[0]), None)
+        t = fixed.get(own) or fixed.get(("v", owner, "Self"))
+        if t is None:
+            return None
+        for part in path if own is None else path[1:]:
+            t = self.associated(t, part) if part != "Self" else t
+        return self.reduced(t)
 
+
+def _nested_in(info: TypeInfo, name: str, arities: int) -> TypeInfo | None:
+    """The type *name* in the body of *info*, whatever number of parameters it has."""
+    for arity in range(arities) if info.nested else ():
+        if (found := info.nested.get((name, arity))) is not None:
+            return found
+    return None

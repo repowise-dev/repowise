@@ -872,15 +872,15 @@ class SwiftBody:
         left = parts[:split]
         if first.type == "case":
             return (self._pattern_of(left[1:]), False, read)
-        name = next((p for p in left if p.type == "simple_identifier"), None)
-        bound = ("bind", simple(name)) if name is not None else ("any",)
+        at = next((p for p in left if p.type == "simple_identifier"), None)
+        name = simple(at) if at is not None else None
+        bound: Any = ("bind", name) if name is not None else ("any",)
         written = written_type(next((p for p in left if p.type == "type_annotation"), None))
         if written is not None:
             bound = ("as", bound, written)
-        if split is None:
-            read = ("name", simple(name), (), None) if name is not None else None
-            if name is not None and simple(name) == "self":
-                read = ("this",)
+        if split is None and name is not None:
+            # ``if let name`` reads the variable it is named for.
+            read = ("this",) if name == "self" else ("name", name, (), None)
         return (bound, True, read)
 
     def _if_statement(self, node: Any) -> Expr:
@@ -971,6 +971,10 @@ class SwiftBody:
             return ("as", self._pattern_of(parts[:at]), type_ref(parts[-1]))
         if "." in kinds:
             return self._case_pattern(parts, kinds)
+        return self._plain_pattern(parts, kinds)
+
+    def _plain_pattern(self, parts: list[Any], kinds: list[str]) -> Any:
+        """A pattern without ``is``, ``as`` or a dot."""
         if kinds[0] == "(":
             held = [self.pattern(p) for p in parts if p.type == "pattern"]
             return held[0] if len(held) == 1 else ("tuple", tuple(held))
