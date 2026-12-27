@@ -87,14 +87,6 @@ def stamp_offered_slots(state: dict[str, Any], *, enabled: bool = True) -> None:
     )
 
 
-def index_finished(state: dict[str, Any]) -> bool:
-    """Whether an index run ended here: ``init`` writes state.json last.
-
-    ``index_scope`` stands in for the commit in a folder without git.
-    """
-    return bool(state.get("last_sync_commit")) or "index_scope" in state
-
-
 def save_state(
     repo_path: Path,
     state: dict[str, Any],

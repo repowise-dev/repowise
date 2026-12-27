@@ -20,7 +20,6 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
-    index_finished,
     load_config,
     load_state,
     resolve_max_file_pages,
@@ -62,6 +61,20 @@ def _interactive_gate(
     return isatty and provider_name is None and not index_only and not yes and not resume
 
 
+def already_indexed(repo_path: Path) -> bool:
+    """Whether a plain ``update`` has a finished index here to bring up to date.
+
+    Not after a damaged store was moved away, nor in a folder without git that
+    has no content baseline: ``update`` sends both back to ``init``.
+    """
+    from repowise.core.ingestion.content_baseline import load_baseline
+    from repowise.core.persistence.database import has_db_store
+
+    if not has_db_store(repo_path):
+        return False
+    return bool(load_state(repo_path).get("last_sync_commit")) or load_baseline(repo_path) is not None
+
+
 def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
     """Prepare ``.repowise/``, logging and the resume mode, then open the run."""
     ensure_repowise_dir(repo_path)
@@ -98,7 +111,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
         start=start,
         is_interactive=is_interactive,
         generate_docs=not opts.index_only,
-        already_indexed=not (opts.force or opts.resume) and index_finished(load_state(repo_path)),
+        already_indexed=not (opts.force or opts.resume) and already_indexed(repo_path),
     )
 
 

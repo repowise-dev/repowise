@@ -967,11 +967,12 @@ def _workspace_init(
         embedder_name=embedder_name,
     )
     editor_options = _workspace_editor_options(no_claude_md, agents_md, codex_setup)
+    interactive = sys.stdin.isatty() and provider_name is None and not index_only and not yes
     picked = _settle_repos(
         scan,
         answers,
         repo_names=repo_names,
-        interactive=sys.stdin.isatty() and provider_name is None and not index_only and not yes,
+        interactive=interactive,
         select_all=init_all or yes or not sys.stdin.isatty(),
         editor_options=editor_options,
         editor_setup=editor_setup,
@@ -985,7 +986,7 @@ def _workspace_init(
     # setup read the same repo the workspace names.
     pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
-    if plan is None and not (force or resume) and workspace_indexed(root, selected):
+    if not interactive and not (force or resume) and workspace_indexed(root, selected):
         console.print(f"  {ALREADY_INDEXED}", highlight=False)
     if plan is not None:
         answers = plan.answers

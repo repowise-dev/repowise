@@ -293,6 +293,7 @@ def run_plan_screen(run: InitRun, scan: Any) -> None:
     except EOFError:
         run.opts, run.generate_docs, run.editor_options = before
         run.is_interactive = False
+        run.already_indexed = False  # the screen said it
         telemetry.add_command_outcome(interactive=False)
         say_no_answer()
         return
