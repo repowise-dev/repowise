@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.lang_helpers.source_prep import prepare_swift_source
 from tests.unit.ingestion.test_swift_type_engine import _ask, _parsed, _resolver
 
 
@@ -217,6 +218,11 @@ class A {
 }
 """)
     assert found == dict.fromkeys(("each", "stream", "first", "inner", "last", "next"), "A.work")
+
+
+def test_a_function_that_starts_a_case_keeps_the_line_of_its_attribute() -> None:
+    source = b"switch q {\ncase 1:\n @discardableResult\n func h() {}\n h()\n}\n"
+    assert prepare_swift_source(source) == source
 
 
 def test_a_closure_that_names_its_parameter_self(one) -> None:

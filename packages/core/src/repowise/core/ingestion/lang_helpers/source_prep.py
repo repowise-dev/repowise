@@ -817,6 +817,11 @@ _SWIFT_VALUE_END_RE = re.compile(rb"(?:[)\]}\"?!>`]|\b(?!(?:in|return|else)\s*\Z
 SWIFT_RANGES = {"\u2026": "...", "\u2025": "..<"}
 
 
+def _is_first(source: bytes, at: int) -> bool:
+    """Whether only blanks stand between *at* and the colon of a ``case``."""
+    return source[max(0, at - 200) : at].rstrip().endswith(b":")
+
+
 def _swift_block_spans(source: bytes) -> list[tuple[int, int]]:
     """The words that make the grammar misread a block: those of :data:`_SWIFT_WAITING_RE`
     between an ``if``, ``while``, ``switch`` or ``for`` and its block, in no brackets, and
@@ -837,7 +842,7 @@ def _swift_block_spans(source: bytes) -> list[tuple[int, int]]:
             held.append((b"", m[0], []))
         elif kind == "waits" and word and not mark:
             waiting.append(m.span())
-        elif kind == "attribute" and word == b"switch" and mark:
+        elif kind == "attribute" and word == b"switch" and mark and not _is_first(source, m.start()):
             spans.append(m.span())
         elif kind == "end" and word and not mark:
             held.pop()
