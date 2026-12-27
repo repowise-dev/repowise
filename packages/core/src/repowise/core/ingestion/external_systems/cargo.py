@@ -134,17 +134,32 @@ def _workspace_dependencies(manifest_path: Path, repo_root: Path) -> dict[str, o
     current = manifest_path.resolve().parent
     top = repo_root.resolve()
     while True:
-        manifest = current / "Cargo.toml"
-        if manifest != manifest_path and manifest.is_file():
-            try:
-                data = load_toml(manifest.read_text(encoding="utf-8"), manifest)
-            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-                data = None
-            if isinstance(data, dict):
-                workspace = data.get("workspace")
-                if isinstance(workspace, dict):
-                    table = workspace.get("dependencies")
-                    return dict(table) if isinstance(table, dict) else {}
+        table = _workspace_table(current / "Cargo.toml", skip=manifest_path)
+        if table is not None:
+            return table
         if current == top or current.parent == current:
             return {}
         current = current.parent
+
+
+def _workspace_table(manifest: Path, *, skip: Path) -> dict[str, object] | None:
+    """``[workspace.dependencies]`` of a root manifest, or ``None`` if not a root.
+
+    A manifest that declares a ``[workspace]`` table with no dependencies
+    section is a root with nothing to inherit: ``{}``, which stops the search.
+    """
+    if manifest == skip or not manifest.is_file():
+        return None
+    data = _read_toml(manifest)
+    workspace = data.get("workspace") if isinstance(data, dict) else None
+    if not isinstance(workspace, dict):
+        return None
+    table = workspace.get("dependencies")
+    return dict(table) if isinstance(table, dict) else {}
+
+
+def _read_toml(manifest: Path) -> object:
+    try:
+        return load_toml(manifest.read_text(encoding="utf-8"), manifest)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
