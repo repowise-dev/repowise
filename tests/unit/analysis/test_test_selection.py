@@ -1342,6 +1342,11 @@ def test_perl_tests_are_collected_and_their_helpers_are_code() -> None:
     assert not is_runnable_test("t/lib/Helper.pm")
 
 
+@pytest.mark.parametrize("suffix", [".h", ".hh", ".hpp", ".hxx", ".cxx"])
+def test_c_and_cpp_headers_are_code(suffix: str) -> None:
+    assert is_code_file(f"include/shape/area{suffix}")
+
+
 # -- changes inside function bodies ----------------------------------------------
 
 
