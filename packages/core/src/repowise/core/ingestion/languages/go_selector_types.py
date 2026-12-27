@@ -751,7 +751,9 @@ class GoSelectorTypes(Generic[T]):
     def _embedded_in(self, level: list[GoType], seen: set[GoType]) -> list[GoType] | None:
         """The repository structs *level*'s structs embed, unseen yet; None when
         one of *level* is not a struct or embeds a type outside the repository."""
-        deeper: list[GoType] = []
+        # A diamond reaches one type twice at the same depth. Preserve
+        # multiplicity up to two (ambiguous), without expanding every path.
+        counts: dict[GoType, int] = {}
         for t in level:
             path = self._declaring_file(*t)
             fields = self.facts(path).structs.get(t[1]) if path else None
@@ -764,9 +766,9 @@ class GoSelectorTypes(Generic[T]):
                 if embedded is None:
                     return None
                 if embedded not in seen:
-                    seen.add(embedded)
-                    deeper.append(embedded)
-        return deeper
+                    counts[embedded] = min(2, counts.get(embedded, 0) + 1)
+        seen.update(counts)
+        return [t for t, count in counts.items() for _ in range(count)]
 
     def _declaring_file(self, package: str, type_name: str) -> str | None:
         """The one file of *package* declaring *type_name*, or None."""
