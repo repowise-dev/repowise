@@ -844,6 +844,8 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        # An update may have finished while the provider was checked: keep its record.
+        state = load_state(repo_path)
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:

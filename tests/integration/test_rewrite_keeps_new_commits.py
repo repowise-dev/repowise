@@ -95,3 +95,17 @@ def test_a_commit_made_during_the_upgrade_waits_for_the_next_update(repo, monkey
 
     _run("update", str(repo), "--provider", "mock")
     assert _indexed(repo) == (late[0], late[0], {"first", "late"})
+
+
+def test_a_full_upgrade_refuses_an_index_that_never_finished_a_sync(repo) -> None:
+    _commit(repo, "def first():\n    return 1\n")
+    _run("init", str(repo), "--mode", "fast", "--yes", "--no-editor-setup")
+    path = repo / ".repowise" / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["last_sync_commit"]
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["update", str(repo), "--full", "--provider", "mock", "--yes"])
+    assert result.exit_code == 1
+    assert "No previous sync found" in result.output
+    assert json.loads(path.read_text(encoding="utf-8")) == state

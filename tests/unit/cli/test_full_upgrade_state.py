@@ -283,6 +283,29 @@ def test_upgrade_with_placeholder_pages_completes_and_names_the_fix(
     assert "repowise generate" in printed
 
 
+def test_an_update_that_finishes_before_the_lock_keeps_its_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+
+    def update_then_lock(path: Path, _head: str | None) -> None:
+        save_state(path, {**load_state(path), "last_sync_commit": "newer"})
+
+    async def decline(*_args, **_kwargs):
+        raise click.Abort
+
+    monkeypatch.setattr(upgrade_flow, "resolve_provider", lambda *_a, **_k: SimpleNamespace(
+        provider_name="mock", model_name="mock"
+    ))
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *_a: None)
+    monkeypatch.setattr(upgrade_flow, "try_acquire_update_lock", update_then_lock)
+    monkeypatch.setattr(upgrade_flow, "_run_upgrade", decline)
+    upgrade_flow.upgrade_to_full(
+        repo, provider_name="mock", model=None, reasoning=None, concurrency=1, yes=True
+    )
+    assert load_state(repo)["last_sync_commit"] == "newer"
+
+
 @pytest.mark.parametrize("pinned_embedder", [None, "ollama"])
 @pytest.mark.parametrize("traversal_changed", [False, True])
 def test_upgrade_completion_records_consumed_inputs(

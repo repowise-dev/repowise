@@ -133,14 +133,21 @@ def test_a_held_lock_defers_the_whole_catch_up(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("state", "passes"),
-    [({"last_sync_commit": "old"}, 1), ({"last_sync_commit": "head"}, 0), ({}, 0)],
-    ids=["behind", "at-head", "no-sync-commit"],
+    ("state", "outcome", "upgrades"),
+    [
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.REGENERATED, 1),
+        ({}, update_cmd.UpdateOutcome.REGENERATED, 1),
+        # The commits are still out, or another run is writing: the upgrade waits as well.
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.DEFERRED, 0),
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.PRUNE_REFUSED, 0),
+        ({"last_sync_commit": "head"}, None, 1),
+    ],
+    ids=["behind", "no-sync-commit", "deferred", "prune-refused", "at-head"],
 )
 def test_an_upgrade_first_indexes_the_commits_it_is_behind(
-    monkeypatch, tmp_path, state, passes
+    monkeypatch, tmp_path, state, outcome, upgrades
 ) -> None:
-    rec = _Recorder(monkeypatch, {}, update_cmd.UpdateOutcome.PRUNE_REFUSED)
+    rec = _Recorder(monkeypatch, {}, outcome)
     monkeypatch.setattr(catch_up_mod, "get_head_commit", lambda _p: "head")
     upgraded: list[Any] = []
     monkeypatch.setattr(
@@ -149,13 +156,12 @@ def test_an_upgrade_first_indexes_the_commits_it_is_behind(
     )
     monkeypatch.setattr(update_cmd, "_emit_done", lambda run, outcome, **_k: outcome)
     repo = _repo(tmp_path, docs_mode="none", git_tier="essential", run_mode="fast", **state)
-    update_cmd._full_upgrade(_opts(), SimpleNamespace(repo_path=repo, emitter=None))
+    monkeypatch.setattr(update_cmd, "refresh_repo_contracts", lambda _p: None)
+    done = update_cmd._full_upgrade(_opts(), SimpleNamespace(repo_path=repo, emitter=None))
 
-    assert len(rec.events) == passes
-    if passes:
-        assert rec.events[0][1]["index_only"] is True
-    # A pass whose prune was refused left the commits out, so the upgrade waits as well.
-    assert len(upgraded) == 1 - passes
+    assert [kwargs["index_only"] for _, kwargs in rec.events] == ([True] if outcome else [])
+    assert len(upgraded) == upgrades
+    assert done == (update_cmd.UpdateOutcome.REGENERATED if upgrades else outcome)
 
 
 def test_unproduced_stale_pages_are_retired(tmp_path) -> None:

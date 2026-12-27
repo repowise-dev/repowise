@@ -87,12 +87,13 @@ def _update_pass(opts: UpdateOptions, repo_path: Path, **overrides: Any) -> Any:
 def bring_commits_in(opts: UpdateOptions, repo_path: Path) -> Any:
     """Index the commits since the last sync before an upgrade reuses the stored graph.
 
-    Returns the pass's outcome, or None when the index is at HEAD already.
+    Returns the pass's outcome, or None when the index is at HEAD already. An
+    index that never finished a sync is refused by the pass, as ``update`` does.
     """
     from repowise.core.update_lock import release_own_update_lock
 
     state, head = load_state(repo_path), get_head_commit(repo_path)
-    if head is None or state.get("last_sync_commit", head) == head:
+    if head is None or state.get("last_sync_commit") == head:
         return None
     # The run around this one owns the JSON event stream: this pass prints to stderr
     # then, and debug logs, which go to stdout, stay off.
