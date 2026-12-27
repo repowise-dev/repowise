@@ -595,14 +595,6 @@ class TestGenerationPipeline:
                 f"Page {page.page_id} has out-of-range level {page.generation_level}"
             )
 
-    def test_scc_page_only_for_true_cycles(self, pipeline_result):
-        """scc_page pages should only exist if sample_repo has actual cycles."""
-        scc_pages = [p for p in pipeline_result["pages"] if p.page_type == "scc_page"]
-        # sample_repo is a DAG, so no scc_pages expected
-        # If any exist, their target_path should start with "scc-"
-        for p in scc_pages:
-            assert p.target_path.startswith("scc-")
-
     async def test_resume_skips_completed_pages(self, pipeline_result, tmp_path_factory):
         """Re-running generate_all with completed pages should not re-call provider."""
         # This test simulates resume by creating a fresh generator

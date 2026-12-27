@@ -519,6 +519,101 @@ def test_a_partial_fragment_without_a_modifier_takes_the_public_part(tmp_path: P
     assert flags["src/Lib/Pipeline.Sync.cs::Pipeline::Spin"] == ""
 
 
+def test_csharp_types_in_a_namespace_block_are_public_api(tmp_path: Path) -> None:
+    flags = build_files(
+        tmp_path,
+        {
+            "Lib/Lib.csproj": _csproj("<IsPackable>true</IsPackable>"),
+            "Lib/Client.cs": (
+                "namespace Lib.Net\n{\n"
+                "    public partial class Client\n    {\n        public void Send() { }\n"
+                "        public class Options\n        {\n            public void Set() { }\n        }\n"
+                "        class Inner\n        {\n            public void Go() { }\n        }\n    }\n"
+                "    internal class Helper\n    {\n        public void Go() { }\n    }\n}\n"
+            ),
+            # The other fragment writes its namespace as a line.
+            "Lib/Client.More.cs": (
+                "namespace Lib.Net;\npartial class Client\n{\n    public void More() { }\n}\n"
+            ),
+        },
+    )
+    assert {node for node, root in flags.items() if root} == {
+        "Lib/Client.cs::Lib.Net::Client",
+        "Lib/Client.cs::Client::Send",
+        "Lib/Client.cs::Client::Options",
+        "Lib/Client.cs::Options::Set",
+        "Lib/Client.More.cs::Client",
+        "Lib/Client.More.cs::Client::More",
+    }
+
+
+def test_a_partial_type_does_not_publish_its_namesake_in_another_namespace(tmp_path: Path) -> None:
+    flags = build_files(
+        tmp_path,
+        {
+            "Lib/Lib.csproj": _csproj("<IsPackable>true</IsPackable>"),
+            "Lib/One.cs": (
+                "namespace A;\npublic partial class Bridge { }\npublic partial class Client { }\n"
+            ),
+            # ``Bridge`` links the two files.
+            "Lib/Two.cs": (
+                "namespace A {\n partial class Bridge {\n  public void Go() { }\n }\n}\n"
+                "namespace B {\n partial class Client {\n  public void Leak() { }\n }\n}\n"
+            ),
+        },
+    )
+    assert {node for node, root in flags.items() if root} == {
+        "Lib/One.cs::Bridge",
+        "Lib/One.cs::Client",
+        "Lib/Two.cs::A::Bridge",
+        "Lib/Two.cs::Bridge::Go",
+    }
+
+
+def test_a_type_named_as_its_namespace_and_an_empty_block_change_no_name(tmp_path: Path) -> None:
+    flags = build_files(
+        tmp_path,
+        {
+            "L/L.csproj": _csproj("<IsPackable>true</IsPackable>"),
+            "L/F.cs": (
+                "namespace N;\ninternal class N {\n  public void Local() { }\n}\n"
+                "public partial class P { }\n"
+            ),
+            "L/F.More.cs": "namespace N;\npartial class P {\n  public void More() { }\n}\n",
+            "L/G.cs": "public partial class C { }\nnamespace Unrelated { }\n",
+            "L/H.cs": "namespace Unrelated\n{\n}\npublic partial class D { }\n",
+            # Another ``D``, in the namespace.
+            "L/H.More.cs": "namespace Unrelated;\npartial class D {\n  public void Three() { }\n}\n",
+            "L/G.More.cs": "partial class C {\n  public void Two() { }\n}\n",
+        },
+    )
+    assert {node for node, root in flags.items() if root} == {
+        "L/F.cs::P",
+        "L/F.More.cs::P",
+        "L/F.More.cs::P::More",
+        "L/G.cs::C",
+        "L/G.More.cs::C",
+        "L/G.More.cs::C::Two",
+        "L/H.cs::D",
+    }
+
+
+def test_namespaces_that_hold_each_other_in_turn_are_read(tmp_path: Path) -> None:
+    source = (
+        "namespace A {\n namespace B { public class InB { } } } "
+        "namespace B { namespace A { public class InA { } }\n}\n"
+    )
+    # On one line the two ``A`` and the two ``B`` are not told apart.
+    flags = build_files(
+        tmp_path,
+        {"L/L.csproj": _csproj("<IsPackable>true</IsPackable>"), "L/T.cs": source},
+    )
+    assert {node for node, root in flags.items() if root} == {
+        "L/T.cs::B::InB",
+        "L/T.cs::A::InA",
+    }
+
+
 def test_partial_fragments_of_an_internal_type_stay_unflagged(tmp_path: Path) -> None:
     flags = build_files(
         tmp_path,

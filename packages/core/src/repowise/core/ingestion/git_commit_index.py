@@ -7,12 +7,14 @@ rows newest first and files older commits under each file's current name (see
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
 import os
+import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -152,7 +154,7 @@ _WINDOW_CACHE_NAME = "commit_window_cache.json"
 _DEEP_CACHE_NAME = "commit_deep_cache.json"
 #: Matches every deep region's file (:func:`_deep_cache_name`).
 _DEEP_CACHE_GLOB = "commit_deep_cache*.json"
-_WINDOW_CACHE_VERSION = 3  # v3: records are reused by sha, slices carry their skip
+_WINDOW_CACHE_VERSION = 4  # v4: records read under other attributes or settings are out
 #: Past this many scattered commits the cache lacks, one full walk beats patching it.
 _MAX_PATCHED_COMMITS = 2_000
 #: A run of at least this many adjacent missing commits is read with one ranged
@@ -163,6 +165,10 @@ _MIN_WALKED_RUN = 400
 #: so past this many runs one full walk is cheaper. A deeper window, with or
 #: without new commits on top, leaves at most two.
 _MAX_WALKED_RUNS = 8
+#: A message line that reads as a numstat row, for ``git log -E --grep``.
+_ROW_IN_MESSAGE = "^([0-9]+|-)\t([0-9]+|-)\t"
+#: The path of a numstat row.
+_ROW_PATH = re.compile(r"^(?:\d+|-)\t(?:\d+|-)\t(.+)$", re.MULTILINE)
 #: Commits per ``git log --no-walk`` call, well inside the Windows command-line limit.
 _PATCH_CHUNK = 400
 
@@ -238,6 +244,7 @@ def _window_records(
     logger.debug("commit_slice_read", skip=skip, depth=depth, from_cache=cached.records is not None)
     if cache_writable and not cached.at_head:
         key = {"head": head, "context": context, "skip": skip, "depth": depth}
+        key["strays"] = cached.strays or _stray_attributes(repo, records)
         _write_window_cache(cache_path, key, bool(_shallow_commits(repo)), records)
     return records
 
@@ -270,18 +277,103 @@ def _record_context(repo: object, head: str) -> str:
     """A fingerprint of what, besides the commit, shapes a record's text.
 
     ``%aN``/``%cN`` follow the ``.mailmap`` at HEAD, replace refs and grafts
-    change parents and diffs, and a few settings change the rendered paths or
-    the rename rows. A cache taken under another fingerprint is not reused.
+    change parents and diffs, and a few settings change the rendered paths, the
+    rename rows or, like the attribute files, how a file's lines are counted. A
+    cache taken under another fingerprint is not reused.
     """
     git = repo.git  # type: ignore[attr-defined]
-    settings = r"^(mailmap\.|core\.quotepath$|diff\.renamelimit$|i18n\.logoutputencoding$)"
+    names = (
+        r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile|ignorecase)$"
+        r"|log\.show(root|signature)$|diff\.(renamelimit|ignoresubmodules|orderfile)$"
+        r"|diff\.(.*\.)?(algorithm|binary)$|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
+    )
+    settings = _git_or_empty(git.config, "--get-regexp", names)
     parts = [
         _git_or_empty(git.rev_parse, "-q", "--verify", f"{head}:.mailmap"),
-        _git_or_empty(git.config, "--get-regexp", settings),
+        settings,
         _git_or_empty(git.for_each_ref, "refs/replace"),
         _read_or_empty(_git_dir(repo), "info", "grafts"),
     ]
-    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+    if blob := "mailmap.blob" in settings and _git_or_empty(git.config, "--get", "mailmap.blob"):
+        parts.append(_git_or_empty(git.rev_parse, "-q", "--verify", blob))
+    if files := _files_git_reads(repo, settings):
+        parts.append(files)
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _files_git_reads(repo: object, settings: str) -> str:
+    """The files on disk that decide any commit's names and line counts; ``""`` without one.
+
+    A ``.gitattributes`` counts in each folder of the working tree with a tracked
+    file, tracked itself or not (:func:`_stray_attributes` has the others), and a
+    ``.mailmap`` before it is committed. Not seen: the default attributes file on
+    a Windows with no ``HOME`` whose ``HOMEDRIVE`` is not the profile's.
+    *settings* is git's own listing: it is asked for a path only where one is set.
+    """
+    git = repo.git  # type: ignore[attr-defined]
+    root = getattr(repo, "working_tree_dir", None) or ""
+    # By name, not by place: the records stay good when the checkout moves.
+    found = {"info/attributes": Path(_git_dir(repo) or root, "info", "attributes")}
+    digests = []
+    if root:
+        listing = git.ls_files("-s", "-z", "--full-name", "--", ":(top)")
+        tracked = [entry.partition("\t") for entry in listing.split("\0")]
+        # Git reads the staged one where the disk has none.
+        git_reads = (".gitattributes", ".gitmodules")
+        digests = [blob + path for blob, _, path in tracked if path.endswith(git_reads)]
+        names = [f"{folder}/.gitattributes" for folder in _folders(path for *_, path in tracked)]
+        for name in (".mailmap", ".gitmodules", ".gitattributes", *names):
+            found[name] = Path(root, name)
+    home = os.environ.get("HOME") or Path.home()  # as git: Windows may have both
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path(home, ".config"))
+    found["core.attributesfile"] = config / "git" / "attributes"
+    for name in ("core.attributesfile", "mailmap.file"):
+        if name in settings and (own := _git_or_empty(git.config, "--type=path", "--get", name)):
+            found[name] = Path(root, own)
+    for name, path in found.items():
+        with contextlib.suppress(OSError):  # most folders have none
+            digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
+    return "\0".join(digests)
+
+
+def _stray_attributes(repo: object, records: list[str]) -> bool:
+    """Whether a folder of *records* with no tracked file left has a ``.gitattributes`` on disk.
+
+    Git heeds it for the folder's old commits, and :func:`_files_git_reads` does not know it.
+    """
+    root = getattr(repo, "working_tree_dir", None)
+    if not root:
+        return False
+    try:
+        named = _folders(_paths_named(records))
+        found = {name for name in named if os.path.isfile(f"{root}/{name}/.gitattributes")}
+        listing = repo.git.ls_files("-z", "--full-name", "--", ":(top)") if found else ""  # type: ignore[attr-defined]
+        return not found.issubset(_folders(listing.split("\0")))
+    except Exception as exc:  # not known, so not relied on
+        logger.debug("stray_attributes_unknown", error=str(exc))
+        return True
+
+
+def _paths_named(records: list[str]) -> set[str]:
+    """Every path in the numstat rows of *records*, a rename's old and new one too."""
+    from .git_indexer import _extract_rename_paths
+
+    paths = {row for record in records for row in _ROW_PATH.findall(record)}
+    for row in [path for path in paths if " => " in path]:
+        paths.update(path for path in _extract_rename_paths(row, set()) if path)
+    for quoted in [path for path in paths if path.startswith('"')]:
+        raw = quoted.strip('"').encode("utf-8", "surrogateescape").decode("unicode_escape")
+        paths.add(raw.encode("latin-1").decode("utf-8", "surrogateescape"))
+    return paths
+
+
+def _folders(paths: Iterable[str]) -> list[str]:
+    """Every folder above *paths*, the top one left out."""
+    folders = {path.rpartition("/")[0] for path in paths}
+    for folder in list(folders):
+        while folder := folder.rpartition("/")[0]:
+            folders.add(folder)
+    return sorted(folders - {""})
 
 
 def _git_or_empty(command: Callable[..., str], *args: str) -> str:
@@ -309,6 +401,7 @@ def _read_or_empty(git_dir: str | None, *parts: str) -> str:
 class _CachedWindow(NamedTuple):
     records: list[str] | None  # None: the cache cannot serve
     at_head: bool  # the cache was already taken at HEAD, so nothing to rewrite
+    strays: bool = False  # some were kept while :func:`_stray_attributes` held
 
 
 def _cached_window_records(
@@ -330,7 +423,8 @@ def _cached_window_records(
 
     order = _slice_order(repo, head, skip, depth)
     pool = _reusable_records(repo, cached["records"], cached.get("shallow") is not False)
-    return _CachedWindow(_patched(repo, order, pool, head, skip), at_head=False)
+    strays = cached.get("strays") is not False
+    return _CachedWindow(_patched(repo, order, pool, head, skip), at_head=False, strays=strays)
 
 
 def _taken_at_head(repo: object, cached: dict, head: str, skip: int, depth: int) -> bool:
@@ -410,8 +504,7 @@ def _missing_runs(order: list[str], pool: dict[str, str]) -> list[tuple[int, int
 def _slice_order(repo: object, head: str, skip: int, depth: int) -> list[str]:
     """The slice's commit shas in the full walk's order: one cheap pass with no diff."""
     args = [f"--skip={skip}"] if skip else []
-    out = repo.git.log(head, *args, f"-{depth}", "--no-merges", "--format=%H")  # type: ignore[attr-defined]
-    return out.split()
+    return repo.git.rev_list(head, *args, f"-{depth}", "--no-merges").split()  # type: ignore[attr-defined]
 
 
 def _reusable_records(repo: object, records: list[str], taken_shallow: bool) -> dict[str, str]:
@@ -430,6 +523,78 @@ def _reusable_records(repo: object, records: list[str], taken_shallow: bool) -> 
         if sha and sha not in shallow and (not taken_shallow or _record_has_parents(record)):
             pool[sha] = record
     return pool
+
+
+def _readable_records(
+    repo: object, cache_path: Path, context: str, wanted: set[str]
+) -> dict[str, str]:
+    """The *wanted* records in one cache file, if all of it was read as git reads today."""
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    taken = cached["version"], cached["context"], cached["strays"]
+    if taken != (_WINDOW_CACHE_VERSION, context, False):
+        return {}
+    records = [record for record in cached["records"] if _record_sha(record) in wanted]
+    if _stray_attributes(repo, records):
+        return {}
+    return _reusable_records(repo, records, cached.get("shallow") is not False)
+
+
+def cached_records(
+    repo: object, cache_dir: Path | None, head: str, wanted: Iterable[str]
+) -> dict[str, str]:
+    """The raw records of the *wanted* non-merge commits the caches under *cache_dir* hold, by sha.
+
+    Only what a fresh walk at *head* would print the same, and only records whose
+    rows cannot be lines of the message; ``{}`` when nothing is.
+    """
+    if cache_dir is None:
+        return {}
+    signed = _git_or_empty(repo.git.config, "--type=bool", "--get", "log.showSignature")  # type: ignore[attr-defined]
+    if signed == "true":
+        return {}  # what gpg says is printed among the records
+    pool: dict[str, str] = {}
+    lacking = set(wanted)
+    context = None
+    for path in (Path(cache_dir, _WINDOW_CACHE_NAME), *Path(cache_dir).glob(_DEEP_CACHE_GLOB)):
+        if not lacking:
+            break
+        try:
+            context = context or _record_context(repo, head)
+            pool.update(_readable_records(repo, path, context, lacking))
+            lacking.difference_update(pool)
+        except Exception as exc:  # absent or unreadable: those commits are asked of git
+            logger.debug("commit_cache_unread", path=path.name, error=str(exc))
+    if not pool:
+        return {}
+    try:
+        # A commit without a diff ends in its message, and the kept text alone does not say so.
+        quoting = repo.git.log(  # type: ignore[attr-defined]
+            "--no-merges", "-E", f"--grep={_ROW_IN_MESSAGE}", "--format=%H", head
+        )
+    except Exception:
+        return {}
+    for sha in quoting.split():
+        pool.pop(sha, None)
+    return pool
+
+
+def split_history(
+    repo: object, cache_dir: Path | None, head: str, count: int
+) -> tuple[list[str], list[tuple[int, int]]] | None:
+    """*head*'s *count* non-merge commits: the records at hand, and the slices to walk.
+
+    A slice is ``(skip, count)``. ``None`` when one walk over everything is cheaper.
+    """
+    if cache_dir is None:
+        return None
+    order = _slice_order(repo, head, 0, count)
+    pool = cached_records(repo, cache_dir, head, order)
+    if not pool:
+        return None
+    runs = _missing_runs(order, pool)
+    if len(runs) > _MAX_WALKED_RUNS:
+        return None
+    return [pool[sha] for sha in order if sha in pool], [(a, b - a) for a, b in runs]
 
 
 def _shallow_commits(repo: object) -> set[str]:

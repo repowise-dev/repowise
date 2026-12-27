@@ -7,7 +7,7 @@ from typing import Any
 
 from .frontend import UNDECIDED
 from .index import Ancestor, Index
-from .types import Type, agrees, erase, mentions, paired, union
+from .types import NO_IMPORT, Type, agrees, erase, mentions, paired, union
 
 #: Scores of a conversion: 0 is the same type, a higher one is farther. ``FREE`` fits
 #: because nothing is known against it, and says nothing about the match.
@@ -232,6 +232,9 @@ def same_name(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
     """Whether two types are one, where an outside one may be known by its last name."""
     if a[1] == b[1]:
         return True
-    if a[0] != "x" or b[0] != "x" or ("." in a[1] and "." in b[1]):
+    if a[0] != "x" or b[0] != "x":
         return False
-    return bool(a[1].rpartition(".")[2] == b[1].rpartition(".")[2])
+    one, other = a[1].removeprefix(NO_IMPORT), b[1].removeprefix(NO_IMPORT)
+    if "." in one and "." in other:
+        return bool(one == other)
+    return bool(one.rpartition(".")[2] == other.rpartition(".")[2])

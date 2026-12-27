@@ -12,14 +12,13 @@ the modules that define the patterns.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 
 _CACHE_FILENAME = "dead_code_token_cache.pkl"
 # Every module whose code decides a scan's result: the patterns and blanking
@@ -67,7 +66,7 @@ class TokenCache(FileFacts[Tokens]):
         if value is None:
             interned = self._interned
             value = self._memo[memo_key] = self.fact(
-                (kind, hashlib.sha1(blob, usedforsecurity=False).digest()),
+                (kind, text_digest(blob)),
                 lambda: frozenset(interned.setdefault(t, t) for t in scan()),
             )
         return value

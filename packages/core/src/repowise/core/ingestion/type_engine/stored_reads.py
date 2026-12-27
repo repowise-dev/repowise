@@ -21,9 +21,10 @@ from .reads import Key, ReadLog
 #: The languages rows are kept for: those with an engine whose changed declarations an
 #: update patches around. One that logs more kinds of keys (C#'s "ns" and
 #: "project") needs them in :func:`changed_keys` first.
-READS_KEPT = frozenset({"python"})
+READS_KEPT = frozenset({"python", "typescript", "javascript", "rust"})
 
-Rows = Mapping[str, frozenset[Key]]
+#: Per file, each key once. Tuples, as a set takes three times the memory of one, or more.
+Rows = Mapping[str, tuple[Key, ...]]
 
 
 def pack_rows(rows: Rows) -> bytes:
@@ -35,14 +36,14 @@ def pack_rows(rows: Rows) -> bytes:
     return zlib.compress(pickle.dumps((tuple(held), packed), 5), 1)
 
 
-def unpack_rows(packed: bytes) -> dict[str, frozenset[Key]]:
+def unpack_rows(packed: bytes) -> dict[str, tuple[Key, ...]]:
     # The seal of the file they are kept in is checked before these bytes are read.
     keys, rows = pickle.loads(zlib.decompress(packed))  # repowise-security-ignore: pickle_loads
-    out: dict[str, frozenset[Key]] = {}
+    out: dict[str, tuple[Key, ...]] = {}
     for path, raw in rows.items():
         numbers = array("I")
         numbers.frombytes(raw)
-        out[path] = frozenset([keys[i] for i in numbers])
+        out[path] = tuple([keys[i] for i in numbers])
     return out
 
 
@@ -64,6 +65,7 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
             (info.key, [f.decl._replace(line=0, members=()) for f in info.fragments])
         )
         out.setdefault(("callable", info.name), []).append(info.key)
+        out.setdefault(("names", info.key), []).extend(sorted(info.members))
         for fragment in info.fragments:
             decl = fragment.decl
             if decl.kind == "impl":
@@ -74,6 +76,8 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
         owner = member.owner
         key = ("export", path) if owner is None else ("member", owner.key)
         out.setdefault((*key, member.name), []).append(_bare(member.decl))
+        if owner is None:
+            out["exporting", member.name] = [path]
         if member.is_function:
             out.setdefault(("callable", member.name.partition("(")[0].partition("#")[0]), []).append(key)
         if owner is not None:
@@ -101,4 +105,5 @@ def changed_keys(path: str, before: Header | None, after: Header | None) -> set[
 
 def readers(rows: Rows, changed: Collection[Key]) -> set[str]:
     """The files with an answer that rests on one of *changed*."""
-    return {path for path, row in rows.items() if not row.isdisjoint(changed)}
+    wanted = frozenset(changed)
+    return {path for path, row in rows.items() if not wanted.isdisjoint(row)}

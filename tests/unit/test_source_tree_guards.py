@@ -71,10 +71,9 @@ _OTHER_GRAPHS: frozenset[str] = frozenset(
         "packages/core/src/repowise/core/workspace/system_graph.py",
         "packages/core/src/repowise/core/workspace/architecture_metrics.py",
         # Scratch networkx graphs built for one algorithm and discarded:
-        # community detection, cycle finding, split scoring, page levels.
+        # community detection, split scoring, page levels.
         # They carry no edge_type at all.
         "packages/core/src/repowise/core/analysis/communities.py",
-        "packages/core/src/repowise/core/analysis/health/refactoring/graph_signals.py",
         "packages/core/src/repowise/core/analysis/health/refactoring/split_file.py",
         "packages/core/src/repowise/core/generation/page_generator/levels.py",
         # Interface/passthrough declarations, not producers.
@@ -206,12 +205,18 @@ def _alias_targets() -> dict[str, tuple[str, set[str]]]:
     return found
 
 
+def _add_edge_origin(node: ast.Call) -> tuple[ast.expr | None, ast.expr | None]:
+    """The ``(resolution_origin, confidence)`` an ``add_edge`` call passes."""
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    return kwargs.get("resolution_origin"), kwargs.get("confidence")
+
+
 def _resolved_call_origins() -> dict[str, set[float]]:
     """Map origin literal -> confidences it is constructed with, from the AST.
 
     Reads the ``ResolvedCall(caller, callee, <confidence>, line, <origin>)``
-    construction sites rather than the ``add_edge`` call, because the edge
-    passes a variable and the literal only ever exists at the resolver.
+    construction sites, where the resolver writes the literal, and an
+    ``add_edge`` that writes its own literal without the resolver.
     """
     found: dict[str, set[float]] = {}
     for src in _parsed():
@@ -221,15 +226,18 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                 continue
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name != "ResolvedCall":
+            if name == "add_edge":
+                origin, confidence = _add_edge_origin(node)
+            elif name == "ResolvedCall":
+                origin = next(
+                    (kw.value for kw in node.keywords if kw.arg == "origin"),
+                    node.args[4] if len(node.args) > 4 else None,
+                )
+                confidence = node.args[2] if len(node.args) > 2 else None
+            else:
                 continue
-            origin = next(
-                (kw.value for kw in node.keywords if kw.arg == "origin"),
-                node.args[4] if len(node.args) > 4 else None,
-            )
             if origin is None or not _is_str_constant(origin):
                 continue
-            confidence = node.args[2] if len(node.args) > 2 else None
             confs = found.setdefault(origin.value, set())  # type: ignore[attr-defined]
             if isinstance(confidence, ast.Constant) and isinstance(confidence.value, int | float):
                 confs.add(float(confidence.value))
@@ -410,11 +418,11 @@ def _snapshot_calls() -> list[tuple[Path, ast.Call]]:
 
 
 class TestSnapshotWritersAgree:
-    """Every snapshot writer has to record the same thing.
+    """Every snapshot has to record the same thing.
 
-    ``save_health_snapshot`` is called from four places: the ``repowise health``
-    persister, the upgrade flow, the full-index pipeline, and the store wrapper
-    that forwards to crud. A repo's history is whichever of those wrote it last.
+    ``snapshot_health_from_store`` is the one place that calls
+    ``save_health_snapshot``: a full index, an update, ``repowise health`` and the
+    full upgrade all write their snapshot through it.
 
     This has already gone wrong once here, with a different argument: four
     ``HealthAnalyzer`` call sites of which only one passed ``community_label_map``, so a
@@ -424,14 +432,14 @@ class TestSnapshotWritersAgree:
     ``repowise upgrade`` and a full index — a bug that reproduces only for people
     who use more than one of them.
 
-    So this walks the source rather than any one code path. A fifth writer added
+    So this walks the source rather than any one code path. A second writer added
     later gets caught the day it lands, which is the only time the fix is cheap.
     """
 
-    def test_the_writers_this_test_guards_still_exist(self) -> None:
-        """Without this the sweep below passes vacuously if the call is renamed."""
-        calls = _snapshot_calls()
-        assert len(calls) >= 3, [str(p) for p, _ in calls]
+    def test_there_is_one_writer(self) -> None:
+        """Its absence would also let the sweep below pass vacuously."""
+        writers = [path.relative_to(PACKAGES).as_posix() for path, _ in _snapshot_calls()]
+        assert writers == ["core/src/repowise/core/pipeline/persist/health.py"]
 
     def test_every_writer_records_the_depth_as_well_as_the_score(self) -> None:
         missing = []
@@ -850,7 +858,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/flask.py": 1,
     # Split a route handler's path to reach a function name, and keep the
     # prefix to resolve the package it came from. Neither wants a type.
-    _PREFIX + "framework_edges/rust.py": 1,
     _PREFIX + "framework_edges/go.py": 1,
     _PREFIX + "framework_edges/flask.py": 1,
     # Takes the head of an `import a.b` path (twice: the module's bound names and

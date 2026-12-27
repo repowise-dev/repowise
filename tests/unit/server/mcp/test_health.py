@@ -2886,7 +2886,8 @@ def test_only_docstring_does_not_overclaim_the_aliases():
     no top-level key, so they land in ``unknown_only_keys`` — a caller typing one
     out of the docstring gets an empty projection and no explanation.
     """
-    from repowise.server.mcp_server.tool_health import _ONLY_ALIASES, get_health
+    from repowise.server.mcp_server._declared.tool_health import get_health
+    from repowise.server.mcp_server.tool_health import _ONLY_ALIASES
 
     doc = get_health.__doc__ or ""
     only_section = doc.split("only:", 1)[1].split("limit:", 1)[0]
@@ -3397,42 +3398,24 @@ async def test_targeted_only_hint_names_the_keys_this_call_has(setup_mcp, health
 
 
 @pytest.mark.asyncio
-async def test_dashboard_counts_import_cycles_and_the_static_only_ones(
-    setup_mcp, health_data, session
-):
-    """Stored cycles are counted, a cycle of ``import x`` edges as static only."""
-    from sqlalchemy import update
-
-    from repowise.core.persistence.models import GraphEdge, GraphNodeMembership
+async def test_dashboard_counts_import_cycles(setup_mcp, health_data, session):
+    from repowise.core.persistence.models import GraphNodeMembership
     from repowise.server.mcp_server import get_health
 
     assert "import_cycles" not in await get_health()
 
-    a, b = "src/auth/service.py", "src/db/models.py"
-    session.add(
-        GraphEdge(
-            id="ge_back", repository_id=health_data, source_node_id=b, target_node_id=a,
-            module_form=True,
-        )
-    )
-    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=True))
     session.add_all(
         GraphNodeMembership(
             repository_id=health_data, node_id=n, node_type="file", scc_id=1, scc_size=2
         )
-        for n in (a, b)
+        for n in ("src/auth/service.py", "src/db/models.py")
     )
     await session.flush()
 
-    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 1}
+    assert (await get_health())["import_cycles"] == {"total": 1}
     only = await get_health(only=["import_cycles"])
-    assert only["import_cycles"] == {"total": 1, "static_only": 1}
+    assert only["import_cycles"] == {"total": 1}
     assert "unknown_only_keys" not in only
-
-    # One edge that runs a ``from`` import at load: still a cycle, no longer static only.
-    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=False))
-    await session.flush()
-    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 0}
 
 
 @pytest.mark.asyncio

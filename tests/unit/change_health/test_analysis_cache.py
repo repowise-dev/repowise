@@ -15,6 +15,7 @@ import pytest
 
 from repowise.core.analysis.change_health import ChangeHealthDeltaService, DeltaRequest
 from repowise.core.analysis.change_health import analyzer as analyzer_mod
+from repowise.core.analysis.health import complexity
 from repowise.core.analysis.health import engine as engine_mod
 from repowise.core.analysis.health import walk_cache as walk_cache_mod
 from repowise.core.ingestion import parse_cache as parse_cache_mod
@@ -72,7 +73,7 @@ class _Counter:
     def __init__(self, monkeypatch) -> None:
         self.parses = 0
         self.walks = 0
-        real_parse, real_walk = analyzer_mod.parse_file, engine_mod.walk_file
+        real_parse, real_walk = analyzer_mod.parse_file, complexity.walk_file
 
         def parse(*args, **kwargs):
             self.parses += 1
@@ -83,7 +84,7 @@ class _Counter:
             return real_walk(*args, **kwargs)
 
         monkeypatch.setattr(analyzer_mod, "parse_file", parse)
-        monkeypatch.setattr(engine_mod, "walk_file", walk)
+        monkeypatch.setattr(complexity, "walk_file", walk)
 
 
 def test_results_are_identical_with_no_cache_a_cold_one_and_a_warm_one(repo, tmp_path):

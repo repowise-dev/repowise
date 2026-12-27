@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -142,6 +141,7 @@ def _base_state(run: InitRun, scan: Any, prefer: tuple[str, ...]) -> PlanState:
     return PlanState(
         repo_name=run.repo_path.name or str(run.repo_path),
         scan=scan,
+        already_indexed=run.already_indexed,
         offer=offer,
         editor_setup=editor_setup,
         outside=outside_lines(run.repo_path) if editor_setup else (),
@@ -240,15 +240,6 @@ def _apply(run: InitRun, base: PlanState, answers: _Answers) -> None:
     run.git_exclude = answers.git_exclude
 
 
-def _leave_repo_as_it_was(run: InitRun) -> None:
-    """Remove the ``.repowise/`` this run made, when nothing has been put in it."""
-    if not run.repowise_dir_created:
-        return
-    # Not empty means the picker saved a key there, and that stays.
-    with contextlib.suppress(OSError):
-        (run.repo_path / ".repowise").rmdir()
-
-
 def _until_enter(
     run: InitRun, scan: Any, prefer: tuple[str, ...], base: PlanState, answers: _Answers
 ) -> None:
@@ -259,7 +250,6 @@ def _until_enter(
         render_plan(console, state)
         action = read_plan_key(console, state)
         if action == QUIT:
-            _leave_repo_as_it_was(run)
             console.print("  [dim]Nothing indexed.[/dim]")
             raise click.exceptions.Exit(0)
         if action == MODEL:
@@ -303,6 +293,7 @@ def run_plan_screen(run: InitRun, scan: Any) -> None:
     except EOFError:
         run.opts, run.generate_docs, run.editor_options = before
         run.is_interactive = False
+        run.already_indexed = False  # the screen said it
         telemetry.add_command_outcome(interactive=False)
         say_no_answer()
         return

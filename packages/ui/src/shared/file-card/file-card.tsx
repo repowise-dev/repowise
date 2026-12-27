@@ -1,261 +1,228 @@
-"use client";
-
-import {
-  FileText,
-  GitBranch,
-  BookOpen,
-  Radius,
-  Code2,
-  Trash2,
-  ShieldAlert,
-  Flame,
-  Users,
-  ExternalLink,
-  ArrowUpRight,
-} from "lucide-react";
-import { Badge } from "../../ui/badge";
-import { formatLOC } from "../../lib/format";
-import { summarizeFixHistory } from "../../lib/fix-history";
+import type { ReactNode } from "react";
+import { SeverityMark } from "../../health/severity-mark";
+import { AiPromptButton } from "../../health/ai-prompt-button";
+import { AGENT_PROMPT_LABEL } from "../../health/ai-prompt-action";
 import { cn } from "../../lib/cn";
-import type { FileCardData, FileCardLinks } from "./types";
+import { formatLOC, formatNumber, formatTopPercentile } from "../../lib/format";
+import { summarizeFixHistory } from "../../lib/fix-history";
+import { Button } from "../../ui/button";
+import { FactList, type Fact } from "../fact-list";
+import { FoldedList } from "../folded-list";
+import { withInlineCode } from "../inline-code";
+import { ACTION_LINK } from "../link-styles";
+import { DetailSection } from "../sheet-parts";
+import type { FileCardData, FileCardFinding, FileCardLinks } from "./types";
 
 export interface FileCardProps {
   data: FileCardData;
   links?: FileCardLinks | undefined;
-  /** Hide the file path header (when used inside a Dialog that already shows it). */
-  hideHeader?: boolean;
+  /** Opens a prompt for this file. When given it is the card's main action. */
+  onCopyPrompt?: (() => void) | undefined;
   className?: string;
 }
 
-function Section({ title, icon: Icon, children }: { title: string; icon: React.ComponentType<{ className?: string }>; children: React.ReactNode }) {
+const LINKS: { key: keyof FileCardLinks; label: string }[] = [
+  { key: "graph", label: "Graph" },
+  { key: "docs", label: "Docs" },
+  { key: "symbols", label: "Symbols" },
+  { key: "blastRadius", label: "Blast radius" },
+  { key: "decisions", label: "Decisions" },
+  { key: "deadCode", label: "Dead code" },
+  { key: "security", label: "Security" },
+];
+
+function count(n: number, noun: string): string {
+  return `${formatNumber(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** The finding that opened the card: what it is, where, and the line it matched. */
+function Finding({ finding }: { finding: FileCardFinding }) {
   return (
-    <div>
-      <div className="flex items-center gap-1.5 mb-1.5">
-        <Icon className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
-        <span className="text-[10px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider">
-          {title}
-        </span>
+    <section className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <SeverityMark severity={finding.severity} />
+        <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{finding.label}</h2>
+        {(finding.line != null || finding.note) && (
+          <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
+            {[finding.line != null && `line ${finding.line}`, finding.note]
+              .filter(Boolean)
+              .join(", ")}
+          </span>
+        )}
       </div>
-      <div className="text-xs text-[var(--color-text-secondary)] space-y-1">{children}</div>
+      {finding.snippet && (
+        <pre className="whitespace-pre-wrap border-l border-[var(--color-border-hover)] pl-3 font-mono text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+          {finding.snippet}
+        </pre>
+      )}
+    </section>
+  );
+}
+
+function gitFacts(git: FileCardData["git"]): (Fact | null)[] {
+  if (!git) return [];
+  const fix = summarizeFixHistory(git.prior_defect_count, git.last_fix_at, git.bug_magnet);
+  const hasLines = git.lines_added_90d !== undefined || git.lines_deleted_90d !== undefined;
+  return [
+    git.commit_count_90d !== undefined
+      ? { label: "Commits, last 90 days", value: formatNumber(git.commit_count_90d) }
+      : null,
+    hasLines
+      ? {
+          label: "Lines changed, last 90 days",
+          value: `+${formatLOC(git.lines_added_90d ?? 0)} / -${formatLOC(git.lines_deleted_90d ?? 0)}`,
+        }
+      : null,
+    git.churn_percentile !== undefined
+      ? { label: "Churn", value: `${formatTopPercentile(git.churn_percentile)} of files` }
+      : null,
+    git.is_hotspot ? { label: "Hotspot", value: "Yes" } : null,
+    git.temporal_hotspot_score != null
+      ? { label: "Trend score", value: git.temporal_hotspot_score.toFixed(2) }
+      : null,
+    fix ? { label: "Bug fixes", value: fix.label } : null,
+    git.primary_owner ? { label: "Owner", value: git.primary_owner } : null,
+    git.bus_factor !== undefined
+      ? { label: "Bus factor", value: formatNumber(git.bus_factor) }
+      : null,
+  ];
+}
+
+function docsFact(docs: FileCardData["docs"]): Fact | null {
+  if (!docs) return null;
+  const words = [
+    docs.freshness_pct !== undefined && `${Math.round(docs.freshness_pct)}% fresh`,
+    docs.last_updated && `updated ${docs.last_updated}`,
+  ].filter(Boolean);
+  let value: ReactNode = docs.has_doc ? words.join(", ") || "Written" : "None yet";
+  if (docs.has_doc && docs.doc_url) {
+    value = (
+      <a href={docs.doc_url} className={ACTION_LINK}>
+        {value}
+      </a>
+    );
+  }
+  return { label: "Documentation", value };
+}
+
+function findingFacts({ deadCode, security }: FileCardData): (Fact | null)[] {
+  const lines = deadCode?.reclaimable_lines;
+  return [
+    deadCode && deadCode.findings_count > 0
+      ? {
+          label: "Dead code",
+          value: `${count(deadCode.findings_count, "finding")}${lines !== undefined ? `, ${formatLOC(lines)} lines` : ""}`,
+        }
+      : null,
+    security && security.findings_count > 0
+      ? {
+          label: "Security",
+          value: `${count(security.findings_count, "finding")}${security.critical_count ? `, ${security.critical_count} critical` : ""}`,
+        }
+      : null,
+  ];
+}
+
+/** The one main action, with the file's own page beside it. */
+function CardActions({
+  fileHref,
+  onCopyPrompt,
+}: {
+  fileHref: string | undefined;
+  onCopyPrompt: (() => void) | undefined;
+}) {
+  if (!onCopyPrompt && !fileHref) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+      {onCopyPrompt && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={onCopyPrompt} />}
+      {fileHref &&
+        (onCopyPrompt ? (
+          <a href={fileHref} className={ACTION_LINK}>
+            Open file page
+          </a>
+        ) : (
+          <Button asChild size="sm" variant="outline">
+            <a href={fileHref}>Open file page</a>
+          </Button>
+        ))}
     </div>
   );
 }
 
-function Stat({ label, value, accent }: { label: string; value: React.ReactNode; accent?: string }) {
+function CardSymbols({ symbols }: { symbols: FileCardData["symbols"] }) {
+  if (!symbols || symbols.total === 0) return null;
   return (
-    <div className="flex items-baseline justify-between gap-2">
-      <span className="text-[var(--color-text-tertiary)]">{label}</span>
-      <span className={cn("tabular-nums font-medium", accent ?? "text-[var(--color-text-primary)]")}>{value}</span>
-    </div>
+    <DetailSection title={count(symbols.total, "symbol")}>
+      {symbols.top && symbols.top.length > 0 && (
+        <FoldedList limit={5} total={symbols.total}>
+          {symbols.top.map((s) => (
+            <li key={s.id} className="flex items-baseline justify-between gap-4 py-2 text-xs">
+              <span className="min-w-0 font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+                {s.name}
+              </span>
+              {s.kind && (
+                <span className="shrink-0 text-[var(--color-text-tertiary)]">{s.kind}</span>
+              )}
+            </li>
+          ))}
+        </FoldedList>
+      )}
+    </DetailSection>
   );
 }
 
-function LinkButton({ href, icon: Icon, label }: { href: string; icon: React.ComponentType<{ className?: string }>; label: string }) {
+function CardDecisions({ decisions }: { decisions: FileCardData["decisions"] }) {
+  if (!decisions || decisions.count === 0) return null;
   return (
-    <a
-      href={href}
-      className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:border-[var(--color-accent-primary)] hover:text-[var(--color-text-primary)] transition-colors"
-    >
-      <Icon className="h-3 w-3" />
-      <span>{label}</span>
-    </a>
+    <DetailSection title={count(decisions.count, "decision")}>
+      {decisions.titles && decisions.titles.length > 0 && (
+        <FoldedList limit={5} total={decisions.count}>
+          {decisions.titles.map((title, i) => (
+            <li key={i} className="py-2 text-xs text-[var(--color-text-primary)]">
+              {title}
+            </li>
+          ))}
+        </FoldedList>
+      )}
+    </DetailSection>
   );
 }
 
-export function FileCard({ data, links, hideHeader = false, className }: FileCardProps) {
-  const { git, docs, symbols, deadCode, decisions, security } = data;
-  const busFactor = git?.bus_factor;
-  const isHotspot = git?.is_hotspot;
-  // Null for a file with no counted fixes, so the card gains no empty row.
-  const fix = summarizeFixHistory(
-    git?.prior_defect_count,
-    git?.last_fix_at,
-    git?.bug_magnet,
-  );
+/** One file at a glance: what brought the reader here, one action, then plain facts. */
+export function FileCard({ data, links, onCopyPrompt, className }: FileCardProps) {
+  const elsewhere = LINKS.filter(({ key }) => links?.[key]);
 
   return (
-    <div className={cn("space-y-4", className)}>
-      {!hideHeader && (
-        <div className="space-y-1">
-          <div className="flex items-start gap-2">
-            <FileText className="h-4 w-4 text-[var(--color-text-tertiary)] shrink-0 mt-0.5" />
-            <p className="text-sm font-mono text-[var(--color-text-primary)] break-all leading-snug">
-              {data.file_path}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5 pl-6">
-            {data.language && <Badge variant="outline">{data.language}</Badge>}
-            {isHotspot && (
-              <Badge variant="outdated" className="gap-1">
-                <Flame className="h-3 w-3" /> hotspot
-              </Badge>
-            )}
-            {busFactor !== undefined && busFactor <= 1 && (
-              <Badge variant="outline" className="gap-1 text-[var(--color-error)] border-[var(--color-error)]/30">
-                <Users className="h-3 w-3" /> bus×{busFactor}
-              </Badge>
-            )}
-          </div>
-          {data.summary && (
-            <p className="pl-6 text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              {data.summary}
-            </p>
-          )}
-        </div>
+    <div className={cn("space-y-5", className)}>
+      {data.finding && <Finding finding={data.finding} />}
+      {data.summary && (
+        <p className="text-sm leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+          {withInlineCode(data.summary)}
+        </p>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {git && (
-          <Section title="Git activity (90d)" icon={GitBranch}>
-            {git.commit_count_90d !== undefined && (
-              <Stat label="Commits" value={git.commit_count_90d} />
-            )}
-            {git.churn_percentile !== undefined && (
-              <Stat label="Churn percentile" value={`${Math.round(git.churn_percentile)}%`} />
-            )}
-            {(git.lines_added_90d !== undefined || git.lines_deleted_90d !== undefined) && (
-              <Stat
-                label="Lines"
-                value={
-                  <>
-                    <span className="text-[var(--color-success)]">+{formatLOC(git.lines_added_90d ?? 0)}</span>{" "}
-                    <span className="text-[var(--color-error)]">-{formatLOC(git.lines_deleted_90d ?? 0)}</span>
-                  </>
-                }
-              />
-            )}
-            {git.primary_owner && (
-              <Stat label="Owner" value={<span className="truncate max-w-[160px] inline-block align-bottom">{git.primary_owner}</span>} />
-            )}
-            {git.temporal_hotspot_score != null && (
-              <Stat
-                label="Trend score"
-                value={git.temporal_hotspot_score.toFixed(2)}
-                accent={
-                  git.temporal_hotspot_score >= 5
-                    ? "text-[var(--color-error)]"
-                    : git.temporal_hotspot_score >= 2
-                      ? "text-[var(--color-warning)]"
-                      : "text-[var(--color-text-secondary)]"
-                }
-              />
-            )}
-            {fix && (
-              <Stat
-                label="Bug fixes"
-                value={fix.age ? `${fix.count} · last ${fix.age}` : String(fix.count)}
-                {...(fix.magnet ? { accent: "text-[var(--color-error)]" } : {})}
-              />
-            )}
-          </Section>
-        )}
+      <CardActions fileHref={links?.file} onCopyPrompt={onCopyPrompt} />
 
-        {docs && (
-          <Section title="Documentation" icon={BookOpen}>
-            {docs.has_doc ? (
-              <>
-                <Stat
-                  label="Status"
-                  value={<span className="text-[var(--color-success)]">Indexed</span>}
-                />
-                {docs.freshness_pct !== undefined && (
-                  <Stat label="Freshness" value={`${Math.round(docs.freshness_pct)}%`} />
-                )}
-                {docs.last_updated && (
-                  <Stat label="Updated" value={docs.last_updated} />
-                )}
-                {docs.doc_url && (
-                  <a
-                    href={docs.doc_url}
-                    className="inline-flex items-center gap-1 mt-1 text-[var(--color-accent-primary)] hover:underline text-xs"
-                  >
-                    Open doc <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-              </>
-            ) : (
-              <p className="text-[var(--color-text-tertiary)] italic text-xs">
-                No doc generated for this file yet.
-              </p>
-            )}
-          </Section>
-        )}
+      <FactList
+        facts={[
+          data.language ? { label: "Language", value: data.language } : null,
+          ...gitFacts(data.git),
+          docsFact(data.docs),
+          ...findingFacts(data),
+        ]}
+      />
 
-        {symbols && (
-          <Section title={`Symbols (${symbols.total})`} icon={Code2}>
-            {symbols.top && symbols.top.length > 0 ? (
-              symbols.top.slice(0, 5).map((s) => (
-                <div key={s.id} className="flex items-baseline justify-between gap-2 text-xs">
-                  <span className="font-mono text-[var(--color-text-primary)] truncate">{s.name}</span>
-                  {s.kind && <span className="text-[var(--color-text-tertiary)] shrink-0">{s.kind}</span>}
-                </div>
-              ))
-            ) : (
-              <p className="text-[var(--color-text-tertiary)] italic text-xs">No symbols indexed.</p>
-            )}
-          </Section>
-        )}
+      <CardSymbols symbols={data.symbols} />
+      <CardDecisions decisions={data.decisions} />
 
-        {decisions && decisions.count > 0 && (
-          <Section title={`Decisions (${decisions.count})`} icon={BookOpen}>
-            {decisions.titles && decisions.titles.length > 0 ? (
-              decisions.titles.slice(0, 4).map((t, i) => (
-                <p key={i} className="text-xs text-[var(--color-text-primary)] truncate">
-                  · {t}
-                </p>
-              ))
-            ) : (
-              <p className="text-xs text-[var(--color-text-tertiary)]">
-                {decisions.count} decision{decisions.count === 1 ? "" : "s"} reference this file.
-              </p>
-            )}
-          </Section>
-        )}
-
-        {deadCode && deadCode.findings_count > 0 && (
-          <Section title="Dead code" icon={Trash2}>
-            <Stat label="Findings" value={deadCode.findings_count} accent="text-[var(--color-error)]" />
-            {deadCode.reclaimable_lines !== undefined && (
-              <Stat
-                label="Lines reclaimable"
-                value={formatLOC(deadCode.reclaimable_lines)}
-                accent="text-[var(--color-error)]"
-              />
-            )}
-          </Section>
-        )}
-
-        {security && security.findings_count > 0 && (
-          <Section title="Security" icon={ShieldAlert}>
-            <Stat label="Findings" value={security.findings_count} accent="text-[var(--color-error)]" />
-            {security.critical_count !== undefined && security.critical_count > 0 && (
-              <Stat
-                label="Critical"
-                value={security.critical_count}
-                accent="text-[var(--color-error)]"
-              />
-            )}
-          </Section>
-        )}
-      </div>
-
-      {links && Object.values(links).some(Boolean) && (
-        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--color-border-default)]">
-          {/* First, and the only one that leads anywhere this card is a
-              summary of. Everything after it is a different surface filtered
-              to this path; this one is the file's own page. */}
-          {/* Not `FileText`: that icon is already the card's own header mark,
-              where it means "this card is about a file". Reusing it on a
-              button forty pixels below would make it identify nothing. */}
-          {links.file && <LinkButton href={links.file} icon={ArrowUpRight} label="File page" />}
-          {links.graph && <LinkButton href={links.graph} icon={GitBranch} label="Graph" />}
-          {links.docs && <LinkButton href={links.docs} icon={BookOpen} label="Docs" />}
-          {links.symbols && <LinkButton href={links.symbols} icon={Code2} label="Symbols" />}
-          {links.blastRadius && <LinkButton href={links.blastRadius} icon={Radius} label="Blast Radius" />}
-          {links.decisions && <LinkButton href={links.decisions} icon={BookOpen} label="Decisions" />}
-          {links.deadCode && <LinkButton href={links.deadCode} icon={Trash2} label="Dead code" />}
-          {links.security && <LinkButton href={links.security} icon={ShieldAlert} label="Security" />}
-        </div>
+      {elsewhere.length > 0 && (
+        <nav aria-label="This file elsewhere" className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+          {elsewhere.map(({ key, label }) => (
+            <a key={key} href={links?.[key]} className={ACTION_LINK}>
+              {label}
+            </a>
+          ))}
+        </nav>
       )}
     </div>
   );

@@ -236,7 +236,7 @@ describe("Connecting an error tracker", () => {
     render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
     expect(await screen.findByText(LINE)).toBeTruthy();
     expect(getErrorGroups).toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(buildConnectEvidencePrompt()));
     expect(screen.queryByRole("heading", { name: "Production errors" })).toBeNull();
   });

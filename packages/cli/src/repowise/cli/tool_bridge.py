@@ -92,6 +92,7 @@ async def _acall_wired(
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.persistence import FullTextSearch, create_engine
     from repowise.server.mcp_server._failure_shield import _shape_exception
 
@@ -144,6 +145,8 @@ async def _acall_wired(
             await publish_served_repo_id(session_factory)
         return _budgeted(tool_name, await factory(), arguments)
     except Exception as exc:
+        if damaged_index(exc):
+            raise  # The root group names the way out, as for every other command.
         return _shape_exception(tool_name, exc, long_running=False)
     finally:
         if registry is not None:

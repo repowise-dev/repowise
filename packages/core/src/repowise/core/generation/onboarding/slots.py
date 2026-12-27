@@ -37,7 +37,7 @@ import re
 # rendered prompt is byte-identical. Bump when a builder or template change
 # should reach already-cached pages. (File pages have an equivalent in
 # ``_generation_fingerprint``; onboarding pages had none until this.)
-ONBOARDING_GENERATION_VERSION = "6"
+ONBOARDING_GENERATION_VERSION = "7"
 
 # ---- Slot identifiers ----
 
@@ -78,6 +78,11 @@ SLOT_TITLES: dict[str, str] = {
     SLOT_HOW_IT_WORKS: "How It Works",
     SLOT_ACTIVE_LANDSCAPE: "Active Landscape",
 }
+
+
+#: Metadata of the How It Works page: the ids of the walkthrough pages, most
+#: important first.
+WALKTHROUGHS_KEY = "walkthroughs"
 
 
 def target_path(slot: str) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from itertools import accumulate, chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -133,7 +135,9 @@ def _enclosing_roots(module_path: str, importer_path: str, ctx: ResolverContext)
     ``backend`` is a root, ``__init__.py`` or not (PEP 420). So is the parent of
     an enclosing directory the import names first: ``lipsync/app.py`` writing
     ``from lipsync.session import S`` is run with ``lipsync``'s parent on the
-    path. A stdlib name is never looked up this way.
+    path. Not a parent the repository imports as a package: with ``app.plugins``
+    imported anywhere, ``import pydantic`` inside ``app/plugins/pydantic/`` is
+    the library. A stdlib name is never looked up this way.
     """
     head = module_path.split(".")[0]
     if head in STDLIB_NAMES:
@@ -144,9 +148,66 @@ def _enclosing_roots(module_path: str, importer_path: str, ctx: ResolverContext)
         here = _posix_dir(parent)
         if here in roots:
             found.append(here)
-        if parent.name == head:
+        if parent.name == head and not _imported_as_package(parent.parent, ctx):
             found.append(_posix_dir(parent.parent))
     return list(dict.fromkeys(found))
+
+
+def _imported_as_package(directory: Path, ctx: ResolverContext) -> bool:
+    """Whether *directory* is a package some file of the repository imports by name.
+
+    Python imports from a directory on ``sys.path`` or through it as a package.
+    An ``__init__.py`` alone does not say which: Django projects often put the
+    package that holds their apps on the path.
+    """
+    if not _is_package_dir(_posix_dir(directory), ctx.path_set):
+        return False
+    parts = directory.parts
+    imported = _imported_modules(ctx)
+    for start in range(len(parts)):
+        root, package = Path(*parts[:start]), parts[start:]
+        if len(package) == 1 and package[0] in STDLIB_NAMES:
+            continue
+        importers = imported.get(".".join(package), ())
+        if any(_reaches(importer, root, package, ctx) for importer in importers):
+            return True
+    return False
+
+
+def _reaches(importer_dir: str, root: Path, package: tuple[str, ...], ctx: ResolverContext) -> bool:
+    """Whether *package*, imported in *importer_dir*, is the one under *root* and
+    not one of the same name nearer to the importer, as another service has."""
+    here = Path(importer_dir)
+    for above in (here, *here.parents):
+        if _is_package_dir(_posix_dir(above.joinpath(*package)), ctx.path_set):
+            return above == root
+    return True
+
+
+def _imported_modules(ctx: ResolverContext) -> dict[str, set[str]]:
+    """The dotted modules the repository's Python files import by an absolute
+    name, and the packages above them, each with the directories of the files
+    that do. Built once per context."""
+    found: dict[str, set[str]] | None = getattr(ctx, "_python_imported_modules", None)
+    if found is None:
+        found = {}
+        for path, parsed in (ctx.parsed_files or {}).items():
+            if parsed.file_info.language == "python":
+                here = path.rpartition("/")[0]
+                for name in chain.from_iterable(map(_with_packages, parsed.imports)):
+                    found.setdefault(name, set()).add(here)
+        ctx._python_imported_modules = found
+    return found
+
+
+def _with_packages(imp: Import) -> Iterator[str]:
+    """The absolute names *imp* may import as modules: its own, those of the
+    packages above it, and those of the names it takes from it."""
+    if imp.module_path.startswith("."):
+        return
+    yield from accumulate(imp.module_path.split("."), "{}.{}".format)
+    for name in imp.imported_names:
+        yield f"{imp.module_path}.{name}"
 
 
 def _posix_dir(path: Path) -> str:

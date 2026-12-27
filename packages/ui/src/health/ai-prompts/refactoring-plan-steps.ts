@@ -7,6 +7,7 @@ import type { RefactoringPlan } from "@repowise-dev/types/refactoring";
 
 import {
   cutEdges,
+  equalCuts,
   cycleMembers,
   extractClassGroups,
   extractHelperOccurrences,
@@ -176,13 +177,18 @@ function moveMethodSteps(plan: RefactoringPlan): string {
 function breakCycleSteps(plan: RefactoringPlan): string {
   const members = cycleMembers(plan);
   const edges = cutEdges(plan);
-  const edgeLines = edges.map((e) => `- \`${e.from}\` → \`${e.to}\``);
+  const edgeLines = edges.map(
+    (e) =>
+      `- \`${e.from}\` → \`${e.to}\`${e.names.length ? ` (imports only \`${e.names.join("`, `")}\`)` : ""}`,
+  );
+  const equal = equalCuts(plan).map((e) => `\`${e.from}\` → \`${e.to}\``);
   return [
     `Break the import cycle across ${members.length} file${pluralS(
       members.length,
     )} by cutting ${edges.length} edge${pluralS(edges.length)}:`,
     "",
     edgeLines.join("\n"),
+    ...(equal.length ? ["", `As good a cut: ${equal.join(", ")}.`] : []),
     "",
     "For each edge, invert the dependency or introduce an abstraction/interface so the importer no longer needs the importee at module load time. Don't just move the import inside a function unless that genuinely breaks the cycle.",
   ].join("\n");

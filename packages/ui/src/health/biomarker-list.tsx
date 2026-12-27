@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { InfoTip } from "../shared/info-tip";
+import { withInlineCode } from "../shared/inline-code";
 import {
   biomarkerLabel,
   biomarkerInfo,
@@ -244,7 +245,7 @@ function BiomarkerGroup({
         ))}
         {!expanded && findings.length > maxPerGroup ? (
           <li className="px-3 py-2 text-xs text-[var(--color-text-tertiary)]">
-            + {findings.length - maxPerGroup} more — click header to expand
+            + {findings.length - maxPerGroup} more, click header to expand
           </li>
         ) : null}
       </ul>
@@ -341,7 +342,7 @@ function FindingRow({
         {f.file_path}
         {f.function_name ? ` :: ${f.function_name}` : ""}
       </p>
-      <p className="text-xs text-[var(--color-text-tertiary)] line-clamp-2">{f.reason}</p>
+      <p className="text-xs text-[var(--color-text-tertiary)] line-clamp-2">{withInlineCode(f.reason)}</p>
       <BiomarkerDetails
         biomarkerType={f.biomarker_type}
         details={f.details}

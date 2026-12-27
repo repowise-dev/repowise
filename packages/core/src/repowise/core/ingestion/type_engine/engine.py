@@ -10,7 +10,7 @@ import structlog
 from ..models import UNPLACED, CallSite
 from ..open_calls import Undecided
 from ..resolved_call import ResolvedCall
-from .evaluate import Answer
+from .evaluate import Answer, Receiver
 from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
@@ -70,15 +70,27 @@ class TypeEngine:
         """The full names of what *call* runs outside the repo, none where that is not known."""
         return self._answer(file_path, call).outside
 
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type *call* is on, where that is known."""
+        return self._answer(file_path, call).receiver
+
     def _answer(self, file_path: str, call: CallSite) -> Answer:
         key: SiteKey = call.start_byte
         if key == UNPLACED:
             key = (call.caller_symbol_id or "", call.target_name)
         return self.answers(file_path).get(key, _NOT_READ)
 
-    def rests_on(self, file_path: str) -> frozenset[Key]:
-        """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""
-        return self.reads.leaves(file_path)
+    def take_reads(self, file_path: str) -> tuple[Key, ...]:
+        """The declarations what was answered for the file rests on (:mod:`.stored_reads`).
+        Given once: the log lets go of what the file asked."""
+        rests_on = self.reads.leaves(file_path)
+        self.reads.reads.pop(file_path, None)
+        return rests_on
+
+    def close(self) -> None:
+        """Free the declarations. Nothing can be asked from here on."""
+        self.index.unlink()
+        self._members.clear()
 
     def answers(self, file_path: str) -> dict[SiteKey, Answer]:
         """What each called name of the file runs."""
@@ -98,6 +110,7 @@ class TypeEngine:
             return self._read_bodies(path, bodies)
         finally:
             self.reads.leave()
+            self.index.leave(path)
 
     def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[SiteKey, Answer]:
         """What each called name in *bodies* runs, by its key."""

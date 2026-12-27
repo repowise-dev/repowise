@@ -91,7 +91,7 @@ export function HealthScoreRing({ score, size = 160, components, note }: HealthS
         <button
           type="button"
           onClick={() => setBreakdownOpen((v) => !v)}
-          className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)] hover:text-[var(--color-accent-primary)] transition"
+          className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] transition"
           aria-expanded={breakdownOpen}
           aria-controls="health-score-breakdown"
         >

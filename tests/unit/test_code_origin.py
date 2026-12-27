@@ -13,6 +13,7 @@ from repowise.core.code_origin import (
     is_generated_header,
     is_migration_path,
     is_vendored_or_generated_path,
+    path_origin,
     ship_rank,
     unscored_origin,
 )
@@ -140,8 +141,8 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("docs_src/tutorial/first_steps.py", "docs_example"),
         ("docs/conf.py", "docs_example"),
         ("doc/man_docs.go", "production"),  # cobra's doc/ is a shipped package
-        ("src/x/examples/a.py", "production"),  # a nested examples/ can ship
-        ("pkg/samples/registry.go", "production"),
+        ("src/x/examples/a.py", "docs_example"),
+        ("pkg/samples/registry.go", "docs_example"),
         ("src/tutorials/steps.py", "production"),
         ("examples/a.py", "docs_example"),
         ("docs/examples/a.py", "docs_example"),
@@ -165,6 +166,30 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
         (".github/scripts/label.js", "tooling"),
+        # Skills, hooks and plugins installed for a coding agent.
+        (".claude/skills/x/lib/a.js", "tooling"),
+        (".claude/hooks/a.py", "tooling"),
+        (".agents/skills/x/helper.py", "tooling"),
+        (".codex/skills/x/helper.py", "tooling"),
+        (".cursor/skills/x/a.js", "tooling"),
+        (".gemini/hooks/a.js", "tooling"),
+        (".kiro/skills/x/a.py", "tooling"),
+        (".opencode/plugins/a.ts", "tooling"),
+        (".windsurf/skills/x/a.py", "tooling"),
+        (".claude/hooks/pre-commit", "tooling"),
+        (".claude/skills/x/schema.sql", "tooling"),
+        ("apps/web/.claude/skills/x/a.js", "tooling"),
+        (".claude/hooks/tests/test_a.py", "test"),
+        (".claude/skills/x/examples/a.py", "docs_example"),
+        (".claude/skills/x/vendor/a.js", "vendored"),
+        (".claude/skills/x/build/generated/a.ts", "generated"),
+        # The source of a repository that publishes skills or plugins.
+        ("skills/x/a.py", "production"),
+        # The project's own prose in an agent folder.
+        (".claude/skills/x/SKILL.md", "production"),
+        (".kiro/specs/login/design.md", "production"),
+        ("plugins/x/skills/y/a.py", "production"),
+        ("src/agents/claude.py", "production"),
         # Browser scripts a served static tree ships are product code.
         ("src/main/resources/static/scripts/pages/OwnerDetailsPage.js", "production"),
         ("src/Shop.Web/wwwroot/Scripts/checkout.js", "production"),
@@ -1483,12 +1508,47 @@ def test_build_rs_under_src_is_a_dead_code_root_but_keeps_its_origin() -> None:
         ("crates/grep/examples/simplegrep.rs", "docs_example"),
         ("apps/examples/desktop-app/src-tauri/src/main.rs", "docs_example"),
         ("crates/core/src/examples/registry.rs", "production"),  # a module of the crate
-        ("pkg/x/examples/a.py", "production"),  # other languages: root only
+        ("pkg/x/examples/a.py", "docs_example"),
         ("src/main/kotlin/org/example/App.kt", "production"),
     ],
 )
 def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
     assert code_origin(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("packages/x/examples/app.ts", "docs_example"),
+        ("libs/langgraph/_examples/graph.py", "docs_example"),
+        ("src/Samples/Todo/Program.cs", "docs_example"),
+        ("packages/ui/demos/Button.tsx", "docs_example"),
+        ("components/button/demo/basic.tsx", "docs_example"),
+        # An example project's own source set stays an example.
+        ("lib/samples/hello/src/main/java/com/acme/App.java", "docs_example"),
+        ("lib/examples/hello/src/main.rs", "docs_example"),
+        ("crates/core/src/samples/run.rs", "production"),  # a module of the crate
+        # A test in an example is a test.
+        ("packages/x/examples/app.test.ts", "test"),
+        # A JVM package named for samples is the application's own code.
+        ("src/main/java/com/acme/samples/Ping.java", "production"),
+        ("app/src/commonMain/kotlin/org/acme/demos/Ping.kt", "production"),
+        # A singular name is as often the product's own.
+        ("x/mlxrunner/sample/sample.go", "production"),
+        ("homeassistant/components/demo/light.py", "production"),
+        ("packages/x/example/app.ts", "production"),
+        ("packages/x/demo/app.ts", "production"),
+        # The folder's whole name, and never the file's.
+        ("src/examples_registry/a.py", "production"),
+        ("pkg/x/samples.go", "production"),
+        ("components/button/demo.tsx", "production"),
+        # An application's own demo mode, not a component library's demos.
+        ("client/src/components/layout/demo/x.tsx", "production"),
+    ],
+)
+def test_nested_example_folders(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+    assert path_origin(path.replace("/", "\\")) == expected
 
 
 @pytest.mark.parametrize(

@@ -18,8 +18,9 @@ something the user did not:
   every folder above them), and the file-based managed policy with its
   ``managed-settings.d`` drop-ins. Allow rules count from every one of them,
   as in Claude Code;
-- ``Bash(...)`` and ``PowerShell(...)`` rules alike, a bare tool name, and a
-  tool-name glob such as ``*`` (deny and ask only);
+- ``Bash(...)`` and ``PowerShell(...)`` rules, a bare tool name, and a
+  tool-name glob such as ``*`` (deny and ask only). An allow rule counts only
+  for the tool it names, as in Claude Code; deny and ask count for both;
 - each subcommand of a chain or pipeline. Deny and ask match any subcommand, as
   written and again with leading ``VAR=value`` assignments, the wrappers Claude
   Code strips (``timeout``, ``nice``, ``nohup``, ...) and quotes removed. Allow
@@ -54,6 +55,8 @@ if TYPE_CHECKING:
 
 #: The Claude Code tools that carry a shell command.
 _SHELL_TOOLS = ("Bash", "PowerShell")
+#: The tool whose allow rules apply, by the dialect of the command.
+_TOOL_OF_SHELL = {"posix": "Bash", "powershell": "PowerShell"}
 #: Claude Code's rule lists, strictest first.
 _LISTS = ("deny", "ask", "allow")
 #: Wrappers Claude Code strips before matching a Bash rule.
@@ -146,8 +149,10 @@ def _collect_rules(cwd: str, repo_root: str | None) -> dict[str, list[str]]:
     return rules
 
 
-def _shell_patterns(rules: list[str], *, tool_globs: bool) -> tuple[bool, list[str]]:
-    """``(matches_everything, content patterns)`` of the rules for a shell tool."""
+def _shell_patterns(
+    rules: list[str], tools: tuple[str, ...], *, tool_globs: bool = False
+) -> tuple[bool, list[str]]:
+    """``(matches_everything, content patterns)`` of the rules for *tools*."""
     patterns: list[str] = []
     for rule in rules:
         match = _RULE_RE.match(rule.strip())
@@ -156,12 +161,12 @@ def _shell_patterns(rules: list[str], *, tool_globs: bool) -> tuple[bool, list[s
         tool, content = match.group("tool").strip(), match.group("content")
         if content is None:
             # A bare tool name, or (deny and ask only) a glob such as `*`.
-            if tool in _SHELL_TOOLS or (
-                tool_globs and any(fnmatch.fnmatchcase(n, tool) for n in _SHELL_TOOLS)
+            if tool in tools or (
+                tool_globs and any(fnmatch.fnmatchcase(n, tool) for n in tools)
             ):
                 return True, []
             continue
-        if tool not in _SHELL_TOOLS:
+        if tool not in tools:
             continue
         if content.strip() in ("", "*"):
             return True, []
@@ -258,13 +263,13 @@ def _forms(command: str) -> set[str]:
 
 
 def _any_match(rules: list[str], forms: set[str]) -> bool:
-    everything, patterns = _shell_patterns(rules, tool_globs=True)
+    everything, patterns = _shell_patterns(rules, _SHELL_TOOLS, tool_globs=True)
     return everything or any(_pattern_matches(p, f) for p in patterns for f in forms)
 
 
-def _all_allowed(rules: list[str], command: str) -> bool:
+def _all_allowed(rules: list[str], command: str, shell: str) -> bool:
     """Whether every subcommand of *command*, as written, matches an allow rule."""
-    everything, patterns = _shell_patterns(rules, tool_globs=False)
+    everything, patterns = _shell_patterns(rules, (_TOOL_OF_SHELL[shell],))
     if everything:
         return True
     subcommands = _subcommands(command)
@@ -275,18 +280,18 @@ def _all_allowed(rules: list[str], command: str) -> bool:
 
 
 def allowed_segment_matcher(
-    cwd: str, repo_root: str | None = None
+    cwd: str, repo_root: str | None = None, shell: str = "posix"
 ) -> Callable[[list[str]], bool] | None:
     """A test of whether one simple command, as written, matches an allow rule.
 
     For a chain :func:`user_rule_for` calls allowed only when every part is
     covered; the hook also approves a chain whose other parts are read-only,
     which it judges itself, so it asks per segment. None when there are no
-    allow rules for the shell tools, or the rules cannot be read.
+    allow rules for the tool of *shell*, or the rules cannot be read.
     """
     try:
         everything, patterns = _shell_patterns(
-            _collect_rules(cwd, repo_root)["allow"], tool_globs=False
+            _collect_rules(cwd, repo_root)["allow"], (_TOOL_OF_SHELL[shell],)
         )
     except Exception:
         return None
@@ -299,7 +304,9 @@ def allowed_segment_matcher(
     )
 
 
-def user_rule_for(command: str, cwd: str, repo_root: str | None = None) -> str | None:
+def user_rule_for(
+    command: str, cwd: str, repo_root: str | None = None, shell: str = "posix"
+) -> str | None:
     """``"deny"``, ``"ask"``, ``"allow"`` or None: the user's rule for *command*.
 
     Precedence is Claude Code's, deny over ask over allow. Deny and ask match
@@ -313,7 +320,7 @@ def user_rule_for(command: str, cwd: str, repo_root: str | None = None) -> str |
         for key in ("deny", "ask"):
             if rules[key] and _any_match(rules[key], forms):
                 return key
-        if rules["allow"] and _all_allowed(rules["allow"], command):
+        if rules["allow"] and _all_allowed(rules["allow"], command, shell):
             return "allow"
         return None
     except Exception:

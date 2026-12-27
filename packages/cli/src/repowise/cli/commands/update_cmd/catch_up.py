@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.helpers import console, load_config, load_state, run_async
+from repowise.cli.helpers import console, get_head_commit, load_config, load_state, run_async
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.index_scope import resolve_index_scope
 
@@ -54,11 +54,66 @@ def catch_up_command(repo_path: Path) -> str:
         return fast_to_full_command()
 
 
+def _update_pass(opts: UpdateOptions, repo_path: Path, **overrides: Any) -> Any:
+    """One plain update of this repo with the options of the ``--full`` run around it."""
+    from repowise.core.update_lock import release_own_update_lock
+
+    from .command import run_update
+
+    # A pass before this one holds the lock until the process exits.
+    release_own_update_lock(repo_path)
+    passed: dict[str, Any] = {
+        "provider_name": opts.provider_name,
+        "model": opts.model,
+        "since": opts.since,
+        "reasoning": opts.reasoning,
+        "cascade_budget": UNCAPPED_CASCADE,
+        "dry_run": opts.dry_run,
+        "yes": opts.yes,
+        "workspace": False,
+        "no_workspace": True,
+        "repo_alias": None,
+        "agents_md": opts.agents_md,
+        "concurrency": opts.concurrency,
+        "no_cost_tracking": opts.no_cost_tracking,
+        "verbose": opts.verbose,
+        "progress": opts.progress,
+        "skip_cross_repo_hooks": opts.skip_cross_repo_hooks,
+        "include_working_tree": opts.include_working_tree,
+    }
+    return run_update(path=str(repo_path), **{**passed, **overrides})
+
+
+def bring_commits_in(opts: UpdateOptions, repo_path: Path) -> Any:
+    """Index the commits since the last sync before an upgrade reuses the stored graph.
+
+    Returns the pass's outcome, or None when the index is at HEAD already. An
+    index that never finished a sync is refused by the pass, as ``update`` does.
+    """
+    from repowise.core.update_lock import release_own_update_lock
+
+    state, head = load_state(repo_path), get_head_commit(repo_path)
+    if head is None or state.get("last_sync_commit") == head:
+        return None
+    # The run around this one owns the JSON event stream: this pass prints to stderr
+    # then, and debug logs, which go to stdout, stay off.
+    outcome = _update_pass(
+        opts,
+        repo_path,
+        since=None,
+        index_only=True,
+        progress="rich",
+        verbose=opts.verbose and opts.progress != "json",
+    )
+    release_own_update_lock(repo_path)
+    return outcome
+
+
 def catch_up(opts: UpdateOptions, repo_path: Path) -> Any:
     """Bring the commits in uncapped, refresh structural pages, rewrite stale model pages."""
     from repowise.cli.errors import reasoned_error
 
-    from .command import UpdateOutcome, run_update
+    from .command import UpdateOutcome
 
     if opts.progress == "json":
         # Ceiling: the catch-up chains whole update runs, each with its own
@@ -70,33 +125,7 @@ def catch_up(opts: UpdateOptions, repo_path: Path) -> Any:
         )
     console.print(f"[bold]repowise update --full[/bold]: bringing {repo_path} fully up to date")
 
-    def update() -> Any:
-        from repowise.core.update_lock import release_own_update_lock
-
-        # A pass before this one holds the lock until the process exits.
-        release_own_update_lock(repo_path)
-        return run_update(
-            path=str(repo_path),
-            provider_name=opts.provider_name,
-            model=opts.model,
-            since=opts.since,
-            reasoning=opts.reasoning,
-            cascade_budget=UNCAPPED_CASCADE,
-            dry_run=opts.dry_run,
-            yes=opts.yes,
-            workspace=False,
-            no_workspace=True,
-            repo_alias=None,
-            agents_md=opts.agents_md,
-            concurrency=opts.concurrency,
-            no_cost_tracking=opts.no_cost_tracking,
-            verbose=opts.verbose,
-            progress=opts.progress,
-            skip_cross_repo_hooks=opts.skip_cross_repo_hooks,
-            include_working_tree=opts.include_working_tree,
-        )
-
-    outcome = update()
+    outcome = _update_pass(opts, repo_path)
     if outcome == UpdateOutcome.DEFERRED:
         return outcome
 
@@ -123,7 +152,7 @@ def catch_up(opts: UpdateOptions, repo_path: Path) -> Any:
     # Pages the change reached only at a distance (two hops, co-change) were
     # marked stale above, not rendered; a plain pass renders them, free.
     if not opts.dry_run and _stale(repo_path, model_written=False):
-        update()
+        _update_pass(opts, repo_path)
     if not opts.dry_run:
         _report_remaining(repo_path)
     return outcome

@@ -60,12 +60,6 @@ def _repo() -> list[TreeNode]:
             "core/analysis",
             file_paths=["core/analysis/health.py", "core/analysis/risk.py"],
         ),
-        _node(
-            "scc_page:cycle-1",
-            "scc_page",
-            "cycle-1",
-            files=["core/analysis/health.py", "core/analysis/risk.py"],
-        ),
     ]
 
 
@@ -80,13 +74,6 @@ class TestLayerProvenanceReachesGroupedPages:
         module = _by_id(nodes)["module_page:core/analysis"]
         assert module.metadata["layer_id"] == "layer:analysis"
         assert module.metadata["layer_name"] == "Analysis"
-
-    def test_cycle_carries_the_layer_it_belongs_to(self):
-        nodes = _repo()
-        assign_page_tree(nodes)
-        cycle = _by_id(nodes)["scc_page:cycle-1"]
-        assert cycle.metadata["layer_id"] == "layer:analysis"
-        assert cycle.metadata["layer_name"] == "Analysis"
 
     def test_display_name_comes_from_the_files_not_the_slug(self):
         """The slug is derived and lossy; the name is the one the KG curated."""

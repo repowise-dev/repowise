@@ -114,13 +114,13 @@ class TestUnpinnedStrategies:
         parsed = _parse_all(
             tmp_path,
             {
-                "lib.js": ("javascript", "function only_one_of_these() { return 1; }\n"),
-                "caller.js": ("javascript", "function run() { return only_one_of_these(); }\n"),
+                "lib.rb": ("ruby", "def only_one_of_these\n  1\nend\n"),
+                "caller.rb": ("ruby", "def run\n  only_one_of_these()\nend\n"),
             },
         )
         assert (
-            "caller.js::run",
-            "lib.js::only_one_of_these",
+            "caller.rb::run",
+            "lib.rb::only_one_of_these",
             0.50,
             "global_unique",
         ) in _edges(parsed, tmp_path)
@@ -214,7 +214,7 @@ class TestUnpinnedStrategies:
                 "src/p/Main.kt": ("kotlin", "package p\n\nfun main() {\n    load()\n}\n"),
             },
         )
-        assert ("src/p/Main.kt::main", "src/p/Util.kt::load", 0.90, "same_package") in _edges(
+        assert ("src/p/Main.kt::main", "src/p/Util.kt::load", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
@@ -252,7 +252,6 @@ class _Spy:
 _LANGUAGE_STRATEGIES = (
     "_resolve_go_same_package",
     "_resolve_go_package_call",
-    "_resolve_jvm_same_package",
     "_resolve_java_same_package_unique",
     "_resolve_jvm_receiver_same_package",
     "_resolve_cpp_same_target",
@@ -295,7 +294,6 @@ class TestLanguageDispatch:
                 "Main.java",
                 "java",
                 "class Main {\n    void run() {\n        elsewhere();\n    }\n}\n",
-                # java gates the package tier on uniqueness, kotlin does not.
                 ["_resolve_java_same_package_unique"],
             ),
             (
@@ -618,7 +616,7 @@ class TestFieldTypedReceiver:
         )
         edges = _edges(parsed, tmp_path)
         for callee in ("app/Api.kt::Api::fetch", "app/Api.kt::Dao::read"):
-            assert ("app/Repo.kt::Repo::load", callee, 0.90, "receiver_field_same_package") in edges
+            assert ("app/Repo.kt::Repo::load", callee, 0.93, "type_engine") in edges
 
     @staticmethod
     def _kotlin_destructuring_edges(
@@ -635,7 +633,7 @@ class TestFieldTypedReceiver:
             tmp_path, "fun f(p: Reading) {\n    val (n, x) = p\n    n.size()\n}\n"
         )
         assert [e for e in edges if e[:2] == ("k.kt::f", "k.kt::Norm::size")]
-        assert all(e[3].startswith("receiver_typed") for e in edges if e[1] == "k.kt::Norm::size")
+        assert all(e[3] == "type_engine" for e in edges if e[1] == "k.kt::Norm::size")
 
     def test_a_kotlin_destructured_local_is_read_by_position(self, tmp_path: Path) -> None:
         edges = self._kotlin_destructuring_edges(
@@ -1208,6 +1206,60 @@ class TestRepoWideReceiverTier:
         }
         assert self._resolved(tmp_path, files) == []
 
+    _JS_SERVICE = (
+        "javascript",
+        "class countService {\n    count(app) { return app; }\n}\n",
+    )
+    _JAVA_CALLER = (
+        "java",
+        "package app.web;\n\nimport app.biz.CountService;\n\npublic class Controller {\n"
+        "    private CountService countService;\n"
+        "    public int count(String app) { return countService.count(app); }\n}\n",
+    )
+
+    def test_a_receiver_is_no_type_of_another_language(self, tmp_path: Path) -> None:
+        """A Java field named like a JavaScript class does not hold one."""
+        files = {
+            "web/static/countService.js": self._JS_SERVICE,
+            "web/src/Controller.java": self._JAVA_CALLER,
+        }
+        assert self._resolved(tmp_path, files, "count") == []
+
+    _DART_CALLER = ("dart", "int use() {\n  return Clock.tick();\n}\n")
+    _DART_CLOCK = ("dart", "class Clock {\n  static int tick() => 1;\n}\n")
+
+    def test_a_type_of_another_language_is_no_rival(self, tmp_path: Path) -> None:
+        files = {
+            "app/lib/use.dart": self._DART_CALLER,
+            "app/lib/clock.dart": self._DART_CLOCK,
+            "web/clock.js": ("javascript", "class Clock {\n  tick() { return 1; }\n}\n"),
+        }
+        assert self._resolved(tmp_path, files, "tick") == [
+            ("app/lib/clock.dart::Clock::tick", "receiver_global")
+        ]
+
+    @pytest.mark.parametrize(
+        ("caller", "callee"),
+        [
+            (
+                ("Use.swift", "swift", "func use() {\n    let c = Clock()\n    c.tick()\n}\n"),
+                ("Clock.kt", "kotlin", "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n"),
+            ),
+            (
+                ("Use.razor", "razor", "@inject Clock Clock\n@code {\n    void Go() { Clock.tick(); }\n}\n"),
+                ("Clock.cs", "csharp", "public class Clock\n{\n    public void tick() { }\n}\n"),
+            ),
+        ],
+        ids=["swift-kotlin", "razor-csharp"],
+    )
+    def test_languages_of_one_build_still_reach_each_other(
+        self, tmp_path: Path, caller: tuple[str, str, str], callee: tuple[str, str, str]
+    ) -> None:
+        files = {name: (language, code) for name, language, code in (caller, callee)}
+        assert [found for found, _ in self._resolved(tmp_path, files, "tick")] == [
+            f"{callee[0]}::Clock::tick"
+        ]
+
     def test_a_same_named_type_that_only_inherits_the_method_gives_no_edge(
         self, tmp_path: Path
     ) -> None:
@@ -1643,14 +1695,14 @@ class TestInheritedTypedReceiver:
         files = {"Caller.java": self._caller("", cls, method)}
         assert self._targets(tmp_path, files) == []
 
-    def test_kotlin_does_not_walk_ancestors(self, tmp_path: Path) -> None:
+    def test_kotlin_reads_ancestors_by_itself(self, tmp_path: Path) -> None:
         files = {
             "Base.kt": "open class Base {\n    fun get(i: Int): Any? = null\n}\n",
             "Child.kt": "class Child : Base()\n",
             "Caller.kt": "fun run(c: Child): Any? {\n    return c.get(0)\n}\n",
         }
         parents = {"Child.kt::Child": {"Base.kt::Base"}}
-        assert self._targets(tmp_path, files, parents, language="kotlin") == []
+        assert self._targets(tmp_path, files, parents, language="kotlin") == ["Base.kt::Base::get"]
 
     def test_a_partial_csharp_type_of_the_same_name_does_not_break_a_kotlin_receiver(
         self, tmp_path: Path
@@ -1676,7 +1728,8 @@ class TestInheritedTypedReceiver:
         identities = {identity for _, identity, _ in resolver._declared_types_named("Child")}
         assert identities == {("Child.kt::Child", "0"), ("cs/Child.A.cs::N::Child", "0")}
         calls = parsed["Caller.kt"].calls
-        assert [rc.callee_id for rc in resolver.resolve_file("Caller.kt", calls)] == []
+        found = [rc.callee_id for rc in resolver.resolve_file("Caller.kt", calls)]
+        assert found == ["Base.kt::Base::get"]
 
 
 class TestJavaUnnamedObjectCall:
@@ -3050,9 +3103,6 @@ _JS_TS = [("javascript", "js"), ("typescript", "ts")]
 
 class TestJsBareCallSkipsClassMembers:
     """A JS/TS bare ``foo()`` never names a class method: that needs ``this.``.
-
-    ``_file_symbols`` is flat and holds class members, so Tier 1 used to bind a
-    bare call to a same-named method ahead of the import tier.
     """
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
@@ -3080,13 +3130,12 @@ class TestJsBareCallSkipsClassMembers:
             for src, callee, _, origin in _edges(parsed, tmp_path, {caller: {lib}, lib: set()})
             if src == f"{caller}::C::load"
         ]
-        assert edges == [(f"{lib}::getSettings", "import_scoped")]
+        assert edges == [(f"{lib}::getSettings", "type_engine")]
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
     def test_a_method_alone_is_not_a_same_file_bare_call_target(
         self, tmp_path: Path, lang: str, ext: str
     ) -> None:
-        """Tier 1 declines; a later tier may still guess, but never as ``same_file``."""
         caller = f"b.{ext}"
         parsed = _parse_all(
             tmp_path,
@@ -3103,7 +3152,7 @@ class TestJsBareCallSkipsClassMembers:
         assert not [
             e
             for e in _edges(parsed, tmp_path)
-            if e[1] == f"{caller}::C::getSettings" and e[3] == "same_file"
+            if e[1] == f"{caller}::C::getSettings"
         ]
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
@@ -3123,7 +3172,7 @@ class TestJsBareCallSkipsClassMembers:
                 ),
             },
         )
-        assert (f"{caller}::C::load", f"{caller}::helper", 0.95, "same_file") in _edges(
+        assert (f"{caller}::C::load", f"{caller}::helper", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
@@ -3131,7 +3180,6 @@ class TestJsBareCallSkipsClassMembers:
     def test_a_top_level_function_beats_a_later_same_named_method(
         self, tmp_path: Path, lang: str, ext: str
     ) -> None:
-        """The flat index is last-wins; a bare call must still find the top level."""
         caller = f"b.{ext}"
         parsed = _parse_all(
             tmp_path,
@@ -3173,13 +3221,14 @@ class TestJsBareCallSkipsClassMembers:
         assert (
             f"{caller}::C::load",
             f"{caller}::C::getSettings",
-            0.95,
-            "self_scope",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
 
 class TestKotlinExtensionReceiverMember:
-    """A bare call in ``fun A.run()`` is ``this.go()`` on ``A``, ahead of any import."""
+    """A bare call in ``fun A.run()`` is ``this.go()`` on ``A``. ``import B`` brings in the
+    class ``B`` and none of its members."""
 
     _A = "class A {\n    fun go() = 1\n}\n"
     _B = "class B {\n    fun go() = 2\n}\n"
@@ -3205,9 +3254,9 @@ class TestKotlinExtensionReceiverMember:
         files = {"A.kt": self._A, "B.kt": self._B, "U.kt": self._U}
         assert self._targets(tmp_path, files) == ["A.kt::A::go"]
 
-    def test_a_receiver_without_the_member_keeps_the_import_edge(self, tmp_path: Path) -> None:
+    def test_a_receiver_without_the_member_reaches_no_other_class(self, tmp_path: Path) -> None:
         files = {"A.kt": "class A\n", "B.kt": self._B, "U.kt": self._U}
-        assert self._targets(tmp_path, files) == ["B.kt::B::go"]
+        assert self._targets(tmp_path, files) == []
 
     def test_an_ancestor_of_the_receiver_answers(self, tmp_path: Path) -> None:
         files = {
@@ -3219,23 +3268,22 @@ class TestKotlinExtensionReceiverMember:
         parents = {"C.kt::C": {"A.kt::A"}}
         assert self._targets(tmp_path, files, parents) == ["A.kt::A::go"]
 
-    def test_a_plain_function_still_binds_to_the_import(self, tmp_path: Path) -> None:
+    def test_a_plain_function_reaches_no_member(self, tmp_path: Path) -> None:
         files = {
             "A.kt": self._A,
             "B.kt": self._B,
             "U.kt": "import B\n\nfun run() = go()\n",
         }
-        assert self._targets(tmp_path, files) == ["B.kt::B::go"]
+        assert self._targets(tmp_path, files) == []
 
-    def test_a_call_inside_a_lambda_keeps_the_import_edge(self, tmp_path: Path) -> None:
-        # A lambda may rebind ``this``, which a text scan cannot type, so the
-        # receiver's member is not preferred there.
+    def test_a_call_inside_a_lambda_keeps_the_receiver(self, tmp_path: Path) -> None:
+        # What ``map`` takes has no receiver of its own.
         files = {
             "A.kt": self._A,
             "B.kt": self._B,
             "U.kt": "import B\n\nfun A.run() = listOf(1).map { go() }\n",
         }
-        assert self._targets(tmp_path, files) == ["B.kt::B::go"]
+        assert self._targets(tmp_path, files) == ["A.kt::A::go"]
 
     def test_two_classes_sharing_the_receivers_name_give_no_edge(self, tmp_path: Path) -> None:
         # ``A`` names two repo classes, so neither is known to be the receiver.
@@ -3246,29 +3294,28 @@ class TestKotlinExtensionReceiverMember:
         }
         assert self._targets(tmp_path, files) == []
 
-    def test_a_top_level_extension_of_the_receiver_is_not_its_member(
+    def test_a_top_level_extension_of_the_receiver_answers(
         self, tmp_path: Path
     ) -> None:
-        # ``fun A.go()`` is not a member of ``A``; the call keeps the import edge.
         files = {
             "A.kt": "class A\n",
             "E.kt": "fun A.go() = 3\n",
             "B.kt": self._B,
             "U.kt": self._U,
         }
-        assert self._targets(tmp_path, files) == ["B.kt::B::go"]
+        assert self._targets(tmp_path, files) == ["E.kt::go"]
 
     def test_a_member_extension_inside_the_receiver_is_not_its_member(
         self, tmp_path: Path
     ) -> None:
         # ``class A { fun B.go() }`` is indexed under ``A`` but needs a ``B`` as
-        # ``this``, which ``fun A.run()`` does not have: the import edge stays.
+        # ``this``, which ``fun A.run()`` does not have.
         files = {
             "A.kt": "class A {\n    fun B.go() = 3\n}\n",
             "B.kt": self._B,
             "U.kt": self._U,
         }
-        assert self._targets(tmp_path, files) == ["B.kt::B::go"]
+        assert self._targets(tmp_path, files) == []
 
 
 class TestJavaStaticImport:

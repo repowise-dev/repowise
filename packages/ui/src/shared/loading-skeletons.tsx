@@ -172,7 +172,7 @@ export function CanvasSkeleton({ title, hint, className }: CanvasSkeletonProps) 
     <SkeletonRegion className={cn("absolute inset-0", className)} label={title}>
       <Skeleton aria-hidden className="absolute inset-0 rounded-lg" />
       <div aria-hidden className="absolute inset-0 flex items-center justify-center p-4">
-        <div className="max-w-sm rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-glass)] px-4 py-3 shadow-sm backdrop-blur-sm">
+        <div className="max-w-sm text-center">
           <p className="text-sm font-medium text-[var(--color-text-primary)]">{title}</p>
           {hint && (
             <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">{hint}</p>

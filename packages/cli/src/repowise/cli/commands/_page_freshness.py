@@ -35,7 +35,8 @@ def stale_remedy(state: Mapping[str, Any] | None, repo_path: Path) -> str:
     ``llm``: a model wrote the wiki, so it prices and rewrites the stale model
     pages. Otherwise the wiki was built from code and ``--full`` is the upgrade:
     ``code`` only when nothing names a provider (it rebuilds from code, no model
-    calls), the test ``_resolve_upgrade_provider`` falls back on. Otherwise
+    calls). A run that cannot ask also leaves a key it only found alone
+    (``_resolve_upgrade_provider``), which this does not tell apart. Otherwise
     ``model``: it writes the whole wiki, priced first, and a named provider that
     cannot be set up (no key) stops it with that error, never a code rebuild.
     """

@@ -64,6 +64,11 @@ def _chained(edges: list[tuple[str, str, float, str]]) -> list[tuple[str, str, f
     return [e for e in edges if e[3].startswith("receiver_chain_")]
 
 
+def _ts_methods(edges: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
+    """The edges the type engine draws to a method."""
+    return [e for e in edges if e[3] == "type_engine" and e[1].count("::") == 2]
+
+
 class TestJavaChainedFieldCalls:
     @pytest.mark.parametrize(
         ("field", "parameter", "local", "receiver"),
@@ -267,8 +272,8 @@ class TestTsChainedFieldCalls:
         assert (
             "src/app.ts::App::run",
             "src/users.ts::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_typed_parameter_heads_the_chain(self, tmp_path: Path) -> None:
@@ -295,7 +300,7 @@ class TestTsChainedFieldCalls:
             "garage.ts::Garage::open",
             "garage.ts::Engine::start",
             0.93,
-            "receiver_chain_same_file",
+            "type_engine",
         ) in edges
 
     def test_an_untyped_field_yields_no_edge(self, tmp_path: Path) -> None:
@@ -307,9 +312,9 @@ class TestTsChainedFieldCalls:
             "  open() { this.car.engine.start(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert not _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
 
-    def test_a_union_field_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_nullable_field_is_its_type(self, tmp_path: Path) -> None:
         source = (
             "class Engine { start(): void {} }\n"
             "class Car { engine: Engine | null; }\n"
@@ -318,7 +323,8 @@ class TestTsChainedFieldCalls:
             "  open() { this.car.engine.start(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert [e[:2] for e in edges] == [("garage.ts::Garage::open", "garage.ts::Engine::start")]
 
     def test_self_is_not_this(self, tmp_path: Path) -> None:
         source = (
@@ -327,16 +333,17 @@ class TestTsChainedFieldCalls:
             "class Garage {\n  car: Car;\n"
             "  open() {\n    self.car.engine.start();\n  }\n}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert not _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
 
-    def test_a_type_parameter_field_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_type_parameter_is_what_it_is_given(self, tmp_path: Path) -> None:
         source = (
             "class Engine {\n  start(): void {}\n}\n"
             "class Car<T> {\n  engine: T;\n}\n"
             "class Garage {\n  car: Car<Engine>;\n"
             "  open() {\n    this.car.engine.start();\n  }\n}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert [e[:2] for e in edges] == [("garage.ts::Garage::open", "garage.ts::Engine::start")]
 
     def test_a_method_missing_on_the_final_type_yields_no_edge(self, tmp_path: Path) -> None:
         source = (
@@ -351,7 +358,7 @@ class TestTsChainedFieldCalls:
         edges = _edges(tmp_path, {"garage.ts": ("typescript", source)})
         assert not [e for e in edges if e[0] == "garage.ts::Garage::open"]
 
-    def test_a_chain_deeper_than_three_fields_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_chain_of_any_depth_is_walked(self, tmp_path: Path) -> None:
         source = (
             "class Leaf { go(): void {} }\n"
             "class Twig { leaf: Leaf; }\n"
@@ -362,19 +369,7 @@ class TestTsChainedFieldCalls:
             "  run() { this.bough.branch.twig.leaf.go(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
-
-    def test_three_fields_are_walked(self, tmp_path: Path) -> None:
-        source = (
-            "class Leaf { go(): void {} }\n"
-            "class Twig { leaf: Leaf; }\n"
-            "class Branch { twig: Twig; }\n"
-            "class Tree {\n"
-            "  branch: Branch;\n"
-            "  run() { this.branch.twig.leaf.go(); }\n"
-            "}\n"
-        )
-        edges = _chained(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
         assert [e[:2] for e in edges] == [("deep.ts::Tree::run", "deep.ts::Leaf::go")]
 
 
@@ -397,8 +392,8 @@ class TestTsModuleScopeReceiver:
         assert (
             "src/app.ts::main",
             "src/users.ts::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_call_at_module_scope_reads_module_scope(self, tmp_path: Path) -> None:
@@ -419,7 +414,7 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
     def test_a_shadowing_parameter_yields_no_edge(self, tmp_path: Path) -> None:
         app = (
@@ -429,9 +424,9 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
-    def test_a_module_name_rebound_untyped_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_module_name_keeps_the_type_it_starts_with(self, tmp_path: Path) -> None:
         app = (
             "import { Store } from './store';\n"
             "let store = new Store();\n"
@@ -440,7 +435,8 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        edges = _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert [e[:2] for e in edges] == [("src/app.ts::main", "src/users.ts::Users::get")]
 
     def test_an_object_literal_key_declares_nothing(self, tmp_path: Path) -> None:
         app = (
@@ -450,7 +446,7 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
 
 # --- py_chained_field_calls --------------------------------------------------

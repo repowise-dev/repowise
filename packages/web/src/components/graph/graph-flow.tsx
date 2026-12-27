@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import {
@@ -9,12 +9,10 @@ import {
 } from "@repowise-dev/ui/graph/graph-flow";
 import {
   useGraph,
-  useArchitectureCommunityGraph,
   useDeadCodeGraph,
   useHotFilesGraph,
   useCommunities,
   useCommunitySlice,
-  useExecutionFlows,
 } from "@/lib/hooks/use-graph";
 import { useRepo } from "@/lib/hooks/use-repo";
 import { PathFinderPanel } from "./path-finder-panel";
@@ -22,9 +20,7 @@ import { GraphCommunityPanel } from "./graph-community-panel";
 import { useGraphMapCopy } from "./use-graph-map-copy";
 import type {
   GraphExport,
-  ExecutionFlows,
   CommunitySummaryItem,
-  ArchitectureGraph,
   CommunitySlice,
   GraphPopulation,
 } from "@repowise-dev/types/graph";
@@ -111,26 +107,15 @@ export function GraphFlow({
 }: GraphFlowProps) {
   const router = useRouter();
   const { flow: copy } = useGraphMapCopy();
-  // Constellation (Knowledge Graph) is the default scope.
   const [viewModeState, setViewModeState] = useState<ViewMode>(
-    initialViewMode ?? "architecture",
+    initialViewMode ?? "full",
   );
   const viewMode = controlledViewMode ?? viewModeState;
-  // Latched on first open of the flows panel. It starts closed, so this keeps a
-  // trace fetch nobody asked for off every file-scope render.
-  const [flowsRequested, setFlowsRequested] = useState(false);
-  const handleFlowsVisibilityChange = useCallback((visible: boolean) => {
-    if (visible) setFlowsRequested(true);
-  }, []);
-
   const needsFullGraph = viewMode === "full" || viewMode === "unified";
   const { graph: fullGraph, isLoading: fullLoading } = useGraph(
     needsFullGraph ? repoId : null,
     graphLimit,
   );
-  // Constellation community super-graph — only fetched for the radial scope.
-  const { graph: constellationGraph, isLoading: constellationLoading } =
-    useArchitectureCommunityGraph(viewMode === "architecture" ? repoId : null, population);
   const { graph: deadGraph, isLoading: deadLoading } = useDeadCodeGraph(
     viewMode === "dead" ? repoId : null,
   );
@@ -140,23 +125,13 @@ export function GraphFlow({
   // The entered community's own sub-graph. Conditional inside the hook, so no
   // fetch happens until somebody drills in, and none survives leaving.
   const { slice: communitySlice, isLoading: sliceLoading } = useCommunitySlice(
-    viewMode !== "architecture" && activeCommunity != null ? repoId : null,
+    activeCommunity != null ? repoId : null,
     activeCommunity ?? null,
     population,
   );
   const { repo } = useRepo(repoId);
   const resolvedRepoName = repoName ?? repo?.name;
   const { communities } = useCommunities(repoId, population);
-  // File-level only (the constellation has no file nodes), and only once the
-  // panel that reads them has been opened.
-  const { flows: executionFlowsData } = useExecutionFlows(
-    flowsRequested && viewMode !== "architecture" ? repoId : null,
-    {
-      top_n: 10,
-      max_depth: 6,
-    },
-  );
-
   return (
     <GraphFlowShell
       description={description}
@@ -166,8 +141,6 @@ export function GraphFlow({
       copy={copy}
       fullGraph={fullGraph as GraphExport | undefined}
       isLoadingFullGraph={fullLoading}
-      constellationGraph={constellationGraph as ArchitectureGraph | undefined}
-      isLoadingConstellationGraph={constellationLoading}
       communitySlice={communitySlice as CommunitySlice | undefined}
       isLoadingCommunitySlice={sliceLoading}
       activeCommunity={activeCommunity}
@@ -182,8 +155,6 @@ export function GraphFlow({
       hotFilesGraph={hotGraph as GraphExport | undefined}
       isLoadingHotFilesGraph={hotLoading}
       communities={communities as CommunitySummaryItem[] | undefined}
-      executionFlows={executionFlowsData as ExecutionFlows | undefined}
-      onFlowsVisibilityChange={handleFlowsVisibilityChange}
       initialViewMode={initialViewMode}
       viewMode={controlledViewMode}
       activeModule={activeModule}

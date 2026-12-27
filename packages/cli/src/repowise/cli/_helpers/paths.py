@@ -134,8 +134,26 @@ def refuse_user_config_root(repo_path: Path) -> None:
         )
 
 
+def require_index(repo_path: Path) -> Path:
+    """The indexed root *repo_path* is in, or a refusal, for a command that only reads.
+
+    Instead of :func:`ensure_repowise_dir`: a folder made for a command that then
+    finds nothing makes the repository look indexed to the next one.
+    """
+    from repowise.cli.errors import no_index_error
+    from repowise.core.persistence.database import has_db_store
+
+    root = find_repowise_repo_root(repo_path, within_checkout=True) or repo_path
+    if not has_db_store(root):
+        raise no_index_error(repo_path)
+    return root
+
+
 def ensure_repowise_dir(repo_path: Path) -> Path:
-    """Create the ``.repowise/`` directory if it does not exist and return it."""
-    d = get_repowise_dir(repo_path)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Create the ``.repowise/`` directory if it does not exist and return it.
+
+    For a command that writes an index or settings; a reader uses :func:`require_index`.
+    """
+    from repowise.core.repo_config import create_repowise_dir
+
+    return create_repowise_dir(repo_path)

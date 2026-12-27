@@ -243,7 +243,7 @@ async def test_idle_decay_refresh_matches_full_index(tmp_path, monkeypatch) -> N
     assert {m["file_path"] for m in changed} == {"b.py"}
 
     idle = sink["a.py"]
-    # Decay-only: never carries full-history columns the upsert would clobber.
+    # Partial: never carries a column blame decided, which the upsert would clobber.
     assert set(idle) == set(DECAY_REFRESH_KEYS) | {"file_path"}
 
     full_a = full_by_path["a.py"]
@@ -296,6 +296,41 @@ async def test_idle_decay_refresh_recovers_as_anchor_advances(tmp_path, monkeypa
     assert sink["a.py"]["temporal_hotspot_score"] < early_a, (
         "idle file's decayed score must recover (shrink) as the anchor advances"
     )
+
+
+@pytest.mark.parametrize("later", ["2024-06-01T00:00:00", "2024-10-01T00:00:00"])
+async def test_idle_owners_and_stability_age_with_the_anchor(tmp_path, monkeypatch, later) -> None:
+    """A file nobody touched loses its recent owner, and turns stable, once its
+    last commits leave the 90 days."""
+    import git as gitpython
+
+    from repowise.core.ingestion.git_indexer.file_history import DECAY_REFRESH_KEYS
+
+    monkeypatch.setenv("REPOWISE_GIT_WINDOW_ANCHOR", "head")
+    repo = gitpython.Repo.init(tmp_path)
+    for n, (who, date) in enumerate(
+        [("Alice", "2024-01-01T00:00:00")] * 8 + [("Bob", "2024-04-15T00:00:00")] * 4
+    ):
+        with repo.config_writer() as cw:
+            cw.set_value("user", "name", who)
+            cw.set_value("user", "email", f"{who.lower()}@example.com")
+        _commit_dated(repo, tmp_path, {"a.py": "x\n" * (n + 1)}, f"feat: grow a {n}", date)
+    _commit_dated(repo, tmp_path, {"b.py": "y = 1\n"}, "feat: add b", later)
+    repo.close()
+
+    _summary, full = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("repo1")
+    sink: dict[str, dict] = {}
+    await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        ["b.py"], all_files={"a.py", "b.py"}, idle_decay_sink=sink
+    )
+
+    fresh = next(m for m in full if m["file_path"] == "a.py")
+    aged = later.startswith("2024-10")
+    assert fresh["is_stable"] is aged
+    assert fresh["recent_owner_name"] == (None if aged else "Bob")
+    assert {k: sink["a.py"][k] for k in DECAY_REFRESH_KEYS} == {
+        k: fresh[k] for k in DECAY_REFRESH_KEYS
+    }
 
 
 def test_thread_repo_pool_reuses_per_thread_and_closes(tmp_path) -> None:
