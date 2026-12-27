@@ -498,3 +498,13 @@ void f() {
 """
     kept = prepare_cpp_source(source)
     assert kept == source.replace(b"SAME(int", b"SAME(_nt").replace(b"SAME(auto", b"SAME(_uto")
+
+
+def test_a_macro_ahead_of_extern_is_no_type() -> None:
+    source = b"""APP_API extern Handler handler;
+APP_API extern const char *name;
+UINT static count;
+UINT static const other = 1;
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"APP_API", b"       ")

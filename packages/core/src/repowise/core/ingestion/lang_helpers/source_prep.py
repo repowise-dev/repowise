@@ -346,6 +346,14 @@ _CPP_MACRO_LINE_RE = re.compile(
     rb"(?!" + _CPP_TYPELESS_HEAD + rb")",
     re.MULTILINE,
 )
+# A macro ahead of ``extern`` or ``static``: ``APP_API extern Handler handler;``. Alone it
+# would read as the type. ``UINT static x;`` keeps its own.
+_CPP_STORAGE_MACRO_RE = re.compile(
+    rb"^[ \t]*([A-Z][A-Z0-9_]+)(?=[ \t]+(?:extern|static|inline|virtual)[ \t]+"
+    rb"(?:(?:const|volatile|constexpr|inline)[ \t]+)*(?!const\b|volatile\b|constexpr\b)"
+    rb"[A-Za-z_][\w:]*[ \t*&]+[A-Za-z_])",
+    re.MULTILINE,
+)
 # A call-shaped macro at the head of a statement or member with more code
 # after it on the line (``IF_ASSERTS(bool ok =) Insert(k);``, ``ALIGN(16) float
 # v;``). No call is followed by a name, so the macro is a prefix whose argument
@@ -397,9 +405,8 @@ _CPP_TYPE_ARGUMENT_RE = re.compile(
     re.MULTILINE,
 )
 
-# A macro with a comment, its continued lines included, and a comment that text follows.
+# A macro with its continued lines.
 _DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define\b(?=[^\r\n]*(?:\\\r?\n|/\*))(?:\\\r?\n|[^\r\n])*", re.MULTILINE)
-_INNER_COMMENT_RE = re.compile(rb"/\*[^\r\n]*?\*/(?=[ \t]*[^\s/])")
 
 # Words that put a following ``RELEASE(p)`` in statement position, where it
 # is a real call and must stay.
@@ -605,10 +612,16 @@ def _blank_define_comments(source: bytes) -> bytes:
     first one, and reads what is behind it as code."""
     spans = []
     for define in _DEFINE_RE.finditer(source):
-        for m in _INNER_COMMENT_RE.finditer(source, define.start(), define.end()):
-            before = source[source.rfind(b"\n", 0, m.start()) + 1 : m.start()]
-            if b"//" not in before and not (before.count(b'"') - before.count(b'\\"')) % 2:
-                spans.append(m.span())
+        at = define.start()
+        for line in define[0].splitlines(keepends=True):
+            start = line.find(b"/*")
+            while start >= 0 and (end := line.find(b"*/", start + 2) + 2) > 1:
+                before, behind = line[:start], line[end:].lstrip()
+                is_code = b"//" not in before and not (before.count(b'"') - before.count(b'\\"')) % 2
+                if is_code and behind and not behind.startswith(b"/"):
+                    spans.append((at + start, at + end))
+                start = line.find(b"/*", end)
+            at += len(line)
     return _blank_spans(source, spans)
 
 
@@ -794,6 +807,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += _prefix_macro_spans(source)
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
     spans += [m.span(1) for m in _CPP_EXTERN_TEMPLATE_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_STORAGE_MACRO_RE.finditer(source)]
     spans += [
         m.span()
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)
