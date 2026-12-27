@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import subprocess
 import sys
 import time
 from concurrent.futures import wait
@@ -124,6 +125,50 @@ def test_the_only_worker_lost_costs_one_file(monkeypatch, bad, error) -> None:
     run_with_deadline(_task, ["a", bad, "b", "c"], 8, results, timeout=5.0, first_workers=1)
     assert isinstance(results[1], error)
     assert [results[0], *results[2:]] == ["A", "B", "C"]
+
+
+_LATE_BESIDE_LARGE_RESULTS = """
+import faulthandler, time
+from repowise.core.pipeline.parse_pool import PENDING, run_with_deadline
+
+def task(item):
+    if item == "hang":
+        time.sleep(600)
+    return b"x" * item
+
+def main():
+    faulthandler.dump_traceback_later(60, exit=True)
+    # Three kills, each most likely while another worker sends.
+    items = (["hang"] + [16 * 1024 * 1024] * 80) * 3
+    results = [PENDING] * len(items)
+    run_with_deadline(
+        task,
+        items,
+        4,
+        results,
+        timeout=1.0,
+        on_done=lambda i, r: results.__setitem__(i, type(r).__name__),
+    )
+    print(results.count("ParseTimeoutError"), results.count("bytes"), flush=True)
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_the_process_exits_after_workers_were_killed_while_they_sent(tmp_path) -> None:
+    script = tmp_path / "late.py"
+    script.write_text(_LATE_BESIDE_LARGE_RESULTS, encoding="utf-8")
+    output = tmp_path / "output.txt"
+    # The script ends itself after 60 s, its own exit included. A file, not a
+    # pipe: a worker left behind would hold a pipe open.
+    with output.open("wb") as sink:
+        run = subprocess.run(
+            [sys.executable, str(script)], stdout=sink, stderr=subprocess.STDOUT, timeout=120
+        )
+    text = output.read_text(encoding="utf-8", errors="replace")
+    assert run.returncode == 0, text[-3000:]
+    assert text.split() == ["3", "240"]
 
 
 def test_a_pool_that_cannot_start_raises_for_the_fallback(monkeypatch) -> None:
