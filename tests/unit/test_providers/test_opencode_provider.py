@@ -663,3 +663,14 @@ def test_a_failed_variant_read_is_not_remembered(monkeypatch, failure):
 
     assert found == [None, {"openai/gpt-6-luna": ("low",)}]
     assert calls == len(failure) + 1
+
+
+def test_short_prose_does_not_start_opencode_for_its_variants(monkeypatch, tmp_path):
+    from repowise.core.providers.llm.base import light_reasoning
+
+    asked: list[str] = []
+    monkeypatch.setattr("shutil.which", lambda _cmd: "opencode")
+    monkeypatch.setattr("repowise.core.providers.llm.opencode._load_opencode_variants", asked.append)
+
+    assert light_reasoning(OpenCodeProvider(model=_LUNA, repo_path=tmp_path)) == "auto"
+    assert asked == []

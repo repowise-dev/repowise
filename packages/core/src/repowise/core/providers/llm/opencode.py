@@ -335,6 +335,10 @@ class OpenCodeProvider(AgentCliProvider):
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         return _opencode_model_options(self._executable)
 
+    # Short prose keeps OpenCode's own setting: asking for the variants starts
+    # OpenCode, which async callers must not wait for.
+    auto_reasoning_is_lightest = True
+
     def _cli_model(self) -> str | None:
         """The model as OpenCode names it, always ``provider/model``.
 

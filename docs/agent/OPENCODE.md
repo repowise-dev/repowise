@@ -117,7 +117,8 @@ opencode models opencode  # models from the opencode provider
 With OpenCode v2 and a named model, `--reasoning` picks the model's variant of
 that name (`--model provider/model#high`), and `off` picks `none`. `auto` leaves
 OpenCode's own setting. A level the model has no variant for is **warned about
-and ignored**, as is any level with `opencode/default` or OpenCode v1.
+and ignored**, as is any level with `opencode/default` or OpenCode v1. If the
+variants cannot be read, the level is sent as it is.
 
 ## Security
 
