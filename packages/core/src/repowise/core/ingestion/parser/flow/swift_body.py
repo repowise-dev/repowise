@@ -29,7 +29,7 @@ closure behind the parentheses and ``&`` for a variable that is handed over.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
 from ...type_engine.facts import UNREAD, Expr, TRef, plain
@@ -62,6 +62,10 @@ TYPE_NODES = frozenset(
 _STRINGS = ("line_string_literal", "multi_line_string_literal", "raw_string_literal")
 #: The nodes of a chain. Each holds the part before it first.
 _LINKS = frozenset({"navigation_expression", "call_expression", "postfix_expression"})
+#: What is no operator and holds none in front.
+_NO_OPERATOR = frozenset(
+    {"simple_identifier", "self_expression", "super_expression", "line_string_literal"}
+)
 _WAITING = frozenset({"try_expression", "await_expression", "consume_expression", "unsafe_expression"})
 #: The nodes that may hold statements beside their own where the grammar lost a brace.
 _HOLDING = frozenset({"lambda_literal", "switch_statement", "if_statement", "for_statement"})
@@ -91,6 +95,14 @@ def text(node: Any) -> str:
 def simple(node: Any) -> str:
     """The name *node* writes, without the backticks around it."""
     return text(node).strip("`")
+
+
+def type_in(node: Any) -> Any:
+    """The first child that writes a type."""
+    for c in node.children:
+        if c.type in TYPE_NODES:
+            return c
+    return None
 
 
 def child(node: Any, *kinds: str) -> Any:
@@ -156,7 +168,7 @@ def type_ref(node: Any) -> TRef:
 
 
 def _inner(node: Any) -> TRef:
-    return type_ref(child(node, *TYPE_NODES)) or UNREAD
+    return type_ref(type_in(node)) or UNREAD
 
 
 def _user_type(node: Any) -> TRef:
@@ -185,7 +197,7 @@ def _tuple_type(node: Any) -> TRef:
             refs.append(type_ref(item))
             names.append(None)
         elif item.type == "tuple_type_item":
-            written = child(item, *TYPE_NODES)
+            written = type_in(item)
             name = child(item, "simple_identifier")
             refs.append(type_ref(written) or UNREAD)
             names.append(simple(name) if name is not None else None)
@@ -216,7 +228,7 @@ def takes_async(node: Any) -> bool:
 def written_type(node: Any) -> TRef:
     """The type of a ``: T`` that *node* is or holds."""
     held = node if node is None or node.type == "type_annotation" else child(node, "type_annotation")
-    return type_ref(child(held, *TYPE_NODES)) if held is not None else None
+    return type_ref(type_in(held)) if held is not None else None
 
 
 def as_type(node: Any) -> TRef:
@@ -246,18 +258,28 @@ def as_type(node: Any) -> TRef:
 
 
 def _selected_name(node: Any) -> Any:
-    suffix = child(node, "navigation_suffix")
+    suffix = node.children[-1]
+    if suffix.type != "navigation_suffix":
+        suffix = child(node, "navigation_suffix")
     return child(suffix, "simple_identifier", "integer_literal") if suffix is not None else None
 
 
 # -- Bodies --------------------------------------------------------------------
 
 
-class _Suffix(NamedTuple):
-    """The arguments of one call that the grammar has in two places."""
+class _Suffix:
+    """The arguments of one call, which the grammar may have in two places."""
 
-    children: tuple[Any, ...]
-    type: str = "call_suffix"
+    __slots__ = ("args", "children", "count", "listed")
+    type = "call_suffix"
+
+    def __init__(self, children: Sequence[Any]) -> None:
+        self.children = children
+        kinds = [c.type for c in children]
+        self.listed = children[kinds.index("value_arguments")] if "value_arguments" in kinds else None
+        inside = self.listed.children if self.listed is not None else ()
+        self.args = [c for c in inside if c.type == "value_argument"]
+        self.count = len(self.args) + kinds.count("lambda_literal")
 
 
 class SwiftBody:
@@ -273,6 +295,8 @@ class SwiftBody:
         self._numbered: list[int] = []
         #: Whether each closure around waits for something.
         self._awaits: list[bool] = []
+        #: Whether each closure and local function around has a ``return`` with a value.
+        self._gives: list[bool] = []
         #: The operators whose last operand a chain is read on, see :meth:`_on_last`.
         self._opened: set[int] = set()
         #: Per link of a chain read so far, what the chain starts with and whether it has a ``?``.
@@ -282,16 +306,17 @@ class SwiftBody:
         #: for a word of the language.
         self._before_dot: str | None = None
 
-    def site(self, name: Any, receiver: Any, count: int) -> int:
-        """The number of the call of the node *name*, which is recorded as a call."""
+    def site(self, name: Any, called: str, receiver: Any, count: int) -> int:
+        """The number of the call of the node *name*, which writes *called*. It is recorded
+        as a call."""
         line = name.start_point[0] + 1
         self.sites.append((name.start_byte, line))
         written, before = _written_receiver(receiver)
-        if receiver is None and name.parent.type == "prefix_expression":
+        if receiver is None and self._before_dot and name.parent.type == "prefix_expression":
             written, self._before_dot = self._before_dot, None
         self.file.calls.append(
             CallSite(
-                simple(name),
+                called,
                 written,
                 self.file.ids.around(line),
                 line,
@@ -306,15 +331,22 @@ class SwiftBody:
     # -- Reading -----------------------------------------------------------
 
     def read(self, node: Any) -> Expr:
-        if node is None or node.type in _COMMENTS:
+        if node is None or self._depth >= MAX_NESTING:
             return None
-        if self._depth >= MAX_NESTING:
+        kind = node.type
+        if kind in _COMMENTS:
             return None
         self._depth += 1
         try:
-            reader: Callable[[Any], Expr] | None = getattr(self, f"_{node.type}", None)
-            broken = node.type in _HOLDING and child(node, "ERROR") is not None
-            return reader(node) if reader is not None and not broken else self._all(named(node))
+            if kind not in _READERS:
+                _READERS[kind] = getattr(SwiftBody, f"_{kind}", None)
+            reader = _READERS[kind]
+            if reader is None:
+                return self._all(named(node))
+            if kind in _HOLDING and child(node, "ERROR") is not None:
+                return self._lost(node)
+            made: Expr = reader(self, node)
+            return made
         finally:
             self._depth -= 1
 
@@ -322,6 +354,15 @@ class SwiftBody:
         """What is inside a node that gives no value anybody asks for."""
         held = [e for node in nodes if (e := self.read(node)) is not None]
         return ("seq", tuple(held)) if held else None
+
+    def _lost(self, node: Any) -> Expr:
+        """What is inside a node whose own form was lost with a brace."""
+        self._gives.append(False)
+        held = self._all(named(node))
+        gives = self._gives.pop()
+        if gives and self._gives and node.type != "lambda_literal":
+            self._gives[-1] = True
+        return held
 
     def statements(self, nodes: Sequence[Any]) -> Expr:
         return ("block", tuple(self.read(node) for node in nodes))
@@ -414,7 +455,10 @@ class SwiftBody:
         """What *apply* makes of the operand in *node* that is written in front of a
         ``.name`` or an argument list: the grammar lets ``!a.f`` and ``a + b`` take
         what stands behind their last operand alone."""
-        operator = self._operator_under(node)
+        kind = node.type
+        if kind in _NO_OPERATOR:
+            return apply(node)
+        operator = self._operator_under(node) if kind in _LINKS else None
         if operator is not None:
 
             def whole(held: Any) -> Expr:
@@ -425,30 +469,30 @@ class SwiftBody:
                 return apply(node)
 
             return self._on_last(operator, whole)
+        if kind in _LINKS and node.id not in self._opened:
+            return apply(node)
         if node.id in self._opened:
             return self._on_last(_last_operand(node), apply)
         last = _last_field(node)
-        if last is not None and node.type != "tuple_expression":
+        if last is not None and kind != "tuple_expression":
             left = self.read(node.child_by_field_name("lhs") or node.child_by_field_name("value"))
             return self._operation(node, left, self._on_last(last, apply))
-        if node.type == "ternary_expression":
+        if kind == "ternary_expression":
             test, first, other = named(node)[:3]
             read = self.read(test), self.read(first)
             return ("choice", read[0], (read[1], self._on_last(other, apply)))
-        if node.type == "prefix_expression" and node.children[0].type != ".":
+        if kind == "prefix_expression" and node.children[0].type != ".":
             made = self._on_last(node.children[-1], apply)
             return ("lit", BOOL) if made is None else self._prefixed(node, made)
-        if node.type == "await_expression":
+        if kind == "await_expression":
             return self._awaited(self._on_last(node.children[-1], apply))
-        if node.type in _WAITING:
+        if kind in _WAITING:
             return self._on_last(node.children[-1], apply)
         return apply(node)
 
     def _operator_under(self, node: Any) -> Any:
         """The operator at the start of the chain *node*, ``!a`` in ``!a.f().g()``, unless
         the chain is read as what stands behind its last operand already."""
-        if node.type not in _LINKS:
-            return None
         behind: list[int] = []
         while node.type in _LINKS and node.id not in self._starts:
             behind.append(node.id)
@@ -459,12 +503,13 @@ class SwiftBody:
 
     def _receiver(self, node: Any) -> Expr:
         """What stands in front of a dot, which may be a type."""
-        if node.type in ("array_literal", "dictionary_literal"):
+        kind = node.type
+        if kind in ("array_literal", "dictionary_literal"):
             written = as_type(node)
             first = _first_name(node)
             if written is not None and first.lstrip("_")[:1].isupper():
                 return ("type", written)
-        if node.type in TYPE_NODES:
+        if kind in TYPE_NODES:
             return ("type", type_ref(node))
         return self._link(node)
 
@@ -481,17 +526,21 @@ class SwiftBody:
 
     def _select(self, node: Any, held: Any) -> Expr:
         name = _selected_name(node)
+        return self._selected(node, held, simple(name) if name is not None else None)
+
+    def _selected(self, node: Any, held: Any, name: str | None) -> Expr:
+        """*held* with the ``.name`` that *node* writes behind it."""
         if held.type == "key_path_expression":
             root = child(held, *TYPE_NODES, "type_identifier")
-            return ("keypath", type_ref(root), (simple(name),))
+            return ("keypath", type_ref(root), (name or "",))
         receiver = self._receiver(held)
         if receiver is not None and receiver[0] == "keypath":
-            return (*receiver[:2], (*receiver[2], simple(name)))
+            return (*receiver[:2], (*receiver[2], name or ""))
         if child(node, "?", "optional_chain_marker") is not None:
             receiver = ("unwrap", receiver)
         if name is None:
             return receiver
-        return ("member", receiver, simple(name), (), None)
+        return ("member", receiver, name, (), None)
 
     def _chained(self, node: Any, made: Expr) -> Expr:
         """*made*, read of *node*, marked as optional where a ``?`` in it may end it."""
@@ -519,18 +568,20 @@ class SwiftBody:
         return ("keypath", type_ref(child(node, *TYPE_NODES, "type_identifier")), ())
 
     def _call_expression(self, node: Any) -> Expr:
-        suffix = child(node, "call_suffix")
-        if suffix is None:
+        held_in = child(node, "call_suffix")
+        if held_in is None:
             return self._all(named(node))
+        suffix = _Suffix(held_in.children)
         made = self._on_last(node.children[0], lambda held: self._call(held, suffix, node))
         return self._chained(node, made)
 
-    def _call(self, callee: Any, suffix: Any, node: Any) -> Expr:
-        listed = child(suffix, "value_arguments")
-        before = child(callee, "call_suffix") if callee.type == "call_expression" else None
-        if listed is None and before is not None and _is_listed_alone(before):
+    def _call(self, callee: Any, suffix: _Suffix, node: Any) -> Expr:
+        listed = suffix.listed
+        alone = listed is None and callee.type == "call_expression"
+        before = child(callee, "call_suffix") if alone else None
+        if before is not None and _is_listed_alone(before):
             # The grammar reads ``let a = f(b) { }`` as a call of what ``f(b)`` gives.
-            joined = _Suffix((*before.children, *suffix.children))
+            joined = _Suffix([*before.children, *suffix.children])
             return self._on_last(callee.children[0], lambda held: self._call(held, joined, callee))
         if listed is not None and listed.children[0].type == "[":
             held = self._link(callee)
@@ -539,20 +590,22 @@ class SwiftBody:
             return ("index", held, self.arguments(suffix))
         return self._called(callee, suffix)
 
-    def _called(self, callee: Any, suffix: Any) -> Expr:
-        while callee.type == "postfix_expression" and callee.children[-1].type in ("bang", "?"):
+    def _called(self, callee: Any, suffix: _Suffix) -> Expr:
+        while (kind := callee.type) == "postfix_expression" and callee.children[-1].type in ("bang", "?"):
             callee = callee.children[0]
         name, receiver = callee, None
-        count = _count(suffix)
+        count = suffix.count
         written: Expr
-        match callee.type:
+        match kind:
             case "simple_identifier":
-                if text(callee) == "defer":
+                called = text(callee)
+                if called == "defer":
                     return self._all(c for c in suffix.children if c.type == "lambda_literal")
-                if text(callee) == "type" and _asks_type(suffix):
+                if called == "type" and _asks_type(suffix):
                     return ("typeof", self.arguments(suffix)[0][2])
-                written = ("name", simple(callee), (), self.site(callee, None, count))
-                if simple(callee).startswith("$"):
+                called = called.strip("`")
+                written = ("name", called, (), self.site(callee, called, None, count))
+                if called.startswith("$"):
                     self._simple_identifier(callee)
             case "navigation_expression":
                 name = _selected_name(callee)
@@ -566,7 +619,8 @@ class SwiftBody:
                 name = callee.children[-1]
                 if name.type != "simple_identifier":
                     return ("call", self._link(callee), self.arguments(suffix))
-                written = ("dot", simple(name), (), self.site(name, None, count))
+                called = simple(name)
+                written = ("dot", called, (), self.site(name, called, None, count))
             case "array_literal" | "dictionary_literal":
                 made = as_type(callee)
                 if made is None:
@@ -576,22 +630,26 @@ class SwiftBody:
                 return ("call", self._link(callee), self.arguments(suffix))
         return ("call", written, self.arguments(suffix))
 
-    def _member_call(self, callee: Any, name: Any, held: Any, suffix: Any) -> Expr:
-        receiver = self._select(callee, held)
-        site = self.site(name, held, _count(suffix))
+    def _member_call(self, callee: Any, name: Any, held: Any, suffix: _Suffix) -> Expr:
+        called = simple(name)
+        receiver = self._selected(callee, held, called)
+        site = self.site(name, called, held, suffix.count)
         if receiver is None or receiver[0] != "member":
             return ("call", receiver, self.arguments(suffix))
         return ("call", (*receiver[:4], site), self.arguments(suffix))
 
     def _constructor_expression(self, node: Any) -> Expr:
-        written, suffix = child(node, *TYPE_NODES), child(node, "constructor_suffix")
-        if written is None or suffix is None:
+        written, held = type_in(node), child(node, "constructor_suffix")
+        if written is None or held is None:
             return self._all(named(node))
+        suffix = _Suffix(held.children)
         name = next((c for c in reversed(written.children) if c.type == "type_identifier"), None)
-        site = self.site(name, None, _count(suffix)) if name is not None else None
+        site = self.site(name, simple(name), None, suffix.count) if name is not None else None
         return ("call", ("type", type_ref(written), site), self.arguments(suffix))
 
-    def arguments(self, suffix: Any) -> tuple[Any, ...]:
+    def arguments(self, suffix: _Suffix) -> tuple[Any, ...]:
+        if len(suffix.children) == 1 and suffix.listed is not None:
+            return tuple([self._argument(c) for c in suffix.args])
         made: list[Any] = []
         label: str | None = None
         for part in suffix.children:
@@ -605,10 +663,11 @@ class SwiftBody:
         return tuple(made)
 
     def _argument(self, node: Any) -> Any:
-        at = child(node, "value_argument_label")
+        inside = named(node)
+        at = inside[0] if inside and inside[0].type == "value_argument_label" else None
         label = simple(at) if at is not None else None
-        value = named(node)[-1] if named(node) else None
-        if value is None or value == at:
+        value = inside[-1] if inside else None
+        if value is None or value is at:
             # ``f(x:y:)`` names a function by its labels.
             return (label, None, None)
         if value.type == "prefix_expression" and value.children[0].type == "&":
@@ -616,10 +675,11 @@ class SwiftBody:
         return (None if label == "_" else label, None, self.read(value))
 
     def _macro_invocation(self, node: Any) -> Expr:
-        suffix = child(node, "call_suffix")
-        if suffix is None:
+        behind = child(node, "call_suffix")
+        if behind is None:
             return None
-        held = [value for _, _, value in self.arguments(suffix) if value is not None]
+        given = self.arguments(_Suffix(behind.children))
+        held = [value for _, _, value in given if value is not None]
         if held and simple(child(node, "simple_identifier")) == "require":
             # ``#require(x)`` of the Testing library gives what an optional holds.
             return ("unwrap", held[0])
@@ -773,7 +833,7 @@ class SwiftBody:
     _unsafe_expression = _consume_expression
 
     def _as_expression(self, node: Any) -> Expr:
-        written = type_ref(child(node, *TYPE_NODES))
+        written = type_ref(type_in(node))
         mode = "?" if "?" in text(child(node, "as_operator")) else ""
         made = self._on_last(node.children[0], lambda held: ("as", self.read(held), written, mode))
         return made
@@ -806,20 +866,21 @@ class SwiftBody:
             for part in around.children if around is not None else ():
                 if part.type == "lambda_parameter":
                     names = [c for c in part.children if c.type == "simple_identifier"]
-                    written = type_ref(child(part, *TYPE_NODES))
+                    written = type_ref(type_in(part))
                     params.append((simple(names[-1]) if names else "_", written))
         held = self._inside(node)
         self._numbered.append(-1)
         self._awaits.append(head is not None and child(head, "async") is not None)
+        self._gives.append(False)
         single = len(held) == 1 and held[0].type not in _NO_VALUE
         body = self.read(held[0]) if single else self.statements(held)
-        numbered, waits = self._numbered.pop(), self._awaits.pop()
+        numbered, waits, gives = self._numbered.pop(), self._awaits.pop(), self._gives.pop()
         if head is None:
             params = [(f"${i}", None) for i in range(numbered + 1)]
         if captured:
             body = ("block", (*captured, ("return", body) if single else body))
             single = False
-        ends = None if single else _ends(held)
+        ends = None if single else "value" if gives else _ends(held)
         return ("lambda", tuple(params), body, not single, waits, ends, _returned(head))
 
     def _captured(self, node: Any) -> list[Expr]:
@@ -840,7 +901,9 @@ class SwiftBody:
         values = [c for c in named(node) if c.type != "throw_keyword"]
         if node.children[0].type == "throw_keyword":
             return ("exit", self._all(values))
-        if node.children[0].type in ("return", "yield"):
+        if (word := node.children[0].type) in ("return", "yield"):
+            if values and self._gives and word == "return":
+                self._gives[-1] = True
             return ("return", self.read(values[0]) if values else None)
         return None
 
@@ -873,7 +936,10 @@ class SwiftBody:
 
     def _function_declaration(self, node: Any) -> Expr:
         member = self.file.function(node)
-        return ("localfn", plain(member), self.function(node))
+        self._gives.append(False)
+        read = self.function(node)
+        self._gives.pop()
+        return ("localfn", plain(member), read)
 
     def function(self, node: Any) -> Expr:
         """The names of the parameters in the body, their defaults, and the body."""
@@ -1062,6 +1128,10 @@ class SwiftBody:
         return ("case", around, name, held if "(" in kinds else None)
 
 
+#: The method that reads each node met so far.
+_READERS: dict[str, Any] = {}
+
+
 def bindings(node: Any) -> list[tuple[Any, TRef, Any, Any]]:
     """Each ``name: T = value { ... }`` of a property declaration, as nodes but the type."""
     made: list[list[Any]] = []
@@ -1133,26 +1203,11 @@ def _returned(head: Any) -> TRef:
 
 
 def _ends(statements: list[Any]) -> str | None:
-    """How a closure of several statements ends: with a value, or never."""
-    if any(_gives(node) for node in statements):
-        return "value"
+    """How a closure of several statements ends that gives no value: maybe never."""
     last = statements[-1] if statements else None
     if last is not None and last.type == "control_transfer_statement":
         return "never" if last.children[0].type == "throw_keyword" else None
     return None
-
-
-def _gives(node: Any) -> bool:
-    """Whether a ``return`` with a value stands in *node*, closures and functions aside."""
-    pending = [node]
-    while pending:
-        at = pending.pop()
-        if at.type == "control_transfer_statement":
-            if at.children[0].type == "return" and named(at):
-                return True
-        elif at.type not in ("lambda_literal", "function_declaration", "class_declaration"):
-            pending += at.children
-    return False
 
 
 def _starts_with_dot(node: Any) -> bool:
@@ -1170,10 +1225,8 @@ def _first_name(node: Any) -> str:
     return text(node)
 
 
-def _asks_type(suffix: Any) -> bool:
-    listed = child(suffix, "value_arguments")
-    first = child(listed, "value_argument") if listed is not None else None
-    label = child(first, "value_argument_label") if first is not None else None
+def _asks_type(suffix: _Suffix) -> bool:
+    label = child(suffix.args[0], "value_argument_label") if suffix.args else None
     return label is not None and text(label) == "of"
 
 
@@ -1183,20 +1236,13 @@ def _is_listed_alone(suffix: Any) -> bool:
     return len(suffix.children) == 1 and listed is not None and listed.children[0].type == "("
 
 
-def _count(suffix: Any) -> int:
-    listed = child(suffix, "value_arguments")
-    inside = sum(c.type == "value_argument" for c in listed.children) if listed is not None else 0
-    return inside + sum(c.type == "lambda_literal" for c in suffix.children)
-
-
 def _is_operator(node: Any) -> bool:
-    if node.type == "prefix_expression":
+    kind = node.type
+    if kind == "prefix_expression":
         return bool(node.children[0].type != ".")
-    return (
-        node.type in _WAITING
-        or node.type == "ternary_expression"
-        or (node.type != "tuple_expression" and _last_field(node) is not None)
-    )
+    if kind in _NO_OPERATOR or kind == "tuple_expression":
+        return False
+    return kind in _WAITING or kind == "ternary_expression" or _last_field(node) is not None
 
 
 def _last_field(node: Any) -> Any:
@@ -1213,11 +1259,13 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
     """What a call is written on: a path of names, or the name of the call before it."""
     if node is None:
         return None, None
-    while node.type in ("postfix_expression", *_WAITING) and named(node):
-        node = named(node)[0 if node.type == "postfix_expression" else -1]
-    if node.type in _STRINGS:
+    kind = node.type
+    while (kind == "postfix_expression" or kind in _WAITING) and (inside := named(node)):
+        node = inside[0 if kind == "postfix_expression" else -1]
+        kind = node.type
+    if kind in _STRINGS:
         return STRING_LITERAL_RECEIVER, None
-    if node.type == "call_expression":
+    if kind == "call_expression":
         listed = child(child(node, "call_suffix"), "value_arguments")
         if listed is not None and listed.children[0].type == "[":
             return None, None
@@ -1226,12 +1274,7 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
         if at is not None and at.type == "simple_identifier":
             return None, CallReceiver(simple(at), None, None)
         return None, None
-    if node.type in (
-        "simple_identifier",
-        "self_expression",
-        "super_expression",
-        "navigation_expression",
-    ):
+    if kind in ("simple_identifier", "self_expression", "super_expression", "navigation_expression"):
         path = "".join(text(node).split()).replace("!", "").replace("?.", ".")
         return (path if "(" not in path and "[" not in path else None), None
     return None, None

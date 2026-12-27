@@ -9,7 +9,6 @@ property whose type is not written holds the expression that says it as its ``va
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -147,20 +146,21 @@ class SwiftFile:
         """What *node*, a file or the body of a type, declares. The rest is given back."""
         rest: list[Any] = []
         for part in node.children:
+            kind = part.type
             rest += _calls_in_attributes(part)
-            if part.type in _FUNCTIONS:
+            if kind in _FUNCTIONS:
                 self._function(part, held)
-            elif part.type in _PROPERTIES:
+            elif kind in _PROPERTIES:
                 self._property(part, held)
-            elif part.type in _TYPES:
+            elif kind in _TYPES:
                 self._type(part, held)
-            elif part.type == "enum_entry":
+            elif kind == "enum_entry":
                 self._cases(part, held)
-            elif part.type == "import_declaration":
+            elif kind == "import_declaration":
                 self._import(part)
-            elif part.type == "ERROR":
+            elif kind == "ERROR":
                 rest += self._declarations(part, held)
-            elif part.is_named and part.type not in _SKIPPED:
+            elif part.is_named and kind not in _SKIPPED:
                 rest.append(part)
         return rest
 
@@ -426,13 +426,12 @@ def _displaced(node: Any) -> Iterable[Any]:
     """The members of the type that a lost brace put inside the function *node*."""
     if not node.has_error:
         return
-    pending = list(node.children)
-    while pending:
-        at = pending.pop(0)
-        if at.type in _FUNCTIONS and is_displaced(at):
+    for at in node.children:
+        kind = at.type
+        if kind in _FUNCTIONS and is_displaced(at):
             yield at
-        elif at.type not in _TYPES:
-            pending = [*at.children, *pending]
+        elif kind not in _TYPES:
+            yield from _displaced(at)
 
 
 def _kind(node: Any) -> str:
@@ -559,10 +558,24 @@ def _calls_in_attributes(node: Any) -> list[Any]:
     ]
 
 
+def _may_call_itself(body: str, call: str) -> bool:
+    """Whether *call* stands in *body* on its own or behind ``self.``: most do not, and
+    are not looked through."""
+    at = body.find(call)
+    while at >= 0:
+        before = body[at - 1 : at]
+        if before == "." and body.endswith("self.", 0, at):
+            return True
+        if before != "." and before != "_" and not before.isalnum():
+            return True
+        at = body.find(call, at + 1)
+    return False
+
+
 def _calls_alike(node: Any, name: str) -> tuple[str, ...]:
     """The marks of the calls of *name* on ``self`` in the body of *node*."""
     body = child(node, "function_body")
-    if not re.search(rf"(?<![\w.])(?:self\.)?{re.escape(name)}\(", text(body)):
+    if not _may_call_itself(text(body), f"{name}("):
         return ()
     marks: dict[str, None] = {}
     pending = [body]
