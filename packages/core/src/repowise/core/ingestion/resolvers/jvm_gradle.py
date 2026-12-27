@@ -52,8 +52,10 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
 _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
-# A line comment, not the ``//`` of a repository's URL.
-_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
+# A quoted string (kept, so a ``//`` in a URL or a path is not a comment) or a line comment.
+_TRAILING_COMMENT_RE = re.compile(
+    r"""(?P<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*"""
+)
 # ``project(':x').projectDir = file('dir')`` or ``new File(settingsDir, 'dir')``,
 # in either quote style. A path held in a variable does not match.
 _PROJECT_DIR_RE = re.compile(
@@ -165,6 +167,10 @@ class JvmGradleIndex:
 # Settings parsing
 # ---------------------------------------------------------------------------
 
+def _strip_line_comments(code: str) -> str:
+    return _TRAILING_COMMENT_RE.sub(lambda m: m.group("string") or "", code)
+
+
 def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     """Return (module_names, project_dir_overrides) from settings.gradle(.kts)."""
     if not settings_file.is_file():
@@ -179,7 +185,7 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     code = _GRADLE_BLOCK_COMMENT_RE.sub(
         lambda m: "\n" * m.group(0).count("\n"), text
     )
-    code = _TRAILING_COMMENT_RE.sub("", code)
+    code = _strip_line_comments(code)
 
     modules: list[str] = []
     for match in _INCLUDE_RE.finditer(code):
@@ -212,7 +218,7 @@ def included_builds(settings_text: str) -> list[str]:
 def plugin_builds(settings_text: str) -> list[str]:
     """The :func:`included_builds` a settings script composes in only for their
     Gradle plugins: those inside ``pluginManagement { }``."""
-    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    text = _strip_line_comments(_GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
     opening = _PLUGIN_MANAGEMENT_RE.search(text)
     if opening is None:
         return []

@@ -369,3 +369,14 @@ class TestParseSettingsInclude:
         modules, overrides = parse_settings(settings)
         assert modules == ["sched"]
         assert overrides == ({"sched": expected} if expected else {})
+
+    @pytest.mark.parametrize("path", ["//server/share/api", "modules//api"])
+    def test_double_slash_inside_a_string_is_not_a_comment(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        settings = tmp_path / "settings.gradle"
+        settings.write_text(
+            f"include ':api' // don't drop this\nproject(':api').projectDir = file(\"{path}\") // x\n"
+        )
+
+        assert parse_settings(settings) == (["api"], {"api": path})
