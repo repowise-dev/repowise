@@ -1054,6 +1054,8 @@ def test_an_object_another_package_keeps_is_not_known(tmp_path: Path) -> None:
 
 _BEHIND = """from django.test import TestCase
 from django.views import View
+from django.views.generic import RedirectView
+from rest_framework.viewsets import ModelViewSet
 from shelf import Shelf, make_base
 
 class Mixin:
@@ -1063,6 +1065,8 @@ class Mixin:
     def setUp(self): ...
     def dispatch(self): ...
     def assertTrue(self): ...
+    def get(self): ...
+    def perform_create(self): ...
     def __len__(self): ...
     @classmethod
     def build(cls): ...
@@ -1089,6 +1093,8 @@ class Unread(Shelf):
         pytest.param("TestCase, Mixin", "self.«1»setUp()", "?receiver", id="known to be a TestCase's"),
         pytest.param("TestCase, Mixin", "self.«1»assertTrue()", "?receiver", id="an assertion of a TestCase"),
         pytest.param("View, Mixin", "self.«1»dispatch()", "?receiver", id="known to be a View's"),
+        pytest.param("RedirectView, Mixin", "self.«1»get()", "?receiver", id="known to be a RedirectView's"),
+        pytest.param("ModelViewSet, Mixin", "self.«1»perform_create()", "?receiver", id="a view set's"),
         pytest.param("TestCase, Mixin", "self.«1»__len__()", "?receiver", id="dunder"),
         pytest.param("TestCase, Mixin", "self.«1»size()", "?receiver", id="a property is not what runs"),
         pytest.param("TestCase, Mixin", "self.«1»fixed()", "?receiver", id="a value is not what runs"),

@@ -10,8 +10,9 @@ from ...facts import Param
 from ...index import MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit
+from .library_members import library_declares
 from .program import Program, from_library, is_method, of_class, self_type
-from .values import A_MODULE, BY_NAME, OFF_OBJECT, SOME_CLASS, builtin, library_declares
+from .values import A_MODULE, BY_NAME, OFF_OBJECT, SOME_CLASS, builtin
 
 
 class Argument:
