@@ -73,13 +73,13 @@ def _state_commit(repo: Path) -> str:
     return json.loads((repo / ".repowise" / "state.json").read_text())["last_sync_commit"]
 
 
-def test_generate_leaves_both_stamps_on_one_commit(repo) -> None:
+def test_generate_leaves_both_stamps_on_the_indexed_commit(repo) -> None:
     from repowise.cli.commands.generate_cmd.command import _write_state
 
-    path, _old, new = repo
+    path, old, _new = repo
     _write_state(
         path,
-        {"last_sync_commit": _old},
+        {"last_sync_commit": old},
         types.SimpleNamespace(provider_name="mock", model_name="m"),
         types.SimpleNamespace(
             total_pages=1,
@@ -88,8 +88,8 @@ def test_generate_leaves_both_stamps_on_one_commit(repo) -> None:
             has_model_page=True,
         ),
     )
-    assert _state_commit(path) == new
-    assert asyncio.run(_row_commit(path)) == new
+    assert _state_commit(path) == old
+    assert asyncio.run(_row_commit(path)) == old
 
 
 def test_a_server_job_leaves_both_stamps_on_one_commit(repo) -> None:

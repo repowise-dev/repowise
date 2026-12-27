@@ -132,6 +132,38 @@ def test_a_held_lock_defers_the_whole_catch_up(monkeypatch, tmp_path) -> None:
     assert [name for name, _ in rec.events] == ["update"]
 
 
+@pytest.mark.parametrize(
+    ("state", "outcome", "upgrades"),
+    [
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.REGENERATED, 1),
+        ({}, update_cmd.UpdateOutcome.REGENERATED, 1),
+        # The commits are still out, or another run is writing: the upgrade waits as well.
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.DEFERRED, 0),
+        ({"last_sync_commit": "old"}, update_cmd.UpdateOutcome.PRUNE_REFUSED, 0),
+        ({"last_sync_commit": "head"}, None, 1),
+    ],
+    ids=["behind", "no-sync-commit", "deferred", "prune-refused", "at-head"],
+)
+def test_an_upgrade_first_indexes_the_commits_it_is_behind(
+    monkeypatch, tmp_path, state, outcome, upgrades
+) -> None:
+    rec = _Recorder(monkeypatch, {}, outcome)
+    monkeypatch.setattr(catch_up_mod, "get_head_commit", lambda _p: "head")
+    upgraded: list[Any] = []
+    monkeypatch.setattr(
+        "repowise.cli.commands.upgrade_flow.upgrade_to_full",
+        lambda *a, **_k: upgraded.append(a),
+    )
+    monkeypatch.setattr(update_cmd, "_emit_done", lambda run, outcome, **_k: outcome)
+    repo = _repo(tmp_path, docs_mode="none", git_tier="essential", run_mode="fast", **state)
+    monkeypatch.setattr(update_cmd, "refresh_repo_contracts", lambda _p: None)
+    done = update_cmd._full_upgrade(_opts(), SimpleNamespace(repo_path=repo, emitter=None))
+
+    assert [kwargs["index_only"] for _, kwargs in rec.events] == ([True] if outcome else [])
+    assert len(upgraded) == upgrades
+    assert done == (update_cmd.UpdateOutcome.REGENERATED if upgrades else outcome)
+
+
 def test_unproduced_stale_pages_are_retired(tmp_path) -> None:
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import upsert_page, upsert_repository

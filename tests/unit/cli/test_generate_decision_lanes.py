@@ -74,7 +74,6 @@ def test_generate_state_write_clears_the_lanes_that_ran(monkeypatch, tmp_path: P
         generated_pages=[],
         decision_lanes=DecisionLaneOutcome(found=2, still_pending=("comment",)),
     )
-    monkeypatch.setattr(generate_command, "get_head_commit", lambda _p: None)
     generate_command._write_state(tmp_path, state, MOCK, outcome)
     assert load_state(tmp_path)[PENDING_DECISION_LANES_KEY] == ["comment"]
 

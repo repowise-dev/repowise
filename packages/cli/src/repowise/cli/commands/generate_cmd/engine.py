@@ -162,9 +162,8 @@ async def run_scoped_generation(
 
     try:
         async with _get_session(sf) as session:
-            repo = await upsert_repository(
-                session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-            )
+            # Not a sync: the graph is reused, so the row keeps its indexed commit.
+            repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
             repo_id = repo.id
 
         # Honor the persisted submodule/nested-repo semantics of the original

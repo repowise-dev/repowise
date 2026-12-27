@@ -23,7 +23,6 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
-    get_head_commit,
     load_config,
     load_config_for_write,
     load_state,
@@ -95,9 +94,8 @@ async def _run_restyle(
     sf = create_session_factory(engine)
 
     async with get_session(sf) as session:
-        repo = await upsert_repository(
-            session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-        )
+        # Not a sync: the graph is reused, so the row keeps its indexed commit.
+        repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
         repo_id = repo.id
 
     # Rehydrate the graph + git signals from SQL — no parse, no resolve, no blame.
@@ -269,8 +267,6 @@ def restyle_command(
     else:
         save_config_partial(repo_path, wiki_style=style)
 
-    head = get_head_commit(repo_path)
-    state["last_sync_commit"] = head
     # A restyle rewrites every page with a model, so a template wiki stops
     # being one here. Without this, `update` keeps defaulting to index-only.
     state.update(docs_mode_state_fields("llm"))

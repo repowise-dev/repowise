@@ -162,7 +162,6 @@ def test_test_run_survives_resolve_and_junk_reads_as_unknown() -> None:
 
 class TestGenerateRestampsScope:
     def _write(self, monkeypatch, state: dict, remaining: int) -> dict:
-        monkeypatch.setattr(generate_cmd, "get_head_commit", lambda _p: "head")
         monkeypatch.setattr(generate_cmd, "save_state", lambda _p, _s: None)
         monkeypatch.setattr(generate_cmd, "load_config", lambda _p: {})
         outcome = SimpleNamespace(
