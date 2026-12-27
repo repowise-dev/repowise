@@ -719,8 +719,8 @@ def _ruby_definition_matches(
     return receiver is not None and frame.function == owner + receiver + name
 
 
-def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
-    """Distinguish def self.foo and def foo, refusing ambiguous singleton scopes."""
+def _ruby_method_at(lines: list[str], row: int) -> Any:
+    """The method declared at the start of this source row, if unambiguous."""
     root = _source_tree("ruby", "\n".join(lines))
     if root is None or root.has_error:
         return None
@@ -728,7 +728,14 @@ def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
     token = root.descendant_for_point_range((row, col), (row, col + 3))
     if token is None or token.type != "def":
         return None
-    method = token.parent
+    return token.parent
+
+
+def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
+    """Distinguish def self.foo and def foo, refusing ambiguous singleton scopes."""
+    method = _ruby_method_at(lines, row)
+    if method is None:
+        return None
     identifier = method.child_by_field_name("name")
     if identifier is None or identifier.text != name.encode():
         return None

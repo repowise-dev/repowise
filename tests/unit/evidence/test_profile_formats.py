@@ -127,6 +127,8 @@ def _stackprof(**changes) -> ProfileRun:
 def test_stackprof_sniffs_the_header_before_the_frame_table() -> None:
     large = {**_STACKPROF, "frames": {"10": {"name": "x" * 8000}}}
     head = b"\xef\xbb\xbf \n" + _bytes(large)[:4096]
+    late = {"frames": large["frames"], **large}
+    assert detect_profile_format(_bytes(late)) is None
     reordered = dict(reversed(_STACKPROF.items()))
     assert detect_profile_format(_bytes(reordered)) == "stackprof"
     assert detect_profile_format(json.dumps(_STACKPROF, indent=2).encode()) == "stackprof"
@@ -134,6 +136,7 @@ def test_stackprof_sniffs_the_header_before_the_frame_table() -> None:
     assert detect_profile_format(head) == "stackprof"
     for other in (PYSPY, PYINSTRUMENT, {"nodes": [], "samples": []}, {"format": "repowise-evidence-v1"},
                   {"metadata": _STACKPROF}, {"message": json.dumps(_STACKPROF)},
+                  {**_STACKPROF, "samples": []}, {**_STACKPROF, "mode": "benchmark"},
                   {"mode": "cpu", "frames": {}, "raw": []}):
         assert not profile_formats.get("stackprof").sniff(_bytes(other))
 
