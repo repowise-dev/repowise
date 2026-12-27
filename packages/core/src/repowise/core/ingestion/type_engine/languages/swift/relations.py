@@ -126,6 +126,12 @@ def _arguments(a: Any, p: Any, relations: Relations, program: Program) -> int | 
     return _worst(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))
 
 
+def _keeps(found: Any, p: Any, relations: Relations, program: Program) -> bool:
+    """Whether the associated types that *p* names are those of *found*."""
+    pairs = [(x, y) for x, y in zip(found[2][1:], p[2][1:], strict=False) if y is not None]
+    return None not in [_same(program.reduced(x), y, relations, program) for x, y in pairs]
+
+
 def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
     if a[1] == p[1]:
         return _arguments(a, p, relations, program)
@@ -139,9 +145,9 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
     held = relations.index.ancestors(a)
     for found, _, depth in held.chain:
         if found is not None and found[1] == p[1] and found[0] == p[0]:
-            pairs = zip(found[2][1:], p[2][1:], strict=False) if wanted.kind == "protocol" else ()
-            fits = [_same(program.reduced(x), y, relations, program) for x, y in pairs if y is not None]
-            return None if None in fits else depth + 1
+            if wanted.kind == "protocol" and not _keeps(found, p, relations, program):
+                return None
+            return depth + 1
     return FREE if held.unknown else _unsaid(a, p, wanted, held.unseen, relations)
 
 

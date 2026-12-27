@@ -188,20 +188,13 @@ class Chooser:
         types, ret = self._asked(member, fixed)
         asked = [types[i] for i in placed]
         owners = self._open(member, made)
-        bound: Bindings = {}
+        bound: Bindings | None = {}
         if targs and len(targs) == len(member.params):
             bound = dict(zip(member.params, targs, strict=True))
         if owners:
-            for arg, to in zip(args, asked, strict=True):
-                if arg.type is not None and to is not None and self._never_goes(arg.type, to):
-                    return None
-            for arg, to in zip(args, asked, strict=True):
-                if arg.open is None and not arg.functions:
-                    self._unify(to, arg.type, owners, bound)
-            self._equate(member, fixed, owners, bound)
-            said: Bindings = {}
-            self._unify(ret, wanted, owners, said)
-            bound = {**said, **bound}
+            bound = self._solved(hit, args, asked, (ret, wanted), owners, bound)
+            if bound is None:
+                return None
         elif not fixed:
             asked, ret = [self._program.reduced(t) for t in asked], self._program.reduced(ret)
         scores = self._scores(args, params, placed, asked, owners, bound)
@@ -219,6 +212,29 @@ class Chooser:
             any(params[i].mode == VARIADIC for i in placed),
             FREE in scores,
         )
+
+    def _solved(
+        self,
+        hit: Hit,
+        args: Sequence[Given],
+        asked: Sequence[Type],
+        result: tuple[Type, Type],
+        owners: tuple[str, ...],
+        bound: Bindings,
+    ) -> Bindings | None:
+        """*bound* with what *args* and the *result*, given and wanted, say of the type
+        parameters. None where an argument plainly does not go."""
+        pairs = [*zip(args, asked, strict=True)]
+        for arg, to in pairs:
+            if arg.type is not None and to is not None and self._never_goes(arg.type, to):
+                return None
+        for arg, to in pairs:
+            if arg.open is None and not arg.functions:
+                self._unify(to, arg.type, owners, bound)
+        self._equate(hit.member, hit.bindings, owners, bound)
+        said: Bindings = {}
+        self._unify(*result, owners, said)
+        return {**said, **bound}
 
     def _asked(self, member: MemberInfo, fixed: Any) -> tuple[tuple[Type, ...], Type]:
         """The types of the parameters of *member* and what it gives, as its receiver sees
@@ -272,8 +288,6 @@ class Chooser:
     ) -> None:
         """Bind what the ``==`` of the ``where`` clause of *member* says of its type
         parameters."""
-        if not member.decl.bounds:
-            return
         said = [b.param for b in member.decl.bounds if b.param.startswith(EQUAL)]
         if not said:
             return
@@ -568,12 +582,8 @@ _SEVERAL = (VARIADIC, REST)
 def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
     """The parameter each argument goes to, None where a label or the count does not fit.
     Arguments stand in the order of the parameters."""
-    if len(params) == len(args):
-        for param, arg in zip(params, args, strict=True):
-            if param.name != (arg.label or "_") or param.mode in _SEVERAL or arg.mode == TRAILING:
-                break
-        else:
-            return [*range(len(args))]
+    if len(params) == len(args) and _is_one_by_one(params, args):
+        return [*range(len(args))]
     if params and params[0].mode == REST:
         return [0] * len(args)
     listed = [arg for arg in args if arg.mode != TRAILING]
@@ -586,6 +596,14 @@ def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
         return placed if all(map(_may_be_left_out, params[at:])) else None
     behind = _place_closures(params, at, closures)
     return placed + behind if behind is not None else None
+
+
+def _is_one_by_one(params: Sequence[Param], args: Sequence[Given]) -> bool:
+    """Whether each of *args* plainly goes to the parameter at its own place."""
+    for param, arg in zip(params, args, strict=True):
+        if param.name != (arg.label or "_") or param.mode in _SEVERAL or arg.mode == TRAILING:
+            return False
+    return True
 
 
 def _place_listed(params: Sequence[Param], listed: Sequence[Given]) -> list[int] | None:

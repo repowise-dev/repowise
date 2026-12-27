@@ -477,6 +477,10 @@ class SwiftBody:
         if last is not None and kind != "tuple_expression":
             left = self.read(node.child_by_field_name("lhs") or node.child_by_field_name("value"))
             return self._operation(node, left, self._on_last(last, apply))
+        return self._on_only(node, kind, apply)
+
+    def _on_only(self, node: Any, kind: str, apply: Callable[[Any], Expr]) -> Expr:
+        """:meth:`_on_last` for a *node* that is no operator between two operands."""
         if kind == "ternary_expression":
             test, first, other = named(node)[:3]
             read = self.read(test), self.read(first)
@@ -860,14 +864,7 @@ class SwiftBody:
     def _lambda_literal(self, node: Any) -> Expr:
         captured = self._captured(child(node, "capture_list"))
         head = child(node, "lambda_function_type")
-        params: list[tuple[str, TRef]] = []
-        if head is not None:
-            around = child(head, "lambda_function_type_parameters")
-            for part in around.children if around is not None else ():
-                if part.type == "lambda_parameter":
-                    names = [c for c in part.children if c.type == "simple_identifier"]
-                    written = type_ref(type_in(part))
-                    params.append((simple(names[-1]) if names else "_", written))
+        params = _closure_parameters(head)
         held = self._inside(node)
         self._numbered.append(-1)
         self._awaits.append(head is not None and child(head, "async") is not None)
@@ -1190,6 +1187,16 @@ def _bound(first: Any, right: Expr, behind: Any, looser: Mapping[str, str]) -> E
             made = ("compare", made, *held[2:])
         return made
     return (*first[:2], right, *first[2:])
+
+
+def _closure_parameters(head: Any) -> list[tuple[str, TRef]]:
+    around = child(head, "lambda_function_type_parameters") if head is not None else None
+    params: list[tuple[str, TRef]] = []
+    for part in around.children if around is not None else ():
+        if part.type == "lambda_parameter":
+            names = [c for c in part.children if c.type == "simple_identifier"]
+            params.append((simple(names[-1]) if names else "_", type_ref(type_in(part))))
+    return params
 
 
 def _returned(head: Any) -> TRef:
