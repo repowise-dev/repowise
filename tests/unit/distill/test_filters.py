@@ -293,6 +293,22 @@ def test_go_failure_diagnostic_survives_many_subsequent_logs() -> None:
     assert "debug output line 15" not in distilled
 
 
+def test_cargo_counts_doctests_and_should_panic_tests() -> None:
+    raw = "\n".join(
+        [
+            "running 3 tests",
+            "test tests::adds ... ok",
+            "test tests::overflows - should panic ... ok",
+            "test src/lib.rs - add (line 3) ... ok",
+            "",
+            "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="cargo test")
+    assert distilled.splitlines()[0] == "(3 passing tests omitted)"
+    assert "should panic" not in distilled
+
+
 def test_cargo_failures_section_survives(load_fixture) -> None:
     _raw, distilled = _distill(load_fixture, "cargo_test_fail.txt", "test_output", "cargo test")
     assert "store::tests::test_ttl_prune" in distilled

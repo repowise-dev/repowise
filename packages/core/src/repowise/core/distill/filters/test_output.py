@@ -48,7 +48,7 @@ _GO_FAIL_RE = re.compile(r"^\s*--- FAIL:|^FAIL\b")
 _GO_MAX_BUFFERED_TEST_LINES = 20
 
 # cargo test ----------------------------------------------------------------
-_CARGO_OK_RE = re.compile(r"^test \S+ \.\.\. ok$")
+_CARGO_OK_RE = re.compile(r"^test .+ \.\.\. ok$")
 _CARGO_RESULT_RE = re.compile(r"^test result:")
 
 # jest / vitest -------------------------------------------------------------
