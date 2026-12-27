@@ -13,8 +13,8 @@ from rich.progress import Progress
 from repowise.cli.helpers import (
     console,
     cross_repo_cut_inputs,
-    ensure_repowise_dir,
     get_db_url_for_repo,
+    require_index,
     resolve_repo_path,
     run_async,
 )
@@ -145,7 +145,7 @@ def export_command(
 ) -> None:
     """Export wiki pages, or the architecture model, to files."""
     repo_path = resolve_repo_path(path)
-    ensure_repowise_dir(repo_path)
+    require_index(repo_path)
 
     if fmt == "structurizr":
         from repowise.cli.commands.export_structurizr import export_structurizr

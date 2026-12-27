@@ -107,13 +107,9 @@ def resolve_indexed_target(
     from repowise.cli.helpers import REPOWISE_DIR
 
     if not (repo_path / REPOWISE_DIR).is_dir():
-        from repowise.cli.errors import reasoned_error
+        from repowise.cli.errors import no_index_error
 
-        raise reasoned_error(
-            f"{repo_path} has no repowise index, here or in a folder above it. Run "
-            "`repowise init` at the repository root, or pass --path <indexed repo>.",
-            reason="no_index",
-        )
+        raise no_index_error(repo_path, otherwise="pass --path <indexed repo>")
     return repo_path, target.ws_root
 
 

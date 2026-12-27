@@ -1005,8 +1005,11 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
-def _prepare_repo(repo_path: Path, *, dry_run: bool = False) -> bool:
+def _prepare_repo(repo_path: Path, *, dry_run: bool = False, creates: bool = True) -> bool:
     """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts.
+
+    ``creates=False`` leaves a repository without a ``.repowise/`` as it is: the
+    run has nothing to update there, and an empty folder would read as an index.
 
     A dry run writes nothing. It only checks the seed, and returns True when an
     unindexed worktree would be seeded, so the caller can report that and stop.
@@ -1034,7 +1037,7 @@ def _prepare_repo(repo_path: Path, *, dry_run: bool = False) -> bool:
             )
             if dry_run:
                 return seeded
-    if dry_run:
+    if dry_run or not (creates or get_repowise_dir(repo_path).exists()):
         return False
 
     ensure_repowise_dir(repo_path)
@@ -3317,7 +3320,8 @@ def run_update(
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """The single-repo update, from preparing the checkout to the outcome."""
-    if _prepare_repo(run.repo_path, dry_run=opts.dry_run):
+    # Only --since can start from nothing.
+    if _prepare_repo(run.repo_path, dry_run=opts.dry_run, creates=opts.since is not None):
         # The cost of a --full catch-up is planned from the copied index, which
         # a dry run does not make, so it is named rather than priced.
         then = (

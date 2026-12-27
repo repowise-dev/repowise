@@ -172,7 +172,7 @@ class TestSingleRepoTrigger:
             done.set()
 
         monkeypatch.setattr("repowise.cli.commands.update_cmd.command.run_update", fake_run_update)
-        monkeypatch.setattr(watch_cmd, "ensure_repowise_dir", lambda _p: None)
+        monkeypatch.setattr(watch_cmd, "require_index", lambda _p: None)
 
         started = threading.Event()
 

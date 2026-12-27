@@ -10,9 +10,9 @@ import click
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
-    ensure_repowise_dir,
     find_workspace_root,
     get_db_url_for_repo,
+    require_index,
     resolve_command_target,
     run_async,
 )
@@ -101,7 +101,7 @@ def claude_md_command(
 
     repo_path = target.repo_path
     assert repo_path is not None
-    ensure_repowise_dir(repo_path)
+    require_index(repo_path)
 
     try:
         content = run_async(_generate(repo_path, output_path, to_stdout))

@@ -196,6 +196,9 @@ from repowise.cli._helpers.paths import (
     get_repowise_dir as get_repowise_dir,
 )
 from repowise.cli._helpers.paths import (
+    require_index as require_index,
+)
+from repowise.cli._helpers.paths import (
     resolve_repo_path as resolve_repo_path,
 )
 from repowise.cli._helpers.paths import (

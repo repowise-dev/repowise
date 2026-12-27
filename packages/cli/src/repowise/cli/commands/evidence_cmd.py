@@ -29,9 +29,9 @@ from repowise.cli.commands._report_ingest import (
 )
 from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
-    ensure_repowise_dir,
     get_db_url_for_repo,
     reconcile_schema_best_effort,
+    require_index,
     resolve_command_target,
     run_async,
 )
@@ -359,7 +359,6 @@ def add_run(
     *workload* None takes the one an error file names (:func:`_file_workload`)."""
     named_environment = environment
     environment = environment or detect_environment()
-    ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
         raise with_reason(
@@ -509,6 +508,7 @@ async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
     """Open the index at *repo_path* and store the run (:func:`_store`)."""
     from repowise.core.persistence import create_engine, create_session_factory, get_session
 
+    require_index(repo_path)
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
     engine = create_engine(url)

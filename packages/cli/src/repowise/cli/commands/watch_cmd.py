@@ -12,7 +12,7 @@ import click
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
-    ensure_repowise_dir,
+    require_index,
     resolve_command_target,
     run_async,
 )
@@ -106,7 +106,7 @@ def _watch_single_repo(
     from repowise.cli.commands.update_cmd.command import run_update
     from repowise.core.update_lock import release_own_update_lock
 
-    ensure_repowise_dir(repo_path)
+    require_index(repo_path)
 
     changed_paths: set[str] = set()
     output_dirs: dict[Path, bool] = {}  # per debounce window, see _event_paths

@@ -365,7 +365,7 @@ tarball or folder is used.
 
 ### `repowise watch [PATH]`
 
-Watch for file changes and auto-update wiki pages. `Ctrl+C` stops.
+Watch for file changes and auto-update wiki pages. `Ctrl+C` stops. It needs an index: run `repowise init` first.
 
 ```bash
 repowise watch --debounce 5000           # 5s debounce
