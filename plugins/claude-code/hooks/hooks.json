@@ -58,7 +58,7 @@
             "type": "command",
             "command": "input=$(cat); size=; [ ${#input} -ge 4000 ] && size=big; case \"$size$input\" in big*|*\"git commit\"*|*\"git pull\"*|*\"git merge\"*|*\"git rebase\"*|*\"git cherry-pick\"*) if command -v repowise-augment >/dev/null 2>&1; then printf \"%s\" \"$input\" | repowise-augment; fi;; esac",
             "timeout": 10,
-            "statusMessage": "Checking for a decision to record..."
+            "statusMessage": "Checking the command result..."
           }
         ]
       }

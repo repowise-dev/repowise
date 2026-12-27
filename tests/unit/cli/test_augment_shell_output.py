@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -278,3 +279,80 @@ def test_the_payload_is_read_as_utf8_whatever_the_code_page(monkeypatch) -> None
     with pytest.raises(SystemExit):
         augment_hook.main()
     assert seen == ["café 中文"]
+
+
+def test_an_unreadable_switch_is_not_a_yes(repo, monkeypatch) -> None:
+    (repo / ".repowise" / "config.yaml").write_text(
+        "distill:\n  commands:\n    enabled: maybe\n", encoding="utf-8"
+    )
+    assert _fire(monkeypatch, repo) is None
+
+
+def test_one_repos_store_limits_do_not_prune_the_shared_home_store(
+    repo, monkeypatch, tmp_path
+) -> None:
+    home_store = default_store_path(Path.home())
+    store = OmissionStore(home_store)
+    other = store.put("another repo's output", source="cli:t", original_tokens=9, kept_tokens=1)
+    store.close()
+    limits = "  omission_store:\n    ttl_days: 0.0000001\n"
+    (repo / ".repowise" / "config.yaml").write_text(_ON + limits, encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    monkeypatch.setattr(
+        "repowise.cli.commands.augment_cmd.shell_output._find_repo_root", lambda _cwd: repo
+    )
+    assert _fire(monkeypatch, worktree) is not None
+    store = OmissionStore(home_store)
+    assert store.get(other) == "another repo's output"
+    store.close()
+
+
+def test_a_result_over_the_reply_limit_is_not_stored(repo, monkeypatch) -> None:
+    monkeypatch.setattr("repowise.cli.commands.augment_cmd.shell_output.MAX_OUTPUT_CHARS", 500)
+    assert _fire(monkeypatch, repo) is None
+    store = OmissionStore(default_store_path(repo))
+    assert store._conn.execute("SELECT count(*) FROM omissions").fetchone()[0] == 0
+    store.close()
+
+
+def test_a_locked_store_gives_the_original_back_quickly(repo, monkeypatch) -> None:
+    path = default_store_path(repo)
+    OmissionStore(path).close()
+    lock = sqlite3.connect(path, isolation_level=None)
+    lock.execute("BEGIN EXCLUSIVE")
+    try:
+        start = time.monotonic()
+        assert _fire(monkeypatch, repo) is None
+        assert time.monotonic() - start < 4
+    finally:
+        lock.close()
+
+
+def test_tail_of_an_indexed_source_file_stays(repo, monkeypatch) -> None:
+    noise = "\n".join(f"2026-12-01 10:00:{i % 60:02d} INFO heartbeat ok" for i in range(300))
+    assert _fire(monkeypatch, repo, "tail -n 400 app.py", _response(noise)) is not None
+    monkeypatch.setattr(
+        "repowise.core.distill.cat_target.locate_index", lambda path: ("db", Path(path).name)
+    )
+    monkeypatch.setattr(
+        "repowise.core.distill.cat_target.has_indexed_symbols", lambda _db, rel: rel == "app.py"
+    )
+    assert _fire(monkeypatch, repo, "tail -n 400 app.py", _response(noise)) is None
+    assert _fire(monkeypatch, repo, "cd src && tail -n 400 app.py", _response(noise)) is None
+    assert _fire(monkeypatch, repo, "tail -n 400 server.log", _response(noise)) is not None
+
+
+def test_a_twin_with_an_extra_notice_does_not_count_the_saving_again(repo, monkeypatch) -> None:
+    claims: set[tuple] = set()
+
+    def claim(*key: str) -> bool:
+        return key not in claims and not claims.add(key)
+
+    monkeypatch.setattr(command, "_claim_emission", claim)
+    for notice in ("stale index", None):
+        monkeypatch.setattr(command, "commit_capture_notice", lambda *_a, n=notice: n)
+        assert _fire(monkeypatch, repo) is not None
+    store = OmissionStore(default_store_path(repo))
+    assert store._conn.execute("SELECT count(*) FROM savings").fetchone()[0] == 1
+    store.close()

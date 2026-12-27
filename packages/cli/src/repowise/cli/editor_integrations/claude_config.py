@@ -453,9 +453,9 @@ _FAILURE_MATCHER = "Read|Edit|Write|Grep|Glob|NotebookEdit"
 
 #: The shell tools, as their own PostToolUse entry rather than widened into
 #: :data:`_AUGMENT_MATCHER`. Only the capture prompt and the stale-wiki check
-#: after a Git operation, and the shortening of a long output, need them, and the narrowing of the shared matcher is
-#: a measured decision this must not quietly reverse: 51% of hook invocations
-#: for 0.7% of emissions. That cost was a Python start on every shell call;
+#: after a Git operation, and the shortening of a long output, need them, and
+#: the narrowing of the shared matcher is a measured decision this must not
+#: quietly reverse: 51% of hook invocations for 0.7% of emissions. That cost was a Python start on every shell call;
 #: :data:`_CAPTURE_HOOK_COMMAND` gates in the shell instead, so a call that
 #: names none of the gated Git operations and prints little costs only the shell
 #: the host already spawns for the hook.
@@ -466,8 +466,8 @@ _FAILURE_MATCHER = "Read|Edit|Write|Grep|Glob|NotebookEdit"
 _CAPTURE_MATCHER = "Bash|PowerShell"
 
 #: The shell entry's filter: the payload is long enough to hold an output worth
-#: shortening (``shell_output.MIN_OUTPUT_CHARS``), or mentions one of the Git operations that
-#: can leave the index behind ``HEAD``, the same list the stale-wiki check
+#: shortening (``shell_output.MIN_OUTPUT_CHARS``), or mentions one of the Git
+#: operations that can leave the index behind ``HEAD``, the same list the stale-wiki check
 #: (``bash_staleness``) answers. The capture prompt answers only the commit
 #: and checks the command itself. A substring test over the whole payload,
 #: tool output included, so it is a cheap pre-filter rather than a parser: the
@@ -518,6 +518,8 @@ def _stop_hook_command() -> str:
     """:data:`_STOP_HOOK_COMMAND`, pinned to the running install when it can be."""
     return hook_shell_command(_AUGMENT, "exec {} --decision-stop")
 
+
+_CAPTURE_STATUS = "Checking the command result..."
 
 #: The gates earlier releases wrote: ``git commit`` alone, then the Git operations.
 _LEGACY_CAPTURE_GATES = (
@@ -604,6 +606,8 @@ def _refresh_hook_commands(hooks: dict, *, repin: bool) -> bool:
             fresh = want
         if fresh != cmd:
             hook["command"] = fresh
+            if fresh.startswith(_CAPTURE_GATE):
+                hook["statusMessage"] = _CAPTURE_STATUS
             changed = True
     return changed
 
@@ -658,7 +662,7 @@ def _capture_entry() -> dict:
                 "type": "command",
                 "command": _capture_hook_command(),
                 "timeout": 10,
-                "statusMessage": "Checking for a decision to record...",
+                "statusMessage": _CAPTURE_STATUS,
             }
         ],
     }

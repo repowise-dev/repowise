@@ -2,8 +2,8 @@
 
 Four surfaces replace a tool result instead of talking about it: the Read
 skeleton, the Grep flood digest, the re-read collapse and the shortened shell
-output. They differ only in
-what they build. Everything around that build is identical:
+output. They differ only in what they build. Everything around that build is
+identical:
 
 1. **Can this harness honour a replacement at all**, protocol *and* installed
    build (:func:`can_replace`).

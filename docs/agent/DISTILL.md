@@ -127,6 +127,11 @@ repowise hook rewrite status
 repowise hook rewrite uninstall    # removes only the repowise entries
 ```
 
+`uninstall` stops the rewrite in every repo and switches this repo off. Another
+repo that said yes still shortens output [after the command
+ran](#4-shortening-after-the-command-ran-claude-code) until you run
+`repowise config set distill.commands.enabled false` there.
+
 The hook covers both Claude Code shell tools, Bash and (on Windows) PowerShell.
 
 **Codex.** `repowise agents add --target=codex` adds an entry to
@@ -225,7 +230,7 @@ more. These stay as they are:
 | Over about 30,000 characters | Claude Code already shows a short preview and the path of the full file |
 | Two or more commands that print (`git log && git status`) | One filter could drop what the other command said |
 | Anything run through `repowise`, or already carrying a marker | It is not shortened twice |
-| A `cat` of a source file, images, background and interrupted commands | They are not noisy text output |
+| A `cat` or `tail` of a source file, images, background and interrupted commands | They are not noisy text output |
 
 A failing test run is therefore shortened only by the rewrite hook or by
 `repowise distill`. To have that in `auto` mode, allow the command (for example

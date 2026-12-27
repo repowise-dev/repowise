@@ -27,8 +27,8 @@ class HookResult(NamedTuple):
     two-field response is assembled in exactly one place.
 
     ``replacement`` is ``str | dict`` because Claude Code validates it against
-    the *replaced tool's own* output schema, not a common one: ``Bash`` takes a
-    string, ``Read`` takes ``{"type", "file": {...}}``. Handing Read a string
+    the *replaced tool's own* output schema, not a common one: ``Bash`` takes
+    ``{"stdout", "stderr", ...}``, ``Read`` takes ``{"type", "file": {...}}``. Handing Read a string
     is rejected with ``does not match Read's output shape`` and the original
     output is used — see :func:`read_skeleton.as_read_output`.
 

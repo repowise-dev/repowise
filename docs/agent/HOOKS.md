@@ -40,7 +40,7 @@ The exact settings entries, matchers and limits are in the
 | **Coverage re-ingest** (opt-in) | Claude Code | `hooks.coverage_reingest: true` | shell commands | Re-reads a fresh full-suite coverage report in the background |
 | **Health gate** (opt-in) | Claude Code | `repowise hook health-gate install` | `git commit` / `git push` | Blocks the command when `repowise health check` fails ([details](../start/CI.md#before-an-agent-commits-or-pushes)) |
 | **Command rewrite (distill)** | Claude Code | `repowise init`, or the plugin | shell commands | Rewrites noisy commands to `repowise distill <cmd>` |
-| **Shorter output (distill)** | Claude Code | `repowise init`, or the plugin | a shell command that printed 4,000 characters or more | Shortens the output after the command ran |
+| **Shorter output (distill)** | Claude Code | `repowise init`, or the plugin | a shell command that printed 4,000 characters or more | Shortens the output after the command ran, in a repo that said yes to the `init` question |
 | **Command rewrite (distill)** | Codex, Cursor | `repowise agents add --target=codex` or `--target=cursor`, or `repowise hook rewrite install` | shell commands | The same, for commands that need no approval |
 | **Codex context and staleness** | Codex | `repowise init --codex` | session start, edits, shell | Reminds Codex to use the MCP tools and flags stale context after git operations |
 
@@ -222,8 +222,8 @@ builds and installs ask. Codex and Cursor get only the rewrites that need no
 approval. Details:
 [DISTILL.md](DISTILL.md#3-the-command-rewrite-hook-claude-code--codex).
 
-On Claude Code, a command the rewrite leaves alone, as in `auto` mode, still gets
-a shorter output: the `Bash|PowerShell` PostToolUse entry replaces a long result
+On Claude Code, in a repo that said yes to the `repowise init` question, a command
+the rewrite leaves alone, as in `auto` mode, can still get a shorter output: the `Bash|PowerShell` PostToolUse entry replaces a long result
 after the command ran. The command is not touched and nothing asks. Failed
 commands keep their full output. Details:
 [DISTILL.md](DISTILL.md#4-shortening-after-the-command-ran-claude-code).

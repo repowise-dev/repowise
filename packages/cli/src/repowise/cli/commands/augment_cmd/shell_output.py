@@ -19,18 +19,19 @@ Left alone:
 * anything that went through repowise already;
 * commands where more than one part prints. A filter reads one command's
   output, and could drop what the other one said;
-* ``cat`` of a source file: the rewrite hook lets a repeat of it through raw on
-  purpose, and the agent asked for the file.
+* ``cat`` or ``tail`` of a source file: the agent asked for the file, and the
+  rewrite hook lets a repeat of a ``cat`` through raw on purpose.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._shared import MAX_OUTPUT_CHARS, HookResult, _find_repo_root
+from ._shared import MAX_OUTPUT_CHARS, HookResult, _find_repo_root, sqlite_wait_s
 from .replacement import Offer, can_replace, offer
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -52,6 +53,10 @@ _LEAVE_ALONE = (
     "timedOutAfterMs",
     "hiddenRunFailure",
 )
+
+#: Longest wait for a locked omission store. The agent waits with it, and the
+#: original output is the answer when it runs out.
+_STORE_WAIT_S = 1.0
 
 #: ``repowise`` as the command itself, or ``repowise distill``/``expand`` anywhere
 #: (behind ``env``, ``uv run``, a full path). A folder of that name does not match.
@@ -76,7 +81,7 @@ def shorten_shell_output(
             return HookResult()
         if not can_replace(adapter):
             return HookResult()
-        family = _single_family(command, tool_name)
+        family = _single_family(command, tool_name, cwd)
         repo_path = _find_repo_root(Path(cwd)) if family and cwd else None
         settings = _settings(repo_path, family) if repo_path is not None else None
         if settings is None:
@@ -118,7 +123,7 @@ def _fills_host_window(stdout: str, cap: int) -> bool:
     return len(stdout) >= (min(int(configured), cap) if configured.isdecimal() else cap)
 
 
-def _single_family(command: str, tool_name: str) -> str | None:
+def _single_family(command: str, tool_name: str, cwd: str) -> str | None:
     """The distill family of *command* when only that one part of it prints.
 
     The rewrite hook's own table and shape rules, so both surfaces agree on
@@ -139,7 +144,28 @@ def _single_family(command: str, tool_name: str) -> str | None:
         return None
     if powershell and printing[0][0].lower() in rewrite_hook._PS_ALIAS_TOKENS:
         return None
+    if family == "logs" and _tails_source(printing[0], segments, cwd):
+        return None
     return family
+
+
+def _tails_source(words: list[str], segments: list[tuple[list[str], bool]], cwd: str) -> bool:
+    """Whether *words* is a ``tail`` of a file the index holds symbols for."""
+    if words[0] != "tail":
+        return False
+    from repowise.core.distill.cat_target import (
+        has_indexed_symbols,
+        locate_index,
+        resolve_cat_path,
+    )
+
+    folder = next((w[1] for w, _piped in segments if w[:1] == ["cd"] and len(w) == 2), ".")
+    for word in words[1:]:
+        path = resolve_cat_path(f"cd {shlex.quote(folder)} && cat {shlex.quote(word)}", cwd)
+        located = locate_index(path) if path else None
+        if located is not None and has_indexed_symbols(*located):
+            return True
+    return False
 
 
 def _settings(
@@ -148,16 +174,17 @@ def _settings(
     """``(disabled filters, store limits)``, or None when this repo has it off.
 
     On only where the hooks question was answered yes, which writes
-    ``distill.commands.enabled: true``: a missing key is no answer, and nothing
-    that replaces a tool result runs without one.
+    ``distill.commands.enabled: true``: a missing or unreadable value is no
+    answer, and nothing that replaces a tool result runs without one.
     """
     from repowise.cli import rewrite_hook
     from repowise.core.distill.config import omission_store_settings
+    from repowise.core.settings.model import flag
 
     config_path = str(repo_path / ".repowise" / "config.yaml")
     distill = rewrite_hook._read_distill_block(config_path) or {}
     commands = distill.get("commands")
-    if not isinstance(commands, dict) or commands.get("enabled") is None:
+    if not isinstance(commands, dict) or not flag(commands.get("enabled"), False):
         return None
     enabled, _permission, families = rewrite_hook._read_commands_config(config_path)
     if not enabled or families.get(family) in rewrite_hook._OFF_VALUES:
@@ -176,6 +203,7 @@ def _build(
     limits: tuple[float, float],
 ) -> Offer | None:
     from repowise.cli._helpers.paths import find_repowise_repo_root
+    from repowise.core.distill.config import omission_store_settings
     from repowise.core.distill.engine import HOST_OUTPUT_CAP_CHARS, distill_output
     from repowise.core.distill.store import OmissionStore, default_store_path
 
@@ -183,10 +211,16 @@ def _build(
         return None
 
     # Where `repowise expand` run from *cwd* looks, which in a worktree that
-    # borrows its main checkout's index is not that checkout's store.
-    store_root = find_repowise_repo_root(Path(cwd)) or Path.home()
-    ttl_days, max_mb = limits
-    store = OmissionStore(default_store_path(store_root), ttl_days=ttl_days, max_mb=max_mb)
+    # borrows its main checkout's index is not that checkout's store. The home
+    # store is shared, so one repo's limits must not prune it.
+    store_root = find_repowise_repo_root(Path(cwd))
+    ttl_days, max_mb = limits if store_root else omission_store_settings(None)
+    store = OmissionStore(
+        default_store_path(store_root or Path.home()),
+        ttl_days=ttl_days,
+        max_mb=max_mb,
+        busy_timeout_ms=int(sqlite_wait_s(_STORE_WAIT_S) * 1000),
+    )
     try:
         result = distill_output(
             stdout,
@@ -195,10 +229,11 @@ def _build(
             store=store,
             disabled_filters=disabled,
             record=False,
+            max_chars=MAX_OUTPUT_CHARS,
         )
     finally:
         store.close()
-    if not result.distilled or len(result.text) > MAX_OUTPUT_CHARS:
+    if not result.distilled:
         return None
     return Offer(
         key=command,

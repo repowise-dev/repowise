@@ -67,6 +67,9 @@ MIN_SAVED_TOKENS = 40
 #: versus recovered from a transcript.
 HOST_OUTPUT_CAP_CHARS = 30_000
 
+#: More than any marker line takes, for a caller's ``max_chars``.
+_MARKER_ROOM_CHARS = 200
+
 
 @dataclass(frozen=True)
 class DistillResult:
@@ -202,13 +205,15 @@ def distill_output(
     store_start: Path | None = None,
     disabled_filters: tuple[str, ...] = (),
     record: bool = True,
+    max_chars: int | None = None,
 ) -> DistillResult:
     """Distill *output*, falling back to the raw text on any failure.
 
     When *store* is None one is opened at the default sidecar location for
     *store_start* (default: cwd) and closed before returning. *record* off
     leaves the savings ledger to a caller that does not know yet whether the
-    agent will receive the text.
+    agent will receive the text. A result longer than *max_chars*, marker
+    included, stays raw and is not stored.
     """
     stored_tokens = estimate_tokens(output)
     # The saving is what the agent would otherwise have *received*, which is
@@ -244,6 +249,9 @@ def distill_output(
         if len(text) == len(output):
             return raw
         kept = text  # every line, only without its colours
+
+    if max_chars is not None and len(kept) + _MARKER_ROOM_CHARS > max_chars:
+        return raw
 
     kept_tokens = estimate_tokens(kept)
     omitted_lines = max(0, len(output.splitlines()) - len(kept.splitlines()))

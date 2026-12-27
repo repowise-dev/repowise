@@ -23,8 +23,8 @@ _PERMISSION_PARSER = "repowise.core.distill.config:parse_permission"
 _DESCRIPTIONS: dict[str, str] = {
     "enabled": "Master switch for distill in this repo.",
     "commands.enabled": "Let the agent hooks shorten noisy shell output: "
-    "rewrite a command through repowise distill and, when set to true, shorten a long "
-    "output after the command ran.",
+    "rewrite a command through repowise distill (on by default) and shorten a long output "
+    "after the command ran (only once this is written as true).",
     "commands.permission": "How a rewrite is approved: unset follows your Claude Code "
     "rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this "
     "file arrives with every clone.",

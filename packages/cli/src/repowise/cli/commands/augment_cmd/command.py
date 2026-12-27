@@ -305,7 +305,11 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         session_id=session_id,
     )
     wrote = bool(result) and _emit_response(event, result, session_id)
-    # A racing twin of this hook that claimed the emission writes its own row.
+    # A twin of this hook that claimed the emission writes its own row. One that
+    # also had a notice to add is another emission of the same replacement.
+    if wrote and isinstance(result.replacement, dict):
+        mark = json.dumps(result.replacement, sort_keys=True)
+        wrote = _claim_emission("saving", f"{session_id}\x00{mark}")
     if result.on_emitted is not None and (wrote or not result):
         # Post-response bookkeeping, for the same reason _count_run is below:
         # the agent must not wait on accounting.
@@ -364,8 +368,8 @@ def _emit_response(
     skeleton.
 
     ``updatedToolOutput`` is typed by the tool being replaced, so it is
-    whatever the handler built (a string for Bash-shaped output, an object for
-    Read's) and is written through unchanged. Claude Code validates it and
+    whatever the handler built (an object for Read and Bash, a string for some
+    other tools) and is written through unchanged. Claude Code validates it and
     falls back to the original output on a mismatch, so getting the shape
     wrong fails *quietly* from the agent's side — the row still says served.
 
