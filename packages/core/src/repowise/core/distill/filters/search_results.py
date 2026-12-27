@@ -1,6 +1,7 @@
 """Grouped-by-file compaction of search results (grep, rg, git grep).
 
-A 400-line match flood becomes one block per file: match count plus the
+Up to ``_ALL_MATCHES`` matches are all shown, each path printed once. A larger
+flood becomes one block per file: match count plus the
 first and last matching lines as anchors. Files are ordered by match count;
 relevance ranking against the index (PageRank) is the *caller's* job — the
 augment hook reorders the same groups when a graph is available, this
@@ -18,15 +19,19 @@ import re
 from collections import OrderedDict
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter
+from repowise.core.distill.filters.base import OutputFilter, is_error_line, spans
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
     r"^(rg\b|grep\b|egrep\b|fgrep\b|git(?:\.exe)? grep\b|findstr\b|select-string\b|sls\b)"
 )
 
-# path:line:content — tolerates a Windows drive prefix in the path.
-_MATCH_LINE_RE = re.compile(r"^(?P<path>(?:[A-Za-z]:)?[^:\n]+?):(?P<line>\d+)[:-](?P<text>.*)$")
+# path:line:content — tolerates a Windows drive prefix in the path. A log line
+# that starts with a time, or a headed `12:34: text`, is not in a file named "12".
+_MATCH_LINE_RE = re.compile(
+    r"^(?!\d+:|\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d)"
+    r"(?P<path>(?:[A-Za-z]:)?[^:\n]+?):(?P<line>\d+)[:-](?P<text>.*)$"
+)
 
 # rg "heading" layout: a bare path line followed by `LINE:content` lines.
 _HEADED_MATCH_RE = re.compile(r"^(?P<line>\d+)[:-](?P<text>.*)$")
@@ -35,6 +40,12 @@ _BARE_PATH_RE = re.compile(r"^(?:[A-Za-z]:)?[\w./\\@~-]+$")
 _MAX_FILES = 15
 _ANCHORS_PER_FILE = 2
 _MAX_TEXT_CHARS = 160
+
+#: Up to this many matches none is dropped: a rename or an audit needs every
+#: place, and a sample of them forces a second search.
+_ALL_MATCHES = 200
+#: Cut for one match line there (minified files); the cut is marked.
+_MAX_FULL_TEXT_CHARS = 500
 
 
 @filter_registry.register
@@ -50,14 +61,63 @@ class SearchResultsFilter(OutputFilter):
         lines = [ln for ln in output.splitlines() if ln.strip()]
         if len(lines) < self.min_lines:
             return False
+        # Compiler errors have the same `path:line:` shape, and must not be sampled.
+        if sum(map(is_error_line, lines)) / len(lines) > 0.5:
+            return False
         matchish = sum(1 for ln in lines if _MATCH_LINE_RE.match(ln))
         return matchish / len(lines) > 0.7
+
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        # Two searches in a chain look like one: only a run whose matches all
+        # stay visible is safe to claim there.
+        return [
+            (start, end)
+            for start, end in spans(_match_lines(lines))
+            if alone or end - start <= _ALL_MATCHES
+        ]
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         groups = group_search_matches(output)
         if groups is None:
             raise ValueError("not recognizable search output")
+        if sum(len(matches) for matches in groups.values()) <= _ALL_MATCHES:
+            return _render_all_matches(groups)
         return render_search_digest(groups)
+
+
+def _match_lines(lines: list[str]) -> list[bool]:
+    """Which *lines* are matches, or the file headings and gaps between them."""
+    owned = [False] * len(lines)
+    heading = False  # inside rg's headed layout
+    for i, line in enumerate(lines):
+        if _MATCH_LINE_RE.match(line):
+            owned[i], heading = True, False
+        elif _HEADED_MATCH_RE.match(line):
+            # A bare word is a heading only when a match follows it.
+            if not heading and i and _is_heading(lines[i - 1]):
+                owned[i - 1] = heading = True
+            owned[i] = heading
+        else:
+            owned[i] = heading and not line.strip()
+            heading = False
+    return owned
+
+
+def _is_heading(line: str) -> bool:
+    stripped = line.strip()
+    return bool(_BARE_PATH_RE.match(stripped)) and any(ch in stripped for ch in "/\\.")
+
+
+def _render_all_matches(groups: OrderedDict[str, list[tuple[int, str]]]) -> str:
+    """Every match, with each path printed once."""
+    out = [f"{sum(map(len, groups.values()))} matches in {len(groups)} files:"]
+    for path, matches in groups.items():
+        out.append(f"  {path}  ({len(matches)} matches)")
+        for line_no, text in matches:
+            hidden = len(text) - _MAX_FULL_TEXT_CHARS
+            cut = f" ... ({hidden} more characters)" if hidden > 0 else ""
+            out.append(f"    L{line_no}: {text[:_MAX_FULL_TEXT_CHARS].rstrip()}{cut}")
+    return "\n".join(out)
 
 
 def group_search_matches(output: str) -> OrderedDict[str, list[tuple[int, str]]] | None:
@@ -91,7 +151,7 @@ def group_search_matches(output: str) -> OrderedDict[str, list[tuple[int, str]]]
             )
             parsed += 1
             continue
-        if _BARE_PATH_RE.match(ln.strip()) and ("/" in ln or "\\" in ln or "." in ln):
+        if _is_heading(ln):
             current_head = ln.strip()
             parsed += 1
             continue

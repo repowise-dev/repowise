@@ -36,6 +36,16 @@ _ENTRY_RE = re.compile(
     r"(?P<path>\S.*)$"
 )
 
+# Everything else the rendering restates: the upstream line, hints, the closing
+# sentence and blank lines.
+_REPORT_LINE_RE = re.compile(
+    r"^(?:Your branch (?:is ahead of|is behind|is up to date with|and '\S+' have diverged)"
+    r"|and have \d+ and \d+ different commits"
+    r"|You have unmerged paths\.$"
+    r"|(?:nothing|no changes) (?:added )?to commit\b"
+    r"|  \((?:use|fix|commit|all conflicts) .*\)$|\s*$)"
+)
+
 _CODES = {
     "modified": "M",
     "new file": "A",
@@ -68,6 +78,21 @@ class GitStatusFilter(OutputFilter):
             "git add" in output or "working tree clean" in output
         )
 
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        runs: list[tuple[int, int]] = []
+        start: int | None = None
+        section = False
+        for i, line in enumerate([*lines, None]):
+            opens = line is not None and bool(_BRANCH_RE.match(line) or _DETACHED_RE.match(line))
+            if start is not None and (opens or line is None or not _is_status_line(line, section)):
+                runs.append((start, i))
+                start = None
+            if opens:
+                start, section = i, False
+            elif line is not None:
+                section = line in _SECTIONS or (section and bool(line.strip()))
+        return runs
+
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         branch_line = _render_branch_line(output)
         entries, counts = _parse_entries(output)
@@ -85,6 +110,17 @@ class GitStatusFilter(OutputFilter):
         if totals:
             lines.append(f"({totals})")
         return "\n".join(lines)
+
+
+def _is_status_line(line: str, in_section: bool) -> bool:
+    """Whether *line* belongs to the status report that is open.
+
+    A state this filter does not render (a rebase, a gone upstream) does not,
+    so it ends the claimed run and is printed as it is.
+    """
+    if line in _SECTIONS or (in_section and _ENTRY_RE.match(line)):
+        return True
+    return bool(_REPORT_LINE_RE.match(line))
 
 
 def _render_branch_line(output: str) -> str | None:

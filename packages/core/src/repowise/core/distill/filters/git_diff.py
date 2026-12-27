@@ -16,7 +16,7 @@ import fnmatch
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, is_error_line
+from repowise.core.distill.filters.base import OutputFilter, is_error_line, spans
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(r"^git(?:\.exe)? (?:diff|show)\b")
@@ -29,8 +29,13 @@ _FILE_HEADER_RE = re.compile(r"^diff --git a/(?P<a>.+?) b/(?P<b>.+)$")
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+\d+(?:,(?P<new>\d+))? @@")
 # File header lines the `diff --git` line already states.
 _REDUNDANT_HEADER_RE = re.compile(r"^(?:index [0-9a-f]+\.\.[0-9a-f]+|--- a/|\+\+\+ b/)")
+# Every line git prints between a file's `diff --git` line and its first hunk.
+_FILE_DETAIL_RE = re.compile(
+    r"^(?:diff --git |index |--- |\+\+\+ |(?:old|new|new file|deleted file) mode |"
+    r"(?:dis)?similarity index |(?:rename|copy) (?:from|to) |Binary files )"
+)
 # Diffstat row: " <path> | <count> +++---" or " <path> | Bin 120 -> 240 bytes".
-_STAT_LINE_RE = re.compile(r"^ (?P<path>.+?) +\| +(?:(?P<count>\d+)|Bin\b.*?)(?: +[+-]+)?\s*$")
+_STAT_LINE_RE = re.compile(r"^ (?P<path>[^|]*\S) +\| +(?:(?P<count>\d+)(?: +[+-]+)?\s*$|Bin\b)")
 # Trailing roll-up: " 494 files changed, 30000 insertions(+), 12000 deletions(-)"
 _STAT_SUMMARY_RE = re.compile(
     r"^\s*\d+ files? changed(?:, \d+ insertions?\(\+\))?(?:, \d+ deletions?\(-\))?\s*$"
@@ -87,6 +92,10 @@ class GitDiffFilter(OutputFilter):
         head = output.splitlines()[:5]
         return any(_FILE_HEADER_RE.match(ln) for ln in head)
 
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        # The rendering itself keeps every line outside a file's hunks.
+        return [(0, len(lines))]
+
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         if len(output) < MIN_OUTPUT_CHARS:
             raise ValueError("small diff passes through")
@@ -127,6 +136,14 @@ class GitDiffStatFilter(OutputFilter):
         if not lines or any(_FILE_HEADER_RE.match(ln) for ln in lines[:5]):
             return False
         return bool(_STAT_SUMMARY_RE.match(lines[-1])) and bool(_STAT_LINE_RE.match(lines[0]))
+
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        # Rows are only certain once the roll-up line git ends them with follows.
+        return [
+            (start, end + 1)
+            for start, end in spans(bool(_STAT_LINE_RE.match(ln)) for ln in lines)
+            if end < len(lines) and _STAT_SUMMARY_RE.match(lines[end])
+        ]
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         all_lines = output.splitlines()
@@ -241,7 +258,9 @@ def _place(block: _FileBlock, cursor: _HunkCursor, line: str) -> None:
         block.added += 1
     elif kind == "removed":
         block.deleted += 1
-    elif kind == "outside" and cursor.seen and not line.startswith("\\"):
+    elif kind == "outside" and not (
+        line.startswith("\\") if cursor.seen else _FILE_DETAIL_RE.match(line)
+    ):
         block.tail.append(line)
         return
     block.lines.append(line)

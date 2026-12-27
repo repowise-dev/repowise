@@ -14,8 +14,15 @@ repowise saved                    # tokens and dollars saved so far
 
 **Guarantees** (enforced by the engine and asserted by tests):
 
-- **Errors survive.** Every line classified as an error or failure in the raw
-  output appears in the distilled rendering.
+- **Failures keep their reason.** In test, build, lint, install and plan output,
+  every line that reads as an error is shown: `error`, `failed`, `panic`, names
+  such as `KeyError` or `NullPointerException`, and pytest's `E` lines. Test and
+  build output also keeps where it happened (`file:line`, `--> file:line`). Two
+  limits: a Go test shows at most 20 error lines from its middle, and a log
+  collapses repeats of one message to a count.
+- **Other commands' lines survive.** A filter shortens only the lines it knows are
+  its own command's. In a chain (`&&`, `;`, `||`, a new line) everything else is
+  printed as it is, and when the parts cannot be told apart the output stays raw.
 - **Reversible.** Raw output is stored before any marker is printed, and
   `repowise expand <ref>` returns it byte-for-byte.
 - **Fallback to raw.** A filter error, a storage failure or a rendering that is
@@ -36,20 +43,21 @@ graph centrality and hotspots to choose better what to keep.
 
 Runs the command (shell semantics preserved), captures stdout and stderr, picks
 a filter by command shape and then by content, and prints the compact
-rendering. These filters ship:
+rendering. Colour codes are removed first (`expand` still returns them). These
+filters ship:
 
 | Filter | Commands | What it keeps |
 |---|---|---|
-| `test_output` | pytest, jest, vitest, cargo test, go test | failures, assertion details and the summary. Runs of passes collapse |
-| `build_output` | npm/tsc/cargo/go builds | errors and warnings grouped, without progress and boilerplate |
+| `test_output` | pytest, jest, vitest, cargo test, go test | failures, assertion details, locations and the summary, with each failure capped on its own. Runs of passes collapse |
+| `build_output` | npm/tsc/cargo/go builds | errors with the lines that explain them, warnings and locations, without progress and boilerplate |
 | `lint_output` | eslint/biome, ruff/flake8/mypy, clippy, golangci-lint | errors verbatim, warnings grouped by rule id with counts and file:line anchors, fixable totals |
 | `install_output` | pip, uv, poetry, npm/pnpm/yarn install, cargo install, brew, bundle, composer | what changed and the final summary. An all-satisfied run collapses to `install: ok (no changes)` |
 | `infra_plan` | `terraform`/`tofu plan`, `helm diff`, `helm upgrade --dry-run` | the plan summary and the resources that change. A no-op collapses to `plan: no changes` |
 | `git_status` | `git status` | porcelain-style compact status |
-| `git_log` | `git log` | recent subjects and counts |
+| `git_log` | `git log` | recent subjects, authors and counts. A log with `--stat`, `--name-only`, `--name-status`, `--graph` or its own `--format` is left alone |
 | `git_diff` | `git diff`/`show`, `git log -p`, `gh pr diff` | every changed line and hunk header. Unchanged context, lockfiles and generated files fold to one line each. A very large diff keeps hunks for the most-changed files and lists the rest with counts (`--stat` output has its own `git_diff_stat` filter) |
-| `search_results` | grep / rg floods | digest grouped by file, with per-file counts and anchors |
-| `file_listing` | ls / tree / find | grouped tree rendering |
+| `search_results` | grep / rg floods | every match, grouped by file, up to 200. Above that, per-file counts with the first and last match |
+| `file_listing` | ls / find | every name, grouped by directory, up to 200 entries. Above that, a sample per directory |
 | `file_read` | `cat <file>` of an indexed source file of 300+ lines and 5 KB+, unchanged since the last index | the file's outline (every indexed symbol with its line range) and its first lines, under 4 KB. The same `cat` again right after runs raw |
 | `logs` | anything log-shaped | template collapse with counts (timestamps and ids normalized) |
 
@@ -323,7 +331,7 @@ removed. Content outside the markers is never touched.
 |---|---:|
 | `npm ci` (1,344 packages) | **99.5%** |
 | `git diff` (30 commits of history) | **86%** |
-| `pytest -q` (11 failures) | **61%**, all 11 `FAILED` lines kept |
+| `pytest -q` (6 failures, 1 error) | **41%**, with every exception and its location |
 
 One run per command, with tokens estimated as characters divided by four. Output
 that is already small passes through untouched. More commands: [How we measured](../BENCHMARKS_METHODS.md#method-distill).

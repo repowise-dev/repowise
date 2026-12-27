@@ -12,7 +12,7 @@ content-sniff tie-breaks are deterministic.
 
 ## The errors-first invariant is enforced by the engine
 
-No field can drop a line that `is_error_line` classifies as a failure. The
+No field can drop a line that `is_failure_line` classifies as a failure. The
 applier re-keeps any error line a `strip`/`keep`/cap would have removed, skips
 `replace`/`truncate` on error lines, and only fires a `match_output`
 short-circuit when the whole output is error-free. A filter author cannot
@@ -37,7 +37,6 @@ Filter fields (all optional except a `match_*`):
 | `min_lines` | int | Outputs shorter than this are never distilled (default 8). |
 | `match_command` | regex | Route when the normalized command matches. |
 | `match_content` | regex | Route by content when the command is unknown (surfaces that see only bytes). |
-| `strip_ansi` | bool | Strip ANSI escapes before filtering. |
 | `strip_lines_matching` | list[regex] | Drop matching lines (block-list mode). |
 | `keep_lines_matching` | list[regex] | Keep only matching lines (allow-list mode; wins over `strip`). |
 | `replace` | list[{pattern, replacement}] | Regex substitutions on surviving non-error lines. |

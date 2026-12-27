@@ -10,7 +10,7 @@ import re
 from collections import OrderedDict
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter
+from repowise.core.distill.filters.base import OutputFilter, spans
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(r"^(ls\b|dir\b|tree\b|find\b|fd\b|get-childitem\b|gci\b|git ls-files\b)")
@@ -21,8 +21,12 @@ _COMMAND_RE = re.compile(r"^(ls\b|dir\b|tree\b|find\b|fd\b|get-childitem\b|gci\b
 # wholesale because of the colon.
 _PATH_LINE_RE = re.compile(r"^(?:[A-Za-z]:[\\/])?[\w.@~-]+(?:[\\/][\w.@\[\]-]+)*[\\/]?$")
 
-# ls -l style: permission bits then columns ending in the name.
-_LS_LONG_RE = re.compile(r"^[-dlbcps][-rwxsStT]{9}[\s+@]")
+# ls -l style: mode, links, owner, group, size, "Dec 27 10:12", then the name.
+# Another column order (ISO dates, a device's major and minor) is not claimed.
+_LS_LONG_RE = re.compile(
+    r"^(?P<mode>[-dlbcps][-rwxsStT]{9})[+@.]?\s+\d+\s+\S+\s+\S+\s+(?P<size>[\d.,]+[A-Za-z]?)\s+"
+    r"[A-Za-z]{3,}\.?\s+\d{1,2}\s+[\d:]{4,5}\s(?P<name>.+)$"
+)
 
 _EXAMPLES_PER_DIR = 4
 _MAX_DIRS = 60
@@ -52,6 +56,14 @@ class FileListingFilter(OutputFilter):
             return False
         pathish = sum(1 for ln in lines if _PATH_LINE_RE.match(ln.strip()))
         return pathish / len(lines) > 0.8
+
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        # A word on its own looks like a file name, so in a chain only a run
+        # that keeps every name is claimed.
+        runs = spans(bool(_LS_LONG_RE.match(ln)) for ln in lines) or spans(
+            bool(_PATH_LINE_RE.match(ln.strip())) for ln in lines
+        )
+        return [(a, b) for a, b in runs if alone or b - a <= _LOSSLESS_ENTRIES]
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         lines = [ln for ln in output.splitlines() if ln.strip()]
@@ -88,14 +100,9 @@ def _distill_paths(paths: list[str]) -> str:
 def _distill_ls_long(lines: list[str]) -> str:
     entries: list[str] = []
     for ln in lines:
-        if not _LS_LONG_RE.match(ln):
-            continue
-        fields = ln.split()
-        if len(fields) < 9:
-            continue
-        name = " ".join(fields[8:])
-        suffix = "/" if ln.startswith("d") else ""
-        entries.append(f"{name}{suffix}  ({fields[4]})")
+        if m := _LS_LONG_RE.match(ln):
+            suffix = "/" if ln.startswith("d") else ""
+            entries.append(f"{m['name']}{suffix}  ({m['size']})")
     if not entries:
         raise ValueError("not ls -l output")
     keep = len(entries) if len(entries) <= _LOSSLESS_ENTRIES else _MAX_FLAT_ENTRIES

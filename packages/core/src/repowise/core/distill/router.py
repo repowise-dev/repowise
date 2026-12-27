@@ -96,6 +96,39 @@ _CD_PREFIX_RE = re.compile(
 )
 
 
+_QUOTED_OR_ESCAPED_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|[\\^].""", re.DOTALL)
+# A lone `&` backgrounds a command (in cmd.exe it runs the next one); `2>&1`,
+# `&>` and `|&` are redirections.
+_SEPARATOR_RE = re.compile(r"&&|\|\||;|\n|(?<![<>|&])&(?![>&])")
+# Commands that print nothing of their own.
+_SILENT_RE = re.compile(
+    r"^(?:(?:cd|export|set|unset|sleep|true|false|exit|:)(?=\s|$)|\w+=\S*$"
+    r"|(?:source|\.)\s+\S*activate\S*$)"
+)
+# A command line handed to another shell: its separators sit inside quotes.
+_NESTED_SHELL_RE = re.compile(
+    r"\b(?:ba|da|z|k)?sh(?:\.exe)?\"?\s+-|\bcmd(?:\.exe)?\"?\s+/[ck]\b"
+    r"|\b(?:powershell|pwsh|ssh|wsl|eval)\b",
+    re.IGNORECASE,
+)
+
+
+def runs_several_commands(command: str) -> bool:
+    """True when more than one part of *command* may have printed the output.
+
+    Errs towards True (a loop, a here-document): the cost is a longer output,
+    where a wrong False can hide what the other command printed.
+    """
+    text = command.strip()
+    if _NESTED_SHELL_RE.search(text):
+        text = text.replace('"', " ").replace("'", " ")
+    else:
+        # `^"` is a quote rendered for cmd.exe, not an escaped character.
+        text = _QUOTED_OR_ESCAPED_RE.sub("_", text.replace('^"', '"'))
+    parts = (part.strip(" \t\r(){}") for part in _SEPARATOR_RE.split(text))
+    return sum(1 for part in parts if part and not _SILENT_RE.match(part)) > 1
+
+
 def _by_command(command: str, candidates: list[OutputFilter]) -> OutputFilter | None:
     normalized = normalize_command(command) if command else ""
     while normalized:
