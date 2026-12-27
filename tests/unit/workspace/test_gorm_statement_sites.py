@@ -278,3 +278,58 @@ def test_a_range_variable_drops_an_earlier_type_of_the_same_name() -> None:
     }
     # `u` is a range variable of Order here, not the earlier User: no users row.
     assert _sites(files) == []
+
+
+def test_a_table_override_gives_no_model_site() -> None:
+    # `Table("name")` replaces the table the model names, so the model's table
+    # is not the one the statement reaches.
+    files = {
+        "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
+        "store/q.go": (
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
+            "func L(db *gorm.DB) {\n"
+            '\tdb.Table("audit_trail").Find(&[]models.User{})\n'
+            '\tdb.Model(&models.User{}).Table("audit_trail").Update("name", 1)\n'
+            '\tq := db.Table("audit_trail")\n'
+            "\tq.Find(&[]models.User{})\n"
+            "}\n"
+        ),
+    }
+    assert _sites(files) == []
+
+
+def test_a_non_gorm_receiver_gives_no_site() -> None:
+    # `cache.Save(...)` is not a GORM statement even though its argument is a model.
+    files = {
+        "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
+        "store/q.go": (
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
+            "type Cache struct{}\n\n"
+            "func (Cache) Save(u models.User) error { return nil }\n\n"
+            "func L(db *gorm.DB, cache Cache) {\n"
+            "\tuser := models.User{}\n"
+            "\tcache.Save(user)\n"
+            "\tdb.Save(&user)\n"
+            "}\n"
+        ),
+    }
+    assert _sites(files) == [("update", "users", 15)]
+
+
+def test_a_gorm_module_with_no_sites_still_records_what_it_read(tmp_path: Path) -> None:
+    (tmp_path / "go.mod").write_text(GO_MOD)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/user.go").write_text("package models\n\ntype User struct{ ID uint }\n")
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store/q.go").write_text("package store\n\nfunc X() {}\n")
+    inputs: dict[str, list[str]] = {}
+    assert read_sites(_repo_texts(tmp_path), inputs) == []
+    # The module requires GORM and its files were read, even with no site yet.
+    assert "models/user.go" in inputs.get("files", [])
+    assert inputs.get("gorm")
+    # Edits to those files, and a new GORM call, are read again.
+    assert _touches(tmp_path, ["models/user.go"], inputs)
+    (tmp_path / "store/new.go").write_text(
+        'package store\n\nimport "gorm.io/gorm"\n\nfunc Y(db *gorm.DB) { db.Find(nil) }\n'
+    )
+    assert _touches(tmp_path, ["store/new.go"], inputs)

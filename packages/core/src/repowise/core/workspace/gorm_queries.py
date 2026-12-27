@@ -214,6 +214,59 @@ def _has_model(file: _File, node: Any) -> bool:
     return False
 
 
+def _has_table(file: _File, node: Any) -> bool:
+    """Whether the call chain starting at *node* carries a ``.Table(...)`` call.
+
+    ``Table("name")`` replaces the table the model would name, so the model's
+    table is not the one the statement reaches.
+    """
+    while node is not None and node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            return False
+        if _text(file, function.child_by_field_name("field")) == "Table":
+            return True
+        node = function.child_by_field_name("operand")
+    return False
+
+
+def _gorm_package_names(file: _File) -> set[str]:
+    """The names *file* imports GORM under (``gorm`` or an alias)."""
+    names: set[str] = set()
+    for node in file.walk():
+        if node.type != "import_spec":
+            continue
+        path_node = node.child_by_field_name("path")
+        if path_node is None:
+            continue
+        path = file.text(path_node).strip('"`')
+        if path not in _GORM_MODULES:
+            continue
+        name_node = node.child_by_field_name("name")
+        alias = file.text(name_node) if name_node is not None else None
+        if alias not in ("_", "."):
+            names.add(alias or path.rsplit("/", 1)[-1])
+    return names
+
+
+def _is_gorm_handle_type(file: _File, node: Any, packages: set[str]) -> bool:
+    """Whether a type node is ``gorm.DB`` or a pointer to it."""
+    if node is None:
+        return False
+    text = file.text(node).lstrip("*")
+    return any(text == f"{package}.DB" for package in packages)
+
+
+def _is_gorm_handle(file: _File, node: Any, handles: set[str]) -> bool:
+    """Whether *node* is a GORM handle: a ``*gorm.DB`` variable or a call on one."""
+    while node is not None and node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            return False
+        node = function.child_by_field_name("operand")
+    return node is not None and node.type == "identifier" and file.text(node) in handles
+
+
 def _receiver_type(file: _File, method: Any) -> str | None:
     """The type name of a method's receiver (``AuditLog`` for ``func (AuditLog) ...``)."""
     receiver = method.child_by_field_name("receiver")
@@ -279,18 +332,23 @@ def _add_table_name(file: _File, node: Any, named: dict[tuple[str, str], str]) -
 
 def _scope(
     file: _File, function: Any
-) -> tuple[dict[str, tuple[str, str] | None], dict[str, tuple[str, str] | None]]:
-    """``(type env, model bindings)`` of one function's locals and parameters."""
+) -> tuple[
+    dict[str, tuple[str, str] | None],
+    dict[str, tuple[str, str] | None],
+    set[str],
+]:
+    """``(type env, model bindings, GORM handles)`` of one function's locals and parameters."""
     scope = _Scope()
+    packages = _gorm_package_names(file)
     for holder in (
         function.child_by_field_name("receiver"),
         function.child_by_field_name("parameters"),
     ):
-        _scan_params(file, holder, scope)
+        _scan_params(file, holder, scope, packages)
     body = function.child_by_field_name("body")
     for node in file.walk(body) if body is not None else ():
         if node.type == "var_spec":
-            _scan_var(file, node, scope)
+            _scan_var(file, node, scope, packages)
         elif node.type in ("short_var_declaration", "assignment_statement"):
             _scan_assign(file, node, scope)
         elif node.type == "range_clause":
@@ -299,39 +357,48 @@ def _scope(
         if count > 1:  # written twice: which one a call sees is not certain
             scope.env.pop(name, None)
             scope.bindings.pop(name, None)
-    return scope.env, scope.bindings
+            scope.handles.discard(name)
+    return scope.env, scope.bindings, scope.handles
 
 
 class _Scope:
-    """The type environment, model bindings and write count of one function."""
+    """The type environment, model bindings, handles and write count of one function."""
 
-    __slots__ = ("bindings", "env", "seen")
+    __slots__ = ("bindings", "env", "handles", "seen")
 
     def __init__(self) -> None:
         self.env: dict[str, tuple[str, str] | None] = {}
         self.bindings: dict[str, tuple[str, str] | None] = {}
+        #: Names declared as a GORM handle (``*gorm.DB``).
+        self.handles: set[str] = set()
         self.seen: dict[str, int] = {}
 
     def note(self, name: str) -> None:
         self.seen[name] = self.seen.get(name, 0) + 1
 
 
-def _scan_params(file: _File, holder: Any, scope: _Scope) -> None:
+def _scan_params(file: _File, holder: Any, scope: _Scope, packages: set[str]) -> None:
     for param in holder.named_children if holder is not None else ():
         if param.type != "parameter_declaration":
             continue
         typed = _type_ref(file, param.child_by_field_name("type"))
+        handle = _is_gorm_handle_type(file, param.child_by_field_name("type"), packages)
         for name in param.children_by_field_name("name"):
             scope.env[file.text(name)] = typed
+            if handle:
+                scope.handles.add(file.text(name))
             scope.note(file.text(name))
 
 
-def _scan_var(file: _File, node: Any, scope: _Scope) -> None:
+def _scan_var(file: _File, node: Any, scope: _Scope, packages: set[str]) -> None:
     typed = _type_ref(file, node.child_by_field_name("type"))
+    handle = _is_gorm_handle_type(file, node.child_by_field_name("type"), packages)
     if typed is None:
         typed = _expr_model(file, _first_arg(node.child_by_field_name("value")), scope.env)
     for name in node.children_by_field_name("name"):
         scope.env[file.text(name)] = typed
+        if handle:
+            scope.handles.add(file.text(name))
         scope.note(file.text(name))
 
 
@@ -351,6 +418,7 @@ def _scan_assign(file: _File, node: Any, scope: _Scope) -> None:
         else:
             scope.bindings.pop(name, None)
             scope.env[name] = _expr_model(file, value, scope.env)
+        scope.handles.discard(name)
         scope.note(name)
 
 
@@ -364,6 +432,7 @@ def _scan_range(file: _File, node: Any, scope: _Scope) -> None:
         name = file.text(target)
         scope.bindings.pop(name, None)
         scope.env[name] = None
+        scope.handles.discard(name)
         scope.note(name)
 
 
@@ -374,9 +443,9 @@ def _sites(file: _File, tables: Mapping[tuple[str, str], str | None]) -> Iterato
         body = function.child_by_field_name("body")
         if body is None:
             continue
-        env, bindings = _scope(file, function)
+        env, bindings, handles = _scope(file, function)
         for call in _calls(body):
-            yield from _call_site(file, call, env, bindings, tables)
+            yield from _call_site(file, call, env, bindings, handles, tables)
 
 
 def _calls(body: Any) -> Iterator[Any]:
@@ -400,6 +469,7 @@ def _call_site(
     call: Any,
     env: Mapping[str, tuple[str, str] | None],
     bindings: Mapping[str, tuple[str, str] | None],
+    handles: set[str],
     tables: Mapping[tuple[str, str], str | None],
 ) -> Iterator[StatementSite]:
     function_node = call.child_by_field_name("function")
@@ -409,9 +479,14 @@ def _call_site(
     if method not in _FINISHERS:
         return
     operand = function_node.child_by_field_name("operand")
+    if _has_table(file, operand):
+        return  # Table("name") names a table the model does not.
     model = _receiver_model(file, operand, bindings, env)
     if model is None and not _has_model(file, operand):
-        # No `Model(...)` on the chain: the finisher's argument names the type.
+        # No `Model(...)` on the chain: the finisher's argument names the type,
+        # but only when the call is made on a GORM handle.
+        if not _is_gorm_handle(file, operand, handles):
+            return
         model = _expr_model(file, _first_arg(call.child_by_field_name("arguments")), env)
     if model is None:
         return
@@ -458,7 +533,7 @@ def read_gorm_sites(
             out.extend(_sites(file, tables))
             read.append(file.path)
         read.append(posixpath.join(root, "go.mod") if root else "go.mod")
-    if inputs is not None and out:
+    if inputs is not None and read:
         inputs["files"] = sorted({*inputs.get("files", ()), *read})
         inputs["gorm"] = ["models"]
     return out
