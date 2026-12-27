@@ -187,6 +187,18 @@ func run(m: Mini) {
     }
 
 
+def test_a_method_of_objective_c_without_arguments_takes_none(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App-Bridging-Header.h": '#import "Player.h"\n',
+        "Player.h": "@interface Player : NSObject\n- (void)play;\n- (void)playItem:(Item *)item;\n@end\n",
+        "Player.m": '#import "Player.h"\n@implementation Player\n- (void)play { }\n- (void)playItem:(Item *)item { }\n@end\n',
+        "M.swift": "func run(p: Player, i: Item) { p.«none»play(); p.«another»play(i); p.«by_name»playItem(i) }\n",
+    })
+    assert found["none"] == "Player.play"
+    assert found["another"].startswith("?")
+    assert found["by_name"] == "Player.playItem:"
+
+
 def test_class_func_is_called_on_the_type(one) -> None:
     assert one("""
 class Base {

@@ -1,7 +1,7 @@
 """What Swift sees of the other languages in its build: the functions of C, the classes of
 Objective-C and what a Kotlin framework declares.
 
-They enter the index by name: nothing is known of what they take, and what they give only
+They enter the index by name: little is known of what they take, and what they give only
 where a header of Objective-C writes it, so they answer a call only where no Swift
 declaration does. Which file sees which header is for who builds the engine to say.
 """
@@ -69,12 +69,11 @@ def foreign_header(
                 held |= {k: m for k, m in _members(symbol, name, written) if k not in held}
             if symbol.parent_name is None and owner != FILE:
                 types.setdefault(owner, [])
-        elif symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in name:
+        elif _is_type(symbol):
             types.setdefault(name, []).extend(written or (symbol,))
-            if (renamed := _renamed(symbol)) is not None and renamed != name:
-                aliases[renamed] = ("n", name, (), None)
+            aliases[_renamed(symbol) or name] = ("n", name, (), None)
     made = [TypeDecl(FILE, "package", members=tuple(members.get(FILE, {}).values()))]
-    made += [TypeDecl(new, "typealias", bases=(old,), target=old) for new, old in aliases.items()]
+    made += [TypeDecl(new, "typealias", bases=(old,), target=old) for new, old in aliases.items() if new != old[1]]
     made += _types(types, bases, members)
     return Header(tuple(made))
 
@@ -94,6 +93,10 @@ def _types(
         if category:
             target = ("n", extended, (), None)
             yield TypeDecl(f"<{owner}>", "impl", members=tuple(held.values()), target=target)
+
+
+def _is_type(symbol: Symbol) -> bool:
+    return symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in symbol.name
 
 
 def _is_seen(symbol: Symbol) -> bool:
@@ -159,7 +162,10 @@ def _member(name: str, symbol: Symbol, id_: str) -> Member:
     kind = _MEMBERS[symbol.kind]
     written, static = _result(symbol)
     mods = ("static",) if static else ()
-    return Member(name, kind, _ANY if kind == "function" else (), ret=written, mods=mods, symbol_id=id_)
+    # ``- (void)play`` takes nothing, and ``play(x)`` is another one: ``playItem:``.
+    bare = symbol.language == "objectivec" and symbol.kind == "method" and ":" not in symbol.name
+    params = _ANY if kind == "function" and not bare else ()
+    return Member(name, kind, params, ret=written, mods=mods, symbol_id=id_)
 
 
 def _result(symbol: Symbol) -> tuple[TRef, bool]:

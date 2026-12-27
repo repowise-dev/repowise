@@ -18,6 +18,7 @@ from ...index import MemberInfo
 from ...relate import FREE, SAME, Bindings
 from ...types import Type, agrees, erase, mentions, substitute
 from ...values import Deferred, Hit
+from .foreign import FOREIGN
 from .known import ARRAY, VOID, is_optional, stripped
 from .relations import SwiftRelations, starts_with_dot
 
@@ -446,8 +447,7 @@ def _is_plain(t: Any) -> bool:
 
 def _is_foreign(fit: Fit) -> bool:
     """Whether another language declares it, so that nobody knows what it takes."""
-    params = fit.member.decl.params
-    return bool(params) and params[0].mode == REST
+    return fit.member.place.path.startswith(FOREIGN)
 
 
 def takes_names(function: Any, count: int) -> bool:
