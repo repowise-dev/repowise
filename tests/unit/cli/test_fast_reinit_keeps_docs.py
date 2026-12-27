@@ -141,7 +141,8 @@ def test_json_progress_refuses_to_replace_written_docs_without_yes(
     import pytest
 
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio.stdin_is_console", lambda *_a, **_k: True)
+    monkeypatch.setattr("repowise.cli.agent_events._active", object())
     monkeypatch.setattr(
         click, "confirm", lambda *a, **k: pytest.fail("no prompt in --progress json")
     )

@@ -295,6 +295,31 @@ def test_a_request_for_documentation_from_code_replaces_written_pages(
     assert load_state(written)["docs_mode"] == "deterministic"
 
 
+@pytest.mark.parametrize("flags", [[], ["--progress", "json"]])
+def test_a_workspace_asks_before_code_replaces_written_pages(
+    written: Path, sibling: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    pages, before = _pages(written), load_state(written)
+
+    refused = _init_workspace(written.parent, "--no-prose", *flags)
+
+    assert refused.exit_code == 1, refused.output
+    assert "Re-run with --yes to confirm" in " ".join(refused.output.split())
+    if flags:
+        return
+    assert "already in: repo." in " ".join(refused.output.split())
+    monkeypatch.setattr(_prepare, "_is_noninteractive_stream", lambda: False)
+    asked: list[str] = []
+    monkeypatch.setattr(click, "confirm", lambda text, **_k: asked.append(text))
+    declined = _init_workspace(written.parent, "--no-prose")
+    assert declined.exit_code == 0, declined.output
+    assert len(asked) == 1 and "Nothing changed." in declined.output
+    assert _pages(written) == pages
+    assert load_state(written) == before
+    assert not (sibling / ".repowise").exists()
+    assert not (written.parent / ".repowise-workspace.yaml").exists()
+
+
 def test_a_workspace_keeps_the_pages_of_a_repo_that_is_not_the_primary(
     written: Path, sibling: Path
 ) -> None:
@@ -324,10 +349,23 @@ def test_a_fast_init_leaves_the_pages_owed_their_update(
     assert load_state(written)["run_mode"] == "fast"
 
 
+@pytest.mark.parametrize("nul", [False, True])
 @pytest.mark.parametrize("workspace", [False, True])
 def test_a_declined_cost_keeps_written_pages(
-    written: Path, sibling: Path, calls: list[str], monkeypatch: pytest.MonkeyPatch, workspace: bool
+    written: Path,
+    sibling: Path,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: bool,
+    nul: bool,
 ) -> None:
+    if nul:  # ``< NUL`` on Windows: isatty() is true and nobody can answer.
+        monkeypatch.setattr("repowise.cli._stdio.stdin_is_console", lambda *_a, **_k: False)
+        monkeypatch.setattr(
+            "click.testing._NamedTextIOWrapper.isatty",
+            lambda self: self.name == "<stdin>",
+            raising=False,
+        )
     pages, before = _pages(written), load_state(written)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
     monkeypatch.setattr(cost_gate, "COST_GATE_USD", -1.0)

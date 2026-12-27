@@ -22,7 +22,7 @@ from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
 from repowise.cli.commands._index_outcome import refresh_read_snapshots
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
     get_default_integration_overrides,
@@ -95,6 +95,7 @@ from ._interactive import (
     warn_unresolved_hooks,
 )
 from ._options import keeps_written_docs
+from ._prepare import confirm_written_docs_replaced
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
 from ._workspace_plan import (
     WorkspaceAnswers,
@@ -641,10 +642,8 @@ def _generate_repo_with_model(
     except CostGateDeclined:
         # Declining only meant "not at that price": keep the written pages, or
         # fall back to the free template renderer rather than leave no wiki.
-        from repowise.cli.agent_events import active
-
         kept = _keep_written_docs(repo, ctx, docs)
-        if not sys.stdin.isatty() or active() is not None:
+        if _is_noninteractive_stream():
             gap = COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT
             ctx.gaps.append(f"{repo.alias}: {gap}")
         if kept:
@@ -909,6 +908,14 @@ class _WorkspaceTotals:
     embed_failures: dict[str, int] = field(default_factory=dict)
 
 
+def _confirm_wiki_overwrites(selected: list[Any]) -> bool:
+    """Ask once for every repo whose pages a model wrote; False when they stay."""
+    written = [repo.alias for repo in selected if resolve_docs_mode(load_state(repo.path)) == "llm"]
+    return not written or confirm_written_docs_replaced(
+        f"Documentation written by a model is already in: {', '.join(written)}."
+    )
+
+
 def _workspace_init(
     *,
     scan: Any,
@@ -1016,6 +1023,9 @@ def _workspace_init(
     )
     # Read before a missing model also ends up as index-only below.
     asked_for_code = answers.index_only and run_mode != "fast"
+    approve_spend = yes if approve_spend is None else approve_spend
+    if asked_for_code and not (force or approve_spend or _confirm_wiki_overwrites(selected)):
+        return
     models = _resolve_workspace_models(
         answers,
         selected,
@@ -1052,7 +1062,7 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
-        approve_spend=yes if approve_spend is None else approve_spend,
+        approve_spend=approve_spend,
         asked_for_code=asked_for_code,
         resume=resume,
         onboarding=answers.onboarding,
