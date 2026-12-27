@@ -70,10 +70,13 @@ _JS_EXPRESSION_PARENTS = frozenset(
 )
 
 # What the search for an ``{#await}`` head's ``then`` / ``catch`` must step over
-# (strings, comments), count (brackets) or find.
+# (strings, comments, regexes), count (brackets) or find. A ``/`` opens a regex
+# only where an operand can start; elsewhere it divides. Svelte itself refuses a
+# clause with no whitespace before its pattern (``then{ x }``).
 _AWAIT_HEAD_TOKEN = re.compile(
     rb"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`"""
     rb"""|//[^\n]*|/\*.*?\*/"""
+    rb"""|(?<=[(,=:?&|!])\s*/(?![/*])(?:\\.|[^/\\\n])+/"""
     rb"""|(?P<open>[(\[{])|(?P<close>[)\]}])"""
     rb"""|(?<=[\s)\]}])(?P<clause>then|catch)(?=\s|$)""",
     re.DOTALL,
@@ -257,7 +260,10 @@ def _svelte_awaited_expression(head: bytes) -> bytes:
         elif token["close"]:
             depth -= 1
         elif token["clause"] and depth == 0:
-            return head[: token.start()]
+            expression = head[: token.start()]
+            # After an operator it is a name being read: ``ok ? load() : then``.
+            if not expression.rstrip().endswith((b"?", b":", b"&", b"|", b"=", b">", b",", b".")):
+                return expression
     return head
 
 

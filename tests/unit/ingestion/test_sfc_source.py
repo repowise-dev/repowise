@@ -116,6 +116,11 @@ class TestExpressionFencing:
             ("load()\n  .then (first)", " then value"),
             ("load(' then }', `it's`, { then: 1 })", " then value"),
             ("load(/* it's then */ id)", " then value"),
+            ("ok ? load() : then", ""),
+            ("ok ? load() : then", " then value"),
+            ("load(s.replace(/[)]/g, ''))", " then value"),
+            ("load(s.replace(/[(]/g, ''))", " then value"),
+            ("load(a / b, (c / d))", " then value"),
         ],
     )
     def test_await_head_keeps_the_expression_and_drops_the_binding(
