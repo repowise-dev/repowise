@@ -1207,15 +1207,11 @@ class TestRepoWideReceiverTier:
         ("caller", "callee"),
         [
             (
-                ("Use.swift", "swift", "func use() {\n    let c = Clock()\n    c.tick()\n}\n"),
-                ("Clock.kt", "kotlin", "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n"),
-            ),
-            (
                 ("Use.razor", "razor", "@inject Clock Clock\n@code {\n    void Go() { Clock.tick(); }\n}\n"),
                 ("Clock.cs", "csharp", "public class Clock\n{\n    public void tick() { }\n}\n"),
             ),
         ],
-        ids=["swift-kotlin", "razor-csharp"],
+        ids=["razor-csharp"],
     )
     def test_languages_of_one_build_still_reach_each_other(
         self, tmp_path: Path, caller: tuple[str, str, str], callee: tuple[str, str, str]

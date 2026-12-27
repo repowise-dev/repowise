@@ -17,6 +17,7 @@ from typing import NamedTuple
 from ..models import ParsedFile, Symbol
 from ..resolvers.jvm_gradle import framework_names
 from ..type_engine.languages.swift.foreign import C_LANGUAGES, FOREIGN
+from ..type_names import strip_call_arguments
 from .swift_modules import Module, Packages, folders_above
 
 _HEADERS = (".h", ".hh", ".hpp")
@@ -223,7 +224,7 @@ def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[Shown
 
 def _name(symbol: Symbol) -> tuple[str, str]:
     """The type around *symbol*, a category's being that of the class, and its name."""
-    return (symbol.parent_name or "").partition("(")[0], symbol.name.partition("(")[0]
+    return strip_call_arguments(symbol.parent_name or ""), strip_call_arguments(symbol.name)
 
 
 def _is_in(path: str, folder: str) -> bool:
