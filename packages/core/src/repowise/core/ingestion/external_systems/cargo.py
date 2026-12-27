@@ -53,11 +53,13 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     if isinstance(targets, dict):
         tables.extend(t for t in targets.values() if isinstance(t, dict))
 
+    inheritable = _workspace_dependencies(manifest_path, repo_root)
     blocks = ((table.get(section), is_dev) for section, is_dev in _SECTIONS for table in tables)
     for block, is_dev in blocks:
         if not isinstance(block, dict):
             continue
         for raw_name, spec in block.items():
+            spec = _inherit(spec, inheritable.get(raw_name))
             if _is_path_or_git(spec):
                 continue
             name = str(raw_name).strip()
@@ -82,6 +84,34 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 )
             )
     return records
+
+
+def _workspace_dependencies(manifest_path: Path, repo_root: Path) -> dict[str, object]:
+    """``[workspace.dependencies]`` of the nearest manifest above this one that has them."""
+    for folder in manifest_path.parents:
+        root = folder / "Cargo.toml"
+        if root != manifest_path and root.is_file():
+            try:
+                data = load_toml(root.read_text(encoding="utf-8"), root)
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                data = None
+            table = data.get("workspace") if isinstance(data, dict) else None
+            deps = table.get("dependencies") if isinstance(table, dict) else None
+            if isinstance(deps, dict):
+                return deps
+        if folder == repo_root:
+            break
+    return {}
+
+
+def _inherit(spec: object, shared: object) -> object:
+    """A ``{ workspace = true }`` spec takes the workspace entry; its own keys still win."""
+    if not (isinstance(spec, dict) and spec.get("workspace") is True) or shared is None:
+        return spec
+    base = {"version": shared} if isinstance(shared, str) else shared
+    if not isinstance(base, dict):
+        return spec
+    return {**base, **{k: v for k, v in spec.items() if k != "workspace"}}
 
 
 def _renamed_package(spec: object) -> str | None:

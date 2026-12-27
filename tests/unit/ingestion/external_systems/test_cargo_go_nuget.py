@@ -43,6 +43,46 @@ pretty_assertions = "1.0"
     assert by_name["pretty_assertions"].is_dev_dep is True
 
 
+def test_cargo_member_inherits_workspace_dependency_versions(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+members = ["app"]
+
+[workspace.dependencies]
+serde = "1.0.200"
+tokio = { version = "1.38", features = ["full"] }
+shared = { path = "shared" }
+mockito = "1.4"
+""",
+    )
+    p = _write(
+        tmp_path,
+        "app/Cargo.toml",
+        """
+[package]
+name = "app"
+
+[dependencies]
+serde = { workspace = true }
+tokio.workspace = true
+shared = { workspace = true }
+own = { version = "2.0", workspace = false }
+
+[dev-dependencies]
+mockito = { workspace = true }
+""",
+    )
+    by_name = {r.name: r for r in cargo.parse(p, tmp_path)}
+    assert by_name["serde"].version == "1.0.200"
+    assert by_name["tokio"].version == "1.38"
+    assert by_name["mockito"].version == "1.4"
+    assert by_name["own"].version == "2.0"
+    assert "shared" not in by_name
+
+
 def test_go_parses_block_and_drops_local_replacements(tmp_path):
     p = _write(
         tmp_path,
