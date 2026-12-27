@@ -54,6 +54,7 @@ from .refinements import (
     _interpolates_sql_value,
     _is_html_type_annotation,
     _lower_committed_keystore_passwords,
+    _match_keyword_secret,
     _match_starting_in,
     _match_untagged_template,
     _weak_hash_is_an_id,
@@ -218,7 +219,7 @@ def scan_source(
                         match = None
             elif kind in _KEYWORD_KINDS:
                 # ``password = "..."`` in a comment or docstring is an example.
-                match = _match_starting_in(pattern, line, masked_line(lineno, line))
+                match = _match_keyword_secret(pattern, kind, line, masked_line(lineno, line))
             elif kind == "public_env_secret":
                 # A comment naming the variable is not code reading it. Comments
                 # alone: the name is often quoted (``ENV["NEXT_PUBLIC_KEY"]``).
