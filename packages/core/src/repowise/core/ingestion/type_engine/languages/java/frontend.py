@@ -99,6 +99,9 @@ class Java:
         return self.names.type(name, targs, at, index)
 
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
+        if ref is not None and ref[0] == "wild":
+            # Reading a value of it gives its bound, and so does what a function takes.
+            return index.resolve(ref[1], at)
         if ref is not None and ref[0] == "union":
             read = [index.resolve(one, at) for one in ref[1]]
             # What of a package is caught among others: one that nobody read.
@@ -288,8 +291,8 @@ class Java:
         return self.passes(a, p, relations.index)
 
     def passes(self, a: Type, p: Type, index: Index) -> int | None:
-        """The score of passing an *a* where a *p* is wanted, None when it cannot be.
-        Type arguments never rule it out: what compiles has fitting ones."""
+        """The score of passing an *a* where a *p* is wanted, None when it cannot be. It
+        goes by class: what type arguments rule out is told by :class:`Arguments`."""
         if a is None or p is None:
             return FREE
         if a == p:

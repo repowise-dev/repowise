@@ -11,6 +11,7 @@ A ``TRef``, a type as written::
     ("opt", TRef)  ("arr", TRef)  ("tup", TRefs, names)  ("fn", params, ret)  ("union", TRefs)
     ("self",)     the enclosing type
     ("this",)     the type of the receiver
+    ("wild", TRef, "extends" or "super")   a type argument that is a wildcard of Java
     ("unread",)   written, in a form the lowering does not read (nothing written is None)
 
 An ``Expr`` is a tuple too, its first item the form. A language lowers to the forms

@@ -17,7 +17,9 @@ from ...index import Index, MemberInfo
 from ...relate import FREE, SAME
 from ...types import Type, agrees, substitute
 from ...values import Deferred, Hit
+from .arguments import Arguments
 from .known import BOX, BOXING, OBJECT, VOID
+from .names import is_library
 
 if TYPE_CHECKING:
     from .frontend import Java
@@ -37,6 +39,8 @@ class Candidate:
     #: Per argument the type of the parameter it goes to, its own type parameters open.
     formals: list[Type]
     scores: list[int]
+    #: Whether the last parameter takes the arguments left one by one.
+    spread: bool = False
 
     @property
     def member(self) -> MemberInfo:
@@ -58,6 +62,7 @@ class Chooser:
         self._reader = reader
         self._index: Index = reader.index
         self._lang: Java = reader.lang
+        self._arguments = Arguments(reader.lang, reader.index)
 
     def choose(
         self, hits: Sequence[Hit], args: Sequence[Any], targs: tuple[Type, ...] = ()
@@ -65,13 +70,37 @@ class Chooser:
         """The method of *hits* that takes *args*, or the several it could be."""
         self._reader.spend(len(hits))
         own = self.by_count(hits, len(args))
-        for step in (0, 1, 2):
-            fits = [
-                made for hit in own if (made := self._candidate(hit, args, targs, step)) is not None
-            ]
-            if fits:
-                return self._most_specific(fits, args) if len(fits) > 1 else fits
+        # Where type arguments leave none, one of them was read wrong: the code compiles.
+        for strict in (True, False) if len(own) > 1 else (False,):
+            for step in (0, 1, 2):
+                fits = [
+                    made
+                    for hit in own
+                    if (made := self._candidate(hit, args, targs, step)) is not None
+                    and not (strict and self._clashes(made, args))
+                ]
+                if fits:
+                    return self._most_specific(fits, args) if len(fits) > 1 else fits
         return []
+
+    def _clashes(self, c: Candidate, args: Sequence[Any]) -> bool:
+        """Whether a type argument keeps one of *args* from its parameter."""
+        params, declared = c.member.decl.params, self._index.signature(c.member).params
+        # Kotlin and Scala write their wildcards elsewhere, so theirs is not what Java reads.
+        path = c.member.place.path
+        java = is_library(path) or path.endswith(".java")
+        for i, (arg, formal) in enumerate(zip(args, c.formals, strict=True)):
+            if formal is None or isinstance(arg, Deferred) or not (formal[0] == "a" or formal[2:3]):
+                continue
+            at = min(i, len(params) - 1)
+            ref, before = params[at].type if java else None, declared[at]
+            if c.spread and at == len(params) - 1:
+                ref = ref[1] if ref is not None and ref[0] == "arr" else None
+                before = before[1] if before is not None and before[0] == "a" else None
+            t, inferred = self._reader.shallow(arg), self._reader.is_inferred(arg)
+            if self._arguments.clash(t, formal, ref, before, inferred=inferred):
+                return True
+        return False
 
     def by_count(self, hits: Sequence[Hit], count: int) -> Sequence[Hit]:
         """Those of *hits* that take *count* arguments."""
@@ -149,7 +178,7 @@ class Chooser:
             if score is None or (step == 0 and score >= BOXING):
                 return None
             scores.append(score)
-        return Candidate(hit, formals, scores)
+        return Candidate(hit, formals, scores, step == 2)
 
     def fits(self, arg: Any, formal: Type) -> int | None:
         """The score of passing *arg* as a *formal*."""

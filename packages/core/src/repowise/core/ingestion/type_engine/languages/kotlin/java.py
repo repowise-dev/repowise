@@ -134,6 +134,8 @@ class _Reader:
             return t
         if t[0] == "arr":
             return self._array(t[1], open_)
+        if t[0] == "wild":
+            return self.ref(t[1], open_)
         if t[0] != "n":
             return None
         parts = [t]

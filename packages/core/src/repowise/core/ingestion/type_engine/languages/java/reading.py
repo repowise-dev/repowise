@@ -36,6 +36,12 @@ _GIVEN: dict[str, Type] = {
 }
 _COMPARES = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _SHIFTS = frozenset({"<<", ">>", ">>>"})
+#: The numbers that the types take which an ``int`` constant can become.
+_NARROW: dict[Type, tuple[int, int]] = {
+    library("byte"): (-(2**7), 2**7 - 1),
+    library("short"): (-(2**15), 2**15 - 1),
+    library("char"): (0, 2**16 - 1),
+}
 #: Expressions whose type comes from the place they stand in.
 _OPEN = frozenset({"lambda", "ref"})
 
@@ -61,6 +67,13 @@ class Pending:
 
     call: Selected
     #: Its type as far as the call alone says it.
+    type: Type
+
+
+@dataclass(slots=True)
+class Inferred:
+    """An argument whose type arguments its place may still change."""
+
     type: Type
 
 
@@ -99,7 +112,7 @@ class JavaReader(Walker):
         super().__init__(index, member)
         self.lang: Java = lang
         #: What the arms of each ``switch`` around give.
-        self._arms: list[tuple[list[Type], Type]] = []
+        self._arms: list[tuple[list[tuple[Type, Any]], Type]] = []
         #: Whether each call that is a lambda's body gives a value.
         self._values: dict[int, bool] = {}
 
@@ -114,11 +127,34 @@ class JavaReader(Walker):
     def _joined(self, arms: list[Type], wanted: Type = None) -> Type:
         numbers = [UNBOX.get(t, t) for t in arms]
         if any(t in WIDER for t in arms) and all(t in WIDER for t in numbers):
-            held = numbers[0]
-            for t in numbers[1:]:
-                held = _wider(held, t)
-            return held
+            return _widest(numbers)
         return self.lang.joined(arms, self.index) or wanted
+
+    def _read_choice(self, expr: Any, env: Env, wanted: Type) -> Value:
+        self.read(expr[1], env)
+        arms = [(self.given(arm, env, wanted), arm) for arm in expr[2]]
+        return self._one_of(arms, wanted)
+
+    def _one_of(self, arms: list[tuple[Type, Any]], wanted: Type) -> Type:
+        """The type of a ``? :`` or a ``switch`` that gives one of *arms*, each with what is
+        written there. Numbers are worked with as numbers unless all are of one type."""
+        types = [t for t, _ in arms]
+        plain = [UNBOX.get(t, t) for t in types]
+        if len(set(types)) == 1 and types[0] != NULL:
+            return types[0] or wanted
+        if set(plain) != {BOOLEAN} and not WIDER.keys() >= set(plain):
+            return self._joined(types, wanted)
+        narrow = {t for t in plain if t != _INT}
+        if len(narrow) == 1 and narrow <= _NARROW.keys() and _INT in plain:
+            # A constant that fits takes the type of the others.
+            (small,) = narrow
+            low, high = _NARROW[small]
+            ints = [(t, _constant(e)) for t, (_, e) in zip(plain, arms, strict=True) if t == _INT]
+            if all(value is not None and low <= value <= high for _, value in ints):
+                return small
+            if any(_names_constant(e) for _, e in arms):
+                return None
+        return _widest(plain)
 
     # -- Names ---------------------------------------------------------------
 
@@ -269,7 +305,7 @@ class JavaReader(Walker):
 
     def _read_switch(self, expr: Any, env: Env, wanted: Type) -> Value:
         t = self.value(expr[1], env)
-        gives: list[Type] = []
+        gives: list[tuple[Type, Any]] = []
         self._arms.append((gives, wanted))
         # The groups of an old ``switch`` share their variables.
         inner = env.inner()
@@ -279,12 +315,12 @@ class JavaReader(Walker):
             self.read_all(guards, inner)
             self.read(body, inner)
         self._arms.pop()
-        return self._joined(gives, wanted) if gives else wanted
+        return self._one_of(gives, wanted) if gives else wanted
 
     def _read_yield(self, expr: Any, env: Env, _wanted: Type) -> Value:
         if self._arms:
             gives, wanted = self._arms[-1]
-            gives.append(self.given(expr[1], env, wanted))
+            gives.append((self.given(expr[1], env, wanted), expr[1]))
         else:
             self.read(expr[1], env)
         return None
@@ -437,11 +473,21 @@ class JavaReader(Walker):
             call = self._select(expr, env) if form == "call" else self._make(expr, env)
             t = self._alone(call)
             return Pending(call, t)
-        return self.type_of(self.read(expr, env))
+        t = self.type_of(self.read(expr, env))
+        return Inferred(t) if form in ("choice", "switch") else t
 
     def shallow(self, arg: Any) -> Type:
         """The type of an argument as far as it says it itself."""
-        return arg.type if isinstance(arg, Pending) else arg
+        return arg.type if isinstance(arg, (Pending, Inferred)) else arg
+
+    def is_inferred(self, arg: Any) -> bool:
+        """Whether the place of *arg* has a say in its type arguments."""
+        if not isinstance(arg, Pending):
+            return isinstance(arg, Inferred)
+        call = arg.call
+        if call.made is not None or call.known is not None:
+            return call.made is not None
+        return any(self._owners(call, c) for c in call.candidates)
 
     def least(self, arg: Any) -> Type:
         """What an argument surely is that gives a type parameter nothing settles yet."""
@@ -678,9 +724,11 @@ class JavaReader(Walker):
             own = self._chooser.not_overridden(hits)
             candidates = [Candidate(hit, [], []) for hit in own] if len(own) == 1 else []
         else:
-            candidates = self._chooser.choose(hits, inputs, targs)
+            # What a lambda's place gives may still be worked out.
+            given = [Inferred(t) for t in inputs]
+            candidates = self._chooser.choose(hits, given, targs)
             if found.by_type and inputs:
-                on_first = self._chooser.choose(hits, inputs[1:], targs)
+                on_first = self._chooser.choose(hits, given[1:], targs)
                 candidates = _of_either(candidates, on_first)
         if not candidates:
             self.answer(site, Answer(unknown="overload", candidates=_symbols(hits)))
@@ -833,6 +881,20 @@ def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(s for s in held if s is not None))
 
 
+def _constant(expr: Any) -> int | None:
+    """The number that is written there."""
+    if expr is not None and expr[0] == "unary" and expr[1] == "-":
+        value = _constant(expr[2])
+        return -value if value is not None else None
+    return expr[2] if expr is not None and expr[0] == "lit" and len(expr) > 2 else None
+
+
+def _names_constant(expr: Any) -> bool:
+    """Whether *expr* is a name written like a constant, whose value nobody read."""
+    at = {"name": 1, "member": 2}.get(expr[0]) if expr is not None else None
+    return at is not None and expr[at].isupper()
+
+
 def _wider(a: Type, b: Type) -> Type:
     """The type that an operation on two numbers is done in."""
     if a is None or b is None:
@@ -842,6 +904,13 @@ def _wider(a: Type, b: Type) -> Type:
     if b in WIDER[a]:
         return b
     return a if a in WIDER[b] else _INT
+
+
+def _widest(numbers: Sequence[Type]) -> Type:
+    held = numbers[0]
+    for t in numbers[1:]:
+        held = _wider(held, t)
+    return held
 
 
 def _operated(op: str, left: Type, right: Type) -> Type:

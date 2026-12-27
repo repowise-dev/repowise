@@ -432,6 +432,8 @@ def _outside(t: TRef, names: tuple[str, ...]) -> TRef:
     """The bound *t* where none of *names* can be written: one of them reads as unknown."""
     if t is None or t[0] == "arr":
         return ("arr", _outside(t[1], names)) if t is not None else None
+    if t[0] == "wild":
+        return ("wild", _outside(t[1], names), t[2])
     if t[0] != "n":
         return t
     if t[1] in names and t[3] is None:
@@ -461,8 +463,9 @@ def _parsed(tokens: list[str]) -> tuple[TRef, list[str]]:
     first, rest = tokens[0], tokens[1:]
     if first == "?":
         if rest[:1] and rest[0] in ("extends", "super"):
-            return _parsed(rest[1:])
-        return OBJECT, rest
+            bound, left = _parsed(rest[1:])
+            return ("wild", bound, rest[0]), left
+        return ("wild", OBJECT, "extends"), rest
     t: TRef = ("n", first, (), None)
     while rest:
         if rest[0] == "." and len(rest) > 1:

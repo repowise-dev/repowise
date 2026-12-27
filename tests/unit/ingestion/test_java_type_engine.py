@@ -107,6 +107,145 @@ def test_the_overload_the_language_picks(members: str, call: str, expected: str)
     assert _in(members, call) == {"1": expected}
 
 
+@pytest.mark.parametrize(
+    ("taken", "given", "fits"),
+    [
+        ("List<String>", "List<Integer>", False),
+        ("List<String>", "List<String>", True),
+        ("List<Number>", "List<Integer>", False),
+        ("List<Object>", "List<String>", False),
+        ("Collection<String>", "ArrayList<Integer>", False),
+        ("List<? extends Number>", "List<Integer>", True),
+        ("List<? extends Number>", "List<String>", False),
+        ("List<? super Integer>", "List<Number>", True),
+        ("List<? super Integer>", "List<String>", False),
+        ("List<?>", "List<Integer>", True),
+        ("List", "List<Integer>", True),
+        ("Map<String, Integer>", "Map<String, Integer>", True),
+        ("Map<String, Integer>", "HashMap<String, Long>", False),
+        ("Map<String, List<Integer>>", "Map<String, List<Long>>", False),
+        ("Map<String, ? extends List<?>>", "Map<String, List<Long>>", True),
+        ("Map<String, ? extends List<Integer>>", "Map<String, List<Long>>", False),
+        ("List<String>[]", "List<Integer>[]", False),
+        ("List<String>[]", "ArrayList<String>[]", True),
+        ("List<int[]>", "List<long[]>", False),
+        ("List<String>", "Names", True),
+        ("List<Integer>", "Names", False),
+        # What is not known, or was written without, keeps nothing out.
+        ("List<String>", "List", True),
+        ("List<String>", "List<?>", True),
+        ("List<String>", "List<lost.Type>", False),
+        ("List<String>", "List<Lost>", True),
+        ("List<Lost>", "List<String>", True),
+        ("List<String>", "List<K>", True),
+        ("List<K>", "List<String>", True),
+    ],
+)
+def test_type_arguments_rule_an_overload_out(taken: str, given: str, fits: bool) -> None:
+    found = _in(
+        f"static class Names extends ArrayList<String> {{}}\n"
+        f"<K> void f({taken} a) {{}} void f(Object a) {{}} <K> void go({given} a) {{ «1»f(a); }}",
+        "",
+    )
+    assert (found["1"] != "T.f#1(Object)") is fits
+
+
+@pytest.mark.parametrize(
+    ("members", "call", "expected"),
+    [
+        # The place of a call has a say in what it gives.
+        ("void f(List<Number> a) {}", "«1»f(Arrays.asList(1, 2));", "List"),
+        ("void f(List<Number> a) {}", "«1»f(new ArrayList<>());", "List"),
+        ("void f(List<Number> a) {}", "«1»f(this == null ? List.of(1) : List.of(2));", "List"),
+        ("void f(List<String> a) {}", "«1»f(Arrays.asList(1, 2));", "Object"),
+        ("void f(List<Number> a) {}", "«1»f(new ArrayList<Integer>());", "Object"),
+        ("void f(Class<String> a) {}", "«1»f(Integer.class);", "Object"),
+        ("void f(Class<Integer> a) {}", "«1»f(int.class);", "Class"),
+        ("void f(Class<? extends Number> a) {}", "«1»f(Integer.class);", "Class"),
+    ],
+)
+def test_the_type_arguments_of_what_a_call_gives(members: str, call: str, expected: str) -> None:
+    found = _in(f"{members} void f(Object a) {{}} void f(Object a, Object b) {{}}", call)
+    assert found["1"].partition("(")[2].startswith(expected)
+
+
+def test_type_arguments_count_for_each_of_an_open_list() -> None:
+    members = "void f(List<String>... a) {} void f(Object a, Object b) {} void f(Object... a) {}"
+    head = "List<String> s = null; List<Integer> i = null; "
+    # Of a list of any length only where nothing else takes the arguments.
+    assert _in(members, f"{head} «1»f(s, s);")["1"] == "T.f#2"
+    found = _in(members, f"{head} «1»f(s, s, s); «2»f(s, s, i); «3»f(i);")
+    assert found["1"] != found["2"] == found["3"]
+
+
+def test_a_receiver_settles_the_type_arguments_of_a_parameter() -> None:
+    found = _one("""
+import java.util.*;
+class Shelf<E> { void f(List<E> a) {} void f(Object a) {} }
+class Use {
+    void go(Shelf<String> s, Shelf<? extends Number> n, Shelf raw, List<Integer> a) {
+        s.«1»f(a); n.«2»f(a); raw.«3»f(a);
+    }
+}
+""")
+    assert found == {"1": "Shelf.f#1(Object)", "2": "Shelf.f#1(List)", "3": "Shelf.f#1(List)"}
+
+
+def test_type_arguments_do_not_refuse_the_only_method_that_fits() -> None:
+    members = "void f(List<String> a) {} void f(int a) {}"
+    assert _in(members, "List<Integer> a = null; «1»f(a);") == {"1": "T.f#1(List)"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Integer", "Integer", "Integer"),
+        ("int", "int", "int"),
+        ("boolean", "boolean", "boolean"),
+        ("int", "Integer", "int"),
+        ("int", "long", "long"),
+        ("Integer", "Long", "long"),
+        ("Byte", "Short", "short"),
+        ("Byte", "Character", "int"),
+        ("Integer", "double", "double"),
+        ("Boolean", "Boolean", "Boolean"),
+        ("Boolean", "boolean", "boolean"),
+        ("Integer", "String", "Object"),
+        ("Integer", "Object", "Object"),
+    ],
+)
+def test_the_type_of_a_conditional(first: str, second: str, expected: str) -> None:
+    kinds = dict.fromkeys((expected, "Object", "Integer", "Boolean", "int", "long", "double"))
+    methods = " ".join(f"void f({kind} a) {{}}" for kind in kinds)
+    for written in ("c ? a : b", "c ? b : a", "switch (n) { case 1 -> a; default -> b; }"):
+        members = (
+            f"{methods} void go(boolean c, int n, {first} a, {second} b) {{ «1»f({written}); }}"
+        )
+        assert _in(members, "") == {"1": f"T.f#1({expected})"}, written
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("c ? 'a' : 0", "char"),
+        ("c ? 0x41 : a", "char"),
+        ("c ? 'a' : -1", "int"),
+        ("c ? 'a' : 70_000", "int"),
+        ("c ? 'a' : n", "int"),
+        ("c ? 'a' : 1L", "long"),
+        ("c ? 1 : null", "Integer"),
+        # Whether it is a constant is not told by its name alone.
+        ("c ? 'a' : LIMIT", "?overload"),
+    ],
+)
+def test_a_constant_in_a_conditional(written: str, expected: str) -> None:
+    kinds = ("char", "int", "long", "Integer", "Object")
+    methods = " ".join(f"void f({kind} a) {{}}" for kind in kinds)
+    members = f"static final int LIMIT = 1; {methods} void go(boolean c, int n, Character a) {{ «1»f({written}); }}"
+    found = _in(members, "")["1"]
+    assert found == (expected if expected[0] == "?" else f"T.f#1({expected})")
+
+
 def test_a_constructor_calls_another_and_that_of_its_superclass() -> None:
     found = _one("""
 class A { A(int a) {} A(String a) {} }

@@ -106,8 +106,8 @@ class SyntaxReader:
         if kind == "annotated_type":
             return self.type(_first_type(node))
         if kind == "wildcard":
-            # Reading a value of it gives its bound, and so does what a function takes.
-            return self.type(_first_type(node)) or OBJECT
+            how = "super" if any(c.type == "super" for c in node.children) else "extends"
+            return ("wild", self.type(_first_type(node)) or OBJECT, how)
         return None
 
     def _simple(self, name: str, args: tuple[TRef, ...]) -> TRef:
@@ -219,7 +219,7 @@ class BodyReader(SyntaxReader):
             if node.type in _LITERALS:
                 return ("lit", named(_LITERALS[node.type]))
             if node.type in _INTEGERS:
-                return ("lit", named("long" if self.text(node)[-1:] in "lL" else "int"))
+                return self._integer(self.text(node).replace("_", ""))
             if node.type in _FLOATS:
                 return ("lit", named("float" if self.text(node)[-1:] in "fF" else "double"))
             return self.inside(node.named_children)
@@ -350,6 +350,16 @@ class BodyReader(SyntaxReader):
 
     def _class_literal(self, node: Any) -> Expr:
         return ("lit", named("java.lang.Class", self.type(_first_type(node))))
+
+    @staticmethod
+    def _integer(text: str) -> Expr:
+        if text[-1:] in "lL":
+            return ("lit", named("long"))
+        octal = text[:1] == "0" and text.isdecimal()
+        try:
+            return ("lit", named("int"), int(text, 8 if octal else 0))
+        except ValueError:
+            return ("lit", named("int"))
 
     def _ternary(self, node: Any) -> Expr:
         field = node.child_by_field_name
