@@ -94,7 +94,7 @@ def test_return_type_chain_retargets_to_declared_type(
     after = treatment.resolve_file(path, [call])
 
     # An engine types every chain itself.
-    typed = language in ("csharp", "typescript")
+    typed = language in ("csharp", "java", "typescript")
     origin = "type_engine" if typed else "return_type_"
     assert typed or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
@@ -123,30 +123,6 @@ def test_java_unknown_member_gets_no_bare_name_edge(tmp_path: Path) -> None:
 
     assert before == []
     assert after == []
-
-
-def test_java_ambiguous_overload_return_gets_no_edge(tmp_path: Path) -> None:
-    source = (
-        "class First { void run() {} }\nclass Second { void run() {} }\n"
-        "class Factory {\n First make(int value) { return new First(); }\n"
-        " Second make(String value) { return new Second(); }\n}\n"
-        "class Use { void go() { new Factory().make(1).run(); } }\n"
-    )
-    parsed = _parse(tmp_path, "Example.java", "java", source)
-    call = next(
-        c
-        for c in parsed["Example.java"].calls
-        if c.target_name == "run" and getattr(c, "receiver_call", None) and c.line == 7
-    )
-
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "Example.java", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"java"})).resolve_file(
-        "Example.java", [call]
-    )
-
-    assert before == after == []
 
 
 def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
@@ -219,7 +195,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset({"apex", "cpp", "dart", "go", "java"})
+        frozenset({"apex", "cpp", "dart", "go"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 
@@ -383,16 +359,6 @@ def test_a_table_admits_only_its_own_lane(tmp_path: Path) -> None:
         parsed, {}, repo_path=str(tmp_path), return_type_chain_languages=frozenset()
     ).resolve_file("Example.java", [call])
     assert not any(edge.origin.startswith("return_type_") for edge in resolved)
-
-
-def test_java_is_the_only_language_carrying_a_chain_head_table() -> None:
-    """The no-op-elsewhere argument, enforced rather than remembered."""
-    from repowise.core.ingestion.languages.registry import REGISTRY
-
-    populated = {
-        spec.tag for spec in REGISTRY.all_specs() if spec.external_return_types
-    }
-    assert populated == {"java"}
 
 
 def test_java_external_chain_head_is_exempt_when_the_repo_declares_the_name(

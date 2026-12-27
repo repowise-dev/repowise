@@ -78,6 +78,7 @@ from .csharp import CSharpTypeVisibility
 from .gdscript import GDScriptTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
+from .java_types import JavaTypes
 from .kotlin import KotlinTypes
 from .php import PhpTypes
 from .python import PythonTypes
@@ -112,7 +113,6 @@ _NOT_A_TYPE = frozenset(
 _CHAIN_SELF: dict[str, str | None] = {
     "go": None,
     "dart": "this",
-    "java": "this",
 }
 # Fields walked after the head, at most: ``h.f1.f2.f3.m()``.
 _MAX_CHAIN_FIELDS = 3
@@ -254,6 +254,7 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
 class ReceiverTypingMixin(
     CSharpTypeVisibility,
     JavaTypeVisibility,
+    JavaTypes,
     PythonTypes,
     GDScriptTypes,
     PhpTypes,
@@ -485,14 +486,7 @@ class ReceiverTypingMixin(
         The scope is returned rather than an edge so that each caller stamps
         its own origin literal, which is what keeps a field-typed edge separable
         from a body-typed one after the build.
-
-        A Java name is read in the caller's scope (``_read_java_type``) unless
-        it arrives already read, as a type id.
         """
-        if self._language_of(file_path) == "java":
-            type_name = self._read_java_type(file_path, caller_id, type_name)
-            if "::" in type_name:
-                return self._java_member_target(file_path, call, caller_id, type_name)
         bare = id_segment_name(type_name)
         found = self._typed_receiver_lookup(file_path, call, caller_id, bare)
         if found is not None:
@@ -571,8 +565,7 @@ class ReceiverTypingMixin(
         if sym_id is not None:
             return sym_id, "same_file"
 
-        # Only the JVM registers both a member strategy and these fallbacks, so
-        # the scope that answers here is its same-package one.
+        # A member strategy answers from the scope of the caller's package.
         typed_call = replace(call, receiver_name=type_name)
         hit = self._first_strategy_hit(
             self._strategies_for(file_path).member, file_path, typed_call, caller_id
@@ -1012,11 +1005,8 @@ class ReceiverTypingMixin(
 
         The name must be imported (a re-export followed to its declaration)
         or declared in *file_path* itself, and name exactly one type there:
-        no repo-wide guess, since every hop of a chain rests on this. A Java
-        member type seen from *scope_id* answers first.
+        no repo-wide guess, since every hop of a chain rests on this.
         """
-        if scope_id is not None and self._language_of(file_path) == "java":
-            return self._java_class_named(file_path, scope_id, type_name)
         # A chain hop asks for the type by its written name, arity aside.
         type_name = id_segment_name(type_name)
         bound = self._import_names.get(file_path, {}).get(type_name)
