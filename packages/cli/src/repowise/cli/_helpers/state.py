@@ -107,9 +107,10 @@ def save_state(
     an actual re-index clears it.
 
     A write that changes ``last_sync_commit`` moves the repository row's
-    ``head_commit`` to the same commit, so the two stamps never disagree. So
-    does every ``full_index`` write: that persist stamped the row with the HEAD
-    it found, which a commit made during the run had moved.
+    ``head_commit`` to the same commit. So does every ``full_index`` write:
+    that persist stamped the row with the HEAD it found, which a commit made
+    during the run had moved. The move is best effort: it is skipped on a
+    running event loop, and a database error is logged, not raised.
 
     ``read_every_file`` (default: ``full_index``) says this run read every file
     with the installed document extractors, so their set is recorded. A full

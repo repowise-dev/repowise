@@ -720,7 +720,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
             run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
     head = await asyncio.to_thread(_read_head_sha, Path(spec.repo_path))
     result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result)
+    incremental_pages = await _sync_incremental_pages(run, result, head)
     # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
@@ -788,7 +788,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     )
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
+async def _sync_incremental_pages(run: _JobRun, result: Any, head: str | None) -> list:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
@@ -810,6 +810,7 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
         spec.config,
         run.progress,
         repo_wiki_style=spec.wiki_style,
+        head=head,
         vector_store=run.vector_store,
         prior_pages=prior_pages,
         session_factory=run.session_factory,
