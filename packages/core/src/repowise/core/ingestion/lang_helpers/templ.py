@@ -12,23 +12,28 @@ import re
 _HEADER = re.compile(rb"(?m)^(?P<indent>[ \t]*)templ[ \t]+[\w]+\s*\(")
 _STRING = rb'"(?:[^"\\\n]|\\.)*"|`[^`]*`|' + rb"'(?:[^'\\\n]|\\.)'"
 _DELIM = re.compile(rb"[(){}]")
-_IGNORE = re.compile(
-    _STRING + rb"|<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|/\*.*?\*/|(?m:(?:^|[ \t])//[^\n]*)",
-    re.I | re.S,
-)
-_CONTROL = re.compile(rb"(?m)^[ \t]*(?:}\s*else\s+)?(?:if|for|switch)\s+([^{\n]+)\{")
+_COMMENTS = rb"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|/\*.*?\*/|(?m:(?:^|[ \t])//[^\n]*)"
+_IGNORE = re.compile(_STRING + b"|" + _COMMENTS, re.I | re.S)
+_GO_DELIM = re.compile(_STRING + rb"|/\*.*?\*/|//[^\n]*|[(){}]", re.S)
+_CONTROL = re.compile(rb"(?m)^[ \t]*(?:}\s*else\s+)?(?:if|for|switch)\b([^\n{]*)\{")
+_ELSE = re.compile(rb"}\s*else\s*\{")
+_CASE = re.compile(rb"(?m)^[ \t]*case\s+([^:\n]+):")
 _HELPER = re.compile(rb"(?<![\w.])\w+(?:\.\w+)*\s*\(")
-_SITE = re.compile(rb"(?<![\w.])@(?P<name>\w+(?:\.\w+)*)\s*\(|\{")
+# Quotes delimit attribute values, but are ordinary text around interpolations.
+_SITE = re.compile(
+    _COMMENTS + rb"|=\s*(?:" + _STRING + rb")|(?<![\w.])@(?P<name>\w+(?:\.\w+)*)\s*\(|(?P<expr>\{)",
+    re.S | re.I,
+)
 _BLOCK = re.compile(rb"[ \t]*\{")
 _BLANK = re.compile(rb"[^\r\n]")
 
 
-def _close(source: bytes, start: int, end: int) -> int | None:
-    """Exclusive end of a balanced call or component in the masked source."""
+def _close(source: bytes, start: int, end: int, tokens: re.Pattern[bytes] = _DELIM) -> int | None:
+    """Exclusive end of a balanced call or block, ignoring quoted delimiters."""
     opening = source[start : start + 1]
     closing = b")" if opening == b"(" else b"}"
     depth = 0
-    for token in _DELIM.finditer(source, start, end):
+    for token in tokens.finditer(source, start, end):
         if token[0] == opening:
             depth += 1
         elif token[0] == closing:
@@ -38,39 +43,52 @@ def _close(source: bytes, start: int, end: int) -> int | None:
     return None
 
 
-def _copy_calls(source: bytes, visible: bytes, out: bytearray, start: int, end: int) -> None:
-    """Keep the outer call intact so the Go parser also sees its arguments."""
-    while helper := _HELPER.search(visible, start, end):
-        stop = _close(visible, helper.end() - 1, end)
+def _copy_calls(source: bytes, out: bytearray, start: int, end: int) -> None:
+    """Mask strings within the Go expression, not quotes in surrounding HTML text."""
+    visible = _IGNORE.sub(lambda m: _BLANK.sub(b" ", m[0]), source[start:end])
+    pos = 0
+    while helper := _HELPER.search(visible, pos):
+        stop = _close(visible, helper.end() - 1, len(visible))
         if stop is None:
             break
-        out[helper.start() : stop] = source[helper.start() : stop]
-        if source[stop] not in b"\r\n":
-            out[stop] = ord(";")
-        start = stop
+        # The Go parser sees nested calls inside the outer call. Only consume
+        # a blank separator, never a newline or the component's closing brace.
+        span = slice(start + helper.start(), start + stop)
+        out[span] = source[span]
+        if out[start + stop] == ord(" "):
+            out[start + stop] = ord(";")
+        pos = stop
+
+
+def _headers(source: bytes, visible: bytes, out: bytearray, start: int, end: int) -> set[int]:
+    """Record which braces introduce markup blocks rather than Go expressions."""
+    blocks = {match.end() - 1 for match in _ELSE.finditer(visible, start, end)}
+    for control in _CONTROL.finditer(visible, start, end):
+        blocks.add(control.end() - 1)
+        _copy_calls(source, out, control.start(1), control.end(1))
+    for arm in _CASE.finditer(visible, start, end):
+        _copy_calls(source, out, arm.start(1), arm.end(1))
+
+    return blocks
 
 
 def _body(source: bytes, visible: bytes, out: bytearray, start: int, end: int) -> None:
     out[start:end] = _BLANK.sub(b" ", source[start:end])
-    blocks = set()
-    for control in _CONTROL.finditer(visible, start, end):
-        blocks.add(control.end() - 1)
-        _copy_calls(source, visible, out, control.start(1), control.end(1))
-
+    blocks = _headers(source, visible, out, start, end)
     pos = start
-    while site := _SITE.search(visible, pos, end):
+    while site := _SITE.search(source, pos, end):
         pos = site.end()
-        if site.start() in blocks:
+        if site.start() in blocks or site.lastgroup is None:
             continue
-        stop = _close(visible, pos - 1, end)
+        stop = _close(source, pos - 1, end, _GO_DELIM)
         if stop is None:
             break
         if site["name"]:
-            _copy_calls(source, visible, out, site.start("name"), stop)
+            _copy_calls(source, out, site.start("name"), stop)
             if child := _BLOCK.match(visible, stop, end):
                 blocks.add(child.end() - 1)
         else:
-            _copy_calls(source, visible, out, pos, stop - 1)
+            _copy_calls(source, out, pos, stop - 1)
         pos = stop
 
 

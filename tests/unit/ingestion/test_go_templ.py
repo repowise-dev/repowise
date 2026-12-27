@@ -120,3 +120,70 @@ templ Badge() {
     assert set(graph["badge.templ::Badge"]) == {
         "badge.templ::" + name for name in ("active", "format", "css", "title")
     }
+
+
+def test_text_quotes_do_not_hide_expressions_or_unmask_go_strings(tmp_path):
+    g = _graph(
+        tmp_path,
+        {
+            "a.templ": """package views
+func Name() string { return "name" }
+func Fake() string { return "no" }
+templ Card() {
+    <p title="{ Fake() }">"{ Name() }"</p>
+    <p>{ "Fake()" }</p>
+}
+"""
+        },
+    )
+    assert set(g["a.templ::Card"]) == {"a.templ::Name"}
+
+
+def test_else_body_is_markup(tmp_path):
+    g = _graph(
+        tmp_path,
+        {
+            "a.templ": """package views
+func Hidden() string { return "no" }
+func Shown() string { return "yes" }
+templ Card(ok bool) {
+    if ok {
+        <b>OK</b>
+    } else {
+        <em>Hidden()</em>
+        { Shown() }
+    }
+}
+"""
+        },
+    )
+    assert set(g["a.templ::Card"]) == {"a.templ::Shown"}
+
+
+def test_component_call_at_end_preserves_closing_brace(tmp_path):
+    source = "package views\ntempl Icon() { <i/> }\ntempl Card() {@Icon()}\n"
+    projected = prepare_source("go", source.encode(), path="a.templ")
+    assert projected.endswith(b")}\n")
+    g = _graph(tmp_path, {"a.templ": source})
+    assert set(g["a.templ::Card"]) == {"a.templ::Icon"}
+
+
+def test_switch_case_calls_and_static_text(tmp_path):
+    g = _graph(
+        tmp_path,
+        {
+            "a.templ": """package views
+func admin(n int) bool { return n > 0 }
+func fake() {}
+templ Card(n int) {
+    switch {
+        case admin(n):
+            <p>fake()</p>
+        default:
+            <p>Guest</p>
+    }
+}
+"""
+        },
+    )
+    assert set(g["a.templ::Card"]) == {"a.templ::admin"}
