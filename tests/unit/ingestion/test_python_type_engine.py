@@ -1618,3 +1618,26 @@ def test_a_build_makes_each_engine_once_and_lets_it_go(tmp_path: Path, monkeypat
     assert sorted(made) == ["_python_engine", "_typescript_engine"]
     # The registration of ``check`` still needs the engine of Python.
     assert done[-1] == ("f/five.ts", ["_python_engine"])
+
+
+def test_a_yield_fixture_with_a_plain_return_type_types_the_test(tmp_path: Path) -> None:
+    conftest = (
+        "import pytest\n\n"
+        "class Shop:\n"
+        "    def open(self):\n"
+        "        return True\n\n"
+        "@pytest.fixture\n"
+        "def shop(){suffix}:\n"
+        "    yield Shop()\n"
+    )
+    cases = [("unannotated", ""), ("plain", " -> Shop"), ("iterator", " -> Iterator[Shop]")]
+    for label, suffix in cases:
+        header = "from collections.abc import Iterator\n" if label == "iterator" else ""
+        found = _ask(
+            tmp_path / label,
+            {
+                "conftest.py": header + conftest.format(suffix=suffix),
+                "test_a.py": "def test_a(shop):\n    shop.«a»open()\n",
+            },
+        )
+        assert found == {"a": "Shop.open"}, label

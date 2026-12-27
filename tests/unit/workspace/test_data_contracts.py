@@ -79,9 +79,20 @@ class TestNormalizeTableName:
             "information_schema.columns",
             "alembic_version",
             "core.alembic_version",
+            "sys.master_files",
+            "sys.tables",
+            "performance_schema.events_statements_summary_by_digest",
         ):
             assert is_system_table(sys_tbl), sys_tbl
-        for user_tbl in ("users", "page_views", "pgadmin", "analytics.events"):
+        for user_tbl in (
+            "users",
+            "page_views",
+            "pgadmin",
+            "analytics.events",
+            "sys_audit",
+            "analytics.sys_events",
+            "mysql.orders",
+        ):
             assert not is_system_table(user_tbl), user_tbl
 
 
@@ -140,6 +151,47 @@ class TestOrmProviders:
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert any(c.contract_id == "data::users" and c.role == "provider" for c in contracts)
+
+    def test_sqlalchemy_table_providers(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "models.py",
+            'from app import db\n'
+            'links = db.Table(\n    "order_items", db.Column("order_id"))\n'
+            'class Order(db.Model):\n    __tablename__ = "orders"\n',
+        )
+        _write(tmp_path, "core.py", 'Table("invoices", metadata, Column("id"), schema="billing")')
+        _write(tmp_path, "other.py", 'sa.Table("items", meta, sa.Column("id"))')
+        rows = DataExtractor().extract(tmp_path, "api")
+        assert {(c.contract_id, c.line) for c in rows} == {
+            ("data::order_items", 2),
+            ("data::orders", 5),
+            ("data::billing.invoices", 1),
+            ("data::items", 1),
+        }
+        for row in rows:
+            assert row.role == "provider"
+            assert row.origin == "explicit_table"
+            assert "schema" not in row.meta
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'Table("Title")',
+            'Table("x", Column("id")',
+            'Table("x", Column("id"), schema=None)',
+            'Table(f"{prefix}_x", Column("id"))',
+            'Other("x", Column("id"), schema="s")',
+            'Table("x", metadata, autoload_with=engine)',
+            'Table("x", metadata, wrapper(Column("id")))',
+            'Table(name, metadata, Column("id"))',
+            'Table("x", metadata, Column("id"), schema=tenant)',
+            '# db.Table("x", db.Column("id"))',
+        ],
+    )
+    def test_skip_non_declaring_tables(self, tmp_path: Path, source: str) -> None:
+        _write(tmp_path, "models.py", source)
+        assert DataExtractor().extract(tmp_path, "api") == []
 
     def test_alembic_create_table(self, tmp_path: Path) -> None:
         _write(
@@ -223,6 +275,52 @@ class TestOrmProviders:
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param(
+                '"orders",\n        sa.Column("id"),  # the customer\'s order\n        schema="shop",',
+                id="apostrophe",
+            ),
+            pytest.param(
+                '"orders",\n        sa.Column("id"),  # 1) primary key\n        schema="shop",',
+                id="closing-paren",
+            ),
+            pytest.param(
+                '# one row per order\n        "orders",\n        sa.Column("id"),\n        schema="shop",',
+                id="before-the-name",
+            ),
+            pytest.param(
+                '"orders",\n        sa.Column("id"),\n        # beside the ledger\n        schema="shop",',
+                id="before-the-schema",
+            ),
+        ],
+    )
+    def test_alembic_comment_inside_create_table_changes_nothing(
+        self, tmp_path: Path, arguments: str
+    ) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            f"def upgrade():\n    op.create_table(\n        {arguments}\n    )\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [(c.contract_id, c.line) for c in contracts] == [("data::shop.orders", 2)]
+
+    def test_alembic_comment_inside_op_execute_changes_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            "    op.execute(\n"
+            "        # the customer's open orders\n"
+            '        "CREATE VIEW open_orders AS SELECT id FROM orders"\n'
+            "    )\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        providers = [(c.contract_id, c.line) for c in contracts if c.role == "provider"]
+        assert providers == [("data::open_orders", 2)]
 
     def test_alembic_op_execute_create_view_records_a_provider(self, tmp_path: Path) -> None:
         # `op.execute` carries raw DDL `op.create_table` never sees.
@@ -885,6 +983,77 @@ class TestSqlStringConsumers:
         consumers = [c for c in contracts if c.role == "consumer"]
         assert [c.contract_id for c in consumers] == ["data::orders"]
 
+    def test_sql_server_catalog_and_cursor_skipped(self, tmp_path: Path) -> None:
+        # nopCommerce MsSqlDataProvider.cs at 7fcd89b reported data::sys.master_files and
+        # data::cur_reindex: a catalog view and a cursor, neither a table any service owns.
+        _write(
+            tmp_path,
+            "src/Libraries/Nop.Data/DataProviders/MsSqlDataProvider.cs",
+            "public virtual async Task ReIndexTablesAsync()\n"
+            "{\n"
+            "    using var currentConnection = CreateDataConnection();\n"
+            '    var commandText = $@"\n'
+            "        DECLARE @TableName sysname \n"
+            "        DECLARE cur_reindex CURSOR FOR\n"
+            "        SELECT table_name\n"
+            "        FROM [{GetConnectionStringBuilder().InitialCatalog}].INFORMATION_SCHEMA.TABLES\n"
+            "        WHERE table_type = 'base table'\n"
+            "        OPEN cur_reindex\n"
+            "        FETCH NEXT FROM cur_reindex INTO @TableName\n"
+            "        WHILE @@FETCH_STATUS = 0\n"
+            "            BEGIN\n"
+            "                exec('ALTER INDEX ALL ON [' + @TableName + '] REBUILD')\n"
+            "                FETCH NEXT FROM cur_reindex INTO @TableName\n"
+            "            END\n"
+            "        CLOSE cur_reindex\n"
+            '        DEALLOCATE cur_reindex";\n'
+            "    await currentConnection.ExecuteAsync(commandText);\n"
+            "}\n"
+            "public virtual async Task<long> GetDatabaseSizeAsync()\n"
+            "{\n"
+            "    using var currentConnection = CreateDataConnection();\n"
+            '    var result = await currentConnection.QueryToListAsync<long>("SELECT dbSize = '
+            "SUM(size) * 8 FROM sys.master_files WITH(NOWAIT) WHERE database_id = DB_ID() "
+            'GROUP BY database_id;");\n'
+            "    return result.FirstOrDefault();\n"
+            "}\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "nopcommerce")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert "data::cur_reindex" not in ids
+        assert "data::sys.master_files" not in ids
+
+    def test_cursor_name_is_not_a_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/Report.cs",
+            'var sql = $"DECLARE c CURSOR FOR SELECT id FROM t WHERE region = {region} '
+            'OPEN c FETCH NEXT FROM c INTO @id CLOSE c DEALLOCATE c";\n'
+            'var scroll = $"DECLARE s INSENSITIVE SCROLL CURSOR FOR SELECT id FROM u WHERE k = {k} '
+            'OPEN s FETCH ABSOLUTE 3 FROM s INTO @id";\n'
+            'var global = $"DECLARE g CURSOR GLOBAL FOR SELECT id FROM v WHERE k = {k} '
+            'OPEN GLOBAL g FETCH NEXT FROM GLOBAL g INTO @id";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::t", "data::u", "data::v"}
+
+    def test_cursor_skip_keeps_tables(self, tmp_path: Path) -> None:
+        # Only the FETCH position of a declared cursor is skipped: a table that shares the
+        # cursor's name is still read, also where a column named ``move`` precedes its FROM.
+        _write(
+            tmp_path,
+            "src/Jobs.cs",
+            'var sql = $"DECLARE orders CURSOR FOR SELECT id FROM orders WHERE day = {day} '
+            'OPEN orders FETCH NEXT FROM orders INTO @id";\n'
+            'var moves = $"DECLARE games CURSOR FOR SELECT id, move FROM games WHERE id = {id} '
+            'OPEN games FETCH NEXT FROM games INTO @id, @move";\n'
+            'var custom = $"SELECT id FROM sys_audit WHERE id = {id}";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::orders", "data::games", "data::sys_audit"}
+
     def test_csharp_verbatim_sql(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
@@ -1215,6 +1384,52 @@ class TestLaravelData:
         )
         verbs = {cid: meta["verb"] for (cid, _), meta in _data(tmp_path).items()}
         assert verbs == {"data::orders": "select", "data::ledger": "insert"}
+
+    @pytest.mark.parametrize(
+        ("chain", "expected"),
+        [
+            ("join('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("leftJoin('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("rightJoin('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("crossJoin('users')->get()", {("plays", "select"), ("users", "join")}),
+            ("join('users as u', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            (
+                "join('users', 'a', 'b')->leftJoin('songs', 'c', 'd')->count()",
+                {("plays", "select"), ("users", "join"), ("songs", "join")},
+            ),
+            (
+                "join('users', function ($j) { $j->on('a', 'b'); })->update(['n' => 1])",
+                {("plays", "update"), ("users", "join")},
+            ),
+            ("join('users', 'a', '=', 'b')->delete()", {("plays", "delete"), ("users", "join")}),
+            ("join($table, 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join(\"users_$id\", 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join('users_' . $id, 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join(DB::raw('users'), 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("joinSub($rows, 'users', 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("leftJoinSub($rows, 'users', 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("get()->join(', ')", {("plays", "select")}),
+            ("pluck('name')->join('users', 'songs')", {("plays", "select")}),
+            ("where('a', \"->join('users', 'b')\")->get()", {("plays", "select")}),
+            ("get(); $other->join('users', 'a', '=', 'b')", {("plays", "select")}),
+        ],
+    )
+    def test_query_builder_joins(
+        self, tmp_path: Path, chain: str, expected: set[tuple[str, str]]
+    ) -> None:
+        for i, head in enumerate(("DB::table('plays')", "DB::connection('x')->table('plays as p')")):
+            root = tmp_path / str(i)
+            _write(root, "app/Stats.php", f"<?php\nreturn {head}\n    ->{chain};\n")
+            found = DataExtractor().extract(root, "shop")
+            assert {(c.meta["table"], c.meta["verb"]) for c in found} == expected
+
+    def test_a_join_in_a_quoted_query_is_not_read(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/Stats.php",
+            "<?php\n$x = run(\"DB::table('plays')\")->join('users', 'a', '=', 'b');\n",
+        )
+        assert "data::users" not in {cid for cid, _ in _data(tmp_path)}
 
     def test_an_aliased_eloquent_base_is_missed_not_guessed(self, tmp_path: Path) -> None:
         # Deliberate ceiling: only the framework's own base-class names count.
