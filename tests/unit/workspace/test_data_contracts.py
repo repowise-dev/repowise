@@ -580,6 +580,104 @@ class TestOrmProviders:
         )
         assert found == set()
 
+    def test_efcore_default_schema_is_that_of_the_context(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ordering__Ctx="public class Ctx : DbContext {\n"
+            "  public DbSet<Order> Orders { get; set; } public DbSet<Item> Items { get; set; }\n"
+            "  public DbSet<Buyer> Buyers { get; set; } public DbSet<Card> Cards { get; set; }\n"
+            "  public DbSet<Tag> Tags { get; set; }\n"
+            "  protected override void OnModelCreating(ModelBuilder b) {\n"
+            '    b.HasDefaultSchema("ordering"); b.Entity<Item>().ToTable("items", "stock");\n'
+            '    b.Entity<Tag>().ToTable("labels"); } }',
+            Ordering__BuyerConfiguration="class BuyerConfiguration : IEntityTypeConfiguration<Buyer> {\n"
+            '  void Configure(EntityTypeBuilder<Buyer> b) { b.ToTable("people");\n'
+            '    b.OwnsOne(x => x.Address, a => { a.ToTable("addresses"); }); } }',
+            Ordering__Card='[Table("cards", Schema = "pay")] class Card {}',
+            Billing__Ctx="class Ctx : DbContext { DbSet<Invoice> Invoices { get; set; }\n"
+            'void M() { b.Entity<Invoice>().ToTable("bills"); } }',
+        )
+        assert found == {
+            ("Ordering/Ctx.cs", "ordering.orders"),
+            ("Ordering/Ctx.cs", "stock.items"),
+            ("Ordering/Ctx.cs", "ordering.people"),
+            ("Ordering/Ctx.cs", "ordering.labels"),
+            ("Ordering/Ctx.cs", "pay.cards"),
+            ("Ordering/BuyerConfiguration.cs", "ordering.people"),
+            ("Ordering/BuyerConfiguration.cs", "ordering.addresses"),
+            ("Ordering/Card.cs", "pay.cards"),
+            ("Billing/Ctx.cs", "bills"),
+        }
+
+    def test_efcore_default_schema_of_contexts_side_by_side(self, tmp_path: Path) -> None:
+        def context(name: str, schema: str) -> str:
+            return (
+                f"class {name} : DbContext {{ public DbSet<User> Users {{ get; set; }}\n"
+                f"  void OnModelCreating(ModelBuilder b) {{ {schema} }} }}\n"
+            )
+
+        a, b = context("A", 'b.HasDefaultSchema("a");'), context("B", 'b.HasDefaultSchema("b");')
+        plain = context("C", "")
+        assert self._efcore_models(tmp_path / "one", All=a + b + plain) == {
+            ("All.cs", "a.users"),
+            ("All.cs", "b.users"),
+            ("All.cs", "users"),
+        }
+        user = '[Table("people")] class User {}'
+        assert self._efcore_models(tmp_path / "many", A=a, B=b, C=plain, User=user) == {
+            ("A.cs", "a.people"),
+            ("B.cs", "b.people"),
+            ("C.cs", "people"),
+            ("User.cs", "a.people"),
+            ("User.cs", "b.people"),
+            ("User.cs", "people"),
+        }
+
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [
+            ('b.HasDefaultSchema(schema: "ordering");', "ordering.orders"),
+            ('b.HasDefaultSchema("dbo");', "orders"),
+            ("b.HasDefaultSchema(Schemas.Ordering);", "orders"),
+            ("b.HasDefaultSchema(null);", "orders"),
+            ('b.HasDefaultSchema("ord" + suffix);', "orders"),
+            ('b.HasDefaultSchema($"{tenant}");', "orders"),
+            ('// b.HasDefaultSchema("ordering");', "orders"),
+            ('if (x) b.HasDefaultSchema("a"); else b.HasDefaultSchema(other);', "orders"),
+        ],
+    )
+    def test_efcore_default_schema_is_read_from_a_literal(
+        self, tmp_path: Path, schema: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            f"void OnModelCreating(ModelBuilder b) {{\n{schema}\n}} }}",
+        )
+        assert found == {("Ctx.cs", table)}
+
+    @pytest.mark.parametrize(
+        ("argument", "table"),
+        [
+            ("Schemas.Stock", "t"),
+            ("schema: Schemas.Stock", "t"),
+            ("null", "ordering.t"),
+            ("schema: null", "ordering.t"),
+            ("x => x.HasTrigger(name)", "ordering.t"),
+            ("buildAction: x => x.HasTrigger(name)", "ordering.t"),
+        ],
+    )
+    def test_efcore_default_schema_yields_to_one_on_the_table(
+        self, tmp_path: Path, argument: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering");\n'
+            f'b.Entity<Order>().ToTable("t", {argument}); }} }}',
+        )
+        assert found == {("Ctx.cs", table)}
+
     def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
         def migration(name: str, up: str, down: str = "") -> None:
             _write(

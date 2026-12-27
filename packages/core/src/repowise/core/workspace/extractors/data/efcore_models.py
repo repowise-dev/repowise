@@ -2,7 +2,8 @@
 
 By convention that is the name of the ``DbSet`` property holding the entity. ``[Table]`` on
 the entity class or ``ToTable`` in its configuration replaces it, and both usually sit in
-another file, so the names are settled once the repo is read.
+another file, so the names are settled once the repo is read. A name without a schema is in
+the ``HasDefaultSchema`` of its context.
 
 Tests and samples name only their own contexts.
 
@@ -11,7 +12,8 @@ context that holds a class of that name, or for the nearest of several in the di
 tree, and for none when two directories are as near. A set of a type parameter is not
 read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a
 variable with a ``{`` in it counts for the entity named last, and a second name for a
-variable (``var x = order;``) is not followed.
+variable (``var x = order;``) is not followed. A default schema counts where its context
+class writes it as a string, for the ``DbSet`` entities of that class and what it names itself.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from bisect import bisect
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.code_origin import NON_SERVING_ORIGINS, is_migration_path, path_origin
 from repowise.core.workspace.origins import ContractOrigin
@@ -62,6 +64,17 @@ _FLUENT_RE = re.compile(
     r"|\b(?P<other>UsingEntity|OwnsOne|OwnsMany)\b"
 )
 
+# After a table name: a schema that cannot be read, such as `Schemas.Stock`. `null` is none, and
+# a lambda configures the table.
+_UNREAD_SCHEMA_RE = re.compile(
+    r"\s*,\s*(?:schema:(?!\s*null\b)|Schema\s*="
+    r"|(?!null\b|\w+:|(?:static\s+)?\(?\s*\w+\s*\)?\s*=>)\S)"
+)
+# No schema is read from anything but a whole string.
+_DEFAULT_SCHEMA_RE = re.compile(
+    r"\.HasDefaultSchema\(\s*(?:(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\"\s*\))?"
+)
+
 # The variable or parameter that holds a configuration: `var order = b.Entity<Order>()`,
 # `Entity<Order>(order => ` or `EntityTypeBuilder<Order> order`.
 _ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*[\w.()\s]*$")
@@ -87,16 +100,58 @@ def _literal(argument: str) -> str:
     return _last(argument[len("nameof(") : -1].strip())
 
 
+class _Table(NamedTuple):
+    """A table as it is written, and whether that leaves its schema to the context."""
+
+    found: _Found
+    bare: bool = True
+
+    def under(self, schema: str | None) -> _Table:
+        """This table in a context whose default schema is *schema*."""
+        if not (self.bare and schema):
+            return self
+        name, origin, line = self.found
+        return _Table((f"{schema}.{name}", origin, line), bare=False)
+
+
 @dataclass
 class _File:
     """What one file says of tables."""
 
     ctx: ScanContext
-    named: list[_Found] = field(default_factory=list)
-    #: The entities those names are for, each with its names.
-    entities: dict[str, list[_Found]] = field(default_factory=lambda: defaultdict(list))
-    #: Each ``DbSet`` property, by the entity it holds.
-    sets: list[tuple[str, _Found]] = field(default_factory=list)
+    #: Each table named, and the entity its statement or class is about.
+    named: list[tuple[str | None, _Table]] = field(default_factory=list)
+    #: The entities that go by those names, each with its names.
+    entities: dict[str, list[_Table]] = field(default_factory=lambda: defaultdict(list))
+    #: Each ``DbSet`` property, by the entity it holds, and its context's default schema.
+    sets: list[tuple[str, _Table, str | None]] = field(default_factory=list)
+
+
+class _Types:
+    """The types a file declares, and the default schema each sets.
+
+    What is written after a type's name and before the next one's counts for that type.
+    """
+
+    def __init__(self, ctx: ScanContext) -> None:
+        self._types = [
+            (m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE) if not ctx.in_string(m.start())
+        ]
+        schemas: dict[int, set[str | None]] = defaultdict(set)
+        for m in code_matches(ctx, _DEFAULT_SCHEMA_RE):
+            schemas[self._index(m.start())].add(m["schema"])
+        # One that depends on a condition is not known.
+        self._schemas = {i: next(iter(s)) for i, s in schemas.items() if len(s) == 1}
+
+    def _index(self, at: int) -> int:
+        return bisect(self._types, (at, "")) - 1
+
+    def in_interface(self, at: int) -> bool:
+        holder = self._index(at)
+        return holder >= 0 and self._types[holder][1] == "interface"
+
+    def default_schema(self, at: int) -> str | None:
+        return self._schemas.get(self._index(at))
 
 
 def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
@@ -119,28 +174,32 @@ def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
 
 def _read(ctx: ScanContext) -> _File:
     out = _File(ctx)
+    types = _Types(ctx)
     _read_attributes(ctx, out)
     # `.ToTable(` also ends a foreign key in FluentMigrator, whose files name none of these.
     if ctx.has_any(_FLUENT_TOKENS):
-        _read_fluent(ctx, out)
-    _read_sets(ctx, out)
+        _read_fluent(ctx, out, types)
+    _read_sets(ctx, out, types)
     return out
 
 
-def _named(ctx: ScanContext, m: re.Match[str]) -> _Found:
-    table, schema = _literal(m["table"]), m["schema"]
+def _named(ctx: ScanContext, m: re.Match[str]) -> _Table:
     line = line_at(ctx.content, m.start("table"))
-    return f"{schema}.{table}" if schema else table, ContractOrigin.EXPLICIT_TABLE, line
+    table = _Table((_literal(m["table"]), ContractOrigin.EXPLICIT_TABLE, line))
+    if m["schema"]:
+        return table.under(m["schema"])
+    return table._replace(bare=not _UNREAD_SCHEMA_RE.match(ctx.uncommented, m.end("table")))
 
 
 def _read_attributes(ctx: ScanContext, out: _File) -> None:
     """The tables ``[Table]`` names, and the classes it is on."""
-    attribute: _Found | None = None
+    attribute: _Table | None = None
     for m in code_matches(ctx, _ATTRIBUTE_RE):
         if m["table"]:
             attribute = _named(ctx, m)
-            out.named.append(attribute)
+            out.named.append((None, attribute))
         elif attribute:
+            out.named[-1] = (m["declared"], attribute)
             out.entities[m["declared"]].append(attribute)
             attribute = None
 
@@ -193,7 +252,7 @@ def _entity_at(
     return next((variables[name] for name in called_on if name in variables), None)
 
 
-def _read_fluent(ctx: ScanContext, out: _File) -> None:
+def _read_fluent(ctx: ScanContext, out: _File, types: _Types) -> None:
     """The tables ``ToTable`` names, and the entities they are for."""
     variables: dict[str, str] = {}
     last: tuple[str | None, int] = (None, 0)
@@ -204,29 +263,28 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
             # A part inside another ends with it.
             part_end = part_end if in_part else _part_end(ctx, m)
         elif m["table"]:
-            found = _named(ctx, m)
-            out.named.append(found)
+            table = _named(ctx, m).under(types.default_schema(m.start()))
             entity = _entity_at(ctx, m.start(), variables, last)
+            # A part is in its owner's context.
+            out.named.append((last[0] if in_part else entity, table))
             if entity and not in_part:
-                out.entities[entity].append(found)
+                out.entities[entity].append(table)
         else:
             last = (_configured(ctx, m, variables), m.start())
             if last[0]:  # also after a part whose end was not found
                 part_end = 0
 
 
-def _read_sets(ctx: ScanContext, out: _File) -> None:
+def _read_sets(ctx: ScanContext, out: _File, types: _Types) -> None:
     """The ``DbSet`` properties of the contexts in *ctx*."""
-    types = [(m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE) if not ctx.in_string(m.start())]
     parameters = set(_TYPE_PARAMETER_RE.findall(ctx.content))
     for m in code_matches(ctx, _DBSET_RE):
-        holder = bisect(types, (m.start(), "")) - 1
         # The context that implements an interface declares the property again.
-        if m["entity"] in parameters or (holder >= 0 and types[holder][1] == "interface"):
+        if m["entity"] in parameters or types.in_interface(m.start()):
             continue
         line = line_at(ctx.content, m.start("name"))
-        found = (m["name"], ContractOrigin.NAME_CONVENTION, line)
-        out.sets.append((_last(m["entity"]), found))
+        table = _Table((m["name"], ContractOrigin.NAME_CONVENTION, line))
+        out.sets.append((_last(m["entity"]), table, types.default_schema(m.start())))
 
 
 def _shared_parents(a: str, b: str) -> int:
@@ -253,6 +311,12 @@ def _is_production(path: str) -> bool:
     return is_migration_path(path) or path_origin(path) not in NON_SERVING_ORIGINS
 
 
+#: By context file and entity, the tables the entity goes by instead of the property.
+_Renamed = dict[tuple[str, str], list[_Table]]
+#: By file and entity it names a table for, the default schemas of the contexts holding it.
+_Schemas = dict[tuple[str, str | None], set[str | None]]
+
+
 class _ModelPass:
     """One repo's models, named once every file is read."""
 
@@ -263,33 +327,42 @@ class _ModelPass:
         if not _SNAPSHOT_RE.search(ctx.content):
             self._files.append(_read(ctx))
 
-    def _renamed(self) -> dict[tuple[str, str], list[_Found]]:
-        """The tables of each context file and entity that go by more than the property."""
+    def _settle(self) -> tuple[_Renamed, _Schemas]:
+        """What the entities of each context file go by, and the schemas of each file's."""
         sides: dict[bool, list[_File]] = defaultdict(list)
         for file in self._files:
             sides[_is_production(file.ctx.rel_path)].append(file)
-        out: dict[tuple[str, str], list[_Found]] = defaultdict(list)
+        renamed: _Renamed = defaultdict(list)
+        schemas: _Schemas = defaultdict(set)
         for files in sides.values():
-            holders: dict[str, set[str]] = defaultdict(set)
+            holders: dict[str, dict[str, set[str | None]]] = defaultdict(lambda: defaultdict(set))
             for file in files:
-                for entity, _found in file.sets:
-                    holders[entity].add(file.ctx.rel_path)
+                for entity, _table, schema in file.sets:
+                    holders[entity][file.ctx.rel_path].add(schema)
             for file in files:
-                for entity in file.entities & holders.keys():
-                    for holder in _nearest(holders[entity], file.ctx.rel_path):
-                        out[holder, entity] += file.entities[entity]
-        return out
+                path = file.ctx.rel_path
+                for entity in {e for e, _table in file.named if e in holders}:
+                    for holder in _nearest(set(holders[entity]), path):
+                        renamed[holder, entity] += file.entities.get(entity, ())
+                        schemas[path, entity] |= holders[entity][holder]
+        return renamed, schemas
 
     def finish(self) -> list[Contract]:
-        renamed = self._renamed()
+        renamed, schemas = self._settle()
         out: list[Contract] = []
         for file in self._files:
-            held = []
-            for entity, (name, origin, line) in file.sets:
-                tables = renamed.get((file.ctx.rel_path, entity))
+            path = file.ctx.rel_path
+            found: list[_Found] = []
+            for entity, table in file.named:
+                # In each context that holds the entity, or as written.
+                defaults = schemas.get((path, entity)) or {None}
+                found += [table.under(s).found for s in sorted(defaults, key=lambda s: s or "")]
+            for entity, table, schema in file.sets:
                 # The context's service has the table, whichever project names it.
-                held += [(t, o, line) for t, o, _ in tables] if tables else [(name, origin, line)]
-            out += dedup_emit(file.ctx, "efcore", file.named + held)
+                for held in renamed.get((path, entity)) or [table]:
+                    name, origin, _ = held.under(schema).found
+                    found.append((name, origin, table.found[2]))
+            out += dedup_emit(file.ctx, "efcore", found)
         return out
 
 
