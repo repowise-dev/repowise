@@ -37,7 +37,10 @@ describe("view icons", () => {
 
   it.each(HEADERS)("%s header in %s", (view, file) => {
     const source = readFileSync(path.resolve(__dirname, "../../app/repos/[id]", file), "utf8");
-    // The first icon prop is the page header's.
-    expect(/icon=\{<([\w.]+)/.exec(source)?.[1]).toBe(`VIEW_ICONS.${view}`);
+    const drawn = [...source.matchAll(/icon=\{<([\w.]+)/g)].map((m) => m[1]);
+    // A person's profile header shows their avatar in the icon's place.
+    const icons = drawn.filter((name) => name !== "OwnerAvatar");
+    expect(icons.length).toBeGreaterThan(0);
+    expect(icons).toEqual(icons.map(() => `VIEW_ICONS.${view}`));
   });
 });
