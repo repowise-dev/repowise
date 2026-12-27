@@ -190,6 +190,13 @@ def _tested(op: str, a: Number, b: Number) -> Number | None:
     return "boolean", int(truth[op](a[1], b[1]))
 
 
+def _shifted(op: str, name: str, x: int, y: int) -> Number:
+    y &= _BITS[name] - 1
+    if op == ">>>":
+        x &= (1 << _BITS[name]) - 1
+    return _wrapped(name, x << y if op == "<<" else x >> y)
+
+
 def _calculated(op: str, a: Number | None, b: Number | None) -> Number | None:
     if NOT_CONSTANT in (a, b):
         return NOT_CONSTANT
@@ -199,11 +206,7 @@ def _calculated(op: str, a: Number | None, b: Number | None) -> Number | None:
     if op in _COMPARED or "boolean" in (a[0], b[0]):
         return _tested(op, a, b)
     if op in ("<<", ">>", ">>>"):
-        name = "long" if a[0] == "long" else "int"
-        y &= _BITS[name] - 1
-        if op == ">>>":
-            x &= (1 << _BITS[name]) - 1
-        return _wrapped(name, x << y if op == "<<" else x >> y)
+        return _shifted(op, "long" if a[0] == "long" else "int", x, y)
     name = "long" if "long" in (a[0], b[0]) else "int"
     if op in ("/", "%"):
         if y == 0:
