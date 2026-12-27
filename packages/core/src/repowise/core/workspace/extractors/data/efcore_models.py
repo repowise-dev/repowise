@@ -10,10 +10,12 @@ Tests and samples name only their own contexts.
 Ceiling: an entity is known by its class name alone. A replaced name counts for the one
 context that holds a class of that name, or for the nearest of several in the directory
 tree, and for none when two directories are as near. Of several contexts in one file, a
-``ToTable`` counts for the one it is in, and for all when it is in none of them. A set of a type parameter is not
-read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a
-variable with a ``{`` in it counts for the entity named last, and a second name for a
-variable (``var x = order;``) is not followed. A default schema counts where its context
+``ToTable`` counts for the one it is in, and for all when it is in none of them. One in a context
+that holds no set of the entity counts for the other parts of that class and the classes that name
+it as their base, not for those further down. A set of a type parameter is not read, and ``ToTable``
+inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a variable with a ``{``
+in it counts for the entity named last, and a second name for a variable (``var x = order;``) is not
+followed. A default schema counts where its context
 class writes it as a string, for the ``DbSet`` entities of that class and what it names itself.
 """
 
@@ -43,7 +45,9 @@ _DBSET_RE = re.compile(r"\bDbSet<\s*(?P<entity>[\w.]+)\s*>\??\s+(?P<name>\w+)\s*
 # A type parameter of `DbSet` must be constrained to a class, so it always has this clause.
 _TYPE_PARAMETER_RE = re.compile(r"\bwhere\s+(\w+)\s*:")
 # A type, and what opens and closes its body. One that ends in a `;` has none.
-_TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+|[{};]")
+_TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)(\w+)|[{};]")
+# What a context configures its model in, whatever base class it has.
+_CONFIGURES_MODEL_RE = re.compile(r"\bvoid\s+OnModelCreating\s*\(")
 # EF's own record of the model at one migration, with the names of that day.
 _SNAPSHOT_RE = re.compile(r":\s*ModelSnapshot\b|\bBuildTargetModel\s*\(")
 
@@ -117,10 +121,17 @@ class _Table(NamedTuple):
 
 
 class _Type(NamedTuple):
-    """A type declaration: where it is, and its keyword."""
+    """A type declaration: where it is, its keyword and name, and what is between that and its body."""
 
     at: int
     keyword: str
+    name: str
+    heading: str = ""
+
+    def extends(self, name: str) -> bool:
+        """Whether *name* is among its bases."""
+        bases = self.heading.partition(":")[2]
+        return re.search(rf"\b{name}\b", bases) is not None
 
 
 @dataclass
@@ -136,6 +147,8 @@ class _File:
     )
     #: Each ``DbSet`` property, by the entity it holds, its context and that one's default schema.
     sets: list[tuple[str, _Table, _Type | None, str | None]] = field(default_factory=list)
+    #: The types that configure a model of their own.
+    models: set[_Type | None] = field(default_factory=set)
 
 
 class _Types:
@@ -151,6 +164,11 @@ class _Types:
             schemas[self.holder(m.start())].add(m["schema"])
         # One that depends on a condition is not known.
         self._schemas = {t: next(iter(s)) for t, s in schemas.items() if len(s) == 1}
+        self.models = {
+            self.holder(m.start())
+            for m in code_matches(ctx, _CONFIGURES_MODEL_RE)
+            if not ctx.in_string(m.start())
+        }
 
     def _read_bodies(self, ctx: ScanContext) -> None:
         """Note at each brace which type's body goes on after it."""
@@ -158,13 +176,17 @@ class _Types:
         self._holders: list[_Type | None] = [None]
         opened: list[_Type | None] = [None]
         declared: _Type | None = None
+        named_to = 0
         for m in code_matches(ctx, _TYPE_RE):
             if ctx.in_string(m.start()):
                 continue
             if m[1]:
-                declared = _Type(m.start(), m[1])
+                declared, named_to = _Type(m.start(), m[1], m[2]), m.end()
                 continue
             if m[0] == "{":
+                if declared:
+                    heading = ctx.uncommented[named_to : m.start()]
+                    declared = declared._replace(heading=heading)
                 opened.append(declared or opened[-1])
             elif m[0] == "}" and len(opened) > 1:
                 opened.pop()
@@ -204,6 +226,7 @@ def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
 def _read(ctx: ScanContext) -> _File:
     out = _File(ctx)
     types = _Types(ctx)
+    out.models = types.models
     _read_attributes(ctx, out)
     # `.ToTable(` also ends a foreign key in FluentMigrator, whose files name none of these.
     if ctx.has_any(_FLUENT_TOKENS):
@@ -360,16 +383,35 @@ def _contexts(files: list[_File]) -> dict[str, _Contexts]:
     return out
 
 
+def _related(holders: _Contexts, within: _Type) -> _Contexts:
+    """The contexts in *holders* that are a part of *within* or name it as their base."""
+    kept = {
+        path: {
+            context: schema
+            for context, schema in contexts.items()
+            if context and (context.name == within.name or context.extends(within.name))
+        }
+        for path, contexts in holders.items()
+    }
+    return {path: contexts for path, contexts in kept.items() if contexts}
+
+
 def _counts_for(
-    holders: _Contexts, path: str, within: _Type | None
+    holders: _Contexts, file: _File, within: _Type | None
 ) -> list[tuple[str, _Type | None, str | None]]:
-    """The contexts a name written in *path*, in the type *within*, counts for.
+    """The contexts a name written in *file*, in the type *within*, counts for.
 
     Each with its file and its default schema.
     """
+    path = file.ctx.rel_path
     own = holders.get(path, {})
     if within is not None and within in own:
         return [(path, within, own[within])]
+    if within is not None and within in file.models:
+        # A context names tables for itself, also one that holds the entity in no set.
+        holders = _related(holders, within)
+        if not holders:
+            return []
     near = _nearest(set(holders), path)
     return [(h, context, schema) for h in near for context, schema in holders[h].items()]
 
@@ -380,11 +422,11 @@ def _settle_file(
     """Note in *renamed* and *schemas* what the names in *file* say of *contexts*."""
     path = file.ctx.rel_path
     for entity, within in {(e, w) for e, _table, w in file.named if e in contexts}:
-        counted = _counts_for(contexts[entity], path, within)
+        counted = _counts_for(contexts[entity], file, within)
         schemas[path, entity, within].update(schema for _, _, schema in counted)
     for entity in file.entities.keys() & contexts.keys():
         for table, within in file.entities[entity]:
-            for holder, context, _ in _counts_for(contexts[entity], path, within):
+            for holder, context, _ in _counts_for(contexts[entity], file, within):
                 renamed[holder, context, entity].append(table)
 
 

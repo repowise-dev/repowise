@@ -662,6 +662,43 @@ class TestOrmProviders:
             ("All.cs", "inventory.bought"),
         }
 
+    def test_efcore_name_in_a_context_without_a_set_of_the_entity(self, tmp_path: Path) -> None:
+        def sales(declared: str) -> str:
+            return (
+                f"{declared} {{\n"
+                '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("sales");\n'
+                '    b.Entity<Order>().ToTable("purchases"); } }\n'
+            )
+
+        inventory = (
+            "class Inventory : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("inventory"); } }\n'
+        )
+        # The other context keeps its own name, in the same file or in the next one.
+        own = sales("class Sales : DbContext")
+        assert self._efcore_models(tmp_path / "one", All=own + inventory) == {
+            ("All.cs", "sales.purchases"),
+            ("All.cs", "inventory.orders"),
+        }
+        assert self._efcore_models(tmp_path / "two", Sales=own, Inventory=inventory) == {
+            ("Sales.cs", "sales.purchases"),
+            ("Inventory.cs", "inventory.orders"),
+        }
+        # The set can be in another part of the class, or in a class derived from it.
+        orders = "{ public DbSet<Order> Orders { get; set; } }\n"
+        for name, declared, other in (
+            ("part", "partial class Sales : DbContext", "partial class Sales "),
+            ("base", "class Sales : DbContext", "class Shop : Sales "),
+        ):
+            found = self._efcore_models(
+                tmp_path / name, Sales=sales(declared), Orders=other + orders, Inventory=inventory
+            )
+            assert found == {
+                ("Sales.cs", "sales.purchases"),
+                ("Orders.cs", "sales.purchases"),
+                ("Inventory.cs", "inventory.orders"),
+            }
+
     @pytest.mark.parametrize(
         "nested",
         [
