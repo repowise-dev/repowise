@@ -33,7 +33,17 @@ from repowise.core.rust_test_code import rust_test_line_ranges
         ("/* /* */ #[cfg(test)] mod a { */\nfn live() {}\n", []),
         ("m! { #[test] fn a(1) -> 2 }\nfn live() {}\n", [(1, 1)]),
         ('#[cfg(feature = "test")]\nmod live {}\n', []),
-        ("#[cfg(test)]\nuse x::y;\nfn live() {}\n", []),
+        # What the gate leaves out of a build besides functions and modules.
+        ("#[cfg(test)]\nuse x::y;\nfn live() {}\n", [(1, 2)]),
+        ('#[cfg(test)]\nconst A: [u8; 2] = [1, 2];\nconst LIVE: u8 = 1;\n', [(1, 2)]),
+        (
+            "Pattern {\n    #[cfg(test)]\n    tests: &[Test {\n        a: 1,\n    }],\n    live: 2,\n}\n",
+            [(2, 5)],
+        ),
+        ("P {\n    #[cfg(test)]\n    seed: 1 }\nfn live() {}\n", [(2, 3)]),
+        ("#[cfg(test)]\nstruct A {\n    x: u8,\n}\nfn live() {}\n", [(1, 4)]),
+        ("#[cfg(not(test))]\nconst LIVE: u8 = 1;\n", []),
+        ("#[latest]\nconst LIVE: u8 = 1;\n", []),
         ("#[cfg(test)]\nmod cut {\n    fn a(", [(1, 3)]),
     ],
 )

@@ -3007,6 +3007,91 @@ class TestDeclaredType:
         assert_linear_growth(lambda text: self._found("dist/app.js", text), line(2_500), line(10_000))
 
 
+class TestSqlValue:
+    """A constant named for a password often holds the statement that writes one."""
+
+    @staticmethod
+    def _found(source: str, path: str = "src/db.rs") -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source + "\n")]
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "UPDATE users SET password = $1 WHERE id = $2",
+            "update users set password = ? where id = ?",
+            "SELECT id, password FROM users WHERE id = $1",
+            "INSERT INTO users (name, password) VALUES (?, ?)",
+            "DELETE FROM password_resets WHERE user_id = $1",
+            "WITH u AS (SELECT 1) SELECT password FROM u",
+        ],
+    )
+    def test_a_statement_is_no_secret(self, statement: str) -> None:
+        assert self._found(f'const UPDATE_USER_PASSWORD: &str = "{statement}";') == []
+        assert self._found(f'USER_TOKEN = "{statement}"', "src/db.py") == []
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "hunter2-prod-9f8a7",
+            "update-Kq7mZ2xV9",
+            "Select8 from-Kq7mZ2",
+            "call me on 555 0199",
+            "UPDATE users SET password = 'hunter2-prod-9f8a7'",
+            'UPDATE users SET password = \\"hunter2-prod-9f8a7\\"',
+        ],
+    )
+    def test_a_password_is_still_one(self, value: str) -> None:
+        source = f'pub static DB_PASSWORD: &str = "{value}";'
+        assert self._found(source) == [("hardcoded_password", "high")]
+
+
+class TestRustInlineTests:
+    """Test code inside a Rust source file is rated as a test file is."""
+
+    _TOKEN = "gh" + "p_" + "Ab3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zA2"
+
+    @staticmethod
+    def _found(source: str, path: str = "src/vault.rs") -> list[tuple[str, str, int]]:
+        return [(f["kind"], f["severity"], f["line"]) for f in scan_source(path, source)]
+
+    def _source(self, gate: str) -> str:
+        return (
+            'const DB_PASSWORD: &str = "hunter2-prod-9f8a7";\n'
+            f"{gate}\n"
+            "mod samples {\n"
+            '    const DB_PASSWORD: &str = "hunter2-prod-9f8a7";\n'
+            f'    const LINE: &str = "{self._TOKEN}";\n'
+            "}\n"
+            f'const LINE: &str = "{self._TOKEN}";\n'
+        )
+
+    def test_a_value_in_a_test_module_is_rated_as_in_a_test_file(self) -> None:
+        assert self._found(self._source("#[cfg(test)]")) == [
+            ("hardcoded_password", "high", 1),
+            ("hardcoded_password", "low", 4),
+            ("github_token", "med", 5),
+            ("github_token", "high", 7),
+        ]
+
+    def test_a_test_only_field_is_rated_as_in_a_test_file(self) -> None:
+        source = (
+            "const RULE: Rule = Rule {\n"
+            "    #[cfg(test)]\n"
+            f'    samples: &["{self._TOKEN}"],\n'
+            f'    live: "{self._TOKEN}",\n'
+            "};\n"
+        )
+        assert self._found(source) == [("github_token", "med", 3), ("github_token", "high", 4)]
+
+    @pytest.mark.parametrize(
+        ("gate", "path"),
+        [("#[cfg(not(test))]", "src/vault.rs"), ("#[cfg(test)]", "src/vault.py")],
+    )
+    def test_code_that_ships_keeps_its_severity(self, gate: str, path: str) -> None:
+        severities = {severity for _, severity, _ in self._found(self._source(gate), path)}
+        assert severities == {"high"}
+
+
 class TestConstantCommands:
     """A command written out in full is listed low: nothing from outside reaches it."""
 

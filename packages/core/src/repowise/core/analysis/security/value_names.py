@@ -14,7 +14,7 @@ import base64
 import json
 import re
 
-from .patterns import _KEYWORD_KINDS
+from .patterns import _KEYWORD_KINDS, _SQL_OPENING
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
@@ -50,6 +50,7 @@ _MARKUP_EXPRESSION = re.compile(
 _PASSWORD_SETTING_PATH = re.compile(
     r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\.(?:[a-z0-9]+[_-])*(?:password|passwd|pwd)"
 )
+_SQL_STATEMENT = re.compile(rf"{_SQL_OPENING}\b", re.IGNORECASE)
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
@@ -232,13 +233,19 @@ def _is_named_after(is_password: bool, value: str, name: str) -> bool:
     return repeats and (is_constant or not value.isalpha())
 
 
+def _is_sql_statement(value: str) -> bool:
+    """``UPDATE users SET password = $1``: a statement, unless it quotes a value of its own."""
+    return _SQL_STATEMENT.match(value) is not None and not re.search(r"[\"']", value)
+
+
 def names_something(kind: str, value: str, name: str) -> bool:
-    """Whether *value*, assigned to *name*, is an identifier or a message."""
+    """Whether *value*, assigned to *name*, is an identifier, a message or a statement."""
     is_password = kind == "hardcoded_password"
     shapes = _PASSWORD_NAME_SHAPES if is_password else _SECRET_NAME_SHAPES
     return (
         any(shape.fullmatch(value) for shape in shapes)
         or _is_message(value)
+        or _is_sql_statement(value)
         or _is_word_uri(value)
         or _is_path_to(value, words_of(name))
         or _is_named_after(is_password, value, name)
