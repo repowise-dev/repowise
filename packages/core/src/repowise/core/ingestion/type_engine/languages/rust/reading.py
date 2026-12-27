@@ -786,33 +786,36 @@ class RustReader:
             self._each(args, env)
             return None
         picks = self._traits.in_scope(picks, scope)
-        if name == "into" and not args and self._form(value, env) == VALUE:
-            picks = self._via_from(picks, on, self._infer.known(wanted))
+        if name == "into":
+            picks = self._via_from(picks, value, args, env, on, wanted)
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
         self._ran[id(callee)] = picks[0].member
         return self._run(found, args, env, wanted, site)
 
-    def _via_from(self, picks: tuple[Pick, ...], source: Type, target: Type) -> tuple[Pick, ...]:
-        """The standard blanket Into delegates to the destination's From<Self>."""
-        if (
-            len(picks) != 1
-            or not picks[0].member.library
-            or not self._is_std(picks[0].trait, "Into")
-        ):
+    def _via_from(
+        self, picks: tuple[Pick, ...], value: Expr, args: Any, env: _Env, source: Type, wanted: Type
+    ) -> tuple[Pick, ...]:
+        """Only the standard blanket Into delegates to the destination's From<Self>."""
+        if len(picks) != 1 or args or self._form(value, env) != VALUE:
             return picks
-        if source is None or target is None or source[0] != "c" or target[0] != "c":
+        pick = picks[0]
+        if not pick.member.library or pick.on != source or not self._is_std(pick.trait, "Into"):
             return picks
-        if source[2] or target[2] or source == target or picks[0].on != source:
+        target = self._infer.known(wanted)
+        if not _plain_conversion(source, target):
             return picks
+        return self._local_from(source, target) or picks
+
+    def _local_from(self, source: Type, target: Type) -> tuple[Pick, ...]:
+        """Require an exact by-value match even if of_trait falls back to namesakes."""
         trait = self._std("From", source)
-        # of_trait can fall back to same-name candidates on a failed argument match.
         found = self._traits.of_trait(target, trait, "from")
         if len(found) != 1 or found[0].trait != trait or found[0].member.library:
-            return picks
+            return ()
         params = found[0].member.decl.params
         if len(params) != 1 or params[0].mode or _owner_form(found[0]) != VALUE:
-            return picks
+            return ()
         return found
 
     def _run(self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None) -> Type:
@@ -1086,6 +1089,13 @@ def _is_primitive(t: Type) -> bool:
 def _form_of(mods: Iterable[str]) -> str:
     """The form of a type written with *mods*."""
     return next((m for m in ("&mut", "&", POINTER) if m in mods), VALUE)
+
+
+def _plain_conversion(source: Type, target: Type) -> bool:
+    """Two distinct nominal types, neither with unresolved or generic arguments."""
+    return source != target and all(
+        t is not None and t[0] == "c" and not t[2] for t in (source, target)
+    )
 
 
 def _owner_form(pick: Pick) -> str:
