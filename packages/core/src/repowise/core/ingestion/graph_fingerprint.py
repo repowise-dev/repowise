@@ -76,6 +76,7 @@ GRAPH_SOURCES = (
     "ingestion/type_engine/stubs/java/rxjava_functions.java",
     "ingestion/type_engine/stubs/java/rxjava_schedulers.java",
     "ingestion/type_engine/stubs/java/security.java",
+    "ingestion/type_engine/stubs/java/spring_data.java",
     "ingestion/type_engine/stubs/java/sql.java",
     "ingestion/type_engine/stubs/java/streams.java",
     "ingestion/type_engine/stubs/java/temporal.java",

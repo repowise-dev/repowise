@@ -736,6 +736,18 @@ def test_a_view_binding_and_a_lambda_of_rxjava_have_types() -> None:
     }  # fmt: skip
 
 
+def test_a_page_of_spring_data_holds_its_content() -> None:
+    text = (
+        "import java.util.*; import org.springframework.data.domain.*;\n"
+        "class Item { void open() {} }\n"
+        "class Use { void show(Collection<Item> a) {} void show(Item a) {}\n"
+        "void go(Page<Item> p, Slice<Item> s) {\n"
+        "«1»show(p.getContent()); s.forEach(i -> i.«2»open()); p.map(i -> i).getContent().get(0).«3»open(); } }"
+    )
+    shown = "Use.show#1(Collection)"
+    assert _one(text) == {"1": shown, "2": "Item.open", "3": "Item.open"}
+
+
 # -- Odd input ---------------------------------------------------------------
 
 
