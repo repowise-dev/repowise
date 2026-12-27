@@ -728,7 +728,9 @@ haven't actually changed in a meaningful way.
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
 and `HEAD`. A directory with no commit diffs content fingerprints against
-`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`).
+When git no longer has `last_sync_commit`, every file counts as changed and the
+index is rebuilt with no model or embedding call (`update_cmd/lost_base.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")

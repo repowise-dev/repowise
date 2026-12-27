@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._helpers import (
     _is_path,
     _is_workspace_mode,
@@ -25,19 +23,6 @@ from repowise.server.mcp_server.tool_why.seed import seed_and_note
 from repowise.server.mcp_server.tool_why.workspace import _why_workspace_search
 
 
-@mcp.tool(
-    surface_order=70,
-    artifact_type="decisions",
-    presentation="decision_evidence",
-    evidence_basis="inferred",
-    recipes=(
-        ToolRecipe(
-            "read_rationale",
-            'get_why(targets=["path"])',
-            ("get_why",),
-        ),
-    ),
-)
 async def get_why(
     query: str | None = None,
     targets: list[str] | None = None,
@@ -46,21 +31,7 @@ async def get_why(
     reference: dict[str, Any] | None = None,
     include: list[str] | None = None,
 ) -> dict:
-    """Why this code is shaped this way: decision records and evidence commits.
-
-    Call before a refactor or pattern divergence. A path gets the rules in
-    force first, then labelled background records. `authority: accepted`
-    means somebody signed the decision; `answer_basis` names the strongest
-    evidence lane, and only `decision` is a ruling.
-
-    Args:
-        query: A question, a file or module path, or omit for the decision dashboard.
-        targets: File paths to anchor a question.
-        id: Decision or `ev_...` evidence id from any tool.
-        reference: Structured evidence reference.
-        repo: Usually omitted.
-        include: ["history"]: a path's origin story, commits, episodes.
-    """
+    """Answer ``get_why``. Agents read the signature and text in ``_declared.tool_why``."""
     ignored: list[dict[str, Any]] = []
     # A list, not a generator, so every unknown value is named.
     history = "history" in [

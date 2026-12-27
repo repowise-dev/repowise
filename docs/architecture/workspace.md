@@ -424,9 +424,12 @@ folded row, each linked to the service whose code calls it.
   marks a likely match.
 - **What starts hidden.** Package links, equal table names and shared history. Package
   links show when no call, message or data link joins the parts. A kind with more than
-  200 lines is not drawn, and each part's panel still lists it.
-- **Too large to draw.** With more than 80 linked parts or 200 links, the page lists
-  systems, most used first. A [group](#groups) is one system.
+  200 lines is not drawn between boxes, and each part's panel still lists it.
+- **Large workspaces.** With more than 80 linked parts or 200 links, each part is a dot
+  with its name, in rows. A bigger dot is used by more. A long band folds behind a button,
+  every kind of link can be shown, and pointing at or choosing a part leaves only its
+  lines. The systems are listed under the map, most used first. A [group](#groups) is one
+  system.
 - **Panel.** A call opens to the file and line it was read from, on both sides when the
   code that serves it was found. The panel also says how many files of the repository
   could not be read.
@@ -469,7 +472,7 @@ file, health against a week ago, and what could not be read.
 | `breaking_change` | `contract_links`, previous and new stores | Provider breaks with the consumer files they reach |
 | `test_impact.analyze_workspace_test_impact` | `contract_links`, each consumer repo's test reachability from the link's `consumer_symbol_id` | Tests to run, unresolved rows with reasons |
 | `diagnostics.build_diagnostics` | Contracts, `contract_links`, extraction stats | Counts, unmatched reasons, weak links, coverage |
-| `report estate` (`report/sections/estate_*.py`) | `system_graph.json`, `contracts.json`, `graph_evidence`, the architecture metrics, `workspace.db` health, each member index | Estate summary, system map and architecture, contracts and dangling calls, health and churn per repo, riskiest seams (`seams.rank_seams`), where to start |
+| `report estate` (`report/sections/estate_*.py`) | `system_graph.json`, `contracts.json`, `graph_evidence`, the architecture metrics, `workspace.db` health, each member index | Workspace summary, system map and architecture, contracts and dangling calls, health and churn per repo, riskiest seams (`seams.rank_seams`), where to start |
 
 Service links reach the graph views (cycles, metrics, conformance, blast radius).
 Breaking changes, test impact and diagnostics read `contract_links` only, since a

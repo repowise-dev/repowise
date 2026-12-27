@@ -24,6 +24,7 @@ _NOT_GRAPH_SOURCES = {
     "code_digest.py",
     "extras.py",
     "file_facts.py",
+    "file_threads.py",
     "forges/remote.py",
     "git_refs.py",
     "git_repo.py",

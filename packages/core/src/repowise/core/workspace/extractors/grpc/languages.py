@@ -58,6 +58,13 @@ _GO_GRPC_GATE = re.compile(
 #: The client class gRPC-dotnet generates, nested in its service's class:
 #: `Basket.BasketClient`, namespace-qualified or not. Group 1 is the service.
 _CSHARP_CLIENT_TYPE = r"(?:global::)?(?:[\w.]+\.)?(\w+)\.\1Client"
+#: A JS or TS file that names grpc-js or the legacy `grpc` package in a string.
+_JS_GRPC_GATE = re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")
+#: The same package in an import or require, for a shape weaker than `addService`.
+_JS_GRPC_IMPORT_GATE = re.compile(
+    r"""(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*['"](?:@grpc/grpc-js|grpc)['"]"""
+)
+
 
 @dataclass(frozen=True)
 class _Rule:
@@ -141,7 +148,8 @@ LANGUAGES: tuple[_Language, ...] = (
                   "ts:@GrpcMethod('{service}', '{method}')", "ts_decorator", _ROUTE_REGISTRATION,
                   method_group=2),
             _Rule("consumer",
-                  re.compile(r"(?<![\w$.])createClient\s*\(\s*(?:[\w$]+\.)*?([A-Z]\w*)\s*,"),
+                  re.compile(r"(?<![\w$.])createClient\s*\(\s*(?:[\w$]+\.)*?"
+                             r"(?!(?i:mock|test|fake))([A-Z]\w*)\s*,"),
                   "js:createClient({service})", "js_connect_client", _CLIENT_CALL,
                   gate=re.compile(
                       r"""\{[^{}]{0,1000}?\bcreateClient\b(?!\s*(?:as\b|:))[^{}]{0,1000}\}\s*"""
@@ -154,10 +162,18 @@ LANGUAGES: tuple[_Language, ...] = (
             _Rule("provider",
                   re.compile(r"\.addService\s*\(\s*(?:[\w$]+\.)*?([A-Z]\w*)\.service\b"),
                   "js:addService({service}.service)", "js_add_service", _ROUTE_REGISTRATION,
-                  gate=re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")),
+                  gate=_JS_GRPC_GATE),
+            # new UserServiceClient(addr, creds), new pb.UserServiceClient(...): a
+            # grpc-js stub. Any class may be named so, hence the import gate; mocks
+            # (`MockXClient`, `FakeXClient`) and `HttpClient` are named out, not by a
+            # prefix that would also drop `TestRunnerService` or `HttpGatewayService`.
+            _Rule("consumer",
+                  re.compile(r"\bnew\s+(?:[\w$]+\.)*(?!(?:Mock|Fake)[A-Z]|Https?Client\b)"
+                             r"(\w+)Client\s*\("),
+                  "js:new {service}Client", "js_client", _NAME_HEURISTIC,
+                  gate=_JS_GRPC_IMPORT_GATE),
         ),
-        requires=("@GrpcMethod", "addService", "createClient"),
-        false_prefixes=("mock", "test", "fake"),
+        requires=("@GrpcMethod", "addService", "Client"),
     ),
     _Language(
         name="csharp",

@@ -41,6 +41,7 @@ from repowise.core.pipeline.incremental.prune import (
     PruneHoldError,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
@@ -383,6 +384,7 @@ def save_prune_hold(repo_path: Path, state: dict, exc: PruneHoldError) -> None:
     """Record the repair after SQL rollback, without changing either pointer."""
     record_prune_refusal(state, exc.failed_steps)
     save_state(repo_path, state)
+    save_hold_evidence(repo_path, exc.held)
     console.print(f"[yellow]{exc}[/yellow]")
 
 
@@ -606,11 +608,34 @@ def _backfill_legacy_scope(
     return updates
 
 
+async def no_model_page(repo_path: Any) -> bool:
+    """Whether no model wrote any page; False when the store cannot say."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli._helpers.db import repo_index_session
+    from repowise.core.generation.scope import has_model_written_page
+
+    try:
+        async with repo_index_session(repo_path) as opened:
+            return opened is not None and not await has_model_written_page(*opened)
+    except SQLAlchemyError as exc:
+        log.debug("model_page_check_failed", error=str(exc))
+        return False
+
+
 def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> None:
     """Stamp the index scope, counting this run's failed steps as unavailable."""
-    from repowise.core.index_scope import resolve_index_scope, stamp_index_scope
+    from repowise.core.index_scope import (
+        resolve_index_scope,
+        stamp_index_scope,
+        withdraw_model_claim,
+    )
 
     config = load_config(repo_path)
+    # ``generate`` alone records "mixed", and once did so after every page failed.
+    provenance = resolve_index_scope(new_state, config)["content_provenance"]
+    if provenance == "mixed" and run_async(no_model_page(repo_path)):
+        withdraw_model_claim(new_state, config)
     scope = resolve_index_scope(new_state, config)
     coverage = new_state.get("git_history_coverage")
     updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
@@ -892,8 +917,8 @@ def _persist_index_only_update(
     )
     if require_config_rebuild_success and len(degraded) > degraded_before_persist:
         raise RuntimeError(
-            "Configuration rebuild did not update every dependent store; "
-            "the previous fingerprint was retained so the next update retries."
+            "The rebuild did not update every dependent store; "
+            "the previous state was retained so the next update retries."
         )
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import config_dependency_fingerprints
@@ -958,7 +983,7 @@ def _persist_index_only_update(
         new_state["pending_repair"] = unchecked_repair
     # A hold recorded by an earlier run survives anything short of a run that
     # actually cleared the stale rows; only a clean persist may drop it.
-    clear_prune_refusal(new_state)
+    clear_prune_refusal(new_state, repo_path)
     if failed_steps:
         prior = {**new_state, "last_sync_commit": state.get("last_sync_commit")}
         record_repair_marker(new_state, prior, failed_steps)

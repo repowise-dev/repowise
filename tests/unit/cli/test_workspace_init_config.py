@@ -170,6 +170,7 @@ def test_existing_primary_kept_on_single_pick_via_selector(tmp_path: Path) -> No
     with (
         patch.object(_workspace_repos, "interactive_repo_select", return_value=scan.repos[:1]),
         patch("sys.stdin.isatty", return_value=True),
+        patch("repowise.cli._stdio._windows_console", return_value=True),
     ):
         pick = select_workspace_repos(scan, repo_names=[], select_all=False)
         assert pick.primary_picked is False

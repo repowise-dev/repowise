@@ -28,7 +28,6 @@ async def run_generation_phase(run: PipelineRun) -> None:
     if progress:
         progress.on_message("info", "Phase 3: Generation")
     config = _resolve_generation_config(run)
-    _detect_api_contracts(run)
     kg_structural_task = _start_kg_enrichment(run, config)
     try:
         run.generated_pages = await _orch.run_generation(
@@ -110,23 +109,6 @@ def _resolve_generation_config(run: PipelineRun) -> Any:
 
         config = _dc_replace(config, deterministic=True)
     return config
-
-
-def _detect_api_contracts(run: PipelineRun) -> None:
-    """Flag framework-defined HTTP surfaces so they render as api_contract pages."""
-    from repowise.core.generation import detect_code_api_contracts as _detect_apis
-
-    progress = run.progress
-    try:
-        flipped = _detect_apis(run.parsed_files)
-        if flipped and progress:
-            progress.on_message("info", f"→ Detected {flipped} additional API contract file(s)")
-    except Exception as _api_err:
-        logger.warning("api_contract_detection_failed", error=str(_api_err))
-        emit_warning(
-            progress,
-            f"API contract detection skipped ({_api_err}); endpoint pages may be missing.",
-        )
 
 
 def _start_kg_enrichment(run: PipelineRun, config: Any) -> asyncio.Task | None:

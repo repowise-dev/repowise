@@ -7,6 +7,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from repowise.core.fs_walk import walk_repo
+from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.ingestion.traverser import is_output_dir, load_gitignore_spec
 
 from .source_files import _SKIP_DIRS
@@ -141,7 +142,6 @@ def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
 # populate during the deterministic (LLM-free) parse.
 _ADR_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 _ADR_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # Section names that never nest: "### Consequences" under "## Decision Outcome"
 # (MADR) is its own section, not part of the decision.
 _SECTION_KEYS = frozenset(
@@ -341,21 +341,6 @@ def heading_key(raw: str) -> str:
     return _HEADING_SYNONYMS.get(text, text)
 
 
-def _fence(line: str, fence: str | None) -> str | None:
-    """The code fence open after *line*.
-
-    A fence closes only on a run of its own character at least as long, so
-    a ```` example holding a ``` block stays one fence.
-    """
-    m = _FENCE_RE.match(line)
-    if not m:
-        return fence
-    if fence is None:
-        return m.group(1)
-    run = m.group(1)
-    return None if run[0] == fence[0] and len(run) >= len(fence) else fence
-
-
 def split_headings(text: str) -> dict[str, str]:
     """Map normalised markdown headings (:func:`heading_key`) to their bodies.
 
@@ -367,9 +352,9 @@ def split_headings(text: str) -> dict[str, str]:
     """
     sections: dict[str, str] = {}
     open_: list[tuple[str, int, list[str]]] = []
-    fence: str | None = None
+    fence = ""
     for line in text.splitlines():
-        fence = _fence(line, fence)
+        fence = fence_after(line, fence)
         m = None if fence else _ADR_HEADING_RE.match(line)
         if m:
             level = len(line) - len(line.lstrip("#"))
@@ -408,9 +393,9 @@ def _lead_lines(text: str) -> list[str]:
     """
     lines = text.splitlines()
     start: int | None = None
-    fence: str | None = None
+    fence = ""
     for i, line in enumerate(lines):
-        fence = _fence(line, fence)
+        fence = fence_after(line, fence)
         if fence or not _ADR_HEADING_RE.match(line):
             continue
         if start is None and line.startswith("# "):

@@ -206,7 +206,7 @@ def test_json_init_writes_only_events_and_ends_with_a_ready_summary(repo, monkey
     # serve does not return, so it comes last and is named as long running.
     assert summary["next"] == ["repowise agents add", "repowise serve"]
     assert summary["long_running"] == ["repowise serve"]
-    assert summary["first_prompt"].startswith(("Before I change ", "Use Repowise to give me a tour"))
+    assert summary["first_prompt"].startswith(("Before I change ", "Call Repowise's get_overview"))
     assert "Repowise" in summary["first_prompt"]
     findings = summary["findings"]
     assert set(findings) == {"health", "dead_code", "hotspot", "decision_candidates"}
@@ -286,7 +286,7 @@ def test_json_workspace_init_ends_with_its_own_summary(tmp_path, monkeypatch):
     assert set(summary) >= _SUMMARY_KEYS
     assert summary["next"] == ["repowise agents add", "repowise serve"]
     assert summary["long_running"] == ["repowise serve"]
-    assert summary["first_prompt"].startswith("Use Repowise to show me how ")
+    assert summary["first_prompt"].startswith("Call Repowise's get_overview with repo=\"all\"")
     assert "api" in summary["first_prompt"] and "web" in summary["first_prompt"]
     assert summary["restart_required"] is False
 

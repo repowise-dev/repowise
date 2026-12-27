@@ -20,7 +20,7 @@ Bump a stamp at most once per release. Before moving one, check whether it
 already moved since the last tag:
 
 ```bash
-git log <last-tag>..origin/main -S"<CONSTANT> =" --oneline
+git log <last-tag>..origin/main -G"^<CONSTANT>\b.*=" --oneline
 ```
 
 If it did, do not bump it again. Released users upgrade from the last tag's

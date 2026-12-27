@@ -380,13 +380,16 @@ class Import:
 
 @dataclass(slots=True)
 class GlobImport(Import):
-    """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
+    """An import by pattern: a Vite ``import.meta.glob`` call, or a template path.
 
     ``module_path`` is the first pattern; ``glob_patterns`` holds all of them in
-    order, ``!`` negations included.
+    order, ``!`` negations included. ``computed`` marks a template path
+    (``import(`./langs/${code}.ts`)``, one ``*`` per hole): it says which files
+    may load, not that each one does.
     """
 
     glob_patterns: tuple[str, ...] = ()
+    computed: bool = False
 
 
 @dataclass(slots=True)

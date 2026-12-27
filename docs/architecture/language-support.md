@@ -832,8 +832,9 @@ Two directions, deliberately separate:
   *possible* dispatch target, not a proven override. `method_implements` could
   not be reused, it runs implementor → interface, and this edge has to point the
   other way for a traversal starting at the base to reach the implementation.
-  A base with more than 24 implementations gets no edges; dead code still counts each
-  of them as used when the base method is (`overridden_members`).
+  When a base has more than 50 implementations, those in classes local to a function
+  are left out; if more than 50 remain, it gets no edges. Dead code still counts each
+  implementation as used when the base method is (`overridden_members`).
 
 ---
 

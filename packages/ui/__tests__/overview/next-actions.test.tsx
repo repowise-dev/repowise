@@ -74,10 +74,36 @@ function response(week: NextAction[], quarter: NextAction[]): ActionsResponse {
   };
 }
 
+/** Open one line of the list, and give back its row. */
+function openItem(name: RegExp): HTMLElement {
+  const line = screen.getAllByRole("button", { name }).find((b) => b.hasAttribute("aria-expanded"))!;
+  fireEvent.click(line);
+  return line.closest("li")!;
+}
+
+async function openDrawer(name: RegExp) {
+  fireEvent.click(within(openItem(name)).getByRole("button", { name: /^Open details/ }));
+  return screen.findByRole("dialog");
+}
+
 describe("NextActions", () => {
+  it("lists a line per action, and opens the reason, the place and the effort on it", () => {
+    render(<NextActions data={response([], [action({ title: "Split it" })])} hrefFor={() => null} />);
+    const line = screen.getByRole("button", { name: "Split it" });
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/Changed 30 times/)).toBeNull();
+    fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Changed 30 times/)).toBeInTheDocument();
+    expect(screen.getByText("src/a.py")).toBeInTheDocument();
+    expect(screen.getByText(/Medium effort/)).toBeInTheDocument();
+    fireEvent.click(line);
+    expect(screen.queryByText(/Changed 30 times/)).toBeNull();
+  });
+
   it("sets paths in mono and leads with the time frame that has work", () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => "/x"} />);
-    const row = screen.getByRole("listitem", { name: /Open Raise test coverage/ });
+    const row = openItem(/^Raise test coverage/);
     expect(within(row).getByText("src/a.py").tagName).toBe("CODE");
     expect(screen.getByRole("radio", { name: /^90 days/ })).toHaveAttribute(
       "aria-checked",
@@ -107,6 +133,7 @@ describe("NextActions", () => {
     render(
       <NextActions data={response([], [action()])} hrefFor={() => null} onSetState={onSetState} />,
     );
+    openItem(/^Raise test coverage/);
     fireEvent.click(screen.getByRole("button", { name: /More for Raise test coverage/ }));
     fireEvent.click(await screen.findByText("Dismiss"));
     expect(screen.queryByText(/Raise test coverage/)).not.toBeInTheDocument();
@@ -123,6 +150,7 @@ describe("NextActions", () => {
     );
     const chip = () => screen.getByRole("radio", { name: /^90 days/ });
     expect(chip()).toHaveTextContent("1");
+    openItem(/^Raise test coverage/);
     fireEvent.click(screen.getByRole("button", { name: /More for Raise test coverage/ }));
     fireEvent.click(await screen.findByText("Dismiss"));
     // Until the re-read lands, the count stays with the view, as the sentence does.
@@ -145,6 +173,7 @@ describe("NextActions", () => {
     render(
       <NextActions data={response([], [action()])} hrefFor={() => null} onSetState={onSetState} />,
     );
+    openItem(/^Raise test coverage/);
     fireEvent.click(screen.getByRole("button", { name: /More for Raise test coverage/ }));
     fireEvent.click(await screen.findByText("Snooze for 14 days"));
     await waitFor(() => expect(screen.getByText(/Raise test coverage/)).toBeInTheDocument());
@@ -254,6 +283,7 @@ describe("the row prompt", () => {
   it("opens the agent prompt from the row without opening the drawer", async () => {
     const loadPrompt = vi.fn().mockResolvedValue("Prompt from core");
     render(<NextActions data={response([], [action()])} hrefFor={() => null} loadPrompt={loadPrompt} />);
+    openItem(/^Raise test coverage/);
     fireEvent.click(screen.getByRole("button", { name: /Copy prompt: Raise test coverage/ }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Prompt from core")).toBeInTheDocument();
@@ -268,7 +298,7 @@ describe("the row prompt", () => {
 });
 
 describe("the action drawer", () => {
-  it("opens on a row click with the evidence link, the facts and the prompt", async () => {
+  it("opens from the line with the evidence link, the facts and the prompt", async () => {
     const loadPrompt = vi.fn().mockResolvedValue("Prompt from core");
     render(
       <NextActions
@@ -277,8 +307,7 @@ describe("the action drawer", () => {
         loadPrompt={loadPrompt}
       />,
     );
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Raise test coverage/ }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openDrawer(/^Raise test coverage/);
     expect(within(dialog).getByRole("link", { name: /Open the file/ })).toHaveAttribute(
       "href",
       "/repos/r/files/src/a.py",
@@ -292,8 +321,7 @@ describe("the action drawer", () => {
 
   it("leaves the prompt out when the host cannot load one", async () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Raise test coverage/ }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openDrawer(/^Raise test coverage/);
     expect(within(dialog).queryByText("Hand it to an agent")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: /Copy prompt/ })).toBeNull();
   });
@@ -400,10 +428,10 @@ describe("the fix_first rule", () => {
     tier: "act_now",
     horizons: ["week", "quarter"],
     title: "Extract lines 60-122 of quick_repo_scan into compute_info",
-    impact: "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files import it, changed 5 times in 90 days.",
+    impact: "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files use it, changed 5 times in 90 days.",
     why: [
       { label: "gain", value: "+1.7 health on this file", basis: "inferred" },
-      { label: "files that import it", value: "4", basis: "measured" },
+      { label: "files that use it", value: "4", basis: "measured" },
     ],
     target: {
       kind: "symbol",
@@ -436,10 +464,10 @@ describe("the fix_first rule", () => {
 
   it("keeps the row to title and file:line, and opens the why in the drawer", async () => {
     render(<NextActions data={response([fixFirst], [])} hrefFor={() => null} />);
-    const row = screen.getByRole("listitem", { name: /Open Extract lines 60-122/ });
+    const row = openItem(/^Extract lines 60-122/);
     expect(within(row).getByText("packages/cli/src/repowise/cli/ui/repo_scanner.py:60")).toBeInTheDocument();
     expect(within(row).queryByText("+1.7 health on this file")).toBeNull();
-    fireEvent.click(row);
+    fireEvent.click(within(row).getByRole("button", { name: /^Open details/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("+1.7 health on this file")).toBeInTheDocument();
   });
@@ -447,8 +475,7 @@ describe("the fix_first rule", () => {
   it("hands the item to the host's prompt, and no hot-path copy remains", async () => {
     const loadPrompt = vi.fn().mockResolvedValue("Extract lines 60-122 of quick_repo_scan");
     render(<NextActions data={response([fixFirst], [])} hrefFor={() => null} loadPrompt={loadPrompt} />);
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Extract lines 60-122/ }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openDrawer(/^Extract lines 60-122/);
     await within(dialog).findByText("Extract lines 60-122 of quick_repo_scan");
     expect(loadPrompt).toHaveBeenCalledWith(fixFirst, expect.any(String));
     expect(document.body.textContent).not.toMatch(/hot path/i);
@@ -456,7 +483,7 @@ describe("the fix_first rule", () => {
 
   it("adds no location line when the title already names the file", () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    const row = screen.getByRole("listitem", { name: /Open Raise test coverage/ });
+    const row = openItem(/^Raise test coverage/);
     expect(within(row).queryByText("src/a.py:")).toBeNull();
     expect(within(row).getAllByText("src/a.py").length).toBe(1);
   });
@@ -497,12 +524,11 @@ describe("host-configurable hints", () => {
   it("shows CLI command lines by default and hides them with showCliCommands=false", async () => {
     const data = response([], [withCli()]);
     const { unmount } = render(<NextActions data={data} hrefFor={() => null} />);
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Raise test coverage/ }));
+    await openDrawer(/^Raise test coverage/);
     expect(await screen.findByText("repowise get-risk src/a.py")).toBeInTheDocument();
     unmount();
     render(<NextActions data={data} hrefFor={() => null} showCliCommands={false} />);
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Raise test coverage/ }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openDrawer(/^Raise test coverage/);
     expect(within(dialog).queryByText("repowise get-risk src/a.py")).toBeNull();
     expect(within(dialog).getByText(/get_risk\(src\/a\.py\)/)).toBeInTheDocument();
   });

@@ -71,6 +71,8 @@ def missing_path_hint(repo_root: str | None, path: str) -> dict[str, Any]:
     if not repo_root:
         return {}
     try:
+        if (Path(repo_root) / path).exists():
+            return {}  # there, only not indexed: git would name a file once deleted under it
         removal = find_path_removal(repo_root, path)
         if removal is not None:
             return {"removed_by_commit": removal.commit, "moved_to": removal.moved_to}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,6 +103,7 @@ def _run(tmp_path: Path, **opts) -> SimpleNamespace:
         "run_mode": "standard",
         "index_only": True,
         "force": False,
+        "dry_run": False,
         "yes": False,
         "approve_spend": False,
         "progress": "rich",
@@ -112,8 +114,9 @@ def _run(tmp_path: Path, **opts) -> SimpleNamespace:
 def test_fast_reinit_does_not_warn_about_replacing_pages(tmp_path: Path, monkeypatch) -> None:
     printed: list[str] = []
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: printed.append(str(a)))
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path, run_mode="fast")
+    run.go_on_without_model = lambda: True
 
     assert _prepare._confirm_wiki_overwrite(run) is True
     assert not any("template" in line for line in printed)
@@ -125,7 +128,7 @@ def test_template_reinit_still_refuses_without_confirmation(tmp_path: Path, monk
     import pytest
 
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path)
 
     with pytest.raises(click.ClickException):
@@ -140,7 +143,8 @@ def test_json_progress_refuses_to_replace_written_docs_without_yes(
     import pytest
 
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio.stdin_is_console", lambda *_a, **_k: True)
+    monkeypatch.setattr("repowise.cli.agent_events._active", object())
     monkeypatch.setattr(
         click, "confirm", lambda *a, **k: pytest.fail("no prompt in --progress json")
     )

@@ -11,7 +11,11 @@ import { useMemo, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { RotateCw } from "lucide-react";
 import { toast } from "sonner";
-import { SecurityFindingsTable } from "@repowise-dev/ui/security/findings-table";
+import {
+  SecurityFindingsTable,
+  findingLine,
+  securitySeverity,
+} from "@repowise-dev/ui/security/findings-table";
 import { SeverityDirectoryMatrix } from "@repowise-dev/ui/security/severity-directory-matrix";
 import {
   SecurityPosture,
@@ -112,17 +116,22 @@ export function SecurityView({ repoId }: { repoId: string }) {
   const { showFile, dialog } = useFileCardHost(repoId);
 
   const handleSelect = (f: SecurityFinding) => {
+    const { line, note } = findingLine(f);
+    const where = f.path_class && f.path_class !== "source" ? f.path_class : null;
     const data: FileCardData = {
       file_path: f.file_path,
-      summary: `Security: ${f.kind} (${f.severity})`,
+      finding: {
+        label: f.kind,
+        severity: securitySeverity(f),
+        line,
+        note: [note, where].filter(Boolean).join(", "),
+        snippet: f.snippet ?? null,
+      },
       security: {
         findings_count: (findings ?? []).filter((x) => x.file_path === f.file_path).length,
-        critical_count: (findings ?? []).filter(
-          (x) => x.file_path === f.file_path && x.severity === "high",
-        ).length,
       },
     };
-    showFile(data);
+    showFile(data, () => promptFor([f]));
   };
 
   const labels = usePostureLabels();

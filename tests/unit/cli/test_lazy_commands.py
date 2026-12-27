@@ -64,6 +64,18 @@ def test_every_lazy_name_matches_the_real_command_name(name: str, target: str) -
     assert command.name == name
 
 
+def test_the_listing_starts_with_the_commands_to_start_with() -> None:
+    from repowise.cli._instrumented_group import START_HERE
+
+    output = CliRunner().invoke(cli, []).output
+
+    start, listing = output.index("Start here:"), output.index("Commands:")
+    assert start < listing
+    for command, _text in START_HERE:
+        assert f"repowise {command}" in output[start:listing]
+        assert CliRunner().invoke(cli, [*command.split(), "--help"]).exit_code == 0
+
+
 def test_help_lists_every_registered_command() -> None:
     result = CliRunner().invoke(cli, ["--help"])
     assert result.exit_code == 0
@@ -225,3 +237,22 @@ def test_the_root_group_leaves_wildcard_arguments_to_the_commands(monkeypatch) -
     monkeypatch.setattr(click.Group, "main", _main)
     cli.main(["--version"])
     assert seen["windows_expand_args"] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "frozen"), [("update", True), ("init", True), ("status", False)]
+)
+def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: bool) -> None:
+    """Exit handlers still run, whichever command it was."""
+    script = (
+        "import atexit, gc, sys\n"
+        "start = gc.get_freeze_count()\n"
+        "atexit.register(lambda: print('frozen since', gc.get_freeze_count() - start))\n"
+        "from repowise.cli.main import cli\n"
+        "cli(sys.argv[1:])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, command, "--help"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert (int(done.stdout.rsplit("frozen since", 1)[1]) > 1000) is frozen

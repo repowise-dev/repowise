@@ -456,6 +456,18 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
     assert _effect(before, after, lang).effect == effect
 
 
+def test_a_constraint_tuple_in_the_type_parameters_is_not_the_parameter_list():
+    before = "def first[T: (int, str)](x: T) -> T"
+    assert (
+        _effect(before, "def first[T: (int, str)](x: T, n: int) -> T", "python").effect
+        == EFFECT_BREAKING
+    )
+    assert (
+        _effect(before, "def first[T: (int, str)](x: T, n=1) -> T", "python").effect
+        == EFFECT_COMPATIBLE
+    )
+
+
 @pytest.mark.parametrize(
     ("before", "after", "effect"),
     [
@@ -475,3 +487,90 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
 )
 def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, effect):
     assert _effect(before, after, "java").effect == effect
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("f(onPen: (c:Pen)=>void): void", "f(onPen: (c: Pen) => void%): void", "typescript"),
+        ("f(xs: [number,string][])", "f(xs: [number, string][]%)", "typescript"),
+        ("f(xs: A): Map<string,number>", "f(xs: A%): Map<string, number>", "typescript"),
+        ("f(xs: {[k:string]:A|B})", "f(xs: { [k: string]: A | B }%)", "typescript"),
+        ("f(xs: Array<A>=[])", "f(xs: Array<A> = []%)", "typescript"),
+        ("func f(m M, g func(a,b int)) error", "func f(m M, g func(a, b int)%) error", "go"),
+        ("func f(c chan <- int)", "func f(c chan<- int%)", "go"),
+        ("func (r * T) f(a []*A)", "func (r *T) f(a [] *A%)", "go"),
+        ("fn f(& self, x: Box<dyn A+'a>)", "fn f(&self, x: Box<dyn A + 'a>%)", "rust"),
+        ("fn f(x: & &A)", "fn f(x: &&A%)", "rust"),
+        ("fn f((a,b): (A,B))", "fn f((a, b): (A, B)%)", "rust"),
+        ("f(vector<vector<int> > a, char * * b)", "f(vector<vector<int>> a, char** b%)", "cpp"),
+        ("f(Map<A,List<B>> a) -> int", "f(Map<A, List<B>> a%) -> int", "java"),
+        ("F(Dictionary<A,int ?> a)", "F(Dictionary<A, int?> a%)", "csharp"),
+        ("F(string ? a)", "F(string? a%)", "csharp"),
+        ("F(A a)->int?", "F(A a%) -> int?", "csharp"),
+        ("F(List <A>? a)", "F(List<A> a%)", "csharp"),
+        ("fun f(a: (Int)->Unit)", "fun f(a: (Int) -> Unit%)", "kotlin"),
+        ("f({required int a,int b=1})", "f({ required int a, int b = 1 }%)", "dart"),
+        ("def f(a:dict[str,int]=1)->int", "def f(a: dict[str, int] = 1%) -> int", "python"),
+    ],
+)
+def test_spacing_around_punctuation_is_no_change(before, after, lang):
+    assert _effect(before, after.replace("%", ""), lang).effect == EFFECT_NONE
+    # With a trailing comma at the ``%``, each parameter is compared on its own.
+    assert _effect(before, after.replace("%", ","), lang).effect == EFFECT_NONE
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("f(a: 'a b')", "f(a: 'ab')", "typescript"),
+        ("f(a: 'a  b')", "f(a: 'a b')", "typescript"),
+        ("f(a: 'a, b')", "f(a: 'a,b')", "typescript"),
+        ("f(a: `${A} , b`)", "f(a: `${A},b`)", "typescript"),
+        ("f(a: keyof T)", "f(a: keyofT)", "typescript"),
+        ("f(a: readonly string[])", "f(a: string[])", "typescript"),
+        ("func f(a <-chan int)", "func f(a chan<- int)", "go"),
+        ("func f(a chan (<-chan int))", "func f(a chan<- chan int)", "go"),
+        ("func f(a struct{A int `x, y`})", "func f(a struct{A int `x,y`})", "go"),
+        ("f(int & a)", "f(int && a)", "cpp"),
+        ("fn f(&self)", "fn f(& mut self)", "rust"),
+        ("fn f(x: & &A)", "fn f(x: &A)", "rust"),
+        ("F(int a)", "F(int ? a)", "csharp"),
+        ("F(List<int?> a)", "F(List<int> a)", "csharp"),
+        ("F(KeyValuePair <A,B>? a)", "F(KeyValuePair <A,B> a)", "csharp"),
+        ("F(KeyValuePair < A, B >? a)", "F(KeyValuePair < A, B > a)", "csharp"),
+    ],
+)
+def test_strings_words_and_real_types_still_count(before, after, lang):
+    assert _effect(before, after, lang).effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ('F(string a = "System.String ")', 'F(string a = "string ")', "csharp"),
+        ('F(string a = "x? ")', 'F(string a = "x ")', "csharp"),
+        ('fun f(a: String = "@a b")', 'fun f(a: String = "@c b")', "kotlin"),
+    ],
+)
+def test_a_default_string_that_reads_like_code_stays_exact(before, after, lang):
+    assert _effect(before, after, lang).reason == "changed the default of `a`"
+
+
+def test_an_unclosed_quote_before_many_escapes_stays_fast():
+    # Exponential matching would run into the suite's timeout here.
+    default = '/["' + r"\w" * 60 + "]/"
+    assert _effect(f"f(a = {default})", f"f(a={default})", "typescript").effect == EFFECT_NONE
+
+
+@pytest.mark.parametrize(("old", "new"), [("x + ++y", "x++ + y"), ("x & &y", "x && y")])
+def test_a_space_that_makes_another_operator_is_another_default(old, new):
+    effect = _effect(f"f(int a = {old})", f"f(int a = {new})", "cpp")
+    assert effect.reason == "changed the default of `a`"
+
+
+def test_a_respaced_type_beside_a_real_change_is_not_named():
+    effect = _effect(
+        "f(a: Map<string,X>, b: {c:X})", "f(a: Map<string, X>, b: { c: X; d?: X })", "typescript"
+    )
+    assert (effect.effect, effect.reason) == (EFFECT_COMPATIBLE, "added optional member `d`")

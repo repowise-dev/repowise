@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { GitPullRequestArrow } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { getTranslations } from "next-intl/server";
 import { ImpactTab } from "@/components/risk/impact-tab";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -17,7 +17,7 @@ export default async function ReviewPage({ params }: { params: Promise<{ id: str
   const { id } = await params;
   const t = await getTranslations("views.review");
   return (
-    <PageShell icon={<GitPullRequestArrow />} title={t("title")} description={t("description")}>
+    <PageShell icon={<VIEW_ICONS.review />} title={t("title")}>
       <ImpactTab repoId={id} />
     </PageShell>
   );

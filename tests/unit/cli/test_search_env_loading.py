@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.cli.commands import search_cmd
+from repowise.core.providers.llm.resolve import repo_getenv
 
 
 class _Stop(Exception):
@@ -118,6 +119,9 @@ def test_fan_out_does_not_leak_one_repo_env_into_the_next(tmp_path, monkeypatch)
     for key in ("OPENAI_BASE_URL", "OPENAI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
 
+    # The address as the provider resolver sees it: load_dotenv keeps an
+    # unconfirmed one out of os.environ.
+    getenv = repo_getenv(None)
     seen: dict[str, tuple[str | None, str | None]] = {}
     target = _target(repos=[first.name, second.name, third.name])
     target.ws_root = tmp_path
@@ -126,7 +130,7 @@ def test_fan_out_does_not_leak_one_repo_env_into_the_next(tmp_path, monkeypatch)
 
     def _run(repo_path, *_args, **_kwargs):
         seen[Path(repo_path).name] = (
-            os.environ.get("OPENAI_BASE_URL"),
+            getenv("OPENAI_BASE_URL"),
             os.environ.get("OPENAI_API_KEY"),
         )
         return {"results": []}
@@ -141,5 +145,5 @@ def test_fan_out_does_not_leak_one_repo_env_into_the_next(tmp_path, monkeypatch)
         "three": (None, None),
     }
     # And the command leaves the process environment as it found it.
-    assert os.environ.get("OPENAI_BASE_URL") is None
+    assert getenv("OPENAI_BASE_URL") is None
     assert os.environ.get("OPENAI_API_KEY") is None

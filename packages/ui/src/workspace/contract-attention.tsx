@@ -38,6 +38,7 @@ import {
   type OrphanGroup,
 } from "./contract-facts";
 import type { ContractRef } from "./contract-drawer";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows an open group shows before "Show all". */
 const GROUP_PREVIEW = 5;
@@ -246,7 +247,7 @@ function UnmatchedGroup({
             <button
               type="button"
               onClick={() => setShown(rows.length)}
-              className="text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+              className={`text-xs font-medium ${ACTION_LINK}`}
             >
               {shown === 0
                 ? `Show the ${formatNumber(rows.length)} ${rows.length === 1 ? "call" : "calls"}`
@@ -257,7 +258,7 @@ function UnmatchedGroup({
             <button
               type="button"
               onClick={() => setShown(GROUP_PREVIEW)}
-              className="text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+              className={`text-xs font-medium ${ACTION_LINK}`}
             >
               Show fewer
             </button>
@@ -313,7 +314,7 @@ function OrphanTable({
                 <div className="flex items-center justify-end gap-3">
                   <A
                     href={browseHref(g.repo, g.contractType)}
-                    className="text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+                    className={`text-xs font-medium ${ACTION_LINK}`}
                   >
                     Browse
                   </A>
@@ -332,7 +333,7 @@ function OrphanTable({
         <button
           type="button"
           onClick={() => setAll((v) => !v)}
-          className="mt-2 self-start text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+          className={`mt-2 self-start text-xs font-medium ${ACTION_LINK}`}
         >
           {all ? "Show fewer" : `Show all ${formatNumber(groups.length)} groups`}
         </button>

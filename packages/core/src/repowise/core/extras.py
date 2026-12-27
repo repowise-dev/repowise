@@ -75,7 +75,7 @@ EXTRAS: dict[str, Extra] = {
     "litellm": Extra(
         name="litellm",
         modules=("litellm",),
-        fallback_requirements=("litellm>=1.90.7,<2",),
+        fallback_requirements=("litellm>=1.101.3,<2",),
         size="about 215 MB",
     ),
 }

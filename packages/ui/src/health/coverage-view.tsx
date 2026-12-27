@@ -19,7 +19,6 @@
  */
 
 import { useMemo, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
 import useSWR from "swr";
 import type {
   CoverageFileRow,
@@ -36,6 +35,7 @@ import { formatNumber } from "../lib/format";
 import { ApiError } from "../shared/api-error";
 import { toFriendlyMessage } from "../lib/errors";
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { FilePath } from "../shared/file-path";
 import { ResultsFooter } from "../shared/results-footer";
 import { OverviewSection } from "../overview/section";
 
@@ -55,7 +55,7 @@ import {
   buildCoverageBatchAiPrompt,
   type CoverageFilePromptInput,
 } from "./ai-prompt-builder";
-import { bandForScore, isWeakHealthBand } from "@repowise-dev/types/health";
+import { bandForScore, isWeakHealthBand, formatScore } from "@repowise-dev/types/health";
 import { scoreTextColor } from "./tokens";
 
 /** Plain figure; the band colour appears only where health is actually weak. */
@@ -110,7 +110,7 @@ export function CoverageView({
   copy?: CoverageViewCopy | undefined;
   coverageCommand?: string | undefined;
   /** The host shows the coverage setup step above the view, so the view does
-   *  not ask for a report a second time. */
+   *  neither asks for a report nor calls it out of date a second time. */
   setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
@@ -193,6 +193,7 @@ export function CoverageView({
           onOpenFile={openFilePage}
           onGeneratePrompt={promptFor}
           copy={copy}
+          staleShown={setupStepShown}
         />
       )}
 
@@ -207,6 +208,7 @@ function CoverageBody({
   onOpenFile,
   onGeneratePrompt,
   copy,
+  staleShown,
 }: {
   data: HealthCoverageResponse;
   /** The server's untested_hotspot findings; undefined until they load. */
@@ -215,6 +217,7 @@ function CoverageBody({
   /** One file or several; the modal builds a single or a batch prompt. */
   onGeneratePrompt: (rows: CoverageFilePromptInput[]) => void;
   copy?: CoverageViewCopy | undefined;
+  staleShown: boolean;
 }) {
   const promptLabel = copy?.promptLabel ?? AGENT_PROMPT_LABEL;
   const { summary, files, modules } = data;
@@ -347,12 +350,9 @@ function CoverageBody({
       priority: 1,
       sortable: true,
       render: (f) => (
-        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--color-text-primary)]">
-          <span className="truncate max-w-[420px]" title={f.file_path}>
-            {f.file_path}
-          </span>
-          <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)]" />
-        </span>
+        <div className="max-w-[420px] max-sm:max-w-44">
+          <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
+        </div>
       ),
     },
     {
@@ -401,7 +401,7 @@ function CoverageBody({
           <span className="text-[var(--color-text-tertiary)]">—</span>
         ) : (
           <span className={`text-xs font-medium tabular-nums ${quietScoreText(f.health_score)}`}>
-            {f.health_score.toFixed(1)}
+            {formatScore(f.health_score)}
           </span>
         ),
     },
@@ -432,6 +432,7 @@ function CoverageBody({
         files={files}
         moduleCount={moduleCount}
         history={data.history}
+        staleShown={staleShown}
       />
 
       <OverviewSection
@@ -520,7 +521,6 @@ function CoverageBody({
             sortOrder={sortOrder}
             onSort={onSort}
             stacked="sm"
-            bare
             empty={
               search ? (
                 <EmptyState
@@ -616,7 +616,7 @@ function CoverageGap({
               {paths.unmatched_sample[0] ? (
                 <>
                   {" "}(for example{" "}
-                  <span className="font-mono">{paths.unmatched_sample[0]}</span>). Set{" "}
+                  <span className="font-mono [overflow-wrap:anywhere]">{paths.unmatched_sample[0]}</span>). Set{" "}
                   <span className="font-mono">coverage.strip_prefix</span> or{" "}
                   <span className="font-mono">coverage.path_prefix</span> if the
                   paths are off
@@ -634,7 +634,6 @@ function CoverageGap({
           rowKey={(f) => f.file_path}
           onRowClick={(f) => onOpenFile(f.file_path)}
           stacked="sm"
-          bare
           empty={
             map.files_total > 0 ? (
               <EmptyState
@@ -670,12 +669,7 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
     header: "File",
     priority: 1,
     render: (f) => (
-      <span
-        className="block truncate font-mono text-xs text-[var(--color-text-primary)]"
-        title={f.file_path}
-      >
-        {f.file_path}
-      </span>
+      <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
     ),
   },
   {
@@ -709,7 +703,7 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
         <span className="text-[var(--color-text-tertiary)]">—</span>
       ) : (
         <span className={`text-xs font-medium tabular-nums ${quietScoreText(f.health_score)}`}>
-          {f.health_score.toFixed(1)}
+          {formatScore(f.health_score)}
         </span>
       ),
   },

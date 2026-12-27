@@ -186,6 +186,7 @@ def apply_tool_selection(
     *,
     repo_path: str | None,
     override: str | Sequence[str] | None = None,
+    defer: bool = False,
 ) -> set[str]:
     """Trim *mcp*'s registered tools to the resolved surface.
 
@@ -193,6 +194,7 @@ def apply_tool_selection(
     ``repo_path``, and ``override`` (which falls back to the ``mcp.tools`` config
     block when not given on the CLI), then removes every registered tool that is
     not enabled. Returns the enabled set. Safe to call once per server boot.
+    *defer* is ``ensure_surface``'s.
     """
     if override is None:
         override = _read_config_override(repo_path)
@@ -202,7 +204,7 @@ def apply_tool_selection(
     # something later asks for the whole catalog.
     from repowise.server.mcp_server import ensure_surface
 
-    ensure_surface(candidate_tools(override, is_workspace=is_workspace))
+    ensure_surface(candidate_tools(override, is_workspace=is_workspace), defer=defer)
     facts = _availability_facts(repo_path)
     enabled = resolve_enabled_tools(
         mcp_tool_registry.entries(),

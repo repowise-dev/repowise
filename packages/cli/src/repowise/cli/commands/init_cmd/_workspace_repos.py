@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.helpers import console
 from repowise.cli.ui.brand import WARN
 from repowise.cli.ui.workspace_selection import (
@@ -63,7 +63,7 @@ def select_workspace_repos(
         # workspace keeps its primary (see repos_primary_line).
         return WorkspacePick(selected, root, selected[0].alias, selected[0], False)
 
-    select_all = select_all or not sys.stdin.isatty()
+    select_all = select_all or not stdin_is_console()
     if select_all:
         selected = list(scan.repos)
         console.print(all_repos_line(selected))

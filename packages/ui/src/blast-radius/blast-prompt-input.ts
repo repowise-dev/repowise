@@ -8,19 +8,14 @@ import type {
 import type { BlastPromptChange, BlastPromptInput } from "../health/ai-prompts/blast-radius-prompt";
 import { describeMarks, riskySpots, type Reach } from "./blast-map-model";
 import type { ReviewStatus } from "./review-status";
-import { riskLede, testsPlan } from "./change-review-model";
+import type { ReviewTests } from "./review-tests";
+import { riskLede } from "./change-review-model";
 
 type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[]; missing_partners_total?: number | null };
 
 /** An owner's display name: the git name when known, else the email's local part. */
 export function ownerName(r: { email: string; name?: string | null }): string {
   return r.name?.trim() || r.email.split("@")[0] || r.email;
-}
-
-/** Whether the test list is a floor: coverage missing, partial, degraded or stale. */
-export function testsLimited(impact: Result["test_impact"]): boolean {
-  if (!impact) return true;
-  return ["unavailable", "degraded"].includes(impact.coverage.status) || impact.analysis.partial || impact.analysis.stale;
 }
 
 /** How many files usually change with a changed one and are left out: the server's count when it lists only the strongest pairs. */
@@ -36,7 +31,7 @@ export function missingPartners(result: Result): { path: string; partnerOf: stri
     .map((w) => ({ path: w.missing_partner, partnerOf: w.changed }));
 }
 
-function promptChange(change: ChangeCandidate | undefined): BlastPromptChange {
+export function promptChange(change: ChangeCandidate | undefined): BlastPromptChange {
   if (!change) return { kind: "files", label: "selected files" };
   if (change.kind === "working_tree") return { kind: "working_tree", label: change.label };
   if (change.kind === "change_request")
@@ -76,39 +71,6 @@ function checkFindings(check: ChangeHealthCheckResponse) {
     .sort((a, b) => Number(a.group === "fixed") - Number(b.group === "fixed"));
 }
 
-type PromptTests = Pick<BlastPromptInput, "tests" | "testsTotal" | "testsLimited" | "testCommands" | "runAll">;
-
-/** The tests the blast radius found, for a file set or a server without a review. */
-function blastTests(result: Result): PromptTests {
-  const impact = result.test_impact;
-  return {
-    tests: (impact?.recommendations ?? []).map((t) => ({ name: t.test_file ?? t.test_id, basis: t.basis })),
-    testsTotal: impact?.recommendations_total ?? 0,
-    testsLimited: testsLimited(impact),
-    testCommands: result.test_commands ?? [],
-  };
-}
-
-/** The tests the change review selected, the same list the page shows. */
-function reviewTests(review: ChangeReview): PromptTests {
-  const plan = testsPlan(review);
-  if (plan.kind === "run_all")
-    return {
-      tests: plan.startWith.map((name) => ({ name, basis: "inferred" })),
-      testsTotal: plan.startWith.length,
-      testsLimited: true,
-      runAll: plan.reasons,
-    };
-  if (plan.kind === "none") return { tests: [], testsTotal: 0, testsLimited: false };
-  const basis = plan.measured ? "measured" : "inferred";
-  return {
-    tests: plan.tests.map((name) => ({ name, basis })),
-    testsTotal: plan.total,
-    testsLimited: false,
-    testCommands: plan.commands,
-  };
-}
-
 /** Everything the review prompt says, read from one analysis. Pure. */
 export function blastPromptInput(
   result: Result,
@@ -116,11 +78,11 @@ export function blastPromptInput(
   status: ReviewStatus,
   changedFiles: string[],
   change: ChangeCandidate | undefined,
+  tests: ReviewTests,
   changedTotal?: number,
   healthCheck?: ChangeHealthCheckResponse,
   review?: ChangeReview | null,
 ): BlastPromptInput {
-  const impact = result.test_impact;
   const lede = review ? riskLede(review.risk) : null;
   return {
     change: promptChange(change),
@@ -136,7 +98,7 @@ export function blastPromptInput(
       band: result.structural_impact_band,
     },
     lookFirst: riskySpots(reach, 8).map((n) => ({ path: n.path, changed: n.changed, signals: describeMarks(n) })),
-    ...(review ? reviewTests(review) : blastTests(result)),
+    tests,
     missingPartners: missingPartners(result),
     owners: promptOwners(result, changedFiles.length),
     healthCheck: healthCheck

@@ -37,12 +37,13 @@ per macro; translation units that disagree on a deciding flag keep today's arm.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import networkx as nx
 
@@ -577,6 +578,47 @@ def database_signature(repo_path: Path) -> tuple[tuple[str, int, int], ...]:
             continue
         found.append((str(path), stat.st_mtime_ns, stat.st_size))
     return tuple(found)
+
+
+def _database_files(repo_path: Path) -> set[Path]:
+    """Each compilation database the repo would read, and every response file one names."""
+    from .resolvers.context import ResolverContext
+
+    context = ResolverContext(path_set=set(), stem_map={}, graph=nx.DiGraph(), repo_path=repo_path)
+    named = set(context._compile_commands_candidates())
+    for candidate in tuple(named):
+        try:
+            text = candidate.read_text(encoding="utf-8")
+            # Without an ``@``, spelled out or escaped, no entry names a response file.
+            entries = load_json(text, candidate) if "@" in text or "\\u0040" in text else ()
+        except (OSError, ValueError):
+            continue
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict):
+                entry_tokens(entry, context._compile_entry_dir(entry), named)
+    return named
+
+
+def database_reads(repo_path: Path, paths: Collection[str]) -> set[str]:
+    """Those of *paths* (relative to the repo) that are a compilation database or its response file.
+
+    A file that is gone counts while the configuration or a database still names
+    it, and a link counts under its own name and its target's. Ceiling: a link
+    between the two in a chain of links is not seen.
+    """
+
+    def spellings(path: Path) -> set[str]:
+        own = os.path.join(os.path.realpath(path.parent), path.name)
+        return {os.path.normcase(own), os.path.normcase(os.path.realpath(path))}
+
+    named = {s for path in _database_files(repo_path) for s in spellings(path)}
+    names = {os.path.basename(path) for path in named}
+    return {
+        path
+        for path in paths
+        if os.path.normcase(PurePosixPath(path).name) in names
+        and named & spellings(repo_path / path)
+    }
 
 
 def repo_macro_facts(repo_path: Path) -> MacroFacts | None:

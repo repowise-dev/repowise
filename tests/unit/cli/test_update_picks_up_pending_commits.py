@@ -129,6 +129,50 @@ def test_a_commit_made_during_an_update_is_indexed_by_it(
         assert [event["event"] for event in _events(result)].count("done") == 1
 
 
+def test_full_refreshes_dependents_of_a_commit_arriving_during_the_last_pass(
+    tmp_path, monkeypatch
+) -> None:
+    from repowise.cli.commands._page_freshness import stale_page_count
+    from repowise.cli.commands.update_cmd import catch_up
+    from repowise.cli.helpers import run_async
+
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    repo = tmp_path / "repo"
+    _repo(repo)
+    # A plain update of a single file caps the cascade at ten pages.
+    for i in range(12):
+        (repo / f"consumer_{i}.py").write_text(
+            f"from a import alpha\n\ndef use_{i}():\n    return alpha()\n", encoding="utf-8"
+        )
+    _git(repo, "add", "--", "consumer_*.py")
+    _git(repo, "commit", "-qm", "add callers")
+    (repo / ".repowise" / "state.json").unlink()
+    runner = CliRunner()
+    init = runner.invoke(cli, ["init", str(repo), "--provider", "mock", "--yes"])
+    assert init.exit_code == 0, init.output
+    release_update_lock(repo)
+
+    _commit(repo, "def alpha():\n    return 2\n")
+    report, seen = catch_up._report_remaining, []
+
+    def report_after_commit(path: Path) -> None:
+        if not seen:
+            _commit(repo, "def alpha(value=3):\n    return value\n")
+            seen.append(command.run_update(path=str(repo), no_workspace=True))
+        report(path)
+
+    monkeypatch.setattr(catch_up, "_report_remaining", report_after_commit)
+    args = ["update", str(repo), "--no-workspace", "--full", "--yes", "--provider", "mock"]
+    result = runner.invoke(cli, args)
+    release_update_lock(repo)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [command.UpdateOutcome.DEFERRED]
+    assert load_state(repo)["last_sync_commit"] == _git(repo, "rev-parse", "HEAD")
+    assert read_update_pending(repo) is None
+    assert run_async(stale_page_count(repo)) == 0, result.output
+
+
 @pytest.fixture
 def indexed(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
@@ -366,6 +410,6 @@ def test_a_failing_member_is_named_after_the_finished_update(tmp_path, monkeypat
     assert updated == ["api", "web"]
     # No pages, as asked; the rest of the options were for the other repo.
     assert given["docs_flag"] is False
-    assert not {"model", "yes", "include_working_tree"} & set(given)
+    assert not {"model", "yes", "full", "include_working_tree"} & set(given)
     assert "no provider here" in result.output
     assert result.exit_code == EXIT_DEGRADED
