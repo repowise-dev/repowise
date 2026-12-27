@@ -18,7 +18,7 @@ from ...index import MemberInfo
 from ...relate import FREE, SAME, Bindings
 from ...types import Type, agrees, erase, mentions, substitute
 from ...values import Deferred, Hit
-from .known import VOID, is_optional, stripped
+from .known import ARRAY, VOID, is_optional, stripped
 from .relations import SwiftRelations, starts_with_dot
 
 if TYPE_CHECKING:
@@ -205,6 +205,8 @@ class Chooser:
             return None
         written = stripped(asked)
         result = self._index.function_type(substitute(written, bound)) if written else None
+        if function[1] is not None and len(function[1]) != len(names):
+            return SAME + 1
         if result is None or result[2] is None:
             return SAME
         if not any(mentions(result[2], owner) for owner in owners):
@@ -240,6 +242,9 @@ class Chooser:
         """Whether a *to* can be what ``.name`` or ``[.name]`` stands for."""
         if to is None:
             return FREE
+        if expr[0] == "items" and to[0] == "c":
+            # A literal is an array first, whatever else can be written as one.
+            return SAME if to[1] == ARRAY else SAME + 1
         if not starts_with_dot(expr):
             return FREE
         root, called = expr, False

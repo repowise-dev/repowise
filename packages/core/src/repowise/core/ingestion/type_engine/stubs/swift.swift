@@ -466,6 +466,8 @@ public struct ClosedRange<Bound>: RandomAccessCollection, RangeExpression {
   public func overlaps(_ other: ClosedRange<Bound>) -> Bool {}
   public func clamped(to limits: ClosedRange<Bound>) -> ClosedRange<Bound> {}
 }
+public typealias CountableRange<Bound> = Range<Bound>
+public typealias CountableClosedRange<Bound> = ClosedRange<Bound>
 public struct PartialRangeFrom<Bound>: RangeExpression, Sequence { public typealias Element = Bound; public typealias Iterator = AnyIterator<Bound>; public let lowerBound: Bound }
 public struct PartialRangeUpTo<Bound>: RangeExpression { public let upperBound: Bound }
 public struct PartialRangeThrough<Bound>: RangeExpression { public let upperBound: Bound }
@@ -647,6 +649,60 @@ public struct UnsafeMutableBufferPointer<Element>: RandomAccessCollection, Mutab
 public struct UnsafeRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeRawBufferPointer>; public var baseAddress: UnsafeRawPointer? { get }; public init<T>(_ buffer: UnsafeBufferPointer<T>); public func bindMemory<T>(to type: T.Type) -> UnsafeBufferPointer<T> {}; public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T {} }
 public struct UnsafeMutableRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeMutableRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeMutableRawBufferPointer>; public var baseAddress: UnsafeMutableRawPointer? { get }; public func bindMemory<T>(to type: T.Type) -> UnsafeMutableBufferPointer<T> {}; public func copyBytes<C: Collection>(from source: C) {} }
 public struct Unmanaged<Instance> { public static func passUnretained(_ value: Instance) -> Unmanaged<Instance> {}; public static func passRetained(_ value: Instance) -> Unmanaged<Instance> {}; public func toOpaque() -> UnsafeMutableRawPointer {}; public func takeUnretainedValue() -> Instance {}; public func takeRetainedValue() -> Instance {}; public func release() {} }
+public struct Span<Element> {
+  public var count: Int { get }
+  public var isEmpty: Bool { get }
+  public var indices: Range<Int> { get }
+  public var bytes: RawSpan { get }
+  public init(_unsafeElements buffer: UnsafeBufferPointer<Element>)
+  public init(_unsafeStart pointer: UnsafePointer<Element>, count: Int)
+  public subscript(position: Int) -> Element { get }
+  public func extracting(_ bounds: Range<Int>) -> Span<Element> {}
+  public func extracting(first maxLength: Int) -> Span<Element> {}
+  public func extracting(last maxLength: Int) -> Span<Element> {}
+  public func extracting(droppingFirst k: Int) -> Span<Element> {}
+  public func extracting(droppingLast k: Int) -> Span<Element> {}
+  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
+  public func isIdentical(to other: Span<Element>) -> Bool {}
+}
+public struct MutableSpan<Element> {
+  public var count: Int { get }
+  public var isEmpty: Bool { get }
+  public var indices: Range<Int> { get }
+  public var span: Span<Element> { get }
+  public init(_unsafeElements buffer: UnsafeMutableBufferPointer<Element>)
+  public init(_unsafeStart start: UnsafeMutablePointer<Element>, count: Int)
+  public subscript(position: Int) -> Element { get }
+  public mutating func swapAt(_ i: Int, _ j: Int) {}
+  public mutating func update(repeating repeatedValue: Element) {}
+  public mutating func extracting(_ bounds: Range<Int>) -> MutableSpan<Element> {}
+  public mutating func extracting(first maxLength: Int) -> MutableSpan<Element> {}
+  public mutating func extracting(last maxLength: Int) -> MutableSpan<Element> {}
+  public mutating func extracting(droppingFirst k: Int) -> MutableSpan<Element> {}
+  public mutating func extracting(droppingLast k: Int) -> MutableSpan<Element> {}
+  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
+  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (UnsafeMutableBufferPointer<Element>) throws -> R) -> R {}
+}
+public struct OutputSpan<Element> {
+  public let capacity: Int
+  public var count: Int { get }
+  public var freeCapacity: Int { get }
+  public var isEmpty: Bool { get }
+  public var isFull: Bool { get }
+  public var span: Span<Element> { get }
+  public var mutableSpan: MutableSpan<Element> { get }
+  public init()
+  public init(buffer: UnsafeMutableBufferPointer<Element>, initializedCount: Int)
+  public mutating func append(_ value: Element) {}
+  public mutating func append(repeating repeatedValue: Element, count: Int) {}
+  public mutating func removeLast() -> Element {}
+  public mutating func removeLast(_ k: Int) {}
+  public mutating func removeAll() {}
+  public func finalize(for buffer: UnsafeMutableBufferPointer<Element>) -> Int {}
+  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (UnsafeMutableBufferPointer<Element>, inout Int) throws -> R) -> R {}
+}
+public struct RawSpan { public var byteCount: Int { get }; public var isEmpty: Bool { get }; public init(_unsafeBytes buffer: UnsafeRawBufferPointer); public func extracting(_ bounds: Range<Int>) -> RawSpan {} }
+public struct UTF8Span { public var count: Int { get }; public var isEmpty: Bool { get }; public var isASCII: Bool { get }; public var span: Span<UInt8> { get } }
 open class ManagedBuffer<Header, Element> { public final class func create(minimumCapacity: Int, makingHeaderWith factory: (ManagedBuffer<Header, Element>) throws -> Header) -> ManagedBuffer<Header, Element> {}; public var header: Header { get }; public var capacity: Int { get }; public func withUnsafeMutablePointers<R>(_ body: (UnsafeMutablePointer<Header>, UnsafeMutablePointer<Element>) throws -> R) -> R {}; public func withUnsafeMutablePointerToElements<R>(_ body: (UnsafeMutablePointer<Element>) throws -> R) -> R {}; public func withUnsafeMutablePointerToHeader<R>(_ body: (UnsafeMutablePointer<Header>) throws -> R) -> R {} }
 public enum MemoryLayout<T> {
   public static var size: Int { get }
