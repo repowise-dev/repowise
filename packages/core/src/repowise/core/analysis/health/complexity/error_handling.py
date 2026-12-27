@@ -29,7 +29,8 @@ _EH_BLOCK_KINDS = frozenset({"block", "statement_block", "compound_statement"})
 _EH_TRIVIAL_STMT = frozenset(
     {"comment", "pass_statement", "line_comment", "block_comment", "multiline_comment"}
 )
-# Statements that raise, and the blocks one can follow a ``try`` in. Naming the
+# Statements that raise (``LanguageNodeMap.raise_kinds`` has none for Kotlin and
+# Dart), and the blocks one can follow a ``try`` in. Naming the
 # blocks keeps Kotlin's ``try { .. } catch (..) {} ?: throw ..`` out: there the
 # ``throw`` is an operand, which an empty handler does not reach.
 _EH_RAISE_KINDS = frozenset({"raise_statement", "throw_statement", "throw_expression"})
@@ -271,11 +272,16 @@ def _eh_is_raise(stmt: Node) -> bool:
     return stmt.type in _EH_RAISE_KINDS
 
 
-def _eh_may_leave(node: Node) -> bool:
-    """*node* holds a ``return``, ``break`` or the like at any depth."""
+def _eh_may_leave(node: Node, lmap: LanguageNodeMap) -> bool:
+    """*node* holds a ``return``, ``break`` or the like at any depth, outside
+    the functions defined in it."""
+    # A Kotlin lambda is not skipped: its ``return`` can leave the caller.
+    nested = (lmap.function_kinds | lmap.lambda_kinds) - {"lambda_literal"}
     stack = _eh_named(node)
     while stack:
         cur = stack.pop()
+        if cur.type in nested:
+            continue
         if cur.type.startswith(_EH_LEAVES):
             return True
         # Kotlin's grammar reads its loop keywords as plain identifiers.
@@ -285,7 +291,7 @@ def _eh_may_leave(node: Node) -> bool:
     return False
 
 
-def _eh_falls_into_raise(clause: Node, language: str) -> bool:
+def _eh_falls_into_raise(clause: Node, language: str, lmap: LanguageNodeMap) -> bool:
     """The statement straight after the ``try`` raises, so an empty handler
     ends in that error. Only the next statement of the same block counts, and
     not when a ``finally`` may leave before it."""
@@ -301,7 +307,7 @@ def _eh_falls_into_raise(clause: Node, language: str) -> bool:
         after = after.next_named_sibling
     if after is None or not _eh_is_raise(after):
         return False
-    return not any(c.type in _EH_FINALLY_KINDS and _eh_may_leave(c) for c in stmt.children)
+    return not any(c.type in _EH_FINALLY_KINDS and _eh_may_leave(c, lmap) for c in stmt.children)
 
 
 def _eh_except_catch_all_name(clause: Node) -> tuple[bool, str | None]:
@@ -728,12 +734,14 @@ def _eh_swallow_expected(node: Node, language: str, block: Node | None) -> bool:
     return _eh_catches_only_expected(node, language)
 
 
-def _eh_catch_visit(node: Node, language: str, hits: list[ErrorHandlingHit]) -> None:
+def _eh_catch_visit(
+    node: Node, language: str, lmap: LanguageNodeMap, hits: list[ErrorHandlingHit]
+) -> None:
     """Append the swallowed-catch and bare/broad-except hits of one catch clause."""
     noqa_codes = _eh_noqa_codes(node) if language == "python" else None
     block = _eh_find_body_block(node)
     empty = _eh_handler_is_empty(node, language, block)
-    if empty and _eh_falls_into_raise(node, language):
+    if empty and _eh_falls_into_raise(node, language, lmap):
         return
     if (
         empty
@@ -769,7 +777,7 @@ def _eh_visit(
     # ``is_named``: tree-sitter-ruby also emits an anonymous ``rescue`` keyword
     # token whose type equals the clause's, which would be visited twice.
     if catch_kinds and node.type in catch_kinds and node.is_named:
-        _eh_catch_visit(node, language, hits)
+        _eh_catch_visit(node, language, lmap, hits)
     elif language == "ruby" and node.type == "rescue_modifier":
         _eh_ruby_modifier_visit(node, hits)
     elif language == "scala" and node.type == "catch_clause":

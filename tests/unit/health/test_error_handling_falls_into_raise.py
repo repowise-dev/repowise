@@ -221,3 +221,29 @@ def test_a_kotlin_finally_that_leaves(leave: str) -> None:
         f"finally {{ {leave} }}\n throw E()\n }}\n return 1\n}}"
     )
     assert _kinds("kotlin", source) == ["swallowed_catch"]
+
+
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        (
+            "python",
+            "def f():\n    try:\n        return g()\n    except E:\n        pass\n"
+            "    finally:\n        def h():\n            return 1\n        h()\n    raise E()\n",
+        ),
+        (
+            "javascript",
+            "function f() { try { return g(); } catch (e) {} "
+            "finally { xs.forEach((x) => { return x; }); } throw new E(); }",
+        ),
+    ],
+)
+def test_a_return_in_a_function_inside_finally_does_not_leave_it(
+    language: str, source: str
+) -> None:
+    assert _kinds(language, source) == []
+
+
+def test_a_return_in_a_kotlin_lambda_inside_finally_leaves_it() -> None:
+    source = "fun f(): Int {\n try { return g() } catch (e: E) {} finally { run { return 0 } }\n throw E()\n}"
+    assert _kinds("kotlin", source) == ["swallowed_catch"]
