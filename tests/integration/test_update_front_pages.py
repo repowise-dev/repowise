@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.commands.update_cmd import stale_targets
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.providers.llm.mock import MockProvider
@@ -140,27 +141,38 @@ def test_a_rename_leaves_no_fresh_page_naming_the_old_path(
     assert naming == []
 
 
-def test_a_rename_calls_no_model_on_a_wiki_a_model_wrote(
+def test_pages_naming_a_gone_file_add_no_model_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = tmp_path / "shop"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    _commit(repo, _BEFORE)
+    """The same rename on a wiki a model wrote, with and without the rule."""
+    marked, plain = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
+    marked.mkdir(parents=True)
+    _git(marked, "init", "-q")
+    _commit(marked, _BEFORE)
     flags = "--no-workspace --provider mock --yes --no-editor-setup --embedder mock"
-    _run(repo, monkeypatch, "init", *flags.split())
-    calls: list[str] = []
+    _run(marked, monkeypatch, "init", *flags.split())
+    _git(marked, "mv", "api/app.py", "api/items.py")
+    _git(marked, "commit", "-qm", "rename")
+    shutil.copytree(marked, plain)
+
+    prompts: list[str] = []
     generate = MockProvider.generate
 
-    async def counted(self: MockProvider, *args: Any, **kwargs: Any) -> Any:
-        calls.append("call")
-        return await generate(self, *args, **kwargs)
+    async def recorded(self: MockProvider, system_prompt: str, *args: Any, **kwargs: Any) -> Any:
+        prompts.append(system_prompt)
+        return await generate(self, system_prompt, *args, **kwargs)
 
-    monkeypatch.setattr(MockProvider, "generate", counted)
-    _git(repo, "mv", "api/app.py", "api/items.py")
-    _git(repo, "commit", "-qm", "rename")
-    _run(repo, monkeypatch, "update", "--no-workspace", "--provider", "mock")
+    monkeypatch.setattr(MockProvider, "generate", recorded)
 
-    assert calls == []
-    text, fresh = _file_pages(repo)["file_page:core/db.py"]
+    def update(repo: Path) -> list[str]:
+        prompts.clear()
+        _run(repo, monkeypatch, "update", "--no-workspace", "--provider", "mock")
+        return sorted(prompts)
+
+    with_rule = update(marked)
+    monkeypatch.setattr(stale_targets, "stale_pages_naming_gone_files", lambda *_: None)
+    assert with_rule == update(plain)
+
+    text, fresh = _file_pages(marked)["file_page:core/db.py"]
     assert fresh == "fresh" and "api/items.py" in text and "api/app.py" not in text
+    assert "api/app.py" in _file_pages(plain)["file_page:core/db.py"][0]

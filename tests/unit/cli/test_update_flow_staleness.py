@@ -283,7 +283,8 @@ def test_a_page_that_names_a_file_that_is_gone_is_not_fresh(run, monkeypatch, di
 
 
 @pytest.mark.parametrize(("gone", "marked"), [("run", False), ("run.py", True), ("bin/run", True)])
-def test_only_what_is_certainly_a_path_marks_a_page(run, gone, marked):
+def test_only_what_is_certainly_a_path_marks_a_page(run, monkeypatch, gone, marked):
+    monkeypatch.setattr(stale_targets, "can_regenerate_pages", lambda *_: False)
     asyncio.run(
         _seed(run.repo_path, {"module_page:pkg": ("template", [])}, content=f"Calls `{gone}`.")
     )
