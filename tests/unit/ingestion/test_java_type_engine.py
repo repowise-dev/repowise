@@ -134,13 +134,41 @@ def test_the_overload_the_language_picks(members: str, call: str, expected: str)
         ("List<int[]>", "List<long[]>", False),
         ("List<String>", "Names", True),
         ("List<Integer>", "Names", False),
+        ("List<String>", "List<Object>", False),
+        ("List<String>", "List<?>", False),
+        ("List<String>", "List<? extends String>", False),
+        ("List<String>", "List<? super String>", False),
+        ("List<?>", "List<? super String>", True),
+        ("List<?>", "List<Object>", True),
+        ("List<? extends Number>", "List<? extends Integer>", True),
+        ("List<? extends Number>", "List<?>", False),
+        ("List<? extends Number>", "List<Object>", False),
+        ("List<? extends Number>", "List<? super Integer>", False),
+        ("List<? extends Object>", "List<? super Integer>", True),
+        ("List<? super Integer>", "List<? super Number>", True),
+        ("List<? super Integer>", "List<Object>", True),
+        ("List<? super Number>", "List<? super Integer>", False),
+        ("List<? super Integer>", "List<?>", False),
+        ("List<? super Integer>", "List<? extends Integer>", False),
+        ("Map<String, List<?>>", "Map<String, List<Long>>", False),
+        ("Map<String, List<?>>", "Map<String, List<?>>", True),
+        # Inside another type a raw one is no other type.
+        ("Map<String, List<Long>>", "Map<String, List>", False),
+        ("List<? extends List<Long>>", "List<List>", False),
+        ("List<List>", "List<List<Long>>", False),
+        # A type parameter of the code around is one type.
+        ("List<String>", "List<K>", False),
+        ("List<? super String>", "List<K>", False),
+        ("List<? extends Number>", "List<K>", False),
+        ("List<? extends Object>", "List<K>", True),
+        ("List<Object>", "List<? super Object>", True),
         # What is not known, or was written without, keeps nothing out.
         ("List<String>", "List", True),
-        ("List<String>", "List<?>", True),
+        ("List<? extends Number>", "List", True),
+        ("List<? super Integer>", "List", True),
         ("List<String>", "List<lost.Type>", False),
         ("List<String>", "List<Lost>", True),
         ("List<Lost>", "List<String>", True),
-        ("List<String>", "List<K>", True),
         ("List<K>", "List<String>", True),
     ],
 )
@@ -194,6 +222,57 @@ class Use {
     assert found == {"1": "Shelf.f#1(Object)", "2": "Shelf.f#1(List)", "3": "Shelf.f#1(List)"}
 
 
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("List", "Sub"), ("List<String>", "Sub"), ("List<Integer>", "Base"),
+        ("List<Object>", "Base"), ("List<?>", "Base"), ("List<? super String>", "Base"),
+    ],
+)  # fmt: skip
+def test_an_inherited_overload_is_meant_where_the_type_arguments_differ(
+    given: str, expected: str
+) -> None:
+    files = {
+        "p/Base.java": "package p; class Base { void f(Object a) {} }",
+        "p/Sub.java": "package p; import java.util.*; class Sub extends Base { void f(List<String> a) {} }",
+        "p/Use.java": f"package p; import java.util.*; class Use {{ void go(Sub s, {given} a) {{ s.«1»f(a); }} }}",
+    }
+    assert _ask(files)["1"].startswith(f"{expected}.f")
+
+
+@pytest.mark.parametrize(
+    ("given", "copied", "taken"),
+    [
+        ("List<String>", "List", "String"),
+        ("List<? extends String>", "List", "String"),
+        ("List<Integer>", "Object", "Object"),
+        ("List<?>", "Object", "Object"),
+        ("List<? super String>", "Object", "Object"),
+        ("List", "List", "Object"),
+    ],
+)
+def test_what_a_wildcard_leaves_to_a_copy_and_a_lambda(given: str, copied: str, taken: str) -> None:
+    members = (
+        "void f(List<String> a) {} void f(String a) {} void f(Object a) {}"
+        "<E> List<E> copy(Collection<? extends E> a) { return null; }"
+        f"void go({given} a) {{ «1»f(copy(a)); a.forEach(x -> «2»f(x)); «3»f(new ArrayList<>(a)); }}"
+    )
+    found = _in(members, "")
+    assert found["1"] == f"T.f#1({copied})"
+    assert found["2"] == f"T.f#1({taken})"
+    assert found["3"] == f"T.f#1({copied})"
+
+
+def test_what_a_wildcard_hands_out() -> None:
+    members = "void f(String a) {} void f(Object a) {} <E> void e(List<? extends E> a, List<E> b) {}"
+    head = "List<? super String> l = null; List<? extends String> m = null; List<?> n = null; "
+    body = "«1»f(l.get(0)); «2»f(m.get(0)); «3»f(n.get(0)); for (String s : m) «4»f(s); for (var s : l) «5»f(s);"
+    assert _in(members, head + body) == {
+        "1": "T.f#1(Object)", "2": "T.f#1(String)", "3": "T.f#1(Object)",
+        "4": "T.f#1(String)", "5": "T.f#1(Object)",
+    }  # fmt: skip
+
+
 def test_type_arguments_do_not_refuse_the_only_method_that_fits() -> None:
     members = "void f(List<String> a) {} void f(int a) {}"
     assert _in(members, "List<Integer> a = null; «1»f(a);") == {"1": "T.f#1(List)"}
@@ -237,14 +316,46 @@ def test_the_type_of_a_conditional(first: str, second: str, expected: str) -> No
         ("c ? 'a' : n", "int"),
         ("c ? 'a' : 1L", "long"),
         ("c ? 1 : null", "Integer"),
-        # Whether it is a constant is not told by its name alone.
-        ("c ? 'a' : LIMIT", "?overload"),
+        ("c ? (char) 65 : 1 + 2", "char"),
+        ("c ? 'a' : (1 << 4) | 3 & ~0", "char"),
+        ("c ? 'a' : 1 << 16", "int"),
+        ("c ? 'a' : -7 / 2 + 3", "char"),
+        ("c ? 'a' : -7 / 2 + 2", "int"),
+        ("c ? 'a' : -7 % 4 + 3", "char"),
+        ("c ? 'a' : (byte) 200", "int"),
+        ("c ? 'a' : (int) 5L", "char"),
+        ("c ? 'a' : (Integer) 5", "int"),
+        ("c ? 'a' : 0xFFFFFFFF", "int"),
+        ("c ? 'a' : 1 / 0", "int"),
+        ("c ? 'a' : '\\n' + 1", "char"),
+        ("c ? 'a' : LIMIT", "char"),
+        ("c ? 'a' : T.LIMIT * 2", "char"),
+        ("c ? 'a' : this.LIMIT", "int"),
+        ("c ? 'a' : FAR", "int"),
+        ("c ? 'a' : HIGH", "int"),
+        ("c ? 'a' : MADE", "int"),
+        ("c ? 'a' : LOOSE", "int"),
+        ("c ? 'a' : BOXED", "int"),
+        ("c ? 'a' : near", "char"),
+        ("c ? 'a' : late", "int"),
+        ("c ? 'a' : open", "int"),
+        ("c ? 'a' : K.TWO", "char"),
+        # Its value is written where nobody read it.
+        ("c ? 'a' : Character.MIN_RADIX", "?overload"),
+        ("c ? 'a' : ROUND", "?overload"),
     ],
 )
 def test_a_constant_in_a_conditional(written: str, expected: str) -> None:
     kinds = ("char", "int", "long", "Integer", "Object")
     methods = " ".join(f"void f({kind} a) {{}}" for kind in kinds)
-    members = f"static final int LIMIT = 1; {methods} void go(boolean c, int n, Character a) {{ «1»f({written}); }}"
+    fields = (
+        "interface K { int ONE = 1, TWO = ONE + 1; } static final int LIMIT = 1, FAR = 1 << 20;"
+        "static final int HIGH = LIMIT - 2; static final int MADE = make(); static int LOOSE = 1;"
+        "static final Integer BOXED = 1; static final int ROUND = ROUND + 1; static int make() { return 1; }"
+    )
+    local = "final int near = LIMIT + 1; final int late; late = 1; int open = 1;"
+    go = f"void go(boolean c, int n, Character a) {{ {local} «1»f({written}); }}"
+    members = f"{fields} {methods} {go}"
     found = _in(members, "")["1"]
     assert found == (expected if expected[0] == "?" else f"T.f#1({expected})")
 
@@ -653,20 +764,97 @@ def test_a_source_set_of_another_name_may_use_the_test_helpers(name: str) -> Non
 
 @pytest.mark.parametrize(
     ("needs", "expected"),
-    [("<type>test-jar</type>", "BaseTest.util"), ("<classifier>tests</classifier>", "BaseTest.util"),
-     ("", "outside")],
-)  # fmt: skip
+    [
+        ("<type>test-jar</type>", "BaseTest.util"),
+        ("<classifier>tests</classifier>", "BaseTest.util"),
+        ("<type>test-jar</type><scope>provided</scope>", "BaseTest.util"),
+        ("<type>test-jar</type><scope>test</scope>", "outside"),
+        ("<type>test-jar</type><scope>${how}</scope>", "outside"),
+        ("", "outside"),
+    ],
+)
 def test_a_module_that_depends_on_a_test_jar_sees_its_tests(
     tmp_path: Path, needs: str, expected: str
 ) -> None:
-    dependency = f"<dependency><artifactId>core</artifactId>{needs}</dependency>"
-    poms = {"core": "", "kit": f"<dependencies>{dependency}</dependencies>"}
+    poms = {"core": "", "kit": _needs("core", needs) + "<properties><how>test</how></properties>"}
     files = {
         "core/src/test/java/p/BaseTest.java": "package p; public class BaseTest { public static void util() {} }",
         "kit/src/main/java/k/Kit.java": "package k; class Kit { void go() { p.BaseTest.«1»util(); } }",
+        "kit/src/test/java/k/KitTest.java": "package k; class KitTest { void go() { p.BaseTest.«2»util(); } }",
     }
     _write(tmp_path, files, poms)
-    assert _ask(files, tmp_path) == {"1": expected}
+    assert _ask(files, tmp_path) == {"1": expected, "2": "BaseTest.util"}
+
+
+def test_a_test_jar_of_another_group_or_with_a_managed_scope_opens_nothing(tmp_path: Path) -> None:
+    jar = "<type>test-jar</type>"
+    parent = "<parent><groupId>g</groupId><artifactId>up</artifactId></parent>"
+    managed = _needs("core", f"{jar}<scope>test</scope>")
+    poms = {
+        ".": f"<dependencyManagement>{managed}</dependencyManagement>",
+        "core": parent,
+        "other": _needs("core", jar, group="elsewhere"),
+        "child": parent + _needs("core", jar, group="${project.groupId}"),
+        "alone": _needs("core", jar),
+    }
+    files = {
+        "core/src/test/java/p/BaseTest.java": "package p; public class BaseTest { public static void util() {} }",
+    }
+    for i, name in enumerate(("other", "child", "alone")):
+        text = f"package k; class Kit {{ void go() {{ p.BaseTest.«{i}»util(); }} }}"
+        files[f"{name}/src/main/java/k/Kit.java"] = text
+    _write(tmp_path, files, poms)
+    assert _ask(files, tmp_path) == {"0": "outside", "1": "outside", "2": "BaseTest.util"}
+
+
+@pytest.mark.parametrize(
+    ("needs", "main", "test"),
+    [
+        ("implementation(testFixtures(project(':core')))", True, True),
+        ("implementation testFixtures(project(':core'))", True, True),
+        ("api(testFixtures(projects.core))", True, True),
+        ("testImplementation(testFixtures(project(':core')))", False, True),
+        ("implementation(project(':core'))", False, True),
+        ("implementation(project(':between'))", True, True),
+    ],
+)
+def test_the_fixtures_of_a_module_are_for_those_who_ask_for_them(
+    tmp_path: Path, needs: str, main: bool, test: bool
+) -> None:
+    use = "package k; class {} {{ void go() {{ new p.Fix().«{}»h(); }} }}"
+    files = {
+        "core/src/testFixtures/java/p/Fix.java": "package p; public class Fix { public void h() {} }",
+        "between/src/main/java/b/B.java": "package b; class B {}",
+        "app/src/main/java/k/App.java": use.format("App", "main"),
+        "app/src/test/java/k/AppTest.java": use.format("AppTest", "test"),
+    }
+    _write(tmp_path, files, {})
+    scripts = {"core": "plugins { }", "between": "api(testFixtures(project(':core')))", "app": needs}
+    for module, inside in scripts.items():
+        text = inside if module == "core" else f"dependencies {{\n    {inside}\n}}\n"
+        (tmp_path / module / "build.gradle").write_text(text, encoding="utf-8")
+    fits = {True: "Fix.h", False: "outside"}
+    assert _ask(files, tmp_path) == {"main": fits[main], "test": fits[test]}
+
+
+def test_a_module_only_the_tests_need_is_far_from_shipped_code(tmp_path: Path) -> None:
+    api = "package p; public class Api { public static void go() {} }"
+    use = "package a; class {} {{ void t() {{ p.Api.«{}»go(); }} }}"
+    files = {
+        "v1/src/main/java/p/Api.java": api,
+        "v2/src/main/java/p/Api.java": api,
+        "app/src/main/java/a/App.java": use.format("App", "1"),
+        "app/src/test/java/a/AppTest.java": use.format("AppTest", "2"),
+    }
+    needs = "dependencies {\n  implementation(project(':v2'))\n  testImplementation(project(':v1'))\n}"
+    _write(tmp_path, files, {})
+    (tmp_path / "app/build.gradle").write_text(needs, encoding="utf-8")
+    assert _ask(files, tmp_path, whole=True)["1"].startswith("v2/")
+
+
+def _needs(module: str, more: str = "", *, group: str = "g") -> str:
+    inside = f"<groupId>{group}</groupId><artifactId>{module}</artifactId>{more}"
+    return f"<dependencies><dependency>{inside}</dependency></dependencies>"
 
 
 def _write(root: Path, files: dict[str, str], poms: dict[str, str]) -> None:
@@ -674,7 +862,9 @@ def _write(root: Path, files: dict[str, str], poms: dict[str, str]) -> None:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(_MARK.sub("", text), encoding="utf-8")
     for module, inside in poms.items():
-        text = f"<project><artifactId>{module}</artifactId>{inside}</project>"
+        own = "" if "<parent>" in inside else "<groupId>g</groupId>"
+        name = "up" if module == "." else module
+        text = f"<project>{own}<artifactId>{name}</artifactId>{inside}</project>"
         (root / module).mkdir(exist_ok=True)
         (root / module / "pom.xml").write_text(text, encoding="utf-8")
 
@@ -683,8 +873,7 @@ def test_of_two_modules_with_one_class_the_one_a_pom_depends_on_is_meant(tmp_pat
     api = "package p; public class Api { public static void go() {} }"
     files = {f"{module}/src/main/java/p/Api.java": api for module in ("v1", "v2")}
     files["app/src/main/java/a/App.java"] = "package a; class App { void t() { p.Api.«1»go(); } }"
-    needs = "<dependencies><dependency><artifactId>v2</artifactId></dependency></dependencies>"
-    _write(tmp_path, files, {"v1": "", "v2": "", "app": needs})
+    _write(tmp_path, files, {"v1": "", "v2": "", "app": _needs("v2")})
     assert _ask(files, tmp_path, whole=True) == {"1": "v2/src/main/java/p/Api.java::Api::go"}
 
 
@@ -710,6 +899,58 @@ def test_a_loop_without_an_end_gives_no_value_and_does_not_end(loop: str, expect
     members = "boolean b; void f(Runnable a) {} void f(Supplier<Integer> a) {}"
     body = f"«1»f(() -> {{ if (b) {{ {more} }} {loop} }});"
     assert _in(members, body) == {"1": expected}
+
+
+_FLOW = """
+class A {{ void hit() {{}} boolean ok() {{ return true; }} }}
+class B {{ void hit() {{}} boolean ok() {{ return true; }} }}
+class T {{
+    B x; Object n; boolean c;
+    boolean ok(A a) {{ return true; }} boolean ok(B b) {{ return true; }}
+    void go(Object o, java.util.List<Object> l) {{ {} }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("if (o instanceof A x) { x.«1»hit(); } else if (x != null) x.«2»hit(); x.«3»hit();", "ABB"),
+        ("if (!(o instanceof A x)) { x.«1»hit(); } else if (c) x.«2»hit(); else x.«3»hit();", "BAA"),
+        ("if (!(o instanceof A x)) return; x.«1»hit();", "A"),
+        ("if (!(o instanceof A x)) { x.«1»hit(); } x.«2»hit();", "BB"),
+        ("if (!(o instanceof A x)) { throw null; } else { x.«1»hit(); } x.«2»hit();", "AA"),
+        ("if (o instanceof A x) { } else { return; } x.«1»hit();", "A"),
+        ("if (o instanceof A x) return; x.«1»hit();", "B"),
+        ("{ if (!(o instanceof A x)) return; x.«1»hit(); } x.«2»hit();", "AB"),
+        ("if (c) { } else if (!(o instanceof A x)) return; x.«1»hit();", "B"),
+        ("if (o instanceof A x && x.«1»ok()) x.«2»hit(); else x.«3»hit();", "AAB"),
+        ("if (o instanceof A x || x.«1»ok()) x.«2»hit(); else x.«3»hit();", "BBB"),
+        ("if (!(o instanceof A x) || x.«1»ok()) x.«2»hit(); else x.«3»hit();", "ABA"),
+        ("if (!(o instanceof A x) && x.«1»ok()) x.«2»hit(); else x.«3»hit();", "BBB"),
+        ("if (!(c || !(o instanceof A x))) x.«1»hit(); x.«2»hit();", "AB"),
+        ("boolean b = o instanceof A x && x.«1»ok(); x.«2»hit();", "AB"),
+        ("boolean b = o instanceof A x ? x.«1»ok() : x.«2»ok(); x.«3»hit();", "ABB"),
+        ("boolean b = !(o instanceof A x) ? x.«1»ok() : x.«2»ok();", "BA"),
+        ("boolean b = o instanceof A x == x.«1»ok();", "B"),
+        ("while (o instanceof A x) { x.«1»hit(); } x.«2»hit();", "AB"),
+        ("while (!(o instanceof A x)) { x.«1»hit(); o = n; } x.«2»hit();", "BA"),
+        ("while (!(o instanceof A x)) { if (c) break; } x.«1»hit();", "B"),
+        ("do { x.«1»hit(); } while (!(o instanceof A x)); x.«2»hit();", "BA"),
+        ("for (int i = 0; o instanceof A x; x.«1»hit()) x.«2»hit(); x.«3»hit();", "AAB"),
+        ("for (; !(o instanceof A x); ) { } x.«1»hit();", "A"),
+        ("switch (o) { case A x when x.«1»ok() -> x.«2»hit(); default -> x.«3»hit(); }", "AAB"),
+        ("Object z = l.isEmpty() || !(o instanceof A x) ? x : x; x.«1»hit();", "B"),
+    ],
+)
+def test_a_pattern_binds_only_where_it_holds(body: str, expected: str) -> None:
+    found = _one(_FLOW.format(body))
+    assert "".join(found[str(i + 1)][0] for i in range(len(expected))) == expected
+
+
+def test_an_arm_that_names_its_pattern_settles_the_overload() -> None:
+    found = _one(_FLOW.format("«1»ok(o instanceof A x ? x : null); «2»ok(!(o instanceof A x) ? x : null);"))
+    assert found == {"1": "T.ok#1(A)", "2": "T.ok#1(B)"}
 
 
 def test_a_compound_assignment_has_the_type_of_its_target() -> None:

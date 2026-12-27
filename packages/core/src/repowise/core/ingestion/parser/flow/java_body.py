@@ -8,6 +8,10 @@ Forms that only Java has::
     ("new", TRef, args, local, site)          *local*: the class body written behind it
     ("inner", outer, name, targs, args, local, site)     ``outer.new Name(..)``
     ("ref", target, name, targs, site)        ``target::name``, a constructor as ``new``
+    ("if", ((test, then), ...), other, after)     a ladder of ``else if``. *after*: how the
+                                              first test went where the code goes on behind
+    ("loop", first, test, body, tests last, ends)    *ends*: only by its test
+    ("constant", name, TRef, value)           a ``final`` variable, as ``bind``
     ("local", type name, given, ((member, nth, body), ...))
 
 A TRef ``("infer",)`` is the ``<>`` of a diamond. A class inside a body is a type of the
@@ -37,7 +41,6 @@ _SKIPPED = frozenset(
 )
 _LITERALS = {
     "string_literal": "java.lang.String",
-    "character_literal": "char",
     "true": "boolean",
     "false": "boolean",
 }
@@ -52,6 +55,17 @@ _TYPE_NODES = frozenset(
 _LOCAL_TYPES = frozenset(
     {"class_declaration", "interface_declaration", "enum_declaration", "record_declaration"}
 )
+#: The nodes of a constant expression, with the types that a cast writes.
+_CONSTANT = frozenset(
+    {
+        *_INTEGERS,
+        *_FLOATS,
+        *("character_literal", "string_literal", "string_fragment", "escape_sequence"),
+        *("true", "false", "identifier", "field_access", "parenthesized_expression"),
+        *("unary_expression", "binary_expression", "ternary_expression", "cast_expression"),
+    }
+)
+_ESCAPES = {"b": 8, "t": 9, "n": 10, "f": 12, "r": 13, "s": 32, '"': 34, "'": 39, "\\": 92}
 _LOOPS = frozenset({"while_statement", "do_statement", "for_statement"})
 #: What a ``return`` or a ``throw`` in it does not leave the code around.
 _OWN_ENDS = frozenset({"lambda_expression", "class_body", *_LOCAL_TYPES})
@@ -221,6 +235,8 @@ class BodyReader(SyntaxReader):
                 return ("lit", named(_LITERALS[node.type]))
             if node.type in _INTEGERS:
                 return self._integer(self.text(node).replace("_", ""))
+            if node.type == "character_literal":
+                return _character(self.text(node))
             if node.type in _FLOATS:
                 return ("lit", named("float" if self.text(node)[-1:] in "fF" else "double"))
             return self.inside(node.named_children)
@@ -367,13 +383,17 @@ class BodyReader(SyntaxReader):
 
     @staticmethod
     def _integer(text: str) -> Expr:
-        if text[-1:] in "lL":
-            return ("lit", named("long"))
+        t, bits = (named("long"), 64) if text[-1:] in "lL" else (named("int"), 32)
+        text = text.rstrip("lL")
         octal = text[:1] == "0" and text.isdecimal()
         try:
-            return ("lit", named("int"), int(text, 8 if octal else 0))
+            value = int(text, 8 if octal else 0)
         except ValueError:
-            return ("lit", named("int"))
+            return ("lit", t)
+        if text[:1] == "0" and value >> (bits - 1):
+            # In hexadecimal the bits are written.
+            value -= 1 << bits
+        return ("lit", t, value)
 
     def _ternary(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -485,28 +505,43 @@ class BodyReader(SyntaxReader):
         return ("block", read) if read else None
 
     def _if(self, node: Any) -> Expr:
-        # A ladder of ``else if`` is read in a loop. What a test names is seen further down.
-        steps: list[Any] = []
+        # A ladder of ``else if`` is read in a loop.
+        steps: list[tuple[Expr, Expr]] = []
         step = node
         while step is not None and step.type == "if_statement":
-            steps += [step.child_by_field_name(f) for f in ("condition", "consequence")]
+            test, then = (step.child_by_field_name(f) for f in ("condition", "consequence"))
+            steps.append((self.read(test), self.read(then)))
             step = step.child_by_field_name("alternative")
-        read = self.each([*steps, step])
-        if not read:
+        other = self.read(step)
+        if other is None and not any(test or then for test, then in steps):
             return None
         # ``if (!(o instanceof A a)) return;`` leaves ``a`` to what comes after it.
-        then = node.child_by_field_name("consequence")
-        condition = node.child_by_field_name("condition")
-        after = b"!" in condition.text and b"instanceof" in condition.text and _leaves(then)
-        return ("seq" if after else "block", read)
+        after = None
+        if b"instanceof" in node.child_by_field_name("condition").text:
+            leaves = _leaves(node.child_by_field_name("consequence"))
+            if leaves != _leaves(node.child_by_field_name("alternative")):
+                after = not leaves
+        return ("if", tuple(steps), other, after)
+
+    def _loop(self, node: Any) -> Expr:
+        field, many = node.child_by_field_name, node.children_by_field_name
+        body = field("body")
+        first, test = self.each(many("init")), self.read(field("condition"))
+        inside = self.each([body, *many("update")])
+        if not first and test is None and not inside:
+            return None
+        return ("loop", first, test, inside, node.type == "do_statement", not _breaks(body))
 
     def _declared(self, node: Any) -> Expr:
         written = self.type(node.child_by_field_name("type"))
+        final = "final" in self.modifiers(node)
         read: list[Expr] = []
         for one in node.children_by_field_name("declarator"):
             t = self.arrays(written, one.child_by_field_name("dimensions"))
             name = self.text(one.child_by_field_name("name"))
-            read.append(("bind", name, t, self.read(one.child_by_field_name("value"))))
+            value = one.child_by_field_name("value")
+            form = "constant" if final and is_constant(value) else "bind"
+            read.append((form, name, t, self.read(value)))
         return read[0] if len(read) == 1 else ("seq", tuple(read))
 
     def _for_each(self, node: Any) -> Expr:
@@ -583,6 +618,30 @@ class BodyReader(SyntaxReader):
 
     def _type_in_body(self, node: Any) -> Expr:
         return self.local_type(node)
+
+
+def _character(text: str) -> Expr:
+    """The ``'a'`` or ``'\\n'`` that is written as *text*."""
+    t, inside = named("char"), text[1:-1]
+    if inside[:1] != "\\":
+        return ("lit", t, ord(inside)) if len(inside) == 1 else ("lit", t)
+    code = inside.lstrip("\\u") if inside[1:2] == "u" else inside[1:]
+    try:
+        value = _ESCAPES[code] if code in _ESCAPES else int(code, 16 if inside[1:2] == "u" else 8)
+    except ValueError:
+        return ("lit", t)
+    return ("lit", t, value)
+
+
+def is_constant(node: Any) -> bool:
+    """Whether the initializer *node* is written like a constant expression."""
+    pending = [node]
+    while pending:
+        one = pending.pop()
+        if one is None or not (one.type in _CONSTANT or one.type in _TYPE_NODES):
+            return False
+        pending += [c for c in one.named_children if not _is_empty(c)]
+    return True
 
 
 def _last_name(node: Any) -> Any:
@@ -679,10 +738,11 @@ _READERS: dict[str, Callable[[BodyReader, Any], Expr]] = {
     "instanceof_expression": BodyReader._instanceof,
     "block": BodyReader._block,
     "constructor_body": BodyReader._block,
-    "for_statement": BodyReader._in_block,
+    "for_statement": BodyReader._loop,
+    "do_statement": BodyReader._loop,
     "try_statement": BodyReader._in_block,
     "try_with_resources_statement": BodyReader._in_block,
-    "while_statement": BodyReader._in_block,
+    "while_statement": BodyReader._loop,
     "if_statement": BodyReader._if,
     "local_variable_declaration": BodyReader._declared,
     "enhanced_for_statement": BodyReader._for_each,

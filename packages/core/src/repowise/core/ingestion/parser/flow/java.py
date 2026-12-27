@@ -24,7 +24,7 @@ from ...type_engine.facts import (
     TRef,
     TypeDecl,
 )
-from .java_body import OBJECT, BodyReader, named
+from .java_body import OBJECT, BodyReader, is_constant, named
 from .symbols import SymbolIds
 
 _TYPE_NODES = {
@@ -264,7 +264,7 @@ class _File(BodyReader):
     def _fields(self, node: Any, held: _Open) -> None:
         written, mods = self.type(node.child_by_field_name("type")), self.modifiers(node)
         if held.decl.kind == "interface":
-            mods += ("static", "public")
+            mods += ("static", "public", "final")
         for one in node.children_by_field_name("declarator"):
             name, value = (
                 self.text(one.child_by_field_name("name")),
@@ -276,6 +276,7 @@ class _File(BodyReader):
                 ret=self.arrays(written, one.child_by_field_name("dimensions")),
                 mods=mods,
                 line=node.start_point[0] + 1,
+                value=self.read(value) if "final" in mods and is_constant(value) else None,
             )
             self._add(held, member, (lambda v=value: ("return", self.read(v))) if value else None)
 

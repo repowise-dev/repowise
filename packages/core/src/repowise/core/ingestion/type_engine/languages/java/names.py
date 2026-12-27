@@ -6,12 +6,13 @@ a test's copy): the nearest one is meant, which :data:`Rank` says.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from ...facts import TRef
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
-from ...types import NO_IMPORT, Type
+from ...types import NO_IMPORT, Type, bound_of, substitute
 from ...values import TypeName, Value
 from .known import OBJECT, PRIMITIVES
 
@@ -195,7 +196,7 @@ class Names:
         parts: list[tuple[str, tuple[Type, ...]]] = [(ref[1], targs)]
         before = ref[3]
         while before is not None and before[0] == "n":
-            parts.append((before[1], tuple(index.resolve(a, at) for a in before[2])))
+            parts.append((before[1], arguments_at(before[2], at, index)))
             before = before[3]
         parts.reverse()
         first = parts[0][0]
@@ -256,6 +257,30 @@ class Names:
         return held, unread
 
 
+def _is_open(t: Any) -> bool:
+    return t is not None and t[0] == "w" and t[1] == OBJECT
+
+
+def arguments_at(written: Iterable[TRef], at: Place, index: Index) -> tuple[Type, ...]:
+    """The type arguments *written* at *at*. Kotlin and Scala say elsewhere whether one is
+    a wildcard."""
+    read = tuple([index.resolve(ref, at) for ref in written])
+    if at.path.endswith(".java") or is_library(at.path):
+        return read
+    return tuple(t if t is None or t[0] == "w" else ("w", t, "loose") for t in read)
+
+
+def handed(t: Type) -> Type:
+    """The type of a value that is handed out as the type argument *t*."""
+    return OBJECT if t is not None and t[0] == "w" and t[2] == "super" else bound_of(t)
+
+
+def taken(t: Type, bindings: Mapping[Any, Type]) -> Type:
+    """What a function gets for its parameter of the type *t*: for a ``? super X`` an ``X``."""
+    made = bindings.get(t) if t is not None and t[0] == "v" else None
+    return handed(made[1]) if made is not None and made[0] == "w" else substitute(t, bindings)
+
+
 def applied(
     info: TypeInfo, targs: tuple[Type, ...], index: Index, at: Place, outer: Type = None
 ) -> Type:
@@ -271,11 +296,11 @@ def applied(
         # Inside the outer type its own parameters are meant.
         fixed = tuple(p if p is not None and at.params.get(p[2]) == p else None for p in around)
     if not targs or len(targs) != len(info.params):
-        targs = (None if targs else OBJECT,) * len(info.params)
-    if OBJECT in targs:
+        targs = (None if targs else ("w", OBJECT, "raw"),) * len(info.params)
+    if any(_is_open(t) for t in targs):
         bounded = {b.param for f in info.fragments for b in f.decl.bounds}
         targs = tuple(
-            p if t == OBJECT and p is not None and p[2] in bounded else t
+            ("w", p, t[2]) if _is_open(t) and p is not None and p[2] in bounded else t
             for t, p in zip(targs, info.params, strict=True)
         )
     return ("c", info.key, fixed + targs)

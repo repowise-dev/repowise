@@ -8,18 +8,17 @@ never decides: where candidates differ there, the choice is refused.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ...facts import REST, TRef
+from ...facts import REST
 from ...index import Index, MemberInfo
 from ...relate import FREE, SAME
 from ...types import Type, agrees, substitute
 from ...values import Deferred, Hit
 from .arguments import Arguments
 from .known import BOX, BOXING, OBJECT, VOID
-from .names import is_library
 
 if TYPE_CHECKING:
     from .frontend import Java
@@ -39,8 +38,6 @@ class Candidate:
     #: Per argument the type of the parameter it goes to, its own type parameters open.
     formals: list[Type]
     scores: list[int]
-    #: Whether the last parameter takes the arguments left one by one.
-    spread: bool = False
 
     @property
     def member(self) -> MemberInfo:
@@ -62,7 +59,6 @@ class Chooser:
         self._reader = reader
         self._index: Index = reader.index
         self._lang: Java = reader.lang
-        self._arguments = Arguments(reader.lang, reader.index)
 
     def choose(
         self, hits: Sequence[Hit], args: Sequence[Any], targs: tuple[Type, ...] = ()
@@ -86,7 +82,8 @@ class Chooser:
     def _clashes(self, c: Candidate, args: Sequence[Any]) -> bool:
         """Whether a type argument keeps one of *args* from its parameter, or that this
         is a type parameter of the code around, which only a value of that type is."""
-        for i, (arg, formal) in enumerate(zip(args, c.formals, strict=True)):
+        arguments = Arguments(self._reader, c.member)
+        for arg, formal in zip(args, c.formals, strict=True):
             if formal is None or isinstance(arg, Deferred) or not (formal[0] == "a" or formal[2:3]):
                 continue
             t, inferred = self._reader.shallow(arg), self._reader.is_inferred(arg)
@@ -94,22 +91,9 @@ class Chooser:
                 if not inferred and t is not None and t[0] in ("c", "a"):
                     return True
                 continue
-            ref, before = self._declared(c, i)
-            if self._arguments.clash(t, formal, ref, before, inferred=inferred):
+            if arguments.clash(t, formal, inferred=inferred):
                 return True
         return False
-
-    def _declared(self, c: Candidate, i: int) -> tuple[TRef, Type]:
-        """The parameter that the argument *i* goes to, as written and as declared."""
-        params = c.member.decl.params
-        at = min(i, len(params) - 1)
-        ref, declared = params[at].type, self._index.signature(c.member).params[at]
-        if c.spread and at == len(params) - 1:
-            ref = ref[1] if ref is not None and ref[0] == "arr" else None
-            declared = declared[1] if declared is not None and declared[0] == "a" else None
-        # Kotlin and Scala write their wildcards elsewhere, so theirs is not what Java reads.
-        path = c.member.place.path
-        return ref if is_library(path) or path.endswith(".java") else None, declared
 
     def by_count(self, hits: Sequence[Hit], count: int) -> Sequence[Hit]:
         """Those of *hits* that take *count* arguments."""
@@ -187,7 +171,7 @@ class Chooser:
             if score is None or (step == 0 and score >= BOXING):
                 return None
             scores.append(score)
-        return Candidate(hit, formals, scores, step == 2)
+        return Candidate(hit, formals, scores)
 
     def fits(self, arg: Any, formal: Type) -> int | None:
         """The score of passing *arg* as a *formal*."""
@@ -198,8 +182,7 @@ class Chooser:
             return self._lang.passes(self._reader.shallow(arg), formal, self._index)
         if arg.expr[0] not in ("lambda", "ref"):
             # A choice between open ones: each arm has to fit.
-            arms = (self._reader.argument(arm, arg.env) for arm in _arms(arg.expr))
-            scores = [self.fits(arm, formal) for arm in arms]
+            scores = [self.fits(arm, formal) for arm in self._reader.tried_arms(arg)]
             return (
                 None if None in scores else max((s for s in scores if s is not None), default=FREE)
             )
@@ -385,10 +368,3 @@ def _ends_as(expr: Any, void: bool) -> bool:
     if block:
         return ends == "never" or (ends == "value") != void
     return not void or (body is not None and body[0] in _STATEMENTS)
-
-
-def _arms(expr: Any) -> Iterator[Any]:
-    if expr[0] == "choice":
-        yield from expr[2]
-    else:
-        yield expr

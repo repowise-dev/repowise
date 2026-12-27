@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import repeat
 from typing import TYPE_CHECKING, Any
 
 from ...engine import TypeEngine
@@ -10,7 +11,7 @@ from ...facts import Expr, Header, TRef
 from ...frontend import LIBRARY, Place
 from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import FREE, SAME, TO_ROOT, Relations
-from ...types import NO_IMPORT, NULL, Type, substitute
+from ...types import NO_IMPORT, NULL, Type, bound_of, substitute
 from ...values import TypeName, Value
 from .known import (
     BOOLEAN,
@@ -25,7 +26,7 @@ from .known import (
     VOID,
     WIDER,
 )
-from .names import Names, Rank, applied, is_library
+from .names import Names, Rank, applied, arguments_at, handed, is_library, taken
 from .reading import JavaReader
 
 if TYPE_CHECKING:
@@ -90,7 +91,7 @@ class Java:
 
     def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
         _, name, written, before = ref
-        targs = tuple([index.resolve(arg, at) for arg in written]) if written else ()
+        targs = arguments_at(written, at, index)
         if before is not None:
             return self.names.qualified(ref, targs, at, index)
         if "." in name:
@@ -100,8 +101,8 @@ class Java:
 
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
         if ref is not None and ref[0] == "wild":
-            # Reading a value of it gives its bound, and so does what a function takes.
-            return index.resolve(ref[1], at)
+            bound = index.resolve(ref[1], at)
+            return bound if ref[2] == "super" and bound == OBJECT else ("w", bound, ref[2])
         if ref is not None and ref[0] == "union":
             read = [index.resolve(one, at) for one in ref[1]]
             # What of a package is caught among others: one that nobody read.
@@ -225,7 +226,7 @@ class Java:
         params, ret = index.signature(member)
         return (
             "f",
-            tuple(substitute(p, fixed) for p in params),
+            tuple(taken(p, fixed) for p in params),
             substitute(ret, fixed),
             False,
             None,
@@ -246,8 +247,7 @@ class Java:
             return inside
         seen = index.as_ancestor(t, ITERABLE) if t is not None else None
         if seen is not None and seen[0] is not None:
-            elem: Type = seen[0][2][0]
-            return elem
+            return handed(seen[0][2][0])
         return None
 
     def receiver(self, t: Type, name: str) -> Type:
@@ -423,8 +423,25 @@ class Java:
         for one, other in ((a, b), (b, a)):
             score = self.passes(one, other, index)
             if score is not None and score != FREE and score < BOXING:
-                return other
+                return self._of_both(one, other, index)
         return self._shared(BOX.get(a, a), BOX.get(b, b), index)
+
+    def _of_both(self, one: Any, other: Any, index: Index) -> Type:
+        """*other*, which *one* is by its class, with type arguments that hold for both."""
+        seen = index.as_ancestor(one, other[1]) if other[0] == "c" and other[2] else None
+        if seen is None or seen[0] is None or seen[0][2] == other[2]:
+            return other
+        return ("c", other[1], tuple(map(self._either, seen[0][2], other[2], repeat(index))))
+
+    def _either(self, a: Type, b: Type, index: Index) -> Type:
+        """The type argument of a value whose own one is *a* or *b*."""
+        if a is None or b is None or a == b:
+            return a or b
+        a, b = bound_of(a), bound_of(b)
+        for one, other in ((a, b), (b, a)):
+            if self.reference(one, other, index) not in (None, FREE):
+                return ("w", other, "extends")
+        return None
 
     def _shared(self, a: Type, b: Type, index: Index) -> Type:
         """The nearest type above *a* that *b* is too."""

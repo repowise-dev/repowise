@@ -13,18 +13,16 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from xml.etree.ElementTree import ParseError
 
 import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
-from repowise.core.ingestion.xml_lines import parse_with_lines
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -282,6 +280,11 @@ _HELPER_RE = re.compile(
 # ``project(":core:util")`` and ``(projects.core.util)``.
 _PROJECT_RE = re.compile(r"""\bproject\s*\(\s*(?:path\s*[=:]\s*)?["'](:[^"']+)["']""")
 _ACCESSOR_RE = re.compile(r"\(\s*projects\.([\w.]+)")
+# What stands before one: ``testImplementation(``, ``"api"(testFixtures(``, ``implementation ``.
+_CONFIGURATION_RE = re.compile(
+    r"""(\w+)["']?(?:\s*[(,]\s*|[ \t]+)((?:(?:testFixtures|platform|enforcedPlatform)\s*\(\s*)*)\Z"""
+)
+_TEST_CONFIGURATION_RE = re.compile(r"^test|Test")
 
 # The default hierarchy template (Kotlin 1.9.20+): who each platform group sits under.
 _COMMON = "common"
@@ -469,27 +472,61 @@ class SourceSetGraph:
     modules: dict[str, SourceSetModule] = field(default_factory=dict)
     # The modules each module's build script names (``project(":a:b")``), as ``a/b``.
     projects: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    # The modules each module's ``pom.xml`` depends on, and those whose tests it does.
+    # Those of them that only its tests need.
+    of_tests: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules each module's ``pom.xml`` depends on.
     poms: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules that what each module ships is built with, by either kind of build, and
+    # those whose tests (a ``test-jar``) or ``testFixtures`` it is built with.
+    shipped: dict[str, frozenset[str]] = field(default_factory=dict)
     test_jars: dict[str, frozenset[str]] = field(default_factory=dict)
+    fixtures: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules with a Gradle script.
+    scripted: set[str] = field(default_factory=set)
+    _lent: dict[str, tuple[frozenset[str], frozenset[str]]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def module_distance(self, importer: str, candidate: str) -> int:
         """0 for a file of the *importer*'s own module, 1 for one of a module its build
-        script names, 2 for any other."""
+        script names, 2 for any other. What only the tests need is far from shipped code."""
         located, other = _locate_source_set(importer), _locate_source_set(candidate)
         if located is None or other is None or located[0] == other[0]:
             return 0
-        if other[0] in self.poms.get(located[0], ()):
+        ships = _is_shipped(located[1])
+        if other[0] in (self.shipped if ships else self.poms).get(located[0], ()):
             return 1
-        named = self.projects.get(located[0], ())
+        far = self.of_tests.get(located[0], ()) if ships else ()
+        named = (name for name in self.projects.get(located[0], ()) if name not in far)
         return 1 if any(_is_project(other[0], name, located[0]) for name in named) else 2
 
     def leaves_out(self, importer: str, candidate: str) -> bool:
         """Whether *candidate* is test code and *importer* shipped code built without it."""
         located, other = _locate_source_set(importer), _locate_source_set(candidate)
-        if located is None or other is None or not _OF_TESTS.search(other[1]):
+        if located is None or other is None or not _is_shipped(located[1]):
             return False
-        return _is_shipped(located[1]) and other[0] not in self.test_jars.get(located[0], ())
+        if other[1] == "testFixtures":
+            # Without its script nobody knows whom they are lent to.
+            told = located[0] in self.scripted and other[0] in self.scripted
+            return told and other[0] not in self._lent_to(located[0])[1]
+        return bool(_OF_TESTS.search(other[1])) and other[0] not in self._lent_to(located[0])[0]
+
+    def _lent_to(self, module: str) -> tuple[frozenset[str], frozenset[str]]:
+        """The modules whose tests, and those whose fixtures, reach what *module* ships:
+        a module passes on what it is built with."""
+        if module not in self._lent:
+            reached = [module]
+            seen = {module}
+            for one in reached:
+                more = self.shipped.get(one, frozenset()) - seen
+                seen |= more
+                reached += sorted(more)
+            tests, fixtures = (
+                frozenset().union(*(lent.get(one, ()) for one in reached))
+                for lent in (self.test_jars, self.fixtures)
+            )
+            self._lent[module] = (tests, fixtures)
+        return self._lent[module]
 
     def scope(self, importer: str, candidate: str) -> tuple[SourceSetModule, str, str] | None:
         """``(module, importer's set, candidate's set)`` when both sit in one multiplatform module."""
@@ -526,33 +563,49 @@ def _is_shipped(name: str) -> bool:
     return name in ("main", "debug", "release") or name.endswith("Main")
 
 
-def _pom_dependencies(root: Path) -> tuple[str, dict[str, bool]]:
-    """The artifact that the ``pom.xml`` in *root* makes, and those it depends on, each with
-    whether that is on its tests."""
-    try:
-        project, _ = parse_with_lines(root / "pom.xml")
-    except (ParseError, OSError):
-        return "", {}
-    needs: dict[str, bool] = {}
-    for dependency in project.iterfind("{*}dependencies/{*}dependency"):
-        name = (dependency.findtext("{*}artifactId") or "").strip()
-        kind = (dependency.findtext("{*}type") or "").strip()
-        tests = kind == "test-jar" or (dependency.findtext("{*}classifier") or "").strip() == "tests"
-        needs[name] = needs.get(name, False) or tests
-    return (project.findtext("{*}artifactId") or "").strip(), needs
-
-
 def _link_poms(graph: SourceSetGraph, roots: Iterable[str], repo_path: Path) -> None:
-    read = {root: _pom_dependencies(repo_path / root) for root in roots}
+    """Adds what the ``pom.xml`` of each module in *roots* depends on."""
+    from ..external_systems.maven_model import load_maven_reactor
+
+    poms = [pom for root in roots if (pom := repo_path / root / "pom.xml").is_file()]
+    if not poms:
+        return
+    made = {
+        project.manifest.rpartition("/")[0]: project
+        for project in load_maven_reactor(repo_path, poms).projects
+        if not project.has_unresolved_coordinate
+    }
     makers: dict[str, set[str]] = {}
-    for root, (name, _) in read.items():
-        if name:
-            makers.setdefault(name, set()).add(root)
-    for root, (_, needs) in read.items():
-        for linked, wanted in ((graph.poms, needs), (graph.test_jars, {n for n in needs if needs[n]})):
-            found = {maker for name in wanted for maker in makers.get(name, ())}
-            if found:
-                linked[root] = frozenset(found)
+    for root, project in made.items():
+        makers.setdefault(project.coordinate, set()).add(root)
+    for root, project in made.items():
+        for needed in project.dependencies:
+            found = makers.get(needed.coordinate)
+            if found is None:
+                continue
+            graph.poms[root] = graph.poms.get(root, frozenset()) | found
+            if needed.scope not in ("compile", "provided", "system"):
+                continue
+            graph.shipped[root] = graph.shipped.get(root, frozenset()) | found
+            if needed.dependency_type == "test-jar" or needed.classifier == "tests":
+                graph.test_jars[root] = graph.test_jars.get(root, frozenset()) | found
+
+
+def _link_script(graph: SourceSetGraph, root: str, script: str, roots: Container[str]) -> None:
+    """Adds the modules that the Gradle *script* of the module *root* names."""
+    if not script:
+        return
+    graph.scripted.add(root)
+    if not (projects := _named_projects(script)):
+        return
+    graph.projects[root] = projects
+    shipped, lent = _shipped_projects(script)
+    graph.of_tests[root] = frozenset(projects) - shipped
+    for linked, names in ((graph.shipped, shipped), (graph.fixtures, lent)):
+        above = [root[:i] for i in range(len(root) + 1) if root[i : i + 1] in ("", "/")]
+        places = {f"{at}/{name}" for at in above for name in names} | names
+        if found := frozenset(place for place in places if place in roots):
+            linked[root] = linked.get(root, frozenset()) | found
 
 
 def _read_build_script(module_dir: Path) -> str:
@@ -568,14 +621,34 @@ def _read_build_script(module_dir: Path) -> str:
     return "\n".join(texts)
 
 
+def _project_uses(script: str) -> Iterator[tuple[str, int]]:
+    """Each module that a build *script* names, as a directory, and where that is written."""
+    for match in _PROJECT_RE.finditer(script):
+        yield match.group(1).strip(":").replace(":", "/"), match.start()
+    for match in _ACCESSOR_RE.finditer(script):
+        dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
+        yield dashed.replace(".", "/"), match.start() + 1
+
+
 def _named_projects(script: str) -> tuple[str, ...]:
     """The modules a build *script* names, as directories: ``project(":a:b")``, and the
     accessor ``projects.a.bC`` for ``:a:b-c``. What they pass on (``api``) is not followed."""
-    paths = [m.group(1).strip(":").replace(":", "/") for m in _PROJECT_RE.finditer(script)]
-    for match in _ACCESSOR_RE.finditer(script):
-        dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
-        paths.append(dashed.replace(".", "/"))
-    return tuple(sorted({p for p in paths if p}))
+    return tuple(sorted({name for name, _ in _project_uses(script) if name}))
+
+
+def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The modules a build *script* names for more than its tests, and those of them whose
+    ``testFixtures`` it asks for."""
+    shipped: set[str] = set()
+    lent: set[str] = set()
+    for name, at in _project_uses(script):
+        use = _CONFIGURATION_RE.search(script, max(0, at - 200), at)
+        if not name or (use is not None and _TEST_CONFIGURATION_RE.search(use.group(1))):
+            continue
+        shipped.add(name)
+        if use is not None and "testFixtures" in use.group(2):
+            lent.add(name)
+    return frozenset(shipped), frozenset(lent)
 
 
 def build_script_facts(script_path: Path) -> list[Any]:
@@ -589,6 +662,7 @@ def build_script_facts(script_path: Path) -> list[Any]:
         bool(_MULTIPLATFORM_PLUGIN_RE.search(script)),
         _parse_source_set_edges(script, known),
         sorted(set(_HELPER_RE.findall(script))),
+        *map(sorted, _shipped_projects(script)),
         _named_projects(script),
     ]
 
@@ -618,8 +692,7 @@ def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> Sour
         _link_poms(graph, names_by_module, repo_path)
     for root, names in names_by_module.items():
         script = _read_build_script(repo_path / root) if repo_path is not None else ""
-        if projects := _named_projects(script):
-            graph.projects[root] = projects
+        _link_script(graph, root, script, names_by_module)
         if not (
             any(_is_template_set(name) for name in names)
             or _MULTIPLATFORM_PLUGIN_RE.search(script)

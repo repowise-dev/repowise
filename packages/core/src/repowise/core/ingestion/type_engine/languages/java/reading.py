@@ -8,7 +8,7 @@ new ArrayList<>()``), and reads the lambdas with what they are given then.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -16,12 +16,13 @@ from typing import TYPE_CHECKING, Any
 from ...evaluate import OUTSIDE, Answer
 from ...index import Index, MemberInfo, TypeInfo
 from ...relate import Bindings, Relations
-from ...types import NO_IMPORT, NULL, Type, erase, parameters_in, substitute
+from ...types import NO_IMPORT, NULL, Type, bound_of, erase, parameters_in, substitute
 from ...values import Deferred, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker, _Function
 from .choosing import Candidate, Chooser, Shape
+from .constants import NOT_CONSTANT, Constants
 from .known import BOOLEAN, BOX, CLASS, OBJECT, STRING, UNBOX, VOID, WIDER, boxed, library
-from .names import nested, outermost, resource, view_binding
+from .names import handed, nested, outermost, resource, view_binding
 
 if TYPE_CHECKING:
     from .frontend import Java
@@ -30,7 +31,6 @@ _INT, _DOUBLE = library("int"), library("double")
 #: What the methods give that every value has.
 _GIVEN: dict[str, Type] = {
     "equals": BOOLEAN,
-    "getClass": ("c", CLASS, (OBJECT,)),
     "hashCode": _INT,
     "toString": STRING,
 }
@@ -100,11 +100,22 @@ class JavaRelations(Relations):
     """Inference where two arguments of one type parameter meet in what both are."""
 
     def unify(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
-        if p is not None and p[0] == "v" and p[1] == owner and a is not None and a != NULL:
-            before = bound.get(p)
-            bound[p] = a if before is None else self.lang.joined((before, a), self.index)
+        if p is not None and p[0] == "w":
+            if p[2] == "super" and p[1] in bound:
+                # What takes an ``Object`` takes what is known of it already.
+                return
+            if a is not None and a[0] == "w" and a[2] != "raw":
+                a = handed(a) if p[2] == "extends" else bound_of(a)
+            return self.unify(p[1], a, owner, bound)
+        if bound_of(a) is None or a == NULL:
             return
-        super().unify(p, a, owner, bound)
+        if p is not None and p[0] == "v" and p[1] == owner:
+            before = bound.get(p)
+            if before is not None and before != a:
+                a = self.lang.joined((bound_of(before), bound_of(a)), self.index)
+            bound[p] = a
+            return
+        super().unify(p, bound_of(a), owner, bound)
 
 
 class JavaReader(Walker):
@@ -112,7 +123,7 @@ class JavaReader(Walker):
         super().__init__(index, member)
         self.lang: Java = lang
         #: What the arms of each ``switch`` around give.
-        self._arms: list[tuple[list[tuple[Type, Any]], Type]] = []
+        self._arms: list[tuple[list[tuple[Type, Any, Env]], Type]] = []
         #: Whether each call that is a lambda's body gives a value.
         self._values: dict[int, bool] = {}
 
@@ -131,30 +142,134 @@ class JavaReader(Walker):
         return self.lang.joined(arms, self.index) or wanted
 
     def _read_choice(self, expr: Any, env: Env, wanted: Type) -> Value:
-        self.read(expr[1], env)
-        arms = [(self.given(arm, env, wanted), arm) for arm in expr[2]]
+        arms = [(self.given(arm, at, wanted), arm, at) for arm, at in self._arms_of(expr, env)]
         return self._one_of(arms, wanted)
 
-    def _one_of(self, arms: list[tuple[Type, Any]], wanted: Type) -> Type:
+    def _arms_of(self, expr: Any, env: Env) -> list[tuple[Any, Env]]:
+        """The arms of the ``? :`` *expr*, each with the scope it is read in."""
+        when_true, when_false = self._test(expr[1], env)
+        yes, no = expr[2]
+        return [(yes, _with(env, when_true)), (no, _with(env, when_false))]
+
+    def tried_arms(self, arg: Deferred) -> list[Any]:
+        """The arms of the ``? :`` *arg*, as arguments that are not settled yet."""
+        recording, self._recording = self._recording, False
+        try:
+            return [self.argument(arm, at) for arm, at in self._arms_of(arg.expr, arg.env)]
+        finally:
+            self._recording = recording
+
+    def _one_of(self, arms: list[tuple[Type, Any, Env]], wanted: Type) -> Type:
         """The type of a ``? :`` or a ``switch`` that gives one of *arms*, each with what is
-        written there. Numbers are worked with as numbers unless all are of one type."""
-        types = [t for t, _ in arms]
+        written there and where. Numbers are worked with as numbers unless all are of one
+        type."""
+        types = [t for t, _, _ in arms]
         plain = [UNBOX.get(t, t) for t in types]
         if len(set(types)) == 1 and types[0] != NULL:
             return types[0] or wanted
         if set(plain) != {BOOLEAN} and not WIDER.keys() >= set(plain):
             return self._joined(types, wanted)
-        narrow = {t for t in plain if t != _INT}
-        if len(narrow) == 1 and narrow <= _NARROW.keys() and _INT in plain:
+        narrow = [t for t in plain if t != _INT]
+        small = _widest(narrow) if narrow and _INT in plain else None
+        if small in _NARROW:
             # A constant that fits takes the type of the others.
-            (small,) = narrow
             low, high = _NARROW[small]
-            ints = [(t, _constant(e)) for t, (_, e) in zip(plain, arms, strict=True) if t == _INT]
-            if all(value is not None and low <= value <= high for _, value in ints):
-                return small
-            if any(_names_constant(e) for _, e in arms):
-                return None
+            held = [self._constants.fold(e, at) if t == _INT else NOT_CONSTANT
+                    for t, e, at in arms if UNBOX.get(t, t) == _INT]  # fmt: skip
+            if any(v is NOT_CONSTANT or (v is not None and not low <= v[1] <= high) for v in held):
+                return _INT
+            return small if None not in held else None
         return _widest(plain)
+
+    # -- Conditions ------------------------------------------------------------
+
+    def _test(self, expr: Any, env: Env) -> tuple[dict[str, Value], dict[str, Value]]:
+        """Reads the condition *expr*: the variables its patterns bind where it is true,
+        and those where it is false."""
+        if expr is None:
+            return {}, {}
+        self.spend(1)
+        if expr[0] == "typetest":
+            bound = env.inner()
+            self.match(expr[2], self.value(expr[1], env), bound)
+            return bound.names, {}
+        if expr[0] == "unary" and expr[1] == "!":
+            when_true, when_false = self._test(expr[2], env)
+            return when_false, when_true
+        if expr[0] == "ops":
+            return self._operate(expr, env)[1:]
+        self.value(expr, env)
+        return {}, {}
+
+    def _operate(self, expr: Any, env: Env) -> tuple[Type, dict[str, Value], dict[str, Value]]:
+        """The type of a chain of operators, and what it binds as a condition."""
+        _, first, rest = expr
+        held: Type = None
+        when_true: dict[str, Value] = {}
+        when_false: dict[str, Value] = {}
+        if rest[0][0] in ("&&", "||"):
+            when_true, when_false = self._test(first, env)
+        else:
+            held = self.value(first, env)
+        for op, written in rest:
+            if op == "&&":
+                bound, _ = self._test(written, _with(env, when_true))
+                held, when_true, when_false = BOOLEAN, {**when_true, **bound}, {}
+            elif op == "||":
+                _, bound = self._test(written, _with(env, when_false))
+                held, when_true, when_false = BOOLEAN, {}, {**when_false, **bound}
+            else:
+                held = _operated(op, held, self.value(written, env))
+                when_true, when_false = {}, {}
+        return held, when_true, when_false
+
+    def _read_typetest(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        self._test(expr, env)
+        return BOOLEAN
+
+    def _read_if(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        """A ladder of ``else if``: what a test binds goes only where it holds."""
+        _, steps, other, after = expr
+        at = env
+        kept: dict[str, Value] = {}
+        for i, (test, then) in enumerate(steps):
+            when_true, when_false = self._test(test, at)
+            if i == 0 and after is not None:
+                kept = when_true if after else when_false
+            inner = at.inner()
+            inner.names.update(when_true)
+            self.read(then, inner)
+            at = _with(at, when_false)
+        self.read(other, at.inner())
+        env.names.update(kept)
+        return None
+
+    def _read_loop(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        _, first, test, body, tests_last, ends = expr
+        around = env.inner()
+        self.read_all(first, around)
+        if tests_last:
+            self.read_all(body, around.inner())
+        when_true, when_false = self._test(test, around)
+        if not tests_last:
+            inner = around.inner()
+            inner.names.update(when_true)
+            self.read_all(body, inner)
+        if ends:
+            env.names.update(when_false)
+        return None
+
+    # -- Constants -------------------------------------------------------------
+
+    @cached_property
+    def _constants(self) -> Constants:
+        return Constants(self)
+
+    def _read_constant(self, expr: Any, env: Env, wanted: Type) -> Value:
+        """A ``final`` variable whose value may be known."""
+        self._read_bind(expr, env, wanted)
+        self._constants.keep(expr[1], env, expr[3])
+        return None
 
     # -- Names ---------------------------------------------------------------
 
@@ -163,11 +278,9 @@ class JavaReader(Walker):
         found, value = self._variable(name, env)
         if found:
             return value
-        held, _ = self.lang.names.static_members(name, env.at, self.index)
-        for t in held:
-            for hit in self.index.members(t, name).hits:
-                if hit.member.is_value:
-                    return self.index.value_of(hit)
+        hit = self.field_named(name, env)
+        if hit is not None:
+            return self._value_of(hit)
         t = self.lang.names.type(name, (), env.at, self.index)
         if t is None or (t[0] == "x" and t[1].startswith(NO_IMPORT)):
             package = name[:1].islower() or self.lang.names.is_package(name, self.index)
@@ -187,9 +300,18 @@ class JavaReader(Walker):
                 stop = up.at.owner if up is not None else None
                 hit = self._field(name, at.at.owner, stop)
                 if hit is not None:
-                    return True, self.index.value_of(hit)
+                    return True, self._value_of(hit)
             at = up
         return False, None
+
+    def field_named(self, name: str, env: Env) -> Any:
+        """The field that the plain *name* means where no variable has it."""
+        hit = self._field(name, env.at.owner, None)
+        if hit is not None:
+            return hit
+        held, _ = self.lang.names.static_members(name, env.at, self.index)
+        found = (h for t in held for h in self.index.members(t, name).hits)
+        return next((h for h in found if h.member.is_value), None)
 
     def _field(self, name: str, owner: Any, stop: Any) -> Any:
         """The field *name* of *owner* or of a class around it, before *stop*."""
@@ -216,7 +338,7 @@ class JavaReader(Walker):
             return _INT if name == "length" else None
         for hit in self.index.members(t, name).hits:
             if hit.member.is_value:
-                return self.index.value_of(hit)
+                return self._value_of(hit)
         return self._type_inside(t, name) if isinstance(receiver, TypeName) else None
 
     def _type_inside(self, t: Any, name: str) -> Value:
@@ -268,16 +390,13 @@ class JavaReader(Walker):
     # -- Operators -----------------------------------------------------------
 
     def _read_ops(self, expr: Any, env: Env, _wanted: Type) -> Value:
-        held = self.value(expr[1], env)
-        for op, written in expr[2]:
-            other = self.value(written, env)
-            held = _operated(op, held, other)
-        return held
+        return self._operate(expr, env)[0]
 
     def _read_unary(self, expr: Any, env: Env, _wanted: Type) -> Value:
-        t = self.value(expr[2], env)
         if expr[1] == "!":
+            self._test(expr, env)
             return BOOLEAN
+        t = self.value(expr[2], env)
         t = UNBOX.get(t, t)
         return _wider(t, _INT) if t in WIDER else None
 
@@ -308,22 +427,24 @@ class JavaReader(Walker):
 
     def _read_switch(self, expr: Any, env: Env, wanted: Type) -> Value:
         t = self.value(expr[1], env)
-        gives: list[tuple[Type, Any]] = []
+        gives: list[tuple[Type, Any, Env]] = []
         self._arms.append((gives, wanted))
         # The groups of an old ``switch`` share their variables.
         inner = env.inner()
         for patterns, guards, body in expr[2]:
+            at = inner.inner() if patterns else inner
             for pattern in patterns:
-                self.match(pattern, t, inner)
-            self.read_all(guards, inner)
-            self.read(body, inner)
+                self.match(pattern, t, at)
+            for guard in guards:
+                at.names.update(self._test(guard, at)[0])
+            self.read(body, at)
         self._arms.pop()
         return self._one_of(gives, wanted) if gives else wanted
 
     def _read_yield(self, expr: Any, env: Env, _wanted: Type) -> Value:
         if self._arms:
             gives, wanted = self._arms[-1]
-            gives.append((self.given(expr[1], env, wanted), expr[1]))
+            gives.append((self.given(expr[1], env, wanted), expr[1], env))
         else:
             self.read(expr[1], env)
         return None
@@ -432,7 +553,7 @@ class JavaReader(Walker):
         if not self.lang.is_universal(name, count):
             return None
         if name == "getClass":
-            return ("c", CLASS, (on,) if on is not None else ())
+            return ("c", CLASS, (("w", on, "extends") if on is not None else None,))
         return _GIVEN.get(name)
 
     def _methods(self, t: Type, name: str, env: Env) -> tuple[Sequence[Hit], bool]:
@@ -530,9 +651,9 @@ class JavaReader(Walker):
 
     def _alone(self, call: Selected) -> Type:
         """What *call* gives, without its lambdas and the place it stands in."""
-        if call.made is not None:
+        if call.made is not None and len(call.candidates) != 1:
             return self._closed(call.made, call)
-        if call.known is not None:
+        if call.made is None and call.known is not None:
             return call.known
         given = {self._returned(call, c, self._bound_by_values(call, c)) for c in call.candidates}
         return given.pop() if len(given) == 1 else None
@@ -590,7 +711,7 @@ class JavaReader(Walker):
             for owner in owners:
                 asked = erase(asked, owner)
             self._settled(call.args[i], asked, formal, owners, bound)
-        return self._closed(substitute(ret, {**hint, **bound}), call, owners)
+        return self._closed(_handed_by(ret, {**hint, **bound}), call, owners)
 
     def _closed(self, t: Type, call: Selected, owners: Sequence[str] = ()) -> Type:
         if t is not None and t[0] == "v" and t[1] in owners:
@@ -602,19 +723,19 @@ class JavaReader(Walker):
         return t
 
     def _written_return(self, call: Selected, c: Candidate) -> Type:
-        ret = substitute(self.index.signature(c.member).ret, c.hit.bindings)
-        return substitute(ret, dict(zip(c.member.params, call.targs, strict=False)))
+        ret = _handed_by(self.index.signature(c.member).ret, c.hit.bindings)
+        return _handed_by(ret, dict(zip(c.member.params, call.targs, strict=False)))
 
     def _returned(self, call: Selected, c: Candidate, bound: Bindings) -> Type:
         t = call.made if call.made is not None else self._written_return(call, c)
-        t = substitute(t, bound)
+        t = _handed_by(t, bound)
         for owner in self._owners(call, c):
             t = erase(t, owner)
         return t
 
     def _from_wanted(self, ret: Type, wanted: Type, bound: Bindings) -> None:
         """Binds the type parameters open in *ret* by the type its place asks for."""
-        wanted = boxed(wanted)
+        wanted = boxed(bound_of(wanted))
         if ret is None or wanted is None:
             return
         if ret[0] == "v":
@@ -647,9 +768,8 @@ class JavaReader(Walker):
         if not isinstance(arg, Deferred):
             return
         if arg.expr[0] == "choice":
-            self.read(arg.expr[1], arg.env)
-            for arm in arg.expr[2]:
-                self._settled(self.argument(arm, arg.env), asked, formal, owners, bound)
+            for arm, at in self._arms_of(arg.expr, arg.env):
+                self._settled(self.argument(arm, at), asked, formal, owners, bound)
             return
         function = self.lang.function(asked, self.index)
         if arg.expr[0] == "ref":
@@ -741,7 +861,7 @@ class JavaReader(Walker):
             return Shape(False, None, None)
         if found.made is not None:
             return Shape(True, found.made, True)
-        gives = self.index.value_of(hit)
+        gives = self._value_of(hit)
         return Shape(True, gives, None if gives is None else gives != VOID)
 
     def _refer(self, arg: Deferred, function: Any) -> tuple[tuple[Type, ...], Type]:
@@ -797,7 +917,7 @@ class JavaReader(Walker):
         if found.made is not None and not raw:
             return takes, found.made
         if inputs is None or not one.formals:
-            gives = self.index.value_of(one.hit) if found.made is None else found.made
+            gives = self._value_of(one.hit) if found.made is None else found.made
             return takes, erase(gives, one.member.id)
         call.args = list(inputs[len(inputs) - len(one.formals) :])
         return takes, self._returned(call, one, self._bound_by_values(call, one))
@@ -834,6 +954,10 @@ class JavaReader(Walker):
         return wanted if wanted is not None else value
 
     # -- Construction --------------------------------------------------------
+
+    def _value_of(self, hit: Hit) -> Type:
+        """What the field or method *hit* gives."""
+        return _handed_by(self.index.signature(hit.member).ret, hit.bindings)
 
     def _made_by(self, t: Type, env: Env) -> list[Hit]:
         """The constructors of the class *t*."""
@@ -916,6 +1040,22 @@ class JavaReader(Walker):
         return None
 
 
+def _with(env: Env, names: dict[str, Value]) -> Env:
+    """The scope *env* with *names* too."""
+    if not names:
+        return env
+    inner = env.inner()
+    inner.names.update(names)
+    return inner
+
+
+def _handed_by(t: Type, bindings: Mapping[Any, Type]) -> Type:
+    """*t*, which something gives, with the type parameters in *bindings* replaced."""
+    if t is not None and t[0] == "v":
+        return handed(bindings.get(t, t))
+    return substitute(t, bindings)
+
+
 def _is_inherited(hit: Hit) -> bool:
     """Whether the type asked has the method: an interface keeps its static ones."""
     owner = hit.member.owner
@@ -934,20 +1074,6 @@ def _of_either(first: list[Candidate], on_first: list[Candidate]) -> list[Candid
 def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
     held = (h.member.decl.symbol_id for h in hits if not h.member.library)
     return tuple(dict.fromkeys(s for s in held if s is not None))
-
-
-def _constant(expr: Any) -> int | None:
-    """The number that is written there."""
-    if expr is not None and expr[0] == "unary" and expr[1] == "-":
-        value = _constant(expr[2])
-        return -value if value is not None else None
-    return expr[2] if expr is not None and expr[0] == "lit" and len(expr) > 2 else None
-
-
-def _names_constant(expr: Any) -> bool:
-    """Whether *expr* is a name written like a constant, whose value nobody read."""
-    at = {"name": 1, "member": 2}.get(expr[0]) if expr is not None else None
-    return at is not None and expr[at].isupper()
 
 
 def _wider(a: Type, b: Type) -> Type:
