@@ -129,13 +129,13 @@ def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
 def _resolve_kind_and_mode(
     kind: str | None, mode: str, ignored: list[dict[str, Any]]
 ) -> tuple[str | None, str]:
-    """Validate ``kind`` and ``mode``; an unknown value is dropped and reported."""
+    """Validate ``kind`` and ``mode``; an unknown value is reported and read as the default."""
     kind = resolve_enum_argument(kind, _VALID_KINDS, argument="kind", ignored=ignored)
     # Modes are case-insensitive; only a genuine miss is dropped, under its own spelling.
     if mode is not None and mode.lower() in _VALID_MODES:
         mode = mode.lower()
     mode = resolve_enum_argument(mode, _VALID_MODES, argument="mode", ignored=ignored)
-    return kind, mode
+    return kind, mode or "auto"
 
 
 async def _indexed_names(repo: str | None, fed: Federation | None, query: str) -> set[str]:
@@ -357,8 +357,11 @@ async def _search(
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
-        if mode == "auto" and resolved_mode == "symbol" and not (symbol_kind or query.strip() in names):
-            await _fall_back_to_pages(structured, query, limit, page_type, kind, repo, issue, fed)
+        if mode == "auto" and resolved_mode == "symbol" and not symbol_kind:
+            hidden = query.strip() in names
+            await _fall_back_to_pages(
+                structured, query, limit, page_type, kind, repo, issue, fed, hidden=hidden
+            )
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
 
@@ -397,8 +400,14 @@ async def _fall_back_to_pages(
     repo: str | None,
     issue: IssueFiles | None,
     fed: Federation | None,
+    *,
+    hidden: bool,
 ) -> None:
     """Fill an empty symbol search for a plain word from concept search, and say so.
+
+    ``hidden`` says a symbol has the name but a filter or the scope left it out.
+    ``fallback`` marks the reply: a caller merging repos cannot tell it from an
+    ordinary concept search otherwise.
 
     A name that can only be code stays empty: loose pages would hide that it
     does not exist.
@@ -416,12 +425,15 @@ async def _fall_back_to_pages(
     if not found["results"]:
         return
     response.pop("grep_hint", None)
-    response.update(found, mode="concept")
+    response.update(found, mode="concept", fallback=True)
     lines = ", and `lines` are where the text occurs" if response.get("lines") else ""
-    response["note"] = (
-        f"No indexed symbol{scope_phrase()}{kind_phrase(kind)} is named {query.strip()!r}: "
-        f"the results are pages from a concept search{lines}."
+    name, where = repr(query.strip()), f"{scope_phrase()}{kind_phrase(kind)}"
+    verdict = (
+        f"{name} is an indexed symbol, but not{where}"
+        if hidden and where
+        else f"No indexed symbol{where} is named {name}"
     )
+    response["note"] = f"{verdict}: the results are pages from a concept search{lines}."
 
 
 # Similar names kept beside the lines of a name defined outside the index.

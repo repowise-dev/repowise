@@ -469,11 +469,11 @@ def _fan_out(
 
 
 def _without_fallback_pages(payloads: list[dict]) -> list[dict]:
-    """*payloads* without the pages of repos where a word named no symbol
-    (``mode: concept``, set only by that fallback), once another repo has symbols for it."""
+    """*payloads* without the pages served because a word named no symbol there
+    (``fallback``), once another repo has symbols for it."""
     if not any(p.get("mode") == "symbol" and p.get("results") for p in payloads):
         return payloads
-    return [p for p in payloads if p.get("mode") != "concept"]
+    return [p for p in payloads if not p.get("fallback")]
 
 
 def _line_cap(query: str) -> int:

@@ -2766,6 +2766,29 @@ class TestPlainWordFallback:
         assert "No indexed symbol is named 'replication'" in res["note"]
         assert "concept search" in res["note"]
         assert "grep_hint" not in res
+        assert res["fallback"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_mode_falls_back_as_auto_does(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication", mode="autoo")
+        assert res["results"] == (await search_codebase("replication"))["results"] != []
+        assert res["ignored_arguments"][0]["values"] == ["autoo"]
+
+    @pytest.mark.asyncio
+    async def test_a_symbol_outside_the_scope_is_named_beside_the_pages(
+        self, setup_mcp, monkeypatch
+    ):
+        from repowise.server.mcp_server import search_codebase
+
+        await _seed_symbol("Replication")
+        self._pages(monkeypatch)
+        res = await search_codebase("Replication", scope="src/db")
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]
+        assert "'Replication' is an indexed symbol, but not under src/db" in res["note"]
+        assert "pages from a concept search" in res["note"]
 
     @pytest.mark.asyncio
     async def test_a_filter_is_named_beside_the_missing_symbol(self, setup_mcp, monkeypatch):

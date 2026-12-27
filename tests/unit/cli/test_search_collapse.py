@@ -694,7 +694,7 @@ def test_the_fan_out_tags_every_row_with_its_repo(monkeypatch, tmp_path, capsys)
 def _word_replies() -> tuple[dict, dict, dict]:
     """One word's reply from a repo with symbols, one with only pages, one with nothing."""
     symbols = {"results": [dict(SYMBOL_HIT)], "mode": "symbol", "exact_match": False, "note": "other symbols"}
-    pages = {"results": [_hit("b.py", 9.0)], "mode": "concept", "exact_match": False, "note": "pages"}
+    pages = {"results": [_hit("b.py", 9.0)], "mode": "concept", "fallback": True, "exact_match": False, "note": "pages"}
     nothing = {"results": [], "mode": "symbol", "exact_match": False, "note": "nothing"}
     return symbols, pages, nothing
 
