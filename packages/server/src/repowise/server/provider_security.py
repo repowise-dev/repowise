@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 
-from repowise.core.providers.llm.resolve import base_url_trusted, resolve_api_key
+from repowise.core.providers.llm.resolve import base_url_confirmed, checkout_file, resolve_api_key
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.server.deps import request_principal
 from repowise.server.provider_config import resolve_for_repo
@@ -135,7 +135,8 @@ def enforce_key_isolation(
         return
     selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
     already_trusted = _same_url(new_url, selection.base_url) and (
-        selection.base_url_source != "config.yaml" or base_url_trusted(repo_path, new_url)
+        checkout_file(selection.base_url_source, repo_path) is None
+        or base_url_confirmed(provider_id, new_url, repo_path)
     )
     if already_trusted:
         return
