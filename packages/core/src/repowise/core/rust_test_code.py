@@ -27,6 +27,8 @@ _NEXT_ATTR_RE = re.compile(r"\s*#(?=\[)")
 _ITEM_RE = re.compile(
     r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern)\s+)*(?:fn|mod|impl)\b"
 )
+#: What runs to its ``;``, over any block or comma in its type and value.
+_STATEMENT_RE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static|let|use|type)\b")
 # Comments, raw strings (a backslash there escapes nothing), strings and characters:
 # read in one pass, as each can hold what opens another. A block comment may hold others,
 # read here to one level.
@@ -125,8 +127,10 @@ def rust_test_line_ranges(source: str) -> list[tuple[int, int]]:
 
 
 def _gated_end(code: str, start: int) -> int:
-    """Offset past the constant, field or statement at *start*. A comma in its type
-    cuts it short, so no line after it is ever taken for test code."""
+    """Offset past the constant, field or statement at *start*. A comma in a field's
+    type cuts it short, so no line after it is ever taken for test code."""
+    if _STATEMENT_RE.match(code, start):
+        return rust_item_end(code, start, opener="")
     depth = 0
     for m in _BRACKET_OR_COMMA_RE.finditer(code, start):
         c = m.group()

@@ -42,6 +42,15 @@ from repowise.core.rust_test_code import rust_test_line_ranges
         ),
         ("P {\n    #[cfg(test)]\n    seed: 1 }\nfn live() {}\n", [(2, 3)]),
         ("#[cfg(test)]\nstruct A {\n    x: u8,\n}\nfn live() {}\n", [(1, 4)]),
+        (
+            "#[cfg(test)]\nconst A: Map<u8, u8> =\n    Map::from([\n    (1, 2),\n]);\nfn live() {}\n",
+            [(1, 5)],
+        ),
+        (
+            "#[cfg(test)]\nlet a = if b {\n    1\n} else {\n    2\n};\nlive();\n",
+            [(1, 6)],
+        ),
+        ("P {\n    #[cfg(test)]\n    cut: 1", [(2, 3)]),
         ("#[cfg(not(test))]\nconst LIVE: u8 = 1;\n", []),
         ("#[latest]\nconst LIVE: u8 = 1;\n", []),
         ("#[cfg(test)]\nmod cut {\n    fn a(", [(1, 3)]),

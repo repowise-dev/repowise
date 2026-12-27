@@ -3022,7 +3022,7 @@ class TestSqlValue:
             "SELECT id, password FROM users WHERE id = $1",
             "INSERT INTO users (name, password) VALUES (?, ?)",
             "DELETE FROM password_resets WHERE user_id = $1",
-            "WITH u AS (SELECT 1) SELECT password FROM u",
+            "WITH u AS (SELECT 1) SELECT password FROM u WHERE id = ?",
         ],
     )
     def test_a_statement_is_no_secret(self, statement: str) -> None:
@@ -3035,6 +3035,9 @@ class TestSqlValue:
             "hunter2-prod-9f8a7",
             "update-Kq7mZ2xV9",
             "Select8 from-Kq7mZ2",
+            "delete from-Kq7mZ2xV9",
+            "Update-Set-Secret9",
+            "select horse from battery 9",
             "call me on 555 0199",
             "UPDATE users SET password = 'hunter2-prod-9f8a7'",
             'UPDATE users SET password = \\"hunter2-prod-9f8a7\\"',

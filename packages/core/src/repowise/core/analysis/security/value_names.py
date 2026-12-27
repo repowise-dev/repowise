@@ -50,7 +50,9 @@ _MARKUP_EXPRESSION = re.compile(
 _PASSWORD_SETTING_PATH = re.compile(
     r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\.(?:[a-z0-9]+[_-])*(?:password|passwd|pwd)"
 )
-_SQL_STATEMENT = re.compile(rf"{_SQL_OPENING}\b", re.IGNORECASE)
+# The opening words alone may start a passphrase (``delete from-Kq7m``), so a
+# statement also has a clause, a list or a parameter.
+_SQL_STATEMENT = re.compile(rf"{_SQL_OPENING}\s.*(?:[=(?*]|\b(?:WHERE|VALUES)\b)", re.IGNORECASE)
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
