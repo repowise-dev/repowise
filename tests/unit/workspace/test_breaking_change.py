@@ -242,6 +242,50 @@ def test_a_repo_that_was_not_read_is_not_a_breaking_change(tmp_path, caplog):
     assert [c.provider_repo for c in report.changes] == ["a"]
 
 
+def _read_by(version, head, contracts, links=None):
+    store = _store(contracts, links)
+    store.version = version
+    store.repo_provenance = {"api": {"head": head}}
+    return store
+
+
+def test_a_new_format_at_the_same_commit_is_no_change():
+    signature = _schema(request=[SchemaField("f", "", required=True)])
+    before = _read_by(1, "a1", [_provider("http::GET::/a", schema=signature), _provider("topic::x")])
+    after = _read_by(2, "a1", [_provider("http::GET::/a")])
+
+    assert detect_breaking_changes(before, after).changes == []
+
+
+def test_a_new_format_and_a_new_commit_still_reports_a_removed_route():
+    signature = _schema(request=[SchemaField("f", "", required=True)])
+    kept, gone = "http::GET::/a", "http::GET::/b"
+    before = _read_by(
+        1, "a1", [_provider(kept, schema=signature), _provider(gone)], [_link(gone)]
+    )
+    after = _read_by(2, "b2", [_provider(kept)])
+
+    [change] = detect_breaking_changes(before, after).changes
+    assert (change.kind, change.contract_id) == ("removed_endpoint", gone)
+    assert [c.repo for c in change.impacted_consumers] == ["web"]
+
+
+def test_a_new_format_and_an_uncommitted_change_still_reports_a_removed_route():
+    before = _read_by(1, "a1", [_provider("http::GET::/a")])
+    after = _read_by(2, "a1", [])
+    after.repo_provenance["api"]["edited"] = "1"
+
+    assert _kinds(detect_breaking_changes(before, after)) == ["removed_endpoint"]
+
+
+def test_one_format_at_the_same_commit_is_compared():
+    """An uncommitted edit moves the contracts, not HEAD."""
+    before = _read_by(2, "a1", [_provider("http::GET::/a")])
+    after = _read_by(2, "a1", [])
+
+    assert _kinds(detect_breaking_changes(before, after)) == ["removed_endpoint"]
+
+
 def test_a_baseline_without_provenance_is_compared_with_what_was_read():
     a, b = _provider("http::GET::/a", repo="a"), _provider("http::GET::/b", repo="b")
 

@@ -1,6 +1,7 @@
 """A spawn process pool where no single file can stall or exhaust the parse.
 
-Every task gets a deadline (``REPOWISE_PARSE_TIMEOUT_S``). A thread cannot be
+Every task gets a deadline (``REPOWISE_PARSE_TIMEOUT_S``), counted from when its
+worker begins it, not while that worker still starts. A thread cannot be
 killed, so a task past its deadline is stopped by killing the pool's worker
 processes: the late task is recorded as :class:`ParseTimeoutError`, the other
 tasks that were in flight go back to the front of the queue, and a fresh pool
@@ -141,12 +142,32 @@ def _limit_worker_memory(limit_bytes: int) -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (limit_bytes, hard))
 
 
-def _new_pool(workers: int) -> ProcessPoolExecutor:
+# In a worker: when each task began, by index. Shared with the parent.
+_began: Any = None
+
+
+def _init_worker(limit_bytes: int, began: Any) -> None:
+    global _began
+    _began = began
+    _limit_worker_memory(limit_bytes)
+
+
+def _timed(fn: Callable[[Any], Any], idx: int, item: Any) -> Any:
+    """Run ``fn(item)`` in a worker, noting when it began.
+
+    The worker has started and imported *fn*'s module by now, so neither counts
+    against the file. ``time.monotonic`` is one clock for every process.
+    """
+    _began[idx] = time.monotonic()
+    return fn(item)
+
+
+def _new_pool(workers: int, began: Any) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
         max_workers=workers,
         mp_context=MP_SPAWN,
-        initializer=_limit_worker_memory,
-        initargs=(_worker_memory_bytes(),),
+        initializer=_init_worker,
+        initargs=(_worker_memory_bytes(), began),
     )
 
 
@@ -186,6 +207,8 @@ class _Run:
         self.first_workers = first_workers
         # When the first pool was up: starting it is not time spent on the files.
         self.began: float | None = None
+        # When each task began in the current pool, written by its worker; 0 before that.
+        self.task_began: Any = ()
 
     def width(self, workers: int) -> int:
         """The pool's size now: *first_workers* at first, then *workers*."""
@@ -203,18 +226,27 @@ class _Run:
     def wait_budget(self, in_flight: dict[Future, tuple[int, float]]) -> float:
         if self.timeout is None:
             return _CANCEL_POLL_S
-        oldest = min(started for _idx, started in in_flight.values())
-        return min(_CANCEL_POLL_S, max(0.05, oldest + self.timeout - time.monotonic()))
+        first = min(self.deadline(*task) for task in in_flight.values())
+        return min(_CANCEL_POLL_S, max(0.05, first - time.monotonic()))
+
+    def deadline(self, idx: int, handed_out: float) -> float:
+        """When task *idx* is late. Until it begins, its worker has the start-up time."""
+        if began := self.task_began[idx]:
+            return began + self.timeout
+        return handed_out + _STARTUP_TIMEOUT_S
 
     def expire(self, in_flight: dict[Future, tuple[int, float]]) -> bool:
         """Record every task past its deadline; True when any was."""
         if self.timeout is None:
             return False
         now = time.monotonic()
-        late = [f for f, (_i, started) in in_flight.items() if now - started >= self.timeout]
+        late = [f for f, task in in_flight.items() if now >= self.deadline(*task)]
         for fut in late:
-            idx, _started = in_flight.pop(fut)
-            self.finish(idx, ParseTimeoutError(f"parse timed out after {self.timeout:g}s"))
+            idx, handed_out = in_flight.pop(fut)
+            message = f"parse timed out after {self.timeout:g}s"
+            if not self.task_began[idx]:
+                message = f"parse worker did not start in {now - handed_out:.0f}s"
+            self.finish(idx, ParseTimeoutError(message))
         return bool(late)
 
     def collect(self, done: set[Future], in_flight: dict[Future, tuple[int, float]]) -> bool:
@@ -243,12 +275,11 @@ class _Run:
         limit: int,
     ) -> bool:
         """Hand out tasks up to *limit*; False when the pool turns out to be broken."""
-        # In flight never exceeds the worker count, so every in-flight task is
-        # running and its clock is its own parse time.
+        # In flight never exceeds the worker count, so no task waits behind another.
         while queue and len(in_flight) < limit:
             idx = queue.popleft()
             try:
-                future = pool.submit(self.fn, self.items[idx])
+                future = pool.submit(_timed, self.fn, idx, self.items[idx])
             except Exception as exc:
                 queue.appendleft(idx)  # never ran, so it is no suspect
                 if isinstance(exc, BrokenProcessPool):
@@ -281,7 +312,8 @@ class _Run:
         solo = bool(self.suspects)
         queue = self.suspects if solo else self.queue
         limit = 1 if solo else self.width(workers)
-        pool = _new_pool(limit)
+        self.task_began = MP_SPAWN.RawArray("d", len(self.items))
+        pool = _new_pool(limit, self.task_began)
         in_flight: dict[Future, tuple[int, float]] = {}
         clean = False
         waiting = len(queue)

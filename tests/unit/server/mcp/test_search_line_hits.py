@@ -1129,7 +1129,6 @@ def test_the_small_set_bound_is_inclusive(tmp_path):
 
 
 def test_oversized_text_is_streamed_for_its_lines(tmp_path, monkeypatch):
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     lines = [f"let row{i} = {i}" for i in range(200_000)]
     lines[150_000] = 'let banner = "section1234"'
     (tmp_path / "Big.swift").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1604,7 +1603,6 @@ def test_regex_alternation_with_unindexed_branch_names_it_on_budget_stop(scan_re
 
     pattern = re.compile(r"retryLimit|.*|nonexistent_token")
     # Completing within budget stays complete with no spurious reason.
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)  # a loaded runner can pass 0.5 s
     rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
     assert rows and reasons == []
 
@@ -1648,7 +1646,6 @@ def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, mo
         return real(root, rel)
 
     monkeypatch.setattr(_line_hits, "_load", slow)
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
     assert [r["path"] for r in rows] == names
     assert reasons == []

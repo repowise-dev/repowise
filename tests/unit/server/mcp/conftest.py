@@ -74,6 +74,20 @@ async def engine(_store_template, tmp_path_factory):
     await eng.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _scans_run_to_the_end(monkeypatch):
+    """The line scan stops after half a second and serves what it has by then.
+
+    On a starved machine that changes the answer, so only the tests about the
+    budget have one: they set their own.
+    """
+    from repowise.server.mcp_server import _line_hits
+    from repowise.server.mcp_server.tool_answer import named_lines
+
+    for module in (_line_hits, named_lines):
+        monkeypatch.setattr(module, "MAX_SCAN_SECONDS", 3600.0)
+
+
 @pytest.fixture
 async def factory(engine):
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

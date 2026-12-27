@@ -288,14 +288,7 @@ def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
         console.print(f"[bold green]Repaired {repaired_count} entries.[/bold green]")
         if ctx.stale_guidance:
             console.print(f"[yellow]{ctx.stale_guidance}[/yellow]")
-    elif not (
-        ctx.index_behind
-        or ctx.registration_wedged
-        or ctx.agents_need_refresh
-        or ctx.invalid_settings
-        or ctx.retired_settings
-        or ctx.legacy_vector_dir is not None
-    ):
+    elif not ctx.repairable():
         if ctx.stale_guidance:
             console.print(f"[yellow]No store drift to repair. {ctx.stale_guidance}[/yellow]")
         elif repo_ok:

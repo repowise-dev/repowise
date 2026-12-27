@@ -61,6 +61,18 @@ class CheckContext:
     # ``--repair`` deletes it.
     legacy_vector_dir: Path | None = None
 
+    def repairable(self) -> bool:
+        """Whether the checks found anything ``--repair`` acts on."""
+        return bool(
+            self.drift.has_mismatches()
+            or self.index_behind
+            or self.registration_wedged
+            or self.agents_need_refresh
+            or self.invalid_settings
+            or self.retired_settings
+            or self.legacy_vector_dir is not None
+        )
+
 
 async def open_store(repo_path: Path):
     """Reconcile the schema, then return ``(engine, session_factory)``.
