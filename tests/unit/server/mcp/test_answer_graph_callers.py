@@ -20,6 +20,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server.tool_answer import callers
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
+from repowise.server.mcp_server.tool_answer.symbols import _extract_question_identifiers
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -92,9 +93,92 @@ def test_other_questions_are_not(question, ids):
     assert not callers.is_caller_question(question, ids)
 
 
+@pytest.mark.parametrize(
+    ("question", "named"),
+    [
+        ("Who calls Daemon::copyText?", ["Daemon.copyText"]),
+        ("Who calls Daemon::copyText(QString, notification)?", ["Daemon.copyText"]),
+        ("Who calls src/history.rs::HistoryStore::push_all?", ["src.history.HistoryStore.push_all"]),
+        ("Who calls src/history.rs::push_all?", ["src.history.push_all"]),
+        ("Who calls crate::push_all?", ["push_all"]),
+        ("Who calls App\\Models\\UserModel::getName?", ["UserModel.getName"]),
+        ("Who calls TagCache.get?", ["TagCache.get"]),
+        ("Who calls Daemon::copyText(models.UserId, std::string_view)?", ["Daemon.copyText"]),
+        ("Who calls parseToken (and Cache::get)?", ["Cache.get", "parseToken"]),
+        # Asked about on its own too.
+        ("Who calls TagCache.get, and who builds a TagCache?", ["TagCache", "TagCache.get"]),
+        ("Who calls load_config in store.py?", ["load_config"]),
+        ("Who calls Config or parseToken?", ["parseToken"]),
+    ],
+)
+def test_a_qualified_name_is_the_name_asked_about(question, named):
+    ids = _extract_question_identifiers(question)
+    assert callers._named_ids(ids, question) == named
+
+
 # ---------------------------------------------------------------------------
 # caller_evidence
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "ext"), [("cpp", "cpp"), ("rust", "rs"), ("php", "php")]
+)
+async def test_a_question_about_a_scoped_method_gets_its_callers_only(
+    session, populated_db, language, ext
+):
+    rid = populated_db
+    kw = {"language": language}
+    target = f"src/clipboard.{ext}::Daemon::copyText"
+    method = _sym(rid, target, kind="method", **kw)
+    method.name = "copyText"
+    rows = [method, _sym(rid, f"src/daemon.{ext}::DaemonApp", kind="class", **kw)]
+    # More same-named methods than a bare name may have.
+    for i in range(5):
+        other = _sym(rid, f"src/w{i}.{ext}::Widget{i}::copyText", kind="method", **kw)
+        other.name = "copyText"
+        rows += [other, _edge(rid, f"src/main.{ext}::start", other.node_id)]
+    rows += [
+        _sym(rid, f"src/upload.{ext}::finish", **kw),
+        _sym(rid, f"src/main.{ext}::start", **kw),
+        _edge(rid, f"src/upload.{ext}::finish", target),
+        _edge(rid, f"src/main.{ext}::start", f"src/daemon.{ext}::DaemonApp"),
+    ]
+    session.add_all(rows)
+    await session.flush()
+    question = "Who calls Daemon::copyText(DaemonApp, title)?"
+    ev = await callers.caller_evidence(
+        session, rid, question, _extract_question_identifiers(question), []
+    )
+    assert ev.named
+    assert [(r["caller"], r["target"]) for r in ev.rows] == [(f"src/upload.{ext}::finish", target)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "file"),
+    [
+        ("billing::Client::sendAll", "src/billing.rs"),
+        ("src/analytics.rs::Client::sendAll", "src/analytics.rs"),
+    ],
+)
+async def test_a_longer_scope_or_a_file_picks_one_of_two_same_named_owners(
+    session, populated_db, asked, file
+):
+    rid = populated_db
+    rows = []
+    for stem in ("billing", "analytics"):
+        method = _sym(rid, f"src/{stem}.rs::Client::sendAll", kind="method", language="rust")
+        method.name = "sendAll"
+        rows += [method, _edge(rid, f"src/main.rs::{stem}_job", method.node_id)]
+    session.add_all(rows)
+    await session.flush()
+    question = f"Who calls {asked}?"
+    ev = await callers.caller_evidence(
+        session, rid, question, _extract_question_identifiers(question), []
+    )
+    assert [r["target"] for r in ev.rows] == [f"{file}::Client::sendAll"]
 
 
 @pytest.mark.asyncio
