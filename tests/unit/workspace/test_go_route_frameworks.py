@@ -371,3 +371,63 @@ func chiRoutes() {
         "http::GET::/api/a",
         "http::GET::/api/x",
     ]
+
+
+def test_go_method_argument_routes_for_gin_chi_and_echo() -> None:
+    gin_src = """\
+package main
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+func ginRoutes() {
+	r := gin.Default()
+	r.Handle("GET", "/gin", List)
+	v1 := r.Group("/v1")
+	v1.Handle(http.MethodPost, "/items", Create)
+}
+"""
+    assert _provided(gin_src) == [
+        ("http::GET::/gin", 10, "List"),
+        ("http::POST::/v1/items", 12, "Create"),
+    ]
+
+    chi_src = """\
+package main
+
+import (
+	"net/http"
+	"github.com/go-chi/chi/v5"
+)
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.MethodFunc("GET", "/chi", Show)
+	r.With(mw).Method(http.MethodDelete, "/chi/{id}", Del)
+}
+"""
+    assert _provided(chi_src) == [
+        ("http::DELETE::/chi/{param}", 11, "Del"),
+        ("http::GET::/chi", 10, "Show"),
+    ]
+
+    echo_src = """\
+package main
+
+import (
+	"net/http"
+	"github.com/labstack/echo/v4"
+)
+
+func echoRoutes() {
+	e := echo.New()
+	e.Add("GET", "/echo", Echo)
+	e.Add(http.MethodPut, "/echo/{id}", Update)
+}
+"""
+    assert _provided(echo_src) == [
+        ("http::GET::/echo", 10, "Echo"),
+        ("http::PUT::/echo/{param}", 11, "Update"),
+    ]

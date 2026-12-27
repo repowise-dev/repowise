@@ -440,6 +440,18 @@ def go_route_pattern(verbs: str, path: str) -> re.Pattern[str]:
 
 _GO_ROUTE_RE = go_route_pattern(_GO_VERBS, f"{GO_PATH_LITERAL}|{_GO_PATH_CONCAT}")
 
+_GO_HTTP_METHODS = frozenset(
+    {"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "CONNECT", "TRACE"}
+)
+_GO_METHOD_ARG = (
+    r"""(?:http\.Method(?P<method_const>\w+)|(?P<mq>["'`])(?P<method_lit>[A-Za-z]+)(?P=mq))"""
+)
+_GO_METHOD_ARG_ROUTE_RE = re.compile(
+    rf"(?<!\w)(?P<receiver>\w*)\s*\.\s*(?P<verb>Handle|MethodFunc|Method|Add)\s*(?P<paren>\()\s*"
+    rf"{_GO_METHOD_ARG}\s*,\s*(?:{GO_PATH_LITERAL}|{_GO_PATH_CONCAT})"
+    r"(?:\s*,\s*(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
+)
+
 # api := r.Group("/v1") — groups nest, so the parent is captured for transitive
 # composition by `mounts.group_prefixes`.
 _GO_GROUP_RE = re.compile(
@@ -504,7 +516,7 @@ def _go_pattern(verb: str, path: str) -> tuple[str, str]:
 # The links a route chain is read through: what returns the router it is called
 # on (gin's `Use`, chi's `With`, a registration) or a `Group` under it.
 _GO_LINK = (
-    rf"\s*\.\s*(?P<link>Group|Route|Use|With|{_GO_VERBS}|Get|Post|Put|Delete|Patch|Head|Options)"
+    rf"\s*\.\s*(?P<link>Group|Route|Use|With|{_GO_VERBS}|MethodFunc|Method|Add|Get|Post|Put|Delete|Patch|Head|Options)"
     r"\s*(?P<paren>\()"
 )
 _GO_CHAIN_HEAD_RE = re.compile(rf"(?<!\w)(?P<root>\w+){_GO_LINK}")
@@ -552,6 +564,8 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
         verb, path = m.group("verb").upper(), m.group("path")
         verbs: tuple[str, ...] = (verb,)
         if verb in GO_VERBLESS:
+            if verb == "HANDLE" and path is not None and path.upper() in _GO_HTTP_METHODS:
+                continue
             if path is not None:
                 verb, path = _go_pattern(verb, path)
                 verbs = (verb,)
@@ -574,9 +588,32 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
             )
 
 
+def _go_method_arg_routes(content: str) -> Iterator[RouteMatch]:
+    chains = go_chains(content)
+    for m in _GO_METHOD_ARG_ROUTE_RE.finditer(content):
+        verb = (m.group("method_const") or m.group("method_lit")).upper()
+        if verb not in _GO_HTTP_METHODS:
+            continue
+        receiver, chain_prefix = _opt(m.group("receiver")), ""
+        if receiver is None:
+            receiver, chain_prefix = chains.get(m.start("paren"), (None, ""))
+        yield RouteMatch(
+            verb=verb,
+            path=m.group("path"),
+            receiver=receiver,
+            chain_prefix=chain_prefix,
+            handler=m.group("handler"),
+            offset=m.start(),
+            paren_offset=m.start("paren"),
+            handler_call=m.group("after") == "(",
+            handler_offset=m.start("handler") if m.group("handler") else None,
+        )
+
+
 def go_routes(content: str) -> Iterator[RouteMatch]:
     """Router and ``net/http`` handler registrations in *content*."""
-    return go_route_matches(_GO_ROUTE_RE, content)
+    yield from go_route_matches(_GO_ROUTE_RE, content)
+    yield from _go_method_arg_routes(content)
 
 
 def go_groups(content: str) -> Iterator[GroupMatch]:

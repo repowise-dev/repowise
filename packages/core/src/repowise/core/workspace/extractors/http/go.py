@@ -118,7 +118,8 @@ class GoDialect:
     # only in a file importing the router.
     requires = (
         "GET(", "POST(", "PUT(", "DELETE(", "PATCH(", "OPTIONS(", "HEAD(", "Any(", "Handle(",
-        "HandleFunc(", "github.com/go-chi/chi", "github.com/gofiber/fiber",
+        "HandleFunc(", "Add(", "Method(", "MethodFunc(",
+        "github.com/labstack/echo", "github.com/go-chi/chi", "github.com/gofiber/fiber",
         "github.com/gorilla/mux",
     )  # fmt: skip
     # A file handing a router to a register function may hold no route of its own.
