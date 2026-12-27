@@ -68,12 +68,12 @@ _CALL_KINDS = frozenset(kind for _, kind, _ in _CALL_PATTERNS)
 # Go and VB (``token string``, ``Token As String``). Only a text type: any other
 # word there may be a ternary's branch or a renamed key. Repeats are bounded, so
 # a long line costs no more than its length.
-_TEXT_TYPE = r"(?:[A-Za-z_]\w{0,30}\.){0,3}(?:str|[Ss]tring)\b"
+_TEXT_TYPE = r"(?:[A-Za-z_]\w{0,30}\.){0,3}(?:str|(?i:string))\b"
 _DECLARED_TYPE = (
     r"(?:\s*:\s*(?:(?:typing\.)?Final|"
     r"(?:[A-Za-z_][\w.]{0,40}\[){0,2}(?:\w{1,20}\s*\|\s*){0,2}(?:&(?:'\w{1,20}\s+)?)?"
     rf"{_TEXT_TYPE}(?:\s*\|\s*\w{{1,20}}){{0,2}}\]{{0,2}}[?!]?)"
-    r"|\s+(?:As\s+)?[Ss]tring)"
+    r"|\s+(?:(?i:as)\s+)?(?i:string))"
 )
 
 

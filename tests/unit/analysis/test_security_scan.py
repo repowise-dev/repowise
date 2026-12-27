@@ -2926,6 +2926,8 @@ class TestDeclaredType:
             ("src/App.swift", "static let apiToken: String"),
             ("src/App.scala", "val apiToken: java.lang.String"),
             ("src/App.vb", "Const ApiToken As String"),
+            ("src/App.vb", "dim ApiToken as string"),
+            ("src/app.pas", "const ApiToken: STRING"),
         ],
     )
     def test_a_typed_secret_is_reported_as_an_untyped_one(self, path: str, declaration: str) -> None:
