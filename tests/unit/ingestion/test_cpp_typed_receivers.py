@@ -292,8 +292,8 @@ class TestFieldReceivers:
         callees = _callees(_build(tmp_path), "lib/host.cc::Host::Run")
         assert not any("sendMessage" in t for t in callees)
 
-    def test_a_declaration_two_bodies_define_is_refused(self, tmp_path: Path) -> None:
-        """Platform variants each define ``Peer::get``: which one runs is unknown."""
+    def test_a_declaration_two_bodies_define_is_the_callee(self, tmp_path: Path) -> None:
+        """Platform variants each define ``Peer::get``: which one runs is unknown, so neither is named."""
         _field_repo(tmp_path, "  peer_ptr_->get(1);")
         for name in ("peer-posix.cc", "peer-win32.cc"):
             (tmp_path / "lib" / name).write_text(
@@ -303,7 +303,7 @@ class TestFieldReceivers:
             '#include "peer.h"\nint Peer::sendMessage(int n) { return n; }\n'
         )
         callees = _callees(_build(tmp_path), "lib/host.cc::Host::Run")
-        assert not any(t.endswith("::get") for t in callees)
+        assert {t for t in callees if t.endswith("::get")} == {"lib/peer.h::Peer::get"}
 
     def test_a_call_into_its_own_body_lands_on_no_declaration(self, tmp_path: Path) -> None:
         """``parent_->Run()`` inside ``Host::Run`` recurses; the header line is not the callee."""
