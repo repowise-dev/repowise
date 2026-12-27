@@ -15,6 +15,7 @@ kind            what the member holds
 ``using``       ``ret``, the name it brings in; ``*`` for ``using namespace``
 ``inline``      an inline namespace in this one
 ``macro``       in ``::``, as a macro has no scope
+``undef``       in ``::``, where a file takes a macro back
 ``type``        ``value``: ``(name, arity)`` of a type declared here
 ``forward``     a type declared here and defined elsewhere: a nested one in an ``impl``
 ``special``     the same of a specialisation of the template of that name
@@ -33,6 +34,8 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from tree_sitter import Parser, Range
+
 from ...cpp_export_macros import misread_scope_keyword
 from ...parser_helpers import cpp_template_type_name
 from ...type_engine.facts import (
@@ -47,7 +50,8 @@ from ...type_engine.facts import (
     TRef,
     TypeDecl,
 )
-from .cpp_body import BodyReader, shows_nothing
+from ..grammars import _get_language
+from .cpp_body import BodyReader, bodied, shows_nothing
 from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
@@ -65,6 +69,7 @@ _WORDS = {"static": "static", "virtual": "virtual", "explicit": "explicit", "ext
 _SPECIFYING = frozenset(
     {"storage_class_specifier", "virtual", "explicit_function_specifier", "type_qualifier"}
 )
+_ACCESS = frozenset({"public", "protected", "private"})
 _NO_BODY = frozenset({"delete_method_clause", "default_method_clause", "pure_virtual_clause"})
 
 
@@ -96,8 +101,8 @@ def _turned(tested: str) -> str:
     return f"if {tested[4:]}" if tested.startswith("if !") else f"if !{tested[3:]}"
 
 
-def lower_cpp(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
-    file = _File(ids)
+def lower_cpp(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
+    file = _File(ids, source)
     file.items(root.named_children, file.scope(GLOBAL))
     return file.facts()
 
@@ -118,8 +123,9 @@ class _Scope:
 
 
 class _File(BodyReader):
-    def __init__(self, ids: SymbolIds) -> None:
+    def __init__(self, ids: SymbolIds, source: bytes) -> None:
         super().__init__(ids)
+        self._source = source
         self._namespaces: dict[str, _Scope] = {}
         self._types: list[TypeDecl | None] = []
         self._classes: dict[int, _Scope] = {}
@@ -127,6 +133,8 @@ class _File(BodyReader):
         self._bodies: list[Body] = []
         #: Where a type that a declaration defines belongs.
         self._at = self.scope(GLOBAL)
+        #: The scope of the function whose body is read.
+        self._home = self._at
         #: The scopes of functions around, innermost last: a type in a body has none.
         self._functions = 0
         self._inside = False
@@ -207,15 +215,22 @@ class _File(BodyReader):
         inner = at
         if name is not None:
             path = "::".join(p for p in "".join(text(name).split()).split("::") if p != "inline")
+            # ``namespace a::b`` declares ``a``, too.
+            for outer in range(path.count("::")):
+                self._inner(at, path.rsplit("::", outer + 1)[0])
             if any(c.type == "inline" for c in node.children):
                 at.members.append(Member(path, "inline"))
             else:
-                inner = self.scope(path if at.space == GLOBAL else f"{at.space}::{path}")
+                inner = self._inner(at, path)
         body = node.child_by_field_name("body")
         if body is not None:
             hidden, self._hidden = self._hidden, self._hidden or name is None
             self.items(body.named_children, inner)
             self._hidden = hidden
+
+    def _inner(self, at: _Scope, path: str) -> _Scope:
+        """The namespace *path* in *at*."""
+        return self.scope(path if at.space == GLOBAL else f"{at.space}::{path}")
 
     def _linkage(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         body = node.child_by_field_name("body")
@@ -242,6 +257,12 @@ class _File(BodyReader):
         self.scope(GLOBAL).members.append(
             Member(name, "macro", made, mods=mods, symbol_id=symbol, line=node.start_point[0] + 1)
         )
+
+    def _directive(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:
+        if text(node.child_by_field_name("directive")).replace(" ", "") == "#undef":
+            name = text(node.child_by_field_name("argument")).split()
+            if name:
+                self.scope(GLOBAL).members.append(Member(name[0], "undef", line=node.start_point[0] + 1))
 
     # -- Types -----------------------------------------------------------------
 
@@ -285,6 +306,8 @@ class _File(BodyReader):
         kind = _KINDS[node.type]
         if kind == "enum" and any(c.type in ("class", "struct") for c in node.children):
             mods = (*mods, "scoped")
+        elif kind == "enum" and node.child_by_field_name("base") is not None:
+            mods = (*mods, "sized")
         tparams, bounds = self._parameters(templates)
         local = self._inside
         space = f"{at.space}@{self._functions}" if local and at.number is None else at.space
@@ -339,11 +362,8 @@ class _File(BodyReader):
         return outer
 
     def _read_class(self, body: Any, inner: _Scope, at: _Scope) -> None:
-        sites, inside, caller = self.sites, self._inside, self.caller
         # A field of a local class starts when the class is made, not in the function around it.
-        self.sites, self._inside, self.caller = None, False, None
-        self.items(body.named_children, inner)
-        self.sites, self._inside, self._at, self.caller = sites, inside, at, caller
+        self._read_items(body.named_children, inner, at)
 
     @staticmethod
     def _bare(node: Any) -> bool:
@@ -425,6 +445,54 @@ class _File(BodyReader):
                 names.append(name)
         return tuple(names), tuple(bounds)
 
+    # -- What the parser nests wrongly ---------------------------------------------
+
+    def outside(self, nodes: list[Any]) -> None:
+        at = self._home
+        if at.number is not None and any(_is_qualified(node) for node in nodes):
+            at = self.scope(at.space)
+        around, self._around = self._around, None
+        self._read_items(nodes, at, self._at)
+        self._around = around
+
+    def _read_items(self, nodes: Iterable[Any], at: _Scope, back: _Scope) -> None:
+        """Read declarations of *at* that stand in the body around, and go *back* to it."""
+        sites, inside, caller = self.sites, self._inside, self.caller
+        self.sites, self._inside, self.caller = None, False, None
+        self.items(nodes, at)
+        self.sites, self._inside, self._at, self.caller = sites, inside, back, caller
+
+    def _field(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
+        behind = self._behind_a_label(node)
+        if behind is None:
+            self._declaration(node, at, templates)
+        else:
+            self.items(behind, at)
+
+    def _behind_a_label(self, node: Any) -> list[Any] | None:
+        """The member after ``MACRO(X) private:``. Without a semicolon after the macro it reads
+        as the width of a field ``private``. None for any other field."""
+        width = child_of(node, "bitfield_clause")
+        if width is None:
+            return None
+        labelled = text(node.child_by_field_name("declarator")) in _ACCESS
+        # ``signals:`` and ``private slots:``
+        broken = any(c.type == "ERROR" for c in (*node.children, *width.children))
+        around = node.parent
+        if not (labelled or broken) or around is None or around.type != "field_declaration_list":
+            return None
+        opening, closing = around.children[0], around.children[-1]
+        keyword = around.parent.children[0] if around.parent is not None else opening
+        colon = width.children[0]
+        if closing.type != "}" or closing.is_missing:
+            return None
+        parts = [_range(keyword), _range(opening), _range(closing)]
+        parts.insert(2, Range(colon.end_point, node.end_point, colon.end_byte, node.end_byte))
+        read = Parser(_get_language("cpp"), included_ranges=parts).parse(self._source)
+        made = read.root_node.named_children
+        body = made[0].child_by_field_name("body") if made else None
+        return list(body.named_children) if body is not None else None
+
     # -- Functions and variables -------------------------------------------------
 
     def _declaration(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
@@ -438,6 +506,7 @@ class _File(BodyReader):
             at.members.append(Member(base[1], "forward"))
         for declarator in declarators:
             value = None
+            braces = bodied(declarator)
             if declarator.type == "init_declarator":
                 value = declarator.child_by_field_name("value")
                 declarator = declarator.child_by_field_name("declarator")
@@ -447,7 +516,7 @@ class _File(BodyReader):
                     self._function(node, declarator, made, at, templates, mods)
                 continue
             if made.function is not None or made.node.type == "operator_cast":
-                self._function(node, declarator, made, at, templates, mods)
+                self._function(node, declarator, made, at, templates, mods, braces)
                 continue
             value = value or node.child_by_field_name("default_value")
             if value is None:
@@ -586,7 +655,7 @@ class _File(BodyReader):
             return
         if keyword == "namespace":
             name = "".join(name.split())
-            self.items(body.named_children, self.scope(name if at.space == GLOBAL else f"{at.space}::{name}"))
+            self.items(body.named_children, self._inner(at, name))
             return
         number = len(self._types)
         tparams, bounds = self._parameters(templates)
@@ -610,7 +679,7 @@ class _File(BodyReader):
 
     def _function(
         self, node: Any, declarator: Any, made: Declared, at: _Scope,
-        templates: tuple[Any, ...], mods: tuple[str, ...],
+        templates: tuple[Any, ...], mods: tuple[str, ...], braces: Any = None,
     ) -> None:  # fmt: skip
         named, function = made.node, made.function
         last = self.last(named)
@@ -638,7 +707,8 @@ class _File(BodyReader):
             mods = (*mods, "unread") if not name.startswith(("~", "operator")) else mods
         if self._hidden and at.number is None:
             mods = (*mods, "static")
-        written = node.child_by_field_name("body") or child_of(node, "try_statement", "constructor_try_statement")
+        written = braces or node.child_by_field_name("body")
+        written = written or child_of(node, "try_statement", "constructor_try_statement")
         apart = sum(1 for _ in templates)
         own = templates
         around: tuple[tuple[str, ...], tuple[Bound, ...]] = ((), ())
@@ -758,6 +828,9 @@ class _File(BodyReader):
     def _body(self, node: Any, written: Any, of: TRef, symbol: str | None) -> int | None:
         """Read the statements of the function *symbol* of the class *of*, None where they call nothing."""
         self._around, around = of, self._around
+        home = self._home
+        if not self._inside:
+            self._home = self._at
         self.caller, caller = symbol or self.caller, self.caller
         self._functions += 1
         sites, inside, at = self.sites, self._inside, self._at
@@ -773,6 +846,7 @@ class _File(BodyReader):
         read.append(self.expression(written))
         found, self.sites = self.sites, sites
         self._inside, self._at, self._around, self.caller = inside, at, around, caller
+        self._home = home
         if not found or all(map(shows_nothing, read)):
             return None
         self._bodies.append(Body(("block", tuple(read)), tuple(found)))
@@ -875,6 +949,18 @@ class _File(BodyReader):
         self.sites = sites
 
 
+def _is_qualified(node: Any) -> bool:
+    """Whether *node* defines a member outside its class."""
+    declarator = node.child_by_field_name("declarator")
+    while declarator is not None and declarator.type != "qualified_identifier":
+        declarator = declarator.child_by_field_name("declarator")
+    return declarator is not None
+
+
+def _range(node: Any) -> Range:
+    return Range(node.start_point, node.end_point, node.start_byte, node.end_byte)
+
+
 def _defaults_to_braces(node: Any) -> bool:
     while node is not None and node.type in ("binary_expression", "assignment_expression"):
         node = node.child_by_field_name("right")
@@ -922,8 +1008,9 @@ _ITEMS: dict[str, Any] = {
     "linkage_specification": _File._linkage,
     "preproc_def": _File._macro,
     "preproc_function_def": _File._macro,
+    "preproc_call": _File._directive,
     "declaration": _File._declaration,
-    "field_declaration": _File._declaration,
+    "field_declaration": _File._field,
     "function_definition": _File._definition,
     "alias_declaration": _File._named,
     "type_definition": _File._typedefs,

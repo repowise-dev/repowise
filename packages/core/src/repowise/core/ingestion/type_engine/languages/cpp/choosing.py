@@ -15,7 +15,7 @@ from ...facts import REST, Member
 from ...index import MemberInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
-from .names import FUNCTIONS, Names, bare, is_const, is_loose, is_unseen, unscoped
+from .names import FUNCTIONS, ON_OBJECT, Names, bare, is_const, is_loose, is_unseen, unscoped
 
 ELLIPSIS = "ellipsis"
 
@@ -35,8 +35,12 @@ _SMALL = frozenset({"bool", "char", "signed char", "unsigned char", "short", "un
 _WHOLE = _SMALL | {"int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long"}
 _BROKEN = frozenset({"float", "double", "long double"})
 NUMBERS = _WHOLE | _BROKEN
-#: Classes of the library whose constructors are all on record.
-_WHOLE_CLASSES = frozenset({"__string", "__view"})
+#: ``int64_t`` is a ``long`` here, and a ``long long`` with some compilers.
+_WIDENED = frozenset({("float", "double"), ("long long", "long"), ("unsigned long long", "unsigned long")})
+#: Classes of the library that no value becomes unasked but by a constructor on record.
+_WHOLE_CLASSES = frozenset({"__string", "__view", "vector", "deque", "list", "forward_list"}
+                           | {"map", "multimap", "unordered_map", "unordered_multimap"}
+                           | {"set", "multiset", "unordered_set", "unordered_multiset"})  # fmt: skip
 #: From this many functions of one name, those that take just what is given go first.
 _MANY = 12
 #: More that are left are not weighed against each other.
@@ -114,6 +118,7 @@ class Chooser:
         fits = [f for f in (self._fit(h, args, targs, on) for h in hits) if f is not None]
         if len(fits) > 1:
             fits = self._distinct(fits)
+            fits = [f for f in fits if self._exists(f, args)] or fits
         if len(fits) == 1:
             return Choice(fits[0])
         if not fits:
@@ -125,6 +130,20 @@ class Chooser:
             # Decided where the template around the call is used.
             return Choice(None, tuple(f.hit.member for f in fits))
         return self._best(fits)
+
+    def takes(self, hit: Hit, args: Sequence[Argument]) -> bool:
+        """Whether *hit* surely takes *args*."""
+        fit = self._fit(hit, args, None, None)
+        return fit is not None and not any(rank in _OPENS for rank in fit.ranks)
+
+    def _exists(self, fit: Fit, args: Sequence[Argument] | None) -> bool:
+        """Whether a template of the library can be made for *args*: not where what it
+        returns, a type of its argument, is none."""
+        member = fit.hit.member
+        if not member.library or not member.decl.tparams or any(a.type is None for a in args or ()):
+            return True
+        ret = self._names.signature(member)[1]
+        return ret is None or ret[0] != "p" or self._names.applied(ret, fit.bindings) is not None
 
     def _best(self, fits: list[Fit]) -> Choice:
         first = fits[0]
@@ -214,6 +233,11 @@ class Chooser:
     @staticmethod
     def _object(on: Type, mods: tuple[str, ...]) -> Rank | None:
         """How a method with *mods* goes with the object *on*, None for not at all."""
+        is_name = on is not None and on[0] == "&" and on[2] == "&"
+        if "&&" in mods and is_name:
+            return None
+        if "&" in mods and not is_name and "const" not in mods:
+            return None
         if "const" in mods:
             return _SAME if is_const(on) else (EXACT, 0, 1)
         return None if is_const(on) else _SAME
@@ -421,7 +445,7 @@ class Chooser:
 
     def _to_number(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if is_number(a):
-            if (a[1] in _SMALL and p[1] == "int") or (a[1], p[1]) == ("float", "double"):
+            if (a[1] in _SMALL and p[1] == "int") or (a[1], p[1]) in _WIDENED:
                 return (PROMOTED, 0, 0)
             return (CONVERTED, 0, 0)
         if a[0] in ("a", "f"):
@@ -431,22 +455,29 @@ class Chooser:
             if info is not None and info.kind == "enum":
                 if "scoped" in info.mods:
                     return None
-                return (PROMOTED if p[1] in ("int", "unsigned int") else CONVERTED, 0, 0)
+                kept = p[1] == "int" or (p[1] == "unsigned int" and "sized" in info.mods)
+                return (PROMOTED if kept else CONVERTED, 0, 0)
             return self._from_class(a, p)
         return None if a == ("x", "void", ()) else _OPEN
 
     def _from_class(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         """By an ``operator T()`` of *a*."""
         found = self._names.members(a, ".conv")
+        best: Rank | None = None
         for hit in found.hits:
+            if "explicit" in hit.member.decl.mods:
+                # Only a cast or a condition asks for it.
+                continue
             _, ret = self._names.signature(hit.member)
             ret = bare(self._names.applied(ret, hit.bindings))
             if ret is None or is_open(ret) or ret[0] == "v" or is_unseen(ret):
                 return _OPEN
-            if ret == p or (is_number(ret) and is_number(p)) or (ret[0] == "a" and p[0] == "a" and bare(ret[1]) == bare(p[1])):
+            if ret == p or (ret[0] == "a" and p[0] == "a" and bare(ret[1]) == bare(p[1])):
                 return (MADE, 0, 0)
-        if p[0] == "c":
-            return None
+            if is_number(ret) and is_number(p):
+                best = (MADE, 1, 0)
+        if best is not None or p[0] == "c":
+            return best
         return _OPEN if self._index.ancestors(a).unseen else None
 
     def _made(self, a: Type, p: tuple[Any, ...]) -> Rank | None:
@@ -464,7 +495,9 @@ class Chooser:
                     return rank
                 best = best or rank
             known = info.library and info.name in _WHOLE_CLASSES
-            if best is None and (found.unseen or (info.library and not known)):
+            # A type known by its name alone may be the class itself.
+            known = known and a is not None and (a[0] != "x" or is_number(a))
+            if best is None and not known and (found.unseen or info.library):
                 return _OPEN
             return best
 
@@ -520,7 +553,7 @@ class Chooser:
             return False
         if ("declared" in x.decl.mods) == ("declared" in y.decl.mods) == False:  # noqa: E712
             return False
-        if ("const" in x.decl.mods) != ("const" in y.decl.mods):
+        if ON_OBJECT.intersection(x.decl.mods) != ON_OBJECT.intersection(y.decl.mods):
             return False
         return self._names.takes_the_same(x, y)
 

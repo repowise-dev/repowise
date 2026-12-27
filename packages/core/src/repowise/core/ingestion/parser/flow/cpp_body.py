@@ -3,14 +3,15 @@
 A name is the ``("n", ...)`` reference it writes (:mod:`.cpp_syntax`), as only the types
 in reach tell a function from a type::
 
-    ("name", TRef, site)            ("member", expr, arrow, TRef, site)
-    ("call", callee, args)          ("make", TRef, args, braces, site)
+    ("name", TRef, site)            ("call", callee, args)
+    ("chain", expr, links)          ``a.b(x)->c``: (arrow, TRef, site, args or None) for each
+    ("make", TRef, args, braces, site)
     ("lit", word)  ("zero",)        ("str", word)  ("null",)  ("this",)
     ("cast", TRef, expr)            ("new", TRef, args or None, is array, site)
     ("var", name, TRef, init, site) init: None, or (how, args), *how* one of ``( { =``
     ("bindings", names, TRef, expr) ("range", variable, expr, body)
     ("un", op, expr)                ("bin", first, ((op, expr), ...))
-    ("assign", op, target, value)   ("cond", test, then, other)
+    ("assign", op, target, value)   ("cond", ((test, then), ...), other)
     ("item", expr, args)            ("list", exprs)  ("pack", expr)
     ("block", exprs)  ("seq", exprs)  ("last", exprs)   the last one's value
     ("lambda", params, ret, captures, body)             ("return", expr)
@@ -45,6 +46,12 @@ _SKIPPED = frozenset(
     | {"preproc_def", "preproc_function_def", "preproc_call", "preproc_directive"}
     | {"gnu_asm_expression", "literal_suffix", "string_content"}
 )
+#: What the compiler puts in place of a name.
+_PREDEFINED: dict[Any, Expr] = {
+    **dict.fromkeys(("__func__", "__FUNCTION__", "__PRETTY_FUNCTION__", "__FILE__"), ("str", "char")),
+    **dict.fromkeys(("__LINE__", "__COUNTER__"), ("lit", "int")),
+}
+_INTEGERS = {"l": "long", "ll": "long long", "z": "long"}
 #: Forms no name is called in.
 _PLAIN = frozenset({"lit", "zero", "str", "null", "this", "local"})
 
@@ -123,7 +130,9 @@ class BodyReader(SyntaxReader):
     # -- Values ----------------------------------------------------------------
 
     def _name(self, node: Any) -> Expr:
-        return ("name", self.ref(node), None)
+        ref = self.ref(node)
+        known = _PREDEFINED.get(ref[1]) if ref is not None else None
+        return known or ("name", ref, None)
 
     def _reference(self, node: Any) -> Expr:
         """A bare name in a place where a function may be handed over."""
@@ -137,12 +146,9 @@ class BodyReader(SyntaxReader):
             return ("zero",)
         if not written.startswith("0x") and any(c in written for c in ".e"):
             return ("lit", "float" if written.endswith("f") else "double")
-        digits = written.rstrip("ulz")
-        word = "long" if "l" in written[len(digits) :] else "int"
-        word = "long" if "z" in written[len(digits) :] else word
-        if "u" in written[len(digits) :]:
-            word = "unsigned int" if word == "int" else "unsigned long"
-        return ("lit", word)
+        suffix = written[len(written.rstrip("ulz")) :]
+        word = _INTEGERS.get(suffix.replace("u", ""), "int")
+        return ("lit", f"unsigned {word}" if "u" in suffix else word)
 
     def _char(self, node: Any) -> Expr:
         return ("lit", _CHARS.get(text(node).partition("'")[0], "char"))
@@ -183,13 +189,19 @@ class BodyReader(SyntaxReader):
         return ("assign", op, self.expression(left), given(right))
 
     def _conditional(self, node: Any) -> Expr:
-        field = node.child_by_field_name
-        test = self.expression(field("condition"))
-        return ("cond", test, self.expression(field("consequence")), self.expression(field("alternative")))
+        arms: list[tuple[Expr, Expr]] = []
+        while node is not None and node.type == "conditional_expression":
+            field = node.child_by_field_name
+            arms.append((self.expression(field("condition")), self.expression(field("consequence"))))
+            node = field("alternative")
+        return ("cond", tuple(arms), self.expression(node))
 
     def _comma(self, node: Any) -> Expr:
-        field = node.child_by_field_name
-        return ("last", (self.expression(field("left")), self.expression(field("right"))))
+        read: list[Expr] = []
+        while node is not None and node.type == "comma_expression":
+            read.append(self.expression(node.child_by_field_name("left")))
+            node = node.child_by_field_name("right")
+        return ("last", (*read, self.expression(node)))
 
     def _item(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -255,15 +267,24 @@ class BodyReader(SyntaxReader):
 
     # -- Calls -----------------------------------------------------------------
 
-    def _member(self, node: Any, args: int | None = None) -> Expr:
-        field = node.child_by_field_name
-        named = field("field")
-        on = self.expression(field("argument"))
-        if named is None or named.type == "destructor_name":
-            return ("last", (on, None))
-        arrow = any(c.type == "->" for c in node.children)
-        site = self.site(self.last(named), args) if args is not None else None
-        return ("member", on, arrow, self.ref(named), site)
+    def _chain(self, node: Any) -> Expr:
+        """``a.b(x)->c``, in a loop: a builder has as many calls in one chain as it likes."""
+        links: list[tuple[bool, TRef, int | None, tuple[Expr, ...] | None]] = []
+        while node is not None:
+            args = None
+            accessed = node
+            if node.type == "call_expression":
+                accessed = unscoped(node.child_by_field_name("function"))
+                args = self.values(node.child_by_field_name("arguments"))
+            if accessed is None or accessed.type != "field_expression":
+                break
+            named = accessed.child_by_field_name("field")
+            if named is not None and named.type == "destructor_name":
+                named = None
+            site = self.site(self.last(named), len(args)) if args is not None else None
+            links.append((any(c.type == "->" for c in accessed.children), self.ref(named), site, args))
+            node = accessed.child_by_field_name("argument")
+        return ("chain", self.expression(node), tuple(reversed(links)))
 
     def _call(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -282,8 +303,7 @@ class BodyReader(SyntaxReader):
                 value = self.expression(listed[0]) if listed else None
                 return ("cast", wanted[0] if wanted else None, value)
         if kind == "field_expression":
-            callee = self._member(called, len(listed))
-            return ("call", callee, tuple(map(self.expression, listed)))
+            return self._chain(node)
         if kind in _NAMES:
             registers = kind == "identifier" and text(called).isupper()
             read = self._reference if registers else self.expression
@@ -294,7 +314,26 @@ class BodyReader(SyntaxReader):
     # -- Statements ------------------------------------------------------------
 
     def _block(self, node: Any) -> Expr:
-        read = self.each(node.named_children)
+        held = node.named_children
+        ends = next((i for i, child in enumerate(held) if _is_function(child)), len(held))
+        read = self.each(held[:ends])
+        if ends < len(held):
+            self.outside(held[ends:])
+        return ("block", tuple(read)) if read else None
+
+    def outside(self, nodes: list[Any]) -> None:
+        """Read *nodes*, which the parser put into a body, where they belong."""
+        raise NotImplementedError
+
+    def _if(self, node: Any) -> Expr:
+        """All arms of an ``else if`` ladder as one block, where the later ones see the
+        variables of the earlier conditions, too."""
+        read: list[Expr] = []
+        while node is not None and node.type == "if_statement":
+            otherwise = node.child_by_field_name("alternative")
+            read += self.each(c for c in node.named_children if c != otherwise)
+            node = first(otherwise) if otherwise is not None else None
+        read += self.each((node,))
         return ("block", tuple(read)) if read else None
 
     def _return(self, node: Any) -> Expr:
@@ -453,6 +492,38 @@ def _seq(read: list[Expr]) -> Expr:
     return read[0] if len(read) == 1 else ("seq", tuple(read))
 
 
+def _is_function(node: Any) -> bool:
+    """Whether *node* defines a function. No body holds one: the parser lost a brace before it."""
+    if node.type == "declaration":
+        # ``void f() { MACRO() }``: a missing semicolon turns the body into a value.
+        node = node.child_by_field_name("declarator")
+        return bodied(node) is not None
+    if node.type != "function_definition" or node.child_by_field_name("body") is None:
+        return False
+    function = _declarator_of(node)
+    named = function.child_by_field_name("declarator") if function is not None else None
+    if named is None or named.type == "qualified_identifier":
+        return named is not None
+    written = node.child_by_field_name("type")
+    # ``MACRO each(x) { }`` is a loop.
+    return written is not None and not (written.type == "type_identifier" and text(written).isupper())
+
+
+def bodied(node: Any) -> Any:
+    """The body of the function that the ``init_declarator`` *node* is, None for a variable."""
+    value = node.child_by_field_name("value") if node is not None and node.type == "init_declarator" else None
+    is_body = value is not None and value.type == "initializer_list" and _declarator_of(node) is not None
+    return value if is_body else None
+
+
+def _declarator_of(node: Any) -> Any:
+    """The declarator of a function in *node*, behind ``*`` and ``&``."""
+    while node is not None and node.type != "function_declarator":
+        inner = node.child_by_field_name("declarator")
+        node = final(node) if inner is None and node.type == "reference_declarator" else inner
+    return node
+
+
 def _compares(called: Any) -> bool:
     """Whether ``f<..>(x)`` is ``a < b > (c)``."""
     return called.type == "template_function" and _cpp_reads_as_comparison(first(called))
@@ -495,12 +566,12 @@ _READERS: dict[str, Any] = {
     "new_expression": BodyReader._new,
     "compound_literal_expression": BodyReader._literal,
     "lambda_expression": BodyReader._lambda,
-    "field_expression": BodyReader._member,
+    "field_expression": BodyReader._chain,
     "call_expression": BodyReader._call,
     "compound_statement": BodyReader._block,
     "return_statement": BodyReader._return,
     "co_return_statement": BodyReader._return,
-    "if_statement": BodyReader._statement,
+    "if_statement": BodyReader._if,
     "while_statement": BodyReader._statement,
     "for_statement": BodyReader._statement,
     "switch_statement": BodyReader._statement,

@@ -58,9 +58,9 @@ class CppReader:
         self._chooser = chooser
         self._member = member
         self._answers: dict[int, Answer] = {}
+        #: Where each site is, as its byte and its line.
+        self._sites: Sequence[tuple[int, int]] = ()
         self._scopes: list[dict[str, Any]] = [{}]
-        #: The namespaces that the body opens.
-        self._opened: list[str] = []
         self._this: Type = None
         #: The class whose members a macro makes the body see.
         self._fixture: Type = None
@@ -73,6 +73,7 @@ class CppReader:
     def walk(self, body: Body) -> dict[int, Answer]:
         member = self._member
         assert member is not None
+        self._sites = body.sites
         if body.root is not None:
             try:
                 self._enter(member)
@@ -183,13 +184,12 @@ class CppReader:
         return t
 
     def _block(self, expr: Any) -> Type:
-        at, types, opened = self._at, self._read_types, len(self._opened)
+        at, types = self._at, self._read_types
         self._scopes.append({})
         t = None
         for one in expr[1]:
             t = self._read(one)
         self._scopes.pop()
-        del self._opened[opened:]
         if self._at is not at:
             self._at, self._read_types = at, types
         return t
@@ -211,15 +211,36 @@ class CppReader:
         return self._type(expr[1])
 
     def _cond(self, expr: Any) -> Type:
-        self._read(expr[1])
-        first, second = self._read(expr[2]), self._read(expr[3])
+        _, arms, other = expr
+        given = []
+        for test, then in arms:
+            self._read(test)
+            given.append(self._read(then))
+        t = self._read(other)
+        plain = other is not None and other[0] in ("zero", "str")
+        for one in reversed(given):
+            t, plain = self._either(one, t, plain), False
+        return t
+
+    def _either(self, first: Type, second: Type, plain: bool) -> Type:
+        """What ``x ? first : second`` is. *plain*: the second is a zero or a text."""
         if first == NULL:
             return second
         if second is None or second == NULL or bare(first) == bare(second):
             return first
         if is_number(bare(first)) and is_number(bare(second)):
             return self._arithmetic(bare(first), bare(second))
-        return first if expr[3] is not None and expr[3][0] in ("zero", "str") else None
+        for one, other in ((first, second), (second, first)):
+            if self._leads_to(pointed(one), pointed(other)):
+                return other
+        return first if plain else None
+
+    def _leads_to(self, t: Type, base: Type) -> bool:
+        """Whether *base* is a class under *t*."""
+        t, base = bare(t), bare(base)
+        if t is None or base is None or t[0] != "c" or base[0] != "c":
+            return False
+        return any(a.type == base for a in self._index.ancestors(t).chain)
 
     def _assign(self, expr: Any) -> Type:
         target = self._read(expr[2])
@@ -253,7 +274,7 @@ class CppReader:
             return self._operated("operator*", t, ()) if value is not None and value[0] == "c" else None
         if value is None or value[0] != "c":
             return t if op in ("++", "--") else value
-        return self._operated(f"operator{op}", t, ())
+        return self._operated(f"operator{op}", t, ()) or self._promoted(value)
 
     def _bin(self, expr: Any) -> Type:
         left = self._read(expr[1])
@@ -271,7 +292,9 @@ class CppReader:
                 # Not known before the template is used, as the operand is not.
                 return one
         if (a is not None and a[0] == "c") or (b is not None and b[0] == "c"):
-            return self._operated(f"operator{op}", left, (right,))
+            found = self._operated(f"operator{op}", left, (right,))
+            a, b = self._promoted(a), self._promoted(b)
+            return found if found is not None or a is None or b is None else self._arithmetic(a, b)
         if a is None or b is None or is_unseen(a) or is_unseen(b):
             return None
         if a[0] == "a":
@@ -281,6 +304,14 @@ class CppReader:
         if op in ("<<", ">>"):
             return self._arithmetic(a, INT) if is_number(a) else None
         return self._arithmetic(a, b)
+
+    def _promoted(self, t: Type) -> Type:
+        """The number that *t* is in arithmetic, None where it is none: a plain ``enum``
+        reads as an ``int``."""
+        info = self._index.info(t) if t is not None and t[0] == "c" else None
+        if info is not None and info.kind == "enum" and not {"scoped", "sized"} & set(info.mods):
+            return INT
+        return t if is_number(t) else None
 
     def _truth(self, op: str, on: Type, others: tuple[Type, ...]) -> Type:
         """What a comparison gives: ``bool``, but where the repo says otherwise."""
@@ -324,6 +355,9 @@ class CppReader:
             beside = {h.member.id for h in hits}
             found = self._names.lookup(name, self._at, VALUES)
             hits += tuple(h for h in found.hits if h.member.id not in beside)
+            if None not in map(self._promoted, map(bare, (on, *others))):
+                # Numbers and enums have the operators of the language, too.
+                hits = tuple(h for h in hits if self._chooser.takes(h, args))
             return self._given(self._chooser.choose(hits, args, None)) if hits else None
 
         return self._index.answer_in(self._at.path, key, compute, None)
@@ -458,7 +492,8 @@ class CppReader:
     def _usens(self, expr: Any) -> Type:
         t = self._names.entity(expr[1], self._at)
         if t is not None and t[0] == "ns":
-            self._opened.append(t[1])
+            self._at = replace(self._at, receivers=(t, *self._at.receivers))
+            self._read_types = {}
         return None
 
     def _init(self, expr: Any) -> Type:
@@ -535,8 +570,6 @@ class CppReader:
             return found
         if self._fixture is not None and (held := self._names.members(self._fixture, name).hits):
             return tuple(h for h in held if h.member.decl.kind in VALUES)
-        for space in () if found else self._opened:
-            found += self._names.of_scope(("ns", space), name, self._at, VALUES).hits
         return found
 
     def _hits_type(self, hits: tuple[Hit, ...], site: int | None) -> Type:
@@ -561,10 +594,15 @@ class CppReader:
             self._answers[site] = self._undecided(tuple(h.member for h in hits))
         return None
 
-    def _member_of(self, expr: Any) -> tuple[Type, Type, Any]:
-        """The object of ``a.b`` or ``a->b``, its class, and what its class has."""
-        _, on, arrow, ref, _ = expr
-        t = self._read(on)
+    def _chain(self, expr: Any) -> Type:
+        t = self._read(expr[1])
+        for arrow, ref, site, given in expr[2]:
+            t = self._field(t, arrow, ref) if given is None else self._method(t, arrow, ref, site, given)
+        return t
+
+    def _member_of(self, t: Type, arrow: bool, ref: Any) -> tuple[Type, Type, Any]:
+        """The object that ``.ref`` or ``->ref`` of a *t* is asked of, its class, and what
+        its class has."""
         if arrow:
             t = self._behind(t)
         value = bare(t)
@@ -595,8 +633,8 @@ class CppReader:
             t = self._given(self._chooser.choose(found.hits, [], None, t))
         return None
 
-    def _member_read(self, expr: Any) -> Type:
-        on, _, found = self._member_of(expr)
+    def _field(self, t: Type, arrow: bool, ref: Any) -> Type:
+        on, _, found = self._member_of(t, arrow, ref)
         if found is None or not found.hits:
             return None
         hit = found.hits[0]
@@ -636,8 +674,6 @@ class CppReader:
         if callee is None:
             self._each(given)
             return None
-        if callee[0] == "member":
-            return self._call_member(callee, given)
         if callee[0] == "name":
             return self._call_name(callee, given)
         t = self._read(callee)
@@ -658,16 +694,14 @@ class CppReader:
                 return self._given(self._chooser.choose(found.hits, args, None, t))
         return None
 
-    def _call_member(self, callee: Any, given: Sequence[Expr]) -> Type:
-        on, value, found = self._member_of(callee)
+    def _method(self, t: Type, arrow: bool, ref: Any, site: int | None, given: Sequence[Expr]) -> Type:
+        on, value, found = self._member_of(t, arrow, ref)
         args = self._arguments(given)
-        site = callee[4]
         if value is None:
             return self._note(site, _UNKNOWN)
         if value[0] != "c":
             self._note(site, OUTSIDE if value[0] == "x" and not is_unseen(value) else _UNKNOWN)
-            return self._from_unseen(value, callee[3])
-        ref = callee[3]
+            return self._from_unseen(value, ref)
         functions = tuple(h for h in found.hits if h.member.decl.kind in FUNCTIONS)
         if not functions:
             if found.hits:
@@ -702,7 +736,11 @@ class CppReader:
                 left = choice.left or tuple(h.member for h in hits)
                 self._note(site, self._undecided(left))
                 return self._agreed(choice.left, hits) if choice.left else None
-        self._note(site, self._run(choice.fit.hit.member))
+        run = choice.fit.hit.member
+        if "special" in run.decl.mods and run.decl.symbol_id is None:
+            # ``template <> void f<int>()`` is no node: the template it is one of is.
+            run = next((h.member for h in hits if h.member.decl.tparams), run)
+        self._note(site, self._run(run))
         return self._given(choice)
 
     def _given_for(self, ref: TRef) -> Type:
@@ -762,7 +800,8 @@ class CppReader:
         declared = member.decl.symbol_id
         linked = self._names.linked(declared) if declared else None
         left = Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
-        if len({b.place.path for b in bodies}) == 1:
+        files = {b.place.path for b in bodies}
+        if len(files) == 1 or self._names.mixed(files):
             return left
         home = PurePosixPath(member.place.path).stem
         if any(b.decl.symbol_id == linked and PurePosixPath(b.place.path).stem == home for b in bodies):
@@ -790,18 +829,31 @@ class CppReader:
                 return self._call_hits(callee, hits, args, given)
             if scope is None or scope[0] != "ns":
                 self._note(site, _UNKNOWN)
-                return scope if is_unseen(scope) and scope[2] and name in _MAKES else None
+                if is_unseen(scope) and scope[2] and name in _MAKES:
+                    return scope
+                return self._cast_by_name(ref)
             return self._note(site, OUTSIDE if scope[1].partition("::")[0] == "std" else _NOT_FOUND)
         known, t = self._find(name)
         if known and (t is None or t[0] != "#"):
             self._note(site, _HELD)
             return self._call_value(t, args)
-        macros = self._names.macros(name, self._at.path)
+        macros = self._macros(name, site)
         if macros:
             return self._call_macro(site, macros, given)
         if not known and name in self._at.params:
-            return self._constructed(ref, self._at.params[name], args, given, site, False)
+            t = self._at.params[name]
+            # ``using std::swap;`` names functions of the library, beside those of what is given.
+            beside = self._beside(name, args, ()) if t is not None and t[0] == "x" else ()
+            if beside:
+                return self._call_hits(callee, beside, args, given)
+            return self._constructed(ref, t, args, given, site, False)
         hits = t[1] if known else self._meant(ref)
+        # One that is in reach and does not stand here was taken back, or comes later.
+        hits = tuple(
+            h
+            for h in hits
+            if h.member.decl.kind != "macro" or not self._names.sees(self._at.path, h.member.place.path)
+        )
         if not _in_class(hits):
             hits += self._beside(name, args, hits)
         return self._call_hits(callee, hits, args, given)
@@ -815,7 +867,7 @@ class CppReader:
         if functions and any(h.member.decl.kind in ("variable", "field") for h in hits):
             return self._note(site, _HELD)
         if functions:
-            on = pointed(self._this) if _in_class(functions) else None
+            on = lvalue(pointed(self._this)) if _in_class(functions) else None
             return self._chosen(site, functions, args if self._counted(given) else None, ref, on)
         for hit in hits:
             kind = hit.member.decl.kind
@@ -829,8 +881,21 @@ class CppReader:
             if ref[1].isupper() and self._member is not None:
                 # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
                 self._not_called(given, self._member.decl.symbol_id)
-            return self._note(site, _NOT_FOUND)
+            self._note(site, _NOT_FOUND)
+            if t is not None and self._names.is_ahead(ref[1], self._at):
+                return t
+            return self._cast_by_name(ref)
         return self._constructed(ref, t, args, given, site, False, True)
+
+    def _cast_by_name(self, ref: Any) -> Type:
+        """What ``some_cast<T>(x)`` of a library gives: named like the casts of the language,
+        it makes a ``T`` as they do."""
+        return self._type(ref[2][0]) if ref[2] and ref[1].endswith("_cast") else None
+
+    def _macros(self, name: str, site: int | None) -> tuple[MemberInfo, ...]:
+        """The macros *name* that stand where *site* is."""
+        line = self._sites[site][1] if site is not None and site < len(self._sites) else None
+        return self._names.macros(name, self._at.path, line)
 
     def _not_called(self, given: Sequence[Expr], symbol: str | None = None) -> None:
         """Take back what the free calls written as arguments run, or only that of *symbol*."""
@@ -844,7 +909,7 @@ class CppReader:
         """Answer *site* where the *ref* that reads as something else is a macro."""
         if ref is None or ref[0] != "n" or ref[3] is not None:
             return False
-        macros = self._names.macros(ref[1], self._at.path)
+        macros = self._macros(ref[1], site)
         if macros:
             self._call_macro(site, macros)
         return bool(macros)
@@ -940,12 +1005,12 @@ class CppReader:
             return alias or (itself if written else _NO_SYMBOL)
         found = self._names.members(value, ".ctor")
         own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
-        if self._copied(value, own, args):
-            # The compiler makes the copy, and no name says so where a variable is made.
-            return (alias or itself) if written else _NO_SYMBOL
         if not own:
             # The compiler makes it: the name that is written stands for it.
             return alias or itself
+        if self._copied(value, own, args):
+            # The compiler makes the copy, and no name says so where a variable is made.
+            return (alias or itself) if written else _NO_SYMBOL
         return self._constructor(own, info, args if self._counted(given) else None, braces, itself)
 
     def _constructor(
@@ -1018,9 +1083,11 @@ def _in_class(hits: Sequence[Hit]) -> bool:
     return any(h.member.owner is not None and h.member.owner.kind != "namespace" for h in hits)
 
 
+# A class of a library that is not in the repo is known by its name alone, ``List<T>``. These
+# are the members that give a ``T`` or a ``T*`` in the containers and pointers of the standard
+# library and of the ones that follow it with their own names, Qt first of all.
 #: What makes a ``Pointer<T>`` as its static member.
 _MAKES = frozenset({"create", "make"})
-#: What a member gives by its name, where the class is only known by its own.
 _GIVES_POINTER = frozenset({"data", "get"})
 _GIVES_ELEMENT = frozenset({"at", "back", "constFirst", "constLast", "first", "front", "last"}
                            | {"takeAt", "takeFirst", "takeLast", "value"})  # fmt: skip
@@ -1053,7 +1120,7 @@ _FORMS: dict[str, Any] = {
     "init": CppReader._init,
     "lambda": CppReader._lambda,
     "name": CppReader._name,
-    "member": CppReader._member_read,
+    "chain": CppReader._chain,
     "call": CppReader._call,
     "make": CppReader._make,
     "new": CppReader._new,

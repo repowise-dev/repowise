@@ -7,7 +7,7 @@ others. What a file does not include it does not see: *reach* says which files i
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
@@ -35,7 +35,10 @@ _WIDTHS = {
 }  # fmt: skip
 #: What the compiler supplies under a name of the C library.
 _PLAIN = frozenset({"bool", "char", "double", "float", "int", "long", "short", "void"})
+_PLAIN |= {"wchar_t", "char8_t", "char16_t", "char32_t"}
 _BUILT_IN = frozenset({"va_list", "FILE"})
+#: What says how the object of a method has to be.
+ON_OBJECT = frozenset({"const", "&", "&&"})
 _MAX_ANCESTORS = 60
 #: In front of a name that the repo uses and does not declare: of a library, most likely.
 #: Two that are written the same are the same, and nothing else is known of them.
@@ -113,6 +116,12 @@ def around(space: str) -> Iterator[str]:
     yield GLOBAL
 
 
+def _shared(a: str, b: str) -> str:
+    """The innermost namespace that *a* and *b* are both in."""
+    held = set(around(b))
+    return next(space for space in around(a) if space in held)
+
+
 class Names:
     def __init__(
         self, index: Index, reach: Callable[[str], frozenset[str]],
@@ -143,6 +152,10 @@ class Names:
         """Whether *member* is of a test or a mock that the shipped file *path* does not include."""
         other = member.place.path
         return self._apart(path, other) and not self._together(path, other)
+
+    def mixed(self, paths: Collection[str]) -> bool:
+        """Whether some of *paths* are shipped and some stand in for them in tests."""
+        return any(self._apart(a, b) for a in paths for b in paths)
 
     def _together(self, path: str, other: str) -> bool:
         """Whether *path*, or a file that includes it, includes *other*."""
@@ -182,20 +195,29 @@ class Names:
             info.kind == "namespace" for info in self.index.declared(space, 0)
         )
 
-    def macros(self, name: str, path: str) -> tuple[MemberInfo, ...]:
-        return tuple(m for m in self.in_space(GLOBAL, name, path) if m.decl.kind == "macro")
+    def macros(self, name: str, path: str, line: int | None = None) -> tuple[MemberInfo, ...]:
+        """The macros *name* that stand at *line* of *path*, at its end where none is given."""
+        said = [m for m in self.in_space(GLOBAL, name, path) if m.decl.kind in ("macro", "undef")]
+        here = [m for m in said if m.place.path == path and (line is None or m.decl.line <= line)]
+        if here:
+            return self._standing(here)
+        # What is included stands before the call.
+        files = dict.fromkeys(m.place.path for m in said if m.place.path != path)
+        left = {f: self._standing([m for m in said if m.place.path == f]) for f in files}
+        gone = [f for f in files if not left[f]]
+        return tuple(m for f in files for m in left[f] if not any(self.sees(g, f) for g in gone))
+
+    @staticmethod
+    def _standing(said: Sequence[MemberInfo]) -> tuple[MemberInfo, ...]:
+        """What is left of the ``#define`` and ``#undef`` lines *said* of one file."""
+        last = max((m.decl.line for m in said if m.decl.kind == "undef"), default=-1)
+        return tuple(m for m in said if m.decl.kind == "macro" and m.decl.line > last)
 
     def _from_space(
         self, space: str, name: str, at: Place, kinds: frozenset[str], depth: int = 0
     ) -> tuple[Hit, ...]:
         """What *name* means in *space*, names it brings in included."""
-        held = [m for m in self.in_space(space, name, at.path) if m.decl.kind in kinds]
-        found: list[Hit] = []
-        for member in held:
-            if member.decl.kind == "using":
-                found += self._brought(member, kinds, depth)
-            else:
-                found.append(Hit(member, {}, 0))
+        found = list(self._own(space, name, at, kinds, depth))
         if found or depth > _MAX_USING:
             return tuple(found)
         all_opened = self._opened(space, at.path)
@@ -206,21 +228,60 @@ class Names:
                 found += self._from_space(opened, name, at, kinds, depth + 1)
         return _once(found)
 
+    def _own(
+        self, space: str, name: str, at: Place, kinds: frozenset[str], depth: int = 0
+    ) -> tuple[Hit, ...]:
+        """What *space* itself has as *name*, brought in by a ``using a::b;`` or not."""
+        found: list[Hit] = []
+        for member in self.in_space(space, name, at.path):
+            if member.decl.kind == "using" and member.decl.kind in kinds:
+                found += self._brought(member, kinds, depth)
+            elif member.decl.kind in kinds:
+                found.append(Hit(member, {}, 0))
+        return tuple(found)
+
     def _opened(self, space: str, path: str) -> tuple[str, ...]:
         """The namespaces that ``using namespace`` opens in *space* for the file *path*."""
 
         def compute() -> tuple[str, ...]:
             found: dict[str, None] = {}
             for member in self.in_space(space, "*", path):
-                opened = self._written_space(member.decl.ret, space)
+                opened = self._written_space(member.decl.ret, space, tuple(found))
                 if opened is not None and opened != space:
                     found[opened] = None
             return tuple(found)
 
         return self.index.answer_in(path, ("opened", path, space), compute, ())
 
-    def _written_space(self, ref: TRef, space: str) -> str | None:
-        """The namespace *ref* names in *space*. Not looked for in what is opened there."""
+    def _levels(self, at: Place) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """The namespaces around *at*, innermost first, each with the opened ones whose
+        names read as its own: those it is the innermost namespace around both of."""
+        spaces = tuple(self.spaces(at))
+
+        def compute() -> tuple[tuple[str, tuple[str, ...]], ...]:
+            found: dict[str, dict[str, None]] = {space: {} for space in spaces}
+            pending = [(spaces[0], t[1]) for t in at.receivers if t is not None]
+            pending += [(space, o) for space in spaces for o in self._opened(space, at.path)]
+            seen = set(pending)
+            for space, opened in pending:
+                found.setdefault(_shared(space, opened), {})[opened] = None
+                more = [(space, o) for o in self._opened(opened, at.path) if (space, o) not in seen]
+                seen.update(more)
+                pending += more
+            return tuple((space, tuple(o for o in found[space] if o != space)) for space in spaces)
+
+        plain = tuple((space, ()) for space in spaces)
+        return self.index.answer_in(at.path, ("levels", at.path, spaces, at.receivers), compute, plain)
+
+    def _brings(self, spaces: Sequence[str], name: str) -> Iterator[str]:
+        """Those of *spaces* that may have *name*: hundreds can be open."""
+        held = self._spaced(name) if spaces else ()
+        for space in spaces:
+            if space in held or f"{LIBRARY}|{space}" in self.index.types:
+                yield space
+
+    def _written_space(self, ref: TRef, space: str, opened: tuple[str, ...] = ()) -> str | None:
+        """The namespace *ref* names in *space*, where *opened* are open already."""
         names: list[str] = []
         while ref is not None and ref[0] == "n":
             names.append(ref[1])
@@ -230,7 +291,8 @@ class Names:
             inner = path if outer == GLOBAL else f"{outer}::{path}"
             if self.is_space(inner):
                 return inner
-        return path if path.startswith("std::") else None
+        inside = (f"{outer}::{path}" for outer in opened)
+        return next(filter(self.is_space, inside), path if path.startswith("std::") else None)
 
     def _brought(self, member: MemberInfo, kinds: frozenset[str], depth: int) -> tuple[Hit, ...]:
         """What ``using a::b;`` brings in."""
@@ -329,7 +391,7 @@ class Names:
     def lookup(self, name: str, at: Place, kinds: frozenset[str]) -> Found:
         """What the free *name* means at *at*."""
         owner = at.owner.key if at.owner is not None else None
-        key = ("lookup", at.path, owner, at.space, name, kinds is TYPES)
+        key = ("lookup", at.path, owner, at.space, name, kinds is TYPES, at.receivers)
 
         def compute() -> Found:
             unseen = False
@@ -339,8 +401,13 @@ class Names:
                 if hits and not self._in_open_base(t, hits[0]):
                     return Found(hits)
                 unseen = unseen or found.unseen
-            for space in self.spaces(at):
-                hits = self._from_space(space, name, at, kinds)
+            for space, opened in self._levels(at):
+                hits = self._own(space, name, at, kinds)
+                if all(h.member.decl.kind in FUNCTIONS for h in hits):
+                    # Functions of one name compete, wherever each is brought in from.
+                    more = [h for o in self._brings(opened, name) for h in self._from_space(o, name, at, kinds)]
+                    functions = [h for h in more if h.member.decl.kind in FUNCTIONS]
+                    hits = _once((*hits, *(functions if hits else more)))
                 if hits:
                     return Found(hits, unseen)
             return Found(self._astray(name, at, kinds), unseen)
@@ -442,6 +509,10 @@ class Names:
     def _ahead(self, spaces: Iterable[str], name: str, at: Place) -> bool:
         """Whether *at* sees ``class name;`` in one of *spaces*, without what defines it."""
         return any(m.decl.kind == "forward" for s in spaces for m in self.in_space(s, name, at.path))
+
+    def is_ahead(self, name: str, at: Place) -> bool:
+        """Whether *name* is a class that *at* only sees declared."""
+        return self._ahead(self.spaces(at), name, at)
 
     def _defined(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
         """The one type *name* that *spaces* hold in any file."""
@@ -546,12 +617,13 @@ class Names:
 
     def _space(self, name: str, at: Place) -> Type:
         """The namespace the free *name* means."""
-        for space in self.spaces(at):
+        for space, opened in self._levels(at):
             if any(m.decl.kind == "inline" for m in self.in_space(space, name, at.path)):
                 return ("ns", space)
-            inner = name if space == GLOBAL else f"{space}::{name}"
-            if self.is_space(inner):
-                return ("ns", inner)
+            for outer in (space, *opened):
+                inner = name if outer == GLOBAL else f"{outer}::{name}"
+                if self.is_space(inner):
+                    return ("ns", inner)
         return None
 
     def _arguments(self, args: Any, at: Place) -> tuple[Type, ...]:
@@ -1001,14 +1073,14 @@ class Names:
     def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
         owner = member.owner
         assert owner is not None
-        const = "const" in member.decl.mods
+        on = ON_OBJECT.intersection(member.decl.mods)
         same = [
             (m, fixed)
             for m, fixed in self._written_apart(owner, member.name)
             if m.decl.kind in ("function", member.decl.kind)
             and "declared" not in m.decl.mods
             and len(m.decl.params) == len(member.decl.params)
-            and ("const" in m.decl.mods) == const
+            and ON_OBJECT.intersection(m.decl.mods) == on
         ]
         if len(same) > 1 or (same and owner.kind == "namespace"):
             params, _ = self.signature(member)
