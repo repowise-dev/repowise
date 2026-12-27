@@ -31,6 +31,7 @@ from repowise.cli.commands._report_ingest import (
 from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     get_db_url_for_repo,
+    open_index,
     reconcile_schema_best_effort,
     resolve_command_target,
     run_async,
@@ -1370,20 +1371,17 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
     """``await read(session, repo_row)`` on the repository's store, with ``repo`` and
     ``indexed``; *empty* in its place when the repository is not indexed, so a
     JSON reader never meets a missing key."""
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo_row = await get_repository_by_path(session, str(repo_path))
-            if repo_row is None:
-                return {"repo": str(repo_path), "indexed": False, **empty}
-            return {"repo": str(repo_path), "indexed": True, **await read(session, repo_row)}
-    finally:
-        await engine.dispose()
+    async with open_index(repo_path) as sessions:
+        if sessions is not None:
+            async with get_session(sessions) as session:
+                repo_row = await get_repository_by_path(session, str(repo_path))
+                if repo_row is not None:
+                    found = await read(session, repo_row)
+                    return {"repo": str(repo_path), "indexed": True, **found}
+    return {"repo": str(repo_path), "indexed": False, **empty}
 
 
 async def _add_error_tallies(session: Any, workloads: list[dict[str, Any]]) -> None:

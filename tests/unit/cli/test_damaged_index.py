@@ -183,6 +183,8 @@ def test_a_command_that_reads_the_index_gives_a_person_the_way_out(
 @pytest.mark.parametrize("table", ["health_file_metrics", "decision_records"])
 async def test_status_ends_on_damage_in_a_table_behind_the_pages(repo: Path, table: str) -> None:
     db = await _store(repo)
+    # An indexed repository: without state and files, status says there is no index.
+    (db.parent / "state.json").write_text('{"total_pages": 1}', encoding="utf-8")
     con = sqlite3.connect(db)
     con.execute(
         "INSERT INTO repositories (id, name, url, local_path, default_branch, settings_json, "
