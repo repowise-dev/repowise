@@ -502,6 +502,8 @@ def test_a_workspace_writes_only_the_repo_that_names_a_provider(
     out = " ".join(result.output.split())
     assert out.count(_NAMED) == 1
     assert f"{found.name} {_NAMED}" in out
+    # A bare `repowise generate` is refused in the workspace root.
+    assert f'repowise generate "{found}" --provider anthropic' in result.output.replace("\n", "")
 
 
 def test_a_repo_picked_without_the_primary_follows_its_own_settings(
@@ -517,6 +519,48 @@ def test_a_repo_picked_without_the_primary_follows_its_own_settings(
     assert result.exit_code == 0, result.output
     assert calls == []
     assert load_state(repo)["docs_mode"] == "deterministic"
+
+
+@pytest.mark.parametrize("primary_names", ["anthropic", "openai"])
+def test_prose_writes_each_workspace_repo_with_its_own_provider(
+    tmp_path: Path,
+    repo: Path,
+    sibling: Path,
+    key: None,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    primary_names: str,
+) -> None:
+    from repowise.cli import helpers
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+    second = "openai" if primary_names == "anthropic" else "anthropic"
+    for path, name in ((sibling, primary_names), (repo, second)):
+        (path / ".repowise").mkdir()
+        (path / ".repowise" / "config.yaml").write_text(f"provider: {name}\n", encoding="utf-8")
+    asked: dict[Path, tuple] = {}
+    real = helpers.resolve_provider
+
+    def resolve(name: str | None, model: str | None, repo_path: Path | None = None) -> Any:
+        asked[Path(repo_path)] = (name, model)
+        return real(name, model, repo_path)
+
+    monkeypatch.setattr(helpers, "resolve_provider", resolve)
+
+    result = _init_workspace(tmp_path, "--yes", "--prose", "--embedder", "mock")
+
+    assert result.exit_code == 0, result.output
+    assert asked == {sibling: (None, None), repo: (None, None)}
+
+
+def test_a_blank_model_flag_chooses_nothing_in_a_workspace(
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
+) -> None:
+    result = _init_workspace(tmp_path, "--yes", "--model", "   ")
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert load_state(repo)["docs_mode"] == load_state(sibling)["docs_mode"] == "deterministic"
 
 
 def test_a_provider_flag_counts_for_every_workspace_repo(

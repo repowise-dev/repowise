@@ -43,6 +43,7 @@ from repowise.cli.helpers import (
     get_repowise_dir,
     load_config,
     load_state,
+    names_a_model,
     resolve_explicit_provider_or_prompt,
     resolve_max_file_pages,
     resolve_provider,
@@ -1297,17 +1298,18 @@ def _resolve_workspace_models(
     save_key: bool,
 ) -> dict[str, _RepoModel]:
     """The model of every repo by alias: the run's when it names one, else each repo's own."""
-    if answers.index_only or asked_for_model or answers.provider_name or answers.model:
+    if answers.index_only or names_a_model(answers.provider_name, answers.model):
         model, lines = _resolve_repo_model(answers, primary_repo, yes=yes, save_key=save_key)
         models, said = {repo.alias: model for repo in selected}, {lines: []}
     else:
         models, said = {}, {}
         for repo in selected:
-            unused = unchosen_provider(repo.path)
+            unused = None if asked_for_model else unchosen_provider(repo.path)
             if unused is not None:
                 own = replace(answers, index_only=True)
                 model, _ = _resolve_repo_model(own, repo, yes=yes, save_key=save_key)
-                lines = f"  {escape(unused_key_note(unused, repo.path, MODEL_COMMAND))}"
+                command = f'{MODEL_COMMAND} "{repo.path}"'
+                lines = f"  {escape(unused_key_note(unused, repo.path, command))}"
             else:
                 model, lines = _resolve_repo_model(answers, repo, yes=yes, save_key=save_key)
             models[repo.alias] = model

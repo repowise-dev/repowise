@@ -211,6 +211,9 @@ from repowise.cli._helpers.providers import (
     _provider_kwargs_or_error as _provider_kwargs_or_error,
 )
 from repowise.cli._helpers.providers import (
+    names_a_model as names_a_model,
+)
+from repowise.cli._helpers.providers import (
     resolve_explicit_provider_or_prompt as resolve_explicit_provider_or_prompt,
 )
 from repowise.cli._helpers.providers import (
