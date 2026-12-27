@@ -28,7 +28,7 @@ closure behind the parentheses and ``&`` for a variable that is handed over.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
 from ...type_engine.facts import UNREAD, Expr, TRef, plain
@@ -236,6 +236,13 @@ def _selected_name(node: Any) -> Any:
 
 
 # -- Bodies --------------------------------------------------------------------
+
+
+class _Suffix(NamedTuple):
+    """The arguments of one call that the grammar has in two places."""
+
+    children: tuple[Any, ...]
+    type: str = "call_suffix"
 
 
 class SwiftBody:
@@ -476,6 +483,11 @@ class SwiftBody:
 
     def _call(self, callee: Any, suffix: Any, node: Any) -> Expr:
         listed = child(suffix, "value_arguments")
+        before = child(callee, "call_suffix") if callee.type == "call_expression" else None
+        if listed is None and before is not None and _is_listed_alone(before):
+            # The grammar reads ``let a = f(b) { }`` as a call of what ``f(b)`` gives.
+            joined = _Suffix((*before.children, *suffix.children))
+            return self._on_last(callee.children[0], lambda held: self._call(held, joined, callee))
         if listed is not None and listed.children[0].type == "[":
             held = self._link(callee)
             if child(node, "?", "optional_chain_marker") is not None:
@@ -852,6 +864,8 @@ class SwiftBody:
             bound = ("as", bound, written)
         if split is None:
             read = ("name", simple(name), (), None) if name is not None else None
+            if name is not None and simple(name) == "self":
+                read = ("this",)
         return (bound, True, read)
 
     def _if_statement(self, node: Any) -> Expr:
@@ -1071,6 +1085,12 @@ def _asks_type(suffix: Any) -> bool:
     first = child(listed, "value_argument") if listed is not None else None
     label = child(first, "value_argument_label") if first is not None else None
     return label is not None and text(label) == "of"
+
+
+def _is_listed_alone(suffix: Any) -> bool:
+    """Whether *suffix* is ``(a, b)`` and nothing behind it."""
+    listed = child(suffix, "value_arguments")
+    return len(suffix.children) == 1 and listed is not None and listed.children[0].type == "("
 
 
 def _count(suffix: Any) -> int:

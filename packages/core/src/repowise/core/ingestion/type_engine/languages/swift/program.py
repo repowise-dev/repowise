@@ -183,8 +183,22 @@ class Program:
         own = self._nested(target, name)
         if own is not None:
             return True, self.expanded(own, targs, t)
+        if t is not None and t[0] == "v" and not self._holds_type(target, name):
+            return False, None
         held = self.inside(t, name, targs, own=False)
         return held is not None, held
+
+    def _holds_type(self, protocol: TypeInfo, name: str) -> bool:
+        """Whether *protocol* or one above it has a type *name*. Its ``Self`` cannot be
+        asked while the ``where`` clause that says what it is is being read."""
+        return any(
+            above is not None
+            and (
+                any(p is not None and p[2] == name for p in above.params)
+                or any(held == name for held, _ in above.nested)
+            )
+            for _, above, _ in self.index.ancestors(self.index.instance(protocol)).chain
+        )
 
     def _nested(self, info: TypeInfo, name: str) -> TypeInfo | None:
         """The type *name* that *info* or an extension of it declares."""
@@ -373,6 +387,10 @@ class Program:
                 assert part.info is not None
                 fixed = self.index.bindings(part.info, t) if t is not None else {}
                 for base in self.index.bases(part.info):
+                    if part.info.kind == "enum" and not self._is_protocol(base):
+                        # The raw type of an ``enum``, unless nobody knows the name.
+                        unseen = unseen or base is None or base[0] == "x"
+                        continue
                     above = (substitute(base, fixed), depth + 1 + behind)
                     if self._is_protocol(base):
                         protocols.append(above)
