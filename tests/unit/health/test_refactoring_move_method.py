@@ -694,3 +694,80 @@ def test_a_function_type_parameter_does_not_hide_the_receiver():
     assert _receiving_param("f(cb: () => void, o: Order)", "Order") == "o"
     assert _receiving_param("f(cb: (A) -> B, o: Order)", "Order") == "o"
     assert _receiving_param("f(@Valid Order o, int n = 2)", "Order") == "o"
+
+
+def test_csharp_extension_method_is_never_a_move_source():
+    g = _envy_graph_in("cs", "csharp")
+    g.nodes["C.cs::C.Envious"].update(
+        modifiers=("public", "static"),
+        signature="Envious(this Other other, T t) -> void",
+    )
+    assert _detect_in(g, "C.cs", "csharp") == []
+
+    # Same extension method inside a static class also yields no plan.
+    g_static = _envy_graph_in("cs", "csharp")
+    g_static.nodes["C.cs::C"]["modifiers"] = ("public", "static")
+    g_static.nodes["C.cs::C.Envious"].update(
+        modifiers=("public", "static"),
+        signature="Envious(this Other other, T t) -> void",
+    )
+    assert _detect_in(g_static, "C.cs", "csharp") == []
+
+
+def test_csharp_static_class_is_never_a_move_source():
+    g = _envy_graph_in("cs", "csharp")
+    g.nodes["C.cs::C"]["modifiers"] = ("public", "static")
+    g.nodes["C.cs::C.Envious"]["modifiers"] = ("public", "static")
+    assert _detect_in(g, "C.cs", "csharp") == []
+
+    # Static declared on a linked partial fragment also blocks moving out.
+    g_partial = _envy_graph_in("cs", "csharp")
+    g_partial.add_node("C.Part.cs", node_type="file")
+    g_partial.add_node(
+        "C.Part.cs::C",
+        node_type="symbol",
+        kind="class",
+        name="C",
+        file_path="C.Part.cs",
+        language="csharp",
+        modifiers=("public", "static", "partial"),
+    )
+    g_partial.add_edge(
+        "C.cs", "C.Part.cs", edge_type="imports", imported_names=["C"], hint_source="partial_class"
+    )
+    assert _detect_in(g_partial, "C.cs", "csharp") == []
+
+
+def test_java_method_on_class_with_unresolved_superclass_never_moves():
+    for edge_type, base in (
+        ("extends", "ExternalBase"),
+        ("extends", "external:com.example.AbstractBase"),
+        ("implements", "external:com.example.SomeInterface"),
+    ):
+        g = _java_envy_graph()
+        g.add_edge("C.java::C", base, edge_type=edge_type)
+        assert _detect_java(g) == [], (edge_type, base)
+
+    # Control: extending a resolved in-repo class that does not declare the
+    # method still produces a move plan.
+    g_resolved = _java_envy_graph()
+    _add_class(g_resolved, "Base.java", "Base", ["other"])
+    g_resolved.add_edge("C.java::C", "Base.java::Base", edge_type="extends")
+    assert len(_detect_java(g_resolved)) == 1
+
+
+def test_kotlin_method_on_class_with_unresolved_supertype_never_moves():
+    for edge_type, base in (
+        ("extends", "ExternalBase"),
+        ("implements", "external:com.example.SomeInterface"),
+    ):
+        g = _envy_graph_in("kt", "kotlin")
+        g.add_edge("C.kt::C", base, edge_type=edge_type)
+        assert _detect_in(g, "C.kt", "kotlin") == [], (edge_type, base)
+
+    # Control: extending a resolved in-repo class without the method still moves.
+    g_resolved = _envy_graph_in("kt", "kotlin")
+    _add_class(g_resolved, "Base.kt", "Base", ["Other"])
+    g_resolved.nodes["Base.kt::Base"]["language"] = "kotlin"
+    g_resolved.add_edge("C.kt::C", "Base.kt::Base", edge_type="extends")
+    assert len(_detect_in(g_resolved, "C.kt", "kotlin")) == 1

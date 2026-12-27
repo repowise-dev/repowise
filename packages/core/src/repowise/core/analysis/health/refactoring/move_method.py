@@ -123,6 +123,10 @@ _CONTRACT_MODIFIERS = frozenset(
 # ``static class`` holds only static helpers, like a ``*Util`` class. Java's
 # ``static`` nested class is instantiable, so the keyword alone is not enough.
 _STATIC_HOLDER_MODIFIER = {"csharp": "static"}
+# Languages where ``@Override`` is optional and a base class outside the
+# repository has no members in the graph, so any unresolved heritage ancestor
+# may declare the method.
+_UNKNOWN_BASE_LANGUAGES = frozenset({"java", "kotlin"})
 # Factory-shaped names: a member returning its own class under one of these
 # names builds an instance (``OperationResult.Ok()``, ``Foo.of(...)``); a
 # getter such as ``parent() -> T`` does not.
@@ -188,10 +192,19 @@ def _class_members(graph: Any, class_id: str, cache: dict[str, set[str]]) -> set
     return members
 
 
+def _is_unresolved_ancestor(graph: Any, base: str) -> bool:
+    """Whether a heritage ancestor is external or missing from the graph."""
+    if base.startswith("external:"):
+        return True
+    node = _node(graph, base)
+    return not node or node.get("node_type") != "symbol"
+
+
 def _overrides(graph: Any, data: dict, own_class_id: str, language: str) -> bool:
     """Whether the method fulfils a contract: an ``@Override`` annotation or
     an ``override`` / ``virtual`` / ``abstract`` modifier, a runtime contract
-    name, or a member an ancestor class or interface also declares."""
+    name, a member an ancestor class or interface also declares, or (in Java /
+    Kotlin) an ancestor missing from the graph."""
     name = data.get("name") or ""
     if any(_OVERRIDE_DECORATOR.search(d) for d in data.get("decorators") or ()):
         return True
@@ -199,9 +212,14 @@ def _overrides(graph: Any, data: dict, own_class_id: str, language: str) -> bool
         return True
     if is_contract_method(name, data.get("kind"), language, modifiers=data.get("modifiers")):
         return True
+    ancestors = heritage_ancestors(graph, own_class_id)
+    if language in _UNKNOWN_BASE_LANGUAGES and any(
+        _is_unresolved_ancestor(graph, base) for base in ancestors
+    ):
+        return True
     declared = {
         (_node(graph, member) or {}).get("name")
-        for base in heritage_ancestors(graph, own_class_id)
+        for base in ancestors
         for member in _class_members(graph, base, {})
     }
     return name in declared
@@ -245,6 +263,14 @@ def _is_static_holder(graph: Any, class_id: str) -> bool:
     file_path, _sep, name = class_id.rpartition("::")
     fragments = _partial_fragments(graph, file_path, name) | {class_id}
     return any(modifier in ((_node(graph, f) or {}).get("modifiers") or ()) for f in fragments)
+
+
+def _is_csharp_extension_method(language: str, signature: str | None) -> bool:
+    """Whether a C# method's first parameter carries the ``this`` modifier."""
+    if language != "csharp":
+        return False
+    params = _params(signature)
+    return bool(params) and re.match(r"this\s+", params[0]) is not None
 
 
 def _never_a_target(graph: Any, class_id: str) -> bool:
@@ -499,6 +525,10 @@ class MoveMethodDetector(RefactoringDetector):
             return None
         own_class_id = owning_type_id(method_id, parent)
         if own_class_id not in graph:
+            return None
+        if _is_static_holder(graph, own_class_id) or _is_csharp_extension_method(
+            ctx.language, data.get("signature")
+        ):
             return None
         if _overrides(graph, data, own_class_id, ctx.language) or _uses_own_state(
             ctx.classes, parent, name, data.get("start_line")
