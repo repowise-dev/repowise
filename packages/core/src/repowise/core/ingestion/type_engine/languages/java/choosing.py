@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from .frontend import Java
     from .reading import JavaReader
 
+#: How many methods that take the arguments are compared each with each.
+_COMPARED = 64
 #: Expressions that may stand as a statement, so a lambda of one may give nothing.
 _STATEMENTS = frozenset({"call", "new", "inner", "assign", "seq", "update"})
 
@@ -62,7 +64,7 @@ class Chooser:
     ) -> list[Candidate]:
         """The method of *hits* that takes *args*, or the several it could be."""
         self._reader.spend(len(hits))
-        own = self.not_overridden(hits)
+        own = self.by_count(hits, len(args))
         for step in (0, 1, 2):
             fits = [
                 made for hit in own if (made := self._candidate(hit, args, targs, step)) is not None
@@ -71,14 +73,16 @@ class Chooser:
                 return self._most_specific(fits, args) if len(fits) > 1 else fits
         return []
 
-    def by_count(self, hits: Sequence[Hit], count: int) -> list[Hit]:
+    def by_count(self, hits: Sequence[Hit], count: int) -> Sequence[Hit]:
         """Those of *hits* that take *count* arguments."""
-        return [
-            hit
-            for hit in self.not_overridden(hits)
-            if len(hit.member.decl.params) == count
-            or (_takes_rest(hit) and count >= len(hit.member.decl.params) - 1)
-        ]
+        return self.not_overridden(
+            [
+                hit
+                for hit in hits
+                if len(hit.member.decl.params) == count
+                or (_takes_rest(hit) and count >= len(hit.member.decl.params) - 1)
+            ]
+        )
 
     # -- Which of them count -----------------------------------------------
 
@@ -89,12 +93,15 @@ class Chooser:
         ordered = sorted(
             hits, key=lambda h: h.member.owner is not None and h.member.owner.kind == "interface"
         )
-        kept: list[tuple[tuple[Any, ...] | None, Hit]] = []
+        kept: list[Hit] = []
+        seen: set[tuple[Any, ...]] = set()
         for hit in ordered:
             shape = self._erased_parameters(hit)
-            if shape is None or all(shape != other for other, _ in kept):
-                kept.append((shape, hit))
-        return [hit for _, hit in kept]
+            if shape is None or shape not in seen:
+                kept.append(hit)
+            if shape is not None:
+                seen.add(shape)
+        return kept
 
     def _erased_parameters(self, hit: Hit) -> tuple[Any, ...] | None:
         types = self.parameters(hit)
@@ -184,9 +191,11 @@ class Chooser:
             return 1
         if shape.has_value is False:
             return None
+        returns = function[2]
+        if shape.has_value and returns is not None and returns[0] == "v":
+            return 1
         if shape.has_value is None or shape.gives is None:
             return FREE
-        returns = function[2]
         score = self._lang.passes(shape.gives, returns, self._index)
         return None if score is None else 1
 
@@ -213,12 +222,23 @@ class Chooser:
         if any(written is None for _, written in params):
             return Shape(False, None, None)
         gives, has_value = self._reader.trial(arg)
-        unknown = gives is None and has_value and ends is None
-        return Shape(True, gives, None if unknown else has_value)
+        if gives is None and has_value and ends is None and not self._reader.gives_value(arg):
+            return Shape(True, None, None)
+        return Shape(True, gives, has_value)
 
     # -- Which is better ---------------------------------------------------
 
     def _most_specific(self, fits: list[Candidate], args: Sequence[Any]) -> list[Candidate]:
+        self._reader.spend(len(fits))
+        first = fits[0]
+        for c in fits[1:]:
+            if not self._beats(first, c, args):
+                first = c
+        others = [c for c in fits if c is not first]
+        if all(self._beats(first, c, args) and not self._beats(c, first, args) for c in others):
+            return [first]
+        if len(fits) > _COMPARED:
+            return fits
         best = [
             c for c in fits if not any(o is not c and self._beats(o, c, args) for o in fits)
         ]

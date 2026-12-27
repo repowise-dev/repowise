@@ -157,6 +157,8 @@ class Names:
             outside = outside or (None if static else full)
         if outside is not None:
             return outside
+        if not self._named(name, index):
+            return None
         found = self.of_full_name(f"{space}.{name}" if space else name, path, index)
         if found is not None:
             return found

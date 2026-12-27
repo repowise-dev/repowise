@@ -100,6 +100,8 @@ class JavaReader(Walker):
         self.lang: Java = lang
         #: What the arms of each ``switch`` around give.
         self._arms: list[tuple[list[Type], Type]] = []
+        #: Whether each call that is a lambda's body gives a value.
+        self._values: dict[int, bool] = {}
 
     @cached_property
     def relations(self) -> Relations:
@@ -567,6 +569,25 @@ class JavaReader(Walker):
             return self.lambda_result(arg, (None,) * len(arg.expr[1]), None)
         finally:
             self._recording = recording
+
+    def gives_value(self, arg: Deferred) -> bool:
+        """Whether the lambda *arg*, whose body has no known type, surely has a value:
+        its body is no call, or one of methods that all return something."""
+        body = arg.expr[2]
+        if body is None or body[0] != "call":
+            return body is not None
+        known = self._values.get(id(body))
+        if known is None:
+            recording, self._recording = self._recording, False
+            self._values[id(body)] = False
+            try:
+                call = self._select(body, arg.env)
+            finally:
+                self._recording = recording
+            rets = [self.index.signature(c.member).ret for c in call.candidates]
+            known = bool(rets) and None not in rets and VOID not in rets
+            self._values[id(body)] = known
+        return known
 
     def referred(self, arg: Deferred) -> Referred | None:
         """The methods the reference *arg* can mean, None where that is not known."""
