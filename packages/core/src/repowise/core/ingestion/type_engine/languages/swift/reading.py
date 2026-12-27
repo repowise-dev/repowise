@@ -406,7 +406,7 @@ class SwiftReader(Caller):
             if gives is None and not self.index.runs_own(callee[1]):
                 around = next(self._around(env), None)
                 if around is not None and around[0] == "x":
-                    return around if callee[1] in LIKE_ITSELF else VIEW if self.is_view(around) else None
+                    return around if callee[1] in LIKE_ITSELF else self.another(around)
             return gives
         if form in ("member", "dot"):
             return self._call_member(callee, written, env, wanted)
@@ -480,8 +480,7 @@ class SwiftReader(Caller):
         if t[0] == "x" and name in same and not any(at.hits for at in levels):
             # ``X.default()`` is that of a class of Objective-C.
             return t
-        # Whatever a view has that nobody read makes another one of it.
-        return VIEW if not isinstance(receiver, TypeName) and self.is_view(t) else None
+        return None if isinstance(receiver, TypeName) else self.another(t)
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
         found = [Level(), *self.levels(name, Env(env.at, env.function))]

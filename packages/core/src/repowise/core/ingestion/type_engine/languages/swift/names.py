@@ -18,8 +18,8 @@ from .foreign import FOREIGN
 #: not at all.
 Rank = Callable[[str, str], int | None]
 
-#: The rank of what a module declares that the file imports.
-IMPORTED = 2
+#: The rank of what the file's own module declares, and of what one declares that it imports.
+OWN, IMPORTED = 1, 2
 #: The rank of what a module declares that is not imported, behind the library's own names.
 FAR = 20
 
@@ -153,7 +153,12 @@ class Names:
             most = max(shared for shared, _ in near)
             if all(r == BRIDGED for r, t in ranked if (most, t) in near):
                 best = BRIDGED
-        return tuple(t for rank, t in ranked if rank == best)
+        nearest = [t for rank, t in ranked if rank == best]
+        if len(nearest) > 1 and best == NEAR:
+            # Of the file's own module there is one for each target or platform.
+            shared = [shared_folders(path, path_of(t).removeprefix(f"{FOREIGN}/")) for t in nearest]
+            nearest = [t for t, count in zip(nearest, shared, strict=True) if count == max(shared)]
+        return tuple(nearest)
 
     def _declared(self, index: Index) -> dict[str, list[TypeInfo]]:
         """Every type that stands outside of others and of bodies, by its name."""

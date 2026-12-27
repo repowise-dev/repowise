@@ -65,6 +65,35 @@ class Program:
 
         return self.index.answer(("sw extended", info.key), compute, None)
 
+    def sharing(self, info: TypeInfo) -> tuple[TypeInfo, ...]:
+        """The types that the extension *info* is written for where several files declare one
+        of the name, as for two targets, and none is nearer than the others."""
+
+        def compute() -> tuple[TypeInfo, ...]:
+            path, line, decl = info.fragments[0]
+            ref = decl.target
+            if self.extended(info) is not None or ref is None or ref[0] != "n" or ref[3] is not None:
+                return ()
+            held = self.names.types(ref[1], Place(path, line), self.index)
+            return held if all(one.kind != "typealias" for one in held) else ()
+
+        return self.index.answer(("sw sharing", info.key), compute, ())
+
+    def is_shared(self, t: Type) -> bool:
+        """Whether *t* is what ``self`` is in an extension of several types."""
+        if t is None or t[0] != "v" or t[2] != "Self":
+            return False
+        info = self.index.types.get(t[1])
+        return info is not None and info.kind == "impl" and bool(self.sharing(info))
+
+    def _shared_line(self, t: Any) -> Ancestors:
+        """The types that share the extension *t* is ``self`` in, each with what it derives
+        from, and every extension once."""
+        held = self.sharing(self.index.types[t[1]])
+        line = self._line([(self.index.instance(one), 0) for one in held], t)
+        chain = {id(at.info) if at.info is not None else at: at for at in line.chain}
+        return Ancestors(tuple(chain.values()), line.unseen, line.unknown, 0)
+
     def _extensions(self, name: str, fits: Callable[[Type], bool]) -> list[TypeInfo]:
         """The extensions of a type called *name*, or of an alias of it."""
         names = [name]
@@ -77,7 +106,9 @@ class Program:
     def extensions(self, info: TypeInfo) -> Sequence[TypeInfo]:
         def compute() -> tuple[TypeInfo, ...]:
             key = info.key
-            return tuple(self._extensions(info.name, lambda t: t is not None and t[1] == key))
+            own = self._extensions(info.name, lambda t: t is not None and t[1] == key)
+            shared = [e for e in self.index.impls(info.name) if info in self.sharing(e)]
+            return (*own, *shared)
 
         return self.index.answer(("sw extensions", info.key), compute, ())
 
@@ -114,6 +145,8 @@ class Program:
                 return self.index.instance(owner)
             target = self.extended(owner)
             info = self.index.info(target)
+            if target is None and self.sharing(owner):
+                return ("v", owner.key, "Self")
             if target is None or info is None:
                 return target
             if info.kind == "protocol":
@@ -194,8 +227,9 @@ class Program:
                 return True, self._fixed(p) or p
         target = self.index.info(self.extended(owner)) if owner.kind == "impl" else owner
         if target is None:
-            held = self.inside(self.itself(owner), name, targs)
-            return held is not None, held
+            around = [self.index.instance(one) for one in self.sharing(owner)] or [self.itself(owner)]
+            found = {t for one in around if (t := self.inside(one, name, targs)) is not None}
+            return bool(found), found.pop() if len(found) == 1 else None
         if target.name == name and target.kind != "protocol":
             return True, self.applied(target, targs) if targs else self.itself(owner)
         own = self._nested(target, name)
@@ -354,6 +388,8 @@ class Program:
                 if info is not None and info.kind == "impl":
                     return self.index.ancestors(self.itself(info))
                 return self._line([(t, 0)], t)
+            case "v" if self.is_shared(t):
+                return self._shared_line(t)
             case "v" | "p":
                 start: list[tuple[Type, int]] = [(limit, 0) for limit in self.limits(t)]
                 own = self.protocol_of(t[1]) if t[0] == "v" and t[2] == "Self" else None
@@ -376,7 +412,7 @@ class Program:
     def _line(self, level: list[tuple[Type, int]], on: Type) -> Ancestors:
         """The types of *level* and what they derive from, each with its extensions:
         classes first, then protocols, the nearest first."""
-        concrete = on is not None and on[0] == "c" and not self._is_protocol(on)
+        concrete = on is not None and on[0] in ("c", "x") and not self._is_protocol(on)
         chain: list[Ancestor] = []
         protocols: list[tuple[Type, int]] = []
         seen: set[Any] = set()

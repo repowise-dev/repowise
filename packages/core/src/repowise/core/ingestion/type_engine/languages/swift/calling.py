@@ -12,7 +12,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-from ....parser.flow.swift import BEHIND, INIT, LOCAL, SELF, TWICE, labels_of
+from ....parser.flow.swift import BEHIND, EQUAL, INIT, LOCAL, SELF, TWICE, labels_of
 from ....parser.flow.swift_body import TRAILING
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
@@ -24,10 +24,10 @@ from ...walk import Env, Walker
 from .choosing import Chooser, Fit, Given, Overloads
 from .known import (
     ABOVE,
+    BUILDERS,
     OF_APPLE,
     ONE_OF_ITSELF,
     PARTS,
-    VIEW,
     classes_above,
     is_optional,
     optional,
@@ -96,10 +96,35 @@ class Caller(Walker):
         """The members *name* a *t* has, those of its value where it may be missing."""
         if t is None:
             return []
-        hits = self._once(("sw seen", t, name), lambda: self._seen(self.index.members(t, name).hits))
+        hits = self._once(
+            ("sw seen", t, name),
+            lambda: self._run_by(t, self._seen(self.index.members(t, name).hits)),
+        )
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
+
+    def _run_by(self, t: Any, hits: list[Hit]) -> list[Hit]:
+        """*hits* on a *t*. What a protocol of the repo asks of a type of a library, that type
+        has: such a function says what a call gives, but another one runs."""
+        if t[0] != "x" and not self._is_library(t):
+            return hits
+        return [
+            hit._replace(member=replace(hit.member, library=True)) if self._is_its_own(t, hit) else hit
+            for hit in hits
+        ]
+
+    def _is_its_own(self, t: Any, hit: Hit) -> bool:
+        owner, decl = hit.member.owner, hit.member.decl
+        protocol = self.program.protocol_of(owner.key) if owner is not None else None
+        if hit.member.library or protocol is None or protocol.library or not hit.member.is_function:
+            return False
+        if protocol is owner:
+            return True
+        # A body the protocol gives runs only where the type has none of its own.
+        labels = labels_of(p.name for p in decl.params)
+        above = classes_above(t[1]) if t[0] == "x" else ()
+        return any(of in above and labels == own for of, own in OF_APPLE.get(decl.name, ()))
 
     def _once(self, key: tuple[Any, ...], make: Callable[[], list[T]]) -> list[T]:
         """What *make* gives, made once for all calls in the file: most names are called
@@ -187,9 +212,13 @@ class Caller(Walker):
 
     def _member(self, t: Type, name: str) -> Value:
         hits = self.members(t, name)
-        for hit in hits:
-            if hit.member.is_value:
-                return self.held(hit)
+        values = [hit for hit in hits if hit.member.is_value]
+        if values and self.program.is_shared(t):
+            # Each of the classes may hold another type by the name.
+            held = {self.held(hit) for hit in values}
+            return held.pop() if len(held) == 1 else None
+        if values:
+            return self.held(values[0])
         run = tuple(h for h in hits if h.member.decl.kind in _RUN)
         return Group(name, run, t) if run else None
 
@@ -437,7 +466,7 @@ class Caller(Walker):
                     cases.append(t)
                 elif (
                     "static" in member.decl.mods
-                    and stripped(self.program.returned(member)) in (t, ("v", owner.key, "Self"))
+                    and stripped(self.program.returned(member)) in self._itself(owner, t)
                     and (not of_apple or (t is not None and t[0] == "x"))
                 ):
                     found.add(t)
@@ -445,6 +474,12 @@ class Caller(Walker):
             return None
         t = found.pop()
         return t if all(self._stands_for(case, t) for case in cases) else None
+
+    def _itself(self, owner: TypeInfo, t: Type) -> tuple[Type, ...]:
+        """The types that mean one of *owner* in it, which is a *t*: what it says that
+        ``Self`` is too (``extension ButtonStyle where Self == Big``)."""
+        own = ("v", owner.key, "Self")
+        return (t, own, *self.index.bounds(("v", owner.key, f"{EQUAL}Self")))
 
     def _stands_for(self, case: Type, t: Type) -> bool:
         """Whether the ``enum`` *case* is one of the protocol whose static function *t* has:
@@ -465,15 +500,17 @@ class Caller(Walker):
 
         return self.index.answer(("sw library statics",), compute, frozenset())
 
-    def is_view(self, t: Type) -> bool:
-        """Whether a *t* is known to be a view of SwiftUI."""
+    def another(self, t: Type) -> Type:
+        """What a method of a *t* gives that nobody has read: a view, where *t* is known to
+        be a view of SwiftUI, and so for its scenes, gestures and what fills a toolbar."""
         if t is None or t[0] not in ("c", "v", "x", "i"):
-            return False
-        return t == VIEW or any(at == VIEW for at, _, _ in self.index.ancestors(t).chain)
+            return None
+        line = (at for at, _, _ in self.index.ancestors(t).chain)
+        return t if t in BUILDERS else next((at for at in line if at in BUILDERS), None)
 
     def is_of_apple(self, t: Type) -> bool:
         """Whether *t* is a type of Apple's frameworks that is known by its name."""
-        return t is not None and t[0] == "x" and (t[1] in ABOVE or t == VIEW)
+        return t is not None and t[0] == "x" and (t[1] in ABOVE or t in BUILDERS)
 
     def _misfit(
         self, name: str, misfits: list[Hit], site: int | None, args: list[Given], on: Type

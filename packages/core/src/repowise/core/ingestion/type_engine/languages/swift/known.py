@@ -117,9 +117,21 @@ ABOVE = _above(
     " VideoPlayer ViewThatFits ZStack",
     Shape="AnyShape Capsule Circle ContainerRelativeShape Ellipse InsettableShape Path Rectangle"
     " RoundedRectangle UnevenRoundedRectangle",
+    ToolbarContent="CustomizableToolbarContent ToolbarItem ToolbarItemGroup ToolbarSpacer"
+    " ToolbarTitleMenu",
+    Scene="DocumentGroup ImmersiveSpace MenuBarExtra Settings UtilityWindow Window WindowGroup",
+    Commands="CommandGroup CommandMenu EmptyCommands InspectorCommands SidebarCommands"
+    " TextEditingCommands TextFormattingCommands ToolbarCommands",
+    Gesture="AnyGesture DragGesture ExclusiveGesture LongPressGesture MagnificationGesture"
+    " MagnifyGesture RotateGesture RotationGesture SequenceGesture SimultaneousGesture"
+    " SpatialTapGesture TapGesture",
 )
-#: What every view of SwiftUI is. A method of one that nobody has read gives another.
+#: What every view of SwiftUI is.
 VIEW: Type = ("x", "View", ())
+#: The protocols of SwiftUI whose methods give another one of theirs.
+BUILDERS = frozenset(
+    ("x", name, ()) for name in ("View", "ToolbarContent", "Scene", "Commands", "Gesture")
+)
 #: What a style of SwiftUI is given, and which of its parts are views.
 OF_STYLE: Type = ("x", "Configuration", ())
 PARTS_OF_STYLE = _words("label content icon title trigger")

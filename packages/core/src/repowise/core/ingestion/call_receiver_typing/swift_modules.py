@@ -24,6 +24,7 @@ from ..type_engine.languages.swift.names import (
     FAR,
     IMPORTED,
     NEAR,
+    OWN,
     shared_folders,
 )
 
@@ -32,8 +33,7 @@ _BRIDGING_SETTING = re.compile(
     rf"""\b{BRIDGING_HEADER}(?:\[[^\]\n]*\])*"?[ \t]*=[ \t]*(?:"([^"\n]*)"|([^";\n]+))"""
 )
 _PROJECT_DIR = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR)[)}]/+")
-#: How directly a file sees what its own module declares.
-_OWN = 1
+
 #: The words that let another module see a declaration.
 _OPEN = frozenset({"public", "open", "package", "exported"})
 
@@ -141,7 +141,7 @@ class Projects:
         if not own or not other:
             return NEAR
         if not own.isdisjoint(other):
-            return _OWN
+            return OWN
         if self._built_as(other).isdisjoint(imports):
             return None if self.only_tests(candidate) else FAR
         return IMPORTED
@@ -310,7 +310,7 @@ class Modules:
                 return None
             return self._projects.rank(importer, candidate, self._names.get(importer, frozenset()))
         if own is not None and own.id == other.id:
-            return _OWN
+            return OWN
         if other.id in self._imported(importer):
             return IMPORTED
         if other.name in self._names.get(importer, ()) or (own is not None and own.name == other.name):
