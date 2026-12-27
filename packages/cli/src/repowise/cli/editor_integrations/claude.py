@@ -40,7 +40,7 @@ class ClaudeCodeSetup:
             written.append(claude_md)
         return written
 
-    def register_client(self, console_obj: Any, repo_path: Path) -> None:
+    def register_client(self, console_obj: Any, repo_path: Path) -> list[Path]:
         from repowise.cli.editor_integrations.claude_config import (
             _claude_code_user_config_path,
             _resolve_mcp_target,
@@ -86,6 +86,8 @@ class ClaudeCodeSetup:
             console_obj.print(
                 f"  [{OK}]{glyph('ok')}[/] Claude Code tool-search enabled (defers MCP tool schemas)"
             )
+        # The hooks and tool-search share one settings file, and the hooks always write it.
+        return [path for path in (desktop, code, hooks) if path]
 
     def refresh_project_files(
         self,

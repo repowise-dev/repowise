@@ -19,6 +19,7 @@ from sqlalchemy import select
 from repowise.cli._repo_session import open_repo_db
 from repowise.cli.commands.init_cmd.persistence import persist_result
 from repowise.core.generation.models import GeneratedPage
+from repowise.core.ingestion import GraphBuilder
 from repowise.core.persistence import FullTextSearch, get_session
 from repowise.core.persistence.crud import upsert_page
 from repowise.core.persistence.models import Page, PageVersion, WikiSymbol
@@ -51,6 +52,7 @@ def _result(repo_name: str, generated_pages: list[GeneratedPage]) -> SimpleNames
     return SimpleNamespace(
         repo_name=repo_name,
         index_persisted_incrementally=True,
+        graph_builder=GraphBuilder(),
         parsed_files=[],
         file_infos=[],
         generated_pages=generated_pages,
@@ -124,8 +126,8 @@ async def test_the_tombstoned_page_leaves_the_full_text_index(tmp_path):
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
     await _seed_file_pages(repo_path, "kept.py", "gone.py")
 
-    engine, _sf, _ = await open_repo_db(repo_path, repo_name="r")
-    fts = FullTextSearch(engine)
+    engine, _sf, repo_id = await open_repo_db(repo_path, repo_name="r")
+    fts = FullTextSearch(engine, repository_id=repo_id)
     await fts.ensure_index()
     for path in ("kept.py", "gone.py"):
         await fts.index(f"file_page:{path}", path, f"{path} handles xylophone tuning.")
@@ -186,9 +188,9 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
                 page.id: page.content for page in (await session.execute(select(Page))).scalars()
             }
             if already_tombstoned:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo_id)
         await fts.ensure_index()
         for path in paths:
             await fts.index(
@@ -262,14 +264,14 @@ async def test_fast_reinit_retries_failed_search_cleanup(tmp_path, monkeypatch, 
     repo_path = tmp_path / "repo"
     repo_path.mkdir()
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
-    await _seed_file_pages(repo_path, "kept.py", "gone.py")
+    repo_id = await _seed_file_pages(repo_path, "kept.py", "gone.py")
     engine, sf, _ = await open_repo_db(repo_path, repo_name="r")
     try:
         if already_tombstoned:
             async with get_session(sf) as session:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo_id)
         await fts.ensure_index()
         await fts.index(
             "file_page:gone.py",
@@ -314,10 +316,10 @@ async def test_fast_reinit_closes_delete_only_store_when_cleanup_fails(
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
     await _seed_file_pages(repo_path, "kept.py", "gone.py")
     if already_tombstoned:
-        engine, sf, _ = await open_repo_db(repo_path, repo_name="r")
+        engine, sf, repo_id = await open_repo_db(repo_path, repo_name="r")
         try:
             async with get_session(sf) as session:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
         finally:
             await engine.dispose()

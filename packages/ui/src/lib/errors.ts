@@ -30,3 +30,8 @@ export function toFriendlyMessage(
   const cleaned = raw.replace(/^(?:[A-Z][a-zA-Z]*Error|Error):\s*/, "").trim();
   return cleaned || fallback;
 }
+
+/** Whether a request failed because the server has no such thing (HTTP 404). */
+export function isNotFound(error: unknown): boolean {
+  return (error as { status?: unknown } | null | undefined)?.status === 404;
+}

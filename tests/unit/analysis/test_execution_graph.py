@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.execution_graph import (
     ExecutionGraphIndex,
+    is_excluded_execution_path,
     is_reliable_execution_edge,
 )
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
@@ -30,6 +32,37 @@ def test_execution_vocabulary_has_one_reliability_predicate():
     assert not is_reliable_execution_edge("references", None)
     assert not is_reliable_execution_edge("reads", None)
     assert not is_reliable_execution_edge("imports", None)
+
+
+@pytest.mark.parametrize(
+    ("path", "left_out"),
+    [
+        ("Assets/Scripts/Player.cs", False),
+        ("src/main/java/org/springframework/samples/petclinic/Owner.java", False),
+        ("src/latest/client.go", False),
+        ("src/api/__generated__/client.ts", False),
+        ("scripts/build.py", True),
+        ("tests/test_a.py", True),
+        ("test/fixtures/node_modules/lib/index.js", True),
+        ("examples/basic/main.go", True),
+        ("packages/x/examples/main.py", True),
+        ("plugin/testing/mock/server.go", True),
+        ("webui/src/Mocks/browser.ts", True),
+        ("app/fakes/clock.py", True),
+        ("app/routes/mock.py", False),
+        ("app/mockery/server.py", False),
+        ("pkg/stub/stub.go", False),
+        ("app/migrations/0001_initial.py", True),
+        ("vite.config.ts", True),
+    ],
+)
+def test_a_flow_leaves_out_what_the_file_origin_says_is_not_the_product(path, left_out):
+    assert is_excluded_execution_path(path) is left_out
+
+
+def test_the_stored_test_flag_wins_over_the_path():
+    assert is_excluded_execution_path("src/checks.py", is_test=True)
+    assert not is_excluded_execution_path("packages/test-utils/src/render.ts", is_test=False)
 
 
 def test_index_builds_all_views_in_one_pass_and_deduplicates_edges():

@@ -148,3 +148,17 @@ def test_outline_labels_read_each_parent_in_place_first():
     ]
     apply_outline_labels(rows, "repowise")
     assert [r.nav_title for r in rows] == ["MCP", "Server", "Overview", None]
+
+
+def test_a_package_named_after_the_repository_is_not_called_overview():
+    from types import SimpleNamespace
+
+    from repowise.core.generation.nav_titles import apply_outline_labels
+
+    rows = [
+        SimpleNamespace(id="repo_overview:flask", parent_page_id=None, nav_title="Overview"),
+        SimpleNamespace(id="src/flask", parent_page_id="repo_overview:flask", nav_title="Flask"),
+        SimpleNamespace(id="src/flask/json", parent_page_id="src/flask", nav_title="Flask JSON"),
+    ]
+    apply_outline_labels(rows, "flask")
+    assert [r.nav_title for r in rows] == ["Overview", "Flask", "JSON"]

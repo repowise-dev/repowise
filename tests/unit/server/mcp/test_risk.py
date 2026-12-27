@@ -154,6 +154,8 @@ async def test_get_risk_stable_file(setup_mcp):
     assert t["trend"] == "stable"
     # churn_percentile=0.15, dep_count=1, no fix keywords → stable
     assert t["risk_type"] == "stable"
+    # In the sentence the word would read as the trend, which can differ.
+    assert "stable" not in t["risk_summary"]
 
 
 @pytest.mark.asyncio

@@ -23,13 +23,13 @@ from repowise.cli.commands._report_ingest import (
     refuse_partial,
     report_stored_partial,
     report_unmapped,
+    say_no_index,
 )
 from repowise.cli.commands.coverage_check_cmd import coverage_check
 from repowise.cli.commands.coverage_suggest_gates_cmd import coverage_suggest_gates
 from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import (
     console,
-    ensure_repowise_dir,
     get_db_url_for_repo,
     reconcile_schema_best_effort,
     resolve_command_target,
@@ -194,7 +194,6 @@ def coverage_add(
     configure_cli_logging(verbose=verbose)
 
     repo_path = _resolve_coverage_repo(repo)
-    ensure_repowise_dir(repo_path)
 
     from repowise.core.analysis.health.coverage import (
         EMPTY_COVERAGE_REPORT_NOTE,
@@ -246,16 +245,14 @@ def coverage_add(
             get_session,
         )
         from repowise.core.persistence.crud import save_coverage_files, save_test_coverage
-        url = get_db_url_for_repo(repo_path)
         from repowise.core.persistence.database import has_db_store
 
         # A configured database counts as existing (see has_db_store); only the
         # repo-local default must already be on disk, so none is created here.
         if not has_db_store(repo_path):
-            console.print(
-                "[yellow]No index yet. Run `repowise init` once before adding coverage.[/yellow]"
-            )
+            say_no_index("coverage")
             return "no_index", None
+        url = get_db_url_for_repo(repo_path)
         # An index from an older repowise lacks newer columns; back-fill them.
         await reconcile_schema_best_effort(url)
         engine = create_engine(url)

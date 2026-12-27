@@ -25,16 +25,16 @@ export function PackageDepsTable({ deps }: PackageDepsTableProps) {
   }
 
   const header = (
-    <tr className="bg-[var(--color-bg-elevated)] text-[var(--color-text-tertiary)] text-xs uppercase tracking-wider">
-      <th className="px-3 py-2 text-left font-medium">Source</th>
-      <th className="px-3 py-2 text-left font-medium">Target</th>
-      <th className={`px-3 py-2 text-left font-medium ${HIDE_BELOW_MD}`}>Manifest</th>
-      <th className={`px-3 py-2 text-left font-medium ${HIDE_BELOW_MD}`}>Kind</th>
+    <tr>
+      <th className="px-3 py-2 text-left font-normal">Source</th>
+      <th className="px-3 py-2 text-left font-normal">Target</th>
+      <th className={`px-3 py-2 text-left font-normal ${HIDE_BELOW_MD}`}>Manifest</th>
+      <th className={`px-3 py-2 text-left font-normal ${HIDE_BELOW_MD}`}>Kind</th>
     </tr>
   );
 
   const renderRow = (d: WorkspacePackageDepEntry) => (
-    <tr className="border-t border-[var(--color-border-default)] hover:bg-[var(--color-bg-elevated)]">
+    <tr className="border-t border-[var(--color-table-divider)] hover:bg-[var(--color-bg-elevated)]">
       <td className="px-3 py-2 text-left">
         <Badge variant="default" className="text-xs">
           {d.source_repo}

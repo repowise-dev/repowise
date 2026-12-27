@@ -437,7 +437,8 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
         if node.child_count == 0:
             text = _node_text(node, src).strip()
             keyword = not node.is_named or "modifier" in node.type
-            if keyword and text.isalpha():
+            # A keyword the language lists itself may hold a ``_`` (GDScript ``class_name``).
+            if keyword and (text.isalpha() or text in node_types):
                 words.append(sys.intern(text.lower()))
             continue
         stack.extend(reversed(node.children))
@@ -447,20 +448,13 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
 def _rust_outer_attributes(def_node: Node, src: str) -> list[str]:
     """Rust: outer attributes (#[...]) are preceding siblings of the item."""
     attrs: list[str] = []
-    if def_node.parent is None:
-        return attrs
-    siblings = def_node.parent.children
-    for j, sib in enumerate(siblings):
-        if sib.id != def_node.id:
-            continue
-        k = j - 1
-        while k >= 0 and siblings[k].type == "attribute_item":
-            attr_text = _node_text(siblings[k], src).strip()
-            # Strip #[ and ] to get the inner attribute text
-            if attr_text.startswith("#[") and attr_text.endswith("]"):
-                attrs.append(attr_text[2:-1])
-            k -= 1
-        break
+    before = def_node.prev_sibling
+    while before is not None and before.type == "attribute_item":
+        attr_text = _node_text(before, src).strip()
+        # Strip #[ and ] to get the inner attribute text
+        if attr_text.startswith("#[") and attr_text.endswith("]"):
+            attrs.append(attr_text[2:-1])
+        before = before.prev_sibling
     return attrs
 
 

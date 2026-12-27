@@ -33,6 +33,11 @@ function renderTable(rows: Row[]) {
 }
 
 describe("VirtualizedTable", () => {
+  it("keeps screen-reader-only labels inside its scroll box", () => {
+    const { container } = renderTable(makeRows(5));
+    expect((container.firstChild as HTMLElement).classList.contains("relative")).toBe(true);
+  });
+
   it("renders the header and every row below the windowing threshold", () => {
     renderTable(makeRows(5));
     expect(screen.getByText("Name")).toBeTruthy();

@@ -62,3 +62,31 @@ def test_chained_call_carries_structural_inner_call(
     assert call.receiver_call.target_name == inner
     assert call.receiver_call.receiver_name == receiver
     assert call.receiver_call.argument_count == 1
+
+
+@pytest.mark.parametrize(
+    ("receiver", "expected"),
+    [
+        ("new Foo()", "Foo"),
+        ("new Foo<String>()", "Foo"),
+        ("((Foo) x)", "Foo"),
+        ("this.field", "field"),
+        ("a.b", "a.b"),
+        ("this.a.b", "this.a.b"),
+        ("Outer.Inner", "Outer.Inner"),
+        ("new p.Foo()", None),
+        ("X.CONST", None),
+        ("Outer.this", None),
+    ],
+)
+def test_a_java_inner_call_keeps_the_receiver_it_has_outside_a_chain(
+    receiver: str, expected: str | None
+) -> None:
+    source = f"class Example {{ void use() {{ {receiver}.factory(1).run(); }} }}"
+    parsed = ASTParser().parse_file(_make_file_info("Example.java", "java"), source.encode())
+
+    chained = next(call for call in parsed.calls if call.target_name == "run")
+    alone = next(call for call in parsed.calls if call.target_name == "factory")
+    assert chained.receiver_call is not None
+    assert chained.receiver_call.receiver_name == expected
+    assert alone.receiver_name == expected

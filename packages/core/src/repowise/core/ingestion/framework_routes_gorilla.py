@@ -32,7 +32,8 @@ _IMPORT = '"github.com/gorilla/mux'
 # re-read as a chain of its own; an assignment before it binds a subrouter.
 _CHAIN_HEAD_RE = re.compile(
     r"(?:(?P<var>\w+)\s*:?=\s*)?(?<!\w)(?P<receiver>\w+)\s*\.\s*"
-    r"(?P<link>Methods|Path|PathPrefix|Name|Schemes|Headers|Queries)\s*\("
+    r"(?P<link>Methods|Path|PathPrefix|Host|Name|Schemes|Headers|HeadersRegexp|Queries"
+    r"|MatcherFunc)\s*\("
 )
 _LINK_RE = re.compile(r"\s*\.\s*(?P<link>\w+)\s*\(")
 _LITERAL_RE = re.compile(r"""\s*(?P<q>["`])(?P<body>[^"`]*)(?P=q)\s*""")
@@ -61,13 +62,17 @@ def _literal(content: str, paren: int) -> str | None:
 
 
 class _Chain:
-    __slots__ = ("handled", "handler", "handler_call", "methods", "path_paren", "subrouter")
+    __slots__ = (
+        "handled", "handler", "handler_call", "handler_offset", "methods", "path_paren",
+        "subrouter",
+    )  # fmt: skip
 
     def __init__(self, content: str, paren: int) -> None:
         self.methods: tuple[str, ...] | None = None
         self.path_paren: int | None = None
         self.handler: str | None = None
         self.handler_call = False
+        self.handler_offset: int | None = None
         self.handled = False  # the chain reaches a Handler/HandlerFunc link
         self.subrouter = False
         for link, at in _links(content, paren):
@@ -79,6 +84,7 @@ class _Chain:
                 m = _HANDLER_RE.match(content, at + 1)
                 self.handler = m.group("handler") if m else None
                 self.handler_call = bool(m) and m.group("after") == "("
+                self.handler_offset = m.start("handler") if m else None
                 # Handler returns the *Route, so matchers may follow it.
                 self.handled = True
             elif link == "Subrouter":
@@ -114,6 +120,7 @@ def gorilla_routes(content: str) -> Iterator[RouteMatch]:
                 offset=m.start("receiver"),
                 paren_offset=chain.path_paren,
                 handler_call=chain.handler_call,
+                handler_offset=chain.handler_offset,
             )
 
 

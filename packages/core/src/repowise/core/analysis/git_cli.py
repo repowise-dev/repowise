@@ -27,6 +27,11 @@ from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 # loud instead of hanging the caller's thread forever.
 GIT_TIMEOUT_SECONDS = 60
 
+#: How every reader starts git: by default it writes a path with a non-ASCII
+#: character quoted and octal-escaped (``"caf\303\251.py"``), which matches no
+#: file, suffix or filter.
+GIT = ("git", "-c", "core.quotepath=off")
+
 
 def split_revspec(revspec: str) -> tuple[str, str, str] | None:
     """Split ``base..head`` / ``base...head`` into ``(base, sep, head)``.
@@ -91,7 +96,7 @@ def run_git(
         return reads[key]
     decode = {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
     proc = subprocess.run(
-        ["git", *args],
+        [*GIT, *args],
         cwd=cwd,
         input=input,
         stdin=None if input is not None else subprocess.DEVNULL,
@@ -278,6 +283,30 @@ def untracked_paths(
     )
     skip = pathspec.PathSpec.from_lines("gitwildmatch", OWNED_PATTERNS + exclude_patterns)
     return [path for path in listing.split("\0") if path and not skip.match_file(path)]
+
+
+def clean_blobs(repo_path: str, pathspecs: Sequence[str]) -> dict[str, str]:
+    """``{path: blob id}`` of the tracked files under *pathspecs* unchanged on disk.
+
+    A content key for a file that is too large to read on every run. Paths are
+    relative to *repo_path*. Empty when git cannot answer: the caller then reads the files.
+    """
+    try:
+        listed = run_git(["ls-files", "-s", "-z", "--", *pathspecs], repo_path)
+        changed = run_git(["diff", "--name-only", "--relative", "-z", "--", *pathspecs], repo_path)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if listed.returncode or changed.returncode:
+        return {}
+    blobs: dict[str, str] = {}
+    for record in listed.stdout.split("\0"):
+        meta, _, path = record.partition("\t")
+        # ``<mode> <blob> <stage>``; a stage above 0 is an unresolved merge.
+        if path and meta.endswith(" 0"):
+            blobs[path] = meta.split()[1]
+    for path in changed.stdout.split("\0"):
+        blobs.pop(path, None)
+    return blobs
 
 
 def generated_worktree_paths(repo_path: str) -> tuple[str, ...]:

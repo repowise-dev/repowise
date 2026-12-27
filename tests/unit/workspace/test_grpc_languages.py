@@ -12,6 +12,8 @@ So they are pinned here, field by field, against what the deleted modules built.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.grpc import DIALECTS
 
@@ -101,7 +103,7 @@ class TestTypeScript:
             )
         ]
 
-    def test_typescript_has_no_consumer_shape(self) -> None:
+    def test_typescript_has_no_consumer_shape_without_a_grpc_import(self) -> None:
         assert not _extract(".ts", "const s = new AuthServiceClient(channel);\n")
 
 
@@ -123,9 +125,64 @@ class TestPythonAndGoKeepTheirOwnRules:
     def test_go_emits_both_roles(self) -> None:
         rows = _extract(
             ".go",
+            'import pb "example.com/auth/genproto"\n'
             "pb.RegisterAuthServiceServer(s, &impl{})\nc := pb.NewAuthServiceClient(conn)\n",
         )
         assert [(r[1], r[3]) for r in rows] == [("provider", 0.85), ("consumer", 0.75)]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'import "google.golang.org/grpc"',
+            '\t"google.golang.org/grpc/credentials/insecure"',
+            '\t"connectrpc.com/connect"',
+            # A connection another file dialled: only the generated package is imported.
+            '\tpb "github.com/acme/shop/src/frontend/genproto"',
+            '\tauthpb "github.com/acme/shop/auth"',
+            '\t"github.com/acme/shop/authpb" // generated',
+            '\tauthv1 "github.com/acme/shop/gen/go/auth/v1"',
+            '\t"github.com/acme/shop/proto/auth/v1"',
+            '\t"github.com/acme/shop/gen/auth/v1/authv1connect"',
+        ],
+    )
+    def test_go_client_is_read_in_a_file_that_imports_grpc(self, line: str) -> None:
+        rows = _extract(".go", f"{line}\nc := x.NewGreeterClient(conn)\n")
+        assert [r[0] for r in rows] == ["grpc::Greeter/*"]
+
+    def test_go_service_client_is_read_whatever_its_package_path(self) -> None:
+        rows = _extract(
+            ".go",
+            '\tcartv1 "github.com/acme/api/cart/v1"\nc := cartv1.NewCartServiceClient(conn)\n',
+        )
+        assert [r[0] for r in rows] == ["grpc::CartService/*"]
+
+    @pytest.mark.parametrize(
+        ("line", "call"),
+        [
+            ('\t"github.com/go-resty/resty/v2"', "resty.NewWithClient(nil)"),
+            ('\t"github.com/acme/shop/httpx"', 'httpx.NewHTTPClient("u")'),
+            ('\tapi "github.com/acme/shop/generated/api"', "api.NewCachedClient(c)"),
+            # Prose that names the runtime is not an import of it.
+            ('var kind = "proto"', "s3.NewReplicaClient()"),
+            ('\treturn "proto"', "resty.NewWithClient(hc)"),
+            ('\tcase "proto":', "resty.NewWithClient(hc)"),
+            # The protobuf runtime carries messages, not service clients.
+            ('\t"google.golang.org/protobuf/proto"', "resty.NewWithClient(hc)"),
+            ('\t"google.golang.org/protobuf/types/known/timestamppb"', "resty.NewWithClient(hc)"),
+            ('\ttspb "google.golang.org/protobuf/types/known/timestamppb"', "resty.NewWithClient(hc)"),
+            ('import "github.com/golang/protobuf/proto"', "resty.NewWithClient(hc)"),
+            ('import gogo "github.com/gogo/protobuf/proto"', "resty.NewWithClient(hc)"),
+        ],
+    )
+    def test_go_constructor_without_a_grpc_import_is_no_client(self, line: str, call: str) -> None:
+        assert _extract(".go", f"{line}\nc := {call}\n") == []
+
+    @pytest.mark.parametrize(
+        "line", ['\tpb "github.com/acme/shop/hello"', '\t"google.golang.org/grpc"']
+    )
+    def test_the_protobuf_runtime_beside_a_real_import_keeps_the_client(self, line: str) -> None:
+        src = f'import (\n\t"google.golang.org/protobuf/proto"\n{line}\n)\nc := pb.NewGreeterClient(conn)\n'
+        assert [r[0] for r in _extract(".go", src)] == ["grpc::Greeter/*"]
 
 
 class TestJavaQualifiedBase:
@@ -197,6 +254,55 @@ class TestNodeAddService:
             "s.addService(pkg.service.Billing.service, impl);\n",
         )
         assert [r[0] for r in rows] == ["grpc::Billing/*"]
+
+
+class TestNodeGrpcClient:
+    _IMPORT = 'import * as grpc from "@grpc/grpc-js";\n'
+
+    def test_a_grpc_js_client_is_a_consumer(self) -> None:
+        rows = _extract(
+            ".ts",
+            self._IMPORT
+            + 'const client = new UserServiceClient("users:50051", grpc.credentials.createInsecure());\n',
+        )
+        assert rows == [
+            (
+                "grpc::UserService/*",
+                "consumer",
+                "js:new UserServiceClient",
+                0.65,
+                (("service", "UserService"), ("source", "js_client")),
+            )
+        ]
+
+    def test_a_package_qualified_client_names_the_service(self) -> None:
+        rows = _extract(
+            ".js",
+            "const grpc = require('grpc');\nconst c = new pb.UserServiceClient(addr, creds);\n",
+        )
+        assert [r[:2] for r in rows] == [("grpc::UserService/*", "consumer")]
+
+    def test_without_a_grpc_import_a_client_is_not_read(self) -> None:
+        assert not _extract(".ts", "const c = new UserServiceClient(addr, creds);\n")
+
+    def test_mock_and_http_clients_are_not_read(self) -> None:
+        rows = _extract(
+            ".ts",
+            self._IMPORT
+            + "const m = new MockUserServiceClient();\nconst h = new HttpClient(base);\n",
+        )
+        assert rows == []
+
+    def test_services_named_test_or_http_are_read(self) -> None:
+        rows = _extract(
+            ".ts",
+            self._IMPORT
+            + "const t = new TestRunnerServiceClient(a, c);\nconst h = new HttpGatewayServiceClient(a, c);\n",
+        )
+        assert [r[0] for r in rows] == ["grpc::TestRunnerService/*", "grpc::HttpGatewayService/*"]
+
+    def test_a_grpc_string_that_is_not_an_import_reads_no_client(self) -> None:
+        assert not _extract(".ts", "const transport = 'grpc';\nconst s = new StripeClient(key);\n")
 
 
 class TestCSharpGeneratedClients:

@@ -679,6 +679,8 @@ export interface UseSigmaOptions {
   reducedMotion?: boolean | undefined;
   /** Community names for the Files overview's cluster labels. Read live. */
   communityLabels?: Map<number, string> | undefined;
+  /** Files each community holds, for the same labels. Read live. */
+  communitySizes?: Map<number, number> | undefined;
   /** Communities the legend has switched on, or null/undefined for all. The
    *  overview's bands and names follow it; the nodes already do, through
    *  {@link communityDimmedNodes}. */
@@ -777,6 +779,8 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
   visibleEdgeTypesRef.current = options.visibleEdgeTypes;
   const communityLabelsRef = useRef(options.communityLabels);
   communityLabelsRef.current = options.communityLabels;
+  const communitySizesRef = useRef(options.communitySizes);
+  communitySizesRef.current = options.communitySizes;
   const activeCommunitiesRef = useRef(options.activeCommunities ?? null);
   activeCommunitiesRef.current = options.activeCommunities ?? null;
   const familiesRef = useRef(communityFamilies);
@@ -1221,6 +1225,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
           meta,
           family: familiesRef.current,
           labelFor: (cid) => labels?.get(cid) ?? `Community ${cid}`,
+          sizeOf: (cid) => communitySizesRef.current?.get(cid),
           palette: {
             bg: v.bg,
             text: v.text,

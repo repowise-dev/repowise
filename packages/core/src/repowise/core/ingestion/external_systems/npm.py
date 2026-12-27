@@ -15,6 +15,8 @@ from pathlib import Path
 
 import structlog
 
+from repowise.core.config_text import load_json, load_yaml
+
 from ..declared_versions import DeclaredVersion, json_key_line
 from ..resolvers.pnpm_workspace import PNPM_WORKSPACE_FILENAME
 from .base import ExternalSystemRecord
@@ -61,8 +63,8 @@ def _parse(
     manifest_path: Path, repo_root: Path, cache: dict[Path, _Catalogs]
 ) -> list[ExternalSystemRecord]:
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = load_json(manifest_path.read_text(encoding="utf-8"), manifest_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
     if not isinstance(data, dict):
         return []
@@ -133,13 +135,14 @@ def _read_catalogs(folder: Path) -> _Catalogs:
         try:
             text = (folder / filename).read_text(encoding="utf-8")
             # BaseLoader keeps an unquoted ``3.10`` as written instead of the number 3.1.
-            found = _catalogs(yaml.load(text, Loader=yaml.BaseLoader))
+            found = _catalogs(load_yaml(text, folder / filename, loader=yaml.BaseLoader))
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
             continue
         if found:
             return found
     try:
-        data = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        path = folder / "package.json"
+        data = load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     # Bun reads them beside ``workspaces`` or inside its object form.
@@ -191,7 +194,7 @@ def declared_node_engine(manifest_path: Path, repo_root: Path) -> DeclaredVersio
     """The ``node`` runtime a ``package.json`` declares in ``engines.node``, or None."""
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = json.loads(text)
+        data = load_json(text, manifest_path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     version = node_engine(data) if isinstance(data, dict) else None
