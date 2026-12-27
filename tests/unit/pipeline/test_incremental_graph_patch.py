@@ -1361,6 +1361,11 @@ def _replace(rel: str, old: str, new: str) -> Any:
             id="registration-marker-removed",
         ),
         pytest.param(
+            _replace("src/plugin.cpp", "acme::helper(2)", "std::acme::helper(2)"),
+            ("src/plugin.cpp",),
+            id="call-moved-into-a-std-namespace",
+        ),
+        pytest.param(
             _both(
                 _replace("src/widget.cpp", "return helper(1);", "return helper(2);"),
                 _replace("src/util.c", "return a + 1;", "return a + 2;"),

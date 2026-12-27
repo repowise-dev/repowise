@@ -538,7 +538,9 @@ def _call_from_match(
         start_byte=target_nodes[0].start_byte,
         argument_types=_written_types(language, site_node, arguments, src),
         argument_names=_argument_names(arguments, src, language) if arguments else None,
-        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
+        scope_name=(
+            _written_scope(scope_nodes[0], language, src) if scope_nodes else (perl_scope or qualifier)
+        ),
         namespace=tcl_namespace,
         argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
@@ -551,6 +553,19 @@ def _call_from_match(
         is_construction=site_node.type in config.construction_call_node_types,
     )
     return (site_node.start_byte, site_node.end_byte, target_name), call
+
+
+def _written_scope(scope: Node, language: str, src: str) -> str:
+    """The qualifier next to the called name, with ``std::`` kept where a C++ one starts there.
+
+    ``chrono`` alone, of ``std::chrono::duration_cast<T>(d)``, could be a repository's namespace.
+    """
+    text = _node_text(scope, src).strip()
+    outer = scope.parent.parent if language == "cpp" and scope.parent is not None else None
+    if outer is None or outer.type != "qualified_identifier":
+        return text
+    first = outer.child_by_field_name("scope")
+    return f"std::{text}" if first is not None and _node_text(first, src).strip() == "std" else text
 
 
 def _perl_call_names(
