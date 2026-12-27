@@ -138,6 +138,8 @@ void Free() { }
             ("int* {}pointer() {{ return nullptr; }}", "pointer"),
             ("char** {}lines() {{ return nullptr; }}", "lines"),
             ("int& {}reference() {{ static int v; return v; }}", "reference"),
+            ("int*& {}slot() {{ static int* p; return p; }}", "slot"),
+            ("int*&& {}moved() {{ return nullptr; }}", "moved"),
             ("{}~Client() {{ }}", "~Client"),
             ("bool {}operator==(const Client&) {{ return true; }}", "operator=="),
             ("Client& {}operator=(const Client&) {{ return *this; }}", "operator="),
@@ -212,6 +214,13 @@ class Combined : public Bases... {};
 
 class TestCppPhase2Captures:
     """Symbol-graph hardening (Phase 2): new tree-sitter captures."""
+
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        symbols = parser.parse_file(_file(), f"{returned} slot(int i);".encode()).symbols
+        assert [(s.name, s.kind) for s in symbols] == [("slot", "function")]
 
     def test_destructor_declaration_extracted(self, parser: ASTParser) -> None:
         """``~Foo();`` in a class body lands as a symbol named ``~Foo``."""
