@@ -401,7 +401,7 @@ repowise search "rate limit" --all              # workspace, fan-out
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. | `auto` |
+| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. A plain word with no symbol hits is answered from concept search. | `auto` |
 | `--limit` | Max results. | `5` |
 | `--all` | Every workspace repo, merged. | off |
 
