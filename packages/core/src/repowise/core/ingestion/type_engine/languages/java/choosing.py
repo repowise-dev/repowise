@@ -1,0 +1,294 @@
+"""Which method or constructor a Java call runs.
+
+The language's own steps: the methods that take the arguments as they are, then those
+that need a box, then those that take a list of any length; of the first that has any,
+the one whose parameters are the most specific. An argument whose type is not known
+never decides: where candidates differ there, the choice is refused.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from ...facts import REST
+from ...index import Index, MemberInfo
+from ...relate import FREE
+from ...types import Type, agrees, substitute
+from ...values import Deferred, Hit
+from .known import BOX, BOXING, OBJECT, VOID
+
+if TYPE_CHECKING:
+    from .frontend import Java
+    from .reading import JavaReader
+
+#: Expressions that may stand as a statement, so a lambda of one may give nothing.
+_STATEMENTS = frozenset({"call", "new", "inner", "assign", "seq", "update"})
+
+
+@dataclass(slots=True)
+class Candidate:
+    """A method that takes the arguments."""
+
+    hit: Hit
+    #: Per argument the type of the parameter it goes to, its own type parameters open.
+    formals: list[Type]
+    scores: list[int]
+
+    @property
+    def member(self) -> MemberInfo:
+        return self.hit.member
+
+
+class Shape(NamedTuple):
+    """What is known of a lambda or a method reference before it has a type."""
+
+    #: Whether its own types are written, so that what it gives says which is better.
+    exact: bool
+    gives: Type
+    #: Whether it gives a value; None where that is not known.
+    has_value: bool | None
+
+
+class Chooser:
+    def __init__(self, reader: JavaReader) -> None:
+        self._reader = reader
+        self._index: Index = reader.index
+        self._lang: Java = reader.lang
+
+    def choose(
+        self, hits: Sequence[Hit], args: Sequence[Any], targs: tuple[Type, ...] = ()
+    ) -> list[Candidate]:
+        """The method of *hits* that takes *args*, or the several it could be."""
+        self._reader.spend(len(hits))
+        own = self._not_overridden(hits) if len(hits) > 1 else hits
+        for step in (0, 1, 2):
+            fits = [
+                made for hit in own if (made := self._candidate(hit, args, targs, step)) is not None
+            ]
+            if fits:
+                return self._most_specific(fits, args) if len(fits) > 1 else fits
+        return []
+
+    def by_count(self, hits: Sequence[Hit], count: int) -> list[Hit]:
+        """Those of *hits* that take *count* arguments."""
+        return [
+            hit
+            for hit in (self._not_overridden(hits) if len(hits) > 1 else hits)
+            if len(hit.member.decl.params) == count
+            or (_takes_rest(hit) and count >= len(hit.member.decl.params) - 1)
+        ]
+
+    # -- Which of them count -----------------------------------------------
+
+    def _not_overridden(self, hits: Sequence[Hit]) -> list[Hit]:
+        """*hits* without a method that a nearer one overrides, those of classes first."""
+        ordered = sorted(
+            hits, key=lambda h: h.member.owner is not None and h.member.owner.kind == "interface"
+        )
+        kept: list[tuple[tuple[Any, ...] | None, Hit]] = []
+        for hit in ordered:
+            shape = self._erased_parameters(hit)
+            if shape is None or all(shape != other for other, _ in kept):
+                kept.append((shape, hit))
+        return [hit for _, hit in kept]
+
+    def _erased_parameters(self, hit: Hit) -> tuple[Any, ...] | None:
+        types = self.parameters(hit)
+        shape = tuple(self._erased(t) for t in types)
+        return None if None in shape else shape
+
+    def parameters(self, hit: Hit) -> list[Type]:
+        """What *hit* takes on its receiver."""
+        return [substitute(t, hit.bindings) for t in self._index.signature(hit.member).params]
+
+    def _erased(self, t: Type) -> Any:
+        """*t* as the running program knows it, None where that is not known."""
+        if t is None:
+            return None
+        if t[0] == "v":
+            bounds = self._index.bounds(t)
+            return self._erased(bounds[0]) if bounds and bounds[0] != t else self._erased(OBJECT)
+        if t[0] == "a":
+            inside = self._erased(t[1])
+            return ("a", inside) if inside is not None else None
+        return t[1].partition("|")[2] if t[0] == "c" else t[1] if t[0] == "x" else None
+
+    # -- Does it take the arguments ----------------------------------------
+
+    def _candidate(
+        self, hit: Hit, args: Sequence[Any], targs: tuple[Type, ...], step: int
+    ) -> Candidate | None:
+        rest = _takes_rest(hit)
+        count = len(hit.member.decl.params)
+        if step == 2 and not rest:
+            return None
+        if len(args) != count if step < 2 else len(args) < count - 1:
+            return None
+        formals = self.parameters(hit)
+        if targs and len(targs) == len(hit.member.params):
+            given = dict(zip(hit.member.params, targs, strict=True))
+            formals = [substitute(t, given) for t in formals]
+        if step == 2:
+            last = formals.pop()
+            inside = last[1] if last is not None and last[0] == "a" else None
+            formals += [inside] * (len(args) - count + 1)
+        scores: list[int] = []
+        for arg, formal in zip(args, formals, strict=True):
+            score = self.fits(arg, formal)
+            if score is None or (step == 0 and score >= BOXING):
+                return None
+            scores.append(score)
+        return Candidate(hit, formals, scores)
+
+    def fits(self, arg: Any, formal: Type) -> int | None:
+        """The score of passing *arg* as a *formal*."""
+        if not isinstance(arg, Deferred):
+            return self._lang.passes(self._reader.shallow(arg), formal, self._index)
+        if arg.expr[0] not in ("lambda", "ref"):
+            # A choice between open ones: each arm has to fit.
+            arms = (self._reader.argument(arm, arg.env) for arm in _arms(arg.expr))
+            scores = [self.fits(arm, formal) for arm in arms]
+            return None if None in scores else max((s for s in scores if s is not None), default=FREE)
+        if formal is None or formal[0] in ("x", "v"):
+            return FREE
+        function = self._lang.function(formal, self._index)
+        if function is None:
+            info = self._index.info(formal)
+            unread = info is not None and info.kind == "interface" and self._open(formal)
+            return FREE if unread else None
+        if arg.expr[0] == "ref":
+            return self._reference_fits(arg, function)
+        return self._lambda_fits(arg, function)
+
+    def _open(self, t: Type) -> bool:
+        return self._index.ancestors(t).unseen
+
+    def _lambda_fits(self, arg: Deferred, function: tuple[Any, ...]) -> int | None:
+        _, params, body, block, _, ends = arg.expr
+        if len(params) != len(function[1]):
+            return None
+        void = function[2] == VOID
+        if block:
+            if ends != "never" and (ends == "value") == void:
+                return None
+        elif void and (body is None or body[0] not in _STATEMENTS):
+            return None
+        shape = self.shape(arg, function)
+        if not shape.exact or ends == "never":
+            return 1
+        if void:
+            return 1
+        if shape.has_value is False:
+            return None
+        if shape.has_value is None or shape.gives is None:
+            return FREE
+        returns = function[2]
+        score = self._lang.passes(shape.gives, returns, self._index)
+        return None if score is None else 1
+
+    def _reference_fits(self, arg: Deferred, function: tuple[Any, ...]) -> int | None:
+        found = self._reader.referred(arg)
+        if found is None:
+            return FREE
+        count = len(function[1])
+        if not found.takes(count, self):
+            return None
+        shape = self.shape(arg, function)
+        if shape.exact and shape.has_value is False and function[2] != VOID:
+            return None
+        if shape.exact and function[2] != VOID and shape.gives is not None:
+            if self._lang.passes(shape.gives, function[2], self._index) is None:
+                return None
+        return 1
+
+    def shape(self, arg: Deferred, function: tuple[Any, ...]) -> Shape:
+        """What the lambda or the reference *arg* gives, read without a parameter's help."""
+        if arg.expr[0] == "ref":
+            return self._reader.reference_shape(arg, len(function[1]))
+        _, params, _, _, _, ends = arg.expr
+        if any(written is None for _, written in params):
+            return Shape(False, None, None)
+        gives, has_value = self._reader.trial(arg)
+        unknown = gives is None and has_value and ends is None
+        return Shape(True, gives, None if unknown else has_value)
+
+    # -- Which is better ---------------------------------------------------
+
+    def _most_specific(self, fits: list[Candidate], args: Sequence[Any]) -> list[Candidate]:
+        best = [
+            c for c in fits if not any(o is not c and self._beats(o, c, args) for o in fits)
+        ]
+        if not best:
+            return fits
+        if len(best) > 1 and all(self._alike(best[0], c) for c in best[1:]):
+            # They take the same: the one that has a body, else any of them.
+            real = [c for c in best if "abstract" not in c.member.decl.mods]
+            return (real or best)[:1]
+        return best
+
+    @staticmethod
+    def _alike(a: Candidate, b: Candidate) -> bool:
+        return a.formals == b.formals and None not in a.formals
+
+    def _beats(self, a: Candidate, b: Candidate, args: Sequence[Any]) -> bool:
+        """Whether *a* is surely the more specific of two that take the arguments."""
+        differs = False
+        for i, arg in enumerate(args):
+            p, q = self._bound(a, i), self._bound(b, i)
+            if p == q and p is not None:
+                continue
+            if a.scores[i] == FREE or p is None or q is None:
+                return False
+            if self._more_specific(p, q):
+                differs = differs or not self._more_specific(q, p)
+            elif not isinstance(arg, Deferred) or not self._better_function(p, q, arg):
+                return False
+            else:
+                differs = True
+        if differs:
+            return True
+        one, two = a.member.decl, b.member.decl
+        if len(args) and bool(one.tparams) != bool(two.tparams):
+            return not one.tparams
+        # With an open list the one that writes more parameters in front of it.
+        return len(one.params) > len(two.params)
+
+    def _bound(self, c: Candidate, i: int) -> Type:
+        """The parameter's type, one of its own type parameters read as its bound."""
+        t = c.formals[i]
+        if t is not None and t[0] == "v" and t[1] == c.member.id:
+            bounds = self._index.bounds(t)
+            return bounds[0] if bounds else OBJECT
+        return t
+
+    def _more_specific(self, p: Type, q: Type) -> bool:
+        score = self._lang.passes(p, q, self._index)
+        return score is not None and score != FREE and score < BOXING
+
+    def _better_function(self, p: Type, q: Type, arg: Deferred) -> bool:
+        """Whether the functional interface *p* is the better one for *arg*."""
+        f, g = self._lang.function(p, self._index), self._lang.function(q, self._index)
+        if f is None or g is None or arg.expr[0] not in ("lambda", "ref"):
+            return False
+        shape = self.shape(arg, f)
+        if not shape.exact or not all(map(agrees, f[1], g[1])):
+            return False
+        if VOID in (f[2], g[2]):
+            return bool(g[2] == VOID)
+        if (f[2] in BOX) != (g[2] in BOX):
+            return shape.gives is not None and (shape.gives in BOX) == (f[2] in BOX)
+        return self._more_specific(f[2], g[2])
+
+
+def _takes_rest(hit: Hit) -> bool:
+    params = hit.member.decl.params
+    return bool(params) and params[-1].mode == REST
+
+
+def _arms(expr: Any) -> Iterator[Any]:
+    if expr[0] == "choice":
+        yield from expr[2]
+    else:
+        yield expr

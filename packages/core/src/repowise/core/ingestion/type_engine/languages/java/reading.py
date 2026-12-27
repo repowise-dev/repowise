@@ -1,0 +1,770 @@
+"""Reads one Java body: what each called name runs, and the types that says so.
+
+A call is read in two steps. :meth:`JavaReader._select` finds its method from the
+arguments, which is all an overload is chosen by. :meth:`JavaReader._finish` works out
+the type parameters, for which the place of the call may be needed (``List<A> l =
+new ArrayList<>()``), and reads the lambdas with what they are given then.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
+
+from ...evaluate import OUTSIDE, Answer
+from ...index import Index, MemberInfo, TypeInfo
+from ...relate import Bindings, Relations
+from ...types import NO_IMPORT, NULL, Type, erase, parameters_in, substitute
+from ...values import Deferred, Hit, Namespace, TypeName, Value
+from ...walk import Env, Walker, _Function
+from .choosing import Candidate, Chooser, Shape
+from .known import BOOLEAN, BOX, CLASS, OBJECT, STRING, UNBOX, VOID, WIDER, boxed, library
+from .names import nested, outermost
+
+if TYPE_CHECKING:
+    from .frontend import Java
+
+_INT = library("int")
+_COMPARES = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+_SHIFTS = frozenset({"<<", ">>", ">>>"})
+#: Expressions whose type comes from the place they stand in.
+_OPEN = frozenset({"lambda", "ref"})
+
+
+@dataclass(slots=True)
+class Selected:
+    """A call whose method is chosen."""
+
+    candidates: list[Candidate]
+    args: list[Any]
+    targs: tuple[Type, ...] = ()
+    #: The type an ``new X<>(..)`` makes, its type parameters open.
+    made: Type = None
+    #: What the call gives when no method of it is known.
+    known: Type = None
+
+
+@dataclass(slots=True)
+class Pending:
+    """An argument that is a call whose type the parameter may still settle."""
+
+    call: Selected
+    #: Its type as far as the call alone says it.
+    type: Type
+
+
+class Referred:
+    """The methods that ``target::name`` can mean."""
+
+    def __init__(self, hits: Sequence[Hit], by_type: bool, on: Type, made: Type) -> None:
+        self.hits = hits
+        #: Whether the target is a type, so that the first argument may be the receiver.
+        self.by_type = by_type
+        self.on = on
+        #: What ``X::new`` makes.
+        self.made = made
+
+    def takes(self, count: int, chooser: Chooser) -> bool:
+        if self.made is not None and not self.hits:
+            return count == 0
+        if chooser.by_count(self.hits, count):
+            return True
+        return self.by_type and count > 0 and bool(chooser.by_count(self.hits, count - 1))
+
+
+class JavaRelations(Relations):
+    """Inference where two arguments of one type parameter meet in what both are."""
+
+    def unify(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
+        if p is not None and p[0] == "v" and p[1] == owner and a is not None and a != NULL:
+            before = bound.get(p)
+            bound[p] = a if before is None else self.lang.joined((before, a), self.index)
+            return
+        super().unify(p, a, owner, bound)
+
+
+class JavaReader(Walker):
+    def __init__(self, index: Index, member: MemberInfo, lang: Java) -> None:
+        super().__init__(index, member)
+        self.lang: Java = lang
+        #: What the arms of each ``switch`` around give.
+        self._arms: list[tuple[list[Type], Type]] = []
+
+    @cached_property
+    def relations(self) -> Relations:
+        return JavaRelations(self.index, frozenset())
+
+    @cached_property
+    def _chooser(self) -> Chooser:
+        return Chooser(self)
+
+    def _joined(self, arms: list[Type], wanted: Type = None) -> Type:
+        numbers = [UNBOX.get(t, t) for t in arms]
+        if any(t in WIDER for t in arms) and all(t in WIDER for t in numbers):
+            held = numbers[0]
+            for t in numbers[1:]:
+                held = _wider(held, t)
+            return held
+        return self.lang.joined(arms, self.index) or wanted
+
+    # -- Names ---------------------------------------------------------------
+
+    def _read_name(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        name = expr[1]
+        found, value = self._variable(name, env)
+        if found:
+            return value
+        held, _ = self.lang.names.static_members(name, env.at, self.index)
+        for t in held:
+            for hit in self.index.members(t, name).hits:
+                if hit.member.is_value:
+                    return self.index.value_of(hit)
+        t = self.lang.names.type(name, (), env.at, self.index)
+        if t is None or (t[0] == "x" and t[1].startswith(NO_IMPORT)):
+            package = name[:1].islower() or self.lang.names.is_package(name, self.index)
+            return Namespace(name) if package else None
+        return TypeName(t)
+
+    def _variable(self, name: str, env: Env) -> tuple[bool, Value]:
+        """The variable or field *name*, scope by scope: a field of a class inside a body
+        comes before a variable of the code around the class."""
+        at: Env | None = env
+        while at is not None:
+            if name in at.names:
+                return True, at.names[name]
+            up = at.up
+            if up is None or up.at.owner is not at.at.owner:
+                owner, stop = at.at.owner, up.at.owner if up is not None else None
+                while owner is not None and owner is not stop:
+                    for hit in self.index.members(self.index.instance(owner), name).hits:
+                        if hit.member.is_value:
+                            return True, self.index.value_of(hit)
+                    owner = owner.outer
+            at = up
+        return False, None
+
+    def _read_member(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        _, on, name, _, _ = expr
+        receiver = self.read(on, env)
+        if isinstance(receiver, Namespace):
+            full = f"{receiver.path}.{name}"
+            info = self.lang.names.of_full_name(full, env.at.path, self.index)
+            if info is not None:
+                return TypeName(self.lang.type_named(("n", full, (), None), env.at, self.index))
+            return TypeName(("x", full, ())) if name[:1].isupper() else Namespace(full)
+        t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
+        if t is None:
+            return None
+        if t[0] == "a":
+            return _INT if name == "length" else None
+        for hit in self.index.members(t, name).hits:
+            if hit.member.is_value:
+                return self.index.value_of(hit)
+        if isinstance(receiver, TypeName):
+            info = self.index.info(t)
+            if info is not None:
+                inner = self.lang.names.inherited(info, name, self.index)
+                return TypeName(self.index.instance(inner)) if inner is not None else None
+            if t[0] == "x" and name[:1].isupper() and not name.isupper():
+                return TypeName(("x", f"{t[1]}.{name}", ()))
+        return None
+
+    def type_of(self, value: Value) -> Type:
+        if isinstance(value, Pending):
+            return value.type
+        return value if value is None or isinstance(value, tuple) else None
+
+    def _read_this(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        owner = env.at.owner
+        if expr[1] is None:
+            return self.index.instance(owner) if owner is not None else None
+        t = self.index.resolve(expr[1], env.at)
+        while owner is not None:
+            if t is not None and t[1] == owner.key:
+                return self.index.instance(owner)
+            owner = owner.outer
+        return None
+
+    def _read_base(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        owner = env.at.owner
+        if owner is None:
+            return None
+        if expr[1] is None:
+            return self._superclass(owner)
+        t = self.index.resolve(expr[1], env.at)
+        info = self.index.info(t)
+        if info is None or t is None:
+            return t
+        if info.kind != "interface":
+            return self._superclass(info)
+        # ``A.super.m()``: the one of the class's own interfaces.
+        return next((b for b in self.index.bases(owner) if b and b[1] == t[1]), t)
+
+    def _superclass(self, info: TypeInfo) -> Type:
+        """What the class derives from: written first, unless it is an interface that a
+        class without a name is made of."""
+        bases = self.index.bases(info)
+        above = self.index.info(bases[0]) if bases else None
+        if above is not None and above.kind == "interface":
+            return OBJECT
+        return bases[0] if bases else OBJECT
+
+    def _base_class(self, env: Any) -> Type:
+        return self._superclass(env.at.owner) if env.at.owner is not None else None
+
+    # -- Operators -----------------------------------------------------------
+
+    def _read_ops(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        held = self.value(expr[1], env)
+        for op, written in expr[2]:
+            other = self.value(written, env)
+            held = _operated(op, held, other)
+        return held
+
+    def _read_unary(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        t = self.value(expr[2], env)
+        if expr[1] == "!":
+            return BOOLEAN
+        t = UNBOX.get(t, t)
+        return _wider(t, _INT) if t in WIDER else None
+
+    def _read_update(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        return self.value(expr[1], env)
+
+    def _read_array(self, expr: Any, env: Env, wanted: Type) -> Value:
+        t = self.index.resolve(expr[1], env.at) if expr[1] is not None else wanted
+        elem = t[1] if t is not None and t[0] == "a" else None
+        for value in expr[2]:
+            self.given(value, env, elem)
+        return t
+
+    def _read_lambda(self, expr: Any, env: Env, wanted: Type) -> Value:
+        value = Deferred(expr, env)
+        self._open_lambda(value, self.lang.function(wanted, self.index))
+        return wanted if wanted is not None else value
+
+    def _open_lambda(self, value: Deferred, function: Any) -> tuple[Type, bool]:
+        """Reads the lambda *value* as the *function* it stands for: what it gives."""
+        count = len(value.expr[1])
+        if function is None or len(function[1]) != count:
+            return self.lambda_result(value, (None,) * count, None)
+        return self.lambda_result(value, function[1], function[2])
+
+    # -- Statements ----------------------------------------------------------
+
+    def _read_switch(self, expr: Any, env: Env, wanted: Type) -> Value:
+        t = self.value(expr[1], env)
+        gives: list[Type] = []
+        self._arms.append((gives, wanted))
+        # The groups of an old ``switch`` share their variables.
+        inner = env.inner()
+        for patterns, guards, body in expr[2]:
+            for pattern in patterns:
+                self.match(pattern, t, inner)
+            self.read_all(guards, inner)
+            self.read(body, inner)
+        self._arms.pop()
+        return self._joined(gives, wanted) if gives else wanted
+
+    def _read_yield(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        if self._arms:
+            gives, wanted = self._arms[-1]
+            gives.append(self.given(expr[1], env, wanted))
+        else:
+            self.read(expr[1], env)
+        return None
+
+    def _read_local(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        """The bodies of a class that stands in this one."""
+        _, name, _, parts = expr
+        owner = env.at.owner
+        info = nested(owner, name) if owner is not None else None
+        if not self._recording or info is None:
+            return None
+        for held, nth, root in parts:
+            member = self.index.own(info, held)[nth]
+            signature = self.index.signature(member)
+            inner = Env(member.place, _Function(signature.ret, env.function.trail), env)
+            self._bind_parameters(inner, member, signature.params)
+            self.read(root, inner)
+        return None
+
+    # -- Calls ---------------------------------------------------------------
+
+    def _read_call(self, expr: Any, env: Env, wanted: Type) -> Value:
+        return self._finish(self._select(expr, env), wanted)
+
+    def _select(self, expr: Any, env: Env) -> Selected:
+        _, callee, written = expr
+        _, *on, name, targs, site = callee
+        if on:
+            hits, answer, known = self._on(self.read(on[0], env), name, env)
+        else:
+            hits, answer = self._bare(name, env)
+            known = None
+        args = [self.argument(value, env) for _, _, value in written]
+        given = self._targs(targs, env)
+        return self._chosen(hits, args, given, site, answer, known)
+
+    def _chosen(
+        self,
+        hits: Sequence[Hit],
+        args: list[Any],
+        targs: tuple[Type, ...],
+        site: int | None,
+        answer: Answer,
+        known: Type = None,
+    ) -> Selected:
+        """The call of one of *hits*. *answer*: what it is if none of them takes *args*."""
+        candidates = self._chooser.choose(hits, args, targs) if hits else []
+        if candidates:
+            self._answer_hits(site, [c.member for c in candidates])
+        elif hits and answer != OUTSIDE:
+            self.answer(site, Answer(unknown="overload", candidates=_symbols(hits)))
+        else:
+            self.answer(site, answer)
+        return Selected(candidates, args, targs, known=known)
+
+    def _answer_hits(self, site: int | None, members: Sequence[MemberInfo]) -> None:
+        if all(m.library or "implied" in m.decl.mods for m in members):
+            return self.answer(site, OUTSIDE)
+        self._answer_members(site, members)
+
+    def _on(self, receiver: Value, name: str, env: Env) -> tuple[Sequence[Hit], Answer, Type]:
+        """The methods *name* of a value or a type, what a call of none of them is, and
+        what it gives where the language says that."""
+        universal = self.lang.is_universal(name)
+        lost = Answer(unknown="receiver")
+        t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
+        if t is None:
+            return (), OUTSIDE if universal else lost, None
+        if t[0] == "x" or t in BOX:
+            return (), OUTSIDE, None
+        if t[0] == "a":
+            return (), OUTSIDE, t if name == "clone" else None
+        hits, unseen = self._methods(t, name, env)
+        if not hits and name == "getClass":
+            return (), OUTSIDE, ("c", CLASS, (t,))
+        if not hits and universal:
+            hits, _ = self._methods(OBJECT, name, env)
+        return hits, OUTSIDE if unseen or universal else Answer(unknown="member"), None
+
+    def _methods(self, t: Type, name: str, env: Env) -> tuple[Sequence[Hit], bool]:
+        """The methods *name* of *t* that code at *env* may call, and whether it may
+        have others, in a type nobody read."""
+        found = self.index.members(t, name)
+        hits = [h for h in found.hits if h.member.is_function and self._reaches(h.member, env)]
+        chain = self.index.ancestors(t).chain
+        unseen = any(a.type is not None and a.type[0] == "x" for a in chain)
+        return hits, unseen or any(
+            a.info is not None and a.info.library and a.type != OBJECT for a in chain
+        )
+
+    @staticmethod
+    def _reaches(member: MemberInfo, env: Env) -> bool:
+        """Whether the code at *env* may name *member*."""
+        mods, owner, at = member.decl.mods, member.owner, env.at.owner
+        if owner is None or at is None or member.library or "public" in mods:
+            return True
+        if "private" in mods:
+            return outermost(owner) is outermost(at)
+        # A method an annotation processor adds says nothing of who may call it.
+        package = "protected" not in mods and member.decl.body is not None
+        return not package or owner.space == at.space
+
+    def _bare(self, name: str, env: Env) -> tuple[Sequence[Hit], Answer]:
+        """The methods a plain ``name(..)`` can mean: those of the innermost type around
+        that has any, then those a static import gives."""
+        owner, unread = env.at.owner, False
+        while owner is not None:
+            hits, unseen = self._methods(self.index.instance(owner), name, env)
+            if hits:
+                return hits, OUTSIDE if unseen else Answer(unknown="overload")
+            unread = unread or unseen
+            owner = owner.outer
+        held, outside = self.lang.names.static_members(name, env.at, self.index)
+        hits = [
+            h
+            for t in held
+            for h in self.index.members(t, name).hits
+            if h.member.is_function and h.member.static is not False
+        ]
+        outside = outside or unread or self.lang.is_universal(name)
+        return hits, OUTSIDE if outside else Answer(unknown="name")
+
+    # -- Arguments -----------------------------------------------------------
+
+    def argument(self, expr: Any, env: Any) -> Any:
+        if expr is None:
+            return None
+        form = expr[0]
+        if form in _OPEN or (form == "choice" and any(a and a[0] in _OPEN for a in expr[2])):
+            return Deferred(expr, env)
+        if form in ("call", "new", "inner"):
+            call = self._select(expr, env) if form == "call" else self._make(expr, env)
+            t = self._alone(call)
+            return Pending(call, t)
+        return self.type_of(self.read(expr, env))
+
+    def shallow(self, arg: Any) -> Type:
+        """The type of an argument as far as it says it itself."""
+        return arg.type if isinstance(arg, Pending) else arg
+
+    def _alone(self, call: Selected) -> Type:
+        """What *call* gives, without its lambdas and the place it stands in."""
+        if call.made is not None:
+            return self._closed(call.made, call)
+        if call.known is not None:
+            return call.known
+        given = {self._returned(call, c, self._bound_by_values(call, c)) for c in call.candidates}
+        return given.pop() if len(given) == 1 else None
+
+    # -- What a call gives -----------------------------------------------------
+
+    def _finish(self, call: Selected, wanted: Type) -> Type:
+        """The type of *call* where a *wanted* is asked for, its open arguments read."""
+        if len(call.candidates) == 1:
+            given = self._inferred(call, call.candidates[0], wanted)
+            return given if call.made is not None or call.known is None else call.known
+        for i, arg in enumerate(call.args):
+            asked = {c.formals[i] for c in call.candidates}
+            self._settled(arg, asked.pop() if len(asked) == 1 else None)
+        if call.made is not None:
+            bound: Bindings = {}
+            self._from_wanted(call.made, wanted, bound)
+            return self._closed(substitute(call.made, bound), call)
+        return self._alone(call)
+
+    def _owners(self, call: Selected, c: Candidate) -> tuple[str, ...]:
+        """Whose type parameters *call* leaves open."""
+        owners = (c.member.id,) if c.member.params and not call.targs else ()
+        made = c.member.owner.key if call.made is not None and c.member.owner else None
+        return (*owners, made) if made is not None else owners
+
+    def _bound_by_values(self, call: Selected, c: Candidate) -> Bindings:
+        bound: Bindings = {}
+        for owner in self._owners(call, c):
+            for formal, arg in zip(c.formals, call.args, strict=True):
+                if not isinstance(arg, Deferred):
+                    self.relations.unify(formal, boxed(self.shallow(arg)), owner, bound)
+        return bound
+
+    def _inferred(self, call: Selected, c: Candidate, wanted: Type) -> Type:
+        owners = self._owners(call, c)
+        bound = self._bound_by_values(call, c)
+        hint: Bindings = {}
+        ret = call.made if call.made is not None else self._written_return(call, c)
+        if owners and wanted is not None:
+            self._from_wanted(ret, wanted, hint)
+        open_ = [i for i, arg in enumerate(call.args) if isinstance(arg, (Deferred, Pending))]
+
+        def unsettled(i: int) -> int:
+            function = self.lang.function(c.formals[i], self.index)
+            inputs = function[1] if function is not None else (c.formals[i],)
+            return sum(p not in bound and p not in hint for t in inputs for p in parameters_in(t))
+
+        # One whose inputs are known says most about the others.
+        for i in sorted(open_, key=unsettled) if owners else open_:
+            formal = c.formals[i]
+            asked = substitute(formal, {**hint, **bound})
+            for owner in owners:
+                asked = erase(asked, owner)
+            self._settled(call.args[i], asked, formal, owners, bound)
+        return self._closed(substitute(ret, {**hint, **bound}), call, owners)
+
+    def _closed(self, t: Type, call: Selected, owners: Sequence[str] = ()) -> Type:
+        info = self.index.info(call.made)
+        for owner in (*owners, *((info.key,) if info is not None else ())):
+            t = erase(t, owner)
+        return t
+
+    def _written_return(self, call: Selected, c: Candidate) -> Type:
+        ret = substitute(self.index.signature(c.member).ret, c.hit.bindings)
+        return substitute(ret, dict(zip(c.member.params, call.targs, strict=False)))
+
+    def _returned(self, call: Selected, c: Candidate, bound: Bindings) -> Type:
+        t = substitute(self._written_return(call, c), bound)
+        for owner in self._owners(call, c):
+            t = erase(t, owner)
+        return t
+
+    def _from_wanted(self, ret: Type, wanted: Type, bound: Bindings) -> None:
+        """Binds the type parameters open in *ret* by the type its place asks for."""
+        wanted = boxed(wanted)
+        if ret is None or wanted is None:
+            return
+        if ret[0] == "v":
+            bound[ret] = wanted
+            return
+        if ret[0] == "a" and wanted[0] == "a":
+            return self._from_wanted(ret[1], wanted[1], bound)
+        seen = self.index.as_ancestor(ret, wanted[1]) if wanted[0] == "c" else None
+        if seen is None or seen[0] is None:
+            return
+        for part, asked in zip(seen[0][2], wanted[2], strict=False):
+            if asked is not None:
+                self._from_wanted(part, asked, bound)
+
+    def _settled(
+        self,
+        arg: Any,
+        asked: Type,
+        formal: Type = None,
+        owners: Sequence[str] = (),
+        bound: Bindings | None = None,
+    ) -> None:
+        """Reads the open argument *arg* where an *asked* is wanted, and binds by what it
+        gives the type parameters of *owners* that *formal* has."""
+        if isinstance(arg, Pending):
+            t = self._finish(arg.call, asked)
+            for owner in owners:
+                self.relations.unify(formal, boxed(t), owner, bound if bound is not None else {})
+            return
+        if not isinstance(arg, Deferred):
+            return
+        if arg.expr[0] == "choice":
+            self.read(arg.expr[1], arg.env)
+            for arm in arg.expr[2]:
+                self._settled(self.argument(arm, arg.env), asked, formal, owners, bound)
+            return
+        function = self.lang.function(asked, self.index)
+        written = self.lang.function(formal, self.index) if owners else None
+        if arg.expr[0] == "ref":
+            takes, gives = self._refer(arg, function)
+        else:
+            takes = tuple(self.index.resolve(t, arg.env.at) for _, t in arg.expr[1])
+            gives, _ = self._open_lambda(arg, function)
+        if written is None or bound is None:
+            return
+        for owner in owners:
+            for part, t in zip(written[1], takes, strict=False):
+                if part not in bound:
+                    self.relations.unify(part, boxed(t), owner, bound)
+            if gives != VOID:
+                self.relations.unify(written[2], boxed(gives), owner, bound)
+
+    # -- Lambdas and references ------------------------------------------------
+
+    def trial(self, arg: Deferred) -> tuple[Type, bool]:
+        """What the lambda *arg*, which writes its own types, gives."""
+        recording, self._recording = self._recording, False
+        try:
+            return self.lambda_result(arg, (None,) * len(arg.expr[1]), None)
+        finally:
+            self._recording = recording
+
+    def referred(self, arg: Deferred) -> Referred | None:
+        """The methods the reference *arg* can mean, None where that is not known."""
+        _, target, name, _, _ = arg.expr
+        recording, self._recording = self._recording, False
+        try:
+            receiver = self.read(target, arg.env)
+        finally:
+            self._recording = recording
+        by_type = isinstance(receiver, TypeName)
+        t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
+        if t is None:
+            return None
+        if name == "new":
+            info = self.index.info(t)
+            if t[0] == "a":
+                return None
+            return Referred(self._made_by(t, arg.env), False, t, t) if info is not None else None
+        if t[0] in ("x", "a"):
+            return None
+        hits, _ = self._methods(t, name, arg.env)
+        if not hits and self.lang.is_universal(name):
+            hits, _ = self._methods(OBJECT, name, arg.env)
+        return Referred(hits, by_type, t, None) if hits else None
+
+    def reference_shape(self, arg: Deferred, _count: int) -> Shape:
+        found = self.referred(arg)
+        if found is None or len(found.hits) != 1:
+            return Shape(False, None, None)
+        (hit,) = found.hits
+        if hit.member.params or any(p.mode for p in hit.member.decl.params):
+            return Shape(False, None, None)
+        if found.made is not None:
+            return Shape(True, found.made, True)
+        gives = self.index.value_of(hit)
+        return Shape(True, gives, None if gives is None else gives != VOID)
+
+    def _refer(self, arg: Deferred, function: Any) -> tuple[tuple[Type, ...], Type]:
+        """Answers the reference *arg* that stands for *function*: what it takes and
+        gives, as far as that is known."""
+        _, target, name, written, site = arg.expr
+        self.read(target, arg.env)
+        found = self.referred(arg)
+        if found is None:
+            return (), self._refer_unread(arg)
+        inputs = function[1] if function is not None else None
+        hits = found.hits
+        if found.made is not None and not hits:
+            info = self.index.info(found.made)
+            if info is not None:
+                self._answer_type(site, info)
+            return (), found.made
+        targs = self._targs(written, arg.env)
+        if inputs is None:
+            candidates = [Candidate(hit, [], []) for hit in hits] if len(hits) == 1 else []
+        else:
+            candidates = self._chooser.choose(hits, inputs, targs)
+            if found.by_type and inputs:
+                on_first = self._chooser.choose(hits, inputs[1:], targs)
+                candidates = _of_either(candidates, on_first)
+        if not candidates:
+            self.answer(site, Answer(unknown="overload", candidates=_symbols(hits)))
+            return (), None
+        self._answer_hits(site, [c.member for c in candidates])
+        if len(candidates) > 1:
+            return (), found.made
+        (one,) = candidates
+        takes = tuple(self._chooser.parameters(one.hit))
+        if found.by_type and one.member.static is False:
+            takes = (found.on, *takes)
+        call = Selected([one], list(one.formals and inputs or ()), targs, made=found.made)
+        if found.made is not None and not self._is_raw(target):
+            return takes, found.made
+        if inputs is None or not one.formals:
+            gives = self.index.value_of(one.hit) if found.made is None else found.made
+            return takes, erase(gives, one.member.id)
+        call.args = list(inputs[len(inputs) - len(one.formals) :])
+        return takes, self._returned(call, one, self._bound_by_values(call, one))
+
+    def _refer_unread(self, arg: Deferred) -> Type:
+        _, target, name, _, site = arg.expr
+        receiver = self.read(target, arg.env)
+        t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
+        if name == "new":
+            self.answer(site, OUTSIDE if t is not None else Answer(unknown="name"))
+            return t
+        _, answer, _ = self._on(receiver, name, arg.env)
+        self.answer(site, answer)
+        return None
+
+    @staticmethod
+    def _is_raw(target: Any) -> bool:
+        return bool(target[0] == "type" and target[1][0] == "n" and not target[1][2])
+
+    def _read_ref(self, expr: Any, env: Env, wanted: Type) -> Value:
+        value = Deferred(expr, env)
+        self._refer(value, self.lang.function(wanted, self.index))
+        return wanted if wanted is not None else value
+
+    # -- Construction --------------------------------------------------------
+
+    def _made_by(self, t: Type, env: Env) -> list[Hit]:
+        """The constructors of the class *t*."""
+        info = self.index.info(t)
+        if info is None or t is None:
+            return []
+        fixed = self.index.bindings(info, t)
+        held = self.lang.constructors(info, self.index)
+        return [Hit(m, fixed, 0) for m in held if self._reaches(m, env)]
+
+    def _make(self, expr: Any, env: Env) -> Selected:
+        """The construction *expr*, its constructor chosen."""
+        if expr[0] == "inner":
+            _, outer, name, written, given, _, site = expr
+            around = self.type_of(self.read(outer, env))
+            info = self.index.info(around)
+            inner = self.lang.names.inherited(info, name, self.index) if info else None
+            ref = ("n", name, written, None)
+            t = self._instance_in(around, inner, ref, env) if inner is not None else None
+        else:
+            _, ref, given, _, site = expr
+            t = self.index.resolve(ref, env.at)
+        args = [self.argument(value, env) for _, _, value in given]
+        diamond = ref is not None and ref[0] == "n" and ref[2] == (("infer",),)
+        call = self._constructed(t, args, env, site, diamond=diamond)
+        call.known = t
+        return call
+
+    def _instance_in(self, around: Type, inner: TypeInfo, ref: Any, env: Env) -> Type:
+        targs = self._targs(ref[2], env)
+        count = len(self.index.parameters(inner))
+        held = around[2] if around is not None and len(around[2]) + len(targs) == count else None
+        return ("c", inner.key, held + targs if held is not None else (None,) * count)
+
+    def _constructed(
+        self, t: Type, args: list[Any], env: Env, site: int | None, *, diamond: bool = False
+    ) -> Selected:
+        info = self.index.info(t)
+        if info is None or t is None:
+            outside = t is not None and t[0] == "x"
+            self.answer(site, OUTSIDE if outside else Answer(unknown="name"))
+            return Selected([], args, known=t)
+        made = self.index.instance(info) if diamond and info.params else None
+        hits = self._made_by(made or t, env)
+        if not hits:
+            # The one the compiler adds: the type stands for it.
+            self._answer_type(site, info)
+            return Selected([], args, made=made, known=t)
+        call = self._chosen(hits, args, (), site, Answer(unknown="overload"))
+        call.made = made
+        return call
+
+    def _answer_type(self, site: int | None, info: TypeInfo) -> None:
+        if info.library:
+            return self.answer(site, OUTSIDE)
+        self._answer_symbols(site, (info.symbol_id,))
+
+    def _read_new(self, expr: Any, env: Env, wanted: Type) -> Value:
+        call = self._make(expr, env)
+        given = self._finish(call, wanted)
+        self.read(expr[-2], env)
+        return given if call.made is not None else call.known
+
+    _read_inner = _read_new
+
+    def _read_construct(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        _, which, written, site = expr
+        owner = env.at.owner
+        if owner is None:
+            return None
+        t = self.index.instance(owner) if which == "this" else self._superclass(owner)
+        args = [self.argument(value, env) for _, _, value in written]
+        self._finish(self._constructed(t, args, env, site), None)
+        return None
+
+
+def _of_either(first: list[Candidate], on_first: list[Candidate]) -> list[Candidate]:
+    """What ``X::m`` runs: a static method with all the arguments, or one of the first
+    argument with the rest."""
+    static = [c for c in first if c.member.static is not False]
+    bound = [c for c in on_first if c.member.static is not True]
+    return static if not bound else bound if not static else [*static, *bound]
+
+
+def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
+    held = (h.member.decl.symbol_id for h in hits if not h.member.library)
+    return tuple(dict.fromkeys(s for s in held if s is not None))
+
+
+def _wider(a: Type, b: Type) -> Type:
+    """The type that an operation on two numbers is done in."""
+    if a is None or b is None:
+        return None
+    if a == b:
+        return a
+    if b in WIDER[a]:
+        return b
+    return a if a in WIDER[b] else _INT
+
+
+def _operated(op: str, left: Type, right: Type) -> Type:
+    if op in _COMPARES:
+        return BOOLEAN
+    if op == "+" and STRING in (left, right):
+        return STRING
+    a, b = UNBOX.get(left, left), UNBOX.get(right, right)
+    if a == BOOLEAN or b == BOOLEAN:
+        return BOOLEAN
+    if a is None or a not in WIDER:
+        return None
+    a = _wider(a, _INT)
+    if op in _SHIFTS:
+        return a
+    return _wider(a, b) if b in WIDER else None

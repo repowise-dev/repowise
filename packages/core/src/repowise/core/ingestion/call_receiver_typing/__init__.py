@@ -78,6 +78,7 @@ from .csharp import CSharpTypeVisibility
 from .gdscript import GDScriptTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
+from .java_types import JavaTypes
 from .kotlin import KotlinTypes
 from .php import PhpTypes
 from .python import PythonTypes
@@ -253,6 +254,7 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
 class ReceiverTypingMixin(
     CSharpTypeVisibility,
     JavaTypeVisibility,
+    JavaTypes,
     PythonTypes,
     GDScriptTypes,
     PhpTypes,

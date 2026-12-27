@@ -289,16 +289,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
         member_fallback=_TYPED_RECEIVER,
     ),
-    # A Java member call never reaches the bare-name tiers: measured on jsoup
-    # and gson, they bound such calls at 0.38 site precision.
-    "java": _LanguageCallStrategies(
-        free=("_resolve_java_same_package_unique",),
-        member=("_resolve_java_member_type_call", "_resolve_jvm_receiver_same_package"),
-        member_fallback=_TYPED_RECEIVER,
-        member_bare_fallback=False,
-        inherited_typed_receiver=True,
-        inherited_fields=True,
-    ),
+    "java": _LanguageCallStrategies(engine="_java_engine"),
     "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),
     "csharp": _LanguageCallStrategies(
         inherited_fields=True,
