@@ -567,6 +567,8 @@ def test_single_segment_java_wildcard_import_is_parsed_and_recorded(tmp_path: Pa
         "import shop.*;\n"
         "import shop.cart.*;\n"
         "import static util.Text.*;\n"
+        "import spaced. *;\n"
+        "import noted.* /* why */;\n"
         "class M {}\n"
     )
     rows = _rows(_build(tmp_path, {"src/app/M.java": src}), "src/app/M.java")
@@ -574,4 +576,6 @@ def test_single_segment_java_wildcard_import_is_parsed_and_recorded(tmp_path: Pa
         (2, "import", "shop", "", "wildcard"),
         (3, "import", "shop.cart", "", "wildcard"),
         (4, "import", "util.Text", "", "wildcard"),
+        (5, "import", "spaced", "", "wildcard"),
+        (6, "import", "noted", "", "wildcard"),
     } <= rows
