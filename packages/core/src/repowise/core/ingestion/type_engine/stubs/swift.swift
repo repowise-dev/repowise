@@ -54,7 +54,7 @@ public struct Bool: Hashable, CustomStringConvertible, ExpressibleByBooleanLiter
   public static func random() -> Bool {}
 }
 
-public enum Optional<Wrapped>: ExpressibleByNilLiteral {
+public enum Optional<Wrapped>: ExpressibleByNilLiteral, Hashable, Codable {
   case none
   case some(Wrapped)
   public init(_ some: Wrapped)
@@ -336,7 +336,7 @@ public struct Repeated<Element>: RandomAccessCollection { public typealias Index
 public struct CollectionOfOne<Element>: RandomAccessCollection { public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = Slice<CollectionOfOne<Element>>; public init(_ element: Element) }
 public struct EmptyCollection<Element>: RandomAccessCollection { public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = EmptyCollection<Element>; public init() }
 
-public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral, CustomStringConvertible {
+public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral, CustomStringConvertible, Hashable, Codable {
   public typealias Index = Int
   public typealias Indices = Range<Int>
   public typealias SubSequence = ArraySlice<Element>
@@ -352,7 +352,7 @@ public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeRe
   public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) -> R {}
   public mutating func withUnsafeMutableBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) -> R {}
 }
-public struct ArraySlice<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral {
+public struct ArraySlice<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral, Hashable, Codable {
   public typealias Index = Int
   public typealias Indices = Range<Int>
   public typealias SubSequence = ArraySlice<Element>
@@ -360,7 +360,7 @@ public struct ArraySlice<Element>: RandomAccessCollection, MutableCollection, Ra
   public typealias ArrayLiteralElement = Element
   public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
 }
-public struct ContiguousArray<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral {
+public struct ContiguousArray<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral, Hashable, Codable {
   public typealias Index = Int
   public typealias Indices = Range<Int>
   public typealias SubSequence = ArraySlice<Element>
@@ -401,7 +401,7 @@ public protocol SetAlgebra: Equatable, ExpressibleByArrayLiteral {
   func isDisjoint(with other: Self) -> Bool
 }
 extension OptionSet { public typealias Element = Self }
-public struct Set<Element>: Collection, Hashable, ExpressibleByArrayLiteral {
+public struct Set<Element>: Collection, SetAlgebra, Hashable, Codable, ExpressibleByArrayLiteral {
   public struct Index: Comparable {}
   public typealias SubSequence = Slice<Set<Element>>
   public typealias Iterator = IndexingIterator<Set<Element>>
@@ -429,7 +429,7 @@ public struct Set<Element>: Collection, Hashable, ExpressibleByArrayLiteral {
   public func isSuperset<S: Sequence>(of possibleSubset: S) -> Bool {}
   public func isDisjoint<S: Sequence>(with other: S) -> Bool {}
 }
-public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral {
+public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral, Hashable, Codable {
   public typealias Element = (key: Key, value: Value)
   public struct Index: Comparable {}
   public typealias SubSequence = Slice<Dictionary<Key, Value>>

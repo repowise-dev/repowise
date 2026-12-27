@@ -57,7 +57,8 @@ def build_signature(
 
     if language == "swift" and node_type in swift.CALLABLE_NODES:
         keyword = "" if node_type == "subscript_declaration" else "function "
-        return f"{keyword}{name}{swift.parameter_list(def_node, written)}{_ret(('return_type',))}"
+        shown = swift.returned_type(def_node, written)
+        return f"{keyword}{name}{swift.parameter_list(def_node, written)}{shown and f' -> {shown}'}"
     if node_type == "function_definition":
         # C/C++ share this node name with Python but expose the declared type
         # through ``type`` rather than ``return_type``.

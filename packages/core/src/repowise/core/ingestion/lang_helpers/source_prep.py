@@ -754,9 +754,10 @@ def prepare_cpp_source(source: bytes) -> bytes:
 
 #: Words of Swift the grammar has no rule for, or a wrong one. Comments and strings are
 #: matched first and stay, but for a string that opens a comment in the grammar's eyes.
+#: One that nothing closes goes on to the end of the file.
 _SWIFT_UNREAD_RE = re.compile(
     rb'''"(?P<opener>/\*+!?|\*+/)"'''
-    rb'''|"""[\s\S]*?"""|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?\*/'''
+    rb'''|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)'''
     # The type of the parameter, to the grammar.
     rb"|(?P<owned>\b__(?:owned|shared|consuming)\b(?=\s))"
     # The block behind ``if unsafe a.b {`` would be a closure that ``a.b`` is called with.

@@ -8,17 +8,18 @@ The first level with a function that takes the arguments answers it.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ....parser.flow.swift import INIT, SELF
+from ....parser.flow.swift import INIT, LOCAL, SELF
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
-from .choosing import Chooser, Fit, Given
+from .choosing import MANY, Chooser, Fit, Given
 from .known import is_optional, optional, stripped
 from .names import FAR, names_a_type
 from .program import Program
@@ -48,6 +49,9 @@ class Caller(Walker):
         super().__init__(index, member)
         self.program = program
         self.path = member.place.path
+        #: Where the body stands: among the types it declares, if it declares any.
+        marks = [m for m in member.decl.mods if m.startswith(LOCAL)]
+        self.place = replace(member.place, space=marks[0]) if marks else member.place
         self.waits = False
 
     @cached_property
@@ -74,10 +78,18 @@ class Caller(Walker):
         """The members *name* a *t* has, those of its value where it may be missing."""
         if t is None:
             return []
-        hits = [h for h in self.index.members(t, name).hits if self.is_visible(h.member)]
+        held = self.index.members(t, name).hits
+        if len(held) > MANY:
+            # Every call of the name in the file asks the same.
+            hits = [*self.index.answer_in(self.path, ("sw seen", self.path, t, name), lambda: self._seen(held), ())]
+        else:
+            hits = self._seen(held)
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
+
+    def _seen(self, hits: Iterable[Hit]) -> list[Hit]:
+        return [h for h in hits if self.is_visible(h.member)]
 
     def reached(self, t: Type, name: str, static: bool) -> list[Hit]:
         """The members *name* of a value, or of the type *t* itself where *static*."""
@@ -342,6 +354,10 @@ class Caller(Walker):
         near = [h for h in own if self.chooser.placed(h.member, args) is not None]
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
         outside = on is not None and (on[0] == "x" or self._is_library(on))
+        if outside and not misfits and (beside := self._on_outside_protocols(name)):
+            # The outside type may be one of the protocol: nobody has read that.
+            self.answer(site, Answer(unknown="member", candidates=beside))
+            return None
         if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
@@ -352,6 +368,20 @@ class Caller(Walker):
         between = dict.fromkeys(s for h in own if (s := h.member.decl.symbol_id) is not None)
         self.answer(site, _undecided(tuple(between), on))
         return None
+
+    def _on_outside_protocols(self, name: str) -> tuple[str, ...]:
+        """What the repo declares as *name* in extensions of protocols of others."""
+
+        def compute() -> tuple[str, ...]:
+            found: list[str] = []
+            for owner in self.index.declaring(name):
+                t = self.program.extended(owner) if owner.kind == "impl" else None
+                info = self.index.info(t)
+                if t is not None and (t[0] == "x" or (info is not None and info.library and info.kind == "protocol")):
+                    found += [m.decl.symbol_id for m in self.index.own(owner, name) if m.decl.symbol_id]
+            return tuple(dict.fromkeys(found))
+
+        return self.index.answer(("sw beside", name), compute, ())
 
     def _is_library(self, t: Type) -> bool:
         info = self.index.info(t)

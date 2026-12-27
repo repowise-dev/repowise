@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...engine import TypeEngine
@@ -12,9 +12,8 @@ from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...types import Type
 from ...values import Value
 from . import relations as rules
-from .foreign import FOREIGN
 from .known import ANY, BOOL, VOID, optional, stripped
-from .names import ModuleOf, Names, Rank
+from .names import Modules, Names, Rank
 from .program import Program
 from .reading import SwiftReader
 
@@ -26,16 +25,15 @@ def swift_engine(
     library: Header,
     files: Mapping[str, bytes],
     rank: Rank,
-    modules: Iterable[str],
-    module_of: ModuleOf,
-    foreign: Header,
+    modules: Modules,
+    foreign: Mapping[str, Header],
 ) -> TypeEngine:
     """The engine of a repo's Swift *files*. *library* holds the bundled signatures, *foreign*
-    what the other languages of the build declare."""
+    what each module of another language declares."""
     # Every file keeps its own declarations: which of two of one name is meant is asked
     # where a name is read.
-    lang: Any = Swift(Names(rank, modules, module_of))
-    return TypeEngine(lang, library, files.items(), lambda path: path, [(FOREIGN, foreign)])
+    lang: Any = Swift(Names(rank, modules))
+    return TypeEngine(lang, library, files.items(), lambda path: path, foreign.items())
 
 
 class Swift:

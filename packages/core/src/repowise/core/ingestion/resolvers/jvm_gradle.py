@@ -525,6 +525,17 @@ def _named_projects(script: str) -> tuple[str, ...]:
     return tuple(sorted({p for p in paths if p}))
 
 
+_FRAMEWORK_RE = re.compile(r"""\bbaseName\s*=\s*["'](\w+)["']|\bXCFramework\s*\(\s*["'](\w+)["']""")
+
+
+def framework_names(module_dir: Path) -> list[str]:
+    """What Swift imports the Kotlin module in *module_dir* as: the names its build script
+    gives its Apple frameworks, else its own. None for a folder without a script."""
+    script = _read_build_script(module_dir)
+    said = {one or other for one, other in _FRAMEWORK_RE.findall(script)}
+    return sorted(said) or ([module_dir.name] if script else [])
+
+
 def build_script_facts(script_path: Path) -> list[Any]:
     """What the source-set graph takes from one build script, for comparing two versions."""
     try:
@@ -536,6 +547,7 @@ def build_script_facts(script_path: Path) -> list[Any]:
         bool(_MULTIPLATFORM_PLUGIN_RE.search(script)),
         _parse_source_set_edges(script, known),
         sorted(set(_HELPER_RE.findall(script))),
+        framework_names(script_path.parent),
         _named_projects(script),
     ]
 

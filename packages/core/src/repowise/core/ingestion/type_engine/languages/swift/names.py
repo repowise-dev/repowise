@@ -7,11 +7,11 @@ several with one name it means is its ranking's to say (:data:`Rank`).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, Protocol
 
+from ....parser.flow.swift import LOCAL
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
-from .foreign import FOREIGN
 
 #: How directly the first path sees what the second one declares, lowest first, None for
 #: not at all.
@@ -21,10 +21,20 @@ Rank = Callable[[str, str], int | None]
 FAR = 20
 
 #: The rank of what another language declares, behind everything of Swift.
-_ABROAD = 30
+ABROAD = 30
 
-#: The module a file is in, None where nothing says.
-ModuleOf = Callable[[str], str | None]
+
+class Modules(Protocol):
+    #: The names of the repo's modules and of all that are imported.
+    names: frozenset[str]
+
+    def of(self, path: str) -> str | None:
+        """The name of the module a file is in, None where nothing says."""
+
+    def is_shown(self, importer: str, candidate: str, mods: Iterable[str]) -> bool:
+        """Whether the module of the file *candidate* shows *importer* what it declares
+        with the modifiers *mods*."""
+
 
 _OF_FILE = frozenset({"private", "fileprivate"})
 
@@ -38,35 +48,54 @@ def path_of(found: MemberInfo | TypeInfo) -> str:
     return found.fragments[0].path if isinstance(found, TypeInfo) else found.place.path
 
 
+def _access(it: MemberInfo) -> Iterable[str]:
+    """The modifiers that say who sees the member *it*."""
+    owner = it.owner
+    if owner is None:
+        return it.decl.mods
+    if owner.kind == "impl":
+        return (*it.decl.mods, *owner.mods)
+    if owner.kind == "protocol" or "case" in (it.decl.kind, *it.decl.mods):
+        # As open as the type itself.
+        return owner.mods
+    return it.decl.mods
+
+
 class Names:
-    def __init__(self, rank: Rank, modules: Iterable[str], module_of: ModuleOf) -> None:
+    def __init__(self, rank: Rank, modules: Modules) -> None:
         self._rank = rank
-        self._module_of = module_of
-        self.modules = frozenset(modules)
+        self._modules = modules
+        self.modules = modules.names
         self._types: dict[str, list[TypeInfo]] | None = None
+        #: The types declared in bodies, by file and name, then by the mark of the body.
+        self._locals: dict[tuple[str, str], dict[str, list[TypeInfo]]] = {}
 
     def sees(self, path: str, it: MemberInfo | TypeInfo) -> int | None:
         """How directly the file *path* sees *it*, None where it does not."""
         other = path_of(it)
         if other == path or it.library:
             return 0 if other == path else 9
-        if other == FOREIGN:
-            return _ABROAD
-        mods = it.mods if isinstance(it, TypeInfo) else it.decl.mods
-        if isinstance(it, MemberInfo) and it.owner is not None and it.owner.kind == "impl":
-            mods = (*mods, *it.owner.mods)
-        return self._rank(path, other) if _OF_FILE.isdisjoint(mods) else None
+        rank = self._rank(path, other)
+        if rank is None:
+            return None
+        mods = it.mods if isinstance(it, TypeInfo) else _access(it)
+        if not _OF_FILE.isdisjoint(mods):
+            return None
+        return rank if self._modules.is_shown(path, other, mods) else None
 
     def is_far(self, path: str, it: MemberInfo) -> bool:
         """Whether *it* is of a module that the file *path* neither is in nor imports."""
-        rank = self.sees(path, it)
+        other = path_of(it)
+        if other == path or it.library:
+            return False
+        rank = self._rank(path, other)
         return rank is not None and rank >= FAR
 
-    def of_module(self, name: str, module: str, index: Index) -> tuple[TypeInfo, ...]:
-        """The types ``module.name``."""
+    def of_module(self, name: str, module: str, path: str, index: Index) -> tuple[TypeInfo, ...]:
+        """The types ``module.name`` as the file *path* writes it."""
         index.log.ask(("type", name))
         held = self._declared(index).get(name, ())
-        return tuple(t for t in held if self._module_of(path_of(t)) == module)
+        return self._nearest((t for t in held if self._modules.of(path_of(t)) == module), path)
 
     def types(self, name: str, at: Place, index: Index) -> tuple[TypeInfo, ...]:
         """The types *name* that no other type holds, those the file sees best."""
@@ -75,9 +104,19 @@ class Names:
             index.log.ask(("type", name))
             return self._nearest(self._declared(index).get(name, ()), at.path)
 
-        found = index.answer(("sw type", at.path, name), compute, ())
-        local = [t for t in found if "local" in t.mods and t.fragments[0].decl.line <= at.line]
-        return (local[-1],) if local else tuple(t for t in found if "local" not in t.mods)
+        near = self._local(name, at, index) if at.space.startswith(LOCAL) else ()
+        return near or index.answer(("sw type", at.path, name), compute, ())
+
+    def _local(self, name: str, at: Place, index: Index) -> tuple[TypeInfo, ...]:
+        """The types *name* of the innermost body around *at* that declares any."""
+        self._declared(index)
+        scope = at.space.partition("#")[0]
+        held = self._locals.get((at.path, name), {}) if self._locals else {}
+        while scope:
+            if scope in held:
+                return tuple(held[scope])
+            scope = scope.rpartition("/")[0]
+        return ()
 
     def _nearest(self, held: Iterable[TypeInfo], path: str) -> tuple[TypeInfo, ...]:
         if path.startswith(LIBRARY):
@@ -87,11 +126,16 @@ class Names:
         return tuple(t for rank, t in ranked if rank == best)
 
     def _declared(self, index: Index) -> dict[str, list[TypeInfo]]:
-        """Every type that stands outside of others, by its name."""
+        """Every type that stands outside of others and of bodies, by its name."""
         if self._types is None:
             self._types = {}
             for info in index.types.values():
-                if info.outer is None and info.kind not in ("impl", "package"):
+                if info.outer is not None or info.kind in ("impl", "package"):
+                    continue
+                if info.space:
+                    at = self._locals.setdefault((path_of(info), info.name), {})
+                    at.setdefault(info.space.partition("#")[0], []).append(info)
+                else:
                     self._types.setdefault(info.name, []).append(info)
         return self._types
 

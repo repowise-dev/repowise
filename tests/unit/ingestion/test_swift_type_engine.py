@@ -480,31 +480,6 @@ func run() {
     }
 
 
-def test_other_languages_of_the_build_answer_by_name(tmp_path: Path) -> None:
-    api = "@interface Api : NSObject\n- (void)fetch:(int)x then:(int)y;\n- (void)go;\n@end\n"
-    files = {
-        "Use.swift": """
-func size() -> Int { 0 }
-func run() {
-    var n = 1
-    «c_function»checksum(&n, 2); «swift_first»size(); «hidden»internal_only()
-    let api = Api(); api.«objc»go(); api.«selector»fetch(1, then: 2)
-    let c = Clock(); c.«kotlin»tick(); «objc_class»Api()
-}
-""",
-        "sum.h": "int checksum(int *a, int b);\nint size(void);\n",
-        "sum.c": "int checksum(int *a, int b) { return 1; }\nstatic int internal_only(void) { return 1; }\n",
-        "Api.h": api,
-        "Api.m": "@implementation Api\n- (void)fetch:(int)x then:(int)y { }\n- (void)go { }\n@end\n",
-        "Clock.kt": "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n",
-    }
-    assert _ask(tmp_path, files) == {
-        "c_function": "checksum", "swift_first": "size", "hidden": "outside",
-        "objc": "Api.go", "selector": "Api.fetch:then:", "kotlin": "Clock.tick",
-        "objc_class": "Api",
-    }
-
-
 def test_an_alias_inside_a_type_hides_nothing_outside_it(tmp_path: Path) -> None:
     found = _ask(tmp_path, {
         "A.swift": "class View { init() {} ; func draw() {} }\n"

@@ -50,6 +50,17 @@ def parameter_list(declaration: Node, written: bytes = b"") -> str:
     return ""
 
 
+def returned_type(declaration: Node, written: bytes = b"") -> str:
+    """The type behind the ``->`` of *declaration* with its blanked words, see above."""
+    gives = declaration.child_by_field_name("return_type")
+    if gives is None:
+        return ""
+    arrow = next((c for c in declaration.children if c.type == "->"), gives)
+    start = arrow.end_byte if arrow is not gives else gives.start_byte
+    text = written[start : gives.end_byte] or gives.text or b""
+    return " ".join(text.decode("utf-8", errors="replace").split())
+
+
 def lexical_owner(node: Node) -> str | None:
     """The scopes around a function that sits inside another body, joined by ``::``.
 

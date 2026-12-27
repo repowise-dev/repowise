@@ -21,7 +21,6 @@ BOOL = _plain("Bool")
 INT = _plain("Int")
 DOUBLE = _plain("Double")
 STRING = _plain("String")
-CHARACTER = _plain("Character")
 ERROR: Type = ("c", library_key("Error", 1), (None,))
 VOID: Type = ("t", (), ())
 

@@ -17,6 +17,7 @@ from ...lang_helpers.swift import arms_left_out, is_displaced
 from ...models import CallSite
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
 from .swift_body import (
+    NOT,
     TYPE_NODES,
     VOID,
     SwiftBody,
@@ -39,6 +40,11 @@ INIT = "init"
 SUBSCRIPT = "subscript"
 #: The mark of a declaration in an ``#if`` arm that a usual build does not compile.
 LEFT_OUT = "left out"
+#: What the mark of a body that declares types starts with. It is a modifier of the member
+#: with the body, and the types have it in their space.
+LOCAL = "local"
+#: The most different items of a literal that say what a property holds.
+_MAX_ITEMS = 256
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
 VARIADIC = "..."
 INOUT = "inout"
@@ -106,8 +112,11 @@ class SwiftFile:
         self.calls: list[CallSite] = []
         self.imports: list[Member] = []
         self._extended: Counter[str] = Counter()
-        #: The types around the body that is read, for one declared inside it.
-        self._around: list[_Open] = []
+        #: The body whose local types are read, one inside the other, and the number of
+        #: such bodies and of such types.
+        self._scope = LOCAL
+        self._scopes = 0
+        self._locals = 0
 
     def facts(self) -> FlowFacts:
         types = tuple(t.decl._replace(members=tuple(t.members)) for t in self.types)
@@ -146,11 +155,18 @@ class SwiftFile:
                 rest.append(part)
         return rest
 
-    def local_type(self, node: Any) -> None:
-        """A type declared inside a body. Its members do not see the names of the body."""
-        self._type(node, self.types[0], local=True)
+    def local_type(self, node: Any, body: SwiftBody) -> None:
+        """A type declared inside *body*. Its members do not see the names of the body, only
+        its other types."""
+        if body.scope is None:
+            self._scopes += 1
+            body.scope = f"{self._scope}/{self._scopes}"
+        around, self._scope = self._scope, body.scope
+        self._locals += 1
+        self._type(node, self.types[0], f"{body.scope}#{self._locals}")
+        self._scope = around
 
-    def _type(self, node: Any, around: _Open, *, local: bool = False) -> None:
+    def _type(self, node: Any, around: _Open, space: str = "") -> None:
         kind = _kind(node)
         at, name, target = self._head(node, kind)
         if name is None:
@@ -159,17 +175,16 @@ class SwiftFile:
         body = child(node, "class_body", "enum_class_body", "protocol_body")
         if kind == "protocol":
             names, bounds = self._associated(node, body, bounds)
-        mods = _modifiers(node)
         held = self._open(
             TypeDecl(
                 name,
                 kind,
-                f"local {node.start_point[0]}" if local else "",
+                space or around.decl.space,
                 names,
                 bounds=bounds,
                 bases=(target,) if kind == "typealias" else _bases(node),
                 outer=around.number if around.number else None,
-                mods=(*mods, "local") if local else mods,
+                mods=_modifiers(node),
                 symbol_id=self.ids.at(node, text(at)) if at is not None else None,
                 line=node.start_point[0] + 1,
                 target=target,
@@ -249,6 +264,8 @@ class SwiftFile:
                 self.empty = len(self.bodies)
                 self.bodies.append(Body(None))
             member = member._replace(body=self.empty)
+        if reader.scope is not None:
+            member = member._replace(mods=(*member.mods, reader.scope))
         if any(member.line in arm for arm in self.left_out):
             member = member._replace(mods=(*member.mods, LEFT_OUT))
         held.members.append(member)
@@ -280,8 +297,10 @@ class SwiftFile:
         at = child(node, "simple_identifier")
         if node.type == "protocol_function_declaration":
             mods = (*mods, "abstract")
+        if at is None:
+            params = tuple(p._replace(name="_") for p in params)
         return Member(
-            simple(at) if at is not None else "",
+            simple(at) if at is not None else _operator(node),
             "function",
             params,
             names,
@@ -386,7 +405,7 @@ def _given(reader: SwiftBody, root: Expr) -> Any:
     """What :meth:`SwiftFile._keep` asks for where *root* was read before."""
 
     def read(kept: SwiftBody) -> Expr:
-        kept.sites = reader.sites
+        kept.sites, kept.scope = reader.sites, reader.scope
         return root
 
     return read
@@ -490,6 +509,13 @@ def _parameter(node: Any, default: Any) -> Param:
     return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
 
 
+def _operator(node: Any) -> str:
+    """What the function *node* is called where that is no word: ``==``."""
+    held = node.children
+    after = next((i for i, c in enumerate(held) if c.type == "func"), len(held)) + 1
+    return "" if after >= len(held) else NOT if held[after].type == "bang" else text(held[after])
+
+
 def _has_two_names(parameter: Any) -> bool:
     return sum(c.type == "simple_identifier" for c in parameter.children) > 1
 
@@ -542,7 +568,7 @@ def outline(expr: Expr) -> Expr:
     if form in ("unwrap", "chain", "typeof"):
         return (form, outline(expr[1]))
     if form in ("coalesce", "compare"):
-        return (form, outline(expr[1]), outline(expr[2]))
+        return (form, outline(expr[1]), outline(expr[2]), *expr[3:])
     if form == "op":
         return ("op", expr[1], outline(expr[2]), outline(expr[3]))
     if form == "choice":
@@ -556,18 +582,29 @@ def outline(expr: Expr) -> Expr:
     if form == "tuple":
         return ("tuple", tuple(map(outline, expr[1])), expr[2])
     if form == "items":
-        # The first ones say what it holds. A table of thousands is not kept twice.
-        return ("items", tuple(map(outline, expr[1][:4])))
+        return ("items", _one_of_each(map(outline, expr[1]), None))
     if form == "pairs":
-        return ("pairs", tuple((outline(k), outline(v)) for k, v in expr[1][:4]))
+        pairs = ((outline(k), outline(v)) for k, v in expr[1])
+        return ("pairs", _one_of_each(pairs, (None, None)))
     if form == "lambda":
         return ("lambda", expr[1], _sites_out(expr[2]), *expr[3:])
     return expr if form in ("lit", "num", "null", "this", "base", "keypath") else None
 
 
+def _one_of_each(items: Iterable[Any], unread: Any) -> tuple[Any, ...]:
+    """*items* without those that say the same again, so that a table of thousands is not
+    kept twice. One with too many to read ends in *unread*, and nobody knows what it holds."""
+    kept: dict[Any, None] = {}
+    for item in items:
+        if len(kept) == _MAX_ITEMS:
+            return (*kept, unread)
+        kept[item] = None
+    return tuple(kept)
+
+
 def _handed_over(value: Expr) -> Expr:
     if value is not None and value[0] == "lambda":
-        return ("lambda", value[1], None, True, False, None)
+        return ("lambda", value[1], None, True, False, None, None)
     return outline(value)
 
 
@@ -584,4 +621,4 @@ def _sites_out(expr: Any) -> Any:
     return tuple(map(_sites_out, expr))
 
 
-__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "SELF", "VARIADIC", "library_type", "lower_swift"]
+__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "LOCAL", "SELF", "VARIADIC", "library_type", "lower_swift"]

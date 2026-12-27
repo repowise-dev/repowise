@@ -46,6 +46,8 @@ class Program:
         self._steps = 0
         #: Per pair of types without arguments, whether the first never goes as the second.
         self.plain_misfits: dict[tuple[Type, Type], bool] = {}
+        #: Per function of a large set, what its first argument has to be a kind of.
+        self.first_types: dict[str, str | None] = {}
 
     # -- Extensions --------------------------------------------------------
 
@@ -140,7 +142,7 @@ class Program:
         if before is None:
             return self.simple(name, targs, at)
         if before[0] == "n" and before[3] is None and self._is_module(before[1], at):
-            held = self.names.of_module(name, before[1], self.index)
+            held = self.names.of_module(name, before[1], at.path, self.index)
             if len(held) == 1:
                 return self.expanded(held[0], targs, None)
             return self._top(name, targs, at)
@@ -267,7 +269,7 @@ class Program:
             self.index.log.ask(info.asked)
             path, line, decl = info.fragments[0]
             params = {p[2]: p for p in info.params if p is not None}
-            return self.index.resolve(decl.target, Place(path, line, "", info.outer, params))
+            return self.index.resolve(decl.target, Place(path, line, info.space, info.outer, params))
 
         target: Type = self.index.answer(("sw alias", info.key), compute, None)
         fixed = dict(zip(info.params, targs or (None,) * len(info.params), strict=False))
@@ -397,8 +399,12 @@ class Program:
                 t, behind = self.conforming(t, on), 1
             own = Ancestor(t, info, depth)
             parts = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
-            # A type is asked for what it has, which hides what a protocol only requires.
-            chain += [*parts, own] if behind and concrete else [own, *parts]
+            if behind and concrete:
+                # What a protocol gives a type runs, never what it only requires.
+                own, parts = own._replace(depth=depth + 1), [p._replace(depth=depth) for p in parts]
+                chain += [*parts, own]
+            else:
+                chain += [own, *parts]
             unseen |= self._climb((own, *parts), depth + 1 + behind, level, protocols)
         return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
 
@@ -419,7 +425,8 @@ class Program:
         for t, info, _ in parts:
             assert info is not None
             fixed = self.index.bindings(info, t) if t is not None else {}
-            for base in self.index.bases(info):
+            bases = self.index.bases(info)
+            for base in [b for t in bases for b in (t[1] if t is not None and t[0] == "i" else (t,))]:
                 if self._is_protocol(base):
                     protocols.append((substitute(base, fixed), depth))
                 elif info.kind != "enum":

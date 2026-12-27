@@ -7,6 +7,7 @@ from contextlib import suppress
 from typing import Any
 
 from ....parser.flow.swift import AUTOCLOSURE, INIT, VARIADIC
+from ....parser.flow.swift_body import NOT
 from ...evaluate import OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr, member_of
 from ...index import MemberInfo
@@ -38,6 +39,9 @@ from .names import names_a_type
 from .relations import common, starts_with_dot
 
 _NUMBERS = {"Int": INT, "Double": DOUBLE}
+#: The operators of the library that give what they take, with two operands and with one.
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "&+", "&-", "&*"})
+_SIGNS = frozenset({"+", "-", "~"})
 #: The ranges without a start.
 _OPEN = {"..<": UP_TO, "...": THROUGH}
 
@@ -47,7 +51,7 @@ class SwiftReader(Caller):
         if not body.sites:
             return {}
         with suppress(LimitError):
-            self.enter(self.member, body.root, Env(self.member.place, _Function(None, ())))
+            self.enter(self.member, body.root, Env(self.place, _Function(None, ())))
         for site in range(len(body.sites)):
             self.answers.setdefault(site, Answer(unknown="limit"))
         return self.answers
@@ -56,7 +60,7 @@ class SwiftReader(Caller):
         """What the property holds, which it does not write."""
         self._recording = False
         try:
-            env = Env(self.member.place, _Function(None, ()))
+            env = Env(self.place, _Function(None, ()))
             return self.plain(self.read(self.member.decl.value, env))
         except LimitError:
             return None
@@ -71,7 +75,8 @@ class SwiftReader(Caller):
             if default is not None:
                 self.given(default, around, t)
         ret = self.program.returned(member) if member.decl.ret is not None else None
-        env = Env(member.place, _Function(ret, around.function.trail), around)
+        at = self.place if member is self.member else member.place
+        env = Env(at, _Function(ret, around.function.trail), around)
         for name, param, t in zip(names, member.decl.params, params, strict=False):
             if param.mode == VARIADIC:
                 t = ("c", ARRAY, (t,))
@@ -133,11 +138,13 @@ class SwiftReader(Caller):
         if len(names) > 1 and isinstance(only, tuple) and only[0] == "t":
             # A closure may take the one tuple it is given apart.
             params = only[1]
+        written = self.index.resolve(lambda_.expr[6], lambda_.env.at)
         waits, self.waits = self.waits, False
         try:
-            return super().lambda_result(lambda_, params, returns)
+            found = super().lambda_result(lambda_, params, written or returns)
         finally:
             self.waits = waits
+        return found if written is None else (written, written != VOID)
 
     def _joined(self, arms: list[Type], wanted: Type = None) -> Type:
         held = common(self.relations, self.program, arms)
@@ -258,29 +265,67 @@ class SwiftReader(Caller):
         return first if is_optional(other) else inner
 
     def _read_compare(self, expr: Any, env: Any, _wanted: Type) -> Value:
-        one, two = expr[1], expr[2]
-        if starts_with_dot(one):
+        _, one, two, op = expr
+        turned = starts_with_dot(one)
+        if turned:
             one, two = two, one
-        self.given(two, env, self.plain(self.read(one, env)))
-        return BOOL
+        a = self.type_of(self.read(one, env))
+        b = self.given(two, env, self.program.reduced(None if a == NULL else a))
+        if self._gives_truth(op):
+            return BOOL
+        found, t = self._run_operator(op, [b, a] if turned else [a, b])
+        return t if found else BOOL
+
+    def _gives_truth(self, op: str) -> bool:
+        """Whether every operator *op* that the repo declares gives a ``Bool``."""
+
+        def compute() -> bool:
+            held = (m for info in self.index.declaring(op) for m in self.index.own(info, op))
+            return all(self.program.returned(m) == BOOL for m in held)
+
+        return self.index.answer(("sw truth", op), compute, True)
+
+    def _run_operator(self, op: str, types: list[Type]) -> tuple[bool, Type]:
+        """Whether the repo declares an operator *op* that takes values of *types*, and what
+        it gives: nothing where one of them is unknown and the operator may not be meant."""
+        if not self.index.runs_own(op):
+            return False, None
+        args = [Given(None, None, t) for t in types]
+        free = [Hit(m, {}, rank) for rank, m in self.program.names.members(op, self.path, self.index)]
+        if None not in types:
+            above = {h.member.id: h for t in types for h in self.members(t, op)}
+            fits = self.chooser.fitting([*above.values(), *free], args, ())
+            best = self._best(fits, args) if fits else []
+            rets = {fit.ret for fit in best}
+            return bool(best), rets.pop() if len(rets) == 1 else None
+        for info in self.index.declaring(op):
+            held = [Hit(m, {}, 0) for m in self.index.own(info, op) if self.is_visible(m)]
+            if self.chooser.fitting(held, args, (), None, info.key):
+                return True, None
+        return False, None
 
     def _read_op(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, op, left, right = expr
         if op in _OPEN and (left is None or right is None):
             return self._open_range(op, left, right, env)
+        if left is None:
+            b = self.type_of(self.read(right, env, wanted))
+            found, t = self._run_operator(op, [b])
+            return t if found else BOOL if op == NOT else b if op in _SIGNS else None
         a = self.type_of(self.read(left, env))
         b = self.given(right, env, self.program.reduced(a))
+        found, t = self._run_operator(op, [a, b])
+        if found:
+            return t
         held = common(self.relations, self.program, [a, b])
         if op in ("..<", "..."):
             t = self.program.reduced(held)
             return ("c", RANGE if op == "..<" else CLOSED_RANGE, (t,))
-        if op.endswith("=") and op != "==":
-            return None
         if op in ("<<", ">>", "&<<", "&>>"):
             return a
         if held is None and a is not None and op == "+" and self.program.element(a) is not None:
             return self.program.reduced(a)
-        return held if op[:1] in "+-*/%&|^" else None
+        return held if op in _ARITHMETIC else None
 
     def _open_range(self, op: str, left: Any, right: Any, env: Any) -> Type:
         t = self.plain(self.read(left if left is not None else right, env))

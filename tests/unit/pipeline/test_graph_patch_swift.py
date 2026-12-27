@@ -12,7 +12,7 @@ PROJECT = {
         "// swift-tools-version:5.9\nimport PackageDescription\n"
         'let package = Package(name: "Shop", targets: [\n'
         '  .target(name: "Shop", dependencies: ["Kit"]),\n  .target(name: "Kit"),\n'
-        '  .target(name: "Spare"),\n])\n'
+        '  .target(name: "Spare"),\n  .target(name: "Sound"),\n])\n'
     ),
     "Sources/Kit/Kit.swift": "public struct Tool { public init() {} ; public func turn() {} }\n",
     "Sources/Spare/Spare.swift": "public struct Tool { public init() {} ; public func turn() {} }\n",
@@ -27,12 +27,13 @@ PROJECT = {
     "Sources/Shop/Box+More.swift": "extension Box { func more() -> Kept { made } }\n",
     "Sources/Shop/Sum.swift": "func sum(_ a: Int) {}\nfunc sum(_ a: String) {}\n",
     "Sources/Shop/Use.swift": (
-        "import Kit\nfunc use(box: Box) {\n    box.made.save()\n    box.take().save()\n"
+        "import Kit\nimport Sound\nfunc use(box: Box) {\n    box.made.save()\n    box.take().save()\n"
         "    box.written.save()\n    box.more().save()\n    box.each { $0.save() }\n"
         "    Tool().turn()\n    sum(1)\n    beep()\n}\n"
     ),
     "Sources/Sound/beep.h": "void beep(void);\n",
     "Sources/Sound/beep.c": '#include "beep.h"\nvoid beep(void) {}\n',
+    "Sources/Sound/deep.h": "void other(void);\n",
 }
 BOX, SHOP = "Sources/Shop/Box.swift", "Sources/Shop/"
 
@@ -78,7 +79,9 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
         ({**PROJECT, f"{SHOP}New.swift": "extension Child { func save(_ a: Int = 0) {} }\n"}, False),
         ({**PROJECT, f"{SHOP}New.swift": "extension Box { func beep() {} }\nfunc beep() {}\n"}, True),
         ({k: v for k, v in PROJECT.items() if k != f"{SHOP}Box+More.swift"}, True),
-        (_swap("Package.swift", '["Kit"]', '["Spare"]'), None),
+        (_swap("Package.swift", '"Kit"),', '"Kit", path: "Sources/Spare"),'), True),
+        (_swap("Package.swift", '"Sound"', '"Noise"'), True),
+        (_swap("Sources/Sound/beep.h", "void beep(void);", '#include "deep.h"'), True),
         (_swap(f"{SHOP}Use.swift", "import Kit", "import Spare"), False),
         (_swap("Sources/Sound/beep.c", "void beep", "void boop"), None),
         (_swap(f"{SHOP}Use.swift", "    sum(1)\n", '    sum("")\n'), False),
@@ -86,7 +89,8 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
     ids=[
         "inferred-property-type", "return-type", "closure-parameter", "alias-target",
         "base-class", "member-made-private", "overload-changed", "extension-added",
-        "nearer-function-added", "extension-removed", "manifest", "import-changed",
+        "nearer-function-added", "extension-removed", "target-moved", "target-renamed",
+        "header-shows-another", "import-changed",
         "c-function-renamed", "body",
     ],
 )
@@ -96,6 +100,13 @@ def test_an_edit_updates_to_the_full_graph(repo: PatchedRepo, files, moves) -> N
     assert not wrong, "\n".join([plan.reason or "patched", *wrong])
     if moves is not None:
         assert (f"{SHOP}Use.swift" in moved) == moves, moved
+
+
+def test_a_manifest_edit_that_moves_no_target_is_patched(repo: PatchedRepo) -> None:
+    plan, wrong, _ = repo.update(_swap("Package.swift", '["Kit"]', '["Spare"]'))
+    repo.rewind()
+    assert plan.eligible, plan.reason
+    assert not wrong
 
 
 def test_a_body_edit_is_patched(repo: PatchedRepo) -> None:

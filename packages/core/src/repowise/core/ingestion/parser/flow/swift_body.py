@@ -8,7 +8,7 @@ read for what is inside it. Besides the shared forms, Swift has::
     ("unwrap", expr)  ("chain", expr)           ``x?`` or ``x!``, and all that hangs on it
     ("num", type name)  ("str", exprs)          literals, which other types take too
     ("items", exprs)  ("pairs", ((k, v), ...))  ``[a, b]`` and ``[k: v]``
-    ("coalesce", l, r)  ("compare", l, r)       ("op", op, l, r)
+    ("coalesce", l, r)  ("compare", l, r, op)   ("op", op, l, r), without l for ``-r``
     ("as", expr, TRef, "?" or "")               ("typeof", expr)
     ("keypath", TRef, names)                    ("getter", name, TRef, body)
     ("let", pattern, TRef, value)               ("setter", name, body)
@@ -18,6 +18,7 @@ read for what is inside it. Besides the shared forms, Swift has::
     ("try", block, ((pattern, block), ...))
     ("func", parameter names, defaults, body)   the root of a function's body
 
+A ``lambda`` has the type written as ``-> T`` as its last part.
 A condition is ``(pattern, unwraps, expr)``, its pattern None where it only tests. A
 pattern is ``("any",)``, ``("bind", name)``, ``("tuple", patterns)``, ``("some",
 pattern)``, ``("is", TRef)``, ``("as", pattern, TRef)``, ``("case", TRef, name,
@@ -27,7 +28,7 @@ closure behind the parentheses and ``&`` for a variable that is handed over.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
@@ -114,6 +115,16 @@ def library_type(name: str, *args: TRef) -> TRef:
 
 
 BOOL = library_type("Bool")
+#: The operators that bind less than a comparison, with their nodes, and those that bind
+#: less than ``??``.
+_JOINS = {"&&": "conjunction_expression", "||": "disjunction_expression"}
+_TESTS = {
+    **_JOINS,
+    **dict.fromkeys(("==", "!=", "===", "!=="), "equality_expression"),
+    **dict.fromkeys(("<", ">", "<=", ">="), "comparison_expression"),
+}
+#: The operator ``!``, which the grammar has several words for.
+NOT = "!"
 VOID: TRef = ("tup", (), ())
 
 
@@ -255,6 +266,8 @@ class SwiftBody:
     def __init__(self, file: SwiftFile) -> None:
         self.file = file
         self.sites: list[tuple[int, int]] = []
+        #: The mark of the types it declares, None as long as it has none.
+        self.scope: str | None = None
         self._depth = 0
         #: The highest ``$n`` in each closure around, -1 for none.
         self._numbered: list[int] = []
@@ -625,9 +638,10 @@ class SwiftBody:
 
     @staticmethod
     def _prefixed(node: Any, held: Expr) -> Expr:
-        if node.children[0].type == "bang":
-            return ("typed", (held,), BOOL)
-        return held
+        sign = node.children[0]
+        op = NOT if sign.type == "bang" else text(sign)
+        plain = held is None or held[0] == "num" or op == "&"
+        return held if plain else ("op", op, None, held)
 
     def _postfix_expression(self, node: Any) -> Expr:
         made = self._on_last(node.children[0], lambda held: ("unwrap", self.read(held)))
@@ -677,24 +691,25 @@ class SwiftBody:
 
     def _operation(self, node: Any, left: Expr, right: Expr) -> Expr:
         op = text(node.child_by_field_name("op"))
+        behind = node.child_by_field_name("rhs")
         match node.type:
             case "nil_coalescing_expression":
-                return ("coalesce", left, right)
+                return _bound(("coalesce", left), right, behind, _TESTS)
             case "comparison_expression" | "equality_expression":
-                return ("compare", left, right)
+                return _bound(("compare", left, op or text(node.children[1])), right, behind, _JOINS)
             case "conjunction_expression" | "disjunction_expression":
-                return ("typed", (left, right), BOOL)
+                return ("compare", left, right, op or text(node.children[1]))
             case "range_expression":
                 return ("op", "..<", left, right)
         if op in ("==", "!=", "<", ">", "<=", ">=", "===", "!==", "~="):
-            return ("compare", left, right)
+            return ("compare", left, right, op)
         return ("op", op or text(node.children[1]), left, right)
 
     def _nil_coalescing_expression(self, node: Any) -> Expr:
         held = named(node)
         if len(held) != 2:
             return self._all(held)
-        return ("coalesce", self.read(held[0]), self.read(held[1]))
+        return _bound(("coalesce", self.read(held[0])), self.read(held[1]), held[1], _TESTS)
 
     def _range_expression(self, node: Any) -> Expr:
         held = [self.read(c) for c in named(node)]
@@ -786,7 +801,7 @@ class SwiftBody:
             body = ("block", (*captured, ("return", body) if single else body))
             single = False
         ends = None if single else _ends(held)
-        return ("lambda", tuple(params), body, not single, waits, ends)
+        return ("lambda", tuple(params), body, not single, waits, ends, _returned(head))
 
     def _captured(self, node: Any) -> list[Expr]:
         made: list[Expr] = []
@@ -857,7 +872,7 @@ class SwiftBody:
         return ("func", tuple(names), tuple(defaults), body)
 
     def _class_declaration(self, node: Any) -> Expr:
-        self.file.local_type(node)
+        self.file.local_type(node, self)
         return None
 
     _protocol_declaration = _typealias_declaration = _class_declaration
@@ -1070,6 +1085,32 @@ def parameters_of(node: Any) -> list[tuple[Any, Any]]:
             made[-1] = (made[-1][0], part)
             behind = False
     return made
+
+
+def _bound(first: Any, right: Expr, behind: Any, looser: Mapping[str, str]) -> Expr:
+    """``a == b && c`` as ``(a == b) && c``: the grammar gives an operator all of a *right*,
+    the node *behind*, whose own operator is one of the *looser*. *first* is the operator's
+    form and what stands in front of it."""
+    if behind is not None and behind.type in looser.values():
+        inside, after = right, []
+        while inside is not None and inside[0] == "compare" and inside[3] in looser:
+            after.append(inside)
+            inside = inside[1]
+        made: Expr = (*first[:2], inside, *first[2:])
+        for held in reversed(after):
+            made = ("compare", made, *held[2:])
+        return made
+    return (*first[:2], right, *first[2:])
+
+
+def _returned(head: Any) -> TRef:
+    """The ``-> T`` in the head of a closure."""
+    behind = False
+    for part in head.children if head is not None else ():
+        behind = behind or part.type == "->"
+        if behind and part.type in TYPE_NODES:
+            return type_ref(part)
+    return None
 
 
 def _ends(statements: list[Any]) -> str | None:

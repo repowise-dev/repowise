@@ -653,7 +653,8 @@ class Index:
             hits: list[Hit] = []
             chain, unseen, _, gap = self.ancestors(t)
             sure = 0
-            for place, (found, info, depth) in enumerate(chain):
+            for place in self._places(t, chain, name):
+                found, info, depth = chain[place]
                 if info is None or found is None:
                     continue
                 held = self.own(info, name)
@@ -669,6 +670,26 @@ class Index:
             return Members(tuple(hits), unseen, sure)
 
         return self._answers.get(key, compute, Members((), True))
+
+    def _places(self, t: Type, chain: tuple[Ancestor, ...], name: str) -> Iterable[int]:
+        """Where in *chain*, the line of *t*, a member *name* may be: everywhere in a short
+        one. One with thousands of extensions is not walked for every name."""
+        if len(chain) <= _MAX_ANCESTORS:
+            return range(len(chain))
+
+        def compute() -> tuple[dict[TypeInfo, list[int]], tuple[int, ...]]:
+            own: dict[TypeInfo, list[int]] = {}
+            library: list[int] = []
+            for place, (_, info, _) in enumerate(chain):
+                if info is not None and info.library:
+                    library.append(place)
+                elif info is not None:
+                    own.setdefault(info, []).append(place)
+            return own, tuple(library)
+
+        own, library = self._answers.get(("places", t), compute, ({}, ()))
+        held = [place for info in self.declaring(name) for place in own.get(info, ())]
+        return sorted((*held, *library))
 
     def signature(self, member: MemberInfo) -> Signature:
         """The parameter types and the written return type of *member*."""

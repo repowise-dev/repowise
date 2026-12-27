@@ -31,7 +31,8 @@ configs, lockfiles, assets and data files.
   (:func:`record_inputs`), and an edit that leaves the digest and the detected
   tech stack unchanged leaves the graph unchanged. A Gradle script in Kotlin
   is indexed source, so its digest (source sets, the modules and builds it
-  names) only ever refuses a patch.
+  names) only ever refuses a patch. So is a ``Package.swift`` (targets, packages
+  it takes in by path).
 
 The names listed here are a first guess. What decides is the record of the files
 the last build opened or tried to open (:mod:`repowise.core.ingestion.build_reads`):
@@ -90,6 +91,8 @@ _READ_GLOBS = (
     "playwright.config.*", "*.mdx",
     "*.vbproj", "*.fsproj", "*.sln", "*.props", "*.targets",
     "*.gemspec", "phpstan*.neon", "phpstan*.neon.dist", "*.tf",
+    # what the C headers of a repo are called in Swift
+    "*.modulemap",
     "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl", "*.build.cs",
     "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr", "*.lpk",
     # response files a compile_commands.json entry names with ``@``
@@ -325,11 +328,21 @@ def _gradle_settings(text: str, _path: Path, _root: Path) -> object:
     return strip_gradle_comments(text).split()
 
 
+def _swift_package(_text: str, path: Path, _root: Path) -> object:
+    from repowise.core.ingestion.resolvers.swift_spm import (
+        parse_package_manifest,
+        parse_package_swift,
+    )
+
+    return [parse_package_swift(path), parse_package_manifest(path)]
+
+
 # Indexed source that a build step also reads as a manifest. Its parse decides what an
 # edit does to its own edges, and the record whether other files' may move.
 _SOURCE_PROJECTORS: dict[str, Callable[[str, Path, Path], object]] = {
     "build.gradle.kts": _gradle_script,
     "settings.gradle.kts": _gradle_settings,
+    "Package.swift": _swift_package,
 }
 
 
