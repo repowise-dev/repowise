@@ -1331,6 +1331,7 @@ model and base URL the same way; first match wins:
 
 - `init` uses a provider from step 5 only with `--prose`. `update --full` does
   the same with `--yes` or no terminal, where `--provider` turns the model on.
+  An ordinary `update` of pages a model wrote uses such a key too.
   Change summaries, briefing texts and the server's sync jobs use such a key
   only when that provider already wrote the repo's documentation.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the

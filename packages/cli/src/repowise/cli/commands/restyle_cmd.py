@@ -43,6 +43,7 @@ from repowise.core.generation.styles import (
     resolve_style,
 )
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.repo_config import config_dependency_fingerprints, move_config_fingerprints
 from repowise.core.settings.model import flag
 
 
@@ -183,6 +184,7 @@ def restyle_command(
     load_dotenv(repo_path)
     state = load_state(repo_path)
     cfg = load_config(repo_path)
+    config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
     current = resolve_style(cfg.get("wiki_style"), repo_path=repo_path).name
 
     # No style given → show current + options and exit.
@@ -260,8 +262,9 @@ def restyle_command(
     )
 
     # Persist the new style. The default is removed (not written) to keep config
-    # tidy. Recompute the config fingerprint AFTER the write so the next
-    # `repowise update` doesn't see a config change and divert to a health rescore.
+    # tidy. The pages were just written in it, so the next `repowise update` owes
+    # nothing for it; an edit made before this run (an embedder: no page is
+    # embedded again here) stays pending.
     if style == DEFAULT_STYLE:
         _remove_config_key(repo_path, "wiki_style")
     else:
@@ -271,7 +274,8 @@ def restyle_command(
     # being one here. Without this, `update` keeps defaulting to index-only.
     state.update(docs_mode_state_fields("llm"))
     state["total_pages"] = len(generated_pages)
-    state["config_fingerprint"] = config_fingerprint(repo_path)
+    state.setdefault("config_fingerprint", config_before[0])
+    move_config_fingerprints(state, repo_path, config_before)
     save_state(repo_path, state)
 
     elapsed = time.monotonic() - start

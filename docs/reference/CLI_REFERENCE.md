@@ -172,7 +172,12 @@ global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one lin
 `update --full` follows the same rule with `--yes` or no terminal.
 
 **Written pages stay.** Documentation a model already wrote is left as it is by every run that ends up without a model:
-a key that is only found, no provider, a declined cost. This is decided per repo in a workspace. `--no-prose` replaces it.
+a key that is only found, no provider, a declined cost. `--no-prose` replaces it.
+
+**In a workspace** both are decided per repo. A repo whose `config.yaml` names a provider is written with it. One beside
+it with no provider keeps the pages a model already wrote, or gets documentation built from code. `--provider`, `--model`
+and the choice on the first screen count for every repo. With `--prose` each repo uses its own provider, or else the key
+it finds.
 
 **Page volume.** File pages cost no tokens. Over **2,000** documentable files the `e` step offers the top 2,000 by
 importance. Over **4,500** file pages every run caps at 4,500 and says so. `--max-file-pages` sets `max_file_pages` in

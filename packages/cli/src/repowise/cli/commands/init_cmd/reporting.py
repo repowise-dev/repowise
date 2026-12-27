@@ -394,7 +394,6 @@ def show_workspace_completion(
     total_symbols: int,
     primary_alias: str,
     elapsed: float,
-    index_only: bool,
     provider: Any,
     docs_outcomes: dict[str, tuple[int, str | None]],
     dry_run: bool = False,
@@ -424,7 +423,7 @@ def show_workspace_completion(
         dry_run=dry_run,
         elapsed=format_elapsed(elapsed),
         provider=None
-        if index_only or provider is None
+        if provider is None
         else provider_model(provider.provider_name, provider.model_name),
         cross_repo=cross_repo,
     )
