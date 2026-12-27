@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands import restyle_cmd
@@ -117,14 +118,19 @@ def test_restyle_known_styles_accepted_past_validation(tmp_path):
         assert "No index found" in result.output
 
 
-def test_a_restyle_owes_the_next_update_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "edited",
+    [{}, {"embedder": "openai", "embedding_model": "text-embedding-3-large"}],
+    ids=["nothing-pending", "embedding-model-edited"],
+)
+def test_a_restyle_settles_its_style_and_no_edit_made_before_it(tmp_path, monkeypatch, edited):
     from types import SimpleNamespace
 
     from repowise.cli.commands.update_cmd.config_changes import classify_config_changes
     from repowise.cli.helpers import config_fingerprint, load_config, load_state, save_state
     from repowise.core.repo_config import config_dependency_fingerprints
 
-    (tmp_path / ".repowise").mkdir()
+    _write_config(tmp_path, {"embedder": "openai"})
     save_state(
         tmp_path,
         {
@@ -133,6 +139,8 @@ def test_a_restyle_owes_the_next_update_nothing(tmp_path, monkeypatch):
             "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
         },
     )
+
+    _write_config(tmp_path, {"embedder": "openai", **edited})
 
     async def rewrite(*_args, **_kwargs):
         return [object()]
@@ -147,5 +155,4 @@ def test_a_restyle_owes_the_next_update_nothing(tmp_path, monkeypatch):
     config = load_config(tmp_path)
     assert config["wiki_style"] == "caveman"
     changes = classify_config_changes(tmp_path, load_state(tmp_path), config)
-    assert not changes.generation_changed
-    assert not changes.changed
+    assert changes.generation_changed is bool(edited)

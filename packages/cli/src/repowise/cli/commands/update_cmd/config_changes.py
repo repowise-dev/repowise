@@ -65,9 +65,15 @@ def _names_the_same_writer(repo_path: Path, state: dict, cfg: dict[str, Any]) ->
     scope = state.get("index_scope") or {}
     embedder = (scope.get("provider") or {}).get("embedder")
     vectors = (scope.get("search") or {}).get("semantic")
-    if embedder and embedder == cfg.get("embedder") and vectors == "available":
-        keyless = {k: v for k, v in unnamed.items() if k != "embedding_model"}
-        candidates.append({**keyless, "embedder": "mock"})
+    # The state does not say which embedding model made the vectors, so a config
+    # that names one may still owe their rebuild.
+    if (
+        embedder
+        and embedder == cfg.get("embedder")
+        and vectors == "available"
+        and not cfg.get("embedding_model")
+    ):
+        candidates.append({**unnamed, "embedder": "mock"})
     stored = state["config_dependency_fingerprints"].get("generation")
     return any(
         config_dependency_fingerprints(repo_path, config=c)["generation"] == stored

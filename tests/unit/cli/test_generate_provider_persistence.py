@@ -212,6 +212,17 @@ def test_a_setting_edited_before_generate_is_still_owed(tmp_path):
         ({"provider": "openai", "model": "m", "embedder": "openai"}, "available", {}, False),
         # The vectors are still the mock's, so the switch is work for an update.
         ({"provider": "openai", "model": "m", "embedder": "openai"}, "unavailable", {}, True),
+        (
+            {
+                "provider": "openai",
+                "model": "m",
+                "embedder": "openai",
+                "embedding_model": "text-embedding-3-large",
+            },
+            "available",
+            {},
+            True,
+        ),
         # Another model than the one that wrote the pages, and another setting.
         ({"provider": "openai", "model": "other"}, "available", {}, True),
         ({"provider": "openai", "model": "m"}, "available", {"language": "fr"}, True),

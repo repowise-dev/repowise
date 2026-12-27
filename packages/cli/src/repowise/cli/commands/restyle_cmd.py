@@ -262,8 +262,9 @@ def restyle_command(
     )
 
     # Persist the new style. The default is removed (not written) to keep config
-    # tidy. Every page was just written with the settings in config.yaml, so the
-    # next `repowise update` owes nothing for them; any other edit stays pending.
+    # tidy. The pages were just written in it, so the next `repowise update` owes
+    # nothing for it; an edit made before this run (an embedder: no page is
+    # embedded again here) stays pending.
     if style == DEFAULT_STYLE:
         _remove_config_key(repo_path, "wiki_style")
     else:
@@ -275,10 +276,6 @@ def restyle_command(
     state["total_pages"] = len(generated_pages)
     state.setdefault("config_fingerprint", config_before[0])
     move_config_fingerprints(state, repo_path, config_before)
-    if isinstance(state.get("config_dependency_fingerprints"), dict):
-        state["config_dependency_fingerprints"]["generation"] = config_dependency_fingerprints(
-            repo_path
-        )["generation"]
     save_state(repo_path, state)
 
     elapsed = time.monotonic() - start
