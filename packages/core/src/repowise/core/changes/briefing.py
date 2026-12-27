@@ -411,9 +411,9 @@ def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[st
 
 
 def listed_breaks(rows: Sequence[Mapping[str, Any]], cap: int) -> list[Mapping[str, Any]]:
-    """At most *cap* of *rows*, in the order given: components take turns, and
-    inside one its changes do, measured rows first. One change that removes a
-    module then never takes every place."""
+    """At most *cap* of *rows*, in the order given: one of each component, then
+    the measured ones, then the rest. Components take turns, and inside one its
+    changes do, so one change that removes a module never crowds out the others."""
 
     def in_turns(picked: Iterable[Mapping[str, Any]], *keys: str) -> list[Mapping[str, Any]]:
         seen: Counter[tuple[Any, ...]] = Counter()
@@ -426,7 +426,10 @@ def listed_breaks(rows: Sequence[Mapping[str, Any]], cap: int) -> list[Mapping[s
 
     by_change = in_turns(rows, "component", "change_id")
     by_change.sort(key=lambda r: certainty(r) != MEASURED)
-    kept = {id(r) for r in in_turns(by_change, "component")[:cap]}
+    ranked = in_turns(by_change, "component")
+    first = {r.get("component"): id(r) for r in reversed(ranked)}
+    ranked.sort(key=lambda r: certainty(r) != MEASURED and first[r.get("component")] != id(r))
+    kept = {id(r) for r in ranked[:cap]}
     return [r for r in rows if id(r) in kept]
 
 

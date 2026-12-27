@@ -861,12 +861,12 @@ def test_one_large_removal_leaves_room_for_the_other_components_and_changes():
         *_break("cli", "pr-4", 9, "uncertain"),
     ]
     listed = br.listed_breaks(rows, 20)
-    # A component with few rows lists them all; the rest of the places are shared.
+    # Every component has a row to open; then measured ones go before possible ones.
     assert Counter(r["change_id"] for r in listed) == {
-        "pr-1": 6,
+        "pr-1": 14,
         "pr-2": 3,
         "pr-3": 2,
-        "pr-4": 9,
+        "pr-4": 1,
     }
     assert listed == [r for r in rows if r in listed]  # the order given, measured first
     # A shorter list cut from that one still names every component.
