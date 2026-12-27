@@ -857,3 +857,25 @@ def test_a_class_field_on_an_imported_base(tmp_path: Path) -> None:
         "  list() { return fetch(`${this.base}/open`); }\n}\n",
     }
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/api/v1/orders/open", "")}
+
+
+@pytest.mark.parametrize("ext", [".mts", ".cts"])
+def test_a_bracket_in_a_comment_does_not_hide_a_mts_or_cts_helper_request(
+    tmp_path: Path, ext: str
+) -> None:
+    files = {
+        f"src/api{ext}": (
+            "export function send(path: string) {\n"
+            "  // keep this brace } out of the body scan\n"
+            "  return fetch(path);\n"
+            "}\n"
+        ),
+        f"src/page{ext}": (
+            "import { send } from './api';\n"
+            "\n"
+            "export function load() {\n"
+            "  return send('/api/users');\n"
+            "}\n"
+        ),
+    }
+    assert _calls(_write(tmp_path, files)) == {(f"src/page{ext}", 4, "GET", "/api/users")}
