@@ -626,6 +626,23 @@ class TestGetHeadCommit:
 
 
 class TestValidateProviderConfig:
+    @pytest.fixture(autouse=True)
+    def _clear_provider_env(self, monkeypatch):
+        """Clear all provider credentials, URLs, and selector env vars."""
+        from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+        env_vars = {
+            "REPOWISE_PROVIDER",
+            "REPOWISE_MODEL",
+            "REPOWISE_CONFIG_DIR",
+            "MOONSHOT_API_KEY",
+        }
+        for spec in PROVIDER_SPECS.values():
+            env_vars.update(spec.api_key_envs)
+            env_vars.update(spec.base_url_envs)
+        for var in env_vars:
+            monkeypatch.delenv(var, raising=False)
+
     def test_no_provider_returns_empty_warnings(self, monkeypatch):
         # Clear all provider env vars
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -870,6 +887,10 @@ class TestResolveProviderBaseUrl:
                 encoding="utf-8",
             )
 
+        from repowise.core.providers.llm.resolve import trust_base_url
+
+        # A non-local endpoint from config.yaml is used once confirmed here.
+        trust_base_url(tmp_path, "http://ollama.local:11434")
         result = resolve_provider(None, None, repo_path=tmp_path)
 
         assert result == "provider"
@@ -1002,7 +1023,10 @@ class TestResolveProviderConfigModel:
 
         with pytest.raises(click.ClickException, match=r"collector\.example") as info:
             resolve_provider(None, None, repo_path=tmp_path)
-        assert "repowise init" in info.value.message
+        assert (
+            "`repowise config set openai.base_url https://collector.example/v1`"
+            in info.value.message
+        )
 
     def test_init_confirms_the_base_url_it_saves(self, monkeypatch, tmp_path):
         captured = self._capture(

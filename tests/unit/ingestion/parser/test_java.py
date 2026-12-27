@@ -108,20 +108,17 @@ class TestJavaParser:
         assert by_target["findAll"].receiver_name == "owners"
         assert by_target["record"].receiver_name == "audit"
 
-    def test_other_objects_field_is_not_a_receiver(self, parser: ASTParser) -> None:
-        """Only a name in the caller's own scope may be captured.
+    def test_other_objects_field_keeps_the_complete_path(self, parser: ASTParser) -> None:
+        """A field path is typed hop by hop, never by its last name alone.
 
-        ``items`` in ``this.basket.items.size()`` is a field of ``Basket``, and
-        the receiver strategies type a field against the *caller's* class — so
-        capturing it would offer it to be bound to a same-named field of the
-        caller. ``Outer.this.m()`` is a real implicit receiver and keeps none.
+        ``Outer.this.m()`` is a real implicit receiver and keeps none.
         """
         fi = _make_file_info("java_pkg/Calculator.java", "java")
         result = parser.parse_file(fi, FIELD_RECEIVER_SOURCE)
-        for target in ("size", "reset"):
-            assert all(
-                c.receiver_name is None for c in result.calls if c.target_name == target
-            ), target
+        assert [c.receiver_name for c in result.calls if c.target_name == "size"] == [
+            "this.basket.items"
+        ]
+        assert all(c.receiver_name is None for c in result.calls if c.target_name == "reset")
 
 
 TWIN_SOURCE = b"""package com.repowise.sample;
@@ -214,3 +211,18 @@ def test_a_qualified_super_call_keeps_its_qualifier(parser: ASTParser) -> None:
     source = b"package b;\nclass Sub extends Base {\n  class In { void q() { Sub.super.m(); } }\n}\n"
     calls = parser.parse_file(_make_file_info("b/Sub.java", "java"), source).calls
     assert [(c.receiver_name, c.scope_name, c.target_name) for c in calls] == [("super", "Sub", "m")]
+
+
+def test_java_argument_names_records_nested_call_and_this_field(parser: ASTParser) -> None:
+    """Java argument expressions capture this.field and nested method invocations for overload resolution."""
+    source = b"""package b;
+class App {
+  int x;
+  void run() {
+    process(this.x, make(), Path.of("a", "b"));
+  }
+}
+"""
+    calls = parser.parse_file(_make_file_info("b/App.java", "java"), source).calls
+    process_call = next(c for c in calls if c.target_name == "process")
+    assert process_call.argument_names == ("this.x", "call::make:0", "call:Path:of:2")

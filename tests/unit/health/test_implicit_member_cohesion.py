@@ -11,6 +11,10 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.health.complexity import walk_file
+from repowise.core.analysis.health.complexity.class_analysis import (
+    clear_split_partials,
+    cohesion_applies,
+)
 
 
 def _classes(language: str, source: str, path: str = "Sample") -> dict:
@@ -53,14 +57,13 @@ class Splintered {
 def test_java_bare_field_reads_and_sibling_calls_link_methods():
     classes = _classes("java", JAVA, "ShardId.java")
     shard = classes["ShardId"]
-    # Every method reaches ``index`` or ``shardId``. ``name()`` reads only a
-    # static constant: it touches no visible member, so it is left out rather
-    # than counted as a component of its own.
+    # The getters read ``index`` or ``shardId``, and only the constructor
+    # touches both, which links nothing. Each side holds one field, an
+    # accessor pair rather than a responsibility, so there is no split.
+    # ``name()`` reads only a static constant and is left out.
     assert shard.lcom4 == 1
     assert shard.field_count == 2
-    assert [set(g.methods) for g in shard.components] == [
-        {"ShardId", "getIndex", "getIndexName", "id", "getId", "sameAs"}
-    ]
+    assert shard.components == []
 
 
 def test_java_parameter_shadows_field_and_splinters_stay_found():
@@ -109,11 +112,13 @@ class Settings
 public sealed partial class MainWindow : Window
 {
     private int _a;
+    private int _a2;
     private int _b;
-    public void A1() { _a = 1; }
-    public void A2() { _a = 2; }
-    public void B1() { _b = 1; }
-    public void B2() { _b = 2; }
+    private int _b2;
+    public void A1() { _a = 1; _a2 = 1; }
+    public void A2() { _a = 2; _a2 = 2; }
+    public void B1() { _b = 1; _b2 = 1; }
+    public void B2() { _b = 2; _b2 = 2; }
     public void Loner() { }
 }
 """
@@ -125,11 +130,48 @@ def test_csharp_bare_fields_and_properties_link_methods():
     assert settings.field_count == 2  # _count and Key; the const is not state
 
 
-def test_csharp_partial_class_has_no_cohesion_signal():
-    window = _classes("csharp", CSHARP, "MainWindow.xaml.cs")["MainWindow"]
+def test_csharp_partial_class_is_scored_from_its_part_and_flagged():
+    # Many codebases mark every class ``partial`` so a customisation can add a
+    # part. One part alone is the whole class until the repository says not.
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    assert window.partial
     assert window.method_count == 5
+    assert window.lcom4 == 2
+
+
+def test_csharp_markup_code_behind_is_not_judged():
+    for path in ("MainWindow.xaml.cs", "Shell.axaml.cs", "Counter.razor.cs", "Index.cshtml.cs"):
+        assert not cohesion_applies(path, "csharp")
+    assert cohesion_applies("MainWindow.cs", "csharp")
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "    [ObservableProperty] private string _title;",
+        "    partial void OnLoaded();",
+    ],
+)
+def test_csharp_partial_completed_by_a_generator_is_not_scored(member):
+    source = CSHARP.replace("    public void Loner() { }", member + "\n    public void Loner() { }")
+    window = _classes("csharp", source, "MainWindow.cs")["MainWindow"]
     assert window.lcom4 == 1
     assert window.components == []
+
+
+def test_partial_type_with_another_part_is_cleared():
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    settings = _classes("csharp", CSHARP, "MainWindow.cs")["Settings"]
+    # The .NET index found another part in another file.
+    cleared = clear_split_partials([window, settings], frozenset({"MainWindow", "Settings"}))
+    assert (cleared[0].lcom4, cleared[0].components, cleared[0].field_count) == (1, [], 0)
+    assert cleared[1] is settings  # not partial: a shared name says nothing
+    # Two parts side by side in one file are cleared too.
+    two = clear_split_partials([window, window], frozenset())
+    assert [c.lcom4 for c in two] == [1, 1]
+    assert clear_split_partials([window], frozenset()) == [window]
+    # Nothing says which types are split (a change's files alone): cleared.
+    assert clear_split_partials([window], None)[0].components == []
 
 
 CPP = """
@@ -194,7 +236,8 @@ class C:
 """
     c = _classes("python", source, "c.py")["C"]
     assert c.lcom4 == 1  # ``bare`` touches no field: not a group to extract
-    assert [set(g.methods) for g in c.components] == [{"__init__", "own"}, {"bare"}]
+    # The constructor links through no field, so it sits alone.
+    assert [set(g.methods) for g in c.components] == [{"__init__"}, {"bare"}, {"own"}]
 
 
 STATELESS_AND_CONTRACTS = """
@@ -497,3 +540,292 @@ impl R {
     r = _classes("rust", source, "lib.rs")["R"]
     assert r.lcom4 == 2
     assert [set(g.methods) for g in r.components] == [{"reset", "sum_a"}, {"set_b", "sum_b"}]
+
+
+@pytest.mark.parametrize(
+    ("language", "path", "source", "expected"),
+    [
+        ("java", "A.java", "class A extends B implements C { }", True),
+        ("java", "A.java", "class A implements C { }", False),
+        ("apex", "A.cls", "public class A extends B { }", True),
+        ("typescript", "a.ts", "class A extends B implements C { }", True),
+        ("typescript", "a.ts", "class A implements C { }", False),
+        ("javascript", "a.js", "class A extends LightningElement { }", True),
+        ("javascript", "a.js", "class A { }", False),
+        ("csharp", "A.cs", "class A : BasePublicController, IFoo { }", True),
+        ("csharp", "A.cs", "class A : Nop.Core.IFoo, IBar<int> { }", False),
+        ("csharp", "A.cs", "class A : Outer<int>.IFoo { }", False),
+        ("csharp", "A.cs", "class A : /* note */ IFoo { }", False),
+        ("csharp", "A.cs", "struct A : Contract { }", False),
+        ("csharp", "A.cs", "class A : IOBase { }", True),
+        ("csharp", "A.cs", "record A(int X) : IOBase(X);", True),
+        ("kotlin", "A.kt", "class A : B {\n    constructor() : super() {}\n}", True),
+        ("kotlin", "A.kt", "class A : B(), C { }", True),
+        ("kotlin", "A.kt", "class A : C { }", False),
+    ],
+)
+def test_a_class_that_extends_another_is_marked(language, path, source, expected):
+    assert _classes(language, source, path)["A"].extends_class is expected
+
+
+@pytest.mark.parametrize(
+    "nested",
+    ["private partial struct Cell { }", "private partial record Row(int X);",
+     "public partial interface IHook { }"],
+)
+def test_a_nested_partial_type_is_no_generated_member(nested):
+    source = f"""
+public partial class Store
+{{
+    private int _a;
+    private int _b;
+    private string _c;
+    private string _d;
+    {nested}
+    public int Sum() {{ return _a + _b; }}
+    public int Diff() {{ return _a - _b; }}
+    public string Join() {{ return _c + _d; }}
+    public string Pick() {{ return _c ?? _d; }}
+}}
+"""
+    assert _classes("csharp", source, "Store.cs")["Store"].lcom4 == 2
+
+
+def test_a_partial_class_with_a_partial_property_is_not_scored():
+    source = """
+public partial class Settings
+{
+    private int _a;
+    private int _b;
+    private string _c;
+    private string _d;
+    public partial string Title { get; set; }
+    public int Sum() { return _a + _b; }
+    public int Diff() { return _a - _b; }
+    public string Join() { return _c + _d; }
+    public string Pick() { return _c ?? _d; }
+    public string Label() { return Title; }
+}
+"""
+    settings = _classes("csharp", source, "Settings.cs")["Settings"]
+    assert settings.lcom4 == 1
+    assert settings.components == []
+INJECTED = {
+    "java": (
+        "Billing.java",
+        """
+class Billing {
+    private final Ledger ledger;
+    private final Rates rates;
+    private final Mailer mailer;
+    private final Templates templates;
+    Billing(Ledger l, Rates r, Mailer m, Templates t) { ledger = l; rates = r; mailer = m; templates = t; }
+    long charge(long a) { return ledger.post(rates.apply(a)); }
+    long refund(long a) { return ledger.post(-rates.apply(a)); }
+    void notify(String to) { mailer.send(to, templates.render("bill")); }
+    void remind(String to) { mailer.send(to, templates.render("due")); }
+    void welcome(String to) { mailer.send(to, templates.render("hi")); }
+}
+""",
+    ),
+    "csharp": (
+        "Billing.cs",
+        """
+public class Billing
+{
+    private readonly ILedger _ledger;
+    private readonly IRates _rates;
+    private readonly IMailer _mailer;
+    private readonly ITemplates _templates;
+    public Billing(ILedger l, IRates r, IMailer m, ITemplates t) { _ledger = l; _rates = r; _mailer = m; _templates = t; }
+    public long Charge(long a) { return _ledger.Post(_rates.Apply(a)); }
+    public long Refund(long a) { return _ledger.Post(-_rates.Apply(a)); }
+    public void Notify(string to) { _mailer.Send(to, _templates.Render("bill")); }
+    public void Remind(string to) { _mailer.Send(to, _templates.Render("due")); }
+    public void Welcome(string to) { _mailer.Send(to, _templates.Render("hi")); }
+}
+""",
+    ),
+    "python": (
+        "billing.py",
+        """
+class Billing:
+    def __init__(self, ledger, rates, mailer, templates):
+        self.ledger = ledger
+        self.rates = rates
+        self.mailer = mailer
+        self.templates = templates
+    def charge(self, a):
+        return self.ledger.post(self.rates.apply(a))
+    def refund(self, a):
+        return self.ledger.post(-self.rates.apply(a))
+    def notify(self, to):
+        self.mailer.send(to, self.templates.render("bill"))
+    def remind(self, to):
+        self.mailer.send(to, self.templates.render("due"))
+    def welcome(self, to):
+        self.mailer.send(to, self.templates.render("hi"))
+""",
+    ),
+}
+
+
+@pytest.mark.parametrize("language", sorted(INJECTED))
+def test_constructor_assigning_every_field_does_not_join_the_responsibilities(language):
+    path, source = INJECTED[language]
+    billing = _classes(language, source, path)["Billing"]
+    stateful = [g for g in billing.components if len(g.fields) >= 2]
+    assert billing.lcom4 == 2
+    assert [len(g.methods) for g in stateful] == [2, 3]
+    assert all(len(g.fields) == 2 for g in stateful)
+
+
+def test_sibling_calls_still_link_when_the_constructor_does_not():
+    source = """
+class Report {
+    private final Rows rows;
+    private final Totals totals;
+    private final Sink sink;
+    private final Format format;
+    Report(Rows r, Totals t, Sink s, Format f) { rows = r; totals = t; sink = s; format = f; }
+    String body() { return rows.join() + totals.sum(); }
+    String footer() { return rows.count() + totals.avg(); }
+    void write() { sink.put(format.apply(body())); }
+    void flush() { sink.put(format.apply("")); }
+}
+"""
+    report = _classes("java", source, "Report.java")["Report"]
+    # ``write`` calls ``body``, which joins the output pair to the data pair.
+    assert report.lcom4 == 1
+    assert report.field_count == 4
+
+
+def test_constructor_stays_out_of_tight_class_cohesion():
+    source = """
+class C:
+    def __init__(self):
+        self.a = 1
+        self.b = 2
+    def one(self):
+        return self.a + self.b
+    def two(self):
+        return self.a - self.b
+"""
+    c = _classes("python", source, "c.py")["C"]
+    assert c.tcc == 1.0
+    assert c.field_count == 2
+    assert "__init__" in c.field_readers
+
+
+def test_a_rust_receiver_method_named_like_a_constructor_still_links():
+    source = """
+struct R { a: u32, b: u32, c: u32, d: u32 }
+impl R {
+    fn from_cache(&mut self) -> u32 { self.a + self.b + self.c + self.d }
+    fn sum_a(&self) -> u32 { self.a + self.b }
+    fn sum_c(&self) -> u32 { self.c + self.d }
+}
+"""
+    r = _classes("rust", source, "lib.rs")["R"]
+    assert r.lcom4 == 1
+
+
+def test_a_constructor_that_calls_a_method_stays_out_of_its_group():
+    source = """
+class Account {
+    private long balance;
+    private long limit;
+    private String number;
+    private boolean generated;
+    Account(long b, long l) { balance = b; limit = l; assignNumber(); }
+    void deposit(long a) { balance += a; check(); }
+    void check() { if (balance > limit) throw new IllegalStateException(); }
+    void assignNumber() { number = "A"; generated = true; }
+    String label() { return generated ? number : ""; }
+}
+"""
+    account = _classes("java", source, "Account.java")["Account"]
+    assert account.lcom4 == 2
+    assert all("Account" not in g.methods for g in account.components)
+
+
+def test_a_constructor_that_bridges_nothing_leaves_one_field_clusters_counted():
+    source = """
+class C:
+    def __init__(self):
+        self.a = 0
+    def f1(self):
+        return self.a
+    def f2(self):
+        return self.a + 1
+    def g1(self):
+        return self.b
+    def g2(self):
+        return self.b + 1
+"""
+    c = _classes("python", source, "c.py")["C"]
+    # ``__init__`` touches only ``a``: it joined nothing, so both clusters count.
+    assert c.lcom4 == 2
+
+
+def test_a_method_named_like_its_class_still_links():
+    source = """
+class C {
+    int a, b, c, d;
+    int C() { return a + b + c + d; }
+    int f() { return a + b; }
+    int g() { return a * b; }
+    int h() { return c + d; }
+    int i() { return c * d; }
+}
+"""
+    assert _classes("java", source, "C.java")["C"].lcom4 == 1
+
+
+def test_a_python_method_named_like_its_class_still_links():
+    source = """
+class C:
+    def C(self):
+        return self.a + self.b + self.c + self.d
+    def f(self):
+        return self.a + self.b
+    def h(self):
+        return self.c + self.d
+"""
+    assert _classes("python", source, "c.py")["C"].lcom4 == 1
+
+
+def test_a_constructor_that_initialises_through_setters_bridges_like_one_that_assigns():
+    source = """
+class C:
+    def __init__(self):
+        self.set_a()
+        self.set_b()
+    def set_a(self):
+        self.a = 1
+    def get_a(self):
+        return self.a
+    def set_b(self):
+        self.b = 1
+    def get_b(self):
+        return self.b
+"""
+    assert _classes("python", source, "c.py")["C"].lcom4 == 1
+
+
+def test_a_class_template_out_of_line_constructor_links_nothing():
+    source = """
+template<class T>
+struct C {
+    int a, b, c, d;
+    C();
+    int f() { return a+b; }
+    int g() { return a*b; }
+    int h() { return c+d; }
+    int i() { return c*d; }
+};
+
+template<class T>
+C<T>::C() { a=b=c=d=1; }
+"""
+    assert _classes("cpp", source, "c.hpp")["C"].lcom4 == 2

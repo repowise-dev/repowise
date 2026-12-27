@@ -31,7 +31,6 @@ import re
 import subprocess
 import time
 from collections import OrderedDict
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +43,8 @@ from repowise.core.code_origin import path_origin
 from repowise.core.persistence.crud.changes import find_changes
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitCommit, GitCommitFile, GitMetadata, WikiSymbol
+from repowise.core.utc import as_utc
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._helpers import is_excluded
 from repowise.server.mcp_server._meta import build_meta, read_live_head
 from repowise.server.mcp_server._query_shape import path_tokens
@@ -286,7 +287,9 @@ async def _names_with_stems(session, repo_id: str, stems: list[str]) -> list | N
     return None if len(rows) > _MAX_SCANNED_NAMES else rows
 
 
-def _spelled_names(rows, cover, ask: Any, scope: str | None) -> dict[str, tuple[int, set[str]]]:
+def _spelled_names(
+    rows, cover, ask: Any, scope: str | None, flags: FileTestFlags
+) -> dict[str, tuple[int, set[str]]]:
     """Each name *cover* scores above 0, with its score and the production
     files in scope that define it."""
     scores: dict[str, int] = {}
@@ -296,7 +299,9 @@ def _spelled_names(rows, cover, ask: Any, scope: str | None) -> dict[str, tuple[
             scores[name] = cover(name)
         if not scores[name] or not path or not _in_scope([path], scope):
             continue
-        if is_excluded(path, ask.exclude_spec) or path_origin(path) != "production":
+        if is_excluded(path, ask.exclude_spec):
+            continue
+        if path_origin(path, is_test=flags.get(path)) != "production":
             continue
         found.setdefault(name, (scores[name], set()))[1].add(path)
     return found
@@ -330,7 +335,8 @@ async def _behaviour_subject(
     def cover(name: str) -> int:
         return 0 if name in typed else _name_cover(name, words, limit, action)
 
-    found = _spelled_names(rows, cover, ask, scope)
+    flags = await file_test_flags(session, ask.repo_id, (path for _, path in rows))
+    found = _spelled_names(rows, cover, ask, scope, flags)
     ranked = sorted(found.items(), key=lambda item: item[1][0], reverse=True)
     if not ranked or (len(ranked) > 1 and ranked[1][1][0] == ranked[0][1][0]):
         return None
@@ -455,19 +461,15 @@ async def _indexed_file_origin(session, repo_id: str, path: str) -> dict | None:
         return None
     # The stored commits reach the file's first commit only when the oldest
     # one touching it is that first commit.
-    if abs((_utc(row.committed_at) - _utc(meta.first_commit_at)).total_seconds()) > 1:
+    if abs((as_utc(row.committed_at) - as_utc(meta.first_commit_at)).total_seconds()) > 1:
         return None
     return {
         "sha": row.sha,
         "author": row.author_name,
-        "date": _utc(row.committed_at).date().isoformat(),
+        "date": as_utc(row.committed_at).date().isoformat(),
         "subject": row.subject,
         "source": "index",
     }
-
-
-def _utc(moment):
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 async def _first_commit(
@@ -612,7 +614,7 @@ def _answer(
     # Without a read landing, the commit's own date is all there is: no labels.
     authored = None if commit.get("unsettled") else commit.get("authored")
     if change is not None and change.merged_at is not None:
-        landed = _utc(change.merged_at).date().isoformat()
+        landed = as_utc(change.merged_at).date().isoformat()
         authored = commit.get("authored")
     when = f"landed {landed}, authored {authored}" if landed_apart(landed, authored) else landed
     by = f"{commit['author']}, {when}"

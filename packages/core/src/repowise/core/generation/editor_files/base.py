@@ -22,6 +22,12 @@ from repowise.core.fsutils import atomic_write_text
 from .data import EditorFileData
 
 
+def _line_ending(text: str) -> str:
+    """``\\r\\n`` when most of *text*'s line breaks are CRLF, else ``\\n``."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
 class BaseEditorFileGenerator(ABC):
     """Base class for generating and maintaining editor configuration files."""
 
@@ -86,28 +92,37 @@ class BaseEditorFileGenerator(ABC):
     def write(self, repo_path: Path, data: EditorFileData) -> Path:
         """Write the file to *repo_path*, preserving user content outside markers.
 
-        Returns the path of the written file.
+        Returns the path of the file. One that already holds exactly this
+        content is left untouched, so a refresh with nothing new writes nothing.
         """
         target = repo_path / self.filename
+        existing: str | None = None
         marker_start = self.MARKER_START_FMT.format(tag=self.marker_tag)
         marker_end = self.MARKER_END_FMT.format(tag=self.marker_tag)
 
         managed = self.render(data)
-        wrapped = f"{marker_start}\n{managed}\n{marker_end}"
 
         if not target.exists():
+            wrapped = f"{marker_start}\n{managed}\n{marker_end}"
             content = f"{self.user_placeholder}\n{wrapped}\n"
         else:
-            existing = target.read_text(encoding="utf-8")
+            # Read untranslated, so the user's lines keep their endings byte for byte
+            # and the Repowise section takes the file's own (CRLF or LF).
+            with target.open(encoding="utf-8", newline="") as f:
+                existing = f.read()
+            eol = _line_ending(existing)
+            wrapped = f"{marker_start}\n{managed}\n{marker_end}".replace("\n", eol)
             if marker_start in existing:
                 # Replace the managed section in-place
                 pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
                 content = re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
             else:
-                # Append managed section; preserve all existing content
-                content = existing.rstrip() + "\n\n" + wrapped + "\n"
+                # Append managed section; preserve all existing content byte for byte
+                sep = eol if existing.endswith(("\n", "\r")) else eol + eol
+                content = existing + sep + wrapped + eol
 
-        atomic_write_text(target, content, newline="\n")
+        if content != existing:
+            atomic_write_text(target, content, newline="")
         return target
 
     def render_full(self, repo_path: Path, data: EditorFileData) -> str:
@@ -123,4 +138,5 @@ class BaseEditorFileGenerator(ABC):
         if marker_start in existing:
             pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
             return re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
-        return existing.rstrip() + "\n\n" + wrapped + "\n"
+        sep = "\n" if existing.endswith(("\n", "\r")) else "\n\n"
+        return existing + sep + wrapped + "\n"

@@ -22,7 +22,7 @@ from repowise.cli.ui.brand import BRAND_STYLE, DIM
 from repowise.cli.ui.brand import OWL as OWL_STYLE
 from repowise.cli.ui.glyphs import ascii_only, glyph
 
-TAGLINE = "codebase intelligence for developers and AI"
+TAGLINE = "graph, history and decisions for your agent"
 
 # ---------------------------------------------------------------------------
 # Owl
@@ -195,7 +195,7 @@ def banner_text(version: str = "") -> Text:
 
 
 def header_text(version: str, width: int | None = None) -> Text:
-    """The one-line header: ``{◉,◉} repowise  v0.57.0 · codebase intelligence ...``.
+    """The one-line header: ``{◉,◉} repowise  v0.57.0 · graph, history and decisions ...``.
 
     For a terminal narrower than the banner, or one that cannot show it. The
     tagline is dropped when the line would not fit in *width* columns.

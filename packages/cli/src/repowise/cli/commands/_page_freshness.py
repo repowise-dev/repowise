@@ -35,7 +35,8 @@ def stale_remedy(state: Mapping[str, Any] | None, repo_path: Path) -> str:
     ``llm``: a model wrote the wiki, so it prices and rewrites the stale model
     pages. Otherwise the wiki was built from code and ``--full`` is the upgrade:
     ``code`` only when nothing names a provider (it rebuilds from code, no model
-    calls), the test ``_resolve_upgrade_provider`` falls back on. Otherwise
+    calls). A run that cannot ask also leaves a key it only found alone
+    (``_resolve_upgrade_provider``), which this does not tell apart. Otherwise
     ``model``: it writes the whole wiki, priced first, and a named provider that
     cannot be set up (no key) stops it with that error, never a code rebuild.
     """
@@ -55,7 +56,11 @@ async def stale_page_count(repo_path: Path, *, model_written: bool | None = None
     """
     if not (repo_path / ".repowise" / "wiki.db").exists() and not db_configured():
         return 0
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+    except (SQLAlchemyError, ImportError):
+        return None
+
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))

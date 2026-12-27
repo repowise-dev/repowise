@@ -19,7 +19,6 @@
  */
 
 import { useMemo, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
 import useSWR from "swr";
 import type {
   CoverageFileRow,
@@ -36,6 +35,7 @@ import { formatNumber } from "../lib/format";
 import { ApiError } from "../shared/api-error";
 import { toFriendlyMessage } from "../lib/errors";
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { FilePath } from "../shared/file-path";
 import { ResultsFooter } from "../shared/results-footer";
 import { OverviewSection } from "../overview/section";
 
@@ -50,12 +50,12 @@ import {
   type UntestedHotspotEntry,
 } from "./untested-hotspot-warning";
 import { RiskCoverageScatter } from "./risk-coverage-scatter";
-import { InferredTestsView } from "./inferred-tests-view";
+import { InferredTestsView, isGap } from "./inferred-tests-view";
 import {
   buildCoverageBatchAiPrompt,
   type CoverageFilePromptInput,
 } from "./ai-prompt-builder";
-import { bandForScore, isWeakHealthBand } from "@repowise-dev/types/health";
+import { bandForScore, isWeakHealthBand, formatScore } from "@repowise-dev/types/health";
 import { scoreTextColor } from "./tokens";
 
 /** Plain figure; the band colour appears only where health is actually weak. */
@@ -65,7 +65,6 @@ function quietScoreText(score: number): string {
     : "text-[var(--color-text-secondary)]";
 }
 import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
-import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 
@@ -105,10 +104,14 @@ export function CoverageView({
   adapter,
   copy,
   coverageCommand,
+  setupStepShown = false,
 }: {
   adapter: CodeHealthAdapter;
   copy?: CoverageViewCopy | undefined;
   coverageCommand?: string | undefined;
+  /** The host shows the coverage setup step above the view, so the view does
+   *  neither asks for a report nor calls it out of date a second time. */
+  setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
   // One file from a row, or every file a list shows, through the shared modal.
@@ -174,9 +177,10 @@ export function CoverageView({
           onOpenFile={openFilePage}
           unreachedTitle={copy?.unreachedTitle}
           coverageCommand={coverageCommand}
+          addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState coverageCommand={coverageCommand} />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly
@@ -189,6 +193,7 @@ export function CoverageView({
           onOpenFile={openFilePage}
           onGeneratePrompt={promptFor}
           copy={copy}
+          staleShown={setupStepShown}
         />
       )}
 
@@ -203,6 +208,7 @@ function CoverageBody({
   onOpenFile,
   onGeneratePrompt,
   copy,
+  staleShown,
 }: {
   data: HealthCoverageResponse;
   /** The server's untested_hotspot findings; undefined until they load. */
@@ -211,6 +217,7 @@ function CoverageBody({
   /** One file or several; the modal builds a single or a batch prompt. */
   onGeneratePrompt: (rows: CoverageFilePromptInput[]) => void;
   copy?: CoverageViewCopy | undefined;
+  staleShown: boolean;
 }) {
   const promptLabel = copy?.promptLabel ?? AGENT_PROMPT_LABEL;
   const { summary, files, modules } = data;
@@ -343,12 +350,9 @@ function CoverageBody({
       priority: 1,
       sortable: true,
       render: (f) => (
-        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--color-text-primary)]">
-          <span className="truncate max-w-[420px]" title={f.file_path}>
-            {f.file_path}
-          </span>
-          <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)]" />
-        </span>
+        <div className="max-w-[420px] max-sm:max-w-44">
+          <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
+        </div>
       ),
     },
     {
@@ -397,7 +401,7 @@ function CoverageBody({
           <span className="text-[var(--color-text-tertiary)]">—</span>
         ) : (
           <span className={`text-xs font-medium tabular-nums ${quietScoreText(f.health_score)}`}>
-            {f.health_score.toFixed(1)}
+            {formatScore(f.health_score)}
           </span>
         ),
     },
@@ -428,6 +432,7 @@ function CoverageBody({
         files={files}
         moduleCount={moduleCount}
         history={data.history}
+        staleShown={staleShown}
       />
 
       <OverviewSection
@@ -516,7 +521,6 @@ function CoverageBody({
             sortOrder={sortOrder}
             onSort={onSort}
             stacked="sm"
-            bare
             empty={
               search ? (
                 <EmptyState
@@ -583,7 +587,9 @@ function CoverageGap({
 }) {
   const map = data.inferred as InferredTestMap;
   const measured = map.measured_file_count ?? 0;
-  const unreached = map.files.filter((f) => !f.reached);
+  const unreached = map.files.filter(isGap);
+  const unknown = map.files_cannot_tell ?? 0;
+  const allReached = map.files_reached === map.files_total;
   const paths = data.summary.report_paths;
   const missed = paths ? paths.unmatched + paths.ambiguous : 0;
 
@@ -592,7 +598,7 @@ function CoverageGap({
       title="Files the report didn't cover"
       description={
         map.files_total > 0
-          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}. Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
+          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}.${unknown > 0 ? ` For ${formatNumber(unknown)} it cannot tell.` : ""} Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
           : "The dependency graph could not answer for the files the coverage report left out."
       }
     >
@@ -610,7 +616,7 @@ function CoverageGap({
               {paths.unmatched_sample[0] ? (
                 <>
                   {" "}(for example{" "}
-                  <span className="font-mono">{paths.unmatched_sample[0]}</span>). Set{" "}
+                  <span className="font-mono [overflow-wrap:anywhere]">{paths.unmatched_sample[0]}</span>). Set{" "}
                   <span className="font-mono">coverage.strip_prefix</span> or{" "}
                   <span className="font-mono">coverage.path_prefix</span> if the
                   paths are off
@@ -628,13 +634,24 @@ function CoverageGap({
           rowKey={(f) => f.file_path}
           onRowClick={(f) => onOpenFile(f.file_path)}
           stacked="sm"
-          bare
           empty={
             map.files_total > 0 ? (
               <EmptyState
                 tone="positive"
-                title="Every file is reached"
-                description="The graph found a test that reaches every file the coverage report didn't name."
+                title={
+                  allReached
+                    ? "Every file is reached"
+                    : map.files_not_reached > 0
+                      ? "No gap in this list"
+                      : "No gap found"
+                }
+                description={
+                  allReached
+                    ? "The graph found a test that reaches every file the coverage report didn't name."
+                    : map.files_not_reached > 0
+                      ? "None among the files listed here."
+                      : "The graph found no file it can say has no test."
+                }
               />
             ) : (
               <EmptyState size="compact" title="No other files to check" />
@@ -652,12 +669,7 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
     header: "File",
     priority: 1,
     render: (f) => (
-      <span
-        className="block truncate font-mono text-xs text-[var(--color-text-primary)]"
-        title={f.file_path}
-      >
-        {f.file_path}
-      </span>
+      <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
     ),
   },
   {
@@ -691,7 +703,7 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
         <span className="text-[var(--color-text-tertiary)]">—</span>
       ) : (
         <span className={`text-xs font-medium tabular-nums ${quietScoreText(f.health_score)}`}>
-          {f.health_score.toFixed(1)}
+          {formatScore(f.health_score)}
         </span>
       ),
   },
@@ -709,8 +721,10 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
  * what would fill it.
  */
 function NoCoverageState({
-  coverageCommand = COVERAGE_ADD_COMMAND,
+  coverageCommand,
 }: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
   coverageCommand?: string | undefined;
 }) {
   return (
@@ -725,12 +739,16 @@ function NoCoverageState({
         which files with no setup at all. Run your suite with coverage on and hand
         us the report.
       </p>
-      <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-        {coverageCommand}
-      </pre>
-      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {COVERAGE_REPORT_FORMATS_LABEL}
-      </p>
+      {coverageCommand ? (
+        <>
+          <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+            {coverageCommand}
+          </pre>
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {COVERAGE_REPORT_FORMATS_LABEL}
+          </p>
+        </>
+      ) : null}
       <CiHint command="repowise coverage check" checks="the lines each change touched" />
     </div>
   );

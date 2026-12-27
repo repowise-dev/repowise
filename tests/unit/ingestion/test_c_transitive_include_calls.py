@@ -60,6 +60,22 @@ def test_macro_through_an_intermediate_header_binds(tmp_path: Path) -> None:
     assert _call_origin(graph, "use.c::count", "list.h::listLength") is not None
 
 
+def test_a_header_under_tools_still_binds_through_the_include(tmp_path: Path) -> None:
+    """The repo-wide tier's origin gate is not C's: an included tools/ header is in the unit."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "src").mkdir()
+    _write(
+        tmp_path,
+        {
+            "tools/list.h": _LIST_H,
+            "src/server.h": '#include "../tools/list.h"\nint serve(void);\n',
+            "src/use.c": '#include "server.h"\nint count(void *l) { return listLength(l); }\n',
+        },
+    )
+    graph = _build(tmp_path)
+    assert _call_origin(graph, "src/use.c::count", "tools/list.h::listLength") is not None
+
+
 def test_direct_include_keeps_its_origin(tmp_path: Path) -> None:
     _write(
         tmp_path,
@@ -101,7 +117,7 @@ def test_macro_with_several_define_arms_draws_no_edge(tmp_path: Path) -> None:
     assert _call_origin(graph, "use.c::first", "list.h::listFirst") is None
 
 
-def test_per_header_copies_draw_no_edge(tmp_path: Path) -> None:
+def test_per_header_copies_bind_the_one_the_file_includes(tmp_path: Path) -> None:
     _write(
         tmp_path,
         {
@@ -112,7 +128,7 @@ def test_per_header_copies_draw_no_edge(tmp_path: Path) -> None:
         },
     )
     graph = _build(tmp_path)
-    assert _call_origin(graph, "use.c::f", "a.h::UNUSED") is None
+    assert _call_origin(graph, "use.c::f", "a.h::UNUSED") == "import_merged"
     assert _call_origin(graph, "use.c::f", "b.h::UNUSED") is None
 
 

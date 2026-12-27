@@ -96,7 +96,7 @@ async def test_the_view_records_the_answer_and_a_dismissal_holds(indexed) -> Non
     assert view["setup"]["open"] >= 1
 
 
-async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
+async def test_the_offer_is_made_once_per_rung(indexed) -> None:
     from repowise.core.setup_state import offered_steps, read_setup_state
 
     root, factory, repo_id = indexed
@@ -107,17 +107,21 @@ async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
         assert offered_steps(root) == offered["setup"]["open"]
 
         # Every step done: zero left, recorded as completed.
-        done = replace(facts, sync_hook=True, background_records=0)
+        done = replace(facts, sync_hook=True, background_records=0, provider_none=False)
         view = await load_actions_view(session, repo_id, setup=done)
         assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
         assert read_setup_state(root)["completed"] is True
 
         # A row unlocked later appears, but the offer and the lines stay gone.
         facts = with_current_call(await load_setup_facts(session, repo_id, root))
-        assert facts.completed is True
-        later = replace(facts, sync_hook=True, background_records=0, claude_code_calls=25)
+        # Nothing of the running system is connected here, so that rung stays open.
+        assert facts.rungs_done == frozenset(range(1, 8)) - {5}
+        later = replace(
+            facts, sync_hook=True, background_records=0, provider_none=False, claude_code_calls=25
+        )
         view = await load_actions_view(session, repo_id, setup=later)
-    assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None
+    # Depth rows show in the list but are tuning, not a setup step.
+    assert view["setup"]["open"] == 0 and view["setup"]["offer"] is None
     assert "always_load_suggested" in {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert offered_steps(root) == 0
     assert read_setup_state(root)["completed"] is True
@@ -192,6 +196,31 @@ def test_a_signed_in_agent_cli_is_a_model_for_the_docs_step(monkeypatch, tmp_pat
     assert calls == [True]
 
 
+@pytest.mark.parametrize("provenance", ["template", "model"])
+def test_nothing_set_up_is_the_provider_none_fact_until_a_provider_is_set(
+    monkeypatch, tmp_path, provenance
+) -> None:
+    """No key, local model or signed-in CLI, and no provider: the dead zone, either docs state."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.persistence.crud.analysis import setup_facts
+    from repowise.core.providers.llm import subscription
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda _r: {"content_provenance": provenance}
+    )
+    monkeypatch.setattr(subscription, "keyed_model_source", lambda _r: None)
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: None)
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    facts = setup_facts._model(tmp_path)
+    assert facts["provider_none"] is True
+    assert facts["model_source"] is None and facts.get("free_route") is None
+
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.write_text("provider: anthropic\n", encoding="utf-8")
+    assert setup_facts._model(tmp_path)["provider_none"] is False
+
+
 def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
     from repowise.core.providers.llm import resolve, subscription
 
@@ -208,3 +237,131 @@ def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
     assert len(probes) == first
     subscription.detect_free_route(None)
     assert len(probes) == 2 * first
+
+
+async def test_an_error_tracker_production_code_reports_to_is_read_until_an_error_run_is_stored(
+    indexed,
+) -> None:
+    from repowise.core.evidence.runtime_setup import (
+        load_runtime_inputs,
+        unconnected_error_reporters,
+    )
+    from repowise.core.persistence.models import EvidenceRun, ExternalSystem, HealthFileMetric
+
+    root, factory, repo_id = indexed
+    declared = (
+        ("sentry-sdk", "pypi", "requirements.txt", False),
+        # A Java service's pom.xml is a build file, yet its folder holds production code.
+        ("io.sentry:sentry-spring-boot-starter", "maven", "svc/pom.xml", False),
+        ("go.opentelemetry.io/otel/sdk", "go", "svc/go.mod", False),
+        # A C++ app's find_package(sentry), and the same in a test project's CMakeLists.
+        ("sentry", "cmake", "native/CMakeLists.txt", False),
+        ("sentry", "cmake", "tests/native/CMakeLists.txt", False),
+        # A dev dependency, a test requirements file, an API-only package, and folders
+        # holding no production file (a test fixture, an example): none reports from
+        # production.
+        ("@sentry/react", "npm", "web/package.json", True),
+        ("sentry-sdk", "pypi", "requirements-test.txt", False),
+        ("@opentelemetry/api", "npm", "web/package.json", False),
+        ("opentelemetry-sdk", "pypi", "tests/fixtures/app/requirements.txt", False),
+        ("io.sentry:sentry", "maven", "examples/demo/pom.xml", False),
+    )
+    files = (
+        ("app/main.py", "production"),
+        ("svc/src/main/java/App.java", "production"),
+        ("native/src/main.cpp", "production"),
+        ("tests/native/crash_test.cpp", "test"),
+        ("web/src/index.ts", "production"),
+        ("tests/fixtures/app/main.py", "test"),
+        ("examples/demo/src/Demo.java", "docs_example"),
+    )
+    async with get_session(factory) as session:
+        session.add_all(
+            ExternalSystem(repository_id=repo_id, name=name, ecosystem=eco, declared_in=path,
+                           is_dev_dep=dev)
+            for name, eco, path, dev in declared
+        )  # fmt: skip
+        session.add_all(
+            HealthFileMetric(repository_id=repo_id, file_path=path, code_origin=origin)
+            for path, origin in files
+        )
+        await session.flush()
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        inputs = await unconnected_error_reporters(session, repo_id)
+        # The shared loader leaves it to `evidence setup`'s own read.
+        assert (await load_runtime_inputs(session, repo_id)).error_reporters == ()
+        session.add(
+            EvidenceRun(id="e", repository_id=repo_id, run_key="e", kind="error_event",
+                        format="repowise-evidence-v1", source="cli", workload_name="api",
+                        workload_class="production")
+        )  # fmt: skip
+        await session.flush()
+        stored = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        stored_inputs = await unconnected_error_reporters(session, repo_id)
+
+    reporters = (
+        ("opentelemetry", "svc/go.mod"),
+        ("sentry", "native/CMakeLists.txt"),
+        ("sentry", "requirements.txt"),
+        ("sentry", "svc/pom.xml"),
+    )
+    assert inputs == reporters and stored_inputs == ()
+    # The setup step reads the same production dependencies as catalog signals.
+    assert set(facts.plugin_signals) >= {"sentry", "opentelemetry"}
+    assert facts.plugin_signals["sentry"].detector == "error_reporter:sentry"
+    assert facts.errors_stored is False and stored.errors_stored is True
+    assert "sentry" in {r.entry.id for r in facts.plugins}
+    assert "plugins" not in facts.unavailable
+
+
+async def test_a_token_saved_only_in_the_repo_env_yields_the_sync_row(indexed, monkeypatch) -> None:
+    """Setup facts read plugin settings as the CLI does, ``.repowise/.env`` included."""
+    from repowise.core import repo_env
+    from repowise.core.settings.areas.plugins import FORGE_TOKEN
+
+    root, factory, repo_id = indexed
+    var = FORGE_TOKEN.env.name
+    monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
+    (root / ".repowise" / ".env").write_text(var + "=tok\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "repowise.core.issues.forge.ForgeIssues.not_applicable", lambda self, root: None
+    )
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert "forge" in facts.unsynced_sources
+    (forge,) = [r for r in facts.plugins if r.entry.id == "forge"]
+    assert forge.state == "not_synced"
+
+
+def test_ready_providers_are_the_setup_steps_sources_not_every_keyless_provider(
+    monkeypatch,
+) -> None:
+    """Installed agent CLIs and Ollama build without a key, but none of them is ready
+    until signed in on a plan (or a key or local model is set): the Setup page's
+    "ready on this machine" agrees with `repowise next`."""
+    from repowise.core.index_scope import FreeRoute
+    from repowise.core.providers.llm import resolve, subscription
+
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: ["claude_cli", "mock"])
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: None)
+    assert subscription.ready_model_providers(None) == []
+
+    plan = FreeRoute(provider="claude_cli", cli_name="Claude Code")
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: plan)
+    assert subscription.ready_model_providers(None) == ["claude_cli"]
+
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: ["anthropic", "ollama"])
+    assert subscription.ready_model_providers(None) == ["anthropic", "ollama"]
+    assert subscription.keyed_model_source(None) == ("anthropic", "Uses your Anthropic key")
+
+
+def test_the_first_call_is_timed_before_the_ledger_records_it() -> None:
+    from repowise.core.analysis.actions.setup import SetupFacts, agent_fact
+
+    first = with_current_call(SetupFacts(root=".", agent_calls=0))
+    assert first.agent_calls == 1 and first.first_call_at
+    assert agent_fact(first)["state"] == "called" and agent_fact(first)["first_call_at"]
+
+    ledger = with_current_call(SetupFacts(root=".", agent_calls=4, first_call_at="2026-12-01Z"))
+    assert ledger.first_call_at == "2026-12-01Z"

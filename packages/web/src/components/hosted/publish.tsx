@@ -5,6 +5,7 @@ import { Check, X } from "lucide-react";
 import { SettingsRow } from "@repowise-dev/ui/settings";
 import { useTranslations } from "next-intl";
 import { Button } from "@repowise-dev/ui/ui/button";
+import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { ConfirmDialog } from "@repowise-dev/ui/ui/confirm-dialog";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { publishRepo, type PublishResult } from "@/lib/api/platform";
@@ -12,6 +13,7 @@ import { config } from "@/lib/config";
 import { homeLink, hostedLink } from "@/lib/hosted";
 import { useHideOnThisMachine, useOnboardingState } from "@/components/setup/use-setup";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
+import { ACTION_LINK, INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Runs `repowise publish` for one repo through the local server, after the
  *  person confirms. The CLI owns the decision and every message; this only
@@ -67,7 +69,7 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
           href={result.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="break-all text-[var(--color-accent-primary)] hover:underline"
+          className={`break-all ${INLINE_LINK}`}
         >
           {result.url}
         </a>
@@ -81,14 +83,16 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
   );
 }
 
+/** Signing in is a browser OAuth flow the CLI starts, so this is the command
+ *  to copy, not a button that would only pretend to sign in. */
 const SIGN_IN_FIRST = (
-  <>
-    Sign in first: run{" "}
-    <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-xs">
-      repowise login
-    </code>{" "}
-    in a terminal.
-  </>
+  <div>
+    <p className="text-sm font-medium text-[var(--color-text-primary)]">Sign in to publish</p>
+    <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+      Run this in a terminal where the repowise server runs. It opens a browser to sign in.
+    </p>
+    <CommandLine command="repowise login" />
+  </div>
 );
 
 /** The "Publish to repowise.dev" button with its result, for a repo page. */
@@ -107,13 +111,13 @@ export function PublishPanel({ repoId }: { repoId: string }) {
           </Button>
         </div>
       ) : (
-        <p className="text-sm text-[var(--color-text-secondary)]">{SIGN_IN_FIRST}</p>
+        SIGN_IN_FIRST
       )}
       <PublishOutcome result={result} error={error} />
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {/* True on every plan: the panel doesn't know which one this account has. */}
         Only what&apos;s pushed to GitHub is published. On a free account, public repos are
-        free (up to 2); private repos and more repos need Pro, free for 10 days, card required.
+        free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.
       </p>
       {confirmDialog}
     </div>
@@ -206,7 +210,7 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
           href={hostedLink(OVERVIEW_SURFACE)}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`text-xs font-medium ${INLINE_LINK}`}
         >
           {t("see")}
         </a>
@@ -228,7 +232,7 @@ export function PublishItFree({ repoId }: { repoId: string }) {
         type="button"
         onClick={ask}
         disabled={busy}
-        className="self-start font-medium text-[var(--color-accent-primary)] hover:underline disabled:opacity-60"
+        className={`self-start font-medium disabled:opacity-60 ${ACTION_LINK}`}
       >
         {busy ? "Publishing…" : "Publish it free"}
       </button>

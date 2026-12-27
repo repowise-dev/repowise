@@ -267,6 +267,19 @@ class LanguageRegistry:
         name = _basename(path)
         return name in self._package_manifest_names or self.matches_package_manifest_glob(name)
 
+    def package_manifest_languages(self, path: str) -> frozenset[str]:
+        """The tags of the languages packaged by *path*'s kind of manifest, empty when none.
+
+        ``package.json`` gives JavaScript, TypeScript, Vue, Svelte and Astro.
+        """
+        name = _basename(path)
+        return frozenset(
+            s.tag
+            for s in self._specs.values()
+            if (name in s.manifest_files and name not in s.build_config_manifests)
+            or any(fnmatch.fnmatch(name.lower(), g.lower()) for g in s.manifest_globs)
+        )
+
     def build_config_languages(self, path: str) -> frozenset[str]:
         """The tags of the languages whose build config *path*'s file name is, empty when none.
 
@@ -287,6 +300,10 @@ class LanguageRegistry:
     def generated_suffixes(self) -> frozenset[str]:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
+
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
 
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
@@ -354,10 +371,6 @@ class LanguageRegistry:
     def test_fixture_stems(self) -> frozenset[str]:
         """Union of test-fixture filename stems (conftest, spec_helper, …)."""
         return frozenset(p for s in self._specs.values() for p in s.test_fixture_stems)
-
-    def suite_anchor_stems(self) -> frozenset[str]:
-        """Union of test-suite anchor stems for the tour's closing stop."""
-        return frozenset(p for s in self._specs.values() for p in s.suite_anchor_stems)
 
     def descriptor_filenames(self) -> frozenset[str]:
         """Union of declaration-descriptor filenames (module-info.java, …)."""

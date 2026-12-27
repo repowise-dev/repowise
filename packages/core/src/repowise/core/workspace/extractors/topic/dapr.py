@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from repowise.core.config_text import load_yaml_all
 from repowise.core.workspace.contracts import TOPIC_KIND_TOPIC
 from repowise.core.workspace.origins import ContractOrigin
 
@@ -163,8 +164,8 @@ class DaprSubscriptionDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         try:
-            docs = list(yaml.safe_load_all(ctx.content))
-        except (yaml.YAMLError, RecursionError):
+            docs = load_yaml_all(ctx.content, ctx.rel_path)
+        except yaml.YAMLError:
             return []
         out: list[Contract] = []
         cursor = 0  # documents come in file order, so each topic is found after the last

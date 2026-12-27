@@ -5,8 +5,8 @@ on. The record stays a candidate until every commit it cites that git holds has
 reached the default branch, by a merge commit, a squash or a rebase (see
 :mod:`.landing`). The next index or update then accepts it as an import: the
 landing commit is the artifact and the evidence, and the agent that recorded it
-stays the named accepter. ``decisions.require_approval`` holds it for a person
-instead.
+stays the named accepter. ``decisions.require_approval`` and
+``decisions.agent_acceptance`` off hold it for a person instead.
 
 A record that cites no commit git holds has nothing to land and is left alone.
 
@@ -82,9 +82,10 @@ async def accept_landed_decisions(
     if not pending:
         return result
     policy = load_policy(repo_path).policy
-    # Read-only and off capture nothing, and a landing granting authority is
-    # capture: the record waits until the repository is back at full.
-    if policy.require_approval or policy.mode != "full":
+    # A landing grants authority on the agent's behalf, so it is capture and an
+    # agent's acceptance at once: it waits while capture is off (read-only, off,
+    # or disabled), while agents may not accept, and while a person must approve.
+    if not policy.captures or not policy.agent_acceptance or policy.require_approval:
         result["waiting"] = len(pending)
         return result
     line = main_line(repo_path, [c for rec, _ in pending for c in _commits(rec)])
@@ -144,10 +145,21 @@ async def _agent_candidates(session: Any, repository_id: str) -> list[tuple[Any,
 
 async def _accept(session: Any, rec: Any, signer: tuple[str, str], landing: Any, ref: str) -> int:
     """Accept *rec* as landed in *landing*; 1 when it took, 0 when the contract refused."""
-    from repowise.core.persistence.crud.authority import AcceptanceRefusedError, accept_decision
+    from repowise.core.persistence.crud.authority import (
+        AcceptanceRefusedError,
+        accept_decision,
+        record_blockers,
+    )
 
     from .lifecycle import ACCEPTER_SESSION_MAX
 
+    # An import skips the decision-text check, since it usually carries a
+    # signature given elsewhere. Here nobody signed yet: the agent's record is
+    # granted fresh, so it meets the contract a fresh grant does.
+    blockers = record_blockers(rec)
+    if blockers:
+        logger.debug("landed_decision_refused", decision_id=rec.id, reason="; ".join(blockers))
+        return 0
     agent, agent_session = signer
     try:
         await accept_decision(

@@ -236,6 +236,18 @@ def test_the_run_key_covers_the_provenance() -> None:
     assert run_key("{ }", base, "profile") != key
 
 
+def test_the_run_key_covers_how_the_run_was_joined(monkeypatch) -> None:
+    from repowise.core.evidence import ingest
+
+    base = RunProvenance("api", "production", "a" * 40, "/repo", False)
+    key = run_key("{}", base, "statement_stats", join_stamp="sites=a")
+    # Statement sites stored by another read: the same file joins afresh.
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=b") != key
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=a") == key
+    monkeypatch.setattr(ingest, "JOIN_VERSION", ingest.JOIN_VERSION + 1)
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=a") != key
+
+
 def test_a_failed_test_count_is_part_of_the_run_and_its_key() -> None:
     base = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False)
     red = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False, tests_failed=2)

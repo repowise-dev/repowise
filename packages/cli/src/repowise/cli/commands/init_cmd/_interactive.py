@@ -8,6 +8,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.ui.brand import OK, WARN
 from repowise.cli.ui.glyphs import glyph
 
@@ -19,15 +20,16 @@ def offer_distill_rewrite_hook(
     *,
     yes: bool = False,
     no_editor_setup: bool = False,
-) -> None:
-    """Install the distill command-rewrite hook (Claude Code), on by default.
+) -> list[Path]:
+    """Install the distill command-rewrite hook (Claude Code), on by default; the files written.
 
     ``flag`` is the resolved ``--distill-hook/--no-distill-hook`` value:
     True installs without prompting, False skips AND gates the repos off in
     config (so a hook installed globally from another repo stays inert
-    there), None prompts when interactive (defaulting to yes) and installs
-    otherwise (``--yes`` or no terminal), printing the line that undoes it:
-    the consent pattern the post-commit hook uses for a default that is on.
+    there), None prompts when interactive (defaulting to yes), installs on
+    ``--yes`` printing the line that undoes it, and with no terminal installs
+    nothing and says how to: the hook is user-level, so an unasked run (an
+    agent or CI) never writes it.
 
     An undecided run never overrides a recorded opt-out. A key the repo's
     config already holds is kept, and when every repo opted out of rewriting
@@ -50,7 +52,7 @@ def offer_distill_rewrite_hook(
     from repowise.cli.editor_setup import is_editor_setup_disabled
 
     if not repo_paths:
-        return
+        return []
 
     if is_editor_setup_disabled(no_editor_setup):
         if flag:
@@ -61,15 +63,14 @@ def offer_distill_rewrite_hook(
         elif flag is False:
             _record_distill_verdict(console_obj, repo_paths, enabled=False)
         # `flag is None` decided nothing, so it writes nothing.
-        return
+        return []
 
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 
     adapter = ClaudeCodeAdapter()
     if flag is None:
-        _apply_default_verdict(console_obj, adapter, repo_paths, yes=yes)
-    else:
-        _apply_verdict(console_obj, adapter, repo_paths, enabled=flag)
+        return _apply_default_verdict(console_obj, adapter, repo_paths, yes=yes)
+    return _apply_verdict(console_obj, adapter, repo_paths, enabled=flag)
 
 
 def _apply_default_verdict(
@@ -78,65 +79,64 @@ def _apply_default_verdict(
     repo_paths: list[Path],
     *,
     yes: bool,
-) -> None:
+) -> list[Path]:
     """Resolve an undecided ``--distill-hook``: ask when someone can answer, else on."""
     if not adapter.detect():
-        return
+        return []
     if all(_distill_opted_out(rp) for rp in repo_paths):
         console_obj.print(
             "  [dim]Rewrite hook left off: this repo opted out. Run "
             "'repowise hook rewrite install' to turn it on.[/dim]"
         )
-        return
-    if yes or not sys.stdin.isatty():
-        _apply_verdict(console_obj, adapter, repo_paths, enabled=True, keep_recorded=True)
+        return []
+    if not yes and not stdin_is_console():
+        # The hook is user-level: unasked, it is not ours to write. Not
+        # ``isatty()``, which is true for ``< NUL`` on Windows.
         console_obj.print(
-            "  [dim]Hooks now compact what your agent sees: noisy commands run "
-            "through `repowise distill`, and whole-file Reads, many-file greps and "
-            "unchanged re-reads come back shortened with a way to get the rest. "
-            "Run 'repowise hook rewrite uninstall' or re-run init with "
-            "--no-distill-hook to turn them off.[/dim]"
+            "  [dim]Rewrite hook not installed: no terminal to ask. Re-run init "
+            "with --yes or --distill-hook, or run 'repowise hook rewrite install'.[/dim]"
         )
-        return
-    enabled = _ask_hooks_question(console_obj, len(repo_paths))
-    if enabled is not None:
-        # A yes still keeps what a repo recorded (a workspace can mix opt-outs
-        # into the question); a no is an explicit decline and turns every key off.
-        _apply_verdict(console_obj, adapter, repo_paths, enabled=enabled, keep_recorded=enabled)
+        return []
+    # Every surface a yes covers is named: this one answer is the consent for all of them.
+    console_obj.print()
+    console_obj.print(
+        "[bold]Distill:[/bold] Claude Code gets shorter command output, whole-file reads, "
+        "big searches and repeat reads."
+    )
+    console_obj.print(
+        "  [dim]Commands are rewritten to `repowise distill`; read-only ones run unasked "
+        "unless your rules ask.[/dim]"
+    )
+    enabled = True if yes else _ask_hooks_question(console_obj, len(repo_paths))
+    if enabled is None:
+        return []
+    # A yes still keeps what a repo recorded (a workspace can mix opt-outs
+    # into the question); a no is an explicit decline and turns every key off.
+    written = _apply_verdict(
+        console_obj, adapter, repo_paths, enabled=enabled, keep_recorded=enabled
+    )
+    if enabled:
+        turn_off = (
+            # Nobody was asked, so name the one flag that undoes all of it.
+            "Turn all of it off for this repo: re-run init with --no-distill-hook."
+            if yes
+            else "Turn off: `repowise hook rewrite uninstall` for commands, and `uninstall` under "
+            "`repowise hook read-skeleton`, `search-digest` and `read-reread` for the rest."
+        )
+        console_obj.print(
+            f"  [dim]Each short result says how to get the rest. {turn_off}[/dim]"
+        )
+    return written
 
 
 def _ask_hooks_question(console_obj: Any, repo_count: int) -> bool | None:
     """Ask the one hooks question; None when the terminal cannot answer."""
-    console_obj.print()
-    console_obj.print(
-        "[bold]Distill:[/bold] Rewrite noisy agent commands (tests, builds, "
-        "git, searches) to `repowise distill ...` for compact output?"
-    )
-    scope = f"Applies to all {repo_count} selected repos. " if repo_count > 1 else ""
-    console_obj.print(
-        f"  [dim]{scope}Rewrites run without a prompt and only ever wrap a "
-        "recognized command; set `permission: ask` in .repowise/config.yaml to "
-        "approve each one. Raw output stays recoverable via `repowise expand`.[/dim]"
-    )
-    # Named here because a yes turns them on. The question stays one
-    # question: this is the same consent, and the thing being consented to
-    # is "hooks may compact what your agent sees", not three features.
-    # Every surface a yes covers has to be named, or it is not consent.
-    console_obj.print(
-        "  [dim]Also shrinks three big tool results, all reversible: a "
-        "whole-file Read comes back as a skeleton, a grep matching many "
-        "files comes back as a per-file summary, and re-reading a file you "
-        "already read — unchanged, unedited — comes back as a one-line "
-        "pointer instead of the content. Each says how to get the rest, and "
-        "reading again always returns it. Toggle later: "
-        "`repowise hook read-skeleton`, `repowise hook search-digest`, "
-        "`repowise hook read-reread`.[/dim]"
-    )
     from repowise.cli.ui.plan_screen.keys import confirm_or_default
 
+    scope = f" for all {repo_count} selected repos" if repo_count > 1 else ""
     # End of input takes the shown default, as a run with no terminal does.
     # Only Ctrl-C declines, and it never fails a finished run.
-    answer = confirm_or_default("  Install the Claude Code rewrite hook?", default=True)
+    answer = confirm_or_default(f"  Install the Claude Code rewrite hook{scope}?", default=True)
     if answer is None:
         console_obj.print(
             "\n  [dim]Skipped. Run 'repowise hook rewrite install' later to set up.[/dim]"
@@ -151,11 +151,14 @@ def _apply_verdict(
     *,
     enabled: bool,
     keep_recorded: bool = False,
-) -> None:
+) -> list[Path]:
     """Install (or skip) the user-level hook, then record the verdict per repo."""
+    written: list[Path] = []
     if enabled:
+        already = adapter.rewrite_hook_installed()  # here, or shipped by the plugin
         path = adapter.install_rewrite_hook()
         if path:
+            written = [] if already else [path]
             console_obj.print(f"  [{OK}]{glyph('ok')}[/] Rewrite hook installed ({path})")
         else:
             console_obj.print(f"  [{WARN}]Rewrite hook install failed.[/]")
@@ -164,6 +167,7 @@ def _apply_verdict(
             "  [dim]Skipped. Run 'repowise hook rewrite install' later to set up.[/dim]"
         )
     _record_distill_verdict(console_obj, repo_paths, enabled=enabled, keep_recorded=keep_recorded)
+    return written
 
 
 def _distill_opted_out(repo_path: Path) -> bool:
@@ -243,8 +247,10 @@ def offer_hook_install(
     flag: bool | None = None,
     yes: bool = False,
     no_editor_setup: bool = False,
-) -> None:
+) -> list[Path]:
     """Install the post-commit auto-sync hook, asking only when someone can answer.
+
+    Returns the hook files written.
 
     ``flag`` is the resolved ``--hook/--no-hook`` value. ``True`` installs
     without a prompt; ``False`` skips and says how to install later; ``None``
@@ -263,7 +269,7 @@ def offer_hook_install(
     from repowise.cli.editor_setup import is_editor_setup_disabled
 
     if not repo_paths:
-        return
+        return []
 
     if is_editor_setup_disabled(no_editor_setup):
         if flag:
@@ -271,18 +277,18 @@ def offer_hook_install(
                 "  [dim]Post-commit hook not installed: editor setup is off for this "
                 "run. Run 'repowise hook install' to set it up.[/dim]"
             )
-        return
+        return []
 
     if flag is False:
         console_obj.print(
             "  [dim]Skipped the post-commit hook. Run 'repowise hook install' later "
             "to set it up.[/dim]"
         )
-        return
+        return []
 
     if flag is None and not yes and sys.stdin.isatty():
         try:
-            _offer_hook_install_prompts(console_obj, repo_paths, aliases)
+            return _offer_hook_install_prompts(console_obj, repo_paths, aliases)
         except (click.Abort, EOFError):
             # Ctrl-C, or end of input at the workspace repo pick (the
             # single-repo question takes its default instead). This is the
@@ -292,43 +298,47 @@ def offer_hook_install(
             console_obj.print(
                 "\n  [dim]Skipped the hook. Run 'repowise hook install' later to set it up.[/dim]"
             )
-        return
+        return []
 
     installed = 0
+    written: list[Path] = []
     for i, rp in enumerate(repo_paths):
         label = aliases[i] if aliases else rp.name
-        if _install_hook(console_obj, rp, label):
+        files = _install_hook(console_obj, rp, label)
+        if files is not None:
             installed += 1
+            written += files
     if installed:
         undo = "repowise hook uninstall" + (" --workspace" if len(repo_paths) > 1 else "")
         console_obj.print(
-            f"  [dim]Auto-sync is on: repowise update runs after each commit. "
+            f"  [dim]Auto-sync is on: repowise update runs after each commit, pull and rebase. "
             f"Run '{undo}' to turn it off.[/dim]"
         )
+    return written
 
 
-def _install_hook(console_obj: Any, repo_path: Path, label: str) -> bool:
-    """Install one repo's hook and report it. Returns whether it is in place."""
-    from repowise.cli.hooks import install
+def _install_hook(console_obj: Any, repo_path: Path, label: str) -> list[Path] | None:
+    """Install one repo's hook and report it: the files written, None when it is not in place."""
+    from repowise.cli.hooks import install, sync_hook_files
 
     try:
         result = install(repo_path)
     except Exception as exc:  # a hook is not worth failing a finished init over
-        console_obj.print(f"  [{WARN}]{label}: post-commit hook not installed ({exc})[/]")
-        return False
+        console_obj.print(f"  [{WARN}]{label}: sync hooks not installed ({exc})[/]")
+        return None
     if result.startswith("not "):
-        console_obj.print(f"  [dim]{label}: no post-commit hook, {result}.[/dim]")
-        return False
-    console_obj.print(f"  [{OK}]{glyph('ok')}[/] {label}: post-commit hook {result}")
-    return True
+        console_obj.print(f"  [dim]{label}: no sync hooks, {result}.[/dim]")
+        return None
+    console_obj.print(f"  [{OK}]{glyph('ok')}[/] {label}: sync hooks {result}")
+    return [] if result.startswith("already installed") else sync_hook_files(repo_path)
 
 
 def _offer_hook_install_prompts(
     console_obj: Any,
     repo_paths: list[Path],
     aliases: list[str] | None,
-) -> None:
-    """Ask which repos get a post-commit hook, and install it. Prompts."""
+) -> list[Path]:
+    """Ask which repos get a post-commit hook, and install it; the files written. Prompts."""
     from repowise.cli.hooks import status
 
     # Filter to repos that don't already have the hook
@@ -339,20 +349,21 @@ def _offer_hook_install_prompts(
             candidates.append((rp, label))
 
     if not candidates:
-        return  # All already have hooks
+        return []  # All already have hooks
 
+    written: list[Path] = []
     console_obj.print()
     console_obj.print(
-        "[bold]Auto-sync:[/bold] Install a post-commit hook to keep the index "
-        "in sync after every commit?"
+        "[bold]Auto-sync:[/bold] Install git hooks to keep the index "
+        "in sync after every commit, pull and rebase?"
     )
 
     if len(candidates) == 1:
         rp, label = candidates[0]
         from repowise.cli.ui.plan_screen.keys import confirm_or_default
 
-        if confirm_or_default(f"  Install post-commit hook for {label}?", default=True):
-            _install_hook(console_obj, rp, label)
+        if confirm_or_default(f"  Install sync hooks for {label}?", default=True):
+            written = _install_hook(console_obj, rp, label) or []
         else:
             console_obj.print("  [dim]Skipped. Run 'repowise hook install' later to set up.[/dim]")
     else:
@@ -380,13 +391,16 @@ def _offer_hook_install_prompts(
         for idx in selected_indices:
             if 0 <= idx < len(candidates):
                 rp, label = candidates[idx]
-                if _install_hook(console_obj, rp, label):
+                files = _install_hook(console_obj, rp, label)
+                if files is not None:
                     installed += 1
+                    written += files
 
         if installed == 0:
             console_obj.print(
                 "  [dim]Skipped. Run 'repowise hook install --workspace' later.[/dim]"
             )
+    return written
 
 
 def warn_unresolved_hooks(

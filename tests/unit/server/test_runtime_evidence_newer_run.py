@@ -168,3 +168,24 @@ async def test_a_newer_run_outside_repo_code_says_why_beside_the_older_rows(
     assert run["newer_run"]["note"].startswith(
         "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_run_stored_without_a_measurement_time_never_claims_its_ingest_time(
+    ev_client: AsyncClient, session_factory
+) -> None:
+    """A profile added weeks after it was recorded: the day it was added is not
+    the day it ran, so its date and age read as unknown, for the listed run and
+    for the newer run it names."""
+    repo_id = await _repo(ev_client, session_factory)
+    old = _run("old", HEAD, AT)
+    new = _run("new", NEWER, AT + timedelta(days=1))
+    for run in (old, new):
+        run.measured_at = None
+    await _seed(session_factory, repo_id, [old, new], ranked=True)
+
+    measured = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured")).json()
+    (run,) = measured["measured"]["runs"]
+    assert (run["run_id"], run["measured_at"], run["age_days"]) == ("old", None, None)
+    assert run["newer_run"]["measured_at"] is None
+    assert run["newer_run"]["reason"] == "ahead_of_index"

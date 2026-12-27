@@ -548,7 +548,11 @@ export interface RefactoringOpportunityDetailResolved
   validation_profiles: Array<{ id: string } & RecommendationValidation>;
   /** The member plans' payloads, so the steps are executable in one call. */
   plans: RefactoringPlan[];
-  next_actions: Array<{ why: string; tool: string; arguments: Record<string, unknown> }>;
+  /** A tool call, or `read`: a `path:start-end` range to read. */
+  next_actions: Array<
+    | { why: string; tool: string; arguments: Record<string, unknown> }
+    | { why: string; read: string }
+  >;
   /** Present only when a step carries `relocated_by`. */
   ordering_note?: string;
 }
@@ -590,7 +594,8 @@ export interface RefactoringRollupAvailable {
   steps_total: number;
   mechanical_steps_total: number;
   judgment_steps_total: number;
-  /** The plan inventory: steps + evidence + unattached. Absent on older indexes. */
+  /** The plan inventory as indexed: every step, held-back ones included, + evidence +
+   *  unattached. Absent on older indexes. */
   plans_total?: number;
   /** Plans carried as evidence (demoted clones, advisory cycles, unnamed groups), not steps. */
   evidence_total?: number;

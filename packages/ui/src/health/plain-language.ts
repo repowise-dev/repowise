@@ -153,16 +153,33 @@ export function plainIssue(biomarker: string): PlainIssue {
 
 const COUNT_WORD = ["", "one", "two", "three"];
 
-/** The clause each kind of problem adds to the verdict, other than size and shape. */
-const FIXED_CLAUSE: Partial<Record<BiomarkerCategory, string>> = {
+/** Categories that read as one kind of problem to a reader, and the kind they
+ *  join: size and shape, and the two measures of untested code. */
+type FoldedCategory = "size_and_complexity" | "test_coverage_gradient";
+type VerdictKind = Exclude<BiomarkerCategory, FoldedCategory>;
+
+const SAME_KIND: Record<FoldedCategory, VerdictKind> = {
+  size_and_complexity: "structural_complexity",
+  test_coverage_gradient: "test_coverage",
+};
+
+function verdictKind(category: BiomarkerCategory): VerdictKind {
+  return category in SAME_KIND ? SAME_KIND[category as FoldedCategory] : (category as VerdictKind);
+}
+
+/** The clause each kind of problem adds to the verdict, other than size and
+ *  shape. One clause per kind: two kinds that mean the same thing are folded in
+ *  `SAME_KIND` instead of sharing words here. */
+export const FIXED_CLAUSE: Record<Exclude<VerdictKind, "structural_complexity">, string> = {
   duplication: "it repeats code found elsewhere",
   test_coverage: "parts of it are untested",
-  test_coverage_gradient: "parts of it are untested",
   test_quality: "its tests check little",
   error_handling: "it catches errors too broadly",
   performance: "it has slow patterns",
   sql: "it has risky SQL",
   organizational: "its change history is risky",
+  apex: "it has Apex security or test risks",
+  cobol: "it jumps out of structured flow",
 };
 
 /** Size and shape read as one kind of problem: how many functions, and whether
@@ -175,8 +192,8 @@ function functionClause(functions: number, onlyLength: boolean): string {
 }
 
 /** The clause one kind of problem contributes to the verdict sentence. */
-function clause(category: BiomarkerCategory, functions: number, onlyLength: boolean): string {
-  return FIXED_CLAUSE[category] ?? functionClause(functions, onlyLength);
+function clause(kind: VerdictKind, functions: number, onlyLength: boolean): string {
+  return kind === "structural_complexity" ? functionClause(functions, onlyLength) : FIXED_CLAUSE[kind];
 }
 
 export interface VerdictInput {
@@ -261,12 +278,10 @@ function nothingLeadsVerdict({
 
 /** The leading problems, grouped by kind in the order of the worst finding. */
 function kindsOf(top: VerdictInput["top"]) {
-  const kinds = new Map<BiomarkerCategory, { functions: Set<string>; biomarkers: Set<string> }>();
+  const kinds = new Map<VerdictKind, { functions: Set<string>; biomarkers: Set<string> }>();
   for (const f of top) {
     if (isHistoryBiomarker(f.biomarker_type)) continue;
-    const raw = biomarkerInfo(f.biomarker_type).category;
-    // Size and shape read as one kind of problem to a reader.
-    const kind: BiomarkerCategory = raw === "size_and_complexity" ? "structural_complexity" : raw;
+    const kind = verdictKind(biomarkerInfo(f.biomarker_type).category);
     let entry = kinds.get(kind);
     if (!entry) {
       entry = { functions: new Set(), biomarkers: new Set() };
@@ -282,11 +297,11 @@ function kindsOf(top: VerdictInput["top"]) {
 function reasonsVerdict({ score, top, hasTestFile }: VerdictInput): Verdict {
   const lead = score == null ? "Worth a look" : BAND_LEAD[bandForScore(score)];
   const kinds = kindsOf(top);
-  const parts = [...kinds.entries()]
-    .slice(0, 2)
-    .map(([kind, e]) =>
-      clause(kind, Math.max(1, e.functions.size), [...e.biomarkers].every((b) => b === "large_method")),
-    );
+  const clauses = [...kinds.entries()].map(([kind, e]) =>
+    clause(kind, Math.max(1, e.functions.size), [...e.biomarkers].every((b) => b === "large_method")),
+  );
+  // Each reason once, in order, even if two kinds ever come to share words.
+  const parts = [...new Set(clauses)].slice(0, 2);
   if (parts.length < 2 && hasTestFile === false && !kinds.has("test_coverage")) {
     parts.push("no test file was found for it");
   }

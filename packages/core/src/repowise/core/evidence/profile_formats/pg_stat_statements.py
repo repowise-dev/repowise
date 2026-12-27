@@ -18,7 +18,8 @@ Each row becomes a ``statement_stats`` entry. The statement's id is
 ``queryid`` as 16 hex digits, or a digest of the text when the export left
 ``queryid`` out. Rows of one statement for several users or databases add up
 to one entry (their mean is the summed time over the summed calls). The
-text goes through the v1 reader, which keeps it short and masks every value
+row total is unknown if any contribution lacks a readable ``rows`` value.
+The text goes through the v1 reader, which keeps it short and masks every value
 (``format_v1.statement_text``); ``pg_stat_statements`` has already replaced
 constants with ``$n``. Planning time is not read: the totals are execution
 time. The window starts at the earliest ``stats_since`` and ends at
@@ -154,6 +155,7 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
             "calls": 0,
             "total_ms": None,
             "rows": None,
+            "_rows_complete": True,
             "_mean": _number(_first(row, _MEAN)),
             "_parts": 0,
             "_timed_calls": 0,
@@ -171,13 +173,17 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     rows = _number(row.get("rows"))
     if rows is not None and rows == int(rows):
         entry["rows"] = (entry["rows"] or 0) + int(rows)
+    else:
+        entry["_rows_complete"] = False
     return True
 
 
-def _finished(entry: dict[str, Any]) -> dict[str, Any]:
+def _finished(entry: dict[str, Any], *, force_incomplete_rows: bool = False) -> dict[str, Any]:
     """*entry* with its mean: the export's own for one row, else the summed
     time over the calls it covers (rows of several users and databases)."""
     parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
+    if not entry.pop("_rows_complete") or force_incomplete_rows:
+        entry["rows"] = None
     if parts > 1 or mean is None:
         total = entry["total_ms"]
         mean = total / timed if total is not None and timed else None
@@ -202,6 +208,7 @@ def _window(starts: list[str], ends: list[str]) -> dict[str, Any] | None:
 def to_v1(data: bytes) -> dict[str, Any]:
     """The whole export as a v1 ``statement_stats`` document; entries are checked by the v1 parser."""
     totals: dict[str, dict[str, Any]] = {}
+    incomplete_fps: set[str] = set()
     skipped = 0
     starts: list[str] = []
     ends: list[str] = []
@@ -209,6 +216,8 @@ def to_v1(data: bytes) -> dict[str, Any]:
         for row in _reader(data):
             if not _add_row(totals, row):
                 skipped += 1
+                if (fp := _fingerprint(row)) is not None:
+                    incomplete_fps.add(fp)
                 continue
             if since := _instant(row.get("stats_since")):
                 starts.append(since)
@@ -225,7 +234,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
         "format": EVIDENCE_FORMAT,
         "kind": "statement_stats",
         "tool": {"name": "pg_stat_statements"},
-        "statements": [_finished(entry) for entry in totals.values()],
+        "statements": [
+            _finished(entry, force_incomplete_rows=entry["statement_fp"] in incomplete_fps)
+            for entry in totals.values()
+        ],
     }
     if skipped:
         document["skipped"] = {"unreadable_row": skipped}

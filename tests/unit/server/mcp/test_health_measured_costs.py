@@ -743,8 +743,8 @@ async def test_a_run_stored_with_its_command_verifies_with_that_command(
     (run,) = (await _measured())["runs"]
 
     assert run["verify"] == (
-        "repowise perf measure --save before -- black src before the change, "
-        "then --against before after it"
+        "repowise perf measure --save before -- black src\n"
+        "repowise perf measure --against before -- black src"
     )
     # The command reaches the verify line only: the run's fields are as they were.
     assert "workload_command" not in run and run["workload_name"] == "w-r1"

@@ -7,7 +7,10 @@ provider/consumer extraction, then the cross-repo end-to-end match.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
+
+import pytest
 
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.extractors.data import DataExtractor
@@ -199,9 +202,7 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
 
-    def test_alembic_schema_keyword_does_not_leak_to_the_next_call(
-        self, tmp_path: Path
-    ) -> None:
+    def test_alembic_schema_keyword_does_not_leak_to_the_next_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
             "alembic/versions/abc_init.py",
@@ -218,10 +219,63 @@ class TestOrmProviders:
             tmp_path,
             "alembic/versions/abc_init.py",
             'op.create_table("owners", sa.Column("id"))\n'
-            'op.execute(sa.text(\'ALTER TABLE x SET SCHEMA "core"\'))\n',
+            "op.execute(sa.text('ALTER TABLE x SET SCHEMA \"core\"'))\n",
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
+
+    def test_alembic_op_execute_create_view_records_a_provider(self, tmp_path: Path) -> None:
+        # `op.execute` carries raw DDL `op.create_table` never sees.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            '    op.execute("CREATE VIEW active_users AS SELECT id FROM users WHERE active")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        (view,) = [
+            c for c in contracts if c.contract_id == "data::active_users" and c.role == "provider"
+        ]
+        assert view.meta["schema"] == "create"
+
+    def test_alembic_op_execute_sa_text_alter_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_alter.py",
+            'def upgrade():\n    op.execute(sa.text("ALTER TABLE users ADD COLUMN age INT"))\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        (users,) = [c for c in contracts if c.contract_id == "data::users" and c.role == "provider"]
+        assert users.meta["schema"] == "alter"
+
+    def test_alembic_op_execute_schema_qualified_create_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_events.py",
+            'def upgrade():\n    op.execute("""CREATE TABLE core.events (id INT PRIMARY KEY)""")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::core.events" in {c.contract_id for c in contracts}
+
+    def test_alembic_op_execute_ignores_dml_and_index(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_misc.py",
+            "def upgrade():\n"
+            '    op.execute("INSERT INTO audit_log (id) VALUES (1)")\n'
+            '    op.execute("CREATE INDEX idx_users_email ON users(email)")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.role == "provider"] == []
+
+    def test_alembic_op_execute_unparseable_sql_records_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_broken.py",
+            'def upgrade():\n    op.execute("not sql at all {{{")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.role == "provider"] == []
 
     def test_sqlmodel_table_true(self, tmp_path: Path) -> None:
         _write(
@@ -274,6 +328,361 @@ class TestOrmProviders:
         ids = {c.contract_id for c in contracts}
         assert "data::users" in ids
         assert "data::legacy_orders" in ids
+
+    def _efcore_models(self, tmp_path: Path, **files: str) -> set[tuple[str, str]]:
+        """Each table as ``(file, name)``; ``A__B`` is the file ``A/B.cs``."""
+        for name, content in files.items():
+            _write(tmp_path, f"{name.replace('__', '/')}.cs", content)
+        found = DataExtractor().extract(tmp_path, "svc")
+        return {(c.file_path, c.contract_id.removeprefix("data::")) for c in found}
+
+    @pytest.mark.parametrize(
+        ("naming", "table"),
+        [
+            ('[Table("IssueCategory")]\npublic class IssueCategories : Entity {}', "issuecategory"),
+            ("[Table(nameof(Issue))]\n[Index(nameof(Id))]\nclass IssueCategories {}", "issue"),
+            (
+                "class C : IEntityTypeConfiguration<IssueCategories> {\n"
+                '  void Configure(EntityTypeBuilder<IssueCategories> b) { b.ToTable("Issue"); } }',
+                "issue",
+            ),
+            ('b.Entity<Domain.IssueCategories>(e => { e.ToTable("Issue", "ops"); });', "ops.issue"),
+            (
+                "var issue = b.Entity<IssueCategories>();\nvar other = b.Entity<Other>();\n"
+                "issue.ToTable(nameof(Issue));",
+                "issue",
+            ),
+            (
+                'b.Entity<Other>(); b.Entity(typeof(IssueCategories)).ToTable(name: "Issue");',
+                "issue",
+            ),
+            (
+                "void OnModelCreating(ModelBuilder b) {\n"
+                '  b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); }',
+                "issue",
+            ),
+            ('[Table("Issue", Schema = "ops")] class IssueCategories {}', "ops.issue"),
+            (
+                "b.Entity<Other>(); var i = b.Entity<IssueCategories>(); b.Entity<Last>();\n"
+                'i.HasComment("c").ToTable("Issue");',
+                "issue",
+            ),
+            ('[Table(name: "Issue")] public record struct IssueCategories(int Id);', "issue"),
+            (
+                "void Configure(EntityTypeBuilder<IssueCategories> b) {\n"
+                "  b.OwnsOne(i => i.Address);\n"
+                "  b.OwnsOne(i => i.Meta, m => {\n    // 1) don't index\n    m.WithOwner(); })\n"
+                "    .ToTable(nameof(Issue)); }",
+                "issue",
+            ),
+        ],
+        ids=[
+            "attribute",
+            "nameof",
+            "configuration",
+            "fluent with schema",
+            "variable",
+            "typeof",
+            "entity by string",
+            "attribute with schema",
+            "chain on a variable",
+            "record struct",
+            "after an owned part",
+        ],
+    )
+    def test_efcore_entity_named_elsewhere_goes_by_that_name(
+        self, tmp_path: Path, naming: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext {\n"
+            '  void Log() => Write("public interface ready");\n'
+            "  public DbSet<IssueCategories> Categories { get; set; }\n"
+            "  public DbSet<Request> Requests => Set<Request>();\n}",
+            Naming=naming,
+        )
+        assert found == {("Context.cs", "requests"), ("Context.cs", table), ("Naming.cs", table)}
+
+    def test_efcore_table_of_a_part_or_a_join_does_not_rename_the_entity(
+        self, tmp_path: Path
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="DbSet<Post> Posts { get; set; }\n"
+            'b.Entity<Post>().HasMany(p => p.Tags).UsingEntity(j => j.ToTable("PostTags"));\n'
+            "b.Entity<Post>().HasMany(p => p.Likes).UsingEntity<Like>(\n"
+            '  l => l.HasOne<User>(), r => r.HasOne<Post>()).ToTable("PostLikes");\n'
+            'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));\n'
+            'b.Entity<Post>().OwnsOne(p => p.Body).ToTable("PostBody");\n'
+            'b.Entity<Post>(); b.Entity(type).ToTable("Any");',
+        )
+        assert found == {
+            ("Context.cs", t)
+            for t in ("posts", "posttags", "postmeta", "postlikes", "postbody", "any")
+        }
+
+    def test_efcore_variable_name_used_again_is_the_latest_entity(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } public DbSet<C> Cs { get; set; }\n"
+            "public DbSet<D> Ds { get; set; }\n"
+            'void X() { var entity = m.Entity<A>(); entity.ToTable("tbl_a"); }\n'
+            'void Y() { var entity = m.Entity<B>(); entity.ToTable("tbl_b"); }\n'
+            'void Z() { m.Entity<C>(entity => { entity.ToTable("tbl_c"); }); }\n'
+            'void W(EntityTypeBuilder<D> entity) { entity.ToTable("tbl_d"); } }',
+        )
+        assert found == {("Context.cs", f"tbl_{x}") for x in "abcd"}
+
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'm.Entity<A>(Configure); m.Entity<B>().ToTable("tbl_b"); }\n'
+            "void Configure(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); ",
+            'm.Entity<B>(b => b.ToTable("tbl_b")); ',
+            'm.Entity<A>(m => { m.HasKey(a => a.Id); }); m.Entity<B>(e => e.ToTable("tbl_b")); ',
+            'm.Entity<B>().ToTable("tbl_b"); }\nvoid Part(OwnedNavigationBuilder<B, Address> b) {\n'
+            '  b.ToTable("addresses"); ',
+            'm.Entity<B>(b => { b.ToTable("tbl_b"); }); m.Entity(type, b => { b.ToTable("any"); }); ',
+            'm.Entity<B>().ToTable("tbl_b"); Tables.For<Item>().ToTable("items"); ',
+            'm.Entity<B>().ToTable("tbl_b"); (x ? y : z).ToTable("items"); ',
+            'm.Entity<B>().HasKey(b => new { b.X, b.Y }).ToTable("tbl_b"); ',
+            'm.Entity<B>().HasIndex(b => new { b.X }, "IX").ToTable("tbl_b"); ',
+            "m.Entity<A>().OwnsOne(a => a.Part, p => { " + "p.Ignore(x => x.Y); " * 3000 + "});\n"
+            'm.Entity<B>().ToTable("tbl_b"); ',
+            'm.Entity<B>().OwnsOne(b => b.P, p => p.OwnsOne(x => x.Q)).ToTable("tbl_b"); ',
+            "m.Entity<B>(b => { b.OwnsOne(x => x.Part, p => { "
+            + "p.Ignore(x => x.Y); " * 3000
+            + '}); b.ToTable("tbl_b"); }); ',
+        ],
+        ids=[
+            "one name for two builders",
+            "lambda",
+            "both",
+            "part in a method",
+            "run-time type",
+            "another builder",
+            "no name at the start",
+            "after a brace in the chain",
+            "after a brace in an argument",
+            "after a long part",
+            "after a part in a part",
+            "after its own long part",
+        ],
+    )
+    def test_efcore_table_counts_for_the_entity_its_statement_names(
+        self, tmp_path: Path, configuration: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } }",
+            Model="static class Model {\nvoid Early(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); }\n"
+            f"void Create(ModelBuilder m) {{ {configuration}}} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"as", "tbl_b"}
+
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'void M() { var e = this.mb.Entity<A>(); e.ToTable("t"); }',
+            'void M() { var e = Builder().Entity<A>(); e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(static e => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>((e) => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>(buildAction: e => { e.ToTable("t"); }); }',
+            'void M() { _ = mb.Entity<A>(e => { e.HasKey(a => a.Id); e.ToTable("t"); }); }',
+            'EntityTypeBuilder<A> _e; void M() { this._e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { _ = e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { if (Db.IsNpgsql()) e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { e.HasComment("a; b {c}").ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) {\n#if PG\n e.ToTable("t");\n#endif\n }',
+            'void M(EntityTypeBuilder<A>? e) { e.ToTable("t"); }',
+            'EntityTypeBuilder<A> _e; void M() { _e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(e => { e.ToTable("t"); }); '
+            'mb.Entity(type.ClrType, e => { e.ToTable("any"); }); }',
+        ],
+    )
+    def test_efcore_builder_goes_by_any_name(self, tmp_path: Path, configuration: str) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; } }",
+            Model=f"class Model {{ ModelBuilder mb; {configuration} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"t"}
+
+    def test_efcore_name_built_from_parts_keeps_the_property_name(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; }\n"
+            'void M() { m.Entity<A>().ToTable("app_" + x); m.Entity<B>().ToTable(nameof(B) + "s"); } }',
+        )
+        assert found == {("Context.cs", "as"), ("Context.cs", "bs")}
+
+    def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            shop__Db=context,
+            blog__Db=context,
+            shop__User='[Table("Customer")] public class User {}',
+        )
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "customer"),
+            ("shop/User.cs", "customer"),
+        }
+
+    def test_efcore_name_as_near_to_two_contexts_renames_neither(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        named = '[Table("Customer")] public class User {}'
+        found = self._efcore_models(tmp_path, shop__Db=context, blog__Db=context, model__User=named)
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "users"),
+            ("model/User.cs", "customer"),
+        }
+
+    def test_efcore_name_in_a_context_file_is_that_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User>? Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path, Shop=context + '\n[Table("Customer")] class User {}', Blog=context
+        )
+        assert found == {("Blog.cs", "users"), ("Shop.cs", "customer")}
+
+    def test_efcore_tests_and_production_name_their_own_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } "
+        context += "public DbSet<Post> Posts { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            Shop__Db=context,
+            Model__User='[Table("Customer")] public class User {}',
+            **{
+                "Shop.Tests__Db": context,
+                "Shop.Tests__Post": '[Table("TestPost")] public class Post {}',
+                "tests__Post": '[Table("OtherPost")] public class Post {}',
+            },
+        )
+        assert {t for path, t in found if path.startswith(("Shop/", "Model/"))} == {
+            "customer",
+            "posts",
+        }
+
+    def test_efcore_reads_only_dbset_properties_of_entities(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Repository="class Repo<T> where T : class { DbSet<T> _db { get; } }",
+            IContext="interface I { DbSet<TEntity> Set<TEntity>() where TEntity : class; }",
+            IShop="class A {}\ninterface IShop { DbSet<Order> Orders { get; } }",
+            Mock="DbSet<Order> BuildOrders(DbSet<Order> orders) { DbSet<Order> set = orders; }",
+            DbModelSnapshot='class S : ModelSnapshot { void M(ModelBuilder b) { b.ToTable("Old"); } }',
+            ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',
+        )
+        assert found == set()
+
+    def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
+        def migration(name: str, up: str, down: str = "") -> None:
+            _write(
+                tmp_path,
+                f"Data/Migrations/{name}.cs",
+                "public partial class M : Migration {\n"
+                "    protected override void Up(MigrationBuilder migrationBuilder) {\n"
+                f"{up}\n    }}\n"
+                "    protected override void Down(MigrationBuilder migrationBuilder) {\n"
+                f"{down}\n    }}\n}}\n",
+            )
+
+        def create(table: str) -> str:
+            return f"migrationBuilder.CreateTable(\n    name: {table},\n    columns: t => new {{ }});\n"
+
+        migration(
+            "20240101_First",
+            create('"Users"')
+            + create('"Drafts"')
+            + create('"Buyers",\n    schema: "sales"')
+            + '// migrationBuilder.CreateTable(name: "Old", columns: t => new { });',
+            'migrationBuilder.DropTable(\n    name: "Users");',
+        )
+        migration(
+            "20240202_Second",
+            'migrationBuilder.DropTable(\n    name: "Drafts");\n'
+            'migrationBuilder.RenameTable(\n    name: "Users",\n    newName: "Accounts");',
+            create('"Drafts"'),
+        )
+        tables = {c.contract_id: c for c in DataExtractor().extract(tmp_path, "svc")}
+        assert set(tables) == {"data::accounts", "data::sales.buyers"}
+        assert {c.meta["schema"] for c in tables.values()} == {"create"}
+        assert tables["data::sales.buyers"].file_path == "Data/Migrations/20240101_First.cs"
+
+    @staticmethod
+    def _efcore(tmp_path: Path, **files: str) -> list[tuple[str, str]]:
+        for name, steps in files.items():
+            path = f"{name.replace('__', '/')}.cs"
+            _write(
+                tmp_path,
+                path,
+                f"// Irreversible: void Down() throws.\nvoid Up(MigrationBuilder b) {{\n{steps}\n}}\n",
+            )
+        found = DataExtractor().extract(tmp_path, "svc")
+        return sorted((c.file_path, c.contract_id) for c in found)
+
+    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            A__1='b.CreateTable(name: "Outbox");',
+            B__1='b.CreateTable(name: "Outbox");',
+            B__2='b.DropTable(name: "outbox", schema: "dbo");',
+        )
+        assert found == [("A/1.cs", "data::outbox")]
+
+    def test_efcore_rename_to_an_unread_name_declares_neither(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
+            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);\n'
+            'b.CreateTable(name: "app_" + Suffix, columns: t => new { });\n'
+            'b.CreateTable(name: "Sellers", schema: $"{Prefix}_sales");\n'
+            'b.CreateTable(name: "Files");',
+            M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
+            'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
+            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");\n'
+            'b.RenameTable(name: "Files", newName: "old_" + Suffix, newSchema: "ops");',
+        )
+        assert found == [("M/2.cs", "data::billing.plans")]
+
+    def test_a_create_table_call_outside_a_migration_declares_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path, "Store.cs", 'class S { void Up() { cloud.CreateTable(name: "events"); } }\n'
+        )
+        assert DataExtractor().extract(tmp_path, "svc") == []
+
+    @pytest.mark.parametrize(
+        ("columns", "engine"),
+        [
+            ('b.AddColumn(name: "Id").Annotation("Sqlite:Autoincrement", true);', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "INTEGER");', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "nvarchar(max)");', None),
+            ('b.AddColumn(type: "text"); b.AddColumn(type: "integer");', None),
+            ('b.X("Sqlite:Autoincrement", true).X("SqlServer:Identity", "1, 1");', None),
+            ('b.AddColumn(type: "TEXT"); b.X("Sqlite:Autoincrement").X("MySql:Id");', "sqlite"),
+            ('b.AddColumn(type: "TEXT").Annotation("SqlServer:Identity", "1, 1");', None),
+        ],
+        ids=[
+            "annotation",
+            "types",
+            "other types",
+            "postgres types",
+            "two servers",
+            "stray annotation",
+            "server",
+        ],
+    )
+    def test_efcore_migrations_for_sqlite_only_are_embedded(
+        self, tmp_path: Path, columns: str, engine: str | None
+    ) -> None:
+        self._efcore(tmp_path, M__1='b.CreateTable(name: "BookTag");', M__2=columns)
+        (table,) = DataExtractor().extract(tmp_path, "svc")
+        assert table.meta.get("embedded") == engine
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")
@@ -442,14 +851,32 @@ class TestSqlStringConsumers:
             "data::audit_log",
         }
 
+    def test_labels_are_no_consumers_and_lower_case_sql_is(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/api.ts",
+            'const a = "UPDATE must run inside a transaction";\n'
+            'const b = "Select an item from the menu (or type one)";\n'
+            'const c = "Delete from the list; this cannot be undone";\n'
+            'const d = "delete from login_attempts";\n'
+            'const e = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY UPDATE n = n + 1";\n'
+            'const f = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY\\n UPDATE cnt = 1";\n'
+            'const g = "delete from users: %w";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "web")
+        assert {(c.contract_id, c.meta["verb"]) for c in contracts if c.role == "consumer"} == {
+            ("data::login_attempts", "delete"),
+            ("data::hits", "insert"),
+        }
+
     def test_system_catalogs_and_alembic_version_skipped(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
             "scripts/promote.py",
             'q1 = "SELECT datname FROM pg_database WHERE datistemplate = false"\n'
             'q2 = "SELECT rolname FROM pg_roles WHERE rolcanlogin = true"\n'
-            'q3 = "SELECT relname FROM pg_class WHERE relkind = \'r\'"\n'
-            'q4 = "SELECT table_name FROM information_schema.tables WHERE table_schema = \'public\'"\n'
+            "q3 = \"SELECT relname FROM pg_class WHERE relkind = 'r'\"\n"
+            "q4 = \"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'\"\n"
             'q5 = "SELECT version_num FROM alembic_version"\n'
             'q6 = "SELECT nspname FROM pg_catalog.pg_namespace"\n'
             'q7 = "SELECT id FROM orders WHERE promoted = true"\n',
@@ -600,9 +1027,7 @@ class TestDataMatching:
         _write(
             worker,
             "job.py",
-            "import psycopg\n"
-            'URL = "postgresql://db/app"\n'
-            'q = "SELECT id FROM repos WHERE x = 1"\n',
+            'import psycopg\nURL = "postgresql://db/app"\nq = "SELECT id FROM repos WHERE x = 1"\n',
         )
         contracts = DataExtractor().extract(backend, "backend")
         contracts += DataExtractor().extract(worker, "worker")
@@ -638,7 +1063,9 @@ class TestDataMatching:
         )
         _write(app, "routes.py", 'q = "SELECT id FROM repos WHERE x = 1"\n')
         _write(backend, "migrations/001.sql", "CREATE TABLE repos (id INT);")
-        contracts = DataExtractor().extract(app, "app") + DataExtractor().extract(backend, "backend")
+        contracts = DataExtractor().extract(app, "app") + DataExtractor().extract(
+            backend, "backend"
+        )
         assert len(match_contracts(contracts)) == 1
 
     def test_repo_engine_reads_server_tokens_in_any_case(self) -> None:
@@ -654,7 +1081,11 @@ class TestDataMatching:
     def test_embedded_model_not_shared_with_another_repos_schema(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE refunds (id INT);")
         _write(tmp_path / "admin", "config.php", "<?php\n$db = new PDO('sqlite:app.db');\n")
-        _write(tmp_path / "admin", "app/Models/Refund.php", _ELOQUENT_HEAD + "class Refund extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Refund.php",
+            _ELOQUENT_HEAD + "class Refund extends Model {}\n",
+        )
         contracts = DataExtractor().extract(tmp_path / "api", "api")
         contracts += DataExtractor().extract(tmp_path / "admin", "admin")
         assert match_contracts(contracts) == []
@@ -673,7 +1104,11 @@ def _data(repo: Path, alias: str = "app") -> dict[tuple[str, str], dict]:
 
 class TestLaravelData:
     def test_model_table_follows_the_naming_convention(self, tmp_path: Path) -> None:
-        _write(tmp_path, "app/Models/GuestlistEntry.php", _ELOQUENT_HEAD + "class GuestlistEntry extends Model {}\n")
+        _write(
+            tmp_path,
+            "app/Models/GuestlistEntry.php",
+            _ELOQUENT_HEAD + "class GuestlistEntry extends Model {}\n",
+        )
         _write(
             tmp_path,
             "app/Models/User.php",
@@ -689,14 +1124,21 @@ class TestLaravelData:
         _write(
             tmp_path,
             "app/Models/Table.php",
-            _ELOQUENT_HEAD + "class Table extends Model {\n    protected $table = 'venue_tables';\n}\n",
+            _ELOQUENT_HEAD
+            + "class Table extends Model {\n    protected $table = 'venue_tables';\n}\n",
         )
         assert set(_data(tmp_path)) == {("data::venue_tables", "eloquent")}
 
     def test_the_convention_needs_eloquent_and_a_concrete_class(self, tmp_path: Path) -> None:
         # Another library's `Model`, and an abstract base, name no table.
-        _write(tmp_path, "src/Widget.php", "<?php\nuse Acme\\Model;\nclass Widget extends Model {}\n")
-        _write(tmp_path, "app/Models/Base.php", _ELOQUENT_HEAD + "abstract class Base extends Model {}\n")
+        _write(
+            tmp_path, "src/Widget.php", "<?php\nuse Acme\\Model;\nclass Widget extends Model {}\n"
+        )
+        _write(
+            tmp_path,
+            "app/Models/Base.php",
+            _ELOQUENT_HEAD + "abstract class Base extends Model {}\n",
+        )
         assert _data(tmp_path) == {}
 
     def test_migrations_create_and_alter_with_schema_meta(self, tmp_path: Path) -> None:
@@ -738,7 +1180,9 @@ class TestLaravelData:
         }
 
     def test_less_common_spellings(self, tmp_path: Path) -> None:
-        _write(tmp_path, "app/Models/Seat.php", _ELOQUENT_HEAD + "final class Seat extends Model {}\n")
+        _write(
+            tmp_path, "app/Models/Seat.php", _ELOQUENT_HEAD + "final class Seat extends Model {}\n"
+        )
         _write(
             tmp_path,
             "app/Jobs/Sync.php",
@@ -798,10 +1242,20 @@ class TestSharedTables:
             "database/migrations/2024_create_events.php",
             "<?php\nSchema::create('events', function ($t) {});\n",
         )
-        _write(tmp_path / "api", "app/Models/Event.php", _ELOQUENT_HEAD + "class Event extends Model {}\n")
-        _write(tmp_path / "admin", "app/Models/Event.php", _ELOQUENT_HEAD + "class Event extends Model {}\n")
+        _write(
+            tmp_path / "api",
+            "app/Models/Event.php",
+            _ELOQUENT_HEAD + "class Event extends Model {}\n",
+        )
+        _write(
+            tmp_path / "admin",
+            "app/Models/Event.php",
+            _ELOQUENT_HEAD + "class Event extends Model {}\n",
+        )
         links = match_contracts(self._extract(tmp_path, "admin", "api"))
-        assert [(k.consumer_repo, k.consumer_file, k.provider_repo, k.provider_file) for k in links] == [
+        assert [
+            (k.consumer_repo, k.consumer_file, k.provider_repo, k.provider_file) for k in links
+        ] == [
             ("admin", "app/Models/Event.php", "api", "database/migrations/2024_create_events.php")
         ]
         assert links[0].contract_type == "data"
@@ -809,7 +1263,11 @@ class TestSharedTables:
     def test_models_alone_say_nothing(self, tmp_path: Path) -> None:
         # Nobody defines the schema, so nothing says whose table it is.
         for alias in ("a", "b"):
-            _write(tmp_path / alias, "app/Models/Venue.php", _ELOQUENT_HEAD + "class Venue extends Model {}\n")
+            _write(
+                tmp_path / alias,
+                "app/Models/Venue.php",
+                _ELOQUENT_HEAD + "class Venue extends Model {}\n",
+            )
         assert match_contracts(self._extract(tmp_path, "a", "b")) == []
 
     def test_two_apps_migrating_one_table_name_are_not_linked(self, tmp_path: Path) -> None:
@@ -820,24 +1278,40 @@ class TestSharedTables:
                 "database/migrations/0001_create_users_table.php",
                 "<?php\nSchema::create('users', function ($t) {});\n",
             )
-            _write(tmp_path / alias, "app/Models/User.php", _ELOQUENT_HEAD + "class User extends Model {}\n")
+            _write(
+                tmp_path / alias,
+                "app/Models/User.php",
+                _ELOQUENT_HEAD + "class User extends Model {}\n",
+            )
         assert match_contracts(self._extract(tmp_path, "shop", "blog")) == []
 
     def test_an_alter_only_owner_still_owns(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/002.sql", "ALTER TABLE seats ADD COLUMN row INT;")
-        _write(tmp_path / "admin", "app/Models/Seat.php", _ELOQUENT_HEAD + "class Seat extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Seat.php",
+            _ELOQUENT_HEAD + "class Seat extends Model {}\n",
+        )
         links = match_contracts(self._extract(tmp_path, "admin", "api"))
         assert [(k.consumer_repo, k.provider_repo) for k in links] == [("admin", "api")]
 
     def test_one_service_declaring_twice_shares_nothing(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE zones (id INT);")
-        _write(tmp_path / "api", "app/Models/Zone.php", _ELOQUENT_HEAD + "class Zone extends Model {}\n")
+        _write(
+            tmp_path / "api",
+            "app/Models/Zone.php",
+            _ELOQUENT_HEAD + "class Zone extends Model {}\n",
+        )
         assert match_contracts(self._extract(tmp_path, "api")) == []
 
     def test_readers_and_models_both_link(self, tmp_path: Path) -> None:
         # The shared-table pass adds to the exact pass; it does not replace it.
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE refunds (id INT);")
-        _write(tmp_path / "admin", "app/Models/Refund.php", _ELOQUENT_HEAD + "class Refund extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Refund.php",
+            _ELOQUENT_HEAD + "class Refund extends Model {}\n",
+        )
         _write(tmp_path / "worker", "job.py", 'q = "SELECT id FROM refunds WHERE x = 1"\n')
         links = match_contracts(self._extract(tmp_path, "api", "admin", "worker"))
         assert sorted((k.consumer_repo, k.provider_repo) for k in links) == [
@@ -845,3 +1319,98 @@ class TestSharedTables:
             ("worker", "admin"),
             ("worker", "api"),
         ]
+
+
+class TestQualifiedTableConsumers:
+    """A ``schema.table`` consumer meets a bare ``table`` provider (#4170)."""
+
+    def test_qualified_consumer_links_to_the_one_repos_bare_table(self, tmp_path: Path) -> None:
+        backend = tmp_path / "backend"
+        worker = tmp_path / "worker"
+        _write(
+            backend,
+            "app/models.py",
+            'class Owner(Base):\n    __tablename__ = "owners"\n',
+        )
+        _write(worker, "jobs/process.py", 'q = "SELECT id FROM core.owners WHERE done = 0"\n')
+
+        contracts = DataExtractor().extract(backend, "backend")
+        contracts += DataExtractor().extract(worker, "worker")
+        links = match_contracts(contracts)
+
+        assert [(k.provider_repo, k.consumer_repo, k.strategy) for k in links] == [
+            ("backend", "worker", "exact_id")
+        ]
+
+    def test_qualified_consumer_stays_unlinked_when_two_repos_declare_the_bare_name(
+        self, tmp_path: Path
+    ) -> None:
+        # Two repos with `owners` are two tables far more often than one.
+        for alias in ("backend", "admin"):
+            _write(
+                tmp_path / alias,
+                "app/models.py",
+                'class Owner(Base):\n    __tablename__ = "owners"\n',
+            )
+        _write(tmp_path / "worker", "job.py", 'q = "SELECT id FROM core.owners WHERE x = 1"\n')
+
+        contracts = (
+            DataExtractor().extract(tmp_path / "backend", "backend")
+            + DataExtractor().extract(tmp_path / "admin", "admin")
+            + DataExtractor().extract(tmp_path / "worker", "worker")
+        )
+        assert match_contracts(contracts) == []
+
+    def test_qualified_consumer_keeps_its_qualified_provider_only(self, tmp_path: Path) -> None:
+        # `core.owners` exists as such in one repo; a bare `owners` model in
+        # another is not the table this consumer reads.
+        backend = tmp_path / "backend"
+        admin = tmp_path / "admin"
+        worker = tmp_path / "worker"
+        _write(
+            backend,
+            "alembic/versions/abc_init.py",
+            'def upgrade():\n    op.create_table("owners", sa.Column("id"), schema="core")\n',
+        )
+        _write(
+            admin,
+            "app/models.py",
+            'class Owner(Base):\n    __tablename__ = "owners"\n',
+        )
+        _write(worker, "job.py", 'q = "SELECT id FROM core.owners WHERE x = 1"\n')
+
+        contracts = (
+            DataExtractor().extract(backend, "backend")
+            + DataExtractor().extract(admin, "admin")
+            + DataExtractor().extract(worker, "worker")
+        )
+        links = match_contracts(contracts)
+        assert [(k.provider_repo, k.consumer_repo) for k in links] == [("backend", "worker")]
+
+    def test_op_execute_view_links_a_qualified_consumer(self, tmp_path: Path) -> None:
+        api = tmp_path / "api"
+        worker = tmp_path / "worker"
+        _write(
+            api,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            '    op.execute("CREATE VIEW core.active_users AS SELECT id FROM users")\n',
+        )
+        _write(worker, "job.py", 'q = "SELECT id FROM core.active_users WHERE x = 1"\n')
+
+        contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
+        links = match_contracts(contracts)
+        assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+
+def test_a_long_blank_after_an_open_entity_call_is_read_in_time(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Db.cs",
+        "class Db : DbContext { void OnModelCreating(ModelBuilder b) {\n"
+        'b.Entity<Post>().ToTable("Posts");\nb.Entity<Tag>(' + " " * 64_000 + "\n; } }\n",
+    )
+    started = time.perf_counter()
+    found = DataExtractor().extract(tmp_path, "app")
+    assert time.perf_counter() - started < 20  # 0.1 s; a minute when two blanks overlap
+    assert "posts" in {c.contract_id.rpartition("::")[2] for c in found}

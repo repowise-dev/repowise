@@ -24,11 +24,10 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.health.refactoring.serving import summary_payload
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.coverage import load_newest_ingest
 from repowise.core.persistence.crud.analysis.refactoring_opportunities import (
-    get_refactoring_summary,
+    served_refactoring_rollup,
 )
 from repowise.core.persistence.models import GitMetadata
 from repowise.server.services.security_classes import security_class_counts
@@ -38,9 +37,7 @@ async def _decisions(session: AsyncSession, repo_id: str) -> dict[str, int]:
     lanes = await crud.count_decisions_by_lane(session, repo_id)
     return {
         "total": int(lanes.get("total", 0)),
-        "accepted": int(
-            lanes.get("active", 0) + lanes.get("needs_review", 0) + lanes.get("uncheckable", 0)
-        ),
+        "accepted": int(lanes.get("in_force", 0)),
         "candidates": int(lanes.get("candidates", 0)),
         "needs_review": int(lanes.get("needs_review", 0)),
     }
@@ -49,7 +46,7 @@ async def _decisions(session: AsyncSession, repo_id: str) -> dict[str, int]:
 async def _refactoring(session: AsyncSession, repo_id: str) -> dict[str, int] | None:
     # The rollup the Refactoring lede reads, without the gate breakdown the
     # page adds beside it.
-    summary = summary_payload(await get_refactoring_summary(session, repo_id))
+    summary = await served_refactoring_rollup(session, repo_id)
     if summary.get("status") != "available":
         return None
     return {

@@ -49,14 +49,14 @@ def test_symbol_line_names_basis_self_share_interval_repo_self_and_age():
     line = symbol_line(_row(), NOW)
     assert line == (
         'rank 3 of repo code in entry_point "cli build" '
-        "(12% self, 10-14%; repo code itself 40%), 2d old"
+        "(12% self+libraries, 10-14%; repo code itself 40%), 2d old"
     )
     assert "50%" not in line and "explains" not in line
 
 
 def test_a_run_stored_without_its_split_leaves_it_out():
     assert symbol_line(_row(repo_self_share=None), NOW) == (
-        'rank 3 of repo code in entry_point "cli build" (12% self, 10-14%), 2d old'
+        'rank 3 of repo code in entry_point "cli build" (12% self+libraries, 10-14%), 2d old'
     )
 
 
@@ -83,7 +83,7 @@ def test_tracer_run_is_ordering_only():
 
 def test_without_counted_samples_the_share_has_no_interval():
     row = _row(samples=None, run_samples=None, share_low=None, share_high=None)
-    assert "(12% self; repo code itself 40%)" in symbol_line(row, NOW)
+    assert "(12% self+libraries; repo code itself 40%)" in symbol_line(row, NOW)
 
 
 def test_measured_tier_is_not_ranked():
@@ -110,7 +110,7 @@ def test_file_line_caps_named_functions_and_counts_the_rest():
     line = file_line(rows, NOW)
     assert line.startswith('in entry_point "cli build" (repo code itself 40%), 2d old: ')
     assert line.count(" rank ") == measured.MAX_NAMED_IN_FILE
-    assert "f0 rank 1 (10% self, 10-14%)" in line
+    assert "f0 rank 1 (10% self+libraries, 10-14%)" in line
     assert "f3" not in line and "old rank" not in line
     assert line.endswith("; 2 more measured; 1 stale")
 
@@ -126,7 +126,7 @@ def test_file_line_names_only_the_lead_run():
     rows.append(_row(f"{FILE}::old", freshness="stale", rank=None))
     assert file_line(rows, NOW).endswith("; 1 more measured; 1 in other runs; 1 stale")
     # One run, within the cap: no counts at all.
-    assert file_line(rows[:1], NOW).endswith("a rank 1 (12% self, 10-14%)")
+    assert file_line(rows[:1], NOW).endswith("a rank 1 (12% self+libraries, 10-14%)")
 
 
 def test_file_line_all_stale():
@@ -140,7 +140,7 @@ def test_a_function_the_newest_run_dropped_never_reads_its_old_rank():
     line = symbol_line(row, NOW)
     assert line == (
         'dropped: the newest run in entry_point "cli build" does not measure it; '
-        "an earlier one did (12% self, 10-14%), 8d old"
+        "an earlier one did (12% self+libraries, 10-14%), 8d old"
     )
     assert "rank" not in line
 
@@ -155,7 +155,7 @@ def test_a_dropped_production_row_never_names_the_earlier_window_as_the_newest()
 
 def test_file_line_counts_dropped_functions_apart():
     rows = [_row(f"{FILE}::a", rank=1), _row(f"{FILE}::gone", freshness="superseded", rank=None)]
-    assert file_line(rows, NOW).endswith("a rank 1 (12% self, 10-14%); 1 dropped from newer runs")
+    assert file_line(rows, NOW).endswith("a rank 1 (12% self+libraries, 10-14%); 1 dropped from newer runs")
     rows = [_row(freshness="stale", rank=None), _row(f"{FILE}::gone", freshness="superseded")]
     assert file_line(rows, NOW) == (
         "stale: 1 function measured before its body changed; "
@@ -191,7 +191,7 @@ async def test_symbol_and_file_cards_carry_the_line(setup_mcp, session, populate
     cards = result["targets"]
     assert cards[LOGIN]["type"] == "symbol"
     assert cards[LOGIN]["measured"].startswith('rank 3 of repo code in entry_point "cli build"')
-    assert cards[FILE]["measured"].endswith("login rank 3 (12% self, 10-14%)")
+    assert cards[FILE]["measured"].endswith("login rank 3 (12% self+libraries, 10-14%)")
     # No evidence for this file: no key at all, never an empty or null one.
     assert "measured" not in cards["src/db/models.py"]
     assert "_measured_target" not in json.dumps(result)
@@ -242,10 +242,10 @@ async def test_store_without_the_table_answers_as_no_evidence(
 
 def test_low_share_interval_never_rounds_past_the_estimate():
     row = _row(self_share=0.004, share_low=0.0016, share_high=0.0102)
-    assert "(<1% self, 0-1%;" in symbol_line(row, NOW)
+    assert "(<1% self+libraries, 0-1%;" in symbol_line(row, NOW)
     # A lower end that is exact in decimal but not in binary keeps its value.
     row = _row(self_share=0.6, share_low=0.57, share_high=0.63)
-    assert "(60% self, 57-63%;" in symbol_line(row, NOW)
+    assert "(60% self+libraries, 57-63%;" in symbol_line(row, NOW)
 
 
 def test_run_without_a_class_names_only_the_workload():
@@ -273,7 +273,7 @@ async def test_class_target_and_missed_symbol(setup_mcp, session, populated_db):
     assert "measured" not in cards[cls]
     # A missed name degrades to the file's card, which carries the file's line.
     assert cards[miss]["resolved_to"] == FILE
-    assert cards[miss]["measured"].endswith("login rank 3 (12% self, 10-14%)")
+    assert cards[miss]["measured"].endswith("login rank 3 (12% self+libraries, 10-14%)")
 
 
 # -- why and drivers -----------------------------------------------------------
@@ -317,7 +317,7 @@ def test_symbol_line_appends_why_and_drivers_after_the_measurement():
     line = symbol_line(_row(), NOW, ["why: w", "driven by: d 60%"])
     assert line == (
         'rank 3 of repo code in entry_point "cli build" '
-        "(12% self, 10-14%; repo code itself 40%), 2d old; why: w; driven by: d 60%"
+        "(12% self+libraries, 10-14%; repo code itself 40%), 2d old; why: w; driven by: d 60%"
     )
     assert symbol_line(_row(), NOW, []) == symbol_line(_row(), NOW)
 
@@ -428,7 +428,7 @@ def test_a_production_row_names_its_window_and_nothing_else_changes():
     prod = _row(workload_class="production", workload_name="api")
     assert symbol_line(prod, NOW, (), {"r1": CLAIM}) == (
         'rank 3 of repo code in production "api" over 2026-10-30 to 2026-11-26, '
-        "deployed ee257d145f19 (12% self, 10-14%; repo code itself 40%), 2d old"
+        "deployed ee257d145f19 (12% self+libraries, 10-14%; repo code itself 40%), 2d old"
     )
     assert file_line([prod], NOW, {"r1": CLAIM}).startswith(
         'in production "api" over 2026-10-30 to 2026-11-26, deployed ee257d145f19 ('
@@ -468,7 +468,7 @@ async def test_a_function_measured_in_production_names_the_window(
     cards = (await get_context([LOGIN, FILE]))["targets"]
     assert cards[LOGIN]["measured"].startswith(
         'rank 3 of repo code in production "api" over 2026-10-30 to 2026-11-26, '
-        "deployed ee257d145f19 (12% self"
+        "deployed ee257d145f19 (12% self+libraries"
     )
     assert cards[FILE]["measured"].startswith(f'in production "api" {CLAIM[14:]} (')
 
@@ -490,7 +490,7 @@ async def test_non_production_lines_read_no_window(setup_mcp, session, populated
     monkeypatch.setattr(measured, "production_window_claims", _spy)
     line = (await get_context([LOGIN]))["targets"][LOGIN]["measured"]
     assert line.startswith(
-        'rank 3 of repo code in entry_point "cli build" (12% self, 10-14%; repo code itself 40%), '
+        'rank 3 of repo code in entry_point "cli build" (12% self+libraries, 10-14%; repo code itself 40%), '
     )
     assert calls == []
 

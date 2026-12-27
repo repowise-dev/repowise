@@ -23,8 +23,11 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -139,7 +142,12 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # ``parser_fingerprint()`` of the build that last wrote this repo's
+    # What that percentile is taken from: each file's function changes
+    # (``analysis.health.function_churn``), zlib-packed JSON, so an update can
+    # put its files' counts in and move the bar. NULL until a full index
+    # counts them. Deferred: only the health writers read it.
+    function_churn: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file
     # only when that file happened to change. A mismatch here widens the next
@@ -147,6 +155,8 @@ class Repository(Base):
     # before this, which is treated as a mismatch and heals the same way.
     graph_edges_parser_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     settings_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # A commit witness for the corresponding LanceDB decision-vector undo file.
+    decision_vector_revision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )
@@ -188,14 +198,17 @@ class GenerationJob(Base):
 class Page(Base):
     """A generated wiki page.
 
-    The primary key is page_id: "{page_type}:{target_path}" — same format as
-    GeneratedPage.page_id. This is a natural key so callers can upsert without
-    knowing the database row ID.
+    The primary key is ``(repository_id, id)``, where ``id`` is
+    ``"{page_type}:{target_path}"``, the same format as ``GeneratedPage.page_id``.
+    It is a natural key, so callers can upsert without knowing a row id, and it
+    names the repository, so repositories sharing a database can hold the same
+    path.
     """
 
     __tablename__ = "wiki_pages"
+    __table_args__ = (PrimaryKeyConstraint("repository_id", "id", name="pk_wiki_pages"),)
 
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[str] = mapped_column(Text, nullable=False)
     repository_id: Mapped[str] = mapped_column(
         String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
     )
@@ -274,13 +287,17 @@ class PageVersion(Base):
     __tablename__ = "wiki_page_versions"
     # Each update asks whether any of a repository's pages is over the
     # version cap; this answers it from the index alone.
-    __table_args__ = (Index("ix_wiki_page_versions_repo_page", "repository_id", "page_id"),)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["repository_id", "page_id"],
+            ["wiki_pages.repository_id", "wiki_pages.id"],
+            name="fk_wiki_page_versions_page",
+        ),
+        Index("ix_wiki_page_versions_repo_page", "repository_id", "page_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
-    # Indexed so deleting a page does not scan every version for the FK check.
-    page_id: Mapped[str] = mapped_column(
-        Text, ForeignKey("wiki_pages.id"), nullable=False, index=True
-    )
+    page_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     repository_id: Mapped[str] = mapped_column(String(32), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     page_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -441,6 +458,10 @@ class ExternalSystem(Base):
     version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     declared_in: Mapped[str] = mapped_column(Text, nullable=False)
     is_dev_dep: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Registry package when ``name`` is a manifest alias or rename of it (npm
+    # ``npm:<pkg>@<range>``, Cargo ``package = "..."``); NULL when ``name`` is
+    # the package. ``name`` keeps the manifest key, which imports link to.
+    package: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )
@@ -498,10 +519,7 @@ class GraphEdge(Base):
     guarded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
-    # True when every load-time import along the edge is a Python module-form
-    # import (``import b``) whose name no module-level code mentions. A cycle
-    # made only of these is static only, unlikely to fail at import; it stays
-    # a cycle. Persisted for the same reason as ``type_only``.
+    # No longer written or read. The column stays until a migration drops it.
     module_form: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
@@ -958,6 +976,97 @@ class Change(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
+    )
+
+
+class ChangeSummary(Base):
+    """A model-written summary of one change, keyed by its head commit and the prompt.
+
+    Kept apart from ``changes`` so a full re-index, which rebuilds that table,
+    never pays for the same summary twice: the same head sha under the same
+    prompt version is the same input. Written by ``repowise.core.changes.summary``.
+    """
+
+    __tablename__ = "change_summaries"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "head_sha", "prompt_version", name="uq_change_summary"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"headline", "before_after", "mechanism", "architecture", "watch"}
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeShape(Base):
+    """What one change did to the code's shape, read once and kept.
+
+    Files added, removed or renamed, dependencies and new links between
+    components (``changes.structure``), as the "what changed" ranking reads
+    them. Reading one costs a git diff, so it is kept by head sha and
+    :data:`version`, apart from ``changes`` so a re-index keeps it. Written by
+    ``changes.ranking``. A window's interface compare, which parses both ends,
+    is kept here too, ``head_sha`` holding the name of its two ends
+    (``changes.interface.Ends.key``).
+    """
+
+    __tablename__ = "change_shapes"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "head_sha", "version", name="uq_change_shape"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # A change: {"files", "dependencies", "links"}, a fact that was not read
+    # null. A window's compare: ``changes.interface`` names its fields.
+    shape_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeBriefing(Base):
+    """A model-written "what changed" briefing over one set of changes.
+
+    Keyed by a digest of the window's change ids and summaries, the depth
+    (``plain`` or ``technical``) and the prompt version: the same window is
+    never written twice. Written by ``changes.briefing``.
+    """
+
+    __tablename__ = "change_briefings"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "window_key", "depth", "prompt_version", name="uq_change_briefing"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    window_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    depth: Mapped[str] = mapped_column(String(16), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
     )
 
 
@@ -2804,7 +2913,8 @@ class ComponentSnapshot(Base):
 
 
 class EngineEventRecord(Base):
-    """A typed event from two consecutive same-stamp snapshot runs.
+    """A typed event from two consecutive same-stamp snapshot runs, or a new
+    production error group from a stored evidence run.
 
     ``id`` is derived from the commit pair, kind, component and subject, so a
     re-delivered event keeps its id. Events outlive the runs they came from.
@@ -3276,7 +3386,9 @@ class EvidenceTestTiming(Base):
     test_id: Mapped[str] = mapped_column(Text, primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     test_file: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The test function, when it resolved to an indexed symbol.
+    # The test function, when it resolved to an indexed symbol; a case written
+    # as a callback (JavaScript's ``it("...", () => ...)``) has none, so it is
+    # the test file's module symbol (``<path>::__module__``).
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     lineage_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # NULL when the test reported no duration (a skip, a collection error).
@@ -3380,8 +3492,10 @@ class EvidenceStatementStats(Base):
     ``queryid``) or a digest of the text. ``query_text`` is normalized, cut
     short and has every value masked (``evidence.format_v1.statement_text``).
     ``symbol_id`` is the function that issues it, when the statement-site
-    join (``evidence.statement_join``) finds exactly one. ``issuer`` says
-    what the join found: ``function``, ``ambiguous`` (several could),
+    join (``evidence.statement_join``) finds exactly one, or the ORM
+    relationship (``<file>::<Owner>::<attr>``) whose own load sends it.
+    ``issuer`` says what the join found: ``function``, ``relationship``,
+    ``ambiguous`` (several could),
     ``database_schedule`` (only a ``cron.schedule`` job runs it), NULL when
     nothing matched.
     """
@@ -3405,6 +3519,47 @@ class EvidenceStatementStats(Base):
     #: Whether one call can carry many items (``statement_join.batched_statement``),
     #: read from the whole text at ingest; None without text.
     batched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+
+class EvidenceErrorGroup(Base):
+    """One production error group in one run (``error_event``,
+    ``evidence.error_groups``).
+
+    ``count`` and ``users`` are the group's totals over the run's window; the
+    ``sample_*`` columns, the route and the frames come from one sample event,
+    joined at that sample's commit. ``raised_symbol_id`` is the function the
+    error was raised in, or NULL with ``raised_reason``. ``frames_json`` holds
+    at most 30 frames as ``{symbol_id, reason, depth, chain}``. No message,
+    user, request or URL is stored.
+    """
+
+    __tablename__ = "evidence_error_groups"
+
+    run_id: Mapped[str] = mapped_column(String(32), _evidence_run_fk(), primary_key=True)
+    group_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    exc_type: Mapped[str] = mapped_column(Text, nullable=False)
+    handled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    users: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: What ``first_seen``/``last_seen``/``count`` cover: ``window``, ``lifetime`` or ``events``.
+    seen_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sample_event: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sample_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    route: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handler_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_line: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    raised_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    frames_json: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3526,6 +3681,9 @@ class BuildUnitRow(Base):
     manifest: Mapped[str] = mapped_column(Text, nullable=False)
     # The reader that produced the unit (``npm-workspace``, ``manifest-root``).
     source: Mapped[str] = mapped_column(String(32), nullable=False)
+    # JSON ``UnitFacts``: the runtime and framework versions the unit's build
+    # files declare, each with file and line. NULL when they declare none.
+    facts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3573,13 +3731,16 @@ class HttpRoutesStamp(Base):
 class StatementSiteRow(Base):
     """One place that issues a database statement (``evidence.statement_join.StatementSite``).
 
-    Replaced whole by every read (``crud.statement_sites``). ``ordinal`` is
+    The rows are those of the last read (``crud.statement_sites``). ``ordinal`` is
     the row's place in that read. ``name`` is the table or database function,
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``
     and ``filters_json`` hold ``Columns`` as JSON, NULL when the code does not
     say; ``clauses_json`` holds ``Clauses`` (a PostgREST chain's ``*``, order,
-    count, upsert and returning), NULL when nothing was read.
+    count, upsert and returning), NULL when nothing was read;
+    ``relationship_json`` holds ``SiteRelationship`` (the ORM relationship a
+    lazy-load site stands for, its key filter and the functions that read
+    it), NULL on every other site.
     """
 
     __tablename__ = "statement_sites"
@@ -3598,6 +3759,7 @@ class StatementSiteRow(Base):
     columns_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     filters_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     clauses_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    relationship_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3692,7 +3854,7 @@ class IssueLink(Base):
 
 
 class ExternalCallSiteRow(Base):
-    """One call into a package (``ingestion.external_calls.ExternalCallSite``).
+    """One reference into a package (``ingestion.external_calls.ExternalCallSite``).
 
     Kept beside ``graph_edges``, never in it: the callee is no repo symbol, and
     no graph metric may move. A full graph build replaces the repository's rows;
@@ -3713,6 +3875,10 @@ class ExternalCallSiteRow(Base):
     package: Mapped[str] = mapped_column(Text, nullable=False)
     external_node: Mapped[str] = mapped_column(Text, nullable=False)
     binding: Mapped[str] = mapped_column(String(16), nullable=False)
+    # ``ingestion.external_calls.ExternalRefKind``. Python and JS rows are all calls.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="call", server_default="call"
+    )
 
     __table_args__ = (
         Index("ix_external_call_sites_repo_package", "repository_id", "package"),
@@ -3731,6 +3897,23 @@ class ExternalCallSitesStamp(Base):
 
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class OpenCallsRow(Base):
+    """The calls of one file that nothing decided, as its graph node holds them.
+
+    ``version`` and ``packed`` are the record of ``ingestion.open_calls``, which alone
+    reads them. A file node without a row was not read: its calls are unknown, not none.
+    """
+
+    __tablename__ = "open_calls"
+
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
+    file_path: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    packed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
 
 
 class BuildUnitDep(Base):

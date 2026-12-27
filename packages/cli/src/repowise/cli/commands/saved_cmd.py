@@ -862,7 +862,7 @@ def _render_reread_table(report: dict, days: float, pricing_model: str) -> None:
         border_style="dim",
         show_footer=True,
         caption=(
-            "Full re-reads of unchanged files a targeted get_symbol / range read "
+            "Full re-reads of unchanged files a targeted range read "
             "would have replaced; estimates credit a conservative half of each "
             "re-read. Scanned from local Claude Code transcripts - nothing leaves "
             "this machine."
@@ -892,8 +892,8 @@ def _render_reread_table(report: dict, days: float, pricing_model: str) -> None:
         f"tokens are chars/4 estimates)[/dim]"
     )
     console.print(
-        '  [dim]Tip: for a known symbol use get_symbol("file::Name") or a '
-        "line-range read instead of re-reading the whole file.[/dim]"
+        "  [dim]Tip: for a known symbol read its line range (path:start-end) "
+        "instead of re-reading the whole file.[/dim]"
     )
     console.print()
 

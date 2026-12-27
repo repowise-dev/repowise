@@ -14,6 +14,7 @@ import pytest
 
 from repowise.core.analysis.dead_code.file_reachability import has_dependency_importer
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.cycles import cycle_graph
 from tests.unit.ingestion.test_document_extractors import _ingest, _register_spawn_extractor
 
 _CODE = {"src/app.py": "from src import util\n", "src/util.py": "X = 1\n"}
@@ -49,6 +50,12 @@ def test_link_resolves_relative_to_the_document(tmp_path: Path) -> None:
             "confidence": 1.0,
         }
     }
+
+
+def test_reference_style_link_emits_an_edge(tmp_path: Path) -> None:
+    guide = "See [the parser][parser].\n\n[parser]: ../src/parser.py\n"
+    b = _build(tmp_path, {"docs/guide.md": guide, "src/parser.py": "X = 1\n"})
+    assert _doc_edges(b)["docs/guide.md", "src/parser.py"]["hint_source"] == "doc_link"
 
 
 def test_backticked_path_is_a_weaker_edge(tmp_path: Path) -> None:
@@ -166,7 +173,7 @@ def test_code_metrics_ignore_documents_edges(tmp_path: Path) -> None:
     assert len(_doc_edges(linked)) == 2
     assert linked.pagerank() == plain.pagerank()
     assert linked.strongly_connected_components() == plain.strongly_connected_components()
-    assert set(linked.cycle_subgraph().edges) == set(plain.cycle_subgraph().edges)
+    assert set(cycle_graph(linked.graph()).edges) == set(cycle_graph(plain.graph()).edges)
     assert linked.community_detection() == plain.community_detection()
 
 

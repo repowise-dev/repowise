@@ -64,7 +64,9 @@ def cannot_evaluate(fmt: str, code: str, message: str) -> NoReturn:
         click.echo("[]")
     if fmt != "json":
         err_console.print(f"[red]{escape(message)}[/red]")
-    raise click.exceptions.Exit(EXIT_CANNOT_EVALUATE)
+    from repowise.cli.errors import with_reason
+
+    raise with_reason(click.exceptions.Exit(EXIT_CANNOT_EVALUATE), code)
 
 
 class CannotEvaluateError(Exception):

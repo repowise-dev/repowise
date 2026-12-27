@@ -114,6 +114,7 @@ def test_fast_reinit_does_not_warn_about_replacing_pages(tmp_path: Path, monkeyp
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: printed.append(str(a)))
     monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path, run_mode="fast")
+    run.go_on_without_model = lambda: True
 
     assert _prepare._confirm_wiki_overwrite(run) is True
     assert not any("template" in line for line in printed)

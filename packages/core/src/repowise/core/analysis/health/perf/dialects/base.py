@@ -299,11 +299,33 @@ class BasePerfDialect:
         around it (``await limit(() => call())``), rather than being stored for later."""
         return False
 
+    def runs_on_event(self, closure: Node) -> bool:
+        """*closure* is a handler of a user event (``b.onclick = () => save(p)``):
+        it runs when the user acts, not when the function that binds it is called."""
+        return False
+
     # -- loop / string / async predicates -------------------------------------
 
     def is_constant_loop(self, node: Node) -> bool:
         """True if this loop's bound is a compile-time constant (not N+1)."""
         return False
+
+    #: Expression node kinds that run an element once per item of an iterable
+    #: (Python comprehensions); the walker asks :meth:`comprehension_header` of each.
+    comprehension_kinds: frozenset[str] = frozenset()
+
+    def comprehension_header(self, node: Node) -> Node | None:
+        """The clause whose iterable runs once, when *node* (one of
+        :attr:`comprehension_kinds`) runs its other children once per item
+        where it is written; ``None`` otherwise.
+
+        The walker reads an I/O call in those children as one per item
+        (``io_in_loop``, and the loop entry of the cross-function walk) when no
+        statement loop is around it, and nothing else: the other loop markers
+        stay on statement loops. Default ``None``; the walker skips the hook
+        unless a dialect overrides it.
+        """
+        return None
 
     def block_loop_body(self, node: Node) -> Node | None:
         """The per-iteration body when *node* is a call-with-block the language

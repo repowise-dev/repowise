@@ -24,7 +24,6 @@ _EXPORTS = {
     "InfraPageContext": ".context_assembler",
     "ModulePageContext": ".context_assembler",
     "RepoOverviewContext": ".context_assembler",
-    "SccPageContext": ".context_assembler",
     "SymbolSpotlightContext": ".context_assembler",
     "ClaudeMdGenerator": ".editor_files",
     "DecisionSummary": ".editor_files",

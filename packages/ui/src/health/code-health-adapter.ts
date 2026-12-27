@@ -19,6 +19,7 @@ import type {
 } from "@repowise-dev/types/health";
 import type { Paginated } from "@repowise-dev/types";
 import type {
+  ErrorsResponse,
   EvidenceRunsResponse,
   MeasuredFunctionsResponse,
   MeasuredResponse,
@@ -102,6 +103,11 @@ export interface CodeHealthAdapter {
   getMeasuredFunctions?(target: { symbolId: string }): Promise<MeasuredFunctionsResponse>;
   /** The slowest timed tests, from stored test timings. */
   getEvidenceTests?(opts?: { limit?: number }): Promise<SuiteCostResponse>;
+  /**
+   * Each production error workload's newest run and its groups, most users
+   * first (`/evidence/errors`). A host without it shows no Errors section.
+   */
+  getErrorGroups?(opts?: { limit?: number }): Promise<ErrorsResponse>;
   /** Fetch one exact canonical plan for the performance drawer. */
   getRefactoringPlan?(planId: string): Promise<RefactoringPlan>;
   /** One plan's agent prompt as core renders it (`/refactoring/{id}/prompt`). */

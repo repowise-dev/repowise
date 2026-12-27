@@ -11,6 +11,8 @@ Two pure folds over rows a host already holds, with no store or session:
 - :func:`fold_statements`: each production ``statement_stats`` workload's newest
   run and its statements into what each issuing function's statements cost in
   that window (``crud.measured_costs``'s ``statements`` group);
+- :func:`database_time`: those windows read per function, the database time a
+  profile row carries beside its self share (``database``);
 - :func:`fold_routes`: each production ``route_latency`` workload's newest run
   and its routes into what each handler's requests cost in that window
   (``crud.measured_costs``'s ``routes`` group).
@@ -26,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
-from .hotness import LEAD_CLASSES, _age_key, newest_runs
+from .hotness import LEAD_CLASSES, newest_runs, run_age_key
 from .query_counts import QueryReading, read_statement, strongest
 
 
@@ -149,6 +151,8 @@ UNJOINED = "unjoined"
 class StatementCost(NamedTuple):
     """One function's production statements in one run: the ``measured`` row
     ``evidence.action_row.action_row`` reads, plus what the statements did.
+    With ``issuer`` ``relationship``, ``symbol_id`` is an ORM relationship's
+    key (``<file>::<Owner>::<attr>``) whose own loads sent them, not a function.
 
     ``self_share`` is the function's statement time as a share of all the
     statement time the run stored (the window's top statements when the
@@ -170,13 +174,20 @@ class StatementCost(NamedTuple):
     total_share: float | None = None
     samples: int | None = None
     freshness: str | None = None
+    #: ``function``, or ``relationship`` when ``symbol_id`` is a relationship's key.
+    issuer: str = "function"
+
+
+#: What the join names a statement for, so its time counts toward a row.
+NAMED_ISSUERS = ("function", "relationship")
 
 
 class StatementRun(NamedTuple):
     """One production statement run, folded."""
 
     run: Any
-    #: Every function exactly one statement site names, costliest first.
+    #: Every function exactly one statement site names, costliest first, then
+    #: every relationship whose own load alone sends a statement, costliest first.
     rows: list[StatementCost]
     #: All the statement time and statements the run stored.
     total_ms: float
@@ -191,15 +202,15 @@ class StatementRun(NamedTuple):
 StatementPoint = tuple[str, "str | None", "str | None", int, "float | None"]
 
 
-_Sums = dict[str, dict[str, list[float]]]
+_Sums = dict[str, dict[Any, list[float]]]
 
 
 def _sum_statements(
     points: Iterable[StatementPoint], keep: set[str]
 ) -> tuple[_Sums, _Sums, dict[str, list[float]]]:
-    """Per kept run: ``[ms, calls, statements]`` per function the join named,
-    ``[ms, statements]`` per label on no single function, and the run's
-    ``[ms, statements]``."""
+    """Per kept run: ``[ms, calls, statements]`` per ``(issuer, symbol id)`` the
+    join named (a function or a relationship), ``[ms, statements]`` per label
+    on no single one, and the run's ``[ms, statements]``."""
     by_fn: _Sums = {rid: {} for rid in keep}
     other: _Sums = {rid: {} for rid in keep}
     totals: dict[str, list[float]] = {rid: [0.0, 0] for rid in keep}
@@ -209,8 +220,8 @@ def _sum_statements(
         ms = float(total_ms or 0.0)
         totals[run_id][0] += ms
         totals[run_id][1] += 1
-        if issuer == "function" and symbol_id:
-            acc = by_fn[run_id].setdefault(symbol_id, [0.0, 0, 0])
+        if issuer in NAMED_ISSUERS and symbol_id:
+            acc = by_fn[run_id].setdefault((issuer, symbol_id), [0.0, 0, 0])
             acc[1] += calls or 0
         else:
             acc = other[run_id].setdefault(issuer or UNJOINED, [0.0, 0])
@@ -231,7 +242,8 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
     latest word, and an older window never adds to it.
 
     A statement counts toward a function only when the join named exactly
-    that function (``issuer == "function"``): an ``ambiguous`` statement
+    that function (``issuer == "function"``), and toward a relationship only
+    when its own load alone sends it (``issuer == "relationship"``): an ``ambiguous`` statement
     (several functions could issue it), a ``database_schedule`` one (only a
     ``cron.schedule`` job runs it) or an unjoined one is never put on a
     function; each is counted under its label in ``unattributed``. Shares
@@ -249,18 +261,55 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
         return ms / whole if whole > 0 else None
 
     out = []
-    for run in sorted((r for r in runs if r.id in keep), key=_age_key, reverse=True):
+    for run in sorted((r for r in runs if r.id in keep), key=run_age_key, reverse=True):
         whole, count = totals[run.id]
-        ranked = sorted(by_fn[run.id].items(), key=lambda kv: (-kv[1][0], kv[0]))
+        # Functions rank as they always did; relationships follow them, by time.
+        ranked = sorted(
+            by_fn[run.id].items(), key=lambda kv: (kv[0][0] != "function", -kv[1][0], kv[0][1])
+        )
         rows = [
-            StatementCost(sid, run.id, rank, share(ms, whole), ms, int(calls), int(n))
-            for rank, (sid, (ms, calls, n)) in enumerate(ranked, start=1)
+            StatementCost(
+                sid, run.id, rank, share(ms, whole), ms, int(calls), int(n), issuer=issuer
+            )
+            for rank, ((issuer, sid), (ms, calls, n)) in enumerate(ranked, start=1)
         ]
         unattributed = {
             label: {"statements": int(n), "total_ms": ms, "share": share(ms, whole)}
             for label, (ms, n) in sorted(other[run.id].items())
         }
         out.append(StatementRun(run, rows, whole, int(count), unattributed))
+    return out
+
+
+def database_time(statement_runs: Iterable[StatementRun]) -> dict[str, dict[str, Any]]:
+    """Each function's database time, by symbol id, from the newest production
+    statement window that names it (*statement_runs* as :func:`fold_statements`
+    returns them, newest first): the window's ``run_id`` and ``workload_name``,
+    the function's ``share`` of the window's statement time, its ``calls``,
+    ``total_ms``, ``mean_ms`` per call and distinct ``statements``.
+
+    Read beside a profile row, never into it: a CPU profile never sees a wait,
+    so a function that waits on its queries can show a small self share while
+    its statements hold most of the database's time. Only a statement the join
+    put on exactly that function counts (``issuer == "function"``); a
+    relationship's row names no function and never attaches. A share of
+    statement time is no share of a profile's self time, so no reader ranks
+    or sums the two.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for found in statement_runs:
+        for cost in found.rows:
+            if cost.issuer != "function" or cost.symbol_id in out:
+                continue
+            out[cost.symbol_id] = {
+                "run_id": cost.run_id,
+                "workload_name": found.run.workload_name,
+                "share": cost.self_share,
+                "calls": int(cost.calls),
+                "total_ms": cost.total_ms,
+                "mean_ms": cost.total_ms / cost.calls if cost.calls else None,
+                "statements": cost.statements,
+            }
     return out
 
 
@@ -334,7 +383,7 @@ def fold_routes(runs: Iterable[Any], points: Iterable[RoutePoint]) -> list[Route
         return []
     by_fn, totals, other = _sum_routes(points, keep)
     out = []
-    for run in sorted((r for r in runs if r.id in keep), key=_age_key, reverse=True):
+    for run in sorted((r for r in runs if r.id in keep), key=run_age_key, reverse=True):
         whole, requests, count = totals[run.id]
         costs = sorted(
             (_handler_cost(sid, held) for sid, held in by_fn[run.id].items()),
@@ -406,6 +455,7 @@ def _handler_cost(sid: str, held: list[_HeldRoute]) -> tuple[Any, ...]:
 
 
 __all__ = [
+    "NAMED_ISSUERS",
     "UNJOINED",
     "MeasuredFold",
     "QueryPoint",
@@ -415,6 +465,7 @@ __all__ = [
     "StatementCost",
     "StatementPoint",
     "StatementRun",
+    "database_time",
     "fold_measured",
     "fold_query_readings",
     "fold_routes",

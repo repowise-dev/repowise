@@ -199,3 +199,26 @@ class TestCommandKind:
         ctx = _ctx({"flow/run.tcl", "flow/x.tcl"})
         imp = _statement("package require x.tcl", "x.tcl")
         assert resolve_tcl_statement(imp, "flow/run.tcl", ctx) == "external:x.tcl"
+
+
+class TestDispatchThroughImportTargets:
+    # Regression (#7174 follow-up): a csharp-specific branch must not push
+    # ``source`` statements onto the generic resolver, which would discard
+    # the Tcl statement resolver's result.
+    def test_source_resolves_through_the_tcl_resolver(self) -> None:
+        from repowise.core.ingestion.graph._import_targets import resolve_import_targets
+
+        ctx = _ctx({"flow/run.tcl", "flow/lib/x.tcl"})
+        imp = _statement("source lib/x.tcl", "lib/x.tcl")
+        assert resolve_import_targets(imp, "flow/run.tcl", "tcl", ctx) == (
+            "flow/lib/x.tcl",
+        )
+
+    def test_package_require_stays_external(self) -> None:
+        from repowise.core.ingestion.graph._import_targets import resolve_import_targets
+
+        ctx = _ctx({"flow/run.tcl", "flow/x.tcl"})
+        imp = _statement("package require x.tcl", "x.tcl")
+        assert resolve_import_targets(imp, "flow/run.tcl", "tcl", ctx) == (
+            "external:x.tcl",
+        )

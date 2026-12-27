@@ -24,7 +24,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _batch_upsert_keyed
+from ._shared import UpsertGate, _batch_upsert_keyed
 
 # ---------------------------------------------------------------------------
 # ExternalSystem CRUD
@@ -199,13 +199,25 @@ def _symbol_id(sym: Any) -> str:
     return getattr(sym, "id", None) or f"{sym.file_path}::{sym.name}"
 
 
-def _wiki_symbol_values(repository_id: str, sym: Any) -> dict:
-    """Column values for a WikiSymbol row from an ingestion Symbol (shared insert recipe)."""
+_SYMBOL_FIELDS = (
+    "name",
+    "qualified_name",
+    "kind",
+    "signature",
+    "start_line",
+    "end_line",
+    "docstring",
+    "visibility",
+    "is_async",
+    "complexity_estimate",
+    "language",
+    "parent_name",
+)
+
+
+def _wiki_symbol_fields(sym: Any) -> dict:
+    """The WikiSymbol columns an upsert rewrites on an existing row (``_SYMBOL_FIELDS``)."""
     return {
-        "id": _new_uuid(),
-        "repository_id": repository_id,
-        "file_path": getattr(sym, "file_path", ""),
-        "symbol_id": _symbol_id(sym),
         "name": sym.name,
         "qualified_name": getattr(sym, "qualified_name", sym.name),
         "kind": sym.kind,
@@ -221,19 +233,20 @@ def _wiki_symbol_values(repository_id: str, sym: Any) -> dict:
     }
 
 
+def _wiki_symbol_values(repository_id: str, sym: Any) -> dict:
+    """Column values for a WikiSymbol row from an ingestion Symbol (shared insert recipe)."""
+    return {
+        "id": _new_uuid(),
+        "repository_id": repository_id,
+        "file_path": getattr(sym, "file_path", ""),
+        "symbol_id": _symbol_id(sym),
+        **_wiki_symbol_fields(sym),
+    }
+
+
 def _update_wiki_symbol(existing: WikiSymbol, sym: Any) -> None:
-    existing.name = sym.name
-    existing.qualified_name = getattr(sym, "qualified_name", sym.name)
-    existing.kind = sym.kind
-    existing.signature = getattr(sym, "signature", "")
-    existing.start_line = getattr(sym, "start_line", 0)
-    existing.end_line = getattr(sym, "end_line", 0)
-    existing.docstring = getattr(sym, "docstring", None)
-    existing.visibility = getattr(sym, "visibility", "public")
-    existing.is_async = getattr(sym, "is_async", False)
-    existing.complexity_estimate = getattr(sym, "complexity_estimate", 0)
-    existing.language = getattr(sym, "language", "")
-    existing.parent_name = getattr(sym, "parent_name", None)
+    for name, value in _wiki_symbol_fields(sym).items():
+        setattr(existing, name, value)
     existing.updated_at = _now_utc()
 
 
@@ -245,6 +258,12 @@ async def batch_upsert_symbols(
     """Upsert ingestion Symbol objects into the wiki_symbols table.
 
     Accepts ingestion.models.Symbol dataclass instances (duck-typed).
+
+    The gate leaves a row whose columns already match alone and rewrites a
+    changed one without loading it as an ORM object. The analysis checkpoint
+    passes every symbol again after health has set ``complexity_estimate``;
+    loading and flushing each row was most of that write (7 s of a 22 s
+    checkpoint on a 6.8k-file repository).
     """
     # One row per id, for the symbol that holds the id's graph node: an overload
     # set's implementation, not a stub, and a method, not a field of its name.
@@ -257,6 +276,12 @@ async def batch_upsert_symbols(
         row_key_fn=lambda row: row.symbol_id,
         update_fn=_update_wiki_symbol,
         insert_fn=lambda sym: _wiki_symbol_values(repository_id, sym),
+        gate=UpsertGate(
+            key_column=WikiSymbol.symbol_id,
+            columns=_SYMBOL_FIELDS,
+            item_values_fn=_wiki_symbol_fields,
+            stamp={"updated_at": _now_utc()},
+        ),
     )
 
 

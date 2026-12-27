@@ -31,12 +31,14 @@ import json
 import re
 import statistics
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from repowise.core.code_origin import is_benchmark_function
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 _NUMBERS = r"(\d+)\s+(\d+(?:\.\d+)?(?:e[+-]?\d+)?) ns/op\b(.*)$"
 _RESULT = re.compile(r"^(Benchmark\S*)\s+" + _NUMBERS)
@@ -292,4 +294,21 @@ class _Locator:
         return out
 
 
-__all__ = ["sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When a ``go test -json`` run started: its earliest event's ``Time``, which
+    test2json writes in RFC 3339 with its zone. Plain ``go test`` output records none."""
+    times = []
+    for line in _text(data).splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        # A test2json event names its action and package; a JSON line a benchmark printed need not.
+        if isinstance(event, dict) and "Action" in event and "Package" in event:
+            times.append(wall_time(event.get("Time")))
+    return min((t for t in times if t is not None), default=None)
+
+
+__all__ = ["run_time", "sniff", "to_v1"]

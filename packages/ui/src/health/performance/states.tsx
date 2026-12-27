@@ -7,6 +7,7 @@ import { EmptyState } from "../../shared/empty-state";
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
 import { AiPromptButton } from "../ai-prompt-button";
 import { buildConnectEvidencePrompt } from "../ai-prompts/setup-prompt";
+import { INLINE_LINK } from "../../shared/link-styles";
 
 /**
  * Every state the queue can be in other than "here are the rows". They are
@@ -89,7 +90,7 @@ export function ConnectEvidenceState({
           agent profile a real run of the program and add it.
         </p>
         <AiPromptButton
-          label="Copy prompt for your agent"
+          label="Copy prompt"
           copyText={() => prompt()}
         />
       </div>
@@ -117,7 +118,7 @@ export function ConnectEvidenceState({
           </p>
         ) : null}
         <AiPromptButton
-          label="Copy prompt for your agent"
+          label="Copy prompt"
           copyText={() => prompt()}
         />
         {hint !== undefined ? (
@@ -133,19 +134,40 @@ export function ConnectEvidenceState({
 }
 
 /**
+ * Setup steps the host already asks for on the page (in its step band, say),
+ * so the view leaves out its own ask for the same step. `connect`: runtime
+ * evidence is not connected yet. `stale`: the stored runs were measured at
+ * another commit.
+ */
+export interface StepAsks {
+  connect?: boolean | undefined;
+  stale?: boolean | undefined;
+}
+
+/** The view asks for runtime evidence itself: the host knows none is connected and does not ask. */
+export function asksForEvidence(
+  runtimeEvidence: { connected: boolean } | null,
+  stepAsks: StepAsks | undefined,
+): boolean {
+  return Boolean(runtimeEvidence && !runtimeEvidence.connected && !stepAsks?.connect);
+}
+
+/**
  * The slim connect row above a queue that has causes, shown only when the
- * host knows no runtime evidence is connected.
+ * host knows no runtime evidence is connected and does not ask for it itself.
  */
 export function ConnectEvidenceRow({
   runtimeEvidence,
   hasCauses,
   prompt,
+  stepAsks,
 }: {
   runtimeEvidence: { connected: boolean } | null;
   hasCauses: boolean;
   prompt?: (() => string) | undefined;
+  stepAsks?: StepAsks | undefined;
 }) {
-  if (!runtimeEvidence || runtimeEvidence.connected || !hasCauses) return null;
+  if (!hasCauses || !asksForEvidence(runtimeEvidence, stepAsks)) return null;
   return <ConnectEvidenceState variant="row" prompt={prompt} />;
 }
 
@@ -272,7 +294,7 @@ export function LinkedCauseUnavailable({
       <button
         type="button"
         onClick={onDismiss}
-        className="rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
       >
         Dismiss
       </button>

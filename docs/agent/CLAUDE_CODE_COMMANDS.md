@@ -1,9 +1,17 @@
 # Claude Code Slash Commands
 
 The [Repowise Claude Code plugin](../../plugins/claude-code/README.md) ships 18
-slash commands under the `/repowise:` namespace. Install the plugin with
-`/plugin install repowise@repowise` (see the plugin README), then run
-`/repowise:init` to index the repo.
+slash commands under the `/repowise:` namespace. Run these in Claude Code:
+
+```text
+/plugin marketplace add repowise-dev/repowise
+/plugin install repowise@repowise
+/repowise:init
+```
+
+This agent plugin adds commands to Claude Code. The Python plugins that
+connect repowise to Sentry, Postgres, Linear or your own systems are a
+different kind, covered in [Plugins](../reference/PLUGINS.md).
 
 ## How they work
 

@@ -10,7 +10,6 @@ import networkx as nx
 from repowise.core.generation.context_assembler import (
     ContextAssembler,
     FilePageContext,
-    SccPageContext,
 )
 from repowise.core.generation.models import GenerationConfig
 from repowise.core.ingestion.models import (
@@ -166,6 +165,31 @@ def test_assemble_file_page_dependents_from_graph(
         sample_source_bytes,
     )
     assert "another.py" in ctx.dependents
+    assert ctx.dependents == sorted(ctx.dependents)
+
+
+def test_assemble_file_page_dependents_ignore_in_edge_order(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    """A graph patch re-adds re-resolved files' edges last; the page must not see it."""
+    path = sample_parsed_file.file_info.path
+    pages = []
+    for importers in (("a.py", "b.py", "c.py"), ("c.py", "a.py", "b.py")):
+        graph = sample_graph.copy()
+        for importer in importers:
+            graph.add_node(importer, node_type="file")
+            graph.add_edge(importer, path, edge_type="imports")
+        pages.append(
+            ContextAssembler(sample_config).assemble_file_page(
+                sample_parsed_file,
+                graph,
+                graph_metrics["pagerank"],
+                graph_metrics["betweenness"],
+                graph_metrics["community"],
+                sample_source_bytes,
+            ).dependents
+        )
+    assert pages[0] == pages[1]
 
 
 def test_assemble_file_page_dependencies_from_graph(
@@ -231,7 +255,7 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
     )
 
     assert ctx.dependencies == ["imported.py", "type_provider.py"]
-    assert ctx.dependents == ["importer.py", "framework_entrypoint.py"]
+    assert ctx.dependents == ["framework_entrypoint.py", "importer.py"]
 
 
 def test_assemble_file_page_token_budget_respected(
@@ -378,30 +402,6 @@ def test_assemble_module_page_ranks_its_entry_points(
     ctx = assembler.assemble_module_page("python_pkg", "python", contexts, sample_graph)
 
     assert ctx.entry_points == ["src/main.py", "src/features/api/index.ts"]
-
-
-# ---------------------------------------------------------------------------
-# assemble_scc_page
-# ---------------------------------------------------------------------------
-
-
-def test_assemble_scc_page_cycle_description_contains_files(
-    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
-):
-    assembler = ContextAssembler(sample_config)
-    fc = assembler.assemble_file_page(
-        sample_parsed_file,
-        sample_graph,
-        graph_metrics["pagerank"],
-        graph_metrics["betweenness"],
-        graph_metrics["community"],
-        sample_source_bytes,
-    )
-    scc_files = [sample_parsed_file.file_info.path, "python_pkg/models.py"]
-    ctx = assembler.assemble_scc_page("scc-0", scc_files, [fc])
-    assert isinstance(ctx, SccPageContext)
-    for f in scc_files:
-        assert f in ctx.cycle_description
 
 
 # ---------------------------------------------------------------------------

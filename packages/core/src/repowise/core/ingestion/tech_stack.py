@@ -8,6 +8,10 @@ production ``package.json``, nested ones included, through
 the same as one at the root.
 
 No DB or network dependencies: reads manifest files at and near the repo root.
+Versions come from the same readers build units use: the root POM's effective
+Java level (``maven_model``), the root Gradle script's (``DeclaredJvmVersions``),
+the first project's target framework (``msbuild.parse_csproj``, legacy
+``TargetFrameworkVersion`` included) and ``engines.node``.
 """
 
 from __future__ import annotations
@@ -16,12 +20,17 @@ import json
 import re
 from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass
+from functools import partial
 from itertools import chain
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from repowise.core.repo_formatters import declares_ruff_format
 
 from .composer import COMPOSER_JSON, read_composer
+from .external_systems.gradle import DeclaredJvmVersions
+from .external_systems.maven_model import load_maven_reactor
+from .external_systems.npm import node_engine
 from .framework_facts import (
     NPM_STACK_NAMES,
     convention_framework_names,
@@ -30,6 +39,12 @@ from .framework_facts import (
     parse_npm_manifest,
 )
 from .languages.registry import REGISTRY as _LANG_REGISTRY
+from .resolvers.dotnet.msbuild import parse_csproj
+
+if TYPE_CHECKING:
+    from repowise.core.build_units import BuildUnit, BuildUnitIndex
+
+    from .declared_versions import DeclaredVersion
 
 
 @dataclass(frozen=True)
@@ -170,7 +185,9 @@ def _manifest_fingerprint(repo_path: Path) -> tuple:
     return tuple(sig)
 
 
-def detect_tech_stack(repo_path: Path) -> list[TechStackItem]:
+def detect_tech_stack(
+    repo_path: Path, build_units: BuildUnitIndex | None = None
+) -> list[TechStackItem]:
     """Detect languages, frameworks, and infra tools from manifest files.
 
     Reads root manifests, every production ``package.json`` below the root
@@ -178,6 +195,12 @@ def detect_tech_stack(repo_path: Path) -> list[TechStackItem]:
     down, and walks up to five levels for .csproj files. A malformed manifest
     contributes what it can and never raises. Returns items sorted by category
     then name.
+
+    *build_units* is the index collected from this same tree, when the caller
+    holds one: the root POM's Java level is taken from its unit instead of
+    reading the POM again. A memoized answer whose Java level differs from that
+    unit's is dropped: the POM was edited between an earlier run's collection
+    and its scan, which the stat key cannot see.
 
     Memoized on the root inputs' stat signature: a single ``repowise update``
     asks twice (the graph's framework edges, then the knowledge-graph refresh)
@@ -189,9 +212,14 @@ def detect_tech_stack(repo_path: Path) -> list[TechStackItem]:
     key = str(Path(repo_path).resolve())
     fingerprint = _manifest_fingerprint(Path(repo_path))
     cached = _STACK_CACHE.get(key)
-    if cached is not None and cached[0] == fingerprint:
+    root = _root_maven_unit(build_units)
+    if (
+        cached is not None
+        and cached[0] == fingerprint
+        and (root is None or TechStackItem("Java", _unit_java_level(root), "language") in cached[1])
+    ):
         return list(cached[1])
-    items_list = _detect_tech_stack_uncached(Path(repo_path))
+    items_list = _detect_tech_stack_uncached(Path(repo_path), build_units)
     _STACK_CACHE[key] = (fingerprint, items_list)
     return list(items_list)
 
@@ -256,10 +284,12 @@ _DOTNET_FLAVOURS: tuple[tuple[str, str, Callable[[str, list[str]], bool]], ...] 
 )
 
 
-def _detect_tech_stack_uncached(repo_path: Path) -> list[TechStackItem]:
+def _detect_tech_stack_uncached(
+    repo_path: Path, build_units: BuildUnitIndex | None = None
+) -> list[TechStackItem]:
     """The real scan. See :func:`detect_tech_stack` for the contract."""
     items: dict[str, TechStackItem] = {}
-    for detect in _DETECTORS:
+    for detect in _detectors(build_units):
         for name, version, category in detect(repo_path):
             if name not in items:
                 items[name] = TechStackItem(name=name, version=version, category=category)
@@ -317,9 +347,7 @@ def _dep_version(all_deps: dict, name: str) -> str | None:
 
 
 def _node_engine(pkg: dict) -> str | None:
-    engines = pkg.get("engines")
-    node = engines.get("node") if isinstance(engines, dict) else None
-    return node if isinstance(node, str) else None
+    return node_engine(pkg)
 
 
 def _is_node_app(pkg: dict, all_deps: dict) -> bool:
@@ -369,13 +397,41 @@ def _go_items(repo_path: Path) -> Iterator[_Item]:
         yield "Go", ver_match.group(1) if ver_match else None, "language"
 
 
-def _jvm_items(repo_path: Path) -> Iterator[_Item]:
+def _root_maven_unit(build_units: BuildUnitIndex | None) -> BuildUnit | None:
+    """The root POM's unit; None when it has none (no JVM source, coordinates that do not resolve)."""
+    units = build_units.units.values() if build_units is not None else ()
+    return next((u for u in units if u.source == "maven" and u.manifest == "pom.xml"), None)
+
+
+def _maven_java_level(repo_path: Path, build_units: BuildUnitIndex | None) -> str | None:
+    """The Java level the root POM's effective model declares, as written."""
+    if (unit := _root_maven_unit(build_units)) is not None:
+        return _unit_java_level(unit)
+    reactor = load_maven_reactor(repo_path, [repo_path / "pom.xml"])
+    root = next((p for p in reactor.projects if p.manifest == "pom.xml"), None)
+    return _shown_level(root.java) if root is not None else None
+
+
+def _unit_java_level(unit: BuildUnit) -> str | None:
+    return _shown_level(next((fact for fact in unit.facts.runtimes if fact.id == "java"), None))
+
+
+def _shown_level(java: DeclaredVersion | None) -> str | None:
+    """*java*'s version, or None when only an external parent can resolve it."""
+    return java.version if java is not None and not java.via else None
+
+
+def _jvm_items(repo_path: Path, build_units: BuildUnitIndex | None) -> Iterator[_Item]:
     if (repo_path / "pom.xml").exists():
-        yield "Java", None, "language"
+        yield "Java", _maven_java_level(repo_path, build_units), "language"
         yield "Maven", None, "infra"
     kotlin_dsl = (repo_path / "build.gradle.kts").exists()
     if kotlin_dsl or (repo_path / "build.gradle").exists():
-        yield "Kotlin" if kotlin_dsl else "Java", None, "language"
+        if kotlin_dsl:
+            yield "Kotlin", None, "language"
+        else:
+            java, _frameworks = DeclaredJvmVersions(repo_path).read(repo_path)
+            yield "Java", java.version if java else None, "language"
         yield "Gradle", None, "infra"
 
 
@@ -434,11 +490,11 @@ def _read_csproj_texts(csproj_files: list[Path]) -> Iterator[str]:
 
 
 def _target_framework(csproj_files: list[Path]) -> str | None:
-    """TargetFramework(s) of the first project declaring one (net9.0, net8.0, ...)."""
-    for text in _read_csproj_texts(csproj_files):
-        m = re.search(r"<TargetFrameworks?>\s*([^<;]+)", text)
-        if m:
-            return m.group(1).strip()
+    """The first target framework of the first project declaring one (net9.0, net48, v4.7.2)."""
+    for csproj in csproj_files:
+        project = parse_csproj(csproj)
+        if project is not None and (first := project.first_target_framework):
+            return first
     return None
 
 
@@ -448,16 +504,20 @@ def _marker_items(repo_path: Path) -> Iterator[_Item]:
             yield item
 
 
-# Order matters only for first-wins on a name two detectors both emit.
-_DETECTORS: tuple[Callable[[Path], Iterator[_Item]], ...] = (
-    _node_items,
-    _python_items,
-    _go_items,
-    _jvm_items,
-    _php_items,
-    _dotnet_items,
-    _marker_items,
-)
+def _detectors(
+    build_units: BuildUnitIndex | None,
+) -> tuple[Callable[[Path], Iterator[_Item]], ...]:
+    """Every detector. Order matters only for first-wins on a name two of them emit."""
+    return (
+        _node_items,
+        _python_items,
+        _go_items,
+        partial(_jvm_items, build_units=build_units),
+        _php_items,
+        _dotnet_items,
+        _marker_items,
+    )
+
 
 # Command key -> script names to try, in order of preference.
 _NPM_SCRIPTS: dict[str, tuple[str, ...]] = {

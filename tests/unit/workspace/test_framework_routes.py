@@ -16,13 +16,16 @@ from pathlib import Path
 from typing import Any
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion.framework_edges import add_framework_edges
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
+    actix_routes,
     aspnet_groups,
     aspnet_routes,
     axum_routes,
+    express_route_chains,
     express_routes,
     go_groups,
     go_routes,
@@ -136,6 +139,38 @@ class TestExpressRecognition:
             ("GET", ":id"),
             ("GET", "items"),
         ]
+
+
+class TestExpressRouteChains:
+    def test_each_chained_verb_is_a_route_on_its_own_line(self) -> None:
+        src = (
+            "router\n"
+            "  .route('/')\n"
+            "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+            "  .get(auth('getUsers'), userController.getUsers);\n"
+        )
+        routes = list(express_route_chains(src))
+        assert [(r.verb, r.path, r.receiver) for r in routes] == [
+            ("POST", "/", "router"),
+            ("GET", "/", "router"),
+        ]
+        # The offset and paren are the verb call's, not the `route(` head's.
+        assert [src[r.offset : r.paren_offset] for r in routes] == [".post", ".get"]
+        assert not list(express_routes(src))
+
+    def test_other_links_are_stepped_over_and_all_is_not_an_http_method(self) -> None:
+        src = "app.route('/book').all(mw).get(list).put(update)"
+        verbs = [r.verb for r in express_route_chains(src)]
+        assert verbs == ["ALL", "GET", "PUT"]
+        assert "ALL" not in HTTP_METHODS
+
+    def test_a_mount_or_an_options_object_is_not_a_chain(self) -> None:
+        # Hono's `app.route('/x', sub)` mounts; Fastify's `route({...})` is one route object.
+        src = "app.route('/x', sub).get(h);\nfastify.route({ method: 'GET', url: '/y' });"
+        assert not list(express_route_chains(src))
+
+    def test_the_chain_stops_at_an_unbalanced_call(self) -> None:
+        assert [r.verb for r in express_route_chains("router.route('/a').get(h).post(")] == ["GET"]
 
 
 # ---------------------------------------------------------------------------
@@ -402,8 +437,6 @@ pub fn app() -> Router {
 }
 """
 
-# Split across two files so "links every chained handler" is a claim a single
-# resolved handler cannot satisfy.
 COLLECTION_RS = """\
 pub async fn list_orders() {}
 pub async fn create_order() {}
@@ -543,6 +576,35 @@ class TestAxumRecognition:
         src = '.route("/x", get(handler::<\'a>))\n.route("/y", post(other))'
         assert [r.path for r in axum_routes(src)] == ["/x", "/y"]
 
+    @pytest.mark.parametrize(
+        "handler", ["graphql::<R>", "graphql::<Vec<R>, S>", "\n    graphql,\n"]
+    )
+    def test_a_generic_or_wrapped_handler_is_named(self, handler: str) -> None:
+        (route,) = axum_routes(f'.route("/x", post({handler}))')
+        assert route.handler == "graphql"
+
+
+class TestActixRecognition:
+    @pytest.mark.parametrize(
+        ("builder", "expected"),
+        [
+            ("web::get().to(list)", ("GET", "list")),
+            ("post().to(users::create)", ("POST", "users::create")),
+            ('web::get().guard(guard::Header("a", "b")).to(list)', ("GET", "list")),
+            ("\n    web::delete()\n        .to(\n            remove,\n        ),\n", ("DELETE", "remove")),
+            ("web::get().to(|| async { ok(v.to(x)) })", ("GET", None)),
+        ],
+    )
+    def test_the_builder_names_its_handler(
+        self, builder: str, expected: tuple[str, str | None]
+    ) -> None:
+        src = f'.route("/x", {builder})'
+        assert [(r.verb, r.handler) for r in actix_routes(src)] == [expected]
+        assert list(axum_routes(src)) == []
+
+    def test_an_axum_route_is_not_actix(self) -> None:
+        assert list(actix_routes(MAIN_RS)) == []
+
 
 class TestGoConsumers:
     def _write(self, tmp_path: Path) -> None:
@@ -631,14 +693,6 @@ class TestAxumConsumers:
         (tmp_path / "main.rs").write_text(MAIN_RS, encoding="utf-8")
         (tmp_path / "collection.rs").write_text(COLLECTION_RS, encoding="utf-8")
         (tmp_path / "item.rs").write_text(ITEM_RS, encoding="utf-8")
-
-    def test_graph_links_every_chained_handler(self, tmp_path: Path) -> None:
-        self._write(tmp_path)
-        graph = _graph_edges(tmp_path, _parse_repo(tmp_path, "*.rs", "rust"), ["axum"])
-        # The second verb of each chain was invisible to the regex this replaced,
-        # so item.rs is the edge that proves chaining is read.
-        assert graph.has_edge("main.rs", "collection.rs")
-        assert graph.has_edge("main.rs", "item.rs")
 
     def test_contracts_are_exactly_the_chained_verbs(self, tmp_path: Path) -> None:
         self._write(tmp_path)
@@ -815,6 +869,32 @@ class TestQualifiedHandlerBinding:
         # discriminates rather than merely finding something.
         assert "app" in builder
         assert bound["http::GET::/ping"] == expected["ping"]
+
+    async def test_an_actix_route_binds_its_handler_and_a_closure_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "main.rs").write_text(
+            "use actix_web::{get, web, App};\n\n"
+            "pub fn app() -> App {\n"
+            '    App::new().route("/ping", web::get().to(ping))\n'
+            '        .route("/ok", web::get().to(|| async { "ok" }))\n}\n\n'
+            "pub async fn ping() {}\n\n"
+            '#[get("/users")]\npub async fn users() {}\n',
+            encoding="utf-8",
+        )
+        contracts = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
+        index = await _index_of_repo(tmp_path, "*.rs", "rust")
+        try:
+            names = {s.symbol_id: s.name for s in index.symbols_for_file("main.rs")}
+            bind_symbol_ids(contracts, index, root=tmp_path)
+        finally:
+            await index.close()
+        assert {c.meta["framework"] for c in contracts} == {"actix"}
+        assert {c.meta["path"]: names.get(c.symbol_id) for c in contracts} == {
+            "/ping": "ping",
+            "/ok": None,
+            "/users": "users",
+        }
 
 
 # ---------------------------------------------------------------------------

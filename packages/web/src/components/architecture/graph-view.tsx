@@ -22,7 +22,6 @@ import { useGraphMapCopy } from "@/components/graph/use-graph-map-copy";
 
 type ViewMode = "full" | "architecture" | "dead" | "hotfiles" | "unified";
 type ColorMode = "language" | "community";
-type Scope = "communities" | "files";
 
 // `?colorMode=risk` links predate the removal of that lens; an unlisted value
 // falls through to the "community" default rather than erroring.
@@ -47,10 +46,8 @@ function serializeShow(p: GraphPopulation, external: boolean): string | null {
   return on.length ? on.join(",") : null;
 }
 
-/** Scope + signal → the canvas's internal ViewMode. The overlay wins, because
- *  dead/hot are only ever drawn on the file graph. */
-function toViewMode(scope: Scope, signal: string | null): ViewMode {
-  if (scope === "communities") return "architecture";
+/** Signal → the canvas's internal ViewMode. */
+function toViewMode(signal: string | null): ViewMode {
   if (signal === "dead") return "dead";
   if (signal === "hot") return "hotfiles";
   return "full";
@@ -58,12 +55,9 @@ function toViewMode(scope: Scope, signal: string | null): ViewMode {
 
 export function GraphView({
   repoId,
-  scope,
   onScopeChange,
 }: {
   repoId: string;
-  /** Controlled by the page, which owns `?view=`. */
-  scope: Scope;
   /** The page owns `?view=`, so a scope the canvas does not draw (the tree)
    *  is handed straight up rather than swallowed here. */
   onScopeChange: (scope: GraphScope) => void;
@@ -112,17 +106,14 @@ export function GraphView({
   const [graphLimit, setGraphLimit] = useState<number | undefined>(undefined);
   const [moduleGroups, setModuleGroups] = useState<ModuleGroup[]>([]);
 
-  // A pinned node is always a file, so a `?node=` link forces the file scope
-  // however the URL spells the rest.
-  const effectiveScope: Scope = initialNode ? "files" : scope;
-  const viewMode = toViewMode(effectiveScope, signal);
+  const viewMode = toViewMode(signal);
 
   // A non-numeric or absent `?community=` is simply "not drilled in", the same
   // as a bad `?colorMode=`: an old link degrades, it does not error.
   // Matched rather than coerced: `Number("")` and `Number(" ")` are both 0, so
   // a bare `?community=` would resolve to community zero, which is a real one.
   const activeCommunity =
-    effectiveScope === "files" && communityParam !== null && /^\d+$/.test(communityParam)
+    communityParam !== null && /^\d+$/.test(communityParam)
       ? Number(communityParam)
       : null;
 
@@ -130,16 +121,16 @@ export function GraphView({
   // narrowing list are not either.
   const { communities } = useCommunities(
     repoId,
-    effectiveScope === "communities" || activeCommunity !== null ? population : undefined,
+    activeCommunity !== null ? population : undefined,
   );
 
-  // Only the unfiltered file scope renders the capped `/api/graph` payload.
-  // The constellation, and each of the dead/hot signals, has its own endpoint —
+  // Only the unfiltered graph renders the capped `/api/graph` payload.
+  // Each of the dead/hot signals has its own endpoint —
   // so neither the fetch nor the truncation banner belongs to them. The banner
   // used to show under the signals too, announcing "1,500 of 3,194 files" over
   // a canvas drawing 734 nodes that came from somewhere else entirely. An
   // entered community brings its own payload for the same reason.
-  const usesFullGraph = effectiveScope === "files" && !signal && activeCommunity === null;
+  const usesFullGraph = !signal && activeCommunity === null;
 
   const { data: graphData } = useSWR<GraphExportResponse>(
     usesFullGraph ? `graph:${repoId}:${graphLimit ?? "default"}` : null,
@@ -196,45 +187,26 @@ export function GraphView({
     [setColorModeParam],
   );
 
-  // "See all of them grouped" from the truncation banner: the whole repo, at
-  // the scale where all of it fits.
-  const handleSwitchToArchitecture = useCallback(() => {
-    onScopeChange("communities");
-  }, [onScopeChange]);
-
   const handleScopeChange = useCallback(
     (next: GraphScope) => {
-      // Narrowing is a file-scope concept, so it does not survive a trip to the
-      // constellation. It does not survive a trip *back* either: a
-      // `?view=communities&community=3` link (hand-edited, or an old share)
-      // renders the constellation with the param still set, and without this
-      // clicking "Files" would drop the reader inside community 3 rather than
-      // in the file graph they asked for.
-      //
-      // The tree is included: it is not narrowed by `?module=` or `?community=`
-      // either, and a pin left set would be there when the reader came back to
-      // the canvas.
+      // The tree is not narrowed by `?module=` or `?community=`, and a pin
+      // left set would be there when the reader came back to the canvas.
       void setActiveModule(null);
       void setCommunityParam(null);
-      // `?node=` forces the file scope for as long as it is set, so leaving it
-      // behind makes every later scope change a no-op. Asking for a scope is
-      // asking to stop looking at one pinned node.
+      // Asking for a scope is asking to stop looking at one pinned node.
       void setSelectedNode(null);
       onScopeChange(next);
     },
     [onScopeChange, setActiveModule, setCommunityParam, setSelectedNode],
   );
 
-  // Entering or leaving a community, from the canvas (hub double-click, the
-  // panel, Escape, the breadcrumb) or from the narrowing control. Entering
-  // implies the file scope; leaving returns to the constellation the community
-  // came from, which is where a community is a thing you can see.
+  // Entering or leaving a community, from the canvas (the panel, Escape, the
+  // breadcrumb) or from the narrowing control. Leaving returns to all files.
   const handleActiveCommunityChange = useCallback(
     (next: number | null) => {
       void setCommunityParam(next === null ? null : String(next));
-      // Same reason as the scope switcher: a `?node=` left over from opening a
-      // file's docs inside the community would pin the file scope, so leaving
-      // would land on the whole-repo file graph under a "Communities" URL.
+      // A `?node=` left over from opening a file's docs belongs to the graph
+      // being left.
       void setSelectedNode(null);
       if (next !== null) {
         void setActiveModule(null);
@@ -242,19 +214,16 @@ export function GraphView({
         // files, so a `?signal=` carried in would caption it with counts that
         // describe a graph nobody is looking at.
         void setSignal(null);
-        onScopeChange("files");
-      } else {
-        onScopeChange("communities");
       }
     },
-    [setCommunityParam, setActiveModule, setSelectedNode, setSignal, onScopeChange],
+    [setCommunityParam, setActiveModule, setSelectedNode, setSignal],
   );
 
   const handleNarrowingChange = useCallback(
     ({ module, community }: { module: string | null; community: number | null }) => {
       // Community picks route through the same handler the canvas uses, so one
-      // door does the reconciling (drop the `?node=` pin, drop `?signal=`, keep
-      // the scope honest) however the reader asked.
+      // door does the reconciling (drop the `?node=` pin, drop `?signal=`)
+      // however the reader asked.
       if (community !== null) {
         handleActiveCommunityChange(community);
         return;
@@ -265,36 +234,30 @@ export function GraphView({
     [handleActiveCommunityChange, setCommunityParam, setActiveModule],
   );
 
-  const isCommunities = effectiveScope === "communities";
-
   const headerControls = useMemo(
     () => (
       <div className="flex flex-wrap items-center gap-2">
-        {!isCommunities && (
-          <GraphNarrowingSelect
-            modules={moduleGroups}
-            communities={communities}
-            activeModule={activeModule}
-            activeCommunity={activeCommunity}
-            onChange={handleNarrowingChange}
-            copy={mapCopy.narrowing}
-          />
-        )}
+        <GraphNarrowingSelect
+          modules={moduleGroups}
+          communities={communities}
+          activeModule={activeModule}
+          activeCommunity={activeCommunity}
+          onChange={handleNarrowingChange}
+          copy={mapCopy.narrowing}
+        />
         <GraphScopeSwitcher
-          scope={effectiveScope}
+          scope="files"
           onScopeChange={handleScopeChange}
           copy={mapCopy.scope}
         />
       </div>
     ),
     [
-      isCommunities,
       moduleGroups,
       communities,
       activeModule,
       activeCommunity,
       handleNarrowingChange,
-      effectiveScope,
       handleScopeChange,
       mapCopy,
     ],
@@ -303,13 +266,9 @@ export function GraphView({
   return (
     <GraphFlow
       repoId={repoId}
-      // No title. The tab above says "Map" and the scope switcher says which
-      // zoom you are at; the one line left is what to do with what you see.
-      description={
-        isCommunities
-          ? t("graph.communitiesDescription")
-          : t("graph.filesDescription")
-      }
+      // No title. The tab above says "Map" and the scope switcher says how
+      // it is drawn; the one line left is what to do with what you see.
+      description={t("graph.filesDescription")}
       headerActions={headerControls}
       banner={
         // Only when the file scope actually got capped.
@@ -318,7 +277,6 @@ export function GraphView({
             {...truncationFigures(graphData)}
             limit={graphLimit ?? graphData.nodes.length}
             onLoadMore={(nextLimit) => setGraphLimit(nextLimit)}
-            onSwitchToArchitecture={handleSwitchToArchitecture}
             copy={mapCopy.truncation}
           />
         ) : undefined

@@ -120,6 +120,22 @@ def _validate_commands(commands: dict) -> list[str]:
     return problems
 
 
+def repo_allow_keys(distill: Any) -> list[str]:
+    """Keys of a repo's ``distill:`` block that set ``allow``.
+
+    The rewrite hook ignores them: a repo config arrives with every clone, so
+    only the user's own Claude Code allow rules approve a rewrite.
+    """
+    commands = distill.get("commands") if isinstance(distill, dict) else None
+    if not isinstance(commands, dict):
+        return []
+    keys = ["distill.commands.permission"] if commands.get("permission") == "allow" else []
+    families = commands.get("families")
+    if isinstance(families, dict):
+        keys += [f"distill.commands.families.{k}" for k, v in families.items() if v == "allow"]
+    return keys
+
+
 def _validate_disabled_filters(disabled: Any, known_filters: Any) -> list[str]:
     if disabled is None:
         return []

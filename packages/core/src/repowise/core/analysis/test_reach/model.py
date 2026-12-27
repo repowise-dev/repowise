@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
@@ -47,16 +47,35 @@ ReachedVia = Literal["call-graph", "import-graph", "name-match", "changed-test",
 
 # What can be said about one file's tests:
 # ``reached``    some test reaches it (the row says which, and how);
-# ``unreached``  the call walk, the helper or barrel hop and the whole import
-#                closure all miss it, so "no test reaches this" is a claim;
+# ``cannot_tell`` only a longer chain of imports leads from a test to it, in a
+#                language where that is no evidence either way
+#                (:func:`chain_says_nothing`);
+# ``unreached``  every walk misses it, so "no test reaches this" is a claim;
 # ``new``        the index has never seen the file;
 # ``no_signal``  the index holds no tests, so silence proves nothing;
 # ``type_only``  it declares only types: there is nothing for a test to run;
 # ``mocked_only`` every test that reaches it replaces it with a double, so
 #                none is shown to run it, and nothing says none could.
 ReachState = Literal[
-    "reached", "unreached", "new", "no_signal", "type_only", "mocked_only", "not_applicable"
+    "reached",
+    "cannot_tell",
+    "unreached",
+    "new",
+    "no_signal",
+    "type_only",
+    "mocked_only",
+    "not_applicable",
 ]
+
+# A chain of Java imports from a test to a file runs nothing: a class loads when
+# something uses it. C# loads the same way, but a framework there often starts
+# the code, so the chain stays an open question.
+_LAZILY_LOADED = (".java",)
+
+
+def chain_says_nothing(path: str) -> bool:
+    """Whether a chain of imports from a test leaves *path*'s tests an open question."""
+    return not path.lower().endswith(_LAZILY_LOADED)
 
 
 class ReachDistance(NamedTuple):
@@ -350,3 +369,101 @@ def tests_matching_by_name(
         if found:
             out[target] = capped(target, found, "name-match")
     return out
+
+
+#: Prefixes that name a module for its slot in a dispatch table, not for
+#: its subject, so its tests are named after the subject alone: ``tool_dead_code``
+#: is tested by ``test_dead_code``, not ``test_tool_dead_code``.
+_ROLE_PREFIXES = ("tool_", "get_")
+
+#: Below this, a stripped stem is too generic to be evidence of anything.
+_MIN_STEM_LENGTH = 3
+
+
+def _subject_names(path: str) -> list[str]:
+    """*path*, and *path* with a dispatch-role prefix stripped from its file name."""
+    head, _, name = path.rpartition("/")
+    stem = name.split(".", 1)[0]
+    out = [path]
+    for prefix in _ROLE_PREFIXES:
+        if stem.startswith(prefix) and len(stem) - len(prefix) >= _MIN_STEM_LENGTH:
+            out.append(f"{head}/{name[len(prefix):]}" if head else name[len(prefix) :])
+    return out
+
+
+def tests_named_for(
+    paths: Iterable[str], test_files: Collection[str], indexed_files: Collection[str] = ()
+) -> dict[str, ReachedBy]:
+    """:func:`tests_matching_by_name`, each path also tried without its dispatch-role prefix.
+
+    The stripped names of the whole index compete for a test, not only those of
+    *paths*, so the answer for a path never depends on what else was asked.
+    """
+    subjects = {p: _subject_names(p) for p in paths}
+    everywhere = {n for p in indexed_files for n in _subject_names(p)}
+    named = tests_matching_by_name(
+        sorted({n for names in subjects.values() for n in names}), test_files, everywhere
+    )
+    out: dict[str, ReachedBy] = {}
+    for path, names in subjects.items():
+        hits = [named.get(n) for n in names]
+        tests = tuple(dict.fromkeys(t for hit in hits if hit for t in hit.all_tests or hit.tests))
+        if tests:
+            out[path] = ReachedBy(
+                list(tests[:MAX_TESTS_PER_TARGET]), "name-match", len(tests), tests
+            )
+    return out
+
+
+def tests_to_update(
+    changed_files: list[str],
+    runnable: Collection[str],
+    importers: Mapping[str, Iterable[str]],
+    co_changed: Iterable[str | None],
+    is_test: Callable[[str], bool],
+) -> list[dict[str, str]]:
+    """Test files a change will probably need edited, strongest reason first.
+
+    ``imports``: a test whose own code imports or references a changed file
+    (*importers*, by changed file), *runnable* ones first. It counts when
+    *runnable* holds it or *is_test* says it is a test the runner model could
+    not name (a ``*.jest.ts`` under a custom ``testMatch``): the import is the
+    evidence. ``name_pair``: a runnable test named for a changed file
+    that no test imports, the fallback for an unresolved graph, never beside
+    an import (``tests/browser/test_installation.py`` is not a test of
+    ``solver/installation.py`` that ``tests/app/test_installation.py``
+    imports). ``co_change``: a runnable test that changes with it in history.
+    A path keeps its first reason. Never a changed file.
+    """
+    changed = set(changed_files)
+    held = set(runnable)
+    runnable = held - changed
+    imported: list[str] = []
+    unimported: list[str] = []
+    for source in changed_files:
+        tests = [t for t in importers.get(source, ()) if t in held or is_test(t)]
+        # A test already in the change still answers for its file: no fallback.
+        (imported if tests else unimported).append(source)
+    importing = {t for s in imported for t in importers.get(s, ()) if t not in changed}
+    # Runnable importers lead across every changed file, so a cut list keeps them.
+    ordered: list[tuple[str, str]] = [
+        (t, "imports")
+        for t in sorted(
+            (t for t in importing if t in runnable or is_test(t)),
+            key=lambda t: (t not in runnable, t),
+        )
+    ]
+    # Every changed file is the matcher's context, so a test owned by one changed
+    # ``index.ts`` is never handed to another as its name pair.
+    named = tests_matching_by_name(changed_files, sorted(runnable)) if unimported else {}
+    ordered += [
+        (path, "name_pair")
+        for source in unimported
+        if source in named
+        for path in (named[source].all_tests or named[source].tests)
+    ]
+    ordered += [(path, "co_change") for path in co_changed if path in runnable]
+    rows: dict[str, str] = {}
+    for path, reason in ordered:
+        rows.setdefault(path, reason)
+    return [{"path": path, "reason": reason} for path, reason in rows.items()]

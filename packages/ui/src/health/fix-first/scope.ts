@@ -8,6 +8,7 @@ import type {
   FixExclusion,
   FixFirstQueue,
   FixItem,
+  FixPart,
   FixTier,
 } from "@repowise-dev/types/fix-first";
 
@@ -18,6 +19,7 @@ export const TIER_LABEL: Record<FixTier, string> = {
   now: "Now",
   next: "Next",
   later: "Later",
+  investigate: "Investigate",
 };
 
 /** Core's own reason for the tier, from `why_ranked`. */
@@ -95,11 +97,16 @@ const EXCLUSION_ORDER: FixExclusion[] = [
  * many are eligible, and how many functions a constant flag keeps dormant.
  * What each rule left out is listed apart, by {@link exclusionEntries}.
  */
-export function fixFirstScopeSentence(queue: FixFirstQueue<unknown>): string {
+export function fixFirstScopeSentence(queue: FixFirstQueue<unknown>, part?: FixPart): string {
   const { shown, eligible, dormant } = queue.totals;
-  const head = `${formatNumber(shown)} of ${formatNumber(eligible)} eligible item${
-    eligible === 1 ? "" : "s"
-  }.`;
+  // A `queue` page holds due items only, so it counts against the due total.
+  const due = part === "queue" ? queue.counts?.due : undefined;
+  const head =
+    due === undefined
+      ? `${formatNumber(shown)} of ${formatNumber(eligible)} eligible item${
+          eligible === 1 ? "" : "s"
+        }.`
+      : `${formatNumber(shown)} of ${formatNumber(due)} due item${due === 1 ? "" : "s"}.`;
   return dormant
     ? `${head} Dormant: ${formatNumber(dormant)} function${
         dormant === 1 ? "" : "s"
@@ -136,6 +143,13 @@ export function exclusionPhrase(counts: Partial<Record<FixExclusion, number>>): 
     .join(", ");
 }
 
+/** Items waiting in the backlog (`later`, `investigate`): eligible but not
+ *  due, from the queue's own counts. 0 on a payload without counts. */
+export function backlogCount(queue: FixFirstQueue<unknown>): number {
+  const counts = queue.counts;
+  return counts ? Math.max(counts.eligible - counts.due, 0) : 0;
+}
+
 /** `path:60`, or the path alone when core stored no line. */
 export function fixLocation(item: Pick<FixItem, "target">): string {
   const { file_path, line_start } = item.target;
@@ -147,9 +161,14 @@ export function fixLocation(item: Pick<FixItem, "target">): string {
  * only when it leads with a stored plan (`source.plan_ids` non-empty); a bare
  * finding has nothing to open, so null.
  */
-export function fixPlanLabel(item: Pick<FixItem, "kind" | "source">): string | null {
+export function fixPlanLabel(
+  item: Pick<FixItem, "kind" | "source"> & Partial<Pick<FixItem, "tier">>,
+): string | null {
   if (item.kind === "refactor") return `Open the ${WORK_UNIT_LABEL.refactor}`;
-  if (item.kind === "perf_fix") return `Open the ${WORK_UNIT_LABEL.perf_fix}`;
+  // An investigate item has no fix a rule names: its plan is the generic one.
+  if (item.kind === "perf_fix") {
+    return item.tier === "investigate" ? null : `Open the ${WORK_UNIT_LABEL.perf_fix}`;
+  }
   if (item.kind === "finding" && item.source.plan_ids.length > 0) {
     return `Open the ${WORK_UNIT_LABEL.refactor}`;
   }

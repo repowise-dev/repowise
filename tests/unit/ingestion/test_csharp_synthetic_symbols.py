@@ -197,3 +197,55 @@ public class extension
 """
         result = parser.parse_file(_file("Extension.cs"), src)
         assert any(s.name == "extension" and s.kind == "method" for s in result.symbols)
+
+
+class TestExtensionBlocksOnEitherGrammar:
+    """The same members whichever way the installed grammar reads a block.
+
+    tree-sitter-c-sharp 0.23 reads an extension block as a constructor whose body
+    holds local functions; 0.24 reads it as an extension_declaration whose body
+    holds ordinary methods. Both must give the lowered extension shape, once per
+    member.
+    """
+
+    def _methods(self, parser: ASTParser, src: bytes) -> list[object]:
+        result = parser.parse_file(_file("Polyfills.cs"), src)
+        return [s for s in result.symbols if s.kind == "method"]
+
+    def test_instance_member_is_lowered_once(self, parser: ASTParser) -> None:
+        src = b"""\
+internal static class PolyfillStringExtensions
+{
+    extension(string text)
+    {
+        public bool IsBlank() => string.IsNullOrWhiteSpace(text);
+    }
+}
+"""
+        methods = self._methods(parser, src)
+        assert [m.name for m in methods] == ["IsBlank"]
+        assert methods[0].signature == "IsBlank(this string text) -> bool"
+        assert methods[0].parent_name == "PolyfillStringExtensions"
+
+    def test_static_member_records_its_receiver_once(self, parser: ASTParser) -> None:
+        src = b"""\
+internal static class PolyfillStaticExtensions
+{
+    extension(ArgumentNullException)
+    {
+        public static void ThrowIfNull(object? argument, string? paramName = null)
+        {
+            if (argument is null)
+            {
+                throw new ArgumentNullException(paramName);
+            }
+        }
+    }
+}
+"""
+        methods = self._methods(parser, src)
+        assert [m.name for m in methods] == ["ThrowIfNull"]
+        assert methods[0].signature == (
+            "ThrowIfNull(object? argument, string? paramName = null) -> void"
+        )
+        assert methods[0].extension_receiver == "ArgumentNullException"

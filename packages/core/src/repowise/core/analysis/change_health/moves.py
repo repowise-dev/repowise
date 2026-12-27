@@ -19,7 +19,14 @@ from itertools import pairwise
 from types import MappingProxyType
 
 from ...ingestion.models import Symbol
-from ..symbol_body import BodyRow, body_digest, body_parts, file_body_rows, rows_between
+from ..symbol_body import (
+    BodyRow,
+    body_digest,
+    body_parts,
+    crowded_long_lines,
+    file_body_rows,
+    rows_between,
+)
 from .analyzer import language_of
 
 #: ``(path, symbol name)``.
@@ -104,15 +111,21 @@ class MoveMap:
 
 
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
-    """The normalized body of each named symbol in *path*, read from its *raw* bytes."""
+    """The normalized body of each named symbol in *path*, read from its *raw* bytes.
+
+    Symbols that share one over-long line have no body (:func:`crowded_long_lines`).
+    The other symbols of the file keep theirs.
+    """
     language = language_of(path)
     rows = file_body_rows(language, raw, path) if language else []
     if not rows:
         return []
     starts = [row[0] for row in rows]
+    named = [symbol for symbol in symbols if is_body_symbol(symbol)]
+    shared = crowded_long_lines(raw, (symbol.start_line for symbol in named))
     out: list[SymbolBody] = []
-    for symbol in symbols:
-        if not is_body_symbol(symbol):
+    for symbol in named:
+        if symbol.start_line in shared:
             continue
         span = rows_between(rows, starts, symbol.start_line, symbol.end_line)
         if span:

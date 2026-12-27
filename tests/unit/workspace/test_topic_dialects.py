@@ -183,10 +183,38 @@ class TestRabbitMq:
             "order.created",
         )
 
-    def test_spring_two_argument_send_routes_nowhere(self, tmp_path: Path) -> None:
-        src = 'rabbitTemplate.convertAndSend("jobs", event);'
+    def test_spring_two_argument_send_names_the_queue(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", build(order, now));'
         c = _one(_extract(tmp_path, "P.java", src), "provider")
-        assert c.meta["routing_key_unresolved"] is True
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+        assert "routing_key" not in c.meta
+        assert "routing_key_unresolved" not in c.meta
+
+    def test_spring_two_argument_send_of_a_cast_message_names_the_queue(
+        self, tmp_path: Path
+    ) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", (Object) order);'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+
+    def test_spring_send_with_a_post_processor_keeps_its_exchange(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("orders", "order.created", event, m -> tag(m, id));'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.meta["kind"], c.meta["routing_key"]) == ("exchange", "order.created")
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            '"hello"',
+            '"hello", m -> tag(m)',
+            '"hello", (m) -> m',
+            '"hello", (MessagePostProcessor) m -> m',
+            '"hello", (MessagePostProcessor) (m) -> m',
+            '"hello", (org.springframework.amqp.core.MessagePostProcessor) this::tag',
+        ],
+    )
+    def test_spring_send_of_a_message_alone_names_nothing(self, tmp_path: Path, args: str) -> None:
+        assert _extract(tmp_path, "P.java", f"rabbitTemplate.convertAndSend({args});") == []
 
     @pytest.mark.parametrize(
         "call",
@@ -568,6 +596,29 @@ class TestTemporal:
         assert _extract(tmp_path, "w.ts", src) == []
 
 
+class TestSpringExpressions:
+    """``#{...}`` is evaluated at startup, so it names no destination in the file."""
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            '@KafkaListener(topics = "#{cfg.orders}")',
+            '@RabbitListener(queues = "#{ordersQueue.name}")',
+            '@JmsListener(destination = "#{cfg.orders}")',
+            '@KafkaListener(topics = "orders-#{cfg.env}")',
+        ],
+    )
+    def test_an_expression_is_counted_not_read(self, tmp_path: Path, annotation: str) -> None:
+        (tmp_path / "L.java").write_text(f"{annotation}\nvoid f(String m) {{}}", encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
+
+    def test_a_literal_beside_an_expression_is_still_read(self, tmp_path: Path) -> None:
+        src = '@KafkaListener(topics = {"#{cfg.orders}", "refunds"})\nvoid f(String m) {}'
+        assert _one(_extract(tmp_path, "L.java", src), "consumer").contract_id == "topic::refunds"
+
+
 class TestAws:
     def test_sqs_queue_url_names_its_last_segment(self, tmp_path: Path) -> None:
         src = (
@@ -580,6 +631,11 @@ class TestAws:
             ("provider", "topic::orders", "sqs"),
             ("consumer", "topic::orders", "sqs"),
         }
+
+    def test_a_queue_url_written_as_a_condition_on_a_setting(self, tmp_path: Path) -> None:
+        url = "process.env.Q ? `${process.env.Q}/orders` : '/orders'"
+        src = f"new SendMessageCommand({{ QueueUrl: {url}, MessageBody: b }});\n"
+        assert _one(_extract(tmp_path, "q.ts", src), "provider").contract_id == "topic::orders"
 
     def test_a_queue_url_from_the_environment_is_refused(self, tmp_path: Path) -> None:
         src = "new SendMessageCommand({ QueueUrl: process.env.QUEUE_URL, MessageBody: b });\n"
@@ -1573,6 +1629,18 @@ class TestAzureServiceBus:
             ("consumer", "topic::refunds", "queue", ContractOrigin.ROUTE_REGISTRATION),
             ("consumer", "topic::orders", "topic", ContractOrigin.ROUTE_REGISTRATION),
         }
+
+    @pytest.mark.parametrize(
+        "args", ['"%OrdersQueue%"', '"%OrdersTopic%", "billing"', '"orders-%Env%"']
+    )
+    def test_a_trigger_naming_an_app_setting_is_counted_not_read(
+        self, tmp_path: Path, args: str
+    ) -> None:
+        src = f'public static void Run([ServiceBusTrigger({args}, Connection = "SB")] string m) {{ }}\n'
+        (tmp_path / "Run.cs").write_text(src, encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
 
     def test_a_commented_out_call_is_not_read(self, tmp_path: Path) -> None:
         src = _SB + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'

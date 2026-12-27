@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -121,8 +122,29 @@ def _run_main(monkeypatch, payload: dict) -> str:
 
 
 class TestMain:
-    def test_default_allow_rewrites(self, monkeypatch, tmp_path) -> None:
+    def test_unruled_command_passes_through(self, monkeypatch, tmp_path) -> None:
+        # A test run with no allow rule would be asked, and Cursor cannot ask,
+        # so it runs unrewritten under Cursor's own rules.
         (tmp_path / ".repowise").mkdir()
+        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        assert _run_main(monkeypatch, payload) == ""
+
+    def test_read_only_command_rewrites(self, monkeypatch, tmp_path) -> None:
+        # No rule needed: a read-only command is allowed by default.
+        (tmp_path / ".repowise").mkdir()
+        payload = _payload(tool_input={"command": "git log -5", "working_directory": str(tmp_path)})
+        out = json.loads(_run_main(monkeypatch, payload))
+        assert out["permission"] == "allow"
+        assert out["updated_input"]["command"] == "repowise distill --source hook-cursor git log -5"
+        assert out["updated_input"]["working_directory"] == str(tmp_path)
+
+    def test_allowed_command_rewrites(self, monkeypatch, tmp_path) -> None:
+        (tmp_path / ".repowise").mkdir()
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"permissions": {"allow": ["Bash(pytest *)"]}}), encoding="utf-8"
+        )
         payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
         out = json.loads(_run_main(monkeypatch, payload))
         assert out["permission"] == "allow"
@@ -132,16 +154,16 @@ class TestMain:
     def test_passes_through_when_repowise_is_not_on_path(self, monkeypatch, tmp_path) -> None:
         (tmp_path / ".repowise").mkdir()
         monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
-        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        payload = _payload(tool_input={"command": "git log -5", "working_directory": str(tmp_path)})
         assert _run_main(monkeypatch, payload) == ""
 
     def test_ask_passes_through(self, monkeypatch, tmp_path) -> None:
-        # preToolUse does not enforce "ask", so an ask family runs unrewritten.
+        # preToolUse does not enforce "ask", so an ask posture runs unrewritten.
         (tmp_path / ".repowise").mkdir()
         (tmp_path / ".repowise" / "config.yaml").write_text(
             "distill:\n  commands:\n    permission: ask\n", encoding="utf-8"
         )
-        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        payload = _payload(tool_input={"command": "git log -5", "working_directory": str(tmp_path)})
         assert _run_main(monkeypatch, payload) == ""
 
 

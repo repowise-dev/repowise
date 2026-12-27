@@ -50,6 +50,22 @@ def _looks_transient(path: Path) -> bool:
     return "uv" in parts and ("cache" in parts or ".cache" in parts)
 
 
+def running_from_worktree() -> bool:
+    """True when the running install lives inside a linked git worktree.
+
+    A worktree (its ``.git`` is a file, not a directory) is a scratch checkout
+    that gets removed, and the venv inside it with it. Per-user config already
+    pointing at a live install keeps that install rather than moving to this
+    one. Submodules also carry a ``.git`` file and are treated the same way.
+    """
+    try:
+        # The folder, not the interpreter: a POSIX venv's python links out of it.
+        here = Path(sys.executable).parent.resolve()
+    except OSError:
+        return False
+    return any((d / ".git").is_file() for d in (here, *here.parents))
+
+
 def resolve_repowise_command(script: str = "repowise") -> str:
     """Absolute path of the *running* install's console script, or the bare name.
 
@@ -215,7 +231,10 @@ def generate_mcp_config(repo_path: Path | None, *, command: str | None = None) -
             "repowise": {
                 "command": command or repo_shared_repowise_command(),
                 "args": args,
-                "description": "repowise: codebase intelligence — docs, graph, git signals, dead code, decisions",
+                "description": (
+                    "repowise: this repo's dependency graph, git history and recorded "
+                    "decisions, so your agent reads less and answers from evidence"
+                ),
             }
         }
     }

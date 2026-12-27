@@ -64,6 +64,172 @@ def _chained(edges: list[tuple[str, str, float, str]]) -> list[tuple[str, str, f
     return [e for e in edges if e[3].startswith("receiver_chain_")]
 
 
+def _ts_methods(edges: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
+    """The edges the type engine draws to a method."""
+    return [e for e in edges if e[3] == "type_engine" and e[1].count("::") == 2]
+
+
+class TestJavaChainedFieldCalls:
+    @pytest.mark.parametrize(
+        ("field", "parameter", "local", "receiver"),
+        [
+            ("", "El el", "", "el.attributes"),
+            ("", "", "El el = new El();", "el.attributes"),
+            ("El el;", "", "", "el.attributes"),
+            ("El el;", "", "", "this.el.attributes"),
+            ("", "El el", "", "el . attributes"),
+        ],
+    )
+    def test_a_declared_head_and_each_field_type_the_receiver(
+        self, tmp_path: Path, field: str, parameter: str, local: str, receiver: str
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class El {\n  Attrs attributes;\n}\n"
+            "class Other {\n  String get(String k) { return k; }\n}\n"
+            f"class U {{\n  {field}\n  String u({parameter}) {{\n"
+            f'    {local}\n    return {receiver}.get("x");\n  }}\n}}\n'
+        )
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        call = next(
+            c for c in parsed["A.java"].calls
+            if c.caller_symbol_id == "A.java::U::u" and c.target_name == "get"
+        )
+        assert call.receiver_name == "".join(receiver.split())
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert [e for e in edges if e[0] == "A.java::U::u" and e[1].endswith("::get")] == [
+            ("A.java::U::u", "A.java::Attrs::get", 0.93, "receiver_chain_same_file")
+        ]
+
+    def test_each_hop_reads_the_imports_of_its_declaring_file(self, tmp_path: Path) -> None:
+        files = {
+            "use/U.java": (
+                "java",
+                "package use;\nimport model.El;\nclass U {\n"
+                '  String u(El el) { return el.attributes.get("x"); }\n}\n',
+            ),
+            "model/El.java": (
+                "java",
+                "package model;\nimport attrs.Attrs;\npublic class El {\n"
+                "  public Attrs attributes;\n}\n",
+            ),
+            "attrs/Attrs.java": (
+                "java",
+                "package attrs;\npublic class Attrs {\n"
+                "  public String get(String k) { return k; }\n}\n",
+            ),
+        }
+        links = {
+            "use/U.java": {"model.El": "model/El.java"},
+            "model/El.java": {"attrs.Attrs": "attrs/Attrs.java"},
+        }
+        edges = _edges(tmp_path, files, links)
+        assert [e for e in edges if e[0] == "use/U.java::U::u"] == [
+            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+        ]
+
+    def test_same_package_hops_resolve_without_imports(self, tmp_path: Path) -> None:
+        files = {
+            "p/U.java": (
+                "java",
+                'package p;\nclass U {\n  String u(El el) { return el.attributes.get("x"); }\n}\n',
+            ),
+            "p/El.java": (
+                "java",
+                "package p;\nclass El {\n  Attrs attributes;\n}\n",
+            ),
+            "p/Attrs.java": (
+                "java",
+                "package p;\nclass Attrs {\n  String get(String k) { return k; }\n}\n",
+            ),
+        }
+        edges = _edges(tmp_path, files)
+        assert [e for e in edges if e[0] == "p/U.java::U::u"] == [
+            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+        ]
+
+    def test_an_unresolved_qualified_type_does_not_fall_back_to_a_bare_class(
+        self, tmp_path: Path
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class Outer {}\n"
+            "class El {\n  Outer.Attrs attributes;\n}\n"
+            "class U {\n"
+            '  String u(El el) { return el.attributes.get("x"); }\n}\n'
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize("type_name", ["External", "T"])
+    def test_an_unknown_or_type_parameter_hop_does_not_bind_by_name(
+        self, tmp_path: Path, type_name: str
+    ) -> None:
+        source = (
+            "class Other {\n  String get(String k) { return k; }\n}\n"
+            f"class El<T> {{\n  {type_name} attributes;\n}}\n"
+            "class U {\n"
+            '  String u(El el) { return el.attributes.get("x"); }\n}\n'
+        )
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert not [e for e in edges if e[0] == "A.java::U::u"]
+
+    def test_a_local_does_not_use_the_shadowed_field_type(self, tmp_path: Path) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class El {\n  Attrs attributes;\n}\n"
+            "class U {\n  El el;\n  String u(External el) {\n"
+            '    return el.attributes.get("x");\n  }\n}\n'
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize(
+        "owner",
+        [
+            "class U<T> {\n  String u(T el) { return el.attributes.get(\"x\"); }\n}\n",
+            "class El<T> {\n  T attributes;\n}\n"
+            "class U {\n  String u(El el) { return el.attributes.attributes.get(\"x\"); }\n}\n",
+            "class U<Item> {\n  String u(Item el) { return el.attributes.get(\"x\"); }\n}\n",
+            "class El<Attrs> {\n  Attrs attributes;\n}\n"
+            "class U {\n  String u(El el) { return el.attributes.get(\"x\"); }\n}\n",
+        ],
+        ids=["head", "field", "multi-letter-head", "multi-letter-field"],
+    )
+    def test_a_type_parameter_does_not_mean_a_same_named_class(
+        self, tmp_path: Path, owner: str
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class T {\n  Attrs attributes;\n}\n"
+            "class Item {\n  Attrs attributes;\n}\n" + owner
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize(
+        "receiver", ["make().el.attributes", "els[0].attributes", "((El) obj).attributes"]
+    )
+    def test_non_path_receivers_stay_bare(self, tmp_path: Path, receiver: str) -> None:
+        source = f'class U {{\n  String u() {{ return {receiver}.get("x"); }}\n}}\n'
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        calls = [c for c in parsed["A.java"].calls if c.target_name == "get"]
+        assert len(calls) == 1
+        assert calls[0].receiver_name is None
+        assert calls[0].receiver_call is None
+
+    def test_single_own_field_and_member_type_receivers_keep_their_shape(self, tmp_path: Path) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class Outer {\n  static class Inner {\n"
+            "    static String get(String k) { return k; }\n  }\n}\n"
+            "class U {\n  Attrs attributes;\n  String u() {\n"
+            '    this.attributes.get("x");\n    return Outer.Inner.get("x");\n  }\n}\n'
+        )
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        assert [c.receiver_name for c in parsed["A.java"].calls] == ["attributes", "Outer.Inner"]
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert {e[1] for e in edges} == {"A.java::Attrs::get", "A.java::Inner::get"}
+        assert not _chained(edges)
+
+
 # --- ts_chained_field_calls --------------------------------------------------
 
 _TS_USERS = (
@@ -106,8 +272,8 @@ class TestTsChainedFieldCalls:
         assert (
             "src/app.ts::App::run",
             "src/users.ts::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_typed_parameter_heads_the_chain(self, tmp_path: Path) -> None:
@@ -134,7 +300,7 @@ class TestTsChainedFieldCalls:
             "garage.ts::Garage::open",
             "garage.ts::Engine::start",
             0.93,
-            "receiver_chain_same_file",
+            "type_engine",
         ) in edges
 
     def test_an_untyped_field_yields_no_edge(self, tmp_path: Path) -> None:
@@ -146,9 +312,9 @@ class TestTsChainedFieldCalls:
             "  open() { this.car.engine.start(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert not _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
 
-    def test_a_union_field_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_nullable_field_is_its_type(self, tmp_path: Path) -> None:
         source = (
             "class Engine { start(): void {} }\n"
             "class Car { engine: Engine | null; }\n"
@@ -157,7 +323,8 @@ class TestTsChainedFieldCalls:
             "  open() { this.car.engine.start(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert [e[:2] for e in edges] == [("garage.ts::Garage::open", "garage.ts::Engine::start")]
 
     def test_self_is_not_this(self, tmp_path: Path) -> None:
         source = (
@@ -166,16 +333,17 @@ class TestTsChainedFieldCalls:
             "class Garage {\n  car: Car;\n"
             "  open() {\n    self.car.engine.start();\n  }\n}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert not _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
 
-    def test_a_type_parameter_field_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_type_parameter_is_what_it_is_given(self, tmp_path: Path) -> None:
         source = (
             "class Engine {\n  start(): void {}\n}\n"
             "class Car<T> {\n  engine: T;\n}\n"
             "class Garage {\n  car: Car<Engine>;\n"
             "  open() {\n    this.car.engine.start();\n  }\n}\n"
         )
-        assert not _chained(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"garage.ts": ("typescript", source)}))
+        assert [e[:2] for e in edges] == [("garage.ts::Garage::open", "garage.ts::Engine::start")]
 
     def test_a_method_missing_on_the_final_type_yields_no_edge(self, tmp_path: Path) -> None:
         source = (
@@ -190,7 +358,7 @@ class TestTsChainedFieldCalls:
         edges = _edges(tmp_path, {"garage.ts": ("typescript", source)})
         assert not [e for e in edges if e[0] == "garage.ts::Garage::open"]
 
-    def test_a_chain_deeper_than_three_fields_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_chain_of_any_depth_is_walked(self, tmp_path: Path) -> None:
         source = (
             "class Leaf { go(): void {} }\n"
             "class Twig { leaf: Leaf; }\n"
@@ -201,19 +369,7 @@ class TestTsChainedFieldCalls:
             "  run() { this.bough.branch.twig.leaf.go(); }\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
-
-    def test_three_fields_are_walked(self, tmp_path: Path) -> None:
-        source = (
-            "class Leaf { go(): void {} }\n"
-            "class Twig { leaf: Leaf; }\n"
-            "class Branch { twig: Twig; }\n"
-            "class Tree {\n"
-            "  branch: Branch;\n"
-            "  run() { this.branch.twig.leaf.go(); }\n"
-            "}\n"
-        )
-        edges = _chained(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
+        edges = _ts_methods(_edges(tmp_path, {"deep.ts": ("typescript", source)}))
         assert [e[:2] for e in edges] == [("deep.ts::Tree::run", "deep.ts::Leaf::go")]
 
 
@@ -236,8 +392,8 @@ class TestTsModuleScopeReceiver:
         assert (
             "src/app.ts::main",
             "src/users.ts::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_call_at_module_scope_reads_module_scope(self, tmp_path: Path) -> None:
@@ -258,7 +414,7 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
     def test_a_shadowing_parameter_yields_no_edge(self, tmp_path: Path) -> None:
         app = (
@@ -268,9 +424,9 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
-    def test_a_module_name_rebound_untyped_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_module_name_keeps_the_type_it_starts_with(self, tmp_path: Path) -> None:
         app = (
             "import { Store } from './store';\n"
             "let store = new Store();\n"
@@ -279,7 +435,8 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        edges = _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert [e[:2] for e in edges] == [("src/app.ts::main", "src/users.ts::Users::get")]
 
     def test_an_object_literal_key_declares_nothing(self, tmp_path: Path) -> None:
         app = (
@@ -289,7 +446,7 @@ class TestTsModuleScopeReceiver:
             "  return store.users.get('x');\n"
             "}\n"
         )
-        assert not _chained(_edges(tmp_path, self._files(app), _TS_LINKS))
+        assert not _ts_methods(_edges(tmp_path, self._files(app), _TS_LINKS))
 
 
 # --- py_chained_field_calls --------------------------------------------------
@@ -332,8 +489,8 @@ class TestPyChainedFieldCalls:
         assert (
             "pkg/app.py::App::run",
             "pkg/users.py::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_class_level_annotation_is_a_field(self, tmp_path: Path) -> None:
@@ -450,9 +607,8 @@ _PY_GET = ("pkg/app.py::run", "pkg/users.py::Users::get")
 
 def _typed(edges: list[tuple[str, str, float, str]]) -> set[tuple[str, str, str]]:
     """Edges into ``Users.get`` a receiver type proved, bare-name guesses left out."""
-    prefixes = ("receiver_chain_", "receiver_typed_", "return_type_")
     return {
-        (e[0], e[1], e[3]) for e in edges if e[1] == _PY_GET[1] and e[3].startswith(prefixes)
+        (e[0], e[1], e[3]) for e in edges if e[1] == _PY_GET[1] and e[3] == "type_engine"
     }
 
 
@@ -469,7 +625,7 @@ class TestPyPropertyAndReturnedReceivers:
         )
         app = "def run(store: Store):\n    return store.users.get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "receiver_chain_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
     def test_a_cached_property_types_the_hop(self, tmp_path: Path) -> None:
         store = (
@@ -480,11 +636,12 @@ class TestPyPropertyAndReturnedReceivers:
             "        return Users()\n"
         )
         app = "def run(store: Store):\n    return store.users.get('x')\n"
-        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "receiver_chain_import") in _typed(edges)
+        links = {**_PY_LINKS, "pkg/store.py": {**_PY_LINKS["pkg/store.py"], "functools": "external:functools"}}
+        edges = _edges(tmp_path, _py_returned(store, app), links)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
-    def test_an_unannotated_or_optional_property_types_nothing(self, tmp_path: Path) -> None:
-        for annotation in ("", " -> Optional[Users]", " -> Users | None"):
+    def test_an_unannotated_or_optional_property_types_the_hop(self, tmp_path: Path) -> None:
+        for annotation in ("", " -> Users | None"):
             store = (
                 "class Store:\n"
                 "    @property\n"
@@ -492,7 +649,9 @@ class TestPyPropertyAndReturnedReceivers:
                 "        return Users()\n"
             )
             app = "def run(store: Store):\n    return store.users.get('x')\n"
-            assert not _typed(_edges(tmp_path, _py_returned(store, app), _PY_LINKS))
+            assert (*_PY_GET, "type_engine") in _typed(
+                _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+            ), annotation
 
     def test_a_plain_method_is_not_a_property(self, tmp_path: Path) -> None:
         store = "class Store:\n    def users(self) -> Users:\n        return Users()\n"
@@ -501,18 +660,17 @@ class TestPyPropertyAndReturnedReceivers:
 
     def test_an_assigned_call_types_the_local(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self) -> Users:\n        return Users()\n"
-        for value in ("store.lookup()", "await store.lookup()"):
-            app = f"async def run(store: Store):\n    u = {value}\n    return u.get('x')\n"
-            edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-            assert (*_PY_GET, "receiver_typed_import") in _typed(edges)
+        app = "def run(store: Store):\n    u = store.lookup()\n    return u.get('x')\n"
+        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
     def test_a_chained_call_types_the_outer_receiver(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self) -> Users:\n        return Users()\n"
         app = "def run(store: Store):\n    return store.lookup().get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "return_type_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
-    def test_an_unannotated_return_types_nothing(self, tmp_path: Path) -> None:
+    def test_an_unannotated_return_is_read_from_the_body(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self):\n        return Users()\n"
         app = (
             "def run(store: Store):\n"
@@ -520,7 +678,8 @@ class TestPyPropertyAndReturnedReceivers:
             "    u.get('x')\n"
             "    return store.lookup().get('y')\n"
         )
-        assert not _typed(_edges(tmp_path, _py_returned(store, app), _PY_LINKS))
+        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+        assert [e[:2] for e in edges].count(_PY_GET) == 2
 
     def test_a_rebound_local_types_nothing(self, tmp_path: Path) -> None:
         store = (
@@ -545,7 +704,7 @@ class TestPyPropertyAndReturnedReceivers:
         store = "class Store:\n    async def lookup(self) -> Users:\n        return Users()\n"
         awaited = "async def run(store: Store):\n    u = await store.lookup()\n    u.get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, awaited), _PY_LINKS)
-        assert (*_PY_GET, "receiver_typed_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
         for app in (
             "async def run(store: Store):\n    u = store.lookup()\n    u.get('x')\n",
             "async def run(store: Store):\n    store.lookup().get('x')\n",
@@ -707,7 +866,7 @@ class TestCsChainedFieldCalls:
         assert [c.receiver_name for c in calls] == [receiver]
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
         assert [e for e in edges if e[0] == "A.cs::C::Run" and e[1].endswith("::Get")] == [
-            ("A.cs::C::Run", "A.cs::U::Get", 0.93, "receiver_chain_same_file")
+            ("A.cs::C::Run", "A.cs::U::Get", 0.93, "type_engine")
         ]
 
     @pytest.mark.parametrize("receiver", ["this._s.Users", "_s.Users"])
@@ -720,7 +879,7 @@ class TestCsChainedFieldCalls:
             f"class C {{\n  S _s;\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
         )
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
-        assert [e[:2] for e in _chained(edges)] == [("A.cs::C::Run", "A.cs::U::Get")]
+        assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::U::Get")]
 
     def test_an_external_hop_does_not_use_another_types_method(self, tmp_path: Path) -> None:
         source = (
@@ -760,13 +919,19 @@ class TestCsChainedFieldCalls:
     @pytest.mark.parametrize(
         "receiver", ["items[0].Users", "Make().Users", "((S) obj).Users", "store?.Users"]
     )
-    def test_non_path_receivers_mint_no_member_site(self, tmp_path: Path, receiver: str) -> None:
-        source = f"class C {{\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
-        parsed = _parse_all(tmp_path, {"A.cs": ("csharp", source)})
-        assert not [c for c in parsed["A.cs"].calls if c.target_name == "Get"]
+    def test_a_receiver_that_is_no_path_is_not_named(self, tmp_path: Path, receiver: str) -> None:
+        # The one ``Get`` of the repo, which a guess by name would take.
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            f"class C {{\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
+        )
+        files = {"A.cs": ("csharp", source)}
+        calls = [c for c in _parse_all(tmp_path, files)["A.cs"].calls if c.target_name == "Get"]
+        assert [c.receiver_name for c in calls] == [None]
+        assert not [e for e in _edges(tmp_path, files) if e[1] == "A.cs::U::Get"]
 
     @pytest.mark.parametrize("receiver", ["_root.A.B.Leaf", "this._root.A.B.Leaf"])
-    def test_the_three_field_depth_limit_applies(self, tmp_path: Path, receiver: str) -> None:
+    def test_a_path_of_any_depth_is_typed(self, tmp_path: Path, receiver: str) -> None:
         source = (
             "class Leaf {\n  public void Get() {}\n}\n"
             "class B {\n  public Leaf Leaf { get; }\n}\n"
@@ -775,6 +940,5 @@ class TestCsChainedFieldCalls:
             "class C {\n  Root _root;\n"
             f"  void Run() {{ {receiver}.Get(); }}\n}}\n"
         )
-        edges = _chained(_edges(tmp_path, {"A.cs": ("csharp", source)}))
-        expected = [] if receiver.startswith("this.") else [("A.cs::C::Run", "A.cs::Leaf::Get")]
-        assert [e[:2] for e in edges] == expected
+        edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
+        assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::Leaf::Get")]

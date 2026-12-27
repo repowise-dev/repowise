@@ -83,13 +83,28 @@
 
 ; Static call on a member type: Outer.Inner.method(args). Only a path of
 ; capitalised names whose later segments hold a lower-case letter, so a
-; constant (``X.CONST.m()``) or a field path (``a.b.m()``) stays bare. The
-; resolver reads the whole path as a type, never its last segment alone.
+; constant (``X.CONST.m()``) is not read as a type. The resolver reads the
+; whole path as a type, never its last segment alone.
 (method_invocation
   object: (field_access) @call.receiver
   name: (identifier) @call.target
   arguments: (argument_list) @call.arguments
   (#match? @call.receiver "^[A-Z][A-Za-z0-9_]*(\\s*[.]\\s*[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+$")
+) @call.site
+
+; Field path: el.attributes.method(args), this.el.attributes.method(args).
+; Keep the complete path so the resolver types its head and walks each field.
+; The parser accepts only a plain path of names; calls, indexes and casts
+; inside it keep only the bare pattern's site. A single this.field receiver
+; retains the own-field pattern below, and Outer.this is not a field path.
+(method_invocation
+  object: (field_access
+    object: [(identifier) (field_access)]
+    field: (identifier)
+  ) @call.receiver
+  name: (identifier) @call.target
+  arguments: (argument_list) @call.arguments
+  (#match? @call.receiver "^[a-z_$]")
 ) @call.site
 
 ; Method call on the caller's own field: this.field.method(args).
@@ -233,3 +248,26 @@
 ; ``Optional<UserPreferences>`` field would only register ``Optional``
 ; (a builtin) and never the user type ``UserPreferences``.
 (type_arguments (_) @param.type)
+
+; ---------------------------------------------------------------------------
+; Type mentions — the type positions the ``@param.type`` captures above leave
+; out. Read with them, unfiltered, by the Java extractor in
+; lang_helpers/type_heads.py into ``ParsedFile.type_mentions``; no edge comes
+; from these. ``@type.param`` is a type parameter the file declares.
+; ---------------------------------------------------------------------------
+(marker_annotation name: (_) @type.mention)
+(annotation name: (_) @type.mention)
+(extends_interfaces (type_list (_) @type.mention))
+(throws (_) @type.mention)
+(catch_type (_) @type.mention)
+(cast_expression type: (_) @type.mention)
+(instanceof_expression right: (_) @type.mention)
+(class_literal (_) @type.mention)
+(array_creation_expression type: (_) @type.mention)
+(enhanced_for_statement type: (_) @type.mention)
+(resource type: (_) @type.mention)
+(spread_parameter
+  [(type_identifier) (scoped_type_identifier) (generic_type) (array_type) (annotated_type)]
+  @type.mention)
+(type_bound (_) @type.mention)
+(type_parameter (type_identifier) @type.param)

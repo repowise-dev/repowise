@@ -46,7 +46,7 @@ def test_only_a_real_embedder_that_failed_is_an_error():
     message = embed_failure_message("ollama", 5)
     assert message is not None
     assert "5 page(s)" in message
-    assert "repowise reindex" in message
+    assert "repowise update" in message
     # No reinstall advice: the store needs no package of its own, and a refused
     # dimension setting was once sent to reinstall one (issue #5738).
     assert "reinstall" not in message
@@ -271,6 +271,20 @@ def test_update_marks_semantic_unavailable_and_fails(tmp_path):
     emitter.error.assert_called_once()
 
 
+def test_update_records_the_class_of_the_failed_embed(tmp_path, monkeypatch):
+    """embed_failed alone cannot say whether a key, a timeout or a size limit failed it."""
+    from repowise.cli.commands.update_cmd.command import _fail_on_embed_failure
+    from repowise.cli.platform import telemetry
+
+    (tmp_path / ".repowise").mkdir()
+    telemetry.drain_command_outcome()
+
+    with pytest.raises(click.ClickException):
+        _fail_on_embed_failure(tmp_path, "openai", 2, None, "RateLimitError")
+
+    assert telemetry.drain_command_outcome() == {"embed_error_type": "RateLimitError"}
+
+
 def test_update_with_the_mock_embedder_is_not_failed(tmp_path):
     from repowise.cli.commands.update_cmd.command import _fail_on_embed_failure
 
@@ -291,6 +305,7 @@ def test_the_deterministic_update_render_records_a_failed_embed(tmp_path, monkey
         async def generate_all(self, *a, **kwargs):
             kwargs["on_warning"]("Embedding failed for 2 page(s)")
             self.embed_failed_pages = 2
+            self.embed_error_type = "ReadTimeout"
             return ["page"]
 
     monkeypatch.setattr("repowise.core.generation.PageGenerator", _Generator)
@@ -319,7 +334,7 @@ def test_the_deterministic_update_render_records_a_failed_embed(tmp_path, monkey
 
     assert pages == ["page"]
     assert degraded == ["Embedding failed for 2 page(s)"]
-    assert stats == {"embed_failed_pages": 2}
+    assert stats == {"embed_failed_pages": 2, "embed_error_type": "ReadTimeout"}
 
 
 def test_reindex_clears_the_unavailable_stamp(tmp_path, monkeypatch):

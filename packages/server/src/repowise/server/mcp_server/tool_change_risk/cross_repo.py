@@ -165,7 +165,7 @@ def _workspace_enricher(changed_files: list[str]) -> Any:
 
     if not changed_files or not _pkg._is_workspace_mode():
         return None
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if enricher is None or not getattr(enricher, "has_contract_data", False):
         return None
     return enricher

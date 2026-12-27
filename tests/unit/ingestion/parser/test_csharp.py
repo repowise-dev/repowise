@@ -213,3 +213,66 @@ class TestCSharpRegistryMetadata:
         spec = REGISTRY.get("csharp")
         assert spec is not None
         assert "record_declaration" in spec.heritage_node_types
+
+
+CSHARP_CONSTRUCTIONS_SOURCE = b"""\
+namespace App;
+public class Service {
+    public void Run() {
+        var a = new X { A = 1 };
+        X b = new();
+        var c = new Outer.Inner();
+        var d = new X(1);
+        var e = new Outer.Inner { };
+        var f = new System.Text.StringBuilder();
+        var g = new X() { A = 2 };
+        var h = new Outer.Box<int>();
+        var i = new Box<int> { };
+    }
+}
+"""
+
+
+class TestCSharpObjectCreation:
+    """Initializer-only and qualified-type constructions are call sites (#6617)."""
+
+    def test_construction_call_sites(self, parser: ASTParser) -> None:
+        fi = _make_file_info("csharp_pkg/Service.cs", "csharp")
+        result = parser.parse_file(fi, CSHARP_CONSTRUCTIONS_SOURCE)
+        calls = sorted(
+            (c.line, c.target_name, c.receiver_name, c.argument_count)
+            for c in result.calls
+            if c.is_construction
+        )
+        assert calls == [
+            # ``new X { .. }`` has no argument list: the parameterless constructor.
+            (4, "X", None, 0),
+            # Line 5, target-typed ``new()``, names no type and is no call site.
+            (6, "Inner", "Outer", 0),
+            (7, "X", None, 1),
+            (8, "Inner", "Outer", 0),
+            (9, "StringBuilder", "System.Text", 0),
+            (10, "X", None, 0),
+            (11, "Box", "Outer", 0),
+            (12, "Box", None, 0),
+        ]
+
+    def test_a_construction_nested_in_an_initializer_is_its_own_site(
+        self, parser: ASTParser
+    ) -> None:
+        src = b"""\
+namespace App;
+public class Service {
+    public void Run() {
+        var o = new Outer.Inner { Child = new InnerChild { Value = 1 } };
+    }
+}
+"""
+        fi = _make_file_info("csharp_pkg/Service.cs", "csharp")
+        result = parser.parse_file(fi, src)
+        calls = sorted(
+            (c.target_name, c.receiver_name, c.argument_count)
+            for c in result.calls
+            if c.is_construction
+        )
+        assert calls == [("Inner", "Outer", 0), ("InnerChild", None, 0)]

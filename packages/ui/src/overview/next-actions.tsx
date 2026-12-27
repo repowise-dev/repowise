@@ -1,8 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useState, type ElementType, type ReactNode } from "react";
-import { BellOff, Check, PanelRight, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { BellOff, Check, ChevronRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { SlashBreaks } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
   ACTION_TIER_ORDER,
@@ -13,18 +15,18 @@ import {
   type NextAction,
 } from "@repowise-dev/types/actions";
 
-import { useAiPromptAction } from "../health/ai-prompt-action";
+import { AGENT_PROMPT_LABEL, useAiPromptAction } from "../health/ai-prompt-action";
+import { AiPromptButton } from "../health/ai-prompt-button";
 import type { AiPromptFlavor } from "../health/ai-prompt-builder";
 import { EFFORT_LABEL } from "../health/labels";
 import type { Severity } from "../health/tokens";
-import { RowPromptAction } from "../health/row-prompt-action";
 import { SeverityMark } from "../health/severity-mark";
-import { CLICKABLE_ROW_CLS, clickableRowProps } from "../shared/responsive-table";
 import { RowOverflow } from "../shared/row-overflow";
 import { Segmented } from "../shared/segmented";
 import { ActionDrawer, type ActionDrawerProps } from "./action-drawer";
 import { OverviewSection } from "./section";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows shown before "Show all"; the response carries up to 20 per horizon. */
 const PREVIEW = 5;
@@ -58,10 +60,25 @@ export interface NextActionsProps {
   preview?: number;
   /**
    * When set, a view with no work in either time frame renders only the title
-   * and this one quiet line, instead of the time frames and an empty list.
-   * Setup steps do not count as work: the host's setup card offers them.
+   * and one quiet line, instead of the time frames and an empty list. The
+   * line says how much was checked, from `copy`: every check ran
+   * (`emptyComplete`), some could not run (`emptyPartial`, naming them), or
+   * only setup steps are open (`emptySetup`, linking `setupHref`). A clean
+   * result is never claimed for checks that did not run. The string itself is
+   * no longer shown: "nothing to do" is only true when every check ran.
    */
   emptyLine?: string | undefined;
+  /** The host's Setup page, linked from the setup-only empty line. */
+  setupHref?: string | undefined;
+  /**
+   * The time frame to open on, and whether to list every row, for a deep link
+   * that promised "all N" of a time frame (`?horizon=quarter&actions=all`).
+   * Defaults to the week unless only the quarter has work, previewed.
+   */
+  initialHorizon?: ActionHorizonKey | undefined;
+  initialExpanded?: boolean | undefined;
+  /** Anchor for deep links (`#do-next`). Landing on it focuses the heading. */
+  id?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -85,6 +102,15 @@ export interface NextActionsCopy {
   /** `checks` is the comma-joined list of checks that did not run. */
   notChecked: (checks: string) => string;
   emptyChecks: (count: number) => string;
+  /** No work in either time frame, and every check ran. */
+  emptyComplete: (checks: number) => string;
+  /** No work in the checks that ran; `missing` names the ones that did not. */
+  emptyPartial: (checks: number, missing: string) => string;
+  /** No check ran over this index, so nothing can be said about the code. */
+  emptyUnchecked: string;
+  /** No work, with setup steps open that would widen what is checked. */
+  emptySetup: (checks: number, steps: number) => string;
+  openSetup: string;
   undo: string;
   undoFailed: string;
   saveFailed: string;
@@ -98,7 +124,6 @@ export interface NextActionsCopy {
   effort: (effort: NextAction["effort"]) => string;
   worthCheck: string;
   inferred: string;
-  openRow: (title: string) => string;
   moreFor: (title: string) => string;
   /** Undefined keeps SeverityMark's own word. */
   severity: (severity: Severity) => string | undefined;
@@ -109,10 +134,12 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   titleCount: (count, setup) =>
     `Do next · ${formatNumber(count)}${setup ? ` · ${plural(setup, "setup step")}` : ""}`,
   timeFrame: "Time frame",
-  week: "This week",
-  weekHint: "What the last 7 days of commits changed",
-  quarter: "This quarter",
-  quarterHint: "What the last 90 days say is worth planning",
+  // Not "This week": the window ends at the last indexed commit, which on a
+  // quiet repository is weeks back. The summary under the title names its day.
+  week: "7 days",
+  weekHint: "What the 7 days of commits up to the last indexed commit changed",
+  quarter: "90 days",
+  quarterHint: "What the 90 days up to the last indexed commit say is worth planning",
   tier: (tier) => ACTION_TIER_LABELS[tier] ?? tier,
   allAnswered: "You have answered everything listed here. Answers are kept until the facts change.",
   showFewer: "Show fewer",
@@ -122,6 +149,13 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   notChecked: (checks) => `Not checked: ${checks}.`,
   emptyChecks: (count) =>
     `Repowise ran ${plural(count, "check")} over this index and none of them produced work for this time frame.`,
+  emptyComplete: (checks) => `No priority fixes found. Repowise ran ${plural(checks, "check")} over this index.`,
+  emptyPartial: (checks, missing) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. Not checked: ${missing}.`,
+  emptySetup: (checks, steps) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. ${plural(steps, "setup step")} would let Repowise check more.`,
+  emptyUnchecked: "Repowise has not run its checks over this index yet.",
+  openSetup: "Open setup",
   undo: "Undo",
   undoFailed: "Could not undo",
   saveFailed: "Could not save that; the action is back in the list",
@@ -135,7 +169,6 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   effort: (effort) => `${EFFORT_LABEL[effort]} effort`,
   worthCheck: "worth a check",
   inferred: "(inferred)",
-  openRow: (title) => `Open ${title}`,
   moreFor: (title) => `More for ${title}`,
   severity: () => undefined,
 };
@@ -143,7 +176,7 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
 type ActionPromptLoader = (action: NextAction, flavor: AiPromptFlavor) => Promise<string>;
 
 /**
- * The row-level "Copy prompt for your agent": opens the shared prompt modal on
+ * The row-level "Copy prompt": opens the shared prompt modal on
  * one action's prompt. Render `promptModal` once beside the rows.
  */
 export function useActionPrompt(): {
@@ -163,18 +196,7 @@ export function useActionPrompt(): {
   return { openActionPrompt, promptModal };
 }
 
-/** Split a title on backticks so paths and symbols set in mono. */
-export function renderActionTitle(title: string): ReactNode {
-  return title.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono text-[0.85em] [overflow-wrap:anywhere]">
-        {part}
-      </code>
-    ) : (
-      <Fragment key={i}>{part}</Fragment>
-    ),
-  );
-}
+export { withInlineCode as renderActionTitle };
 
 // en-US grouping, as the server writes `{n:,}`, so a local sentence reads the same.
 function plural(n: number, noun: string): string {
@@ -203,12 +225,11 @@ const setupIn = (h: ActionsResponse["horizons"][ActionHorizonKey]) => h.by_tier.
  */
 function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): string {
   const until = anchorDay(data.anchor);
-  const window =
-    horizon === "week"
-      ? until
-        ? `in the week to ${until}, the last indexed commit`
-        : "this week"
-      : "this quarter";
+  // Named as the tabs read, ending at the last indexed commit, as the server words it.
+  const span = (days: number) => (until ? `in the ${days} days to ${until}` : `in the last ${days} days`);
+  const week = span(7);
+  const quarter = span(90);
+  const window = `${horizon === "week" ? week : quarter}${until ? ", the last indexed commit" : ""}`;
   const work = workIn(data.horizons[horizon]);
   const steps = setupIn(data.horizons[horizon]);
   if (work === 0) {
@@ -217,13 +238,140 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
     if (other === 0) return `Nothing stands out ${window}.${setup}`;
     const tail =
       horizon === "week"
-        ? `${other === 1 ? "is" : "are"} worth planning this quarter`
-        : "came up this week";
+        ? `${other === 1 ? "is" : "are"} worth planning over 90 days`
+        : `came up ${week}`;
     return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }
   const now = data.horizons[horizon].by_tier.act_now ?? 0;
   const setup = steps ? ` · ${plural(steps, "setup step")}` : "";
   return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}${setup}.`;
+}
+
+/**
+ * What an empty view may honestly say. `partial` when a check could not run
+ * (it wins: a clean result over missing checks is a statement about the tool,
+ * not the code), `unchecked` when no check ran, `setup` when only setup steps
+ * are open, else `complete`.
+ */
+export type ActionsEmptyState =
+  | { kind: "unchecked"; missing: string[] }
+  | { kind: "complete"; checks: number; answered: number }
+  | { kind: "partial"; checks: number; missing: string[] }
+  | { kind: "setup"; checks: number; steps: number };
+
+export function emptyState(data: ActionsResponse): ActionsEmptyState {
+  const checks = data.rules.filter((r) => r.status === "evaluated").length;
+  // A store that could not be read, or a rule that reported itself unavailable.
+  const missing = [
+    ...new Set([
+      ...Object.keys(data.unavailable),
+      ...data.rules.filter((r) => r.status === "unavailable").map((r) => r.rule),
+    ]),
+  ];
+  // No check ran at all: an empty list then says nothing about the code.
+  if (checks === 0) return { kind: "unchecked", missing };
+  if (missing.length > 0) return { kind: "partial", checks, missing };
+  // The server's setup count when it read the setup facts, as the tab and sentence count.
+  const steps = data.setup?.open ?? Math.max(setupIn(data.horizons.week), setupIn(data.horizons.quarter));
+  if (steps > 0) return { kind: "setup", checks, steps };
+  // Work the reader answered (done, snoozed, dismissed) is said beside the clean line.
+  const answered = Math.max(data.horizons.week.hidden, data.horizons.quarter.hidden);
+  return { kind: "complete", checks, answered };
+}
+
+/** The one quiet line for a view with no work, worded by what was checked. */
+function EmptyLine({
+  data,
+  id,
+  unavailableHint,
+  setupHref,
+  LinkComponent,
+  copy: c,
+}: {
+  data: ActionsResponse;
+  id?: string | undefined;
+  unavailableHint?: ReactNode | null;
+  setupHref?: string | undefined;
+  LinkComponent?: ElementType | undefined;
+  copy: NextActionsCopy;
+}) {
+  const empty = emptyState(data);
+  let line: ReactNode;
+  if (empty.kind === "partial") {
+    line = (
+      <>
+        {c.emptyPartial(empty.checks, empty.missing.join(", ").replace(/_/g, " "))}
+        {unavailableHint == null ? null : <> {unavailableHint}</>}
+      </>
+    );
+  } else if (empty.kind === "setup") {
+    line = (
+      <>
+        {c.emptySetup(empty.checks, empty.steps)}
+        {setupHref ? (
+          <>
+            {" "}
+            <SetupLink href={setupHref} LinkComponent={LinkComponent}>
+              {c.openSetup}
+            </SetupLink>
+          </>
+        ) : null}
+      </>
+    );
+  } else if (empty.kind === "unchecked") {
+    line = (
+      <>
+        {c.emptyUnchecked}
+        {empty.missing.length > 0 ? ` ${c.notChecked(empty.missing.join(", ").replace(/_/g, " "))}` : null}
+      </>
+    );
+  } else {
+    line = empty.answered
+      ? `${c.emptyComplete(empty.checks)} ${c.answered(empty.answered)}`
+      : c.emptyComplete(empty.checks);
+  }
+  return (
+    <OverviewSection title={c.title} {...(id ? { id } : {})}>
+      <p className="m-0 text-sm text-[var(--color-text-secondary)]">{line}</p>
+    </OverviewSection>
+  );
+}
+
+function SetupLink({
+  href,
+  LinkComponent,
+  children,
+}: {
+  href: string;
+  LinkComponent?: ElementType | undefined;
+  children: ReactNode;
+}) {
+  const A = LinkComponent ?? "a";
+  return (
+    <A
+      href={href}
+      className="rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+    >
+      {children} <span aria-hidden>→</span>
+    </A>
+  );
+}
+
+/**
+ * Landing on `#id` (an "All N" link from the workspace) puts focus on the
+ * section heading's toggle, so keyboard and screen-reader users start at the
+ * list. The compact (empty) form has no toggle, so its heading takes focus.
+ */
+function useLandOnAnchor(id: string | undefined) {
+  useEffect(() => {
+    if (!id || typeof window === "undefined" || window.location.hash !== `#${id}`) return;
+    const section = document.getElementById(id);
+    const heading = section?.querySelector<HTMLElement>("h2");
+    const toggle = heading?.querySelector<HTMLElement>("button");
+    if (heading && !toggle) heading.tabIndex = -1;
+    (toggle ?? heading)?.focus({ preventScroll: true });
+    section?.scrollIntoView?.({ block: "start" });
+  }, [id]);
 }
 
 export function NextActions({
@@ -237,6 +385,10 @@ export function NextActions({
   defaultOpen = true,
   preview = PREVIEW,
   emptyLine,
+  setupHref,
+  initialHorizon,
+  initialExpanded = false,
+  id,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -250,9 +402,11 @@ export function NextActions({
   // A tab's figure is the work, then "+ N" setup steps, so it matches the list under it.
   const tabCount = (key: ActionHorizonKey) =>
     setup(key) ? `${work(key)} + ${setup(key)}` : String(work(key));
-  const initial: ActionHorizonKey = work("week") === 0 && work("quarter") > 0 ? "quarter" : "week";
+  const initial: ActionHorizonKey =
+    initialHorizon ?? (work("week") === 0 && work("quarter") > 0 ? "quarter" : "week");
   const [horizon, setHorizon] = useState<ActionHorizonKey>(initial);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded);
+  useLandOnAnchor(id);
   // Optimistic: a row the person answered leaves at once and comes back if the
   // write fails. Kept by id with the action, so "answered everything" still
   // knows its time frame once a re-read drops the row.
@@ -265,11 +419,16 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
-  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
+  if (emptyLine !== undefined && work("week") === 0 && work("quarter") === 0) {
     return (
-      <OverviewSection title={c.title}>
-        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
-      </OverviewSection>
+      <EmptyLine
+        data={data}
+        id={id}
+        unavailableHint={unavailableHint}
+        setupHref={setupHref}
+        LinkComponent={LinkComponent}
+        copy={c}
+      />
     );
   }
 
@@ -330,6 +489,7 @@ export function NextActions({
       // filters; folded, the title carries the count.
       collapsible
       defaultOpen={defaultOpen}
+      {...(id ? { id } : {})}
     >
       {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (
@@ -339,18 +499,17 @@ export function NextActions({
       ) : shown.length === 0 ? (
         <EmptyActions data={data} copy={c} />
       ) : (
-        <div className="flex flex-col">
+        <div className="flex flex-col gap-4">
           {groupByTier(shown).map(([tier, items]) => (
             <div key={tier} className="flex flex-col">
-              <h3 className="pb-1 pt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] first:pt-0">
+              <h3 className="pb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
                 {c.tier(tier)}
               </h3>
-              <ul className="flex flex-col divide-y divide-[var(--color-border-default)]">
+              <ul className={ACTION_LIST}>
                 {items.map((action) => (
                   <ActionRow
                     key={action.id}
                     action={action}
-                    selected={opened?.id === action.id}
                     onOpen={() => setOpened(action)}
                     onPrompt={loadPrompt ? () => openActionPrompt(action, loadPrompt) : undefined}
                     onAnswer={onSetState ? (state, message) => answer(action, state, message) : undefined}
@@ -368,7 +527,7 @@ export function NextActions({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="rounded text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
             {expanded ? c.showFewer : c.showAll(Math.min(rows.length, total))}
           </button>
@@ -412,7 +571,7 @@ export function NextActions({
         loadPrompt={loadPrompt}
         showCliCommands={showCliCommands}
         LinkComponent={LinkComponent}
-        renderTitle={renderActionTitle}
+        renderTitle={withInlineCode}
       />
       {promptModal}
     </OverviewSection>
@@ -446,96 +605,172 @@ export function groupByTier(actions: NextAction[]): [ActionTier, NextAction[]][]
   return [...groups].filter(([, items]) => items.length > 0);
 }
 
-export function ActionRow({
-  action,
-  onOpen,
-  selected = false,
-  onPrompt,
-  onAnswer,
-  copy,
-}: {
-  action: NextAction;
-  /** Open the action's drawer; the whole row is the trigger. */
-  onOpen: () => void;
-  selected?: boolean | undefined;
-  /** Open the agent prompt for this action. Omit to hide the row's prompt verb. */
+/** The list "Do next" rows sit in: plain bullets, as the pages list what changed. */
+export const ACTION_LIST = "m-0 ml-5 flex list-disc flex-col gap-1 p-0 text-[var(--color-text-secondary)]";
+
+const FOCUS =
+  "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+
+interface ActionItemProps {
+  title: string;
+  impact: string;
+  /** Before the title, for work that cannot wait. */
+  mark?: ReactNode;
+  /** The repositories it belongs to, where the list covers more than one. */
+  owner?: ReactNode;
+  path?: string | null | undefined;
+  effort?: ReactNode;
+  /** The page that holds the evidence. */
+  detailsHref?: string | null | undefined;
+  /** Opens the full details in place, where the host has them. */
+  onDetails?: (() => void) | undefined;
+  /** Open the agent prompt. Omit to hide it. */
   onPrompt?: (() => void) | undefined;
-  onAnswer?: ((state: ActionStateValue, message: string) => void) | undefined;
-  copy?: Partial<NextActionsCopy> | undefined;
-}) {
-  const c = { ...NEXT_ACTIONS_COPY, ...copy };
-  const plainTitle = action.title.replace(/`/g, "");
-  const location = actionLocation(action);
-  const items = [
-    { label: c.openDetails, icon: PanelRight, onSelect: onOpen },
-    ...(onAnswer
-      ? [
-          {
-            label: c.markDone,
-            icon: Check,
-            onSelect: () => onAnswer("done", c.markedDone),
-          },
-          {
-            label: c.snooze,
-            icon: BellOff,
-            onSelect: () => onAnswer("snoozed", c.snoozed),
-          },
-          {
-            label: c.dismiss,
-            icon: X,
-            onSelect: () => onAnswer("dismissed", c.dismissed),
-          },
-        ]
-      : []),
-  ];
+  menu?: ReactNode;
+  LinkComponent?: ElementType | undefined;
+  copy: NextActionsCopy;
+}
+
+/**
+ * One thing to do, as a line in an `ACTION_LIST`. The line says what; why it
+ * is listed, where it is, the agent prompt and the way in open on it.
+ */
+export function ActionItem(props: ActionItemProps) {
+  const { title, impact, mark, owner, path, effort } = props;
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
   return (
-    <li
-      aria-label={c.openRow(plainTitle)}
-      aria-current={selected ? "true" : undefined}
-      data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-center gap-3 px-1 py-2.5 sm:gap-4 ${
-        selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
-      }`}
-      {...clickableRowProps(onOpen)}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          {action.tier === "act_now" && (
-            <SeverityMark
-              severity={action.severity}
-              label={c.severity(action.severity)}
-              className="translate-y-[-1px]"
-            />
-          )}
-          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
-            {renderActionTitle(action.title)}
-          </p>
-        </div>
-        {location ? (
-          <p className="mt-0.5 font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-            {location}
-          </p>
-        ) : null}
-        {/* One line of impact; the figures behind it (gain, finding, size,
-            severity) live in the drawer the row opens, so the list stays a scan. */}
-        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
-          {renderActionTitle(action.impact)}
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
-        <span className="text-xs text-[var(--color-text-tertiary)]">
-          <span className="hidden sm:inline">{c.effort(action.effort)}</span>
-          {action.confidence === "medium" && (
-            <>
-              <span className="hidden sm:inline">, </span>
-              <span>{c.worthCheck}</span>
-            </>
-          )}
-        </span>
-        {onPrompt && <RowPromptAction subject={plainTitle} onClick={onPrompt} />}
-        <RowOverflow label={c.moreFor(plainTitle)} items={items} />
+    <li className="text-sm leading-relaxed [overflow-wrap:anywhere]">
+      {mark ? <span className="mr-2">{mark}</span> : null}
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailId}
+        onClick={() => setOpen((v) => !v)}
+        // Top, not baseline: on a wrapped title the bullet stays on its first line.
+        className={`mr-2 cursor-pointer text-left align-top hover:text-[var(--color-text-primary)] ${FOCUS}`}
+      >
+        {withInlineCode(title)}
+        <ChevronRight
+          aria-hidden
+          className={`ml-1 inline size-3 text-[var(--color-text-tertiary)] transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+        />
+      </button>
+      {owner ? <span className="text-xs text-[var(--color-text-tertiary)]">{owner}</span> : null}
+      <div id={detailId} hidden={!open} className="max-w-[80ch] pb-2 text-xs leading-relaxed">
+        {open && (
+          <>
+            <p className="m-0 [text-wrap:pretty]">{withInlineCode(impact)}</p>
+            <ActionPlace path={path} effort={effort} />
+            <ActionControls {...props} />
+          </>
+        )}
       </div>
     </li>
+  );
+}
+
+function ActionPlace({ path, effort }: Pick<ActionItemProps, "path" | "effort">) {
+  if (!path && !effort) return null;
+  return (
+    <p className="m-0 text-[var(--color-text-tertiary)]">
+      {path ? (
+        <span className="font-mono">
+          <SlashBreaks text={path} />
+        </span>
+      ) : null}
+      {path && effort ? " · " : null}
+      {effort}
+    </p>
+  );
+}
+
+function ActionControls({ title, detailsHref, onDetails, onPrompt, menu, LinkComponent, copy }: ActionItemProps) {
+  if (!onPrompt && !onDetails && !detailsHref && !menu) return null;
+  const Link = LinkComponent ?? "a";
+  const plainTitle = title.replace(/`/g, "");
+  const details = {
+    className: `text-xs ${FOCUS} ${ACTION_LINK}`,
+    "aria-label": `${copy.openDetails}: ${plainTitle}`,
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 print:hidden">
+      {onPrompt ? (
+        <AiPromptButton
+          label={AGENT_PROMPT_LABEL}
+          ariaLabel={`${AGENT_PROMPT_LABEL}: ${plainTitle}`}
+          onClick={onPrompt}
+        />
+      ) : null}
+      {onDetails ? (
+        <button type="button" onClick={onDetails} {...details}>
+          {copy.openDetails}
+        </button>
+      ) : detailsHref ? (
+        <Link href={detailsHref} {...details}>
+          {copy.openDetails}
+        </Link>
+      ) : null}
+      {menu}
+    </div>
+  );
+}
+
+/** The severity before the title, only for work that cannot wait. */
+export function ActionMark({ action, copy }: { action: NextAction; copy: NextActionsCopy }) {
+  if (action.tier !== "act_now") return null;
+  return (
+    <SeverityMark
+      severity={action.severity}
+      label={copy.severity(action.severity)}
+      className="translate-y-[-1px]"
+    />
+  );
+}
+
+/** "Medium effort, worth a check". */
+export function actionEffort(action: NextAction, copy: NextActionsCopy): string {
+  const effort = copy.effort(action.effort);
+  return action.confidence === "medium" ? `${effort}, ${copy.worthCheck}` : effort;
+}
+
+function ActionRow({
+  action,
+  onOpen,
+  onPrompt,
+  onAnswer,
+  copy: c,
+}: {
+  action: NextAction;
+  /** Open the action's drawer. */
+  onOpen: () => void;
+  onPrompt?: (() => void) | undefined;
+  onAnswer?: ((state: ActionStateValue, message: string) => void) | undefined;
+  copy: NextActionsCopy;
+}) {
+  return (
+    <ActionItem
+      title={action.title}
+      impact={action.impact}
+      mark={action.tier === "act_now" ? <ActionMark action={action} copy={c} /> : null}
+      path={actionLocation(action)}
+      effort={actionEffort(action, c)}
+      onDetails={onOpen}
+      onPrompt={onPrompt}
+      menu={
+        onAnswer ? (
+          <RowOverflow
+            label={c.moreFor(action.title.replace(/`/g, ""))}
+            items={[
+              { label: c.markDone, icon: Check, onSelect: () => onAnswer("done", c.markedDone) },
+              { label: c.snooze, icon: BellOff, onSelect: () => onAnswer("snoozed", c.snoozed) },
+              { label: c.dismiss, icon: X, onSelect: () => onAnswer("dismissed", c.dismissed) },
+            ]}
+          />
+        ) : null
+      }
+      copy={c}
+    />
   );
 }
 

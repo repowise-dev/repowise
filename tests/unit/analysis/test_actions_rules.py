@@ -11,7 +11,12 @@ from datetime import datetime, timedelta
 
 from repowise.core.analysis.actions import ActionStateRecord, RepoFacts, compose_actions
 from repowise.core.analysis.actions.context import build_context
-from repowise.core.analysis.actions.engine import KEEP_PER_HORIZON, rank_actions
+from repowise.core.analysis.actions.engine import (
+    KEEP_PER_HORIZON,
+    do_next_places,
+    rank_actions,
+    rule_actions,
+)
 from repowise.core.analysis.actions.facts import (
     CoverageState,
     DeadFacts,
@@ -152,6 +157,23 @@ def test_leads_carry_the_shared_break_up_verdict() -> None:
     }
 
 
+def test_a_finding_that_costs_no_points_still_leads_to_a_review() -> None:
+    from repowise.core.analysis.actions.build import with_leads
+
+    def row(marker: str, impact: float) -> dict:
+        return {"file_path": "src/a.py", "biomarker_type": marker, "severity": "medium",
+                "function_name": "run", "line_start": 1, "line_end": 9, "reason": "",
+                "health_impact": impact, "details_json": "{}"}
+
+    files = {"src/a.py": _file("src/a.py", tests_reaching=3)}
+    out = with_leads(files, [row("io_in_loop", 0.0), row("change_entropy", 0.5)])
+    (a,) = _run(code.fragile_file, _facts(list(out.values()))).actions
+    assert a.title == "Review why fixes keep landing in `src/a.py`: tests reach it"
+    # Advisory alone stays silent.
+    out = with_leads(files, [row("assertion_free_test", 0.0)])
+    assert out["src/a.py"].lead is None
+
+
 def test_fragile_covered_without_lead_is_silent() -> None:
     f = _file("src/a.py", line_coverage_pct=91.0)
     assert _run(code.fragile_file, _facts([f])).actions == ()
@@ -229,8 +251,10 @@ def test_regressions_up_to_three_files_are_per_file() -> None:
     assert a.target_kind == "symbol"
     assert a.title == "Fix the performance regression in `build` in `src/a.py`"
     b = next(a for a in out.actions if a.target_path == "src/b.py")
-    assert b.title == "Restore the test coverage this week's changes lost in `src/b.py`"
+    assert b.title == "Restore the test coverage recent changes lost in `src/b.py`"
     assert "2 coverage drops" in b.impact
+    # The window is named by its last commit: an old index must not read as the last 7 days.
+    assert b.impact.startswith(f"1 commit in the 7 days to {ANCHOR:%b} {ANCHOR.day} added")
 
 
 def test_regressions_over_three_files_roll_up() -> None:
@@ -246,7 +270,7 @@ def test_regressions_over_three_files_roll_up() -> None:
     assert a.includes[0] == "src/worst.py"
     assert set(a.includes) == {"src/worst.py", *(f"src/f{i}.py" for i in range(4))}
     assert a.title == (
-        "Fix what this week's commits added: 1 performance regression and 4 coverage drops in 5 files"
+        "Fix what recent commits added: 1 performance regression and 4 coverage drops in 5 files"
     )
 
 
@@ -265,7 +289,7 @@ def test_code_shape_from_the_week_is_one_maintainability_item_to_plan() -> None:
         assert dict((w.label, w.value) for w in a.why)["code-shape findings"] == str(len(subset))
     (single,) = _run(code.fresh_regressions, _facts(recent_findings=found[:1])).actions
     assert single.target_path == "src/f0.py"
-    assert single.title == "Tidy the code shape this week's commits left: 1 finding in `src/f0.py`"
+    assert single.title == "Tidy the code shape recent commits left: 1 finding in `src/f0.py`"
 
 
 def test_shape_and_defects_in_one_week_are_separate_actions() -> None:
@@ -378,7 +402,8 @@ def test_a_folder_names_its_first_step() -> None:
         "Stabilise `pkg/cli/update/`: first, no test reaches `pkg/cli/update/a0.py` "
         "in the code graph: confirm it is tested before its next change"
     )
-    assert "10 of the 25 bug-fix commits" in a.impact
+    # The window ends at the last indexed commit, not today.
+    assert f"10 of the 25 bug-fix commits in the 90 days to {ANCHOR:%b} {ANCHOR.day} (" in a.impact
 
 
 def test_a_folder_with_no_first_step_is_left_out_and_counted() -> None:
@@ -447,6 +472,13 @@ def test_fix_first_emits_now_and_next_and_leaves_later() -> None:
     assert actions[0].surface == "performance"
     assert actions[1].commands[0].mcp == f'get_health(fix_id="{items[1].id}")'
     assert len({a.action_id for a in actions}) == 2
+
+
+def test_fix_first_leaves_a_measured_hotspot_to_investigate() -> None:
+    items = _fix_items()
+    labelled = (replace(items[0], tier="investigate"), *items[1:])
+    actions = _run(code.fix_first, _facts(fix_first=labelled)).actions
+    assert [a.title for a in actions] == [items[1].title]
 
 
 def test_a_fix_first_row_reads_its_findings_severity() -> None:
@@ -678,6 +710,17 @@ def test_stale_decision_needs_accepted_decisions() -> None:
     assert _run(hygiene.stale_decision, _facts(stale_decisions=d)).status == "not_applicable"
     (a,) = _run(hygiene.stale_decision, _facts(stale_decisions=d, accepted_decisions=1)).actions
     assert a.tier == "plan"
+    assert a.impact.startswith("Agents and reviewers")  # no files looked up, none named
+
+
+def test_stale_decision_names_a_few_changed_files_and_counts_the_rest() -> None:
+    def impact(*paths: str) -> str:
+        d = (DecisionFacts("dec1", "Use SQLite", paths),)
+        (a,) = _run(hygiene.stale_decision, _facts(stale_decisions=d, accepted_decisions=1)).actions
+        return a.impact.split(". ")[0]
+
+    assert impact("a", "b") == "Changed: `a`, `b`"
+    assert impact("a", "b", "c", "d", "e") == "Changed: `a`, `b`, `c` and 2 more"
 
 
 # ---------------------------------------------------------------------------
@@ -844,6 +887,20 @@ def test_engine_keeps_the_full_total_past_the_cap() -> None:
     assert quarter["total"] == KEEP_PER_HORIZON + 5
 
 
+def test_keep_setup_keeps_every_setup_step_past_the_cap() -> None:
+    """Setup steps rank last; the Setup page asks for all of them, so a busy week drops none."""
+    work = [_act("fragile_file", "plan", f"src/f{i}.py") for i in range(KEEP_PER_HORIZON)]
+    steps = [_act("coverage_found", "improve_signal", "", target_kind="repo")]
+    ruled = _ruled(*work, *steps)
+    capped = rank_actions(ruled, now=NOW)["horizons"]["week"]
+    assert len(capped["actions"]) == KEEP_PER_HORIZON
+    assert capped["by_tier"]["improve_signal"] == 1
+    assert "coverage_found" not in {a["rule"] for a in capped["actions"]}
+    kept = rank_actions(ruled, now=NOW, keep_setup=True)["horizons"]["week"]
+    assert [a["rule"] for a in kept["actions"]][KEEP_PER_HORIZON:] == ["coverage_found"]
+    assert kept["total"] == capped["total"]
+
+
 def _ruled(*actions: Action) -> dict:
     return {
         "anchor": None, "week_start": None, "context": {}, "rules": [],
@@ -887,6 +944,66 @@ def test_the_fix_first_lead_leads_its_tier_and_never_crosses_one() -> None:
         assert [a["target"]["path"] for a in actions[3:]] == [
             "src/big.py", "src/hot.py", "src/other.py",
         ]
+
+
+def test_the_file_fixes_land_in_leads_ahead_of_the_fix_first_lead() -> None:
+    secret = _act("live_secret", "act_now", "src/s.py", effort="S")
+    lead = _act("fix_first", "plan", "src/big.py", value=4, weight=3.0, priority=1.0)
+    cool = _act("fragile_file", "plan", "src/cool.py", hotspot=10.0)
+    hot = _act("fragile_file", "plan", "src/hot.py", effort="L", hotspot=900.0)
+    ruled = _ruled(secret, lead, cool, hot)
+    # A view stored before hotspots were still leads on the Fix first item.
+    old = rank_actions(ruled, now=NOW)["horizons"]["week"]["actions"]
+    assert [a["target"]["path"] for a in old[:2]] == ["src/s.py", "src/big.py"]
+    ruled["hotspots"] = {a.action_id: a.hotspot for a in (cool, hot)}
+    view = rank_actions(ruled, now=NOW)
+    week = view["horizons"]["week"]["actions"]
+    assert [a["target"]["path"] for a in week] == ["src/s.py", "src/hot.py", "src/big.py", "src/cool.py"]
+    assert "hotspot" not in week[1]
+    # Once answered, the next hotspot leads.
+    states = {hot.action_id: ActionStateRecord("done", hot.fingerprint)}
+    week = rank_actions(ruled, states, now=NOW)["horizons"]["week"]["actions"]
+    assert [a["target"]["path"] for a in week] == ["src/s.py", "src/cool.py", "src/big.py"]
+    assert do_next_places(view)[hot.action_id] == 1
+
+
+def test_fixes_churn_reach_and_health_order_the_hotspots() -> None:
+    base = _file("src/a.py", fix_commits_90d=10, commits_90d=20, dependents=5, score=5.0)
+    pressure = code.fix_pressure(base)
+    for worse in (
+        {"fix_commits_90d": 11}, {"commits_90d": 21}, {"dependents": 6}, {"score": 4.9},
+    ):
+        assert code.fix_pressure(replace(base, **worse)) > pressure
+    # Reach alone does not lead: a hub with few fixes stays below.
+    assert code.fix_pressure(replace(base, dependents=500, fix_commits_90d=3)) < pressure
+    # Complexity picks the step, never the place.
+    assert code.fix_pressure(replace(base, max_ccn=200)) == pressure
+    # An unscored file reads as a healthy one, and no known importer still counts.
+    assert 0 < code.fix_pressure(replace(base, score=None, dependents=None)) < pressure
+
+
+def test_only_production_code_is_a_hotspot() -> None:
+    facts = _facts([_file("src/a.py", origin="production"), _file("scripts/b.py", origin="tooling")])
+    found = {a.target_path: a.hotspot for a in _run(code.fragile_file, facts).actions}
+    assert found["src/a.py"] and found["scripts/b.py"] is None
+
+
+def test_fix_first_leads_when_it_names_the_hotspot_file() -> None:
+    items = _fix_items()
+    path = items[1].target.file_path
+    hot = _file(path, fix_commits_90d=9, commits_90d=20, origin="production")
+    actions = _run(code.fix_first, _facts([hot], fix_first=items)).actions
+    assert {a.target_path for a in actions if a.hotspot} == {path}
+    week = compose_actions(_facts([hot], fix_first=items), now=NOW)["horizons"]["week"]["actions"]
+    assert (week[0]["rule"], week[0]["target"]["path"]) == ("fix_first", path)
+
+
+def test_a_folder_leads_where_its_hottest_file_would() -> None:
+    facts = _concentration_facts()
+    (folder,) = _run(code.fix_concentration, facts).actions
+    ctx = build_context(facts)
+    assert folder.hotspot == max(code._hotspot(facts.files[p], ctx) for p in folder.includes)
+    assert folder.action_id in rule_actions(facts)["hotspots"]
 
 
 def test_fix_first_actions_keep_the_queue_order() -> None:
@@ -1037,6 +1154,14 @@ def test_fragile_reached_by_tests_says_simplify_not_add_tests() -> None:
     assert (reach.value, reach.basis) == ("36 test files, import graph", "inferred")
     assert a.confidence == "medium"
     assert a.target_symbol == "runEmbeddedAttempt"
+
+
+def test_fragile_file_the_graph_cannot_answer_for_keeps_its_step() -> None:
+    f = _file("src/a.py", lead=_LEAD, tests_reaching=None, tests_reaching_via="cannot-tell")
+    (a,) = _run(code.fragile_file, _facts([f])).actions
+    assert a.title.startswith("Simplify `runEmbeddedAttempt` in `src/a.py`: a test may reach it")
+    reach = next(w for w in a.why if w.label == "tests that reach it")
+    assert reach.value == "The code graph cannot tell"
 
 
 def test_fragile_reached_by_tests_without_a_lead_is_silent() -> None:

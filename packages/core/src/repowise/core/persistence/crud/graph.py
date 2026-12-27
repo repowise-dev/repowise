@@ -7,13 +7,14 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Collection, Sequence
+from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ids import ASSET_NODE_TYPE
+from repowise.core.ingestion.symbol_identity import constructed_class, file_of_symbol
 
 from ..models import (
     GraphEdge,
@@ -107,9 +108,6 @@ def _update_graph_edge(existing: GraphEdge, edge_data: dict) -> None:
     guarded = edge_data.get("guarded")
     if guarded is not None:
         existing.guarded = bool(guarded)
-    module_form = edge_data.get("module_form")
-    if module_form is not None:
-        existing.module_form = bool(module_form)
     confidence = edge_data.get("confidence")
     if confidence is not None:
         # Keep the max on collision, mirroring the in-memory resolver
@@ -142,7 +140,6 @@ def _edge_content_values(e: dict) -> dict:
         "type_only": bool(e.get("type_only", False)),
         "deferred": bool(e.get("deferred", False)),
         "guarded": bool(e.get("guarded", False)),
-        "module_form": bool(e.get("module_form", False)),
     }
 
 
@@ -306,7 +303,7 @@ async def reconcile_edges_for_files(
                         GraphNode.repository_id == repository_id,
                         or_(
                             and_(
-                                GraphNode.node_type == "file",
+                                GraphNode.node_type.in_(("file", ASSET_NODE_TYPE)),
                                 GraphNode.node_id.in_(chunk),
                             ),
                             GraphNode.file_path.in_(chunk),
@@ -449,14 +446,10 @@ async def batch_upsert_graph_node_membership(
         gate=UpsertGate(
             key_column=GraphNodeMembership.node_id,
             columns=_MEMBERSHIP_FIELDS,
-            item_values_fn=lambda kv: {
-                k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS
-            },
+            item_values_fn=lambda kv: {k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS},
             # Pruned keys are excluded: their rows are gone by the time the
             # upsert runs, and a snapshot never sends a key it just pruned.
-            prefetched={
-                row[0]: row[1:] for row in existing_rows if row[0] in current
-            },
+            prefetched={row[0]: row[1:] for row in existing_rows if row[0] in current},
         ),
         insert_fn=lambda kv: {
             "id": _new_uuid(),
@@ -497,61 +490,98 @@ async def get_scc_members(
     return out
 
 
-async def get_static_only_scc_ids(
+async def _excluded_edge_pairs(
     session: AsyncSession,
     repository_id: str,
-    sccs: dict[int, list[str]],
-) -> set[int]:
-    """The ids in *sccs* (as :func:`get_scc_members` reads them) whose cycle is
-    static only (:func:`~repowise.core.ingestion.cohesion.is_static_only_cycle`).
-
-    Read off the stored edges between each cycle's own files, with the same
-    edge filter the cycle pass used, so the tier always matches the stored
-    cycles.
-    """
-    from repowise.core.ingestion.cohesion import is_static_only_cycle
+    exclude_spec: Any,
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """The excluded file nodes, and the distinct code-edge pairs touching one."""
+    from repowise.core.exclusion import node_is_excluded
     from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
 
-    scc_of = {node: scc_id for scc_id, members in sccs.items() for node in members}
-    edges: dict[int, list[dict]] = {scc_id: [] for scc_id in sccs}
-    nodes = sorted(scc_of)
-    for start in range(0, len(nodes), _BATCH_SIZE):
-        rows = await session.execute(
-            select(
-                GraphEdge.source_node_id,
-                GraphEdge.target_node_id,
-                GraphEdge.edge_type,
-                GraphEdge.hint_source,
-                GraphEdge.type_only,
-                GraphEdge.deferred,
-                GraphEdge.guarded,
-                GraphEdge.module_form,
-            ).where(
-                GraphEdge.repository_id == repository_id,
-                GraphEdge.source_node_id.in_(nodes[start : start + _BATCH_SIZE]),
+    node_ids = (
+        (
+            await session.execute(
+                select(GraphNode.node_id).where(
+                    GraphNode.repository_id == repository_id,
+                    GraphNode.node_type == "file",
+                )
             )
         )
-        for row in rows:
-            scc_id = scc_of[row.source_node_id]
-            if (
-                row.source_node_id == row.target_node_id
-                or scc_of.get(row.target_node_id) != scc_id
-                or row.edge_type in NON_CODE_EDGE_TYPES
-            ):
-                continue
-            edges[scc_id].append(dict(row._mapping))
-    return {scc_id for scc_id, found in edges.items() if is_static_only_cycle(found)}
+        .scalars()
+        .all()
+    )
+    excluded = {n for n in node_ids if node_is_excluded(n, exclude_spec)}
+    pairs: list[tuple[str, str]] = []
+    ordered = sorted(excluded)
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        batch = ordered[i : i + _BATCH_SIZE]
+        rows = (
+            await session.execute(
+                select(GraphEdge.source_node_id, GraphEdge.target_node_id)
+                .distinct()
+                .where(
+                    GraphEdge.repository_id == repository_id,
+                    GraphEdge.edge_type.not_in(NON_CODE_EDGE_TYPES),
+                    or_(
+                        GraphEdge.source_node_id.in_(batch),
+                        GraphEdge.target_node_id.in_(batch),
+                    ),
+                )
+            )
+        ).all()
+        pairs.extend((row[0], row[1]) for row in rows)
+    return excluded, pairs
+
+
+async def _drop_excluded_edges_from_degrees(
+    session: AsyncSession,
+    repository_id: str,
+    exclude_spec: Any,
+    metrics: dict[str, dict],
+) -> None:
+    """Subtract edges touching excluded files from stored in/out degrees.
+
+    The snapshot counts distinct file-level code edges — the NetworkX file
+    subgraph: file/external nodes, no self-loops, no ``co_changes`` /
+    ``documents`` edges — so the adjustment counts the same pairs: distinct
+    ``(source, target)`` rows with both ends file-level, minus self-loops and
+    non-code edges. A pair with one excluded end decrements the kept end's
+    degree; a pair between two excluded files touches no returned row, and a
+    pair between two kept files changes nothing. Nothing is subtracted when
+    the spec excludes no file node, so a repo with no exclusions reads
+    exactly the stored snapshot.
+    """
+    excluded, pairs = await _excluded_edge_pairs(session, repository_id, exclude_spec)
+    for source, target in pairs:
+        if source == target or "::" in source or "::" in target:
+            continue
+        if (source in excluded) == (target in excluded):
+            continue
+        kept, degree = (target, "in_degree") if source in excluded else (source, "out_degree")
+        if kept in metrics:
+            metrics[kept][degree] = max(0, metrics[kept][degree] - 1)
 
 
 async def get_graph_metrics(
     session: AsyncSession,
     repository_id: str,
+    *,
+    exclude_spec: Any = None,
 ) -> dict[str, dict]:
-    """Read the materialized ``graph_metrics`` snapshot as ``node_id → metrics``."""
+    """Read the materialized ``graph_metrics`` snapshot as ``node_id → metrics``.
+
+    With *exclude_spec*, the stored in/out degrees are adjusted so an edge
+    with an endpoint in an excluded file is not counted: the snapshot was
+    taken at index time, before the file was excluded, so its counts still
+    include those edges. Only the degrees move — pagerank, betweenness and
+    community stay the stored values. With no spec, the snapshot is returned
+    untouched.
+    """
     result = await session.execute(
         select(GraphMetric).where(GraphMetric.repository_id == repository_id)
     )
-    return {
+    metrics = {
         row.node_id: {
             "pagerank": row.pagerank,
             "betweenness": row.betweenness,
@@ -561,6 +591,9 @@ async def get_graph_metrics(
         }
         for row in result.scalars().all()
     }
+    if exclude_spec is not None:
+        await _drop_excluded_edges_from_degrees(session, repository_id, exclude_spec, metrics)
+    return metrics
 
 
 async def get_all_graph_nodes(
@@ -640,7 +673,6 @@ async def get_all_graph_edges(
                 "type_only": bool(row.type_only),
                 "deferred": bool(row.deferred),
                 "guarded": bool(row.guarded),
-                "module_form": bool(row.module_form),
             }
         )
     return edges
@@ -661,6 +693,101 @@ async def get_file_import_edges(
         )
     )
     return [(u, v) for u, v in result.tuples().all() if "::" not in u and "::" not in v]
+
+
+async def get_import_edges_touching(
+    session: AsyncSession, repository_id: str, paths: Sequence[str]
+) -> list[tuple[str, str]]:
+    """``(src, dst)`` for every file import edge with an end in *paths*."""
+    out: list[tuple[str, str]] = []
+    paths = list(dict.fromkeys(paths))
+    for start in range(0, len(paths), _BATCH_SIZE):
+        batch = paths[start : start + _BATCH_SIZE]
+        result = await session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.edge_type == "imports",
+                or_(GraphEdge.source_node_id.in_(batch), GraphEdge.target_node_id.in_(batch)),
+            )
+        )
+        out += [(u, v) for u, v in result.tuples().all() if "::" not in u and "::" not in v]
+    return list(dict.fromkeys(out))
+
+
+class LinkRow(NamedTuple):
+    """One stored link with how it was found: ``resolution_basis.link_level(origin)``."""
+
+    source: str
+    target: str
+    edge_type: str
+    confidence: float | None
+    origin: str | None
+
+
+_LINK_COLUMNS = (
+    GraphEdge.source_node_id,
+    GraphEdge.target_node_id,
+    GraphEdge.edge_type,
+    GraphEdge.confidence,
+    GraphEdge.resolution_origin,
+)
+
+
+async def get_links_into(
+    session: AsyncSession,
+    repository_id: str,
+    symbol_ids: Collection[str],
+    edge_types: Collection[str] = ("calls",),
+) -> list[LinkRow]:
+    """Every link of *edge_types* into one of *symbol_ids*; within a target, most
+    confident first."""
+    ordered = sorted(set(symbol_ids))
+    out: list[LinkRow] = []
+    for start in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(*_LINK_COLUMNS)
+            .where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.target_node_id.in_(ordered[start : start + _BATCH_SIZE]),
+                GraphEdge.edge_type.in_(sorted(edge_types)),
+            )
+            .order_by(
+                GraphEdge.target_node_id,
+                GraphEdge.confidence.desc(),
+                GraphEdge.source_node_id,
+                GraphEdge.edge_type,
+            )
+        )
+        out += [LinkRow(*row) for row in result]
+    return out
+
+
+async def get_call_edges_into_files(
+    session: AsyncSession, repository_id: str, paths: Sequence[str]
+) -> list[LinkRow]:
+    """Every ``calls`` edge into a symbol declared in *paths*."""
+    target = GraphEdge.target_node_id
+    sqlite = session.get_bind().dialect.name == "sqlite"
+
+    def inside(path: str) -> Any:
+        if sqlite:  # a LIKE there scans every edge; ";" is the character after ":"
+            return and_(target >= f"{path}::", target < f"{path}:;")
+        # Another database may order text by a locale, where a range misses rows.
+        return target.startswith(f"{path}::", autoescape=True)
+
+    out: list[LinkRow] = []
+    paths = list(dict.fromkeys(paths))
+    for start in range(0, len(paths), 100):  # one test per path; SQLite caps expression depth
+        batch = paths[start : start + 100]
+        result = await session.execute(
+            select(*_LINK_COLUMNS).where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.edge_type == "calls",
+                or_(*(inside(p) for p in batch)),
+            )
+        )
+        out += [LinkRow(*row) for row in result]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -823,6 +950,57 @@ async def get_graph_nodes_by_ids(
         for node in result.scalars().all():
             out[node.node_id] = node
     return out
+
+
+#: Below this a call into a class is a name-only guess, never listed as constructing it.
+CONSTRUCTION_MIN_CONFIDENCE = 0.7
+
+
+async def construction_edges(
+    session: AsyncSession, repository_id: str, symbol_ids: Sequence[str]
+) -> dict[str, list[GraphEdge]]:
+    """``{constructor id: its class's call in-edges}`` for the Python ``__init__`` ids in *symbol_ids*.
+
+    ``Foo(...)`` binds its edge to the class node by design, the way jedi
+    names it, so a constructor's own in-edges hold only ``super().__init__``.
+    The calls into the class are the ones that run it. Most confident first;
+    a constructor constructing its own class is left out. Ceilings: a
+    subclass without its own ``__init__`` runs this one too, and its
+    constructions are not folded in; a call that never runs ``__init__``
+    (an Enum value lookup ``Color("red")``, a ``__new__`` or metaclass
+    returning a cached instance) is folded in all the same.
+    """
+    owners = {init: cls for init in symbol_ids if (cls := constructed_class(init))}
+    if not owners:
+        return {}
+    by_class: dict[str, list[GraphEdge]] = {}
+    classes = sorted(set(owners.values()))
+    for i in range(0, len(classes), _BATCH_SIZE):
+        result = await session.execute(
+            select(GraphEdge)
+            .join(
+                GraphNode,
+                and_(
+                    GraphNode.repository_id == GraphEdge.repository_id,
+                    GraphNode.node_id == GraphEdge.target_node_id,
+                ),
+            )
+            .where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.target_node_id.in_(classes[i : i + _BATCH_SIZE]),
+                GraphEdge.edge_type == "calls",
+                GraphEdge.confidence >= CONSTRUCTION_MIN_CONFIDENCE,
+                GraphNode.kind == "class",
+            )
+            .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id)
+        )
+        for edge in result.scalars().all():
+            by_class.setdefault(edge.target_node_id, []).append(edge)
+    out = {
+        init: [e for e in by_class.get(cls, ()) if e.source_node_id != init]
+        for init, cls in owners.items()
+    }
+    return {init: edges for init, edges in out.items() if edges}
 
 
 async def get_test_file_paths(
@@ -1118,13 +1296,21 @@ async def get_node_degree_counts(
             if src == node_id:
                 counts["out_degree"] += 1
         return counts
-    in_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.target_node_id == node_id,
+    in_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.target_node_id == node_id,
+        )
     )
-    out_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.source_node_id == node_id,
+    out_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.source_node_id == node_id,
+        )
     )
     if edge_types:
         in_q = in_q.where(GraphEdge.edge_type.in_(edge_types))
@@ -1184,12 +1370,62 @@ async def get_node_degree_by_edge_type(
     return counts
 
 
+def _node_is_excluded_cached(
+    node_id: str,
+    exclude_spec: Any,
+    cache: dict[str, bool],
+) -> bool:
+    cached = cache.get(node_id)
+    if cached is None:
+        from repowise.core.exclusion import node_is_excluded
+
+        cached = node_is_excluded(node_id, exclude_spec)
+        cache[node_id] = cached
+    return cached
+
+
+async def _count_bulk_degrees_excluding(
+    session: AsyncSession,
+    repository_id: str,
+    present: list[str],
+    counts: dict[str, dict[str, int]],
+    edge_types: list[str] | None,
+    exclude_spec: Any,
+) -> dict[str, dict[str, int]]:
+    excluded_cache: dict[str, bool] = {}
+
+    for column, key, end_idx in (
+        (GraphEdge.target_node_id, "in_degree", 1),
+        (GraphEdge.source_node_id, "out_degree", 0),
+    ):
+        for i in range(0, len(present), _BATCH_SIZE):
+            q = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repository_id,
+                column.in_(present[i : i + _BATCH_SIZE]),
+            )
+            if edge_types:
+                q = q.where(GraphEdge.edge_type.in_(edge_types))
+            rows = (await session.execute(q)).all()
+            allowed = (
+                row[end_idx]
+                for row in rows
+                if not (
+                    _node_is_excluded_cached(row[0], exclude_spec, excluded_cache)
+                    or _node_is_excluded_cached(row[1], exclude_spec, excluded_cache)
+                )
+            )
+            for node_id in allowed:
+                counts[node_id][key] += 1
+    return counts
+
+
 async def get_node_degree_counts_bulk(
     session: AsyncSession,
     repository_id: str,
     node_ids: list[str],
     *,
     edge_types: list[str] | None = None,
+    exclude_spec: Any = None,
 ) -> dict[str, dict[str, int]]:
     """Return ``node_id -> {in_degree, out_degree}`` for many nodes at once.
 
@@ -1197,7 +1433,7 @@ async def get_node_degree_counts_bulk(
     count per direction). Callers that need degrees for a set of files were
     otherwise forced into an N+1.
 
-    ``edge_types`` narrows the count exactly as it does in
+    ``edge_types`` and ``exclude_spec`` narrow the count exactly as they do in
     :func:`get_node_degree_counts`. The two must stay in step: they are the
     single and bulk halves of one question, and both feed ``file_signals``.
 
@@ -1225,6 +1461,10 @@ async def get_node_degree_counts_bulk(
     if not counts:
         return {}
     present = list(counts)
+    if exclude_spec:
+        return await _count_bulk_degrees_excluding(
+            session, repository_id, present, counts, edge_types, exclude_spec
+        )
     for column, key in (
         (GraphEdge.target_node_id, "in_degree"),
         (GraphEdge.source_node_id, "out_degree"),

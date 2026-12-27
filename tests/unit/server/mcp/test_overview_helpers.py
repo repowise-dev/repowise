@@ -85,6 +85,15 @@ class TestDedupeTourSteps:
         assert _dedupe_tour_steps([]) == []
 
 
+class TestTourStepPageId:
+    def test_a_folder_stop_without_a_module_page_carries_no_page_id(self):
+        from repowise.server.mcp_server.tool_overview.tour import _tour_step
+
+        stop = {"page_type": "module_page", "target_path": "tests", "kind": "code"}
+        assert _tour_step(1, stop, {})["page_id"] is None
+        assert _tour_step(1, stop, {"module_page:tests": "4"})["page_id"] == "module_page:tests"
+
+
 class TestBuildGuidedTourOrder:
     def test_order_is_contiguous_after_dedupe(self):
         from types import SimpleNamespace

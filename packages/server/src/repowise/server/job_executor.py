@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from repowise.core.cancellation import (
     CancellationToken,
@@ -25,15 +26,21 @@ from repowise.core.cancellation import (
     set_active_token,
 )
 from repowise.core.docs_mode import DocsMode
+from repowise.core.generation.models import count_stub_fallbacks
+from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
 from repowise.core.persistence.crud import (
-    get_generation_job,
+    claim_pending_job,
+    finish_job_if_status,
     get_repository,
     update_job_status,
 )
 from repowise.core.persistence.database import get_session, refresh_planner_stats
+from repowise.core.persistence.models import GenerationJob
 from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
+from repowise.core.providers.llm.resolve import background_model_allowed
+from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 from repowise.server.job_events import JobEventBuffer, create_event_buffer
 
@@ -63,6 +70,7 @@ from repowise.server.job_state import (
     _read_head_sha,
     _stamp_last_sync_commit,
     newer_health_analyzer,
+    owed_wiki_rebuild,
 )
 from repowise.server.managed_checkout import sync_managed_checkout
 from repowise.server.services.areas import warm_area_model
@@ -423,23 +431,68 @@ async def execute_job(
     In workspace mode, pass the per-repo session factory the route committed
     the job to as ``session_factory_override``, or the job is never found.
     """
+    session_factory = session_factory_override or getattr(app_state, "session_factory", None)
+    claim = asyncio.create_task(_claim_job(session_factory, job_id))
+    try:
+        job = await asyncio.shield(claim)
+    except asyncio.CancelledError:
+        # Let the transaction finish so cleanup knows whether this worker won
+        # the claim. Shield cleanup too in case the caller cancels again.
+        cleanup = asyncio.create_task(_cancel_committed_claim(claim, session_factory))
+        await asyncio.shield(cleanup)
+        raise
+    if job is None:
+        logger.info("job_not_pending", job_id=job_id)
+        return
+    await _execute_claimed_job(job, app_state, session_factory)
+
+
+async def _claim_job(session_factory: Any, job_id: str) -> GenerationJob | None:
+    try:
+        async with get_session(session_factory) as session:
+            return await claim_pending_job(session, job_id)
+    except Exception:
+        logger.exception("job_claim_failed", job_id=job_id)
+        return None
+
+
+async def _cancel_committed_claim(
+    claim: asyncio.Task[GenerationJob | None], session_factory: Any
+) -> None:
+    job = await claim
+    if job is None:
+        return
+    try:
+        await _record_claim_cancellation(session_factory, job.id)
+    except DBAPIError as exc:
+        if not isinstance(exc, OperationalError) and not exc.connection_invalidated:
+            raise
+        logger.warning("job_claim_cancellation_retry", job_id=job.id)
+        await _record_claim_cancellation(session_factory, job.id)
+
+
+async def _record_claim_cancellation(session_factory: Any, job_id: str) -> None:
+    async with get_session(session_factory) as session:
+        await finish_job_if_status(
+            session,
+            job_id,
+            expected_statuses=("running",),
+            status="cancelled",
+            reason="Worker cancelled",
+        )
+
+
+async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_factory: Any) -> None:
+    job_id = job.id
     start = time.monotonic()
     progress: JobProgressCallback | None = None
-    session_factory = None
-
-    # Cancel flips this token (for CPU loops) and cancels the task (for awaits).
-    # The token slot is process-global, so with overlapping jobs the earlier
-    # one's thread work runs on. Fine for one active job; isolate workers if not.
+    # Only the claiming worker owns this token and the terminal status.
     cancel_token = CancellationToken()
     get_cancel_tokens(app_state)[job_id] = cancel_token
     set_active_token(cancel_token)
 
     try:
-        # Inside the try, so a missing app_state attribute fails the job
-        # instead of leaving it pending.
-        session_factory = session_factory_override or app_state.session_factory
-
-        spec = await _start_job(session_factory, job_id)
+        spec = await _load_job_spec(session_factory, job)
         if spec is None:
             return
         fts = _resolve_job_fts(app_state, spec)
@@ -459,10 +512,7 @@ async def execute_job(
             progress=progress,
             start=start,
         )
-        if spec.mode in ("generate", "single_page"):
-            await _run_scoped_generation(run)
-        else:
-            await _run_index_job(run, app_state)
+        await _run_job_under_update_lock(run, app_state)
 
     except (PipelineCancelled, asyncio.CancelledError):
         # Record and swallow: nothing awaits a background task's result.
@@ -473,7 +523,7 @@ async def execute_job(
             progress,
             job_id,
             status="cancelled",
-            error_message="Cancelled by user",
+            error_message="Cancelled by user" if cancel_token.cancelled else "Worker cancelled",
         )
     except Exception as exc:
         logger.exception("job_failed", job_id=job_id, error=str(exc))
@@ -482,24 +532,14 @@ async def execute_job(
         )
     finally:
         get_cancel_tokens(app_state).pop(job_id, None)
-        # Disarm only our own token, and to None: a previous token may belong
-        # to a finished (cancelled) job and would poison the next poll.
         if get_active_token() is cancel_token:
             set_active_token(None)
 
 
-async def _start_job(session_factory: Any, job_id: str) -> _JobSpec | None:
-    """Read the job and its repository, validate the mode, and mark it running.
-
-    ``None`` means there is nothing to run; a missing repository is recorded
-    as a failure on the job row first.
-    """
+async def _load_job_spec(session_factory: Any, job: GenerationJob) -> _JobSpec | None:
+    """Read the repository and validate the claimed job's mode."""
+    job_id = job.id
     async with get_session(session_factory) as session:
-        job = await get_generation_job(session, job_id)
-        if job is None:
-            logger.error("job_not_found", job_id=job_id)
-            return None
-
         repo = await get_repository(session, job.repository_id)
         if repo is None:
             logger.error("repo_not_found", job_id=job_id, repo_id=job.repository_id)
@@ -523,8 +563,6 @@ async def _start_job(session_factory: Any, job_id: str) -> _JobSpec | None:
             valid_str = ", ".join(sorted(VALID_JOB_MODES))
             raise ValueError(f"Invalid job mode '{mode}'. Expected one of: {valid_str}")
 
-        # Mark running
-        await update_job_status(session, job_id, "running")
     return spec
 
 
@@ -562,8 +600,9 @@ async def _resolve_job_vector_store(app_state: Any, spec: _JobSpec) -> Any:
 def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
     """The job's chat provider, or ``None`` and why docs will be skipped.
 
-    Index-only jobs never ask for one. A job whose provider cannot be built
-    continues without it: ingestion and analysis still work.
+    Index-only jobs never ask for one. Nor does a sync, which a webhook or the
+    poll starts, when the only provider is a key nobody chose. A job whose
+    provider cannot be built continues without it: ingestion and analysis still work.
     """
     if spec.is_index_only:
         return None, None
@@ -572,10 +611,11 @@ def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
 
         # The repo id reaches the UI picker's per-repo choice, which a
         # path-only resolve would skip for auto-detection.
-        return (
-            get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id),
-            None,
-        )
+        client = get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id)
+        # Asked second: the call above moves a choice from the legacy store to config.yaml.
+        if spec.mode == "sync" and not background_model_allowed(spec.repo_path):
+            return None, None
+        return client, None
     except Exception as exc:
         from repowise.core.extras import MissingExtraError
 
@@ -623,8 +663,8 @@ def _refuse_older_analyzer(repo_path: Path) -> None:
         )
 
 
-async def _run_index_job(run: _JobRun, app_state: Any) -> None:
-    """Index under the CLI's update lock, so the two never write one index at once."""
+async def _run_job_under_update_lock(run: _JobRun, app_state: Any) -> None:
+    """Serialize index and generation writers with the repository's CLI writers."""
     repo_path = Path(run.spec.repo_path)
     head = await asyncio.to_thread(_read_head_sha, repo_path)
     # Acquired and released without an await, so a cancel cannot leak the lock.
@@ -638,33 +678,57 @@ async def _run_index_job(run: _JobRun, app_state: Any) -> None:
             run.spec.job_id,
             status="cancelled",
             error_message=(
-                f"Another repowise update or sync (pid {owner.get('pid')}) is "
+                f"Another repowise update, sync or generation (pid {owner.get('pid')}) is "
                 "running on this repository, so this job did not run."
             ),
         )
         return
     try:
-        await asyncio.to_thread(_refuse_older_analyzer, repo_path)
-        # A checkout the server owns moves to its remote head first; any
-        # other checkout is indexed as it stands.
-        await asyncio.to_thread(sync_managed_checkout, repo_path)
-        await _run_locked_index_job(run, app_state)
+        scoped_generation = run.spec.mode in ("generate", "single_page")
+        if not scoped_generation:
+            await asyncio.to_thread(_refuse_older_analyzer, repo_path)
+            # A checkout the server owns moves to its remote head first; any
+            # other checkout is indexed as it stands.
+            await asyncio.to_thread(sync_managed_checkout, repo_path)
+        await _recover_job_decision_vectors(run)
+        if scoped_generation:
+            await _run_scoped_generation(run)
+        else:
+            await _run_locked_index_job(run, app_state)
     finally:
         release_update_lock(repo_path)
+
+
+async def _recover_job_decision_vectors(run: _JobRun) -> None:
+    from repowise.core.persistence.decision_id_migration import recover_decision_vector_undo
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+
+    store = run.vector_store
+    if isinstance(store, NumpyVectorStore) and store.decision_rekey_pending():
+        async with get_session(run.session_factory) as session:
+            await recover_decision_vector_undo(session, run.spec.repo_id, store)
 
 
 async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     """Index the repository, persist everything, and record the outcome."""
     spec = run.spec
     docs = _DocsPlan.for_job(spec, run.llm_client)
+    if not docs.generate:
+        owed = await owed_wiki_rebuild(Path(spec.repo_path), run.session_factory)
+        if owed:
+            how = "Run a full resync" if run.llm_client else "Run `repowise update` in the checkout"
+            run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
+    head = await asyncio.to_thread(_read_head_sha, Path(spec.repo_path))
     result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result)
-    # A CLI init does not take the update lock; check again right before writing.
+    incremental_pages = await _sync_incremental_pages(run, result, head)
+    # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
 
     all_pages = (result.generated_pages or []) + incremental_pages
-    await _refresh_fts(run.fts, swept_page_ids, all_pages)
+    sections = getattr(result, "document_section_pages", None) or []
+    await _refresh_fts(run.fts, run.spec.repo_id, swept_page_ids, all_pages, sections)
+    await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
 
@@ -676,9 +740,12 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     await _write_index_state(
         run,
         docs,
+        head=head,
         total_pages=len(all_pages),
         health_rescored=getattr(result, "health_report", None) is not None,
+        wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
     )
+    await _refresh_repo_contracts(Path(spec.repo_path), spec.job_id)
     await _reload_cross_repo_enricher(app_state, spec.job_id)
     # The area rollup and the coupling fold are read on the first dashboard
     # load after an index; fold them here, in the job's own task, instead.
@@ -700,7 +767,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     if spec.is_initial_index:
         # First index of an API-registered repo: make sure the repo-local
         # data directory exists before the pipeline writes artifacts.
-        (Path(spec.repo_path) / ".repowise").mkdir(parents=True, exist_ok=True)
+        create_repowise_dir(spec.repo_path)
         if docs.deterministic:
             run.progress.on_message(
                 "info",
@@ -721,7 +788,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     )
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
+async def _sync_incremental_pages(run: _JobRun, result: Any, head: str | None) -> list:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
@@ -743,6 +810,7 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
         spec.config,
         run.progress,
         repo_wiki_style=spec.wiki_style,
+        head=head,
         vector_store=run.vector_store,
         prior_pages=prior_pages,
         session_factory=run.session_factory,
@@ -754,15 +822,26 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
-        swept_page_ids = await persist_pipeline_result(result, session, repo_id)
+        swept_page_ids = await persist_pipeline_result(
+            result, session, repo_id, progress=run.progress
+        )
 
         if incremental_pages:
+            from repowise.core.generation.related_pages import file_import_edges
             from repowise.core.persistence import upsert_pages_from_generated
+            from repowise.core.persistence.crud import backfill_related_pages
 
             await upsert_pages_from_generated(session, incremental_pages, repo_id)
 
-            # These pages land after persist_pipeline_result rebuilt the tree
-            # and carry no placement, so rebuild again.
+            # These pages land after persist_pipeline_result linked the wiki and
+            # rebuilt the tree: they know the links of their own run only and
+            # carry no placement, so do both again.
+            await backfill_related_pages(
+                session,
+                repo_id,
+                import_edges=file_import_edges(result.graph_builder),
+                pagerank=result.graph_builder.pagerank(),
+            )
             from repowise.core.pipeline.page_tree_sync import rebuild_page_tree
 
             await rebuild_page_tree(session, repo_id)
@@ -779,14 +858,19 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     return swept_page_ids
 
 
-async def _refresh_fts(fts: Any, swept_page_ids: Any, pages: list) -> None:
+async def _refresh_fts(
+    fts: Any, repo_id: str, swept_page_ids: Any, pages: list, section_pages: list | None = None
+) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
     if fts is None:
         return
+    fts = fts.for_repository(repo_id)
     if swept_page_ids:
         await fts.delete_many(swept_page_ids)
     await fts.index_pages(pages)
+    if section_pages:
+        await fts.index_many(section_fts_rows(section_pages))
 
 
 def _provider_failed_to_load(run: _JobRun) -> bool:
@@ -818,8 +902,6 @@ async def _record_index_completion(
     ``docs_mode`` says who wrote the docs this run, so a client can call a run
     with no model an index rather than a generation.
     """
-    from repowise.core.generation.models import count_stub_fallbacks
-
     pages_generated = len(all_pages)
     # Stubs from failed provider calls count as failed, or an outage reads
     # as a clean run.
@@ -851,7 +933,13 @@ async def _record_index_completion(
 
 
 async def _write_index_state(
-    run: _JobRun, docs: _DocsPlan, *, total_pages: int, health_rescored: bool = False
+    run: _JobRun,
+    docs: _DocsPlan,
+    *,
+    head: str | None,
+    total_pages: int,
+    health_rescored: bool = False,
+    wiki_rewritten: bool = False,
 ) -> None:
     """Update state.json so CLI incremental updates know the new baseline.
 
@@ -865,6 +953,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _persist_initial_index_state,
                 Path(spec.repo_path),
+                head=head,
                 llm_client=run.llm_client,
                 docs_mode=docs.docs_mode,
                 docs_skip_reason=run.docs_skip_reason,
@@ -875,10 +964,32 @@ async def _write_index_state(
             )
         else:
             await asyncio.to_thread(
-                _stamp_last_sync_commit, Path(spec.repo_path), health_rescored=health_rescored
+                _stamp_last_sync_commit,
+                Path(spec.repo_path),
+                head,
+                health_rescored=health_rescored,
+                wiki_rewritten=wiki_rewritten,
             )
     except Exception:
         logger.debug("state_json_update_failed", job_id=spec.job_id, exc_info=True)
+
+
+async def _refresh_repo_contracts(repo_path: Path, job_id: str) -> None:
+    """Re-read the repo's own contracts, as the CLI's update does. Best-effort."""
+    from repowise.core.workspace.config import in_repo_contracts
+    from repowise.core.workspace.repo_contracts import (
+        drop_repo_contracts,
+        run_repo_contract_extraction,
+    )
+
+    try:
+        keeps = await asyncio.to_thread(in_repo_contracts, repo_path)
+        if keeps:
+            await run_repo_contract_extraction(repo_path)
+        elif keeps is False:
+            await asyncio.to_thread(drop_repo_contracts, repo_path)
+    except Exception:
+        logger.warning("repo_contracts_failed", job_id=job_id, exc_info=True)
 
 
 async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
@@ -886,13 +997,8 @@ async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
     try:
         enricher = getattr(app_state, "cross_repo_enricher", None)
         if enricher is not None and hasattr(enricher, "reload"):
-            enricher.reload()
-            # Workspace only. The contract map and the test-impact indexes
-            # change together, so reloading one invalidates both.
-            from repowise.server.mcp_server._test_impact import (
-                close_test_impact_indexes,
-            )
+            from repowise.server.mcp_server._enrichment import reload_enricher
 
-            await close_test_impact_indexes()
+            await reload_enricher(enricher, getattr(app_state, "repo_registry", None))
     except Exception:
         logger.debug("enricher_reload_failed", job_id=job_id, exc_info=True)

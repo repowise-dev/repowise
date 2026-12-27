@@ -829,3 +829,66 @@ async def test_a_rejected_login_on_a_provider_without_a_key_names_no_variable():
 
     assert "rejected its credentials" in note
     assert "_API_KEY" not in note and ".repowise/.env" not in note
+
+
+# --- why it failed, as telemetry sees it --------------------------------------
+#
+# grade_reason=synthesis_failed covers a cancelled slow call, a rejected key, a
+# rate limit and an empty reply alike, which cannot be told apart in the data.
+
+
+async def _failure_kind_of(provider) -> str | None:
+    from repowise.server.mcp_server._savings import interaction
+
+    with interaction.begin("get_answer") as live:
+        await synthesize(provider, "sys", "user")
+    return live.synthesis_failure
+
+
+async def test_each_failure_is_filed_under_its_kind():
+    from repowise.core.providers.llm.base import RateLimitError
+
+    class _Raises(_SlowProvider):
+        def __init__(self, exc: BaseException):
+            super().__init__(duration=0, budget=30.0)
+            self._exc = exc
+
+        async def generate(self, **kwargs):
+            raise self._exc
+
+    class _Empty(_SlowProvider):
+        async def generate(self, **kwargs):
+            return SimpleNamespace(content="", stop_reason=None)
+
+    assert await _failure_kind_of(_SlowProvider(duration=5.0, budget=0.01)) == "timeout"
+    assert await _failure_kind_of(_Raises(RateLimitError("slowprov", "slow down", 429))) == "rate_limited"
+    assert await _failure_kind_of(_Raises(ValueError("bad model"))) == "error"
+    assert await _failure_kind_of(_Empty(duration=0, budget=30.0)) == "empty"
+    assert await _failure_kind_of(_SlowProvider(duration=0, budget=30.0)) is None
+
+
+async def test_a_rejected_key_is_its_own_kind(monkeypatch):
+    class _Raises(_SlowProvider):
+        async def generate(self, **kwargs):
+            raise PermissionError("401")
+
+    from repowise.core.providers.llm.error_hints import ProviderErrorHint
+
+    monkeypatch.setattr(
+        synthesis_module,
+        "describe_provider_error",
+        lambda exc, *a, **k: ProviderErrorHint("auth", "m"),
+    )
+
+    assert await _failure_kind_of(_Raises(duration=0, budget=30.0)) == "key_rejected"
+
+
+async def test_an_agent_cli_429_is_a_rate_limit():
+    """An agent CLI reports a 429 as a bare ProviderError, not the subclass."""
+    from repowise.core.providers.llm.base import ProviderError
+
+    class _Raises(_SlowProvider):
+        async def generate(self, **kwargs):
+            raise ProviderError("claude_cli", "usage limit reached", 429)
+
+    assert await _failure_kind_of(_Raises(duration=0, budget=30.0)) == "rate_limited"

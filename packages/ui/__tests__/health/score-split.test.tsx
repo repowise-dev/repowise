@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { HealthFileDrawer } from "../../src/health/health-file-drawer.js";
-import { scoreSplit, type SplitCategory } from "../../src/health/score-split.js";
+import { ScoreSplit, scoreSplit, type SplitCategory } from "../../src/health/score-split.js";
 import { FilePageHeader } from "../../src/files/file-page-header.js";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 import { drawerMetric, drawerSignals } from "./drawer-test-utils.js";
@@ -84,7 +84,7 @@ describe("HealthFileDrawer score split", () => {
     expect(screen.queryByRole("group", { name: "What the score lost" })).not.toBeInTheDocument();
   });
 
-  it("shows a part that lost nothing without a minus sign", () => {
+  it("shows a part that lost nothing as 0", () => {
     render(
       <HealthFileDrawer
         open
@@ -94,7 +94,7 @@ describe("HealthFileDrawer score split", () => {
       />,
     );
     const split = screen.getByRole("group", { name: "What the score lost" });
-    expect(split).toHaveTextContent("Change history0.00");
+    expect(split).toHaveTextContent("Change history0");
   });
 
   it("stays quiet about history when it is long enough", () => {
@@ -135,5 +135,20 @@ describe("FilePageHeader score split", () => {
     const split = screen.getByRole("group", { name: "What the score lost" });
     expect(split).toHaveTextContent("−1.70");
     expect(screen.getByText(/fewer than 5 commits/)).toBeInTheDocument();
+  });
+});
+
+describe("ScoreSplit values", () => {
+  it("prints a part that cost nothing as 0, with no minus", () => {
+    render(
+      <ScoreSplit
+        categories={[category("structural_complexity", 0.42), category("test_coverage", 0)]}
+      />,
+    );
+    const split = screen.getByRole("group", { name: "What the score lost" });
+    const values = Array.from(split.querySelectorAll("dl > div")).map(
+      (row) => row.querySelector("dd")?.textContent,
+    );
+    expect(values).toEqual(["−0.42", "0", "0"]);
   });
 });

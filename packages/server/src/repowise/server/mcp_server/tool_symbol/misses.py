@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 
@@ -387,8 +388,22 @@ async def _not_found_response(
     file_reply = await _bare_file_reply(ctx, repository, symbol_id, exclude_spec, t0)
     if file_reply is not None:
         return file_reply
+    file_part, name_part = _parse_symbol_id(symbol_id)
     async with get_session(ctx.session_factory) as session:
         suggestions = await _symbol_suggestions(session, repository.id, symbol_id, exclude_spec)
+        # The file's symbol list helps only when the path part names a file.
+        known_file = bool(name_part) and (
+            _bare_file_path(ctx, file_part, exclude_spec) is not None
+            or await session.scalar(
+                select(WikiSymbol.id)
+                .where(
+                    WikiSymbol.repository_id == repository.id,
+                    WikiSymbol.file_path == file_part,
+                )
+                .limit(1)
+            )
+            is not None
+        )
     if suggestions:
         return error_reply(
             "not_found",
@@ -406,15 +421,21 @@ async def _not_found_response(
                 ),
             },
         )
+    remedy = (
+        "List the file's symbols: "
+        + render_call("get_context", {"targets": [file_part], "include": ["symbols"]})
+        + "."
+        if known_file
+        else "symbol_id takes 'path/to/file.py::Name'. "
+        + render_call("search_codebase", {"query": name_part or symbol_id})
+        + " finds the path."
+    )
     return error_reply(
         "not_found",
         {
             "symbol_id": symbol_id,
-            "error": (
-                f"Symbol not found: {symbol_id!r}. Use get_context to list "
-                "available symbols in the file, then try again with the "
-                "exact symbol_id from that response."
-            ),
+            "error": f"Symbol not found: {symbol_id!r}.",
+            "remedy": remedy,
             "_meta": _build_meta(
                 timing_ms=_elapsed_ms(t0),
                 repository=repository,

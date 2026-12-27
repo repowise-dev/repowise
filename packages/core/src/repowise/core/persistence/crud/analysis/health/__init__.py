@@ -19,6 +19,7 @@ from .findings import (
     _insert_keeping_triage,  # noqa: F401
     gated_health_counts,
     get_deduction_by_path,
+    get_detected_findings,
     get_health_findings,
     health_finding_priorities,
     open_finding_count,
@@ -71,6 +72,7 @@ __all__ = [
     "clear_unanalysed_scores",
     "gated_health_counts",
     "get_deduction_by_path",
+    "get_detected_findings",
     "get_file_language_map",
     "get_headline_health",
     "get_health_findings",

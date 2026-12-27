@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, FileCode2, Network } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
 import type {
   ExternalSystemImportingFiles,
   ExternalSystemRelationshipGraph as RelationshipGraph,
@@ -60,23 +60,14 @@ export function PackageRelationshipGraph({
       </div>
 
       <div
-        className="rounded-lg border border-[var(--color-accent-primary)]/35 bg-[var(--color-accent-fill)] px-3 py-3"
         role="group"
         aria-label={`Focused external package ${packageLabel}`}
       >
-        <div className="flex items-center gap-2">
-          <Network className="h-4 w-4 text-[var(--color-accent-primary)]" />
-          <span className="min-w-0 break-words font-mono text-xs font-semibold text-[var(--color-text-primary)]">
-            {packageLabel}
-          </span>
-        </div>
-        <p className="mt-1 text-2xs text-[var(--color-text-tertiary)]">
-          External package focus · {matchDescription(graph)}
-        </p>
+        <p className="text-xs text-[var(--color-text-tertiary)]">{matchDescription(graph)}</p>
       </div>
 
       {graph.nodes.length ? (
-        <ul className="space-y-2 border-l border-[var(--color-border-default)] pl-3" aria-label="First-party areas">
+        <ul className="divide-y divide-[var(--color-table-divider)] border-y border-[var(--color-border-default)]" aria-label="First-party areas">
           {graph.nodes.map((node) => {
             const expanded = expandedAggregateKey === node.aggregate_key;
             return (
@@ -85,7 +76,7 @@ export function PackageRelationshipGraph({
                   type="button"
                   aria-expanded={expanded}
                   onClick={() => onToggleAggregate(expanded ? null : node.aggregate_key)}
-                  className="group flex w-full items-center gap-2 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3 py-2.5 text-left hover:border-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] motion-reduce:transition-none"
+                  className="flex w-full items-center gap-2 py-2.5 text-left hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block break-words text-xs font-medium text-[var(--color-text-primary)]">{node.label}</span>
@@ -93,11 +84,14 @@ export function PackageRelationshipGraph({
                       {node.importing_file_count} file{node.importing_file_count === 1 ? "" : "s"} · {node.import_edge_count} edge{node.import_edge_count === 1 ? "" : "s"}
                     </span>
                   </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)]" />
+                  <ChevronRight
+                    aria-hidden
+                    className={`h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] ${expanded ? "rotate-90" : ""}`}
+                  />
                 </button>
 
                 {expanded ? (
-                  <div className="ml-3 border-l border-[var(--color-border-default)] py-3 pl-3">
+                  <div className="pb-3 pl-4">
                     {filesLoading && !files ? (
                       <p className="text-xs text-[var(--color-text-tertiary)]" role="status">Loading importing files…</p>
                     ) : filesError ? (
@@ -110,7 +104,6 @@ export function PackageRelationshipGraph({
                         <ul className="space-y-2" aria-label={`Importing files in ${node.label}`}>
                           {files.items.map((file) => (
                             <li key={file.path} className="flex items-start gap-2 text-xs">
-                              <FileCode2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
                               <span className="min-w-0 flex-1 break-all font-mono text-[var(--color-text-secondary)]">
                                 {renderFileLink ? renderFileLink(file.path, file.path) : file.path}
                               </span>
@@ -152,7 +145,7 @@ export function PackageRelationshipGraph({
           })}
         </ul>
       ) : (
-        <div className="rounded-lg border border-dashed border-[var(--color-border-default)] px-4 py-5 text-center">
+        <div className="py-2">
           <p className="text-sm font-medium text-[var(--color-text-primary)]">No relationship evidence</p>
           <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">
             {graph.match_basis === "unresolved"
@@ -163,7 +156,7 @@ export function PackageRelationshipGraph({
       )}
 
       {(graph.truncated || graph.matched_external_nodes_truncated) ? (
-        <p className="rounded-md bg-[var(--color-bg-elevated)] px-3 py-2 text-xs text-[var(--color-text-secondary)]" role="status">
+        <p className="text-xs text-[var(--color-text-secondary)]" role="status">
           Showing {graph.aggregate_returned} of {graph.aggregate_total} areas and {graph.edge_returned} of {graph.edge_total} relationships. Limits: {graph.node_limit} areas and {graph.edge_limit} edges.
           {graph.matched_external_nodes_truncated ? ` Showing ${graph.matched_external_nodes.length} of ${graph.matched_external_nodes_total} matched external targets.` : ""}
           {graph.evidence_truncated ? ` Import evidence is partial because more than ${graph.evidence_target_limit} external targets matched.` : ""}

@@ -597,6 +597,10 @@ export interface PerformanceOpportunity {
   /** Whether this cause may lead the dashboard. False for a marker below the
    *  leading bar (lazy loads outside Django). Absent on an older store. */
   may_lead?: boolean;
+  /** A measured hotspot with no next step: no rule names its fix, so it is
+   *  read before acting, as Fix first's `investigate` items are. Present
+   *  only when true. */
+  investigate?: boolean;
   /** Why the opportunity can wait ("lower priority: ..."); null when its
    *  production loop is known to grow with the data. */
   lower_priority?: string | null;
@@ -835,8 +839,10 @@ export interface PerformanceOpportunityPage extends Paginated<PerformanceOpportu
   /** Counted inside the requested scope and filters on the REST queue, so a
    *  facet with no own selection sums to `total`. */
   facets: PerformanceFacets;
-  /** Causes per scope, unfiltered. Absent from a server that predates scopes. */
-  scopes?: Partial<Record<PerformanceScope, number>>;
+  /** Causes per scope, unfiltered. Absent from a server that predates scopes.
+   *  `investigate`: the measured hotspots with no next step that Fix first
+   *  lists, stored `investigate` and so not in `now`; only when some are. */
+  scopes?: Partial<Record<PerformanceScope | "investigate", number>>;
   /** The causes by area. Absent from a server that predates it. */
   areas?: PerformanceAreaFacet;
   /** What a language gate held back, by language. Empty or absent when nothing was. */
@@ -880,6 +886,12 @@ export interface PerformanceCauses {
   all: number;
   /** Every open cause per 10K lines a performance detector ran on. */
   per_10k_loc: number | null;
+  /**
+   * Default-queue causes to read before acting: measured hotspots with no
+   * next step, which Fix first labels `investigate`. Not in `now`. Absent
+   * when there are none, and on an agent surface or an older server.
+   */
+  investigate?: number;
 }
 
 export interface HealthOverviewSummary {
@@ -1416,10 +1428,16 @@ export type CoverageBasis = "measured" | "inferred" | "none" | "unavailable";
  * Which tier of the graph found a test. `call-graph` means a test's calls reach
  * the file, the stronger claim; `import-graph` means it only imports it;
  * `indirect-import` means it imports a file that imports it: a test-only
- * helper, a package entry file, or a longer import chain; `mocked-only` means
- * every test that reaches it replaces it with a double.
+ * helper or a package entry file; `name-match` means a test is named for it and
+ * nothing connects the two; `mocked-only` means every test that reaches it
+ * replaces it with a double.
  */
-export type ReachedVia = "call-graph" | "import-graph" | "indirect-import" | "mocked-only";
+export type ReachedVia =
+  | "call-graph"
+  | "import-graph"
+  | "indirect-import"
+  | "name-match"
+  | "mocked-only";
 
 /**
  * One file on the inferred basis. `reached` is the whole of what this basis
@@ -1438,6 +1456,11 @@ export interface ReachedFileRow {
    * test is owed, so it is never listed as unreached. Absent means owed.
    */
   not_applicable?: boolean;
+  /**
+   * Only a longer chain of imports leads from a test to the file, so it may or
+   * may not be tested: never listed as unreached. Absent means the graph answered.
+   */
+  cannot_tell?: boolean;
   health_score?: number | null;
   nloc?: number;
 }
@@ -1456,7 +1479,9 @@ export interface InferredTestMap {
   files_total: number;
   files_reached: number;
   files_not_reached: number;
-  /** Files that owe no test (see `ReachedFileRow.not_applicable`); counted in neither of the two above. */
+  /** Files the graph cannot answer for (see `ReachedFileRow.cannot_tell`); counted in neither of the two above. */
+  files_cannot_tell?: number;
+  /** Files that owe no test (see `ReachedFileRow.not_applicable`); counted in neither either. */
   files_not_applicable?: number;
   test_file_count: number;
   /**
@@ -1485,6 +1510,8 @@ export interface TestsReachingFile {
   total?: number;
   /** Whether `tests` is a trimmed slice of `total`. */
   truncated?: boolean;
+  /** See `ReachedFileRow.cannot_tell`. */
+  cannot_tell?: boolean;
 }
 
 export interface HealthCoverageResponse {
@@ -1631,7 +1658,7 @@ export interface ImpactEffortPoint {
   /** Health points. */
   recoverable_health: number;
   /** The tier of the file's first Fix-first item, when it holds one. */
-  tier?: "now" | "next" | "later" | null;
+  tier?: "now" | "next" | "later" | "investigate" | null;
   /** That item's place in the Fix-first list, from 1. */
   fix_rank?: number | null;
 }

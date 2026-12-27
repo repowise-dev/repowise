@@ -19,9 +19,7 @@ class StoreDrift:
     # An index on disk holding no vectors at all. Repairing that is a whole
     # reindex, which doctor does not start on a hosted embedder unasked.
     vector_store_empty: bool = False
-    # Vectors whose page id another repository's row holds in a shared store.
-    # Reported, never repaired: they are that collision, not orphans.
-    shared_vector: set[str] = field(default_factory=set)
+    decision_rekey_pending: bool = False
 
     def has_mismatches(self) -> bool:
         return bool(
@@ -29,6 +27,7 @@ class StoreDrift:
             or self.orphaned_fts
             or self.missing_from_vector
             or self.orphaned_vector
+            or self.decision_rekey_pending
         )
 
 
@@ -47,6 +46,8 @@ class CheckContext:
     state: dict = field(default_factory=dict)
     state_ok: bool = False
     stale_guidance: str = ""
+    # HEAD moved off the indexed commit; ``--repair`` runs an index-only update.
+    index_behind: bool = False
     drift: StoreDrift = field(default_factory=StoreDrift)
     coord_drift_color: str = "white"
     coord_drift_pct: str = "N/A"
@@ -56,9 +57,21 @@ class CheckContext:
     invalid_settings: list[str] = field(default_factory=list)
     # Retired config.yaml keys still in the file; ``--repair`` removes them.
     retired_settings: list[str] = field(default_factory=list)
-    # A LanceDB store an earlier version wrote, already converted and no longer
-    # read; ``--repair`` deletes it.
+    # A LanceDB store from before 0.63 that ``.repowise/vectors`` replaced;
+    # ``--repair`` deletes it.
     legacy_vector_dir: Path | None = None
+
+    def repairable(self) -> bool:
+        """Whether the checks found anything ``--repair`` acts on."""
+        return bool(
+            self.drift.has_mismatches()
+            or self.index_behind
+            or self.registration_wedged
+            or self.agents_need_refresh
+            or self.invalid_settings
+            or self.retired_settings
+            or self.legacy_vector_dir is not None
+        )
 
 
 async def open_store(repo_path: Path):

@@ -343,26 +343,70 @@ def build_fix_first(
 
 
 def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
-    """*ordered* with the measured hotspot that may lead first, when there is
-    one: of those, the one its run measured the largest self share in.
+    """*ordered* with the measured items that carry a next step lifted: the
+    largest leads, the rest follow it ahead of every static estimate.
 
     Founder rule (0.63, evidence D2): a function a leading run (an entry point,
     a load test or production; never unit tests or benchmarks) measured above
     the lead bar, carrying a next step a rule fired on, is the first thing to
     fix. A measured cost with a concrete step outranks every static estimate.
-    One item moves; every other measured item keeps its place by value.
+
+    Founder rule (F-L39-6, 2026-12-05): measured production share lifts the
+    function, so every other such hotspot follows the first by its share, not
+    by static value: ahead of each static item, and of a stepless measured
+    item only when its run measured it larger. Only a hotspot whose row acts
+    lifts (it carries the step): the run's verdict is the one unambiguous
+    reading. An ``investigate`` row does not; on the 297-row labelled corpus
+    half of them had no fix to make.
 
     Measured items with no step (they may not lead) of one value band and
     tier keep the places the order gave them, filled by the self share each
     one's run measured, largest first, so file churn never puts a 4% function
     above a 10% one. The band and tier order stays as :func:`order` set it.
 
-    Founder rule (decision a32439c7): with no measured hotspot that may lead,
-    a database loop cause a production statement row confirmed with its N+1
-    step leads, the largest share of its window's statement time first. A
-    share of statement time is no share of a profile's self time, so a
-    hotspot that may lead always goes first.
+    Founder rule (decision a32439c7): a database loop cause a production
+    statement row confirmed with its N+1 step leads when no hotspot may, and
+    otherwise lifts after every hotspot that may lead. A share of statement
+    time is no share of a profile's self time, so the two never interleave
+    and a window item never passes a profile's measured item.
     """
+    ordered = _stepless_by_share(ordered)
+    queue = [
+        ordered[i]
+        for i in sorted(
+            (i for i, u in enumerate(ordered) if _lifts(u)), key=lambda i: _lift_key(ordered[i], i)
+        )
+    ]
+    if not queue:
+        return ordered
+    out, queue = [queue[0]], queue[1:]
+    lifted = {id(u) for u in out + queue}
+    at = {id(u): i for i, u in enumerate(ordered)}
+    for p, u in enumerate(ordered):
+        # Each held item goes in as soon as nothing it may not pass stands
+        # between here and its own place; at its own place it always does.
+        ready = [c for c in queue if not _blocked(c, ordered[p : at[id(c)]])]
+        out += ready
+        queue = [c for c in queue if all(c is not r for r in ready)]
+        if id(u) not in lifted:
+            out.append(u)
+    return out + queue
+
+
+def _blocked(lifted: _Unit, between: list[_Unit]) -> bool:
+    """Whether *between* holds a stepless measured item *lifted* may not pass:
+    one its run measured at least as large (a window item passes none)."""
+    return any(
+        w.measured_share is not None
+        and not _lifts(w)
+        and (lifted.measured_share is None or w.measured_share >= lifted.measured_share)
+        for w in between
+    )
+
+
+def _stepless_by_share(ordered: list[_Unit]) -> list[_Unit]:
+    """*ordered* with each value band and tier's stepless measured items in
+    the places the order gave them, largest self share first."""
     stepless: dict[tuple[int, str], list[int]] = defaultdict(list)
     for i, u in enumerate(ordered):
         if u.measured_share is not None and not u.may_lead:
@@ -372,15 +416,18 @@ def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
         by_share = sorted((ordered[i] for i in slots), key=lambda u: -(u.measured_share or 0.0))
         for i, unit in zip(slots, by_share, strict=True):
             ordered[i] = unit
-    leads = [
-        (u.measured_share, -i)
-        for i, u in enumerate(ordered)
-        if u.measured_share is not None and u.may_lead
-    ] or [(u.window_share, -i) for i, u in enumerate(ordered) if u.window_share is not None]
-    if not leads:
-        return ordered
-    at = -max(leads)[1]
-    return [ordered[at], *ordered[:at], *ordered[at + 1 :]]
+    return ordered
+
+
+def _lifts(u: _Unit) -> bool:
+    """A measured hotspot with a next step, or a statement-confirmed cause."""
+    return (u.measured_share is not None and u.may_lead) or u.window_share is not None
+
+
+def _lift_key(u: _Unit, i: int) -> tuple[int, float, int]:
+    if u.measured_share is not None and u.may_lead:
+        return (0, -u.measured_share, i)
+    return (1, -(u.window_share or 0.0), i)
 
 
 def _refactor_units(

@@ -237,6 +237,51 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
     assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
 
 
+async def test_a_folder_without_git_lists_commits_only_and_has_no_health_check(client, tmp_path):
+    """A folder that is not a git repo is not a checkout, even though it exists."""
+    repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo" / ".git")
+    rid = repo["id"]
+
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+
+    resp = await client.post(
+        f"/api/repos/{rid}/blast-radius/health-check", json={"change_id": "working-tree"}
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "This server has no checkout to read the change from."
+
+
+async def test_a_failed_git_call_is_asked_again_on_the_next_request(client, tmp_path, monkeypatch):
+    """A git call that fails (a timeout, say) is not kept as "not a checkout":
+    the next request asks again and sees the checkout, which is then kept."""
+    from repowise.core import git_refs
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    checkout = str(tmp_path / "test-repo")
+    real = git_refs.toplevel
+    asked: list[str] = []
+
+    def flaky(path):
+        asked.append(path)
+        # The first call fails the way git_refs reports a failure: an empty answer.
+        return "" if len(asked) == 1 else real(path)
+
+    monkeypatch.setattr(git_refs, "toplevel", flaky)
+    url = f"/api/repos/{repo['id']}/blast-radius/changes"
+
+    first = (await client.get(url)).json()
+    assert first["working_tree_supported"] is False
+
+    second = (await client.get(url)).json()
+    assert second["working_tree_supported"] is True
+
+    await client.get(url)
+    assert asked.count(checkout) == 2  # the yes is kept; the failure was not
+
+
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
     _git_repo(tmp_path)
     repo = await create_test_repo(client, tmp_path)
@@ -632,3 +677,48 @@ async def test_a_page_reads_the_blast_radius_and_the_review_apart(client, tmp_pa
     assert reviews == ["branch:feat/x"]
 
     assert (await client.post(f"{url}/review", json={"change_id": "branch:nope"})).status_code == 404
+
+
+async def test_a_test_the_branch_deletes_is_not_one_to_run(client, session, tmp_path):
+    checkout = _git_repo(tmp_path)
+    _git(checkout, "checkout", "-q", "--", ".")
+    (checkout / "tests").mkdir()
+    for name in ("test_core.py", "test_old.py"):
+        (checkout / "tests" / name).write_text("import core\n", encoding="utf-8")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-q", "-m", "test: core")
+    _git(checkout, "checkout", "-q", "-b", "feat/drop")
+    _git(checkout, "rm", "-q", "tests/test_old.py")
+    (checkout / "core.py").write_text("x = 3\n", encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "feat: drop a test")
+    _git(checkout, "checkout", "-q", "main")
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    for path in ("core.py", "tests/test_core.py", "tests/test_old.py"):
+        is_test = path.startswith("tests/")
+        session.add(
+            GraphNode(id=path, repository_id=rid, node_id=path, node_type="file", is_test=is_test)
+        )
+        if is_test:
+            session.add(
+                GraphEdge(
+                    id=f"e-{path}",
+                    repository_id=rid,
+                    source_node_id=path,
+                    target_node_id="core.py",
+                    edge_type="imports",
+                )
+            )
+    await session.commit()
+
+    body = (
+        await client.post(
+            f"/api/repos/{rid}/blast-radius/change", json={"change_id": "branch:feat/drop"}
+        )
+    ).json()
+
+    impact = body["test_impact"]
+    assert [r["test_file"] for r in impact["recommendations"]] == ["tests/test_core.py"]
+    assert impact["recommendations_total"] == 1
+    assert "test_old" not in " ".join(body["test_commands"])
+    assert "test_core" in " ".join(body["test_commands"])

@@ -17,10 +17,14 @@ from __future__ import annotations
 import inspect
 import random
 from array import array
+from typing import Any
 
 import networkx as nx
+import structlog
 
 from . import _betweenness
+
+log = structlog.get_logger(__name__)
 
 # Two sources per chunk at k=500 on 8 workers. Unsummed results scale with the
 # nodes each source reaches, so small chunks bound what waits for the in-order
@@ -30,16 +34,13 @@ _CHUNKS_PER_WORKER = 32
 
 def _source_dependencies(sources: list[int]) -> list[tuple[array, array]]:
     """Each source's dependencies, unsummed, as ``(nodes, deltas)``; zeros left out."""
-    from networkx.algorithms.centrality.betweenness import (
-        _accumulate_basic,
-        _single_source_shortest_path_basic,
-    )
+    from networkx.algorithms.centrality.betweenness import _accumulate_basic
 
     g = _betweenness._WORKER_GRAPH
     assert g is not None, "worker pool initializer did not run"
     out: list[tuple[array, array]] = []
     for s in sources:
-        stack, preds, sigma, _ = _single_source_shortest_path_basic(g, s)
+        stack, preds, sigma = _betweenness._reachable_shortest_paths(g, s)
         # A fresh zero per reached node: 0.0 + delta is delta exactly, so this
         # is NetworkX's own accumulation, kept per source.
         own = dict.fromkeys(stack, 0.0)
@@ -66,13 +67,37 @@ def _sequential(g: nx.DiGraph, nodes: list, k: int, seed: int) -> dict[str, floa
     ordered = nx.DiGraph() if g.is_directed() else nx.Graph()
     ordered.add_nodes_from(nodes)
     ordered.add_edges_from(g.edges())
+    if 1 < k < len(nodes) and _rescale_supports_sampling():
+        sample = random.Random(seed).sample(nodes, k)
+        try:
+            raw = _betweenness._accumulate_sources(ordered, sample)
+            return _rescale_sampled(raw, len(nodes), g.is_directed(), sample)
+        except (ImportError, TypeError) as exc:
+            log.warning(
+                "sampled_betweenness_sequential_fallback",
+                reason="networkx_private_rescale_unavailable",
+                error_type=type(exc).__name__,
+            )
     return nx.betweenness_centrality(ordered, k=k, normalized=True, seed=seed)
 
 
 def _rescale_supports_sampling() -> bool:
+    try:
+        from networkx.algorithms.centrality.betweenness import _rescale
+    except ImportError:
+        return False
+    return "sampled_nodes" in inspect.signature(_rescale).parameters
+
+
+def _rescale_sampled(raw: dict[str, float], n: int, directed: bool, sample: list) -> dict[str, float]:
     from networkx.algorithms.centrality.betweenness import _rescale
 
-    return "sampled_nodes" in inspect.signature(_rescale).parameters
+    # NetworkX 3.5's _rescale requires an explicit k; 3.6 derives it from
+    # sampled_nodes and rejects the argument.
+    kwargs: dict[str, Any] = {"sampled_nodes": sample}
+    if "k" in inspect.signature(_rescale).parameters:
+        kwargs["k"] = len(sample)
+    return _rescale(raw, n, normalized=True, directed=directed, endpoints=False, **kwargs)
 
 
 def sampled_betweenness_centrality(
@@ -87,7 +112,8 @@ def sampled_betweenness_centrality(
 
     Equal to ``nx.betweenness_centrality`` over *g* re-inserted in sorted node
     order. Cheap graphs, NetworkX versions whose internals differ, and any pool
-    failure or stall take that sequential call directly.
+    failure or stall take the sequential path, retaining NetworkX's public
+    implementation when its private rescaling API is incompatible.
     """
     nodes, edges = _betweenness.int_graph(g)
     n = len(nodes)
@@ -118,9 +144,5 @@ def sampled_betweenness_centrality(
     if totals is None:
         return _sequential(g, nodes, k, seed)
 
-    from networkx.algorithms.centrality.betweenness import _rescale
-
     raw = dict(zip(nodes, totals, strict=True))
-    return _rescale(
-        raw, n, normalized=True, directed=g.is_directed(), endpoints=False, sampled_nodes=sample
-    )
+    return _rescale_sampled(raw, n, g.is_directed(), sample)

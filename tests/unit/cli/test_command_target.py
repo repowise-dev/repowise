@@ -367,3 +367,43 @@ def test_decision_json_skips_the_workspace_line(fake_workspace, chdir, capsys):
     assert picked == fake_workspace / "backend"
     out, err = capsys.readouterr()
     assert "reads one repo" not in out + err
+
+
+def test_narrow_from_a_folder_inside_an_indexed_repo_reads_its_index(tmp_path, chdir):
+    # An agent's shell often sits in a subfolder: the index is the repo's.
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".repowise").mkdir()
+    (repo / "src" / "pkg").mkdir(parents=True)
+    chdir(repo / "src" / "pkg")
+
+    picked, said = _said(resolve_command_target(no_workspace_flag=True))
+
+    assert picked == repo.resolve()
+    assert said.strip() == f"[single-repo] health reads the index at {repo.resolve()}"
+
+
+def test_narrow_keeps_a_nested_unindexed_repo_off_the_outer_index(tmp_path, chdir):
+    outer = tmp_path / "outer"
+    (outer / ".git").mkdir(parents=True)
+    (outer / ".repowise").mkdir()
+    inner = outer / "vendor" / "lib"
+    (inner / ".git").mkdir(parents=True)
+    chdir(inner)
+
+    picked, said = _said(resolve_command_target())
+
+    assert picked == inner.resolve() and said == ""
+
+
+def test_narrow_reads_an_indexed_subproject_of_a_checkout(tmp_path, chdir):
+    root = tmp_path / "mono"
+    (root / ".git").mkdir(parents=True)
+    pkg = root / "pkg"
+    (pkg / ".repowise").mkdir(parents=True)
+    (pkg / "src").mkdir()
+    chdir(pkg / "src")
+
+    picked, _ = _said(resolve_command_target(no_workspace_flag=True))
+
+    assert picked == pkg.resolve()

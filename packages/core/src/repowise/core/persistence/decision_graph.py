@@ -175,7 +175,10 @@ async def sync_decision_node_links(
     replace (delete + insert) is simplest and correct at realistic link counts.
     """
     await session.execute(
-        delete(DecisionNodeLink).where(DecisionNodeLink.decision_id == decision_id)
+        delete(DecisionNodeLink).where(
+            DecisionNodeLink.repository_id == repository_id,
+            DecisionNodeLink.decision_id == decision_id,
+        )
     )
     seen: set[tuple[str, str]] = set()
     for node_id in files or []:
@@ -292,6 +295,8 @@ async def get_governing_decisions(
     node_id: str,
 ) -> list[DecisionRecord]:
     """File/module → the decisions that govern it (reverse link traversal)."""
+    from .crud.host_authority import current_authority
+
     rows = (
         await session.execute(
             select(DecisionRecord)
@@ -302,6 +307,10 @@ async def get_governing_decisions(
             )
         )
     ).scalars()
+    if current_authority() is not None:
+        # The store's links predate the host's withdrawals; a withdrawal
+        # written to the store would have removed them (expected_node_links).
+        return [r for r in rows if not is_withdrawn(r.status)]
     return list(rows)
 
 

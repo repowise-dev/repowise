@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....code_origin import code_origin
+from ....ingestion.languages.families import calling_family
 from ....ingestion.languages.registry import REGISTRY
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
@@ -14,6 +15,7 @@ from ..constants import (
     _NON_CODE_LANGUAGES,
     _is_fixture_path,
 )
+from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import is_file_reachable
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
 from ..models import DeadCodeFindingData, DeadCodeKind
@@ -42,6 +44,16 @@ _GIT_AGE_RUNGS: tuple[tuple[int, float], ...] = ((364, 1.0), (179, 0.9), (89, 0.
 #: the deletion-ready threshold, still reported.
 UNPROVEN_FILE_CONFIDENCE = NO_GIT_SIGNAL_CONFIDENCE
 
+#: The ceiling for a C/C++ compilation unit no build file claims. Nothing ever
+#: includes a ``.c``/``.cpp``: the build compiles it, so an importer-less one says
+#: only that no build file the index reads (CMake, MSBuild, SCons, setuptools,
+#: an Unreal module) lists it. Low tier: a Makefile wildcard or a Bazel glob
+#: may still compile it. Deliberately under the default ``min_confidence``
+#: floor (``RISK_CAP_CONFIDENCE``): counted as hidden below the threshold and
+#: listed with ``min_confidence`` 0, since the guess is wrong for most builds
+#: the index cannot read.
+UNCLAIMED_COMPILATION_UNIT_CONFIDENCE = 0.3
+
 #: Languages where having no importer is weak evidence. Every language whose
 #: import support is not "full" (Elixir, Scala, F# and the regex-tier
 #: resolvers), plus three whose file edges miss common live shapes: PHP
@@ -57,25 +69,6 @@ _WEAK_RESOLVER_LANGUAGES: frozenset[str] = frozenset(
 #: (Elixir ``defmodule``, Ruby ``module``). A type's name is
 #: ``clamp_named_types``' question, asked after the passes.
 _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
-
-#: Languages that name each other's files: a C header in C++ or Objective-C,
-#: a TypeScript module in JavaScript or a component file, a Java class in
-#: Kotlin or Scala on the same JVM classpath.
-_LANGUAGE_FAMILY: dict[str, str] = {
-    "c": "cpp",
-    "objectivec": "cpp",
-    "kotlin": "java",
-    "scala": "java",
-    "javascript": "typescript",
-    "vue": "typescript",
-    "svelte": "typescript",
-    "astro": "typescript",
-}
-
-
-def _family(language: str | None) -> str | None:
-    return _LANGUAGE_FAMILY.get(language or "", language)
-
 
 class UnreachableFilePass:
     """Scores each file the shared reachability predicate cannot reach."""
@@ -157,7 +150,7 @@ class UnreachableFilePass:
         if not candidates or not self.ctx._source_map:
             return {}
         wanted = {path: self._names_of(path) for path, _ in candidates}
-        languages = {path: _family(data.get("language")) for path, data in candidates}
+        languages = {path: calling_family(data.get("language") or "") for path, data in candidates}
         writers = occurrence_files(
             self.ctx._source_map, set().union(*wanted.values()), self._code_identifiers
         )
@@ -168,7 +161,7 @@ class UnreachableFilePass:
                 for name in names
                 for writer in writers.get(name, ())
                 if writer not in wanted
-                and _family(self.graph.nodes[writer].get("language")) == languages[path]
+                and calling_family(self.graph.nodes[writer].get("language") or "") == languages[path]
                 and self._is_production(writer)
             )
             if found:
@@ -248,17 +241,34 @@ class UnreachableFilePass:
         mention = mention if unproven else None
         if weak_resolver or mention:
             confidence = UNPROVEN_FILE_CONFIDENCE
+        # A compilation unit reaching here is one no build file claims (a
+        # claimed one is rescued as build_listed).
+        compilation_unit = is_cpp_source_path(node)
+        if compilation_unit:
+            confidence = min(confidence, UNCLAIMED_COMPILATION_UNIT_CONFIDENCE)
 
         # A whole file is a review candidate, never deletion-ready: see
         # ``REVIEW_ONLY_KINDS``. Confidence still ranks it.
         safe = False
 
-        evidence = ["in_degree=0 (no files import this)"]
+        evidence = (
+            [
+                "No build file the index reads (CMake, MSBuild, SCons, setup.py, "
+                "an Unreal module) compiles this source file, and nothing includes "
+                "a compilation unit, so having no importer is weak evidence"
+            ]
+            if compilation_unit
+            else ["in_degree=0 (no files import this)"]
+        )
         if no_git_signal:
             evidence.append("No git history recorded for this file")
         elif commit_90d == 0:
             evidence.append("No commits in last 90 days")
-        if self.ctx._dynamic_import_files and confidence <= RISK_CAP_CONFIDENCE:
+        if (
+            self.ctx._dynamic_import_files
+            and confidence <= RISK_CAP_CONFIDENCE
+            and not compilation_unit
+        ):
             evidence.append("Package uses dynamic imports or runtime-resolved edges")
         risk_line = risk_evidence(risk_factors)
         if risk_line:
@@ -287,7 +297,11 @@ class UnreachableFilePass:
             symbol_name=None,
             symbol_kind=None,
             confidence=confidence,
-            reason="File has no importers (in_degree=0)",
+            reason=(
+                "No build file lists this source file"
+                if compilation_unit
+                else "File has no importers (in_degree=0)"
+            ),
             last_commit_at=last_commit if isinstance(last_commit, datetime) else None,
             commit_count_90d=commit_90d,
             lines=lines,

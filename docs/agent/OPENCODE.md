@@ -1,7 +1,7 @@
 # OpenCode Integration
 
-Repowise and OpenCode connect in **two independent directions**, and it is worth
-knowing which one you want before reading further. They share nothing but a name.
+This page connects OpenCode and Repowise. They connect in **two independent
+directions**, so pick the one you want first.
 
 | Direction | What it is | Where to read |
 |---|---|---|
@@ -26,17 +26,15 @@ That config path is the same on Windows, where OpenCode does not read
 
 OpenCode is at the **Good** tier: it gets the MCP tools and the config to reach
 them, but no hook-level interception and no transcript mining. See the
-[support matrix](INTEGRATIONS.md) for what that means in full.
+[support matrix](INTEGRATIONS.md).
 
-Two things worth knowing:
-
-- **Comments in the config are safe.** OpenCode accepts JSONC, and repowise does
-  not rewrite a config it cannot parse as strict JSON. If yours has comments,
-  `repowise agents add` leaves it alone and tells you to run
-  `repowise agents print-config opencode` and paste the entry yourself.
-- **`AGENTS.md` is shared with Codex and Hermes.** All three agents read the same
-  file, and all three manage the same marker-delimited section of it. Removing one
-  of them leaves the section in place while another is still wired, and says so.
+- **Comments in the config are safe.** repowise does not rewrite a config it
+  cannot parse as strict JSON. If yours has comments, `repowise agents add`
+  leaves it alone and tells you to run `repowise agents print-config opencode`
+  and paste the entry yourself.
+- **`AGENTS.md` is shared with Codex and Hermes.** All three manage the same
+  section of it. Removing one leaves the section in place while another is
+  still wired, and says so.
 
 Remove it with `repowise agents remove --target=opencode`, and check it with
 `repowise agents` or `repowise doctor`. To remove every agent at once, along
@@ -63,9 +61,8 @@ Verify the CLI is available:
 opencode --version
 ```
 
-Repowise detects OpenCode automatically: when `opencode` is in `PATH`,
-the interactive provider selection shows it as "available" and it can
-be used immediately.
+When `opencode` is on `PATH`, the interactive provider selection shows it as
+available.
 
 ## `opencode` Provider
 
@@ -89,10 +86,9 @@ subprocess working directory:
 cd /absolute/path/to/repo && opencode run --format json
 ```
 
-Repowise sends the combined system + user prompt on **stdin**, parses
-OpenCode's **JSONL** output (extracting text from `text` events and
-token usage from `step_finish` events), and treats `opencode/*` cost
-as `$0.00` because billing is handled by OpenCode's own subscription/auth.
+Repowise sends the prompt on stdin, reads the text and token usage from the
+JSONL output, and prices `opencode/*` at `$0.00`, since OpenCode's own
+subscription pays.
 
 ### Default model
 
@@ -123,18 +119,11 @@ handles reasoning internally through its own model/agent configuration.
 
 ## Security
 
-The provider enforces several safety measures:
-
-- Uses `asyncio.create_subprocess_exec` (no shell), so every argument
-  is passed as a distinct list element, so shell injection is impossible.
-- Model names are validated against a safe character set
-  (`[a-zA-Z0-9][a-zA-Z0-9._/\-]*`), rejecting shell metacharacters
-  before anything reaches the subprocess.
-- All paths are resolved with `Path.resolve()` before the repo is used as
-  the subprocess working directory.
-- At most 4 `opencode run` subprocesses run at once by default; set
+- The CLI runs without a shell, and model names are checked against
+  `[a-zA-Z0-9][a-zA-Z0-9._/\-]*` before they reach it.
+- At most 4 `opencode run` processes run at once by default. Set
   `REPOWISE_OPENCODE_CONCURRENCY` to change the limit (minimum 1).
-- A 600-second hard timeout with process kill prevents runaway calls.
+- A call still running after 600 seconds is killed.
 
 ## Comparison with Codex CLI
 

@@ -37,6 +37,19 @@ export function useSetupData(repoId: string | null) {
   return useSWR<SetupResponse>(repoId ? setupKey(repoId) : null, () => getRepoSetup(repoId!), QUIET);
 }
 
+/**
+ * Whether a model can answer questions in this repository: a key or a local
+ * model, or a signed-in agent CLI on a paid plan (the server's
+ * `configured_providers`, the same sources the Setup steps read). True until
+ * the answer arrives and when it cannot be read, so an invitation to ask is
+ * never withdrawn on a guess; Chat says what is missing if anything is.
+ */
+export function useCanAsk(repoId: string): boolean {
+  const { data } = useSetupData(repoId);
+  const ready = data?.model?.configured_providers;
+  return ready === undefined || ready.length > 0;
+}
+
 export function useOnboardingState(enabled = true) {
   return useSWR(enabled ? ONBOARDING_KEY : null, getOnboardingState, QUIET);
 }
@@ -83,13 +96,13 @@ function useAgentSeenAt(repoId: string, setup: SetupResponse | undefined) {
   return seen;
 }
 
-/** The rows for a repo, in the reader's locale. `evidenceConnected` feeds the
- *  performance evidence row; pages that do not show it leave it out. */
+/** The rows for a repo, in the reader's locale. `evidenceStatus` feeds the
+ *  running-system row; pages that do not show it leave it out. */
 export function useSetupView(
   repoId: string,
   repoName: string,
   setup: SetupResponse | undefined,
-  evidenceConnected: boolean | null = null,
+  evidenceStatus: string | null = null,
 ) {
   const format = useFormatter();
   const seen = useAgentSeenAt(repoId, setup);
@@ -101,16 +114,25 @@ export function useSetupView(
       now,
       relative: (iso) => format.relativeTime(new Date(iso), now),
       agentSeenAt: seen,
-      evidenceConnected,
+      evidenceStatus,
     });
-  }, [setup, repoName, format, seen, evidenceConnected]);
+  }, [setup, repoName, format, seen, evidenceStatus]);
+}
+
+/**
+ * The evidence status (`measured`, `no_runtime_data`, `stale`, ...); null
+ * while unread or unreadable.
+ */
+export function useEvidenceStatus(repoId: string): string | null {
+  const { data, error } = useSWR(["evidence-status", repoId], () => getEvidenceStatus(repoId), QUIET);
+  if (!data || error) return null;
+  return data.status;
 }
 
 /** Whether runtime evidence is stored; null while unread or unreadable. */
 export function useEvidenceConnected(repoId: string): boolean | null {
-  const { data, error } = useSWR(["evidence-status", repoId], () => getEvidenceStatus(repoId), QUIET);
-  if (!data || error) return null;
-  return data.status !== "no_runtime_data";
+  const status = useEvidenceStatus(repoId);
+  return status === null ? null : status !== "no_runtime_data";
 }
 
 // -- writes ------------------------------------------------------------------

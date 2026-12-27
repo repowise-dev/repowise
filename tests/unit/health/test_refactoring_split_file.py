@@ -175,6 +175,16 @@ def test_two_cohesive_clusters_split_into_two_files():
     assert s.impact_delta == 0.0
 
 
+def test_a_cobol_program_is_never_split():
+    """A program's paragraphs share one WORKING-STORAGE and run through
+    ``PERFORM ... THRU``, so none can live in another file."""
+    from repowise.core.analysis.health.refactoring.split_file import may_split
+
+    assert _detect(_two_cluster_graph("COCRDLIC.cbl"), "COCRDLIC.cbl", language="cobol") == []
+    assert not may_split("COCRDLIC.cbl", "cobol", 2000, 40)
+    assert may_split("big.py", "python", 2000, 40)
+
+
 def test_cohesive_big_file_is_suppressed_by_modularity_gate():
     # One big clique: every symbol calls every other — high cohesion, no clean
     # cut, low modularity → no suggestion (better no split than a bad one).

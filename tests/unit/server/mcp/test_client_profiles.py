@@ -47,6 +47,9 @@ async def _session(
     from repowise.server.mcp_server import _server, _state, _tool_selection, create_mcp_server, mcp
 
     monkeypatch.setattr(_tool_selection, "_is_workspace", lambda _path: workspace)
+    # An unindexed directory is sent only the no-index text; these tests read
+    # which tools a session is told about, so serve it as indexed.
+    monkeypatch.setattr(_server, "_has_index", lambda *_a, **_k: True)
     # The session runs the server lifespan, which records process state (the
     # embedder status among it) that later tests' payloads read: put it all back.
     for name, value in list(vars(_state).items()):

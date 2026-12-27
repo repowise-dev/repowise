@@ -11,6 +11,7 @@ looks it up.
 
 from __future__ import annotations
 
+import shutil
 import time
 from typing import Any
 
@@ -19,15 +20,24 @@ import click
 from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli.errors import reasoned_error
 from repowise.cli.exit_codes import EXIT_CODES_HELP
-from repowise.cli.helpers import console, get_head_commit, get_repowise_dir, resolve_repo_path
+from repowise.cli.helpers import (
+    console,
+    get_head_commit,
+    get_repowise_dir,
+    resolve_repo_path,
+    run_async,
+)
 from repowise.cli.ui import WARN
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
 from repowise.core.cache_seal import sweep_orphan_temps
+from repowise.core.fs_walk import NothingToIndexError
 from repowise.core.generation.folder_coverage import parse_folder_coverage
 from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
 from repowise.core.reasoning import REASONING_MODES
+from repowise.core.repo_config import remove_unused_repowise_dir
 from repowise.core.update_lock import (
+    describe_stuck_lock,
     init_in_progress,
     release_update_lock,
     try_acquire_update_lock,
@@ -124,6 +134,7 @@ def _run_workspace_init(opts: InitOptions, scan: Any) -> None:
         wiki_style=resolve_style(opts.wiki_style).name,
         language=opts.language_opt,
         run_mode=opts.run_mode,
+        asked_for_model=opts.asked_for_model,
     )
 
 
@@ -158,9 +169,12 @@ def _check_folder_coverage(
     "--embedder",
     "embedder_name",
     default=None,
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock"]),
+    type=click.Choice(
+        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "litellm", "mock"]
+    ),
     help=(
-        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | mock "
+        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | "
+        "litellm | mock "
         "(default: auto-detect)."
     ),
 )
@@ -182,9 +196,9 @@ def _check_folder_coverage(
     help=(
         "Start at once with every answer at its default. Skips the plan screen "
         "and every question after it: documentation is written by a model only "
-        "when a provider is configured (an API key in the environment or "
-        ".repowise/.env), else built from code; a logged-in Claude Code, Codex "
-        "or OpenCode is used only with --provider; the cost confirmation is "
+        "when one was chosen (--provider, --model, --prose or a configured "
+        "provider), else built from code; an API key or a logged-in Claude Code, "
+        "Codex or OpenCode it finds is named, not used; the cost confirmation is "
         "accepted; advanced options keep their defaults (standard run mode at "
         "any size, comprehensive style); Claude Code and VS Code config is "
         "written (Codex with --codex; other agents with repowise agents add); "
@@ -234,8 +248,10 @@ def _check_folder_coverage(
     help=(
         "Documentation written by a model (--prose, needs a key) or built from "
         "code (--no-prose). Only the subsystem (concept) pages differ; every other "
-        "page is built from code either way. Default: written by a model when a key "
-        "is available. --no-prose makes no model calls, whatever keys are set: it "
+        "page is built from code either way. Default: built from code, unless a "
+        "provider is chosen with --provider, on the plan screen or in the config. "
+        "An API key that is only found in the environment is named, not used. "
+        "--no-prose makes no model calls, whatever keys are set: it "
         "skips the written subsystem pages and model decision extraction from PRs, "
         "commit history and code comments. Run repowise generate later to add both. "
         "Use --mode fast for an index only, with no documentation."
@@ -316,8 +332,9 @@ def _check_folder_coverage(
         "(`hooks.search_digest`); re-reading an unchanged, unedited file comes "
         "back as a pointer to the earlier read (`hooks.read_reread`). One "
         "consent, and this flag decides all four without a prompt. Default: "
-        "on. Interactive runs ask; --yes and non-interactive runs install it "
-        "and print how to turn it off. A repo that opted out stays off, and "
+        "on. Interactive runs ask; --yes installs it and prints how to turn it "
+        "off; a run with no terminal installs nothing user-level unless this "
+        "flag or --yes is passed. A repo that opted out stays off, and "
         "--no-editor-setup installs nothing. In workspace mode the verdict "
         "applies to every selected repo."
     ),
@@ -350,7 +367,8 @@ def _check_folder_coverage(
         ".repowise/ is touched, and 'repowise agents print-config <agent>' prints the config "
         "to connect a client by hand. REPOWISE_SKIP_EDITOR_SETUP=1 does the "
         "same thing for CI and sandboxes, and wins: with it set, --editor-setup "
-        "does not turn setup back on."
+        "does not turn setup back on. A run with no terminal writes the "
+        "user-level half only with --yes."
     ),
 )
 @click.option(
@@ -518,8 +536,8 @@ def _check_folder_coverage(
         "and one short line per step anywhere else. 'json' writes one JSON event "
         "per line to stdout (stages, steps, warnings) and ends with a summary "
         "line: status, mode, restart_required, restart_hosts, spend, warnings, "
-        "files_written, next commands, long_running, first_prompt, mcp_tools "
-        "and connect. Human text goes "
+        "files_written, next commands, long_running, first_prompt, mcp_tools, "
+        "connect and onboarding. Human text goes "
         "to stderr."
     ),
 )
@@ -565,6 +583,9 @@ def _record_instruction_source(source: str | None) -> None:
 
 def _run_init(opts: InitOptions) -> None:
     """The whole init, one repo or a workspace; exits 2 when it finishes with gaps."""
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     start = time.monotonic()
     _record_instruction_source(opts.source)
     repo_path = resolve_repo_path(opts.path)
@@ -596,15 +617,41 @@ def _run_init(opts: InitOptions) -> None:
     if not opts.no_workspace:
         suggest_workspace(repo_path)
 
+    index_dir = get_repowise_dir(repo_path)
+    dir_created = not index_dir.exists()
+    try:
+        _run_locked(opts, repo_path, start)
+    except NothingToIndexError as exc:
+        # An index of nothing helps no one. A key typed into the picker stays.
+        if dir_created and not (index_dir / ".env").exists():
+            shutil.rmtree(index_dir, ignore_errors=True)
+        raise reasoned_error(
+            f"No source files to index in {repo_path} (.gitignore and excludes applied). "
+            "Run init in a code repository: repowise init <path>",
+            reason="no_source_files",
+        ) from exc
+    finally:
+        if dir_created:  # a run that was quit before it wrote anything
+            remove_unused_repowise_dir(repo_path)
+
+
+def _run_locked(opts: InitOptions, repo_path: Any, start: float) -> None:
+    """Index one repo while holding the init marker and the update lock."""
     with init_in_progress(repo_path):
         # HOLD BOTH LOCKS (#5512): the init marker alone is not mutual exclusion,
         # because `update` learns of it only in `_acquire_update_lock` — a run
         # that already holds the update lock keeps writing the same store. Taking
         # the update lock too is what makes the marker mean something.
-        if try_acquire_update_lock(repo_path, None) is not None:
-            raise click.ClickException(
-                "Another `repowise update` is already running on this repo. "
-                "Run `repowise init` again when it finishes."
+        owner = try_acquire_update_lock(repo_path, None)
+        if owner is not None:
+            # Retrying cannot help while the owner lives, so say who it is and,
+            # once it has held the lock too long, how to clear it.
+            stuck = describe_stuck_lock(owner)
+            raise reasoned_error(
+                f"Another `repowise update` (pid {owner.get('pid')}) is already running "
+                "on this repo. Run `repowise init` again when it finishes."
+                + (f" {stuck}" if stuck else ""),
+                reason="update_running",
             )
         try:
             if not opts.dry_run:
@@ -615,10 +662,19 @@ def _run_init(opts: InitOptions) -> None:
 
 
 def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
+
+    if not opts.dry_run:
+        try:
+            run_async(recover_pending_decision_vectors(repo_path))
+        except DecisionVectorRecoveryError as exc:
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return
-    if get_head_commit(repo_path) is None:
+    run.indexed_commit = get_head_commit(repo_path)
+    if run.indexed_commit is None:
         # Taken before indexing reads the files, so an edit during the run is
         # detected by the next update rather than recorded as indexed.
         from repowise.core.ingestion.content_baseline import snapshot
@@ -629,16 +685,14 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
             include_submodules=opts.include_submodules,
         )
     index_repository(run)
-    # Before anything is written for an agent: an index of nothing helps no one.
-    if not opts.resume and not getattr(run.result, "file_count", 0):
-        raise reasoned_error(
-            f"No source files to index in {repo_path} (.gitignore and excludes applied). "
-            "Run init in a code repository: repowise init <path>",
-            reason="no_source_files",
-        )
     # Each one is an analysis step the pipeline skipped on an error.
     if run.run_warnings:
+        from repowise.cli.platform import telemetry
+
+        from ._exit import warning_kinds
+
         run.gaps.append(f"{len(run.run_warnings):,} warning(s) while indexing (see above)")
+        telemetry.add_command_outcome(warning_kinds=warning_kinds(run.run_warnings))
     if get_head_commit(repo_path) is None:
         # Said, not a gap: the code index is complete, only history is missing.
         note = (

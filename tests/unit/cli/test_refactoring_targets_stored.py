@@ -240,3 +240,26 @@ def test_one_plan_prints_as_a_prompt_or_its_recipe(repo, monkeypatch):
     missing = CliRunner().invoke(health_command, [str(repo), "--plan", "nope", "--no-workspace"])
     assert missing.exit_code != 0
     assert "--refactoring-targets" in missing.output
+
+
+def test_an_unreadable_store_is_one_line_naming_the_repair(repo, monkeypatch):
+    # A store that cannot answer (locked, damaged, a table reconcile could not
+    # restore) used to end in a raw SQLAlchemy traceback (#3284).
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.server.services.refactoring_health import RefactoringHealthService
+
+    run_async(_store(repo))
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise OperationalError("SELECT", {}, Exception("no such table: health_file_metrics"))
+
+    monkeypatch.setattr(RefactoringHealthService, "summary", broken)
+    result = CliRunner().invoke(
+        health_command, [str(repo), "--refactoring-targets", "--no-workspace"]
+    )
+
+    assert result.exit_code == 1
+    assert "no such table: health_file_metrics" in result.output
+    assert "repowise update" in result.output
+    assert "SELECT" not in result.output

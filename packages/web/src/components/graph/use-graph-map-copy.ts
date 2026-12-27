@@ -27,14 +27,10 @@ export function useGraphMapCopy(): GraphMapCopy {
         communityFallback,
         loading: t("loading"),
         loadingHint: t("loadingHint"),
+        empty: t("empty"),
+        emptyHint: t("emptyHint"),
         toolbar: {
-          trace: t("toolbar.trace"),
-          traceTitle: t("toolbar.traceTitle"),
-          traceTitleFlowsOnly: t("toolbar.traceTitleFlowsOnly"),
-          traceAriaPathOpen: t("toolbar.traceAriaPathOpen"),
-          traceAriaFlowsOpen: t("toolbar.traceAriaFlowsOpen"),
           findPath: t("toolbar.findPath"),
-          executionFlows: t("toolbar.executionFlows"),
           searchPlaceholder: t("toolbar.searchPlaceholder"),
           searchLabel: t("toolbar.searchLabel"),
           clearSearch: t("toolbar.clearSearch"),
@@ -133,13 +129,11 @@ export function useGraphMapCopy(): GraphMapCopy {
         showing: (shown, total) =>
           t.rich("truncation.showing", { shown: () => shown, total: () => total }),
         slowerHint: t("truncation.slowerHint"),
-        seeAllGrouped: t("truncation.seeAllGrouped"),
         loadMore: (count: string) => t("truncation.loadMore", { count }),
       },
       scope: {
         label: t("scope.label"),
         scopes: {
-          communities: { label: t("scope.communities"), hint: t("scope.communitiesHint") },
           files: { label: t("scope.files"), hint: t("scope.filesHint") },
           tree: { label: t("scope.tree"), hint: t("scope.treeHint") },
         },

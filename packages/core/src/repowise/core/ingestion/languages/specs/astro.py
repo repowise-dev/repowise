@@ -30,5 +30,6 @@ SPEC = LanguageSpec(
     builtin_calls=_TS.builtin_calls,
     builtin_parents=_TS.builtin_parents,
     builtin_types=_TS.builtin_types,
+    builtin_methods=_TS.builtin_methods,
     color_hex="#BC52EE",
 )

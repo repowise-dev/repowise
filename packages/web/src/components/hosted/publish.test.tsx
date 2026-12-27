@@ -46,9 +46,9 @@ describe("PublishPanel", () => {
     mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
     render(<PublishPanel repoId="r1" />);
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
-    expect(screen.getByText(/Sign in first: run/).textContent).toContain(
-      "Sign in first: run repowise login in a terminal.",
-    );
+    expect(screen.getByText("Sign in to publish")).toBeTruthy();
+    expect(screen.getByText("repowise login")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
     expect(screen.getByText(/Only what's pushed to GitHub is published/)).toBeTruthy();
   });
 
@@ -83,7 +83,7 @@ describe("PublishPanel", () => {
     mocks.publishRepo.mockResolvedValue({
       outcome: "needs_app",
       message: "Install the GitHub app first:",
-      url: "https://github.com/apps/repowise-app/installations/new",
+      url: "https://github.com/apps/repowise-dev/installations/new",
       details: [],
       open_url: null,
       repo: "o/n",
@@ -94,7 +94,7 @@ describe("PublishPanel", () => {
     expect(await screen.findByText("Install the GitHub app first:")).toBeTruthy();
     expect(
       screen.getByRole("link", {
-        name: "https://github.com/apps/repowise-app/installations/new",
+        name: "https://github.com/apps/repowise-dev/installations/new",
       }),
     ).toBeTruthy();
   });

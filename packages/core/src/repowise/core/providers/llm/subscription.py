@@ -228,22 +228,44 @@ def _plan_billed_cli() -> FreeRoute | None:
     return None
 
 
+def _keyed_providers(repo_path: str | Path | None) -> list[str]:
+    """Providers a key or local model is set for, in auto-detection order; no agent CLI."""
+    from repowise.core.providers.llm.resolve import credentialed_providers
+
+    return [
+        name
+        for name in credentialed_providers(Path(repo_path) if repo_path else None)
+        if name in PROVIDER_SPECS and not PROVIDER_SPECS[name].agent and name != "mock"
+    ]
+
+
 def keyed_model_source(repo_path: str | Path | None) -> tuple[str, str] | None:
     """``(provider id, source line)`` for the first provider a key or local model is set for.
 
     Agent CLIs are left out: their sign-in is :func:`detect_free_route`'s, and
     it costs a subprocess.
     """
-    from repowise.core.providers.llm.resolve import credentialed_providers
-
-    for name in credentialed_providers(Path(repo_path) if repo_path else None):
-        spec = PROVIDER_SPECS.get(name)
-        if spec is None or spec.agent or name == "mock":
-            continue
+    for name in _keyed_providers(repo_path):
+        spec = PROVIDER_SPECS[name]
         if spec.local:
             return name, f"Uses {spec.label.removesuffix(' (Local)')} on this machine"
         return name, f"Uses your {spec.label} key"
     return None
+
+
+def ready_model_providers(repo_path: str | Path | None, *, cached: bool = False) -> list[str]:
+    """Providers that could write here with nothing left to set up, by id.
+
+    The same sources the setup steps read (:func:`keyed_model_source`, then
+    :func:`detect_free_route`), so the Setup page's "ready on this machine"
+    and ``repowise next`` agree: an agent CLI counts only when it is signed in
+    on a paid plan, never for being keyless or merely installed.
+    """
+    keyed = _keyed_providers(repo_path)
+    if keyed:
+        return keyed
+    route = detect_free_route(repo_path, cached=cached)
+    return [route.provider] if route is not None else []
 
 
 def route_minutes(route: FreeRoute | None, model_calls: int) -> FreeRoute | None:

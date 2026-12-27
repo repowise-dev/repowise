@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, run_async
 
 
@@ -42,8 +43,9 @@ def _load_persisted_coverage_map(repo_path: object, *, borrowed: bool = False) -
 
 
 def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
-    """The stored Fix-first head and the items' stored counts, or ``None``
-    when the store cannot answer.
+    """The head of the stored Fix-first queue (its due items, never the
+    backlog) and the items' stored counts, or ``None`` when the store cannot
+    answer.
 
     Best-effort like the coverage read: a missing repo row or an older store
     leaves the report without the section; the report itself still prints.
@@ -53,11 +55,11 @@ def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
     from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 
     async def _do() -> Any:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
-            queue = await load_fix_first(session, repo_id, limit=limit)
+            queue = await load_fix_first(session, repo_id, limit=limit, part="queue")
             counts = await unit_counts(session, repo_id, "items", shown=len(queue.items))
             return queue, counts
 
@@ -211,8 +213,14 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
 
     ``(report, hotspot paths, language by path)``, where the report carries the
     stored metrics and open findings and the KPIs computed over them as the
-    indexer computes its snapshot. ``None`` when no store or no analysis opens;
-    a store an older repowise wrote raises ``StaleIndexError`` from the session.
+    indexer computes its snapshot. ``None`` when no store opens; a store an
+    older repowise wrote raises ``StaleIndexError`` from the session.
+
+    An index with no metric rows is read two ways. When it holds no file health
+    scores (a repository of docs and config), the answer is an empty report, as
+    ``--recompute`` gives: the indexer writes nothing for a pass that scored
+    nothing. When it does hold such files, the analysis is missing, which is an
+    error that names the command that stores it.
 
     Not ``crud.get_health_summary``: that is the API's summary (open-finding
     counts, perf coverage) and carries no hotspot, production or worst-test
@@ -220,11 +228,9 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     snapshot stores. The rows are read once and serve both the KPIs and the
     defect-accuracy line.
     """
-    import click
-    from sqlalchemy.exc import SQLAlchemyError
-
     from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.ranking import deduction_by_path
+    from repowise.core.analysis.health.scope import scores_language
     from repowise.core.analysis.health.scoring import compute_kpis
     from repowise.core.persistence.crud import (
         get_file_language_map,
@@ -234,13 +240,22 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     )
 
     async def _do() -> tuple[Any, set[str], dict[str, str]] | None:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
             metrics = await get_health_metrics(session, repo_id)
             if not metrics:
-                return None
+                languages = await get_file_language_map(session, repo_id)
+                if any(scores_language(lang) for lang in languages.values()):
+                    raise reasoned_error(
+                        "This index holds no health analysis. Run `repowise health "
+                        "--recompute` to analyze the working tree; a table run also "
+                        "stores the result for later reads.",
+                        reason="no_health_analysis",
+                    )
+                empty = compute_kpis([], set(), deductions={})
+                return SimpleNamespace(metrics=[], findings=[], kpis=empty), set(), languages
             # Every row the scores counted, withheld types included.
             findings = await get_health_findings(session, repo_id, include_withheld=True)
             hotspots = await get_hotspot_file_paths(session, repo_id)
@@ -248,11 +263,31 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
         kpis = compute_kpis(metrics, hotspots, deductions=deduction_by_path(findings))
         return SimpleNamespace(metrics=metrics, findings=findings, kpis=kpis), hotspots, languages
 
+    return _read_store(_do())
+
+
+def _read_store(read: Any) -> Any:
+    """``run_async(read)``, with a store that cannot answer as one line naming the repair.
+
+    Locked or missing a table: not the same answer as "nothing stored", and a
+    raw SQLAlchemy traceback says neither what failed nor what to run. A damaged
+    file goes on to the root group, which names the way out.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.damaged_index import damaged_index
+
     try:
-        return run_async(_do())
+        return run_async(read)
     except SQLAlchemyError as exc:
-        # Locked or damaged: not the same answer as "nothing stored".
-        raise click.ClickException(f"Could not read the stored health analysis: {exc}") from exc
+        if damaged_index(exc):
+            raise
+        cause = getattr(exc, "orig", None) or type(exc).__name__
+        raise reasoned_error(
+            f"Could not read the stored health analysis ({cause}). Run `repowise update` "
+            "to repair the index, or pass --recompute to analyze without it.",
+            reason="store_unreadable",
+        ) from exc
 
 
 def _load_recommendations(
@@ -276,7 +311,7 @@ def _load_recommendations(
     )
 
     async def _do() -> list[dict[str, Any]]:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return []
             session, repo_id = opened
@@ -315,18 +350,13 @@ def _persist_health(repo_path: object, *, report: object) -> None:
     returns; the CLI does not crash.
     """
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.analysis.health.trends import snapshot_fields
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
         get_session,
     )
-    from repowise.core.persistence.crud import (
-        get_repository_by_path,
-        save_health_findings,
-        save_health_metrics,
-        save_health_snapshot,
-    )
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline.persist import save_scores_and_findings
     from repowise.core.workspace.update import get_head_commit
 
     async def _do() -> None:
@@ -342,26 +372,15 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                     "before persisting health updates.[/yellow]"
                 )
                 return
-            repo_id = repo.id
-
-            await save_health_metrics(
+            saved = await save_scores_and_findings(
                 session,
-                repo_id,
-                list(getattr(report, "metrics", []) or []),
+                repo.id,
+                report,
                 analyzed_commit=get_head_commit(repo_path),
+                repo_path=repo_path,
             )
-            findings = list(getattr(report, "findings", []) or [])
-            if findings:
-                await save_health_findings(session, repo_id, findings)
-
-            kpis = getattr(report, "kpis", {}) or {}
-            metrics = getattr(report, "metrics", []) or []
-            try:
-                fields = snapshot_fields(kpis, metrics, findings)
-                if fields is not None:
-                    await save_health_snapshot(session, repo_id, **fields)
-            except Exception as exc:
-                console.print(f"[yellow]Snapshot write skipped: {exc}[/yellow]")
+            if not saved:
+                console.print("[yellow]No file was scored, so stored results stay.[/yellow]")
 
             await session.commit()
 

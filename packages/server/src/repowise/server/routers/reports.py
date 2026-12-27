@@ -121,7 +121,13 @@ async def get_first_look_prompt(
         if block is None:
             raise HTTPException(status_code=404, detail="No section with that key in the report")
         report = replace(report, sections=(block,))
-    text = render_report_prompt(report, flavor=flavor, repo_name=repo.name, statuses=_statuses(living))
+    text = render_report_prompt(
+        report,
+        flavor=flavor,
+        repo_name=repo.name,
+        statuses=_statuses(living),
+        standing=section is not None,
+    )
     return AgentPromptResponse(flavor=flavor, text=text)
 
 

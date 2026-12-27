@@ -1,5 +1,9 @@
 "use client";
 
+/** Ink with a quiet underline: the drift page's links, and buttons that read as one. */
+export const QUIET_LINK =
+  "rounded text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-4 transition-colors hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+
 /**
  * A real anchor the host router takes over on a plain left click only, so a
  * middle click or a modifier still opens a new tab.

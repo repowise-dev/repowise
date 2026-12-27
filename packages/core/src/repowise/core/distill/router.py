@@ -96,6 +96,56 @@ _CD_PREFIX_RE = re.compile(
 )
 
 
+# Text whose separators do not separate: quoted strings, `find ... \;`, a line
+# continuation. A Windows path may end in `\"`, so there both readings of the
+# quote are tried. A comment only loses its quotes, which need not be balanced.
+_COMMENT = r"(?<!\S)#[^\n]*"
+_ESCAPED = r"(?<=\s)\\;|\\(?:\r?\n|['\"])"
+_INERT_RES = tuple(
+    re.compile(rf"(?P<comment>{_COMMENT})|'[^']*'|{double_quoted}|{_ESCAPED}")
+    for double_quoted in (r'"(?:\\[\s\S]|[^"\\])*"', r'"[^"]*"')
+)
+# A lone `&` backgrounds a command (in cmd.exe it runs the next one); `2>&1`,
+# `&>` and `|&` are redirections.
+_SEPARATOR_RE = re.compile(r"&&|\|\||;|\n|(?<![<>|&])&(?![>&])")
+# Commands that print nothing of their own. Bare `export` and `set` list
+# variables, and `cd -` names the folder.
+_SILENT_RE = re.compile(
+    r"^(?:cd(?=\s|$)(?!\s+-$)|(?:unset|sleep|true|false|exit|:)(?=\s|$)"
+    r"|(?:export|set)\s+(?!-p\b)\S|\w+=\S*$"
+    r"|(?:source|\.)\s+\S*activate\S*$)"
+)
+# A command line handed to another shell: its separators sit inside quotes.
+_NESTED_SHELL_RE = re.compile(
+    r"\b\w*sh(?:\.exe)?\"?\s+-|\bcmd(?:\.exe)?\"?\s+/[ck]\b"
+    r"|\b(?:powershell|pwsh|ssh|wsl|eval)\b",
+    re.IGNORECASE,
+)
+
+
+def runs_several_commands(command: str) -> bool:
+    """True when more than one part of *command* may have printed the output.
+
+    Errs towards True (a loop, a here-document): the cost is a longer output,
+    where a wrong False can hide what the other command printed.
+    """
+    text = command.strip()
+    if _NESTED_SHELL_RE.search(text):
+        return _printing_parts(re.sub("[\"']", " ", text)) > 1
+    text = text.replace('^"', '"')  # how a quote is rendered for cmd.exe
+    return any(_printing_parts(inert.sub(_blank, text)) > 1 for inert in _INERT_RES)
+
+
+def _blank(match: re.Match[str]) -> str:
+    comment = match.group("comment")
+    return re.sub("[\"']", "", comment) if comment else "_"
+
+
+def _printing_parts(text: str) -> int:
+    parts = (part.strip(" \t\r(){}") for part in _SEPARATOR_RE.split(text))
+    return sum(1 for part in parts if part and not _SILENT_RE.match(part))
+
+
 def _by_command(command: str, candidates: list[OutputFilter]) -> OutputFilter | None:
     normalized = normalize_command(command) if command else ""
     while normalized:

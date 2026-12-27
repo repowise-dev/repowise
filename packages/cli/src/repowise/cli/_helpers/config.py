@@ -206,7 +206,9 @@ def save_config(
     ensure_repowise_dir(repo_path)
 
     # Round-trip: preserve any existing keys (e.g. exclude_patterns set via CLI).
-    existing = record_index_selection(load_config_for_write(repo_path), repo_path, provider, model)
+    loaded = load_config_for_write(repo_path)
+    stored_before = loaded.get("provider")
+    existing = record_index_selection(loaded, repo_path, provider, model)
     existing["embedder"] = embedder
     if embedding_model:
         existing["embedding_model"] = embedding_model
@@ -224,9 +226,25 @@ def save_config(
 
     save_repo_config(repo_path, existing)
     _trust_configured_base_url(repo_path, existing, provider)
+    if existing.get("provider") and existing.get("provider") != stored_before:
+        from repowise.cli.platform.telemetry import record_provider_configured
+
+        record_provider_configured(str(existing["provider"]), "init")
 
     if save_key:
         _persist_provider_key(repo_path, provider)
+
+
+def save_model_choice(repo_path: Path, provider: str, model: str) -> None:
+    """Record the model a run is about to write with, so ``init --resume`` keeps it.
+
+    :func:`save_config` records it too, but only once the run has finished.
+    """
+    from repowise.core.providers.llm.resolve import record_index_selection
+    from repowise.core.repo_config import save_repo_config
+
+    config = load_config_for_write(repo_path)
+    save_repo_config(repo_path, record_index_selection(config, repo_path, provider, model))
 
 
 def _trust_configured_base_url(repo_path: Path, config: dict[str, Any], provider: str) -> None:
@@ -237,22 +255,10 @@ def _trust_configured_base_url(repo_path: Path, config: dict[str, Any], provider
     with it in place is that confirmation. An invalid URL is left unconfirmed,
     and resolution reports it.
     """
-    from repowise.core.providers.llm.registry import PROVIDER_API_KEY_ENVS
-    from repowise.core.providers.llm.resolve import (
-        is_checkout_value,
-        resolve_api_key,
-        trust_base_url,
-        validate_base_url,
-    )
+    from repowise.core.providers.llm.resolve import trust_base_url, validate_base_url
 
     section = config.get(provider)
     if not isinstance(section, dict):
-        return
-    key, _source = resolve_api_key(provider, repo_path)
-    if not key or is_checkout_value(repo_path, PROVIDER_API_KEY_ENVS.get(provider, ()), key):
-        # No key from outside the checkout went there this run, so running
-        # init confirmed nothing. A cloned repo's own key must not earn its
-        # URL the user's exported one next time.
         return
     try:
         url = validate_base_url(section.get("base_url"))

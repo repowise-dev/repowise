@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { DocsReader } from "../../src/docs/docs-reader.js";
+import { DocsReader, dropRemovedDiagramLinks } from "../../src/docs/docs-reader.js";
 import type { DocPage } from "@repowise-dev/types/docs";
 
 /** Citations open the cited lines: at the forge when there is one, else the file view. */
@@ -75,5 +75,60 @@ describe("DocsReader whole-file citations", () => {
     ]);
     renderReader(p, [{ ...p, id: "file_page:cli/run.py", page_type: "file_page", target_path: "cli/run.py" }]);
     expect(screen.getByRole("button", { name: "cli/run.py" })).toBeTruthy();
+  });
+});
+
+describe("DocsReader source count", () => {
+  it("counts files, not the spans cited in them", () => {
+    renderReader(
+      page([
+        { path: "cli/run.py", kind: "step", start_line: 1, end_line: 4 },
+        { path: "cli/run.py", kind: "step", start_line: 9, end_line: 12 },
+        { path: "cli/args.py", kind: "step", start_line: 3, end_line: 5 },
+      ]),
+    );
+    expect(screen.getByText("Built from 2 source files")).toBeTruthy();
+  });
+});
+
+describe("DocsReader names of pages", () => {
+  const link = (anchor: string, target: string, kind = "page") => ({ anchor, target_page_id: target, kind });
+  const base = {
+    ...page([]),
+    content: "Full walkthrough: **How `app init` works**. Also **How app sync works**, **`run.py`** and `UI`.",
+    metadata: {
+      wiki_links: [
+        link("How app init works", "flow_page:init"),
+        link("How app sync works", "flow_page:sync"),
+        link("run.py", "file_page:cli/run.py", "file"),
+        link("UI", "module_page:ui"),
+      ],
+      backlinks: [
+        { source_page_id: "flow_page:sync", source_title: "Sync", source_page_type: "flow_page", anchor: "CLI" },
+      ],
+    },
+  } as unknown as DocPage;
+  const other = (id: string, freshness: string) =>
+    ({ ...page([]), id, page_type: "flow_page", target_path: id, freshness_status: freshness }) as DocPage;
+
+  it("links a bold page name, and leaves a removed page as text", () => {
+    renderReader(base, [base, other("flow_page:init", "fresh"), other("flow_page:sync", "tombstone")]);
+    const hrefs = screen.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(hrefs).toContainEqual(["How app init works", "?page=flow_page:init"]);
+    expect(hrefs.some(([, href]) => href?.includes("flow_page:sync"))).toBe(false);
+  });
+
+  it("drops a diagram's link to a removed page and keeps the others", () => {
+    const keep = '  click S1 "?page=module_page%3Aapi" "Open the API page"\n';
+    const drop = '  click S2 "?page=module_page%3Asrc%2Fbilling" "Open the Billing page"\n';
+    const chart = "flowchart LR\n  S1 --> S2\n";
+    expect(dropRemovedDiagramLinks(chart + keep + drop, new Set(["module_page:src/billing"]))).toBe(chart + keep);
+  });
+
+  it("does not mix names with code references", () => {
+    const { container } = renderReader(base, [base]);
+    // One link inside the other is not valid HTML and opens the outer one.
+    expect(container.querySelector("a a")).toBeNull();
+    expect(screen.getByText("UI").closest("a")).toBeNull();
   });
 });

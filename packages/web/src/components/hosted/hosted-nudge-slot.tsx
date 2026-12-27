@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { HostedNudge } from "@repowise-dev/ui/shared/hosted-nudge";
+import { HostedNudge, type HostedNudgeProps } from "@repowise-dev/ui/shared/hosted-nudge";
 import { config } from "@/lib/config";
 import { NUDGES, hostedLink, pickNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
@@ -17,16 +17,23 @@ interface Props {
   text?: string;
   /** Replaces the "Publish it free" step; `null` shows none. */
   action?: ReactNode;
+  tone?: HostedNudgeProps["tone"];
   className?: string;
 }
 
-export function HostedNudgeSlot({ candidates, repoId, text, action, className }: Props) {
+/** The one tip whose moment applies here, or none (`pickNudge`, read after mount). */
+export function useNudgeId(
+  candidates: readonly (NudgeId | false | null | undefined)[],
+): NudgeId | null {
   const { identity } = useHostedIdentity();
   // Off until read after mount, so SSR and the first client render agree.
   const [tipsShown, setTipsShown] = useState(false);
   useEffect(() => setTipsShown(!config.getHostedTipsHidden()), []);
+  return pickNudge(candidates, identity, tipsShown);
+}
 
-  const id = pickNudge(candidates, identity, tipsShown);
+export function HostedNudgeSlot({ candidates, repoId, text, action, tone, className }: Props) {
+  const id = useNudgeId(candidates);
   if (!id) return null;
   const nudge: Nudge = NUDGES[id];
 
@@ -35,6 +42,7 @@ export function HostedNudgeSlot({ candidates, repoId, text, action, className }:
       id={id}
       text={text ?? nudge.text}
       href={nudge.href ?? hostedLink(nudge.surface, nudge.moment)}
+      tone={tone}
       className={className}
       action={
         action !== undefined ? (

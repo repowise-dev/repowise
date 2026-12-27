@@ -23,11 +23,16 @@ def resolve_repo_path(path: str | None) -> Path:
     return Path(path).resolve()
 
 
-def find_repowise_repo_root(start: Path | None = None) -> Path | None:
+def find_repowise_repo_root(
+    start: Path | None = None, *, within_checkout: bool = False
+) -> Path | None:
     """Walk upward from *start* looking for a repo with ``.repowise``.
 
     Stops at home, and never takes the user config dir for an index
-    (:func:`repowise.core.repo_config.has_repo_index`).
+    (:func:`repowise.core.repo_config.has_repo_index`). *within_checkout*
+    also stops at the root of the checkout *start* is in, the first folder up
+    holding ``.git``: a repository with no index of its own never reads the
+    index of a repository around it.
     """
     from repowise.core.repo_config import has_repo_index
 
@@ -38,6 +43,8 @@ def find_repowise_repo_root(start: Path | None = None) -> Path | None:
             return None
         if has_repo_index(candidate):
             return candidate
+        if within_checkout and (candidate / ".git").exists():
+            return None
     return None
 
 
@@ -127,8 +134,26 @@ def refuse_user_config_root(repo_path: Path) -> None:
         )
 
 
+def require_index(repo_path: Path) -> Path:
+    """The indexed root *repo_path* is in, or a refusal, for a command that only reads.
+
+    Instead of :func:`ensure_repowise_dir`: a folder made for a command that then
+    finds nothing makes the repository look indexed to the next one.
+    """
+    from repowise.cli.errors import no_index_error
+    from repowise.core.persistence.database import has_db_store
+
+    root = find_repowise_repo_root(repo_path, within_checkout=True) or repo_path
+    if not has_db_store(root):
+        raise no_index_error(repo_path)
+    return root
+
+
 def ensure_repowise_dir(repo_path: Path) -> Path:
-    """Create the ``.repowise/`` directory if it does not exist and return it."""
-    d = get_repowise_dir(repo_path)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Create the ``.repowise/`` directory if it does not exist and return it.
+
+    For a command that writes an index or settings; a reader uses :func:`require_index`.
+    """
+    from repowise.core.repo_config import create_repowise_dir
+
+    return create_repowise_dir(repo_path)

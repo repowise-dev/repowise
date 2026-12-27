@@ -23,12 +23,13 @@ from repowise.cli.commands._report_ingest import (
     refuse_partial,
     report_stored_partial,
     report_unmapped,
+    say_no_index,
 )
 from repowise.cli.commands.coverage_check_cmd import coverage_check
 from repowise.cli.commands.coverage_suggest_gates_cmd import coverage_suggest_gates
+from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import (
     console,
-    ensure_repowise_dir,
     get_db_url_for_repo,
     reconcile_schema_best_effort,
     resolve_command_target,
@@ -75,6 +76,17 @@ INGEST_OUTCOMES = frozenset(
     }
 )
 _STORED = frozenset({"ingested", "partial"})
+#: The ``failure_reason`` (see ``repowise.cli.errors``) each outcome that stored
+#: nothing ends the run with.
+_FAILURE_REASONS = {
+    "no_report": "no_report",
+    "no_index": "no_index",
+    "mostly_unmapped": "mostly_unmapped",
+    "misaligned": "report_misaligned",
+    "unreadable": "unreadable_file",
+    "unmapped": "nothing_matched",
+    "strict_unmapped": "strict_unmapped",
+}
 
 
 def _record_ingest_outcome(outcome: str, files_matched: int | None = None) -> None:
@@ -182,7 +194,6 @@ def coverage_add(
     configure_cli_logging(verbose=verbose)
 
     repo_path = _resolve_coverage_repo(repo)
-    ensure_repowise_dir(repo_path)
 
     from repowise.core.analysis.health.coverage import (
         EMPTY_COVERAGE_REPORT_NOTE,
@@ -221,7 +232,7 @@ def coverage_add(
                 "  [cyan]repowise coverage add path/to/report[/cyan]"
             )
             _record_ingest_outcome("no_report")
-            raise click.exceptions.Exit(1)
+            raise failed_exit("no_report")
         console.print(
             f"Discovered {len(report_paths)} report(s): "
             + ", ".join(p.name for p in report_paths[:5])
@@ -234,16 +245,14 @@ def coverage_add(
             get_session,
         )
         from repowise.core.persistence.crud import save_coverage_files, save_test_coverage
-        url = get_db_url_for_repo(repo_path)
         from repowise.core.persistence.database import has_db_store
 
         # A configured database counts as existing (see has_db_store); only the
         # repo-local default must already be on disk, so none is created here.
         if not has_db_store(repo_path):
-            console.print(
-                "[yellow]No index yet. Run `repowise init` once before adding coverage.[/yellow]"
-            )
+            say_no_index("coverage")
             return "no_index", None
+        url = get_db_url_for_repo(repo_path)
         # An index from an older repowise lacks newer columns; back-fill them.
         await reconcile_schema_best_effort(url)
         engine = create_engine(url)
@@ -437,10 +446,14 @@ def coverage_add(
     outcome, files_matched = run_async(_do())
     _record_ingest_outcome(outcome, files_matched)
     if outcome not in _STORED:
-        raise click.exceptions.Exit(1)
+        raise failed_exit(_FAILURE_REASONS[outcome])
     from repowise.cli.commands.augment_cmd.coverage_reingest import sync_repo_hook
+    from repowise.cli.commands.next_cmd import next_pointer, pointer_line
 
     sync_repo_hook(repo_path, console)
+    line = pointer_line(next_pointer(repo_path))
+    if line:
+        console.print(line)
 
 
 def _discover_context_reports(repo_path: Path) -> list[Path]:
@@ -673,7 +686,7 @@ def coverage_export(report: str | None, repo: str | None, output: str) -> None:
             f"[cyan]{PER_TEST_COVERAGE_COMMAND}[/cyan], then "
             "[cyan]repowise coverage export .coverage[/cyan]."
         )
-        raise click.exceptions.Exit(1)
+        raise failed_exit("no_per_test_map")
     data = dump_per_test_map(tmap)
     Path(output).write_bytes(data)
     console.print(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from repowise.core.analysis.security.patterns import RULE_KINDS
 from repowise.core.settings.areas._common import factory
 from repowise.core.settings.model import Setting
 
@@ -82,12 +83,36 @@ SETTINGS: tuple[Setting, ...] = (
         on_invalid="error",
     ),
     _s(
+        "security.ignore_kinds",
+        "list",
+        [],
+        "Built-in finding kinds that security check lists as suppressed and never fails on.",
+        choices=tuple(sorted(RULE_KINDS)),
+        on_invalid="error",
+    ),
+    _s(
         "changes.outcome_fix_days",
         "int",
         30,
         "Days after a change in which fix commits to its files are counted.",
         minimum=1,
         maximum=365,
+    ),
+    _s(
+        "changes.summaries",
+        "bool",
+        True,
+        "With a configured model, summarise the newest 50 changes in plain words, in the "
+        "background after an update or on first view, and write the `changes brief` prose on "
+        "first request; each is written once. Off sends nothing.",
+    ),
+    _e(
+        "REPOWISE_CHANGE_SUMMARIES_BACKGROUND",
+        "bool",
+        True,
+        "Start change summaries in a detached process after an index; 0 never starts one.",
+        env_false=frozenset({"0"}),
+        internal=True,
     ),
     _e(
         "REPOWISE_COMMIT_HEALTH_BACKGROUND",
@@ -144,5 +169,35 @@ SETTINGS: tuple[Setting, ...] = (
         None,
         "GitLab access token (api scope) that posts the CI summary as a merge-request note.",
         secret=True,
+    ),
+    _e(
+        "REPOWISE_AZURE_TOKEN",
+        "str",
+        None,
+        "Azure DevOps personal access token (Code, read and write) that posts the CI summary "
+        "as a pull-request thread. Unset, the pipeline's System.AccessToken is used.",
+        secret=True,
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_TOKEN",
+        "str",
+        None,
+        "Bitbucket access token (pull requests, read and write) that posts the CI summary as "
+        "a pull-request comment on Bitbucket Cloud or Data Center.",
+        secret=True,
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_USER",
+        "str",
+        None,
+        "Account the Bitbucket token belongs to (its email for a Cloud API token), sent with "
+        "Basic auth. Unset, the token is sent as a Bearer token, as access tokens need.",
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_PR_URL",
+        "str",
+        None,
+        "Web address of the Bitbucket pull request the CI summary comment goes to, outside "
+        "Bitbucket Pipelines. Unset, Jenkins' CHANGE_URL is read.",
     ),
 )

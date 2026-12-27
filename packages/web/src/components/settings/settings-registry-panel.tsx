@@ -56,6 +56,7 @@ function useSettingsRegistryLabels(areas: string[]): Partial<SettingsRegistryLab
     saveFailed: t("saveFailed"),
     unset: t("unset"),
     none: t("none"),
+    empty: t("empty"),
     listPlaceholder: t("listPlaceholder"),
     // An area added to the registry before its translation shows its name.
     areaTitles: Object.fromEntries(

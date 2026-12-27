@@ -556,6 +556,7 @@ def test_editor_file_ids_match_the_agent_targets():
 
 
 def test_event_kinds_and_defaults_match():
+    from repowise.core.events.diff import REGRESSION_BANDS
     from repowise.core.events.model import KINDS
     from repowise.core.events.store import _KEYS, EventSettings
 
@@ -565,6 +566,9 @@ def test_event_kinds_and_defaults_match():
     assert get("events.retention_days").default == base.retention_days
     assert get("events.compact_after_days").default == base.compact_after_days
     assert get("events.sinks").default == list(base.sinks)
+    band = get("events.health_regression_band")
+    assert band.default == base.health_regression_band
+    assert band.choices == REGRESSION_BANDS[::-1]
     tops = {s.key.split(".")[1] for s in settings_in("events")}
     assert tops == set(_KEYS)
 

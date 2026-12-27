@@ -196,7 +196,6 @@ POINTER_LIKE_MEMBERS = frozenset({
     "and_then", "transform", "or_else",
 })
 
-
 def unwrap_pointer_like(raw: str) -> str | None:
     """The type ``raw``'s ``operator->`` yields, or None if it forwards nowhere.
 
@@ -311,12 +310,6 @@ def kotlin_extension_receiver(header: str, name: str) -> tuple[str, str | None] 
     declared = {p.split(":")[0].split()[-1] for p in params if p.strip()}
     nullable = "?" if written.endswith("?") else ""
     return bare + nullable, None if bare in declared else bare
-
-
-def is_csharp_extension(signature: str | None) -> bool:
-    """Is the first parameter in *signature* a C# ``this`` one? An array receiver counts."""
-    _, opened, params = (signature or "").partition("(")
-    return bool(opened) and re.match(r"\s*this\s", params) is not None
 
 
 def csharp_extension_receiver(signature: str) -> str | None:

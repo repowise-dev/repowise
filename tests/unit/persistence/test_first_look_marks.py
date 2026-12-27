@@ -257,10 +257,48 @@ async def test_an_item_no_store_holds_keeps_its_answer_under_its_id(async_sessio
         "id": cycle.id, "status": "acknowledged", "store": "item",
         "reason": "generated pair", "until": None,
     }
-    assert (await get_action_states(async_session, rid))[cycle.id].state == "dismissed"
+    assert (await get_action_states(async_session, rid))[cycle.answer_key].state == "dismissed"
     # A changed item (new facts) is open again.
     moved = dataclasses.replace(cycle, fingerprint="other")
     assert await _status(async_session, rid, moved) == ("open", None)
+
+
+async def _unscoped_snooze(session, rid: str, item: Item) -> str:
+    """Snooze *item* under the id a report before scoped ids showed; that id."""
+    from repowise.core.persistence.crud.analysis.actions import set_action_state
+
+    old = item_id(item.section, item.rule, item.locations[0].path, ",".join(
+        loc.path for loc in item.locations
+    ))
+    await set_action_state(
+        session, rid, old, state="snoozed", fingerprint=item.fingerprint,
+        until=datetime.now(UTC) + timedelta(days=3),
+    )
+    await session.commit()
+    return old
+
+
+async def test_ids_are_scoped_to_the_repository_and_an_unscoped_answer_holds(
+    async_session,
+) -> None:
+    from repowise.core.report.first_look.context import repository_scope
+    from repowise.core.report.first_look.model import scoped_item_id
+
+    rid, report = await _report(async_session)
+    cycle = _one(report, "hygiene", "import_cycle")
+    scope = await repository_scope(async_session, rid, None)
+    old = await _unscoped_snooze(async_session, rid, cycle)
+    # The id is scoped; the key is the unscoped id older reports showed.
+    assert cycle.key == old and cycle.id == scoped_item_id(old, scope) != old
+    # An answer kept under the unscoped id is the item's.
+    assert (await _status(async_session, rid, cycle))[0] == "snoozed"
+    # The unscoped id still finds the item, and the answer stays under the key.
+    out = await mark_item(async_session, rid, old, "done")
+    await async_session.commit()
+    assert out["id"] == cycle.id
+    states = await get_action_states(async_session, rid)
+    assert states[old].state == "done" and cycle.id not in states
+    assert await _status(async_session, rid, cycle) == ("done", None)
 
 
 async def test_a_finding_snooze_is_the_items_own_until_the_next_answer(async_session) -> None:
@@ -277,7 +315,7 @@ async def test_a_finding_snooze_is_the_items_own_until_the_next_answer(async_ses
     assert (await _status(async_session, rid, cause))[0] == "snoozed"
     await mark_item(async_session, rid, cause.id, "done")
     await async_session.commit()
-    assert cause.id not in await get_action_states(async_session, rid)
+    assert cause.answer_key not in await get_action_states(async_session, rid)
     assert (await _status(async_session, rid, cause))[0] == "done"
 
 
@@ -397,3 +435,62 @@ async def test_a_writer_without_a_reason_keeps_it_for_the_same_status_only(async
     assert (await get_action_states(async_session, rid))["act_1"].note == "later"
     await set_action_state(async_session, rid, "act_1", state="done")
     assert (await get_action_states(async_session, rid))["act_1"].note is None
+
+
+async def test_a_schema_1_report_reads_with_scoped_ids(async_session) -> None:
+    from repowise.core.report.first_look.model import scoped_item_id
+
+    _, report = await _report(async_session)
+    doc = report.to_json()
+    old = {i["id"]: f"fl_{n:012x}" for n, i in enumerate(
+        i for s in doc["sections"] for i in s["items"]
+    )}
+    doc["schema_version"] = doc["stamp"]["schema_version"] = 1
+    for section in doc["sections"]:
+        for item in section["items"]:
+            item["id"] = old[item["id"]]
+    doc["top"] = [old[t] for t in doc["top"]]
+    doc["prose"] = {"items": {old[k]: "kept" for k in list(old)[:1]}}
+
+    read = FirstLookReport.from_json(doc)
+    name = report.repo["name"]
+    assert [i.id for i in read.items()] == [scoped_item_id(o, name) for o in old.values()]
+    assert list(read.top) == [scoped_item_id(old[t], name) for t in report.top]
+    assert read.prose["items"] == {scoped_item_id(next(iter(old.values())), name): "kept"}
+    assert read.stamp.schema_version == 2
+    # The index's scope now wins over the name an older document holds.
+    renamed = FirstLookReport.from_json(doc, "renamed")
+    assert renamed.items()[0].id == scoped_item_id(next(iter(old.values())), "renamed")
+    assert renamed.items()[0].key == next(iter(old.values()))
+    # A newer document read under another scope (a remote added since) is
+    # scoped again from its keys, "Do these first" and prose with it.
+    again = FirstLookReport.from_json(renamed.to_json(), "github.com/acme/shop")
+    assert [i.id for i in again.items()] == [
+        scoped_item_id(o, "github.com/acme/shop") for o in old.values()
+    ]
+    assert set(again.top) <= {i.id for i in again.items()}
+    assert set(again.prose["items"]) <= {i.id for i in again.items()}
+
+
+async def test_the_scope_is_the_remote_else_the_name() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.first_look.context import repository_scope
+
+    class _Session:
+        def __init__(self, repo):
+            self.repo = repo
+
+        async def get(self, _model, _id):
+            return self.repo
+
+    def repo(url: str, name: str = "backend") -> _Session:
+        return _Session(SimpleNamespace(url=url, name=name))
+
+    # Two checkouts named alike are two scopes; a clone URL and a web URL are one.
+    a = await repository_scope(repo("https://github.com/acme/backend.git"), "r", None)
+    b = await repository_scope(repo("git@github.com:other/backend.git"), "r", None)
+    assert a == "github.com/acme/backend" and b == "github.com/other/backend"
+    moved = await repository_scope(repo("https://github.com/Acme/backend", "renamed"), "r", None)
+    assert moved == a
+    assert await repository_scope(repo(""), "r", None) == "backend"

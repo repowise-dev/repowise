@@ -23,18 +23,20 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.damaged_index import damaged_index
 from repowise.server.mcp_server import _code_drift, _state
+from repowise.server.mcp_server._tool_loading import ToolImportError
 
 logger = logging.getLogger(__name__)
 
-# Ceiling on how long a tool call waits for the deferred `import lancedb` (the
-# one-time LanceDB store conversion) to finish. The import is seconds, not
-# minutes; the bound exists only so a pathological environment degrades to a slow answer rather than a stuck one.
-_WARMUP_TIMEOUT_S = 60.0
-
-# _get_repo raises LookupError with these two message shapes; matching on the
-# message keeps _helpers.py free of any import back-reference to this module.
+# _get_repo raises LookupError with these message shapes, and a workspace
+# member's store with no row for its repository says "No repository ...";
+# matching on the message keeps _helpers.py free of any import back-reference
+# to this module. Any other LookupError (a KeyError or IndexError inside a
+# tool) is a bug, not an unknown repo, and is shaped as one.
 _NOT_INDEXED_MARKER = "No repositories found"
+_NO_REPOSITORY_ROW_PREFIX = "No repository "
+_UNKNOWN_REPO_PREFIX = "Repository not found"
 
 # SQLite's wording when the ORM selects a column or table the store does not
 # have. Matched on the message rather than on an exception class so this module
@@ -71,6 +73,14 @@ def _shape_not_indexed() -> dict[str, Any]:
     }
 
 
+def _no_index_in_the_shell() -> dict[str, Any]:
+    """:func:`_shape_not_indexed` for a person at a terminal."""
+    return {
+        "error": "This repository has no repowise index yet.",
+        "remedy": "Run `repowise init` in the repo root. With --no-prose it needs no API key.",
+    }
+
+
 def _shape_store_unavailable(exc: Exception) -> dict[str, Any]:
     """Success-shaped response for an index store that would not open at start."""
     return {
@@ -90,11 +100,16 @@ def _shape_store_unavailable(exc: Exception) -> dict[str, Any]:
 
 def _shape_unknown_repo(exc: Exception) -> dict[str, Any]:
     """Success-shaped response for an unknown repo alias/path/id."""
+    from repowise.server.mcp_server._tool_selection import tool_listed
+
+    omit = "the 'repo' argument to use the default repository."
     return {
         "error": str(exc),
+        # A single-repo server never lists list_repos.
         "remedy": (
-            "Call list_repos to see the valid repo aliases, or omit the "
-            "'repo' argument to use the default repository."
+            f"Call list_repos to see the valid repo aliases, or omit {omit}"
+            if tool_listed("list_repos")
+            else f"Omit {omit}"
         ),
     }
 
@@ -119,7 +134,7 @@ def _is_stale_index_error(exc: Exception) -> bool:
     return any(marker in _driver_message(exc) for marker in _STALE_INDEX_MARKERS)
 
 
-def _shape_stale_index(exc: Exception) -> dict[str, Any]:
+def _shape_stale_index(exc: Exception, long_running: bool = True) -> dict[str, Any]:
     """Success-shaped response for a store whose schema predates this repowise.
 
     ``init_db`` back-fills *additive* drift on every read path, so reaching
@@ -138,14 +153,24 @@ def _shape_stale_index(exc: Exception) -> dict[str, Any]:
     answer for either cause, because it tells the caller to stop using the tool
     for the whole session when the store is very likely repairable.
     """
+    # The driver's own message: SQLAlchemy appends the whole compiled statement
+    # and its parameters, which is pages of SQL nobody can act on, and which
+    # carries the caller's own question back to them.
+    error = (
+        "This repository's repowise index predates the installed "
+        f"repowise: {_driver_message(exc).splitlines()[0].strip()}"
+    )
+    if not long_running:
+        return {
+            "error": error,
+            "remedy": (
+                "Run the command once more, since each read repairs what it can. If it says "
+                "this again, run `repowise update`, or `repowise init --force` if update "
+                "reports the same error."
+            ),
+        }
     return {
-        # The driver's own message: SQLAlchemy appends the whole compiled
-        # statement and its parameters, which is pages of SQL an agent cannot
-        # act on — and which carries the caller's own question back to them.
-        "error": (
-            "This repository's repowise index predates the installed "
-            f"repowise: {_driver_message(exc).splitlines()[0].strip()}"
-        ),
+        "error": error,
         "remedy": (
             "Retry this call once: the schema repair runs on every read and "
             "makes progress each time, so a partial repair can finish on the "
@@ -215,41 +240,61 @@ def _shape_broken_install(exc: Exception) -> dict[str, Any]:
     }
 
 
-def _shape_internal_error(tool: str, exc: Exception) -> dict[str, Any]:
+def _shape_internal_error(tool: str, exc: Exception, long_running: bool) -> dict[str, Any]:
     """Success-shaped response for an unexpected internal failure."""
+    if damage := damaged_index(exc):
+        return {
+            "error": damage[0],
+            "remedy": f"Fixing it is the user's step: tell them once. {damage[1]}",
+            "guidance": (
+                "A call that reads the damaged part fails the same way until then: answer "
+                "that question with your own file-reading and searching tools."
+            ),
+        }
+    # The driver's own words: SQLAlchemy appends the statement and its parameters.
+    cause = getattr(exc, "orig", None) or exc
     return {
-        "error": f"{tool} hit an internal error: {type(exc).__name__}: {exc}",
+        "error": f"{tool} hit an internal error: {type(exc).__name__}: {cause}",
         "guidance": (
             "Retry this call once. If it fails again, stop using this tool "
             "for the rest of the session and mention the error to the user "
             "— the other repowise tools are unaffected."
-        ),
+        )
+        if long_running
+        else "Run the command once more. If it fails again, `repowise doctor` checks the index.",
     }
 
 
 def _exception_reason(exc: Exception) -> str:
     """The coarse telemetry reason for a shielded exception: a fixed slug."""
     if isinstance(exc, LookupError):
-        return "no_index" if _NOT_INDEXED_MARKER in str(exc) else "not_found"
+        if _NOT_INDEXED_MARKER in str(exc) or str(exc).startswith(_NO_REPOSITORY_ROW_PREFIX):
+            return "no_index"
+        if str(exc).startswith(_UNKNOWN_REPO_PREFIX):
+            return "not_found"
     # Workspace mode raises ValueError("Unknown repo '<alias>'. Available:
     # [...]") from the registry — same expected condition, different type.
     if isinstance(exc, ValueError) and str(exc).startswith("Unknown repo"):
         return "not_found"
     if _is_stale_index_error(exc):
         return "index_behind"
-    if is_stale_server_error(exc, rescan=False):
+    if isinstance(exc, ToolImportError) or is_stale_server_error(exc, rescan=False):
         return "server_stale"
     return "internal"
 
 
 _SHAPES: dict[str, Callable[[str, Exception, bool], dict[str, Any]]] = {
-    "no_index": lambda tool, exc, long_running: _shape_not_indexed(),
-    "not_found": lambda tool, exc, long_running: _shape_unknown_repo(exc),
-    "index_behind": lambda tool, exc, long_running: _shape_stale_index(exc),
-    "server_stale": lambda tool, exc, long_running: (
-        _shape_stale_server(exc) if long_running else _shape_broken_install(exc)
+    "no_index": lambda tool, exc, long_running: (
+        _shape_not_indexed() if long_running else _no_index_in_the_shell()
     ),
-    "internal": lambda tool, exc, long_running: _shape_internal_error(tool, exc),
+    "not_found": lambda tool, exc, long_running: _shape_unknown_repo(exc),
+    "index_behind": lambda tool, exc, long_running: _shape_stale_index(exc, long_running),
+    "server_stale": lambda tool, exc, long_running: (
+        _shape_stale_server(exc)
+        if long_running and not isinstance(exc, ToolImportError)
+        else _shape_broken_install(exc)
+    ),
+    "internal": _shape_internal_error,
 }
 
 
@@ -266,36 +311,6 @@ def _shape_exception(tool: str, exc: Exception, *, long_running: bool = True) ->
     return _SHAPES[reason](tool, exc, long_running)
 
 
-async def _await_import_warmup(tool: str) -> None:
-    """Hold a tool call until the deferred ``import lancedb`` has finished.
-
-    It runs only when a served repo's LanceDB store still needs converting
-    (see ``_server._warm_store_converter``); otherwise the event is set at
-    once. That import runs on a worker thread so the loop keeps answering while it
-    proceeds. But an import on a worker thread holds Python's import locks, and
-    every tool body lazily imports something: when the two overlap they block
-    each other and the *event loop itself* stops making progress. Nothing
-    recovers from that state, because the pending ``asyncio.wait_for`` bounds
-    that would otherwise cap the call need the loop in order to fire. The
-    observed symptom is the first tool call of a session never returning.
-
-    Waiting here, before any handler body runs, keeps the main thread out of
-    the import machinery for the duration, which is what breaks the cycle.
-    """
-    ready = _state._converter_import_ready
-    if ready is None or ready.is_set():
-        return
-    try:
-        await asyncio.wait_for(ready.wait(), timeout=_WARMUP_TIMEOUT_S)
-    except TimeoutError:
-        logger.warning(
-            "mcp tool %s proceeding after waiting %.0fs for the lancedb import; "
-            "vector search may be unavailable for this call",
-            tool,
-            _WARMUP_TIMEOUT_S,
-        )
-
-
 def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap an async MCP tool so no exception escapes to FastMCP.
 
@@ -309,8 +324,14 @@ def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        from repowise.server.mcp_server._argument_shapes import rejected_reply
+
+        # Arguments that failed validation never reach the tool body: the
+        # reply says which argument takes what (see _RepowiseMCP.call_tool).
+        rejected = rejected_reply()
+        if rejected is not None:
+            return rejected
         try:
-            await _await_import_warmup(tool)
             return await fn(*args, **kwargs)
         except Exception as exc:
             logger.warning("mcp tool %s shielded exception: %s", tool, exc, exc_info=True)

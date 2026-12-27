@@ -9,16 +9,18 @@ write through the area's own writer.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import click
 from rich.markup import escape
 from rich.table import Table
 
-from repowise.cli.helpers import console
+from repowise.cli.helpers import console, warn
 from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 from repowise.core.settings import AREAS, Resolved, Setting, Source
+from repowise.core.settings.plugins import is_plugin_secret, set_secret_command
 from repowise.core.settings.views import (
     APPLIES,
     change_report,
@@ -38,7 +40,8 @@ def config_group() -> None:
 
     `list` shows every setting with its value and where it came from,
     `explain <key>` says what one does, `set <key> <value>` changes it and
-    prints the undo command, `reset <key>` goes back to the default.
+    prints the undo command, `reset <key>` goes back to the default, and
+    `set-secret <VAR>` saves a plugin or provider secret in .repowise/.env.
     """
     from repowise.core.registry.plugins import load_plugins
 
@@ -68,14 +71,19 @@ def _setting(key: str, fmt: str) -> Setting:
     try:
         return get(key)
     except KeyError:
-        near = get_close_matches(key, [s.key for s in all_settings()], n=3)
+        keys = [s.key for s in all_settings()]
+        # A section name (``mcp``, ``decisions.sources``) is a prefix of the
+        # keys meant, which a spelling match ranks below unrelated keys.
+        under = [k for k in keys if k.startswith(f"{key}.")]
+        near = under[:3] or get_close_matches(key, keys, n=3)
         hint = f" Did you mean {', '.join(near)}?" if near else ""
-        emit_refusal(
-            "unknown_setting",
-            f"No setting named {key}.{hint}",
-            fmt,
-            remedy="`repowise config list` shows every setting.",
+        more = f" ({len(under)} settings start with {key}.)" if len(under) > 3 else ""
+        remedy = (
+            f"`repowise config list --area {key}` shows every setting in that area."
+            if key in AREAS
+            else "`repowise config list` shows every setting."
         )
+        emit_refusal("unknown_setting", f"No setting named {key}.{hint}{more}", fmt, remedy=remedy)
         raise AssertionError("unreachable") from None
 
 
@@ -151,9 +159,25 @@ def config_list(
         for s, r in zip(settings, _resolve_all(root, settings, fmt), strict=True)
         if not only_changed or _changed(s, r)
     ]
+    warning = None
+    if area in (None, "generation"):
+        from repowise.core.providers.embedding.resolve import ollama_dimension_warning
+
+        warning = ollama_dimension_warning(root)
+    _emit_list(rows, root=root, fmt=fmt, warning=warning)
+
+
+def _emit_list(
+    rows: list[tuple[Setting, Resolved]], *, root: Path, fmt: str, warning: str | None
+) -> None:
     if fmt == "json":
-        emit_json({"repo": str(root), "settings": [view(s, r) for s, r in rows]})
+        payload: dict[str, Any] = {"repo": str(root), "settings": [view(s, r) for s, r in rows]}
+        if warning:
+            payload["warnings"] = [warning]
+        emit_json(payload)
         return
+    if warning:
+        console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     _print_list(rows)
 
 
@@ -253,7 +277,9 @@ def config_get(key: str, path: str | None, fmt: str) -> None:
 
 def _explain_extra(s: Setting, root: Path, path: str | None) -> dict[str, Any]:
     extra: dict[str, Any] = {"applies": APPLIES[s.reload], "accepts": requirement(s)}
-    if s.scope == "env":
+    if is_plugin_secret(s):
+        extra["set_with"] = f"{set_secret_command(s.key)}{path_flag(path)}"
+    elif s.scope == "env":
         extra["set_with"] = f"{s.key}=<value> in the environment"
     else:
         extra["set_with"] = f"repowise config set {s.key} <value>{path_flag(path)}"
@@ -314,7 +340,9 @@ def config_explain(key: str, path: str | None, fmt: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write(action: str, key: str, value: str | None, path: str | None, fmt: str) -> None:
+def _write(
+    action: str, key: str, value: str | None, path: str | None, fmt: str, warning: str | None = None
+) -> None:
     from repowise.core.repo_config import RepoConfigError
     from repowise.core.settings.writers import EnvOnlyError, parse_text, reset_value, set_value
 
@@ -336,7 +364,37 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
         )
     except ValueError as exc:
         emit_refusal("invalid_value", str(exc), fmt, accepts=requirement(setting))
-    _report(action, change, root, path, fmt)
+    if action == "set" and key == "provider" and change.changed:
+        from repowise.cli.platform.telemetry import record_provider_configured
+
+        record_provider_configured(str(change.after.value), "config")
+    confirmed = _confirm_endpoint(key, change, root) if action == "set" else None
+    _report(action, change, root, path, fmt, confirmed, warning)
+
+
+def _confirm_endpoint(key: str, change: Any, root: Path) -> bool | None:
+    """Confirm a ``<provider>.base_url`` typed here for this repo on this machine.
+
+    A committed ``config.yaml`` endpoint is refused until someone here
+    confirms it. Setting it from a terminal a person types into is that
+    confirmation, as saving it in Settings or running ``repowise init`` is.
+    A run with no console (an agent, a script) only writes the value, so a
+    repo's own instructions cannot get an agent to confirm its host. The
+    settings API writes the same key without confirming it. ``None`` when
+    *key* is not an endpoint.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.core.providers.llm.resolve import trust_base_url
+    from repowise.core.settings.areas.providers import base_url_providers
+
+    provider, _, field = key.partition(".")
+    url = change.main.written_after
+    if field != "base_url" or provider not in base_url_providers() or not isinstance(url, str):
+        return None
+    if not stdin_is_console():
+        return False
+    trust_base_url(root, url)
+    return True
 
 
 def _missing_provider_extra(change: Any) -> str | None:
@@ -348,22 +406,44 @@ def _missing_provider_extra(change: Any) -> str | None:
     return provider_missing_extra(change.after.value)
 
 
-def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) -> None:
+def _report(
+    action: str,
+    change: Any,
+    root: Path,
+    path: str | None,
+    fmt: str,
+    confirmed: bool | None = None,
+    warning: str | None = None,
+) -> None:
     report = change_report(action, change, path)
+    if confirmed is not None:
+        report["endpoint_confirmed"] = confirmed
     extra = _missing_provider_extra(change) if action == "set" else None
     if fmt == "json":
         if extra:
             from repowise.core.extras import plan_install
 
             report["install_command"] = plan_install(extra).command
+        if warning:
+            report["warning"] = warning
         emit_json({"repo": str(root), **report})
         return
     moved = [m for m in (change.main, *change.also) if m.moved]
     _print_report(change, moved, report["effect"], report["env_override"], report["undo"])
+    if confirmed is not None:
+        url = escape(str(change.main.written_after))
+        console.print(
+            f"  [dim]Confirmed {url} for this repo on this machine.[/dim]"
+            if confirmed
+            else f"  [dim]{url} is not confirmed: run this in a terminal to confirm it.[/dim]"
+        )
+    if warning:
+        # stderr via the shared helper, so --format json stdout stays pure JSON.
+        warn(escape(warning))
     if extra:
         import contextlib
-        import sys
 
+        from repowise.cli._stdio import stdin_is_console
         from repowise.cli.ui.extra_install import offer_extra
 
         # An unreadable stdin aborts the question, which already named the command.
@@ -372,7 +452,7 @@ def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) ->
                 console,
                 extra,
                 f"The {change.after.value} provider",
-                interactive=sys.stdin.isatty(),
+                interactive=stdin_is_console(),
             )
 
 
@@ -408,6 +488,50 @@ def _print_report(
         console.print(f"  Undo: [bold]{escape(line)}[/bold]")
 
 
+def _git_bash_root() -> PureWindowsPath | None:
+    """The Git install dir when a Git Bash started this process, else None.
+
+    ``git-bash.exe`` sets ``EXEPATH`` to the install dir, ``bin/bash.exe`` (an
+    editor's terminal) sets it to ``bin``, and ``usr/bin/bash.exe`` leaves it
+    out, so then ``SHELL`` names the folder.
+    """
+    if not os.environ.get("MSYSTEM"):
+        return None
+    shell = os.environ.get("SHELL")
+    found = os.environ.get("EXEPATH") or (shell and str(PureWindowsPath(shell).parent))
+    if not found:
+        return None
+    root = PureWindowsPath(found)
+    while root.name.lower() in {"bin", "cmd", "usr"}:
+        root = root.parent
+    # A root with no folder of its own would claim every path on the drive.
+    return root if root.drive and root.name else None
+
+
+def _msys_rewrite_warning(value: str) -> str | None:
+    """One line naming ``MSYS_NO_PATHCONV=1`` when Git Bash rewrote ``value``.
+
+    Git Bash rewrites a POSIX-looking argument such as ``/app`` into a path
+    under the Git install (``C:/Program Files/Git/app``) before repowise
+    starts, so the file keeps a path nobody typed. MSYS sets ``MSYSTEM`` for
+    its children, so under it a value in the Git install is the rewrite until
+    proven otherwise. A plain Windows path that happens to live under the
+    install dir reads the same and the warning still helps. When
+    ``MSYS_NO_PATHCONV=1`` is already set, MSYS rewrote nothing, so a value
+    under the install was typed on purpose and stays unwarned.
+    """
+    if os.environ.get("MSYS_NO_PATHCONV") == "1":
+        return None
+    install = _git_bash_root()
+    if install is None or not PureWindowsPath(value).is_relative_to(install):
+        return None
+    return (
+        f"{value} looks like Git Bash's rewrite of a POSIX path under the Git "
+        "install. Run MSYS_NO_PATHCONV=1 repowise config set ... to store the "
+        "path as typed."
+    )
+
+
 @config_group.command(name="set")
 @click.argument("key")
 @click.argument("value")
@@ -419,7 +543,8 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
     VALUE is read as the setting's type: true or false for a switch, a
     number, a,b or [a, b] for a list (use [a, b] when an item holds a comma).
     """
-    _write("set", key, value, path, fmt)
+    warning = _msys_rewrite_warning(value)
+    _write("set", key, value, path, fmt, warning)
 
 
 @config_group.command(name="reset")
@@ -429,6 +554,261 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
 def config_reset(key: str, path: str | None, fmt: str) -> None:
     """Put one setting back to its default."""
     _write("reset", key, None, path, fmt)
+
+
+@config_group.command(name="set-secret")
+@click.argument("variable")
+@click.option("--path", default=None, help=_PATH_HELP)
+@click.option(
+    "--stdin",
+    "from_stdin",
+    is_flag=True,
+    help="Read the value from stdin, never a prompt. With --format json it is read only then.",
+)
+@format_option()
+def config_set_secret(variable: str, path: str | None, from_stdin: bool, fmt: str) -> None:
+    """Save a plugin token or provider API key in .repowise/.env, git-ignored.
+
+    The value comes from a hidden prompt, or from stdin when one is piped in,
+    never from the command line, so it stays out of shell history and process
+    lists. Every later run in this repository reads it, from any shell or
+    agent session. An agent hands this command to the person; it never pipes
+    in a secret it holds. With --format json it never prompts and reads stdin
+    only with --stdin: without a value it answers needs_human at once (exit 3).
+
+    \b
+    VARIABLE is a plugin secret (REPOWISE_PLUGIN_SENTRY_TOKEN) or a provider
+    API key (ANTHROPIC_API_KEY). A variable that says where a token is sent
+    is read from the process environment only and is refused here.
+    """
+    _refuse_setting_key(variable.strip(), fmt)
+    name = variable.strip().upper()
+    _refuse_unsaveable(name, fmt)
+    root = _repo(path, fmt)
+    _refuse_tracked_env(root, fmt)
+    command = f"{set_secret_command(name)}{path_flag(path)}"
+    value = _secret_value(name, command, fmt, from_stdin=from_stdin)
+    _save_secret(root, name, value, fmt, path)
+
+
+def _refuse_setting_key(variable: str, fmt: str) -> None:
+    """Refuse a dotted setting key, which ``config set`` changes, with that command."""
+    from repowise.core.settings import get
+
+    if "." not in variable:
+        return
+    try:
+        key = get(variable).key
+    except KeyError:
+        # Not quoted back: a pasted key=value would put the value in the output.
+        emit_refusal(
+            "not_a_variable_name",
+            "A dotted name is a setting key, not a secret's variable. A setting is changed "
+            "with `repowise config set <key>` and its value.",
+            fmt,
+            remedy="`repowise config list` shows every setting.",
+        )
+        return
+    emit_refusal(
+        "not_a_variable_name",
+        f"{key} is a setting, not a secret, so it is not saved in .repowise/.env.",
+        fmt,
+        remedy=f"Run `repowise config set {key}` with its value.",
+        next_command=f"repowise config set {key}",
+    )
+
+
+def _refuse_tracked_env(root: Path, fmt: str) -> None:
+    """Refuse when git already tracks ``.repowise/.env``: an ignore rule cannot hide it then."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", ".repowise/.env"],
+            cwd=root,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return  # no git to ask, so nothing can commit the file either
+    if proc.returncode == 0:
+        emit_refusal(
+            "env_tracked",
+            "Nothing was saved. Git tracks .repowise/.env in this repository, so a secret "
+            "written there would show in the next commit.",
+            fmt,
+            remedy="Untrack it with `git rm --cached .repowise/.env`, then run this again.",
+        )
+
+
+def _provider_key_vars() -> list[str]:
+    from repowise.core.providers.llm.registry import PROVIDER_API_KEY_ENVS
+
+    return sorted({var for envs in PROVIDER_API_KEY_ENVS.values() for var in envs})
+
+
+def _plugin_secret_vars() -> list[str]:
+    from repowise.core.settings import settings_in
+
+    return sorted(s.key for s in settings_in("plugins") if is_plugin_secret(s))
+
+
+def _refuse_unsaveable(name: str, fmt: str) -> None:
+    """Refuse *name* unless it is a plugin secret or a provider API key."""
+    import re
+
+    from repowise.core.settings import by_env
+    from repowise.core.settings.plugins import is_destination_var
+
+    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", name):
+        # Not quoted back: a pasted NAME=value would put the value in the output.
+        emit_refusal(
+            "not_a_variable_name",
+            "Give the variable's name only (letters, digits and _). The value is asked "
+            "for next, never taken from the command line.",
+            fmt,
+        )
+    if name in _provider_key_vars():
+        return
+    setting = by_env(name)
+    if setting is not None and is_plugin_secret(setting):
+        return
+    if is_destination_var(name):
+        emit_refusal(
+            "env_only",
+            f"{name} says where a token is sent, so repowise reads it from the process "
+            "environment only and a cloned repository's .repowise/.env can never redirect "
+            "a token. Set it in the shell that starts repowise.",
+            fmt,
+            remedy=f"export {name}=<value>",
+        )
+    accepted = ", ".join(_plugin_secret_vars() + _provider_key_vars())
+    emit_refusal(
+        "not_a_repo_secret",
+        f"{name} is not a plugin secret or a provider API key, so it does not belong in "
+        f".repowise/.env. This command saves one of {accepted}.",
+        fmt,
+        remedy="`repowise config explain <key>` says how any other setting is set.",
+    )
+
+
+def _interactive() -> bool:
+    from repowise.cli._stdio import stdin_is_console
+
+    return stdin_is_console()
+
+
+def _read_stdin() -> str:
+    import sys
+
+    return sys.stdin.read() if sys.stdin is not None else ""
+
+
+def _secret_value(name: str, command: str, fmt: str, *, from_stdin: bool = False) -> str:
+    """The value from a hidden prompt or piped stdin. Surrounding whitespace is dropped,
+    as the ``.env`` reader drops it. Asks for a person when there is neither.
+
+    ``--format json`` is how an agent runs it, and an agent's stdin is often a
+    pipe left open or ``NUL``: reading it would wait forever, a prompt would
+    wait on a console nobody sees. So JSON reads stdin only when *from_stdin*
+    (``--stdin``) says a value is piped, and never prompts. It is a flag, not
+    a peek at the pipe, since a producer slower than any wait (a vault read)
+    would be taken for no value. In text mode piped stdin is read to its end.
+    """
+    from repowise.cli.errors import failed_exit
+    from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
+
+    if from_stdin:
+        value = _read_stdin()
+    elif fmt == "json":
+        value = ""
+    elif _interactive():
+        value = click.prompt(
+            f"{name} (hidden)", hide_input=True, default="", show_default=False, err=True
+        )
+    else:
+        value = _read_stdin()
+    # PowerShell 5.1 starts piped text with a byte order mark.
+    value = value.lstrip(chr(0xFEFF)).strip()
+    if value:
+        return value
+    why = f"No value for {name} came in. A person runs this in a terminal and types it."
+    if fmt == "json":
+        emit_json({"status": "needs_human", "command": command, "why": why})
+    else:
+        notices = notice_console(fmt)
+        notices.print(f"[red]{escape(why)}[/red]")
+        notices.print(f"[dim]Run {escape(command)} in a terminal.[/dim]")
+    # The next step is a person's, so an agent hands it over instead of retrying.
+    raise failed_exit("needs_human", EXIT_NEEDS_HUMAN)
+
+
+def _save_secret(root: Path, name: str, value: str, fmt: str, path: str | None = None) -> None:
+    import os
+
+    from repowise.cli.ui.env_persistence import _save_key_to_dotenv
+    from repowise.core.repo_config import RepoConfigError, get_repowise_dir
+
+    # The .env reader ends a value at a line break or at " #" (a comment).
+    if any(cut in value for cut in ("\n", "\r", " #", "\t#")):
+        emit_refusal(
+            "unreadable_value",
+            f"Nothing was saved. The value for {name} holds a line break or a ' #', "
+            "which .repowise/.env would cut short.",
+            fmt,
+        )
+    try:
+        replaced = _save_key_to_dotenv(root, name, value)
+    except (RepoConfigError, OSError) as exc:
+        # The path and the OS reason only: neither carries the value.
+        emit_refusal("env_unwritable", f"Nothing was saved. {exc}", fmt)
+    overridden = bool((os.environ.get(name) or "").strip())
+    verify = _verify_command(name, path)
+    if fmt == "json":
+        emit_json(
+            {
+                "status": "saved",
+                "variable": name,
+                "file": str(get_repowise_dir(root) / ".env"),
+                "replaced": replaced,
+                "environment_wins": overridden,
+                "verify_command": verify,
+            }
+        )
+        return
+    note = ", replacing the previous value" if replaced else ""
+    console.print(f"[green]✓[/green] Saved {name} to .repowise/.env{note}.")
+    if overridden:
+        console.print(
+            f"  [yellow]{name} is also set in this environment, and that value wins over "
+            "the file until it is unset.[/yellow]"
+        )
+    console.print(f"  Verify: [cyan]{escape(verify)}[/cyan]")
+
+
+def _verify_command(name: str, path: str | None = None) -> str:
+    """The command that shows *name* works: its catalog plugin's sync, else doctor or the listing.
+
+    Each names the repository with *path* when it takes one (``repowise plugins`` reads the
+    current directory only).
+    """
+    from repowise.core.plugins.catalog import CATALOG
+
+    if name in _provider_key_vars():
+        import shlex
+
+        # doctor takes the repository as an argument, not --path.
+        return f"repowise doctor {shlex.quote(path)}" if path else "repowise doctor"
+    item = next((i for i in CATALOG if name in i.settings), None)
+    if item is None:
+        return "repowise plugins"
+    return (
+        f"{item.verify}{path_flag(path)}"
+        if item.verify.startswith("repowise sources sync")
+        else item.verify
+    )
 
 
 @config_group.command(name="hints")

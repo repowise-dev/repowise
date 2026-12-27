@@ -13,7 +13,7 @@ with (``roll_up_status``), so a group answers as one item.
 | ``health_finding``, ``performance`` | ``update_health_finding_status`` (reason as its status note) | resolved | acknowledged | false_positive | the item's own snooze |
 | ``refactoring_opportunity`` | ``update_refactoring_opportunity_status`` (reason on its member plans) | resolved | acknowledged | false_positive | the item's own snooze |
 | ``refactoring_plan`` | ``update_refactoring_suggestion_status`` (reason as its status note) | resolved | acknowledged | false_positive | the item's own snooze |
-| none (an item only the report holds) | ``set_action_state`` under the item id (reason as its note) | done | dismissed | dismissed | snoozed, with an end |
+| none (an item only the report holds) | ``set_action_state`` under the item's ``answer_key`` (reason as its note) | done | dismissed | dismissed | snoozed, with an end |
 
 The analysis writers keep what a person recorded: a dismissed dead-code
 finding is never re-inserted, a triaged health finding keeps its status (a
@@ -127,16 +127,27 @@ async def find_item(
 
     The current item names the rows it stands for now (a group gains and loses
     members); the stored one answers for an item the index no longer lists.
+    A remediation unit id (``ru_``) resolves to the sold unit, as an item over
+    the same rows (:func:`repowise.core.report.remediation.units.find_unit_item`).
+    An id from a report before ids were scoped to their repository (an
+    item's :attr:`~.model.Item.key`) finds the item it named.
     """
+    if item_id.startswith("ru_"):
+        from repowise.core.report.remediation.units import find_unit_item
+
+        return await find_unit_item(session, repository_id, item_id, repo_root)
     from .collect import collect_sections
     from .context import load_context
     from .store import load_report
 
-    stored = await load_report(session, repository_id)
-    was = stored.item(item_id) if stored is not None else None
+    def named(i: Item) -> bool:
+        return item_id in (i.id, i.key)
+
     ctx = await load_context(session, repository_id, repo_root)
+    stored = await load_report(session, repository_id, repository=ctx.repository)
+    was = next((i for i in stored.items() if named(i)), None) if stored else None
     collected, _ = await collect_sections(ctx, {was.section} if was is not None else None)
-    now = next((i for c in collected.values() for i in c.items if i.id == item_id), None)
+    now = next((i for c in collected.values() for i in c.items if named(i)), None)
     return now or was
 
 
@@ -267,17 +278,18 @@ async def _write(
     if actions:
         stores.append("action")
     # A finding store has no snooze, and an item no store holds has only the
-    # item's own answer: both are kept under the item id.
+    # item's own answer: both are kept under the item's answer key, its
+    # unscoped id, so a changed repository scope keeps them.
     own = not item.members or (findings and status == "snooze")
     if own:
         await set_action_state(
-            session, repo_id, item.id, state=_ACTION[status], fingerprint=item.fingerprint,
+            session, repo_id, item.answer_key, state=_ACTION[status], fingerprint=item.fingerprint,
             until=until, note=reason,
         )
         stores.append(ITEM_STORE)
     elif findings:
         # A later answer ends the item's snooze.
-        await set_action_state(session, repo_id, item.id, state=None)
+        await set_action_state(session, repo_id, item.answer_key, state=None)
         written = 0
         for m in findings:
             written += await _WRITERS[m.store](session, repo_id, m.ref, _FINDING[status], reason)
@@ -335,7 +347,8 @@ async def mark_item(
         raise MarkError(
             "unknown_item",
             f"No repo report item {item_id!r} in this repository's report or index. "
-            "Item ids are fl_ followed by 12 hex characters (fl_3a91c0d2e4f1).",
+            "Item ids are fl_ followed by 12 hex characters (fl_3a91c0d2e4f1), "
+            "or ru_ and 12 hex for a remediation unit.",
         )
     if item.section == "security" and status == "false_positive":
         raise MarkError("security_use_ignore", SECURITY_IGNORE)
@@ -450,6 +463,7 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
         HealthFinding,
         RefactoringSuggestion,
     )
+
 
     refs: dict[str, set[str]] = {}
     for item in items:
@@ -569,7 +583,7 @@ def _rolled_up(found: list[tuple[str, str | None, datetime | None]]) -> ItemStat
 def _status_of(item: Item, stored: _Stored, gone: bool, now: datetime) -> ItemStatus:
     from repowise.core.analysis.actions.engine import answer_holds
 
-    own = stored.actions.get(item.id)
+    own = stored.actions.get(item.answer_key)
     holds = own is not None and (answer_holds(own, item.fingerprint, now) or (
         gone and own.state != "snoozed"
     ))

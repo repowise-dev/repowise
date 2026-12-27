@@ -6,6 +6,7 @@
  */
 import { apiGet } from "./client";
 import type {
+  ChangeBriefingResponse,
   ChangeEvidence,
   ChangeEvidenceSummary,
   ChangeListItem,
@@ -19,6 +20,7 @@ import type {
 } from "@repowise-dev/types/history";
 
 export type {
+  ChangeBriefingResponse,
   ChangeEvidence,
   ChangeEvidenceSummary,
   ChangeListItem,
@@ -73,4 +75,21 @@ export async function getChange(
     `/api/repos/${repoId}/changes/${encodeURIComponent(changeId)}`,
     opts,
   );
+}
+
+/** A briefing window: back from the newest change, or since a reader's marker. */
+export type BriefingWindowKind = "7d" | "30d" | "since";
+export type BriefingDepth = "plain" | "technical";
+
+/**
+ * What changed in a window, its components ranked against each other. Answers
+ * at once with what is ready: while `prose_status` is `writing` or
+ * `coverage.structure_pending` is above 0, a later call picks up the rest.
+ * 404 when the repository has no changes indexed.
+ */
+export async function getChangeBriefing(
+  repoId: string,
+  opts: { window: BriefingWindowKind; since?: string; after?: string; depth?: BriefingDepth },
+): Promise<ChangeBriefingResponse> {
+  return apiGet<ChangeBriefingResponse>(`/api/repos/${repoId}/changes/briefing`, { ...opts });
 }

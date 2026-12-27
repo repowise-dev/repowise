@@ -83,3 +83,91 @@ def test_a_run_that_built_nothing_says_so() -> None:
 
     with pytest.raises(EvidenceFormatError, match="no go test results"):
         profile_formats.get("go-test-json").to_v1(data, FIXTURE)
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [
+        [("pass", 1.0), ("fail", 3.0)],
+        [("fail", 3.0), ("pass", 1.0)],
+    ],
+)
+def test_repeated_runs_fail_if_any_attempt_fails(actions) -> None:
+    lines = [
+        {
+            "Action": action,
+            "Package": "example.com/repeated",
+            "Test": "TestRepeated",
+            "Elapsed": elapsed,
+        }
+        for action, elapsed in actions
+    ]
+
+    data = "\n".join(json.dumps(line) for line in lines).encode()
+    (test,) = _tests(data)
+
+    assert test["outcome"] == "failed"
+    assert test["duration_s"] == 2.0
+
+
+def test_a_skipped_attempt_does_not_count_toward_the_duration() -> None:
+    lines = [
+        {"Action": action, "Package": "example.com/r", "Test": "TestR", "Elapsed": elapsed}
+        for action, elapsed in [("skip", 0.0), ("pass", 4.0)]
+    ]
+    (test,) = _tests("\n".join(json.dumps(line) for line in lines).encode())
+    assert (test["outcome"], test["duration_s"]) == ("passed", 4.0)
+
+
+def test_repeated_runs_use_median_duration() -> None:
+    lines = [
+        {
+            "Action": "pass",
+            "Package": "example.com/repeated",
+            "Test": "TestMedian",
+            "Elapsed": elapsed,
+        }
+        for elapsed in [1.0, 5.0, 3.0]
+    ]
+
+    data = "\n".join(json.dumps(line) for line in lines).encode()
+    (test,) = _tests(data)
+
+    assert test["outcome"] == "passed"
+    assert test["duration_s"] == 3.0
+
+
+def test_skipped_first_test_does_not_take_first_in_class() -> None:
+    lines = [
+        {"Action": "run", "Package": "example.com/app", "Test": "TestNeedsDocker"},
+        {"Action": "skip", "Package": "example.com/app", "Test": "TestNeedsDocker", "Elapsed": 0.0},
+        {"Action": "run", "Package": "example.com/app", "Test": "TestParse"},
+        {"Action": "pass", "Package": "example.com/app", "Test": "TestParse", "Elapsed": 2.4},
+    ]
+    tests = _tests("\n".join(json.dumps(line) for line in lines).encode())
+    assert [(t["id"], t["outcome"], t["first_in_class"]) for t in tests] == [
+        ("example.com/app::TestNeedsDocker", "skipped", False),
+        ("example.com/app::TestParse", "passed", True),
+    ]
+
+
+def test_all_skipped_package_marks_no_test_first_in_class() -> None:
+    lines = [
+        {"Action": "skip", "Package": "example.com/app", "Test": "TestA", "Elapsed": 0.0},
+        {"Action": "skip", "Package": "example.com/app", "Test": "TestB", "Elapsed": 0.0},
+    ]
+    tests = _tests("\n".join(json.dumps(line) for line in lines).encode())
+    assert [t["first_in_class"] for t in tests] == [False, False]
+
+
+def test_skipped_then_passed_attempt_still_marks_first_in_class() -> None:
+    lines = [
+        {"Action": "skip", "Package": "example.com/app", "Test": "TestFlaky", "Elapsed": 0.0},
+        {"Action": "pass", "Package": "example.com/app", "Test": "TestFlaky", "Elapsed": 1.2},
+        {"Action": "pass", "Package": "example.com/app", "Test": "TestSecond", "Elapsed": 0.5},
+    ]
+    tests = _tests("\n".join(json.dumps(line) for line in lines).encode())
+    assert [(t["id"], t["outcome"], t["first_in_class"]) for t in tests] == [
+        ("example.com/app::TestFlaky", "passed", True),
+        ("example.com/app::TestSecond", "passed", False),
+    ]

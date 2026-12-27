@@ -78,6 +78,7 @@ async def test_get_change_risk_honors_riskignore_and_request_filters(tmp_path, m
         "ns": 1,
         "entropy": 0.0,
         "exp": 1,
+        "lines_set_aside": {},
     }
     assert diagnostics["risk_authority"]["primary_fields"] == ["risk_percentile"]
     assert result["exclude_patterns"] == ["tests/", "docs/"]
@@ -358,7 +359,7 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     (repo / "tests").mkdir()
     for name in ("test_app", "test_other"):
         (repo / f"tests/{name}.py").write_text("x = 1\n", encoding="utf-8")
-    result = await module.get_change_risk("HEAD", baseline=0)
+    result = await module.get_change_risk("HEAD", baseline=0, include=["diagnostics"])
 
     it = result["impacted_tests"]
     assert it["basis"] == "measured"
@@ -379,6 +380,12 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     assert mt["no_coverage_data"] == ["src/new.py"]
     # app.py is covered but its test file is absent from the diff -> stale candidate.
     assert [s["source_file"] for s in mt["stale_test_candidates"]] == ["src/app.py"]
+
+    # The default response counts the files with no data; the list names nothing to act on.
+    default = (await module.get_change_risk("HEAD", baseline=0))["impacted_tests"]["line_coverage"]
+    assert default["no_coverage_data_total"] == 1
+    assert "no_coverage_data" not in default
+    assert default["untested_changes"] == mt["untested_changes"]
 
 
 @pytest.mark.asyncio
@@ -1354,7 +1361,7 @@ async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edit
     real_run = git_cli.subprocess.run
 
     def _run(argv, *args, **kwargs):
-        if argv[:3] == ["git", "ls-files", "--others"]:
+        if argv[: len(git_cli.GIT) + 2] == [*git_cli.GIT, "ls-files", "--others"]:
             untracked_listings.append(" ".join(argv))
         return real_run(argv, *args, **kwargs)
 

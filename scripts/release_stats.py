@@ -176,20 +176,20 @@ def render_thanks(returning: list[str], first: list[str]) -> str:
     """The contributor thank-you for the release PR body (never bundled)."""
 
     def _join(handles: list[str]) -> str:
-        tagged = [f"@{h}" for h in handles]
+        # Explicit links: GitHub autolinks only the first 50 @mentions in a body.
+        tagged = [f"[@{h}](https://github.com/{h})" for h in handles]
         return tagged[0] if len(tagged) == 1 else ", ".join(tagged[:-1]) + " and " + tagged[-1]
 
     out = []
     if returning:
         out.append(
-            f"To our returning contributors: {_join(returning)}, thank you for coming back "
-            "and raising the bar again."
+            f"Welcome back to everyone who contributed again this release: {_join(returning)}."
         )
     if first:
         n = len(first)
         who = "person whose first contribution" if n == 1 else "people whose first contribution"
         out.append(
-            f"And a special welcome to the **{n} {who} landed in this release**: "
+            f"And a special welcome to the {n} {who} landed in this release: "
             f"{_join(first)}. Glad to have you here."
         )
     return "\n\n".join(out)

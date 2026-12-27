@@ -8,6 +8,7 @@ import { FilesIndex } from "@repowise-dev/ui/files";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { getFilesIndex } from "@/lib/api/files";
 import { useTranslations } from "next-intl";
+import { fileBrowserPath } from "./file-browser-path";
 
 export function FilesExplorer({ repoId }: { repoId: string }) {
   const t = useTranslations("files");
@@ -18,7 +19,7 @@ export function FilesExplorer({ repoId }: { repoId: string }) {
   );
 
   const fileHref = useCallback(
-    (path: string) => fileEntityPath(`/repos/${repoId}`, path),
+    (path: string) => fileBrowserPath(fileEntityPath(`/repos/${repoId}`, path)),
     [repoId],
   );
 

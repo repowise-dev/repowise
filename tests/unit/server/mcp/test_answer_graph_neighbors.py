@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server.tool_answer import callers, neighbors
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
@@ -36,7 +37,9 @@ def _sym(rid, node_id, *, lines=(10, 40), kind="function", language="typescript"
     )
 
 
-def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None, lines=None):
+def _edge(
+    rid, source, target, *, edge_type="calls", confidence=0.9, names=None, lines=None, origin=None
+):
     return GraphEdge(
         id=f"gn_{source}->{target}:{edge_type}",
         repository_id=rid,
@@ -44,6 +47,7 @@ def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None,
         target_node_id=target,
         edge_type=edge_type,
         confidence=confidence,
+        resolution_origin=origin,
         imported_names_json=json.dumps(names) if names is not None else None,
         call_lines_json=json.dumps(lines) if lines is not None else None,
         created_at=_NOW,
@@ -179,6 +183,30 @@ async def test_python_references_and_dynamic_import_edges(session, populated_db,
     assert rows[0]["call_line"] == 3
     # A dotted ``from`` import has no quoted path to point at.
     assert "call_line" not in rows[2]
+
+
+@pytest.mark.asyncio
+async def test_code_starting_a_task_is_a_user_of_its_file(session, populated_db):
+    rid = populated_db
+    py = {"language": "python"}
+    lead = "app/tasks.py"
+    session.add_all(
+        [
+            _sym(rid, f"{lead}::sync_users", **py),
+            _sym(rid, "app/views.py::save_user", lines=(8, 20), **py),
+            _edge(rid, "app/views.py::save_user", f"{lead}::sync_users", edge_type="starts_job"),
+            _edge(rid, "app/views.py", lead, edge_type="imports", confidence=1.0,
+                  names=["sync_users"]),
+        ]
+    )
+    await session.flush()
+    rows = await neighbors.neighbor_evidence(session, rid, lead, [])
+    assert [(r["file"], r["edge_type"]) for r in rows] == [("app/views.py", "starts_job")]
+    payload = neighbors.attach_graph_neighbors({}, rows, lead)
+    assert payload["_graph_neighbors_answer"] == (
+        "From the graph, app/tasks.py is used by: app/views.py:8 starts sync_users as a job, "
+        "which runs separately."
+    )
 
 
 @pytest.mark.asyncio
@@ -409,3 +437,29 @@ async def test_non_impact_answers_are_byte_identical(setup_mcp, factory, monkeyp
     without = await get_answer(question)
     assert "graph_neighbors" not in with_feature
     assert _comparable(with_feature) == _comparable(without)
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_use_is_marked_and_gives_way_to_a_known_one(session, populated_db):
+    rid = populated_db
+    lead = "src/store.ts"
+    session.add_all(
+        [
+            _sym(rid, f"{lead}::flushAll"),
+            _sym(rid, f"{lead}::open"),
+            _sym(rid, "src/view.ts::save"),
+            _sym(rid, "src/job.ts::run"),
+            _edge(rid, "src/view.ts::save", f"{lead}::flushAll", origin="receiver_global"),
+            _edge(rid, "src/view.ts::save", f"{lead}::open", origin="import_scoped"),
+            _edge(rid, "src/job.ts::run", f"{lead}::flushAll", origin="receiver_global"),
+        ]
+    )
+    await session.flush()
+
+    rows = await neighbors.neighbor_evidence(session, rid, lead, [])
+    assert {(r["file"], r["target"], r.get("guess")) for r in rows} == {
+        ("src/view.ts", f"{lead}::open", None),
+        ("src/job.ts", f"{lead}::flushAll", True),
+    }
+    said = neighbors.attach_graph_neighbors({}, rows, lead)["_graph_neighbors_answer"]
+    assert said.count(GUESS_PHRASE) == 1

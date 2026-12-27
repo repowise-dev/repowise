@@ -14,7 +14,7 @@ priority = 30
 min_lines = 8
 
 # Command match: the resolved/normalized command begins with a known installer.
-match_command = "^(pip|pip3|uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|npm (?:install|ci|i)\\b|pnpm (?:install|add|i)\\b|yarn (?:install|add)|cargo install|brew install|bundle install|composer install)"
+match_command = "^(pip3? install\\b|pipx install\\b|uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|npm (?:install|ci|i)\\b|pnpm (?:install|add|i)\\b|yarn (?:install|add)|cargo install|brew install|bundle install|composer install)"
 
 # Content sniff for surfaces that only see bytes.
 match_content = "Requirement already satisfied|^Resolved \\d+ packages|Using cached|added \\d+ packages|Audited \\d+ package|^Would make no changes"

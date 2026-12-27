@@ -88,7 +88,7 @@ export function UntestedHotspotWarning({
                   className="group/row flex min-w-0 flex-1 items-baseline gap-x-4 py-2.5 text-left hover:bg-[var(--color-bg-elevated)]"
                 >
                   {body}
-                  <ArrowUpRight className="h-3 w-3 shrink-0 self-center text-[var(--color-text-tertiary)] group-hover/row:text-[var(--color-accent-primary)]" />
+                  <ArrowUpRight className="h-3 w-3 shrink-0 self-center text-[var(--color-text-tertiary)] group-hover/row:text-[var(--color-text-primary)]" />
                 </button>
               ) : (
                 <div className="flex min-w-0 flex-1 items-baseline gap-x-4 py-2.5">{body}</div>

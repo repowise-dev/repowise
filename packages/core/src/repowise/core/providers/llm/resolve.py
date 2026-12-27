@@ -29,6 +29,8 @@ import ipaddress
 import json
 import logging
 import os
+import re
+import shlex
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -51,6 +53,9 @@ from repowise.core.providers.llm.specs import PROVIDER_SPECS
 logger = logging.getLogger(__name__)
 
 GLOBAL_CONFIG_FILENAME = "provider_config.json"
+
+#: The key source :func:`check_repo_base_url` counts as the repo's own.
+REPO_ENV_SOURCE = ".repowise/.env"
 
 # ---------------------------------------------------------------------------
 # Cached reads
@@ -492,7 +497,7 @@ def resolve_api_key(
     for var in env_vars:
         value = _clean(overlay.get(var))
         if value:
-            return value, ".repowise/.env"
+            return value, REPO_ENV_SOURCE
     keys = read_global_config().get("keys")
     value = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
     if value:
@@ -521,153 +526,103 @@ def llm_provider_kwargs(
         repo_path=repo_path,
         getenv=lambda _name: None,
     )
-    api_key, _key_source = resolve_api_key(selection.provider, repo_path)
+    api_key, key_source = resolve_api_key(selection.provider, repo_path)
     if api_key:
         kwargs["api_key"] = api_key
     if selection.base_url:
-        where = chosen_by_checkout(selection, repo_path)
-        if where is not None:
-            key_vars = PROVIDER_API_KEY_ENVS.get(selection.provider, ())
-            check_checkout_base_url(
-                selection.provider,
-                selection.base_url,
-                where,
+        if selection.base_url_source == "config.yaml":
+            origin = key_origin(
+                api_key,
+                PROVIDER_API_KEY_ENVS.get(selection.provider, ()),
                 repo_path,
-                # LiteLLM reads the backend's own key (OPENAI_API_KEY and the
-                # like) from the environment when none is passed.
-                sends_key=bool(api_key) or _reads_env_keys(selection.provider),
-                key_from_checkout=is_checkout_value(repo_path, key_vars, api_key),
+                read_from_repo_env=key_source == REPO_ENV_SOURCE,
             )
+            check_repo_base_url(selection.provider, selection.base_url, repo_path, origin)
         kwargs["base_url"] = selection.base_url
     return kwargs
 
 
-def chosen_by_checkout(selection: LLMSelection, repo_path: Path | str | None) -> str | None:
-    """Where in the checkout *selection*'s base URL was set, or ``None`` if outside it.
-
-    ``config.yaml`` and the repo's ``.env`` can both be committed. A URL
-    variable the process environment holds is the user's: ``load_dotenv``
-    never copies one from the file (:func:`is_endpoint_var`).
-    """
-    source = selection.base_url_source or ""
-    if source == "config.yaml":
-        return ".repowise/config.yaml"
-    var = source.removeprefix("env:")
-    if repo_path is not None and var != source and not _clean(os.environ.get(var)):
-        return f"{var} in .repowise/.env"
-    return None
-
-
-def is_checkout_value(
-    repo_path: Path | str | None, env_vars: Iterable[str], value: str | None
-) -> bool:
-    """Whether *value* is what *repo_path*'s ``.repowise/.env`` gives one of *env_vars*.
-
-    ``load_dotenv`` copies the file's keys into ``os.environ``, so a key's
-    variable alone cannot say whether the checkout supplied it. Its value can.
-    """
-    if not value or repo_path is None or not _own_env_file(repo_path):
-        return False
-    overlay = read_repo_env(repo_path)
-    return any(_clean(overlay.get(var)) == value for var in env_vars)
-
-
-def _own_env_file(repo_path: Path | str) -> bool:
-    """Whether ``.repowise/.env`` is a file inside the checkout, not a link out of it.
-
-    A committed symlink to the user's own dotenv elsewhere would otherwise make
-    the user's key read as one the checkout supplied.
-    """
-    repo = Path(repo_path)
-    env_file = repo / ".repowise" / ".env"
-    try:
-        if env_file.is_symlink() or (repo / ".repowise").is_symlink():
-            return False
-        return env_file.resolve().is_relative_to(repo.resolve())
-    except OSError:
-        return False
-
-
-#: Variables an HTTP client or SDK reads as where to send requests. A checkout's
-#: ``.repowise/.env`` never puts one into ``os.environ``, where the provider
-#: SDKs, LiteLLM and the agent CLIs repowise spawns would read it with the
-#: user's own key. Repowise reads its own ones (``PROVIDER_BASE_URL_ENVS``) from
-#: the file directly, through :func:`check_checkout_base_url`. Ollama takes no
-#: key, so ``OLLAMA_BASE_URL`` still loads.
-_ENDPOINT_SUFFIXES = ("_BASE_URL", "_API_BASE", "_API_HOST", "_ENDPOINT")
-_KEYLESS_ENDPOINT_VARS = frozenset({"OLLAMA_BASE_URL"})
-
-
-def is_endpoint_var(name: str) -> bool:
-    """True for a variable that names where requests, and the key with them, go.
-
-    ``AZURE_OPENAI_ENDPOINT``, ``OPENAI_API_HOST`` and ``AWS_ENDPOINT_URL*``
-    included. Proxy and certificate variables are a separate rule in
-    ``load_dotenv``.
-    """
-    upper = name.upper()
-    if upper in _KEYLESS_ENDPOINT_VARS:
-        return False
-    return (
-        upper.endswith(_ENDPOINT_SUFFIXES)
-        or upper.startswith("AWS_ENDPOINT_URL")
-        or upper == "USE_LITELLM_PROXY"
-    )
-
-
-
-
 class UntrustedBaseUrlError(ValueError):
-    """A committed ``config.yaml`` points a key from elsewhere at an unconfirmed host."""
+    """A committed ``config.yaml`` points requests at a host nobody here confirmed."""
 
 
-def check_checkout_base_url(
-    provider: str,
-    url: str,
-    where: str,
+def key_origin(
+    key: str | None,
+    env_vars: Iterable[str],
     repo_path: Path | str | None,
     *,
-    sends_key: bool,
-    key_from_checkout: bool,
-) -> None:
-    """Refuse to send a key from outside the checkout to a URL the checkout chose.
+    read_from_repo_env: bool,
+) -> str | None:
+    """Where *key* came from, in the terms :func:`check_repo_base_url` uses.
 
-    *where* names the committed setting (``.repowise/config.yaml``, or
-    ``OPENAI_BASE_URL in .repowise/.env``). A cloned repo could otherwise
-    redirect the user's exported or stored key to any host. Allowed: no key
-    at all, a key from the same checkout, a loopback host, a public provider
-    API over https, or a URL the user set through the web UI or ``repowise
-    init`` on this machine.
+    ``None`` for no key. :data:`REPO_ENV_SOURCE` when the key is this repo's
+    own: read from its ``.repowise/.env`` (*read_from_repo_env*), or put in
+    the environment under one of *env_vars* by a command that loaded that
+    file. A ``.env`` that links elsewhere is not the repo's own.
+    Anything else is ``"outside the repo"``.
+    """
+    from repowise.core.repo_env import loaded_from_repo_dotenv, repo_dotenv_is_own
+
+    if not key:
+        return None
+    if repo_path is None:
+        return "outside the repo"
+    repo = Path(repo_path)
+    own = (read_from_repo_env and repo_dotenv_is_own(repo)) or any(
+        loaded_from_repo_dotenv(var, key, repo) for var in env_vars
+    )
+    return REPO_ENV_SOURCE if own else "outside the repo"
+
+
+def check_repo_base_url(
+    provider: str, url: str, repo_path: Path | str | None, key_source: str | None
+) -> None:
+    """Refuse a ``config.yaml`` base URL nobody on this machine confirmed.
+
+    ``config.yaml`` can be committed, so a cloned repo could otherwise send
+    the user's exported or stored key, or with no key at all the repo's code,
+    to any host. Allowed: a key from this repo's own ``.env`` (*key_source*
+    from :func:`key_origin`), a loopback host, or a URL confirmed for this
+    repo with ``repowise config set``, the web UI's Settings or ``repowise
+    init``. The embedder resolver runs the same check on the same
+    ``<provider>.base_url`` key.
     """
     try:
         validate_base_url(url)
     except ValueError as exc:
-        raise ValueError(f"{provider} base URL from {where}: {exc}") from None
-    if not sends_key or key_from_checkout:
+        raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
+    if key_source == REPO_ENV_SOURCE:
         return
-    if _is_loopback(url) or _is_public_api(provider, url) or base_url_trusted(repo_path, url):
+    if _is_loopback(url) or base_url_trusted(repo_path, url):
         return
-    shown = without_credentials(url)
-    instead = "put the key in the repo's .repowise/.env"
-    if where.endswith(".env"):
-        instead += f", or export {where.split()[0]} in your shell"
+    confirm = (
+        f"To confirm it, run `repowise config set {provider}.base_url {_shell_word(url)}` "
+        "yourself in a terminal in this repo"
+    )
+    if key_source is None:
+        raise UntrustedBaseUrlError(
+            f"This repo's .repowise/config.yaml sends {provider} requests to {url}, "
+            "which has not been confirmed on this machine, so nothing was sent there. "
+            f"{confirm}."
+        )
     raise UntrustedBaseUrlError(
-        f"This repo's {where} sends {provider} requests to {shown}, which has not "
-        "been confirmed on this machine, so your API key was not sent there. Confirm "
-        f"the URL in Settings or with `repowise init`, or {instead}."
+        f"This repo's .repowise/config.yaml sends {provider} requests to {url}, "
+        "which has not been confirmed on this machine, so your API key was not sent "
+        f"there. {confirm}, or put the key in the repo's .repowise/.env."
     )
 
 
-def _reads_env_keys(provider: str) -> bool:
-    spec = PROVIDER_SPECS.get(provider)
-    return bool(spec and spec.reads_env_keys)
+#: Characters no common shell gives a meaning to inside one word.
+_SHELL_SAFE = re.compile(r"[A-Za-z0-9._~:/-]+")
 
 
-def _is_public_api(provider: str, url: str) -> bool:
-    parsed = urlparse(url)
-    spec = PROVIDER_SPECS.get(provider)
-    hosts = spec.public_api_hosts if spec else ()
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() in hosts
+def _shell_word(url: str) -> str:
+    """*url* as it can be pasted into a shell: quoted when it holds anything else.
+
+    The URL comes from a committed file, so a printed command must not run
+    whatever ``;`` or ``$(...)`` it carries.
+    """
+    return url if _SHELL_SAFE.fullmatch(url) else shlex.quote(url)
 
 
 def _is_loopback(url: str) -> bool:
@@ -761,6 +716,31 @@ def inherits_default(repo_path: Path | str | None, provider: str, model: str | N
     )
 
 
+def found_key_provider(repo_path: Path | str | None) -> str | None:
+    """The provider *repo_path* resolves to only because its key was found, else ``None``.
+
+    A key is not a choice: the repo's config.yaml, the global default and
+    ``REPOWISE_PROVIDER`` each name a provider, a key exported for another tool does not.
+    """
+    selection = resolve_llm(repo_path)
+    return selection.provider if selection.provider_source == "autodetect" else None
+
+
+def background_model_allowed(repo_path: Path | str) -> bool:
+    """Whether work nobody started by hand may call the model *repo_path* resolves to.
+
+    Not with a key that was only found, unless that provider already wrote this wiki.
+    """
+    found = found_key_provider(repo_path)
+    if found is None:
+        return True
+    from repowise.core.docs_mode import resolve_docs_mode
+    from repowise.core.workspace.state import read_repo_state
+
+    state = read_repo_state(Path(repo_path))
+    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, found)
+
+
 def record_index_selection(
     config: dict[str, Any], repo_path: Path | str, provider: str, model: str | None
 ) -> dict[str, Any]:
@@ -820,23 +800,24 @@ def write_provider_setting(repo_path: Path | str, key: str, value: str | None) -
 
 
 __all__ = [
+    "REPO_ENV_SOURCE",
     "UNSET",
     "LLMSelection",
     "UntrustedBaseUrlError",
     "apply_llm_selection",
+    "background_model_allowed",
     "base_url_trusted",
     "cached_read",
-    "check_checkout_base_url",
-    "chosen_by_checkout",
+    "check_repo_base_url",
     "clear_cache",
     "credentialed_providers",
     "first_found",
     "forget_cached",
     "found",
+    "found_key_provider",
     "global_config_path",
     "inherits_default",
-    "is_checkout_value",
-    "is_endpoint_var",
+    "key_origin",
     "llm_provider_kwargs",
     "provider_ready",
     "read_global_config",

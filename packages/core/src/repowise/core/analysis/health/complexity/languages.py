@@ -151,6 +151,16 @@ class LanguageNodeMap:
     # whose methods routinely touch one field or none: Rust setters, getters
     # and ``match self`` arms, and ``new()`` with no ``self`` at all.
     cohesion_counts_state_only: bool = False
+    # Whether a class node extends another class (implementing interfaces does
+    # not count). Its methods may use inherited members this pass cannot see
+    # (an MVC controller's ``ModelState``, a web component's ``this.template``),
+    # so its cohesion groups are not a class of their own. ``None`` where the
+    # heritage syntax is not read.
+    extends_class: Callable[[Node], bool] | None = None
+    # A file is one program whose units share its data (a COBOL program's
+    # paragraphs read one WORKING-STORAGE and run by ``PERFORM ... THRU``),
+    # so no unit can move to another file: Split File never applies.
+    file_is_one_program: bool = False
 
     # ------------------------------------------------------------------
     # Assertion detection (test-quality smells). Both fields default to
@@ -266,6 +276,12 @@ class LanguageNodeMap:
     raise_kinds: frozenset[str] = frozenset()
     break_kinds: frozenset[str] = frozenset()
     continue_kinds: frozenset[str] = frozenset()
+    #   * ``goto_kinds`` -- ``goto``. The flow graph edges it to the block its
+    #     label (``label_kinds``) starts. The slicer refuses a span holding a
+    #     ``goto`` or, in a language with one, a label, as it does a
+    #     ``break``: a helper cannot jump to a label left in its caller, nor
+    #     be jumped into.
+    goto_kinds: frozenset[str] = frozenset()
     with_kinds: frozenset[str] = frozenset()
     #   * ``yield_kinds`` -- a generator's ``yield``. Not a CFG jump (the
     #     function resumes after it), but it hands a value to the caller, so a
@@ -320,6 +336,13 @@ class LanguageNodeMap:
     #     block's tail expression (the implicit value an extraction would
     #     silently drop), so only truly expression-oriented grammars may map it.
     statement_wrapper_kinds: frozenset[str] = frozenset()
+    #   * ``label_kinds`` -- a labelled statement (``outer: for ...``), its
+    #     label the first named child and the statement it labels the last
+    #     (PHP's ``named_label_statement`` holds only the label). The CFG
+    #     builder classifies the labelled statement, so a labelled loop is a
+    #     loop and its header binds its variable, and ``break outer`` /
+    #     ``continue outer`` / ``goto`` land where the label says.
+    label_kinds: frozenset[str] = frozenset()
     #   * ``single_statement_bodies`` -- a loop, branch or ``with`` body may be
     #     one bare statement rather than a container (Pascal's ``for I := 1 to N
     #     do X := X + I;``), so a body outside ``block_kinds`` is that statement,
@@ -460,8 +483,33 @@ _C_SCALARS = frozenset(
     }
 )
 
+#: Python bases that add no members a method could use by ``self``.
+_PY_MEMBERLESS_BASES = frozenset({"object", "ABC", "Protocol", "Generic", "NamedTuple", "TypedDict"})
+
+
+def _python_extends_class(node: Node) -> bool:
+    """Python: a base in the ``class A(B)`` list other than ``object``, an ABC
+    marker or a typing form (``metaclass=`` and other keywords do not count)."""
+    bases = node.child_by_field_name("superclasses")
+    if bases is None:
+        return False
+    for base in bases.named_children:
+        if base.type == "keyword_argument":
+            continue
+        name = base.text.decode("utf-8", "replace").split("[", 1)[0].rsplit(".", 1)[-1]
+        if name not in _PY_MEMBERLESS_BASES:
+            return True
+    return False
+
+
+def _cpp_extends_class(node: Node) -> bool:
+    """C++: a ``base_class_clause`` (``class A : public B``)."""
+    return any(c.type == "base_class_clause" for c in node.children)
+
+
 _PY = LanguageNodeMap(
     ctor_names=frozenset({"__init__"}),
+    extends_class=_python_extends_class,
     # Click and Typer (``@cli.command()``, ``@click.option(...)``): the
     # parameters mirror the command's CLI options.
     fixed_signature_markers=frozenset({"override", "command", "group", "option", "argument"}),
@@ -518,7 +566,82 @@ _PY = LanguageNodeMap(
     decorated_definition_kinds=frozenset({"decorated_definition"}),
 )
 
+def _has_child(node: Node, kind: str) -> bool:
+    return any(c.type == kind for c in node.children)
+
+
+def _jvm_extends_class(node: Node) -> bool:
+    """Java and Apex: a ``superclass`` clause (``extends B``)."""
+    return _has_child(node, "superclass")
+
+
+def _ecma_extends_class(node: Node) -> bool:
+    """TypeScript ``extends_clause`` or JavaScript ``extends`` in ``class_heritage``."""
+    return any(
+        _has_child(h, "extends_clause") or _has_child(h, "extends")
+        for h in node.children
+        if h.type == "class_heritage"
+    )
+
+
+#: The .NET naming convention for an interface (``IRepository<T>``). C# lists a
+#: base class and its interfaces in one ``base_list``, so the name is the tell.
+#: ``IOBase`` reads as a class: when in doubt the class keeps no split.
+_DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z][a-z]")
+
+
+def _csharp_type_name(node: Node) -> str:
+    """The bare name a C# type node spells: ``N.Outer<int>.IFoo`` is ``IFoo``."""
+    if node.type == "qualified_name" and node.named_children:
+        return _csharp_type_name(node.named_children[-1])
+    if node.type == "generic_name" and node.named_children:
+        return _csharp_type_name(node.named_children[0])
+    return (node.text or b"").decode("utf-8", "replace").lstrip("@")
+
+
+def _csharp_extends_class(node: Node) -> bool:
+    """A record's ``: Base(x)``, or a ``base_list`` entry not named like an
+    interface. A struct inherits no class."""
+    if node.type == "struct_declaration" or _has_child(node, "struct"):
+        return False
+    bases = [
+        b
+        for c in node.children
+        if c.type == "base_list"
+        for b in c.named_children
+        if b.type != "comment"
+    ]
+    if any(b.type == "primary_constructor_base_type" for b in bases):
+        return True
+    return any(not _DOTNET_INTERFACE_NAME.match(_csharp_type_name(b)) for b in bases)
+
+
+def _kotlin_extends_class(node: Node) -> bool:
+    """A delegation specifier that calls a constructor (``: Base()``), or a
+    secondary constructor that delegates to ``super(...)``."""
+    if any(
+        _has_child(spec, "constructor_invocation")
+        for c in node.children
+        if c.type == "delegation_specifiers"
+        for spec in c.children
+    ):
+        return True
+    return any(
+        call.type == "constructor_delegation_call" and _has_child(call, "super")
+        for body in node.children
+        if body.type == "class_body"
+        for member in body.children
+        if member.type == "secondary_constructor"
+        for call in member.children
+    )
+
+
+# A labelled statement in the C-family, Java, TS / JS and Go grammars.
+_LABEL_KINDS = frozenset({"labeled_statement"})
+_GOTO_KINDS = frozenset({"goto_statement"})
+
 _TS = LanguageNodeMap(
+    extends_class=_ecma_extends_class,
     ctor_names=frozenset({"constructor"}),
     fixed_signature_markers=frozenset({"override"}),
     scalar_type_names=frozenset({"string", "number", "boolean", "bigint"}),
@@ -574,6 +697,7 @@ _TS = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
     yield_kinds=frozenset({"yield_expression"}),
     await_kinds=frozenset({"await"}),
 )
@@ -621,6 +745,8 @@ _GO = LanguageNodeMap(
     # Go has no exceptions (``panic`` is an ordinary call), so no raise kind.
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
 )
 
 # Spring MVC, JAX-RS, MaxMind and Jackson creator parameter bindings.
@@ -639,6 +765,7 @@ def _no_body_field(node: Node) -> object:
 
 
 _JAVA = LanguageNodeMap(
+    extends_class=_jvm_extends_class,
     bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
     # Dagger ``@Provides`` and Spring ``@Bean``: the container calls the
@@ -716,6 +843,7 @@ _JAVA = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
 )
 
 
@@ -730,6 +858,7 @@ def _apex_auto_property(node: Node) -> object:
 # Apex is Java-shaped. A trigger is a unit, and so is a property whose get/set
 # holds code (one unit per property); inline SOQL/SOSL and DML join ``call_kinds``.
 _APEX = LanguageNodeMap(
+    extends_class=_jvm_extends_class,
     ctor_kinds=frozenset({"constructor_declaration"}),
     fixed_signature_markers=frozenset({"override"}),
     function_kinds=frozenset(
@@ -856,6 +985,7 @@ _RUST = LanguageNodeMap(
 
 
 _KOTLIN = LanguageNodeMap(
+    extends_class=_kotlin_extends_class,
     # ``abstract fun``, an interface ``fun`` and ``external fun`` have no ``function_body``.
     bodyless=lambda node: not any(c.type == "function_body" for c in node.children),
     ctor_kinds=frozenset({"secondary_constructor"}),
@@ -1017,6 +1147,7 @@ _DART = LanguageNodeMap(
 
 _CPP = LanguageNodeMap(
     misread_scope=misread_scope_keyword,
+    extends_class=_cpp_extends_class,
     fixed_signature_markers=frozenset({"override", "final"}),
     fixed_abi_kinds=frozenset({"linkage_specification"}),
     scalar_type_names=_C_SCALARS
@@ -1081,6 +1212,8 @@ _CPP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
     yield_kinds=frozenset({"co_yield_statement"}),
     # A coroutine carries no ``async`` token, so a span holding one is never
     # offered as a mechanical extraction.
@@ -1115,9 +1248,12 @@ _C = LanguageNodeMap(
     raise_kinds=frozenset(),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
 )
 
 _CSHARP = LanguageNodeMap(
+    extends_class=_csharp_extends_class,
     bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
     # ``override`` modifier and data-driven tests, whose arguments the runner
@@ -1203,8 +1339,14 @@ _CSHARP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
     scoped_resource_decl_kinds=frozenset({"local_declaration_statement"}),
     scoped_resource_decl_tokens=frozenset({"using"}),
+    # ``await x``, ``await foreach`` and ``await using`` all carry the token.
+    # An ``async delegate { }`` owns its awaits as a lambda does.
+    await_kinds=frozenset({"await"}),
+    await_scope_kinds=frozenset({"anonymous_method_expression"}),
 )
 
 
@@ -1849,6 +1991,8 @@ _PHP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_expression", "throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    goto_kinds=_GOTO_KINDS,
+    label_kinds=frozenset({"named_label_statement"}),
     yield_kinds=frozenset(
         {
             "yield_expression",
@@ -1866,6 +2010,7 @@ _PHP = LanguageNodeMap(
 # COBOL procedures are header leaves with sibling bodies, so ``cobol.py`` walks
 # them; this map only marks the language as walked.
 _COBOL = LanguageNodeMap(
+    file_is_one_program=True,
     function_kinds=frozenset(),
     lambda_kinds=frozenset(),
     branch_kinds=frozenset(),
@@ -1887,6 +2032,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "svelte": _TS,
     "vue": _TS,
     "astro": _TS,
+    "arkts": _TS,
     # Razor reaches the walker as a C# buffer (its ``@code`` / ``@{ }``
     # regions projected by the same sfc_source seam), so the C# node map
     # applies verbatim.

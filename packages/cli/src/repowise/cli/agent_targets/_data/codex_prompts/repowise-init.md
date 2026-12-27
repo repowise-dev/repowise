@@ -99,15 +99,16 @@ Core flags:
   --model NAME           Model identifier override
   --prose / --no-prose   Documentation written by a model (--prose, needs a
                          provider) or built from code (--no-prose: no model
-                         calls, whatever keys are set). Default: written by a
-                         model when a key is available.
+                         calls, whatever keys are set). Default: built from
+                         code unless a provider is chosen or configured. A key
+                         that is only found is named, not used.
   --mode fast            Index only: graph and essential git, no documentation.
                          'repowise update --full' adds the rest later.
 
 Embeddings:
   --embedder NAME        Embedder for semantic search: gemini, openai,
-                         openrouter, ollama, fastembed, edenai, mock (default:
-                         detected from keys)
+                         openrouter, ollama, fastembed, edenai, litellm, mock
+                         (default: detected from keys)
 
 Cost control:
   --concurrency N        Max parallel LLM calls (default: 10)
@@ -194,9 +195,9 @@ blocker: if the user has no key, do not stop and do not ask again. Tell them the
 can add a model later with `repowise generate`, and go to Step 7.
 
 Do not read, test or print the user's environment variables or key values
-yourself. `repowise init` picks up a provider key from the environment and
+yourself. `repowise generate` picks up a provider key from the environment and
 `.repowise/.env` on its own, so a user who already has one set needs no
-`--provider`. Ask:
+`--provider` there. Ask:
 
 "Which LLM provider do you want to use?"
 - **Google Gemini** (good cost efficiency): needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`
@@ -253,8 +254,9 @@ resumes with `--resume`.
 
 Run Step 4, then `repowise generate --dry-run` and show the estimate in one
 line. Wait for a yes. On yes, run `repowise generate --yes`. If the user
-declines, or says nothing, stop here: the index and the documentation built
-from code are complete, and `repowise generate` adds the model later.
+declines, or says nothing, run no model and go to Step 7: the index and the
+documentation built from code are complete, and `repowise generate` adds the
+model later.
 
 ## Step 7: Post-setup
 
@@ -281,3 +283,10 @@ After init exits with `0` or `2`, from the summary line:
 4. Offer the decision check in one line: "I can check the decisions mined from
    this repository's history on its busiest files, and keep the real ones. Want
    me to?" On yes, run `repowise decision discover` and follow what it prints.
+5. Close by offering the rest of setup, only when `repowise next --format json`
+   lists an `improve_signal` action and `setup.dismissed` is false. In one
+   line: "I can walk through the rest of setup (coverage, runtime evidence,
+   settings) so
+   answers rest on more of what this code does. Want me to?" On yes, run
+   `repowise next --prompt setup` and follow what it prints. On no, run
+   `repowise next --dismiss setup` so it is not offered again. Offer it once.

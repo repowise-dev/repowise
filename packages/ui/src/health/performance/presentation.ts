@@ -263,9 +263,21 @@ export function opportunitySubject(opportunity: PerformanceOpportunity): string 
   return opportunity.file_path.split("/").pop() ?? opportunity.file_path;
 }
 
-/** A symbol id's short name, without its path: `render_block`. */
+/** Names every class gives its constructor: Python's and JavaScript's. */
+const CONSTRUCTOR_NAMES = new Set(["__init__", "constructor"]);
+
+/**
+ * A symbol id's short name, without its path: `render_block`. A constructor
+ * keeps its owner, `Grammar.__init__`, since every class's constructor shares
+ * one name and two rows titled `__init__` cannot be told apart.
+ */
 export function symbolSubject(symbolId: string): string {
-  return moduleScopeLabel(symbolId, true) ?? symbolId.split("::").pop() ?? symbolId;
+  const scope = moduleScopeLabel(symbolId, true);
+  if (scope) return scope;
+  const parts = symbolId.split("::");
+  const name = parts[parts.length - 1]!;
+  // parts[0] is the file, so an owner exists only from three parts on.
+  return CONSTRUCTOR_NAMES.has(name) && parts.length >= 3 ? `${parts[parts.length - 2]}.${name}` : name;
 }
 
 /**
@@ -289,6 +301,17 @@ export function opportunityEvidenceLine(opportunity: PerformanceOpportunity): st
   const first = opportunity.evidence[0];
   if (first?.function_name) return `${opportunity.file_path}::${first.function_name}`;
   return opportunity.file_path;
+}
+
+/**
+ * The actionability a row shows: a measured hotspot with no next step reads
+ * as needing investigation (Fix first's `investigate`), whatever its stored
+ * generic plan made of it.
+ */
+export function shownActionability(
+  opportunity: Pick<PerformanceOpportunity, "actionability_state" | "investigate">,
+): PerformanceActionabilityState {
+  return opportunity.investigate ? "investigate" : opportunity.actionability_state;
 }
 
 /**
@@ -386,6 +409,14 @@ export interface PlanPresentation {
  * chooses the heading it sits under.
  */
 export function planPresentation(opportunity: PerformanceOpportunity): PlanPresentation {
+  // Its stored plan is the generic one no rule backs, so it is not offered.
+  if (opportunity.investigate) {
+    return {
+      label: "No rule names a fix yet",
+      detail: "Read where its run spent the time before changing anything.",
+      actionable: false,
+    };
+  }
   if (opportunity.plan_status === "available" && opportunity.plan_id) {
     return {
       label: PLAN_STATE_LABEL.available!,
@@ -417,9 +448,9 @@ function asSentence(text: string): string {
 export function causeStandingText(opportunity: PerformanceOpportunity): string {
   const plan = planPresentation(opportunity);
   return [
-    opportunity.actionability_reason
+    opportunity.actionability_reason && !opportunity.investigate
       ? `${ACTIONABILITY_LABEL[opportunity.actionability_state]}: ${humanizeToken(opportunity.actionability_reason)}`
-      : ACTIONABILITY_LABEL[opportunity.actionability_state],
+      : ACTIONABILITY_LABEL[shownActionability(opportunity)],
     plan.detail.trim() ? `${plan.label}: ${plan.detail}` : plan.label,
     `The call path resolved with ${CONFIDENCE_LABEL[opportunity.confidence].toLowerCase()} confidence`,
   ]

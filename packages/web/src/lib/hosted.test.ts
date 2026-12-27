@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homeLink, hostedLink, pickNudge } from "./hosted";
+import { homeLink, hostedLink, pickNudge, placeNudge } from "./hosted";
 
 const signedOut = { signed_in: false, hints_enabled: true };
 
@@ -39,5 +39,13 @@ describe("pickNudge", () => {
 
   it("shows nothing while identity is unknown", () => {
     expect(pickNudge(["mcp"], null, true)).toBeNull();
+  });
+});
+
+describe("placeNudge", () => {
+  it("folds the page's one tip into an open step band, else keeps its banner", () => {
+    expect(placeNudge("docs", true)).toEqual({ id: "docs", place: "band" });
+    expect(placeNudge("docs", false)).toEqual({ id: "docs", place: "banner" });
+    expect(placeNudge(null, true)).toBeNull();
   });
 });

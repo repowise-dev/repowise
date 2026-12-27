@@ -403,7 +403,7 @@ describe("Runtime evidence: the run's header", () => {
     ).getAllByRole("listitem");
     // 2.9% self and 6.8% total of a 1,000 s run.
     expect(
-      within(rows[0]!).getByText("self 29.0 s · total 68.0 s"),
+      within(rows[0]!).getByText("self with libraries 29.0 s · total 68.0 s"),
     ).toBeTruthy();
     const link = within(rows[0]!).getByRole("link");
     expect(link.getAttribute("href")).toBe(

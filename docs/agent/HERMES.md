@@ -1,8 +1,8 @@
 # Hermes Integration
 
-[Hermes](https://hermes-agent.nousresearch.com) is an MCP host, so it can read a
-repowise index directly. This page covers wiring it up and the two host details
-that decide whether it works.
+This page wires [Hermes](https://hermes-agent.nousresearch.com), an MCP host,
+to your repowise index, and explains the two Hermes details that decide
+whether it works.
 
 ## Setup
 
@@ -14,7 +14,7 @@ repowise agents add --target=hermes --scope=project  # the AGENTS.md section onl
 
 Hermes is at the **Good** tier: it gets the MCP tools and the config to reach
 them, but no hook-level interception and no transcript mining. See the
-[support matrix](INTEGRATIONS.md) for what that means in full.
+[support matrix](INTEGRATIONS.md).
 
 Remove it with `repowise agents remove --target=hermes`, and check it with
 `repowise agents` or `repowise doctor`. To remove every agent at once, along
@@ -23,59 +23,43 @@ with the index and anything else repowise has written, see
 
 ## What each scope writes
 
-Hermes reads exactly one config file per machine, and there is no project-level
-equivalent. So the two scopes write different things:
+Hermes reads one config file per machine and has no project-level config, so
+the two scopes write different things:
 
 | Scope | File | What it does |
 |---|---|---|
 | `user` | `config.yaml` in the Hermes home | Registers the MCP server under `mcp_servers.repowise`. Serves every repo. |
 | `project` | `AGENTS.md` at the repo root | The managed instructions section, which Hermes loads per repo. |
 
-The Hermes home is `$HERMES_HOME` when that is set, otherwise
-`%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` everywhere else. **Windows
-does not use `~/.hermes`**, and an entry written there is not broken so much as
-invisible, which is the harder problem to notice.
+The Hermes home is `$HERMES_HOME` when set, otherwise `%LOCALAPPDATA%\hermes`
+on Windows and `~/.hermes` everywhere else. **Windows does not use
+`~/.hermes`**, so an entry written there is silently ignored.
 
-Because the registration is per machine rather than per repo, the entry passes no
-repo path and lets the server resolve whichever repo Hermes was launched in. It
-pins the absolute path of the repowise install that wrote it, so a later install
-earlier on `PATH` cannot quietly take over.
+The entry passes no repo path, so the server serves whichever repo Hermes was
+launched in. It pins the absolute path of the repowise install that wrote it.
 
 ## `platform_toolsets.cli` is deliberately left alone
 
-This is the part most likely to look like a missing feature, so it is worth
-stating plainly.
+Hermes exposes MCP servers to a platform by one rule: **if the platform's
+toolset list already names an MCP server, the list is an allowlist. Otherwise
+every enabled MCP server is exposed.** A config with no `platform_toolsets`, or
+a plain `cli: [hermes-cli]`, exposes them all.
 
-Hermes decides which MCP servers a platform sees with one rule: **if that
-platform's toolset list already names one or more MCP servers, the list is an
-allowlist and only those servers are exposed. Otherwise every enabled MCP server
-is exposed.** A config with no `platform_toolsets` at all, or with a plain
-`cli: [hermes-cli]`, takes the permissive branch.
-
-So on an ordinary config repowise is reachable the moment it is in
-`mcp_servers`, and adding `repowise` to that list would flip the config onto the
-allowlist branch with exactly one entry, silently cutting off every other MCP
-server the user had. Writing the key would not be redundant, it would be a
-regression.
-
-Repowise therefore adds itself to `platform_toolsets.cli` **only when that list
-is already an allowlist**, which is the one case where leaving it out would get
-repowise filtered back out. If the list contains the `no_mcp` sentinel, repowise
-writes the server entry, changes nothing else, and tells you the entry will stay
-inert until you remove the sentinel.
+So on an ordinary config repowise is reachable as soon as it is in
+`mcp_servers`, and adding it to the list would turn the list into an allowlist
+that cuts off every other MCP server. Repowise adds itself to
+`platform_toolsets.cli` **only when that list is already an allowlist**. If the
+list contains the `no_mcp` sentinel, repowise writes the server entry, changes
+nothing else, and tells you it stays inert until you remove the sentinel.
 
 ## Editing YAML without eating your config
 
-`config.yaml` is commonly seeded from Hermes's heavily annotated example, so
-repowise edits it in place rather than parsing and rewriting it. Comments, key
-order, formatting, and any anchors or merge keys outside the one entry repowise
-owns are returned untouched, and the file's existing line endings are preserved.
-
-Every edit is checked before it lands: repowise re-parses what it is about to
-write and compares it against the config it intended. If the two differ for any
-reason, whether an unusual layout, a flow-style mapping or a duplicate key,
-nothing is written and the file is left exactly as it was. If the file cannot be parsed at
-all, repowise says so and prints the entry for you to paste:
+repowise edits `config.yaml` in place. Comments, key order, formatting,
+anchors and line endings outside its own entry are kept. Every edit is
+re-parsed and checked before it lands, and if the result differs from what was
+intended (an unusual layout, a flow-style mapping, a duplicate key), nothing is
+written. If the file cannot be parsed, repowise prints the entry for you to
+paste:
 
 ```bash
 repowise agents print-config hermes
@@ -86,17 +70,12 @@ Re-running `repowise agents add` reports `unchanged` rather than rewriting, and
 
 ## `AGENTS.md` is shared with Codex and OpenCode
 
-All three agents read the same file and manage the same marker-delimited section
-of it. All of them writing it is safe, because the section is idempotent.
-Removing one of them while another is still wired leaves the section in place and
-says so, rather than silently taking the instructions away from an agent that is
-still configured.
+All three agents manage the same section of `AGENTS.md`. Removing one while
+another is still wired leaves the section in place and says so.
 
-Hermes loads exactly one project context file, preferring `.hermes.md` or
-`HERMES.md` over `AGENTS.md`. Repowise deliberately writes `AGENTS.md` and not
-the host-named file: creating a `HERMES.md` in a repo that already has an
-`AGENTS.md` would take precedence over it and suppress the repo's existing
-instructions entirely.
+Hermes loads one project context file, preferring `.hermes.md` or `HERMES.md`
+over `AGENTS.md`. Repowise writes `AGENTS.md`, because a new `HERMES.md` would
+hide the repo's existing `AGENTS.md` instructions.
 
 ## Official Hermes Docs
 

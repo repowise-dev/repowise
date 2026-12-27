@@ -130,8 +130,8 @@ class HealthData:
     withheld_rows: list[Any] = field(default_factory=list)
     #: Files whose recorded history is too thin for the history half to count.
     short_history_paths: set[str] = field(default_factory=set)
-    #: Dashboard only: ``{"total", "static_only"}`` stored import cycles in
-    #: scope; None when there are none.
+    #: Dashboard only: ``{"total"}`` stored import cycles in scope; None when
+    #: there are none.
     import_cycles: dict[str, int] | None = None
 
 
@@ -226,25 +226,21 @@ async def load_health_data(
 async def _read_import_cycles(
     session: Any, repository: Any, pop: Population, req: HealthRequest
 ) -> dict[str, int] | None:
-    """How many stored import cycles lie in scope, and how many are static only.
+    """How many stored import cycles lie in scope.
 
     A cycle counts when none of its files is excluded and, under the
     production scope, all of them are production files.
     """
     if pop.scoped or not req.wants("import_cycles"):
         return None
-    from repowise.core.persistence.crud.graph import get_scc_members, get_static_only_scc_ids
+    from repowise.core.persistence.crud.graph import get_scc_members
 
-    sccs = {
-        scc_id: members
-        for scc_id, members in (await get_scc_members(session, repository.id)).items()
-        if not pop.excluded_paths.intersection(members)
+    total = sum(
+        not pop.excluded_paths.intersection(members)
         and (pop.scope_paths is None or pop.scope_paths.issuperset(members))
-    }
-    if not sccs:
-        return None
-    static_only = await get_static_only_scc_ids(session, repository.id, sccs)
-    return {"total": len(sccs), "static_only": len(static_only)}
+        for members in (await get_scc_members(session, repository.id)).values()
+    )
+    return {"total": total} if total else None
 
 
 async def _read_gated(session: Any, req: HealthRequest, data: HealthData) -> dict[str, dict]:
@@ -462,6 +458,7 @@ async def _read_signals(
         repository.id,
         list(pop.effective_targets),
         edge_types=sorted(FILE_DEPENDENCY_EDGE_TYPES),
+        exclude_spec=pop.exclude_spec,
     )
     return {
         path: asdict(file_signals(git_meta_by_path.get(path), degrees_by_path.get(path)))
@@ -574,6 +571,9 @@ async def _read_fix_first(
     full = without_sources(
         full, await measured_hotspot_ids(session, repository.id, without_step=True)
     )
-    return queue_view(full, limit=req.fix_first_cap, offset=req.fix_first_cursor), full
+    page = queue_view(
+        full, limit=req.fix_first_cap, offset=req.fix_first_cursor, part=req.fix_first_part
+    )
+    return page, full
 
 

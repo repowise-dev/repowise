@@ -104,6 +104,12 @@ afterEach(() => {
 });
 
 describe("WelcomeDialog", () => {
+  it("waits for the agents rather than saying none is here while Setup loads", () => {
+    renderDialog({ setup: undefined, startAt: "agent" });
+    expect(screen.queryByText(/No coding agent/i)).toBeNull();
+    expect(screen.getByRole("status")).toBeTruthy();
+  });
+
   it("prints the health figure floored, as the overview does", () => {
     // 8.07 rounds to 8.1 but every page prints 8.0; the worst file the same way.
     renderDialog({
@@ -136,6 +142,14 @@ describe("WelcomeDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText("Step 2 of 3")).toBeTruthy();
+  });
+
+  it("opens on the agent step when the first index's connect-your-agent opened it", () => {
+    renderDialog({ startAt: "agent" });
+    expect(screen.getByRole("heading", { name: "Your agent can read this map" })).toBeTruthy();
+    expect(screen.getByText("Step 2 of 3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("heading", { name: "We mapped orbit-api" })).toBeTruthy();
   });
 
   it("skips the tour from the first step", () => {
@@ -219,7 +233,7 @@ describe("WelcomeDialog", () => {
     const core = screen.getAllByText(/Lists the core repowise tools by default/);
     expect(core).toHaveLength(1);
     expect(core[0]!.closest("li")?.textContent).toContain("Cursor");
-    expect(screen.queryByText(/Use Repowise to give me a tour/)).toBeNull();
+    expect(screen.queryByText(/give me a tour/)).toBeNull();
     expect(screen.getByText("Waiting for its first call. Ask it anything about this repo.")).toBeTruthy();
   });
 
@@ -229,8 +243,8 @@ describe("WelcomeDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next: ask it" }));
     expect(screen.getByRole("heading", { name: "Now ask it something" })).toBeTruthy();
     expect(screen.getByText(/Paste one into Claude Code/)).toBeTruthy();
-    expect(screen.getByText(/Use Repowise to give me a tour of orbit-api/)).toBeTruthy();
-    expect(screen.getByText(/Before I change scheduler\/planner.py, use Repowise/)).toBeTruthy();
+    expect(screen.getByText(/give me a tour of orbit-api/)).toBeTruthy();
+    expect(screen.getByText(/Before I change scheduler\/planner.py, call Repowise's get_risk/)).toBeTruthy();
     expect(screen.queryByText(/riskiest/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Write the docs" })).toBeNull();
     expect(screen.queryByText(/ranked evidence/)).toBeNull();

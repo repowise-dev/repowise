@@ -47,11 +47,11 @@ _CLIPPY_SUMMARY_RE = re.compile(
     r"^(warning|error): .* generated \d+ warnings?|^error: could not compile"
 )
 
-_ARROW_RE = re.compile(r"^\s*-->\s(?P<file>.+?):(?P<line>\d+)(?::\d+)?\s*$")
+_ARROW_RE = re.compile(r"^\s*-->\s(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?\s*$")
 
-# mypy: path:line: severity: message  [rule]
+# mypy output -- path:line: severity: message  [rule]
 _MYPY_RE = re.compile(
-    r"^(?P<file>.+?):(?P<line>\d+)(?::\d+)?:\s(?P<sev>error|warning|note):\s"
+    r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s(?P<sev>error|warning|note):\s"
     r"(?P<msg>.+?)(?:\s+\[(?P<rule>[\w.-]+)\])?$"
 )
 
@@ -61,6 +61,9 @@ _GOLANGCI_RE = re.compile(
 )
 
 _SUMMARY_RE = re.compile(r"^Found \d+ error|^\[\*\] \d+ fixable|^No errors found|^\d+ issues?[:.]")
+
+# The count appended to a line that stands for its identical repeats.
+_REPEAT_NOTE_RE = re.compile(r"  \(×\d+\)$")
 
 #: Anchors shown per rule group before "+N more".
 _MAX_ANCHORS = 5
@@ -77,6 +80,9 @@ class _Diag:
     lines: list[str] = field(default_factory=list)
     fixable: bool = False
     file_header: str | None = None  # eslint: path line giving the rows context
+    file: str = ""
+    line: int | None = None
+    col: int | None = None
 
     @property
     def is_error(self) -> bool:
@@ -113,24 +119,24 @@ class LintOutputFilter(OutputFilter):
         return _render(lines, diags, trailing)
 
 
-def _detect_format(output: str) -> str | None:
+def _detect_format(output: str, min_hits: int = 2) -> str | None:
     lines = output.splitlines()[:400]
 
     def count(pattern: re.Pattern[str]) -> int:
         return sum(1 for ln in lines if pattern.match(ln))
 
-    if count(_ESLINT_ROW_RE) >= 2:
+    if count(_ESLINT_ROW_RE) >= min_hits:
         return "eslint"
     has_arrows = any(_ARROW_RE.match(ln) for ln in lines)
-    if has_arrows and count(_CLIPPY_BLOCK_RE) >= 2:
+    if has_arrows and count(_CLIPPY_BLOCK_RE) >= min_hits:
         return "clippy"
-    if has_arrows and count(_RUFF_BLOCK_RE) >= 2:
+    if has_arrows and count(_RUFF_BLOCK_RE) >= min_hits:
         return "ruff_full"
-    if count(_MYPY_RE) >= 2:
+    if count(_MYPY_RE) >= min_hits:
         return "mypy"
-    if count(_CONCISE_RE) >= 2:
+    if count(_CONCISE_RE) >= min_hits:
         return "concise"
-    if count(_GOLANGCI_RE) >= 2:
+    if count(_GOLANGCI_RE) >= min_hits:
         return "golangci"
     return None
 
@@ -153,6 +159,9 @@ def _parse_eslint(lines: list[str]) -> tuple[list[_Diag], list[str]]:
                     message=row.group("msg"),
                     lines=[line],
                     file_header=current_file,
+                    file=current_file,
+                    line=int(row.group("line")),
+                    col=int(row.group("col")),
                 )
             )
         elif _ESLINT_SUMMARY_RE.search(line.strip()):
@@ -177,6 +186,9 @@ def _parse_concise(lines: list[str]) -> tuple[list[_Diag], list[str]]:
                     message=m.group("msg"),
                     lines=[line],
                     fixable=bool(m.group("fix")),
+                    file=m.group("file"),
+                    line=int(m.group("line")),
+                    col=int(m.group("col")),
                 )
             )
         elif _SUMMARY_RE.match(line.strip()):
@@ -198,6 +210,9 @@ def _parse_golangci(lines: list[str]) -> tuple[list[_Diag], list[str]]:
                     severity="warning",
                     message=m.group("msg"),
                     lines=[line],
+                    file=m.group("file"),
+                    line=int(m.group("line")),
+                    col=int(m.group("col")),
                 )
             )
         elif _SUMMARY_RE.match(line.strip()):
@@ -226,6 +241,9 @@ def _parse_mypy(lines: list[str]) -> tuple[list[_Diag], list[str]]:
                     severity="error" if sev == "error" else "warning",
                     message=m.group("msg"),
                     lines=[line],
+                    file=m.group("file"),
+                    line=int(m.group("line")),
+                    col=int(m.group("col")) if m.group("col") else None,
                 )
             )
         elif _SUMMARY_RE.match(line.strip()):
@@ -263,6 +281,9 @@ def _parse_blocks(
         arrow = _ARROW_RE.match(line)
         if arrow and not open_diag.anchor:
             open_diag.anchor = f"{arrow.group('file')}:{arrow.group('line')}"
+            open_diag.file = arrow.group("file")
+            open_diag.line = int(arrow.group("line"))
+            open_diag.col = int(arrow.group("col")) if arrow.group("col") else None
         if clippy and not open_diag.rule.startswith("clippy::"):
             rule_m = _CLIPPY_RULE_RE.search(line)
             if rule_m:
@@ -376,7 +397,7 @@ def _render(raw_lines: list[str], diags: list[_Diag], trailing: list[str]) -> st
     # Belt-and-braces for the cardinal invariant: any raw error-classified
     # line that did not survive the grouping is appended verbatim (identical
     # repeats collapse to one annotated copy).
-    rendered = "\n".join(out)
+    rendered = {_REPEAT_NOTE_RE.sub("", ln) for ln in out}
     rescued: dict[str, int] = {}
     for ln in raw_lines:
         if ln.strip() and is_error_line(ln) and ln not in rendered:

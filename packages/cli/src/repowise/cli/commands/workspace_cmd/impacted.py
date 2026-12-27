@@ -6,11 +6,12 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, resolve_repo_path, run_async
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
 from ._shared import _require_workspace
-from .group import workspace_group
+from .group import _require_alias, workspace_group
 
 _UNRESOLVED_REASONS = {
     "no_index": "consumer has no index",
@@ -132,22 +133,27 @@ def workspace_impacted_tests(
     fmt = resolve_format(fmt, as_json)
 
     if not changed_files:
-        raise click.ClickException(
-            "At least one changed file required. Format: repo_alias:path/to/file.py"
+        raise reasoned_error(
+            "Name at least one changed file, as repo_alias:path/to/file.py.",
+            reason="invalid_args",
+            next_step="repowise workspace impacted-tests <alias>:<path>",
         )
 
     # Parse changed_files
     parsed_changed: list[dict[str, str]] = []
     for cf in changed_files:
         if ":" not in cf:
-            raise click.ClickException(
-                f"Invalid format: {cf}. Use repo_alias:path/to/file.py"
+            raise reasoned_error(
+                f"{cf} names no repo. Write it as repo_alias:path/to/file.py.",
+                reason="invalid_args",
             )
         repo, path = cf.split(":", 1)
         parsed_changed.append({"repo": repo, "path": path})
 
     start = resolve_repo_path(workspace_path)
-    ws_root, _ = _require_workspace(start)
+    ws_root, ws_config = _require_workspace(start)
+    for alias in (*(item["repo"] for item in parsed_changed), *target_repos):
+        _require_alias(ws_config, alias)
 
     from repowise.core.workspace.test_impact import (
         MAX_TESTS_PER_TARGET,

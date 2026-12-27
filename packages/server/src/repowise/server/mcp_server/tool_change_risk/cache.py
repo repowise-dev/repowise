@@ -107,6 +107,13 @@ async def cache_key(
     # stays off there; adding each member's state key is the upgrade.
     if not revspec or _state._registry is not None:
         return None
+    # A host's decision log or finding triage is not in the key either; the
+    # answer it shapes is not cached, and nothing it shapes is read back.
+    from repowise.core.persistence.crud.host_authority import current_authority
+    from repowise.core.persistence.finding_status import current_overlay
+
+    if current_authority() is not None or current_overlay() is not None:
+        return None
     root = str(Path(ctx.path).resolve())
     live = await asyncio.to_thread(_live_inputs, root, revspec)
     if live is None:
@@ -121,18 +128,21 @@ async def cache_key(
         str(baseline),
         await _index_inputs(ctx),
         # The in-repo contract block reads this store; a rewrite is a new answer.
-        _contracts_stamp(root),
+        await asyncio.to_thread(_contracts_stamp, root),
     )
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
 
 
 def _contracts_stamp(root: str) -> str:
-    """``.repowise/contracts.json``'s mtime and size, or ``-`` without one."""
+    """``.repowise/contracts.json``'s mtime and size, or ``-`` when none is read."""
+    from repowise.core.workspace.config import in_repo_contracts_on
     from repowise.core.workspace.repo_contracts import repo_contracts_path
 
     try:
         stat = repo_contracts_path(Path(root)).stat()
     except OSError:
+        return "-"
+    if not in_repo_contracts_on(root):
         return "-"
     return f"{stat.st_mtime_ns}:{stat.st_size}"
 

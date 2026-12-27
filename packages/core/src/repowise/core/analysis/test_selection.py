@@ -81,6 +81,7 @@ from ..phpunit_roots import PhpunitRoots
 from ..pytest_roots import PYTEST_CONFIG_NAMES, PytestRoots
 from ..support_paths import DOC_EXTENSIONS
 from ..test_paths import (
+    is_storybook_path,
     is_test_path,
     is_test_related_path,
     is_test_support_module,
@@ -152,6 +153,8 @@ _FULL_RUN_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "jest.config.*",
             "vitest.config.*",
             "vite.config.*",
+            "pytest.toml",
+            ".pytest.toml",
             "pytest.ini",
             "tox.ini",
             "noxfile.py",
@@ -662,7 +665,8 @@ def full_run_reason(
             return why
     if PurePosixPath(path).name == "__init__.py" and not is_test_related_path(path):
         return PACKAGE_INIT_REASON
-    if is_test_support_path(path) and scope_kind(path) is None:
+    # Stories and previews are test material, but are not shared runner helpers.
+    if is_test_support_path(path) and scope_kind(path) is None and not is_storybook_path(path):
         return "a shared test helper can change any test"
     return None
 
@@ -889,9 +893,12 @@ def _function_notes(
 def _always_running(inp: SelectionInput) -> dict[str, str]:
     """``{test file: why it runs with every subset}``; a detected reason wins.
 
-    A detected test the checkout no longer has is left out, like any test.
+    A detected test the checkout no longer has is left out, like any test. With
+    no test known by its name, there is no list to judge that by.
     """
     known = set(inp.known_tests)
+    if not any(is_runnable_test(t, is_test=True) for t in known):
+        known = set()
     out = {t: f"{_EVERY_SUBSET}{_UNPLACED_REASON}" for t in inp.unplaced_tests}
     for test, reason in sorted(inp.always_run_tests.items()):
         if not known or test in known:
@@ -1053,9 +1060,9 @@ def _scoped_tests(
             found, why = routes[route]
             mine += found
             reasons.update(dict.fromkeys(f"{path} changed; {r}" for r in why))
-            if route in scope.namers and not (found or why):
+            if route in scope.namers and not (ev.vouched(found) or why):
                 reasons[f"{path} is named by {route}, and no test is known to reach it."] = None
-        if not mine and len(reasons) == before:
+        if not ev.vouched(mine) and len(reasons) == before:
             reasons[f"{path} changed: {scope.why}, and no such test is known."] = None
         tests += mine
         files = {f for _, f in mine if f}
@@ -1532,6 +1539,24 @@ class _Evidence:
     def guesses(self, path: str) -> list[str]:
         return [t for t, via in self.inferred.get(path, ()) if via == "filename-pattern"]
 
+    @functools.cached_property
+    def known(self) -> frozenset[str]:
+        return frozenset(self.known_tests)
+
+    def named(self, path: str) -> bool:
+        """Whether *path* is a test by its name (a ``.test`` file by being known)."""
+        return is_runnable_test(path, is_test=True if path in self.known else None)
+
+    @functools.cached_property
+    def shows_by_name(self) -> bool:
+        """Whether some known test is one by its name."""
+        return any(map(self.named, self.known))
+
+    def vouched(self, tests: Iterable[_TestRef]) -> bool:
+        """Whether *tests* hold one its name shows. Texts are read on a best effort,
+        so tests only their text shows may not be all there are."""
+        return any(f is None or self.named(f) for _, f in tests)
+
     def present(self, tests: list[_TestRef]) -> list[_TestRef]:
         """*tests* the checkout still has; a test this change deletes is gone."""
         return [(t, f) for t, f in tests if f not in self.missing and f not in self.deleted]
@@ -1576,20 +1601,18 @@ def _file_tests(
     basis = _basis(path, ev.covered, ev.inferred, ev.unknown)
     scopes, basis = _scope_files(path, found, basis)
     tests = _function_scoped(path, _expand_scopes(path, tests, scopes, ev), covered, ev)
-    own_helper = path not in ev.known_tests and is_test_helper(path)
+    # A test only its text shows (``test/base.js``) runs, and is also treated as
+    # the helper its name says: other tests may use it without an import.
+    own_helper = is_test_helper(path) and not ev.named(path)
     helpers = sorted(
-        {
-            f
-            for _, f in found
-            if f is not None and not is_runnable_test(f, is_test=True if f in ev.known_tests else None)
-        }
+        {f for _, f in found if f is not None and not ev.named(f)}
         - ev.deleted
         - scopes
         - {path}
     )
     read_by = _read_by_tests([path] if own_helper else helpers, ev)
     tests += ev.present([(t, t) for found in read_by.values() for t in found])
-    drop = {*helpers, path} if own_helper else set(helpers)
+    drop = ({*helpers, path} if own_helper else set(helpers)) - ev.known
     tests = [(t, f) for t, f in tests if f is None or f not in drop]
     if own_helper:
         return tests, "helper-importers", _own_helper_reasons(path, ev, read_by)
@@ -1599,7 +1622,8 @@ def _file_tests(
     # A deleted test needs no run of its own; the tests importing it do.
     if path in ev.deleted and is_runnable_test(path):
         basis = "deleted-test"
-    if not (route_only or tests or helpers or basis in _SELF_SUFFICIENT):
+    shown = ev.present(covered) or ev.vouched(tests)
+    if not (route_only or shown or helpers or basis in _SELF_SUFFICIENT):
         reasons.append(_no_test_reason(path, basis, ev))
     return tests, basis, reasons
 
@@ -1621,14 +1645,15 @@ def _function_scoped(
 
     For a file answered by its changed functions, those not covering them: they
     only import them. For a module-level change, those that ran no code reading
-    a changed name and import none. One the map never ran stays."""
+    a changed name and import none. One the map never ran stays, and so does a
+    changed test itself, whose new cases the map has not seen."""
     if path in ev.functions:
         mine = {f for _, f in covered}
     elif path in ev.modules:
         mine = set(ev.modules[path])
     else:
         return tests
-    return [(t, f) for t, f in tests if f in mine or f not in ev.measured]
+    return [(t, f) for t, f in tests if f in mine or f == path or f not in ev.measured]
 
 
 def _scope_files(path: str, found: list[_TestRef], basis: str) -> tuple[set[str], str]:
@@ -1780,7 +1805,7 @@ def _helper_route_reasons(
 def _all_tests_selected(tests: list[_TestRef], ev: _Evidence) -> bool:
     """Whether *tests*, with the tests every selection runs, hold every known test."""
     selected = {f for _, f in tests if f} | ev.every_subset
-    return bool(ev.known_tests) and set(ev.known_tests) <= selected
+    return ev.shows_by_name and ev.known <= selected
 
 
 def _unfiled_reasons(path: str, tests: list[_TestRef]) -> list[str]:

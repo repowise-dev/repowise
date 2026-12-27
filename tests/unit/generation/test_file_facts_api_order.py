@@ -68,7 +68,9 @@ def _ctx():
         kg_tags=[],
         file_path="lib/store.py",
         dependencies=[],
+        dependencies_not_imported=frozenset(),
         dependents=["app/main.py", "tests/test_store.py", "tests/unit/test_more.py"],
+        dependents_not_importing=frozenset(),
     )
 
 
@@ -77,3 +79,18 @@ def test_importers_split_production_paths_from_a_test_count():
     assert importers["code_paths"] == ["app/main.py"]
     assert importers["tests"] == 2
     assert importers["count"] == 3
+
+
+def test_a_header_with_a_guard_and_two_classes_names_only_the_classes():
+    from repowise.core.generation.context.include_guard import mark_include_guard
+
+    source = "#ifndef _X_HPP_\n#define _X_HPP_\nclass A {};\nclass B {};\n#endif\n"
+    symbols = [
+        {**_sym("_X_HPP_", kind="variable"), "start_line": 2},
+        {**_sym("A", kind="class"), "start_line": 3},
+        {**_sym("B", kind="class"), "start_line": 4},
+    ]
+    mark_include_guard(symbols, "cpp", source)
+    ctx = _ctx()
+    ctx.symbols = symbols
+    assert file_facts(ctx)["defines"] == ["`A`", "`B`"]

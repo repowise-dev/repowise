@@ -134,6 +134,18 @@ def _default_hooks_dir(repo_path: Path, root: Path) -> Path | None:
     return fallback if fallback.is_dir() else None
 
 
+def is_git_private_hooks_dir(repo_path: Path, hooks: Path) -> bool:
+    """Whether *hooks* is git's own ``.git/hooks``: not committed, not shared.
+
+    False for a ``core.hooksPath`` directory (husky's ``.husky``, a team's
+    ``.githooks``, a global dotfile directory), where a new hook file is a
+    change other people or other repos see.
+    """
+    root = git_root(repo_path)
+    default = _default_hooks_dir(repo_path, root) if root is not None else None
+    return default is not None and _same_path(default, hooks)
+
+
 def _same_path(left: Path, right: Path) -> bool:
     try:
         return left.resolve() == right.resolve()

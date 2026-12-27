@@ -111,6 +111,29 @@ describe("scope accounting", () => {
     ]);
   });
 
+  it("counts a measured hotspot with no next step to investigate, outside worth doing now", () => {
+    // Stored `investigate`, so not in `now`: a production cause of its own clause.
+    const withInvestigate = { now: 1, production: 8, all: 9, investigate: 3 };
+    expect(scopeAccount("now", withInvestigate)).toEqual([
+      { count: 1, text: "worth doing now", scope: null },
+      { count: 3, text: "to investigate before acting", scope: "production" },
+      { count: 4, text: "more production causes are not ready to act on", scope: "production" },
+      { count: 1, text: "is outside production code", scope: "all" },
+    ]);
+    expect(scopeAccount("production", withInvestigate).map((c) => [c.count, c.scope])).toEqual([
+      [8, null],
+      [1, "now"],
+      [3, null],
+      [1, "all"],
+    ]);
+    expect(scopeAccount("all", withInvestigate).map((c) => [c.count, c.scope])).toEqual([
+      [9, null],
+      [8, "production"],
+      [1, "now"],
+      [3, "production"],
+    ]);
+  });
+
   it("drops a clause with nothing behind it, but never the scope's own", () => {
     expect(scopeAccount("now", { now: 0, production: 0, all: 3 })).toEqual([
       { count: 0, text: "worth doing now", scope: null },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,18 +39,30 @@ STALE_INDEX_MESSAGE = (
 class StaleIndexError(click.ClickException):
     """The store lacks a table or column this version reads, and could not be repaired."""
 
+    #: Read by the root group as the run's telemetry ``failure_reason``.
+    reason = "stale_index"
+
     def __init__(self) -> None:
         super().__init__(STALE_INDEX_MESSAGE)
 
 
+@functools.lru_cache(maxsize=1)
+def _note_damage(damage: tuple[str, str]) -> None:
+    """Name a damaged index once on stderr, for a command that goes on without it."""
+    click.echo(f"{damage[0]} Going on without it.\nTo fix it: {damage[1]}", err=True)
+
+
 @contextlib.asynccontextmanager
 async def repo_index_session(
-    root: Path, *, reconcile: bool = True
+    root: Path, *, reconcile: bool = True, required: bool = False
 ) -> AsyncIterator[tuple[AsyncSession, str] | None]:
     """Open the repo-local store for reading, yielding ``(session, repo_id)`` or ``None``.
 
     A scoring or scanning command must never fail because the index is absent
-    or locked, so every storage error yields ``None`` instead. The schema is
+    or locked, so every storage error yields ``None`` instead. A damaged file is
+    also named on stderr. ``required=True`` is for a command whose answer is the
+    index: there the damage raises, since ``None`` would read as "no index yet"
+    and send the user to a command that cannot fix it. The schema is
     reconciled only when a catalogue read finds it behind the models: the
     reconcile costs a read command 0.3 s and writes to the store, so a current
     store skips it. A store still behind after it raises :class:`StaleIndexError`,
@@ -62,6 +75,7 @@ async def repo_index_session(
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli import helpers as _facade  # patch point for tests
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import has_db_store, schema_behind
@@ -90,7 +104,11 @@ async def repo_index_session(
             repo = await get_repository_by_path(session, str(root))
             if repo is not None:
                 opened = (session, repo.id)
-        except (SQLAlchemyError, OSError, LookupError):
+        except (SQLAlchemyError, OSError, LookupError) as exc:
+            if damage := damaged_index(exc):
+                if required:
+                    raise
+                _note_damage(damage)
             opened = None
         yield opened
 

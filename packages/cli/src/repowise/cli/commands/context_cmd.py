@@ -29,6 +29,7 @@ _INCLUDE_BLOCKS = (
     "provenance",
     "suspects",
     "files",
+    "errors",
 )
 
 #: Card keys the projection replaces or drops. Everything else passes through.

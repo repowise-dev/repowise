@@ -95,16 +95,20 @@ async def external_system_advisories(
     session: AsyncSession = Depends(get_db_session),
 ) -> PackageAdvisoriesResponse:
     """The package's advisories from the last imported advisory document, each
-    with its tier; *package_key* is ``ecosystem:name`` or a bare name."""
+    with its tier; *package_key* is ``ecosystem:name`` or a bare name.
+    ``imported`` is false when nothing was checked: no document, or a plain SBOM."""
+    from repowise.core.inventory.advisories import load_advisories
     from repowise.core.inventory.advisory_tiers import tier_advisories
     from repowise.core.inventory.usage import parse_query
 
     name, ecosystem = parse_query(package_key)
     repo_root = await local_repo_path(session, repo_id)
-    rows = await tier_advisories(session, repo_id, repo_root, packages=[(ecosystem, name)])
-    return PackageAdvisoriesResponse(
-        imported=rows is not None, advisories=[r.as_dict() for r in rows or ()]
-    )
+    asked = [(ecosystem, name)]
+    rows = await tier_advisories(session, repo_id, repo_root, packages=asked)
+    if not rows:
+        stored = await load_advisories(session, repo_id, packages=asked)
+        return PackageAdvisoriesResponse(imported=stored is not None and stored.judges, advisories=[])
+    return PackageAdvisoriesResponse(imported=True, advisories=[r.as_dict() for r in rows])
 
 
 @router.get(

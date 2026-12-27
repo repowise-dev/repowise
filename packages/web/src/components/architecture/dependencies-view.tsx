@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
-import { Package } from "lucide-react";
 import useSWR from "swr";
 import useSWRInfinite from "swr/infinite";
 import {
@@ -16,6 +15,7 @@ import {
   ExternalDependenciesTable,
   type ExternalDependencyTableState,
 } from "@repowise-dev/ui/dependencies";
+import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
@@ -234,43 +234,39 @@ export function DependenciesView({ repoId }: { repoId: string }) {
   };
 
   return (
-    <div className="max-w-[1600px] space-y-5 p-4 sm:p-6">
-      <div className="flex flex-col gap-3 border-b border-[var(--color-border-default)] pb-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold text-[var(--color-text-primary)]">
-            <Package className="h-5 w-5 text-[var(--color-accent-primary)]" />
-            {t("dependencies.title")}
-          </h1>
-          <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">
-            {t("dependencies.description")}
-          </p>
-        </div>
-        {(scope === "all" || (data?.excluded_declarations ?? 0) > 0) ? <div className="shrink-0">
-          <label className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
-            <input
-              type="checkbox"
-              checked={scope === "all"}
-              onChange={(event) => {
-                void setScope(event.target.checked ? "all" : "primary");
-                void setSelectedKey(null);
-                void setFocus(null);
-                void setAggregateKey(null);
-                handleTableStateChange({ ...tableState, page: 1 });
-              }}
-              className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
-            />
-            {t("dependencies.includeAuxiliary")}
-          </label>
-          <p className="mt-1 max-w-xs text-right text-2xs text-[var(--color-text-tertiary)]">
-            {scope === "primary"
-              ? t("dependencies.auxiliaryExcluded", {
-                  count: data?.excluded_declarations ?? 0,
-                })
-              : t("dependencies.showingAll")}
-          </p>
-        </div> : null}
-      </div>
-
+    <PageShell
+      maxWidth="wide"
+      title={t("dependencies.title")}
+      description={t("dependencies.description")}
+      actions={
+        scope === "all" || (data?.excluded_declarations ?? 0) > 0 ? (
+          <div>
+            <label className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+              <input
+                type="checkbox"
+                checked={scope === "all"}
+                onChange={(event) => {
+                  void setScope(event.target.checked ? "all" : "primary");
+                  void setSelectedKey(null);
+                  void setFocus(null);
+                  void setAggregateKey(null);
+                  handleTableStateChange({ ...tableState, page: 1 });
+                }}
+                className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
+              />
+              {t("dependencies.includeAuxiliary")}
+            </label>
+            <p className="mt-1 max-w-xs text-right text-2xs text-[var(--color-text-tertiary)]">
+              {scope === "primary"
+                ? t("dependencies.auxiliaryExcluded", {
+                    count: data?.excluded_declarations ?? 0,
+                  })
+                : t("dependencies.showingAll")}
+            </p>
+          </div>
+        ) : null
+      }
+    >
       {error && !data ? (
         <ApiError
           title={t("dependencies.loadFailed")}
@@ -333,7 +329,7 @@ export function DependenciesView({ repoId }: { repoId: string }) {
           renderFileLink={(path, children) => (
             <Link
               href={fileEntityPath(`/repos/${repoId}`, path)}
-              className="hover:text-[var(--color-accent-primary)] hover:underline"
+              className="hover:text-[var(--color-text-primary)] hover:underline"
             >
               {children}
             </Link>
@@ -344,6 +340,6 @@ export function DependenciesView({ repoId }: { repoId: string }) {
           onRetryLoadMore={error ? () => void mutate() : undefined}
         />
       )}
-    </div>
+    </PageShell>
   );
 }

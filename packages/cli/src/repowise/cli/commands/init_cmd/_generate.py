@@ -10,14 +10,14 @@ from rich.table import Table
 
 from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
 from repowise.cli.cost_gate import spend_phrase
-from repowise.cli.helpers import console, load_config, warn
+from repowise.cli.helpers import console, load_config, save_model_choice, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
 from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT
-from ._options import InitRun
+from ._options import InitRun, keeps_written_docs
 from .generation import (
     concept_page_count,
     cost_gate_declined,
@@ -261,6 +261,7 @@ def _run_generation_phase(
     reuse_prior_pages: bool = True,
     folder_coverage_rules: tuple[str, ...] = (),
     cost_tracker: Any | None = None,
+    keeps_docs: bool = False,
 ) -> tuple[bool, bool]:
     """Run the LLM generation phase for a single-repo init.
 
@@ -270,7 +271,8 @@ def _run_generation_phase(
     ``result`` in place with the generated pages, vector store, and enriched KG.
 
     ``reuse_prior_pages=False`` is ``--force``: every page is regenerated
-    instead of reused from the prior run (issue #1089).
+    instead of reused from the prior run (issue #1089). ``keeps_docs`` is what
+    declining the cost does: leave written pages alone, or build from code.
     """
     from repowise.core.generation import GenerationConfig
 
@@ -326,16 +328,11 @@ def _run_generation_phase(
     first_look = first_look_plan_line(repo_path, provider)
     if first_look:
         console.print(f"  [dim]{first_look}[/dim]")
-    if cost_gate_declined(est, yes=yes, message="  Continue?"):
-        console.print("  Skipping the model. [dim]Building documentation from code instead.[/dim]")
-        console.print(
-            "  [dim]Run [bold]repowise generate[/bold] any time to write the subsystem "
-            "pages, or re-run init with [bold]--yes[/bold] to accept the cost now.\n"
-            "  Post-commit updates stay built from code, so no hook will start a model run "
-            "on its own.[/dim]"
-        )
+    if cost_gate_declined(est, yes=yes, message="  Continue?", keeps_docs=keeps_docs):
+        console.print("  Skipping the model.")
         return False, True
 
+    save_model_choice(repo_path, provider.provider_name, provider.model_name)
     run_repo_generation(
         repo_path=repo_path,
         result=result,
@@ -404,6 +401,7 @@ def _generate_with_model(run: InitRun) -> bool:
         # nothing is carried over from the prior run (issue #1089).
         reuse_prior_pages=not opts.force,
         cost_tracker=run.cost_tracker,
+        keeps_docs=keeps_written_docs(run.prior_docs_mode, asked_for_code=opts.index_only),
     )
     if gen_stop:
         return True
@@ -414,7 +412,8 @@ def _generate_with_model(run: InitRun) -> bool:
 
 def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
-    kept = run.prior_docs_mode == "llm"
+    run.cost_declined = True
+    kept = run.go_on_without_model()
     if not sys.stdin.isatty() or run.opts.progress == "json":
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
@@ -424,11 +423,12 @@ def _after_cost_declined(run: InitRun) -> None:
             "generated and nothing was replaced.[/dim]"
         )
         return
-    run.cost_declined = True
     console.print(
         "  [dim]Building documentation from code instead. Run "
         f"[bold]{MODEL_COMMAND}[/bold] to write it with a "
-        "model later.[/dim]"
+        "model later.\n"
+        "  Post-commit updates stay built from code, so no hook will start a model run "
+        "on its own.[/dim]"
     )
     # Declining the bill keeps the configured embedder.
     _render_template_wiki(run, embedder_was_requested=True)
@@ -437,6 +437,10 @@ def _after_cost_declined(run: InitRun) -> None:
 def _generate(run: InitRun) -> bool:
     """Phase 3. True when init should stop here (a dry run)."""
     opts = run.opts
+    # Fast mode says below what it leaves out.
+    if run.keep_written_docs and opts.run_mode != "fast":
+        console.print("  [dim]Keeping the documentation a model already wrote.[/dim]")
+        return opts.dry_run
     # The priced branch has its own dry-run exit.
     if opts.dry_run and (opts.index_only or run.no_provider):
         if opts.run_mode == "fast":

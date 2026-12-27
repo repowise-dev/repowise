@@ -115,6 +115,10 @@ def _tour_step(n: int, s: dict[str, Any], sections: dict[str, str | None]) -> di
     from repowise.core.generation.models import compute_page_id
 
     page_id = compute_page_id(s.get("page_type", "file_page"), s.get("target_path", ""))
+    # A folder stop (where the tests live) has a page only when a module page
+    # was written for that folder; never hand out an id that opens nothing.
+    if s.get("page_type") == "module_page" and page_id not in sections:
+        page_id = None
     return {
         "order": n,
         "title": s.get("title"),

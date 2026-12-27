@@ -19,7 +19,7 @@ from repowise.cli import agent_events
 from repowise.cli.helpers import console, load_config, load_state
 from repowise.cli.output import line_output_width
 
-from ._ingest import RESUME_COMMAND
+from ._exit import RESUME_COMMAND
 from ._options import InitRun
 
 SERVE_COMMAND = "repowise serve"
@@ -60,7 +60,7 @@ def _stored_mode(repo_path: Path) -> dict[str, Any] | None:
 
 def _relative(repo_path: Path, paths: list[Path]) -> list[str]:
     out = []
-    for path in paths:
+    for path in dict.fromkeys(paths):
         try:
             out.append(path.relative_to(repo_path).as_posix())
         except ValueError:
@@ -125,6 +125,7 @@ def run_summary(run: InitRun, gaps: list[str]) -> dict[str, Any]:
         files_written=_relative(run.repo_path, run.files_written),
         findings=run.stood_out.as_summary() if run.stood_out is not None else None,
         first_prompt=run.first_prompt,
+        onboarding=getattr(run, "onboarding", None),
         report=_report(getattr(run, "first_look", None)),
         **next_fields(run.next_steps),
         **_setup_fields(run.setup_outcome),
@@ -132,12 +133,17 @@ def run_summary(run: InitRun, gaps: list[str]) -> dict[str, Any]:
 
 
 def workspace_summary(
-    setup: Any, steps: list[tuple[str, str]], first_prompt: str, gaps: list[str]
+    setup: Any,
+    steps: list[tuple[str, str]],
+    first_prompt: str,
+    gaps: list[str],
+    files_written: list[str],
 ) -> dict[str, Any]:
     """The summary of a workspace run that finished; its repos keep their own modes."""
     return agent_events.summary_fields(
         agent_events.STATUS_DEGRADED if gaps else agent_events.STATUS_READY,
         warnings=gaps,
+        files_written=files_written,
         first_prompt=first_prompt or None,
         **next_fields(steps),
         **_setup_fields(setup),

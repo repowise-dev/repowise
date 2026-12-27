@@ -160,17 +160,21 @@ Key tables:
 
 | Table | Purpose |
 |-------|---------|
-| `repos` | Registered repositories, sync state, provider config |
-| `wiki_pages` | All generated wiki pages with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
-| `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
-| `symbols` | Symbol index: every function, class, method across all files |
+| `repositories` | Registered repositories, sync state, provider config |
+| `wiki_pages` | All generated wiki pages, keyed by `(repository_id, id)` because a page id repeats across repositories, with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
+| `wiki_page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
+| `wiki_symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
 | `generation_jobs` | Job state machine with checkpoint fields for resumability |
 | `webhook_events` | Every received webhook event (deduplication, audit, retry) |
-| `symbol_rename_history` | Detected renames for auditing and targeted text patching |
 | `graph_nodes` / `graph_edges` | SQLite-backed graph for repos exceeding 30K nodes |
 | `git_metadata` | Per-file git history: commit counts, ownership, co-change partners, hotspot/stable flags |
-| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages |
+| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages, with triage status |
+| `decision_records` | Architectural decisions and their staleness |
+| `security_findings` | Static security signals with kind and severity |
+| `llm_costs` | Per-call token and USD cost rows |
+| `conversations`, `chat_messages` | Chat state and structured messages |
+| `page_fts` (SQLite) | FTS5 mirror of page titles and content, for full-text search |
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
@@ -202,13 +206,14 @@ float32 matrix, its page metadata and its snippets. Search is an exact cosine sc
   width keeps the existing rows and marks the store mixed, so no model reuses a vector
   another one wrote; `repowise reindex` replaces it with a clean store.
 
-A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
-The first command that opens the store converts it into `.repowise/vectors/` once,
-with no embedding or API calls, and checks the row count and a sample of top-10
-results against the source before committing. The old directory is left untouched;
-`repowise doctor` lists it and `repowise doctor --repair` removes it. lancedb stays installed in this
-release for that conversion. When a store cannot be converted, `repowise reindex`
-rebuilds it from the SQL pages.
+A repository indexed before 0.63 kept its vectors in a LanceDB store in
+`.repowise/lancedb/`. Repowise 0.63 converted that store into `.repowise/vectors/`
+on first open. lancedb is not installed, so a store that 0.63 never opened is not
+read: semantic search reports it as off, with one message naming the fix,
+`repowise reindex`, which rebuilds the vectors from the SQL pages with embedding
+calls only. Full-text search keeps working meanwhile. Once `.repowise/vectors/`
+exists, `repowise doctor` lists the old directory and `repowise doctor --repair`
+removes it.
 
 **pgvector (not used yet)**
 On PostgreSQL, the Alembic migration adds an `embedding vector(1536)` column to the
@@ -261,8 +266,8 @@ The graph is used for:
   pages that reference its symbols and mark them as stale
 - **PageRank**: runs on `file_subgraph()` (file + package nodes only) to identify
   the most central files, which get richer generation prompts
-- **SCC detection**: circular dependency clusters require a special generation
-  strategy (see [Section 5.3](#53-dependency-graph-construction))
+- **SCC detection**: finds static import cycles for the Repo report and the
+  Break Cycle plans
 - **Co-change edges**: temporal coupling from git history. Files that frequently
   change together (but may have no import relationship) get `co_changes` edges.
   These participate in change propagation and are shown in the graph visualization
@@ -465,7 +470,9 @@ meaning is easy to get wrong:
 - `imports`: file A imports from file B
 - `defines` / `has_method`: file A defines symbol B; class A has method B
 - `calls`: symbol A calls symbol B. Carries a confidence and a
-  `ResolutionOrigin` naming how it was resolved
+  `ResolutionOrigin` naming how it was resolved. A class body that calls its own
+  class's method starts at the file's module symbol, since that class and method
+  already hold a `has_method` edge and the graph has one edge per pair
 - `extends` / `implements` / `method_implements`: heritage, implementor →
   interface
 - `dispatches_to`: base method → an implementation that *could* answer for it.
@@ -473,6 +480,8 @@ meaning is easy to get wrong:
   is a possible dispatch target rather than a proven override
 - `references`: something holds a handle to a function (dispatch table, callback
   field, registration macro). Not a claim that it is ever invoked
+- `starts_job`: a function queues a Celery task. A worker runs it, so no execution
+  flow crosses it
 - `framework` / `framework_binds`: framework wiring, file-level and symbol-level.
   Deliberately never `calls`: nothing here is source the parser could have seen
 - `reads`: a data reference, file → file (C# member access). File-level only
@@ -489,20 +498,29 @@ meaning is easy to get wrong:
   every metric and view, and kept in the knowledge-graph export.
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
-which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 40 values in
+which runs after the static import graph is built. Every call edge is stamped
+with a `ResolutionOrigin`, a closed vocabulary of 37 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
-span runs from `same_file` and `self_scope` at 0.95, through import- and
+span runs from `pascal_property_accessor` at 1.0 and `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
-variable by reading the variable's declaration (a local, a parameter, an
-enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
+Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
+variable by reading the variable's declaration (a local, a parameter, or
+an enclosing class's field), then resolving the method on that type. Registered for
+Java, Go and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
+An entry there can also name an `engine`, which then answers every call of its
+language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
+JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+expression of a method body from the facts the parser stored for the file, applies the
+language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
+stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+members it makes no edge. In the others a value that may be one of a few classes gets an
+edge to the method of each.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and
@@ -529,21 +547,13 @@ After graph construction, the builder computes:
 - **PageRank**: nodes with high PageRank are central and well-connected.
   Used to decide generation priority. Spotlight pages rank each symbol by its
   own production callers instead (`selection/scoring.py::score_symbol`).
-- **Strongly Connected Components (SCCs)**: groups of files with circular imports.
-  Logged as warnings. Require special generation handling (see below).
+- **Strongly Connected Components (SCCs)**: groups of files with static import cycles.
+  Counted on the repo overview; see
+  [graph algorithms](graph-algorithms.md) for the rules.
 - **Betweenness centrality**: identifies "bridge" symbols whose removal would
   disconnect the graph. These are the most critical to document well.
 - **Community detection (Leiden when the `graph-extra` extra is installed, Louvain otherwise)**: discovers logical modules even when the
   directory structure doesn't reflect them. These communities become module pages.
-
-**Circular dependency handling:**
-
-Files in an SCC cannot be generated in strict bottom-up order because each one
-depends on the others. Strategy:
-1. Generate each SCC member with reduced context (own source + signatures of
-   cycle partners only, no full docs)
-2. Generate a dedicated `SCC` wiki page explaining the cycle and how to navigate it
-3. In a second pass, upgrade each member's page with cross-references to the others
 
 **Graph scalability:**
 
@@ -618,10 +628,6 @@ Level 1: Symbol spotlight pages (most-called public symbols, at most 8 per file)
 Level 2: File pages
          → uses: source + symbol docs + import summaries (from RAG)
          → parallelizable within this level
-         → SCC members generate with stubs, upgraded in second pass
-
-Level 3: SCC pages
-         → must wait for all member files to complete Level 2
 
 Level 4: Module/package pages
          → uses: all file pages within the module
@@ -722,7 +728,9 @@ haven't actually changed in a meaningful way.
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
 and `HEAD`. A directory with no commit diffs content fingerprints against
-`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`).
+When git no longer has `last_sync_commit`, every file counts as changed and the
+index is rebuilt with no model or embedding call (`update_cmd/lost_base.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
@@ -932,6 +940,7 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `unreachable_file`: file with `in_degree == 0`, not an entry point, test, or config
 - `unused_export`: public symbol with no incoming edges (but file IS imported)
 - `unused_internal`: private symbol with no `calls` edges from same file; a COBOL paragraph is judged from the program's source text instead
+- `unused_method`: C# method whose every user is itself unused, with no undecided call or unexplained mention of its name
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
@@ -944,8 +953,9 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
-  factor. The rungs above are an evidence scale, not the tier boundaries; the
-  boundaries live in `core/analysis/dead_code/risk_factors.py`
+  factor. Never set for a whole file: `unreachable_file` is a review candidate
+  at any confidence. The rungs above are an evidence scale, not the tier
+  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports
@@ -1046,6 +1056,19 @@ comment still sits on its code) keeps the decision active however many files mov
 When the check cannot tell, `staleness_score >= 0.5` flags it, as before. An acceptance
 clears the verdict and the next index checks again from the acceptance.
 
+Every index also reads whether the code an accepted decision describes is in the repository
+at all, whether or not its files moved. The paths, code-shaped names and literals its title
+and decision state are looked up in every file at HEAD except docs and data (build and CI
+files count, the record's own ADR or a spec never does). A name only a test holds counts
+neither way, since decisions name their tests. Names are code spans, snake case or calls.
+A name beside a rejected option, a removal, a rename's old side or a hedge, an example value
+or setting, and a dotted call's generic leaf (`fs.open`) are left out, as are fenced
+examples, tables, link targets and anything after a "Rejected alternatives" or "Out of
+scope" lead. When two or more are in none of those files, the verdict is `drifted` with
+basis `not_in_code:<names>`. Proposed records are plans and records mined from a code
+comment sit in the code, so neither is read. The cost is one blob read of the records'
+files and one `git grep` for what those files lack. A partial clone is not read.
+
 ### MCP Tools
 
 - `get_why(query?)`: natural language search over decisions, path-based lookup for decisions governing a file, or no-arg for decision health dashboard (stale decisions, ungoverned hotspots, proposed decisions needing review)
@@ -1108,7 +1131,7 @@ Workspace mode adds `list_repos`. Seven specialists are registered but opt-in:
 | `get_overview` | Architecture summary, module map, entry points. | First call when exploring an unfamiliar codebase. |
 | `get_answer` | One-call RAG: confidence-gated synthesis with cited answers. | First call on any code question. |
 | `get_context(targets, include?)` | Docs, ownership, history, decisions, freshness for files/modules/symbols. | Before reading or modifying specific code. |
-| `get_symbol` | Resolve a qualified symbol id to source body, signature, and docstring. | When the question names a specific class, function, or method. |
+| `get_symbol` | Resolve a qualified symbol id or omission ref to source body, signature, and docstring. | To restore an omission ref; a `path:start-end` a reply names is read directly. |
 | `search_codebase(query)` | Hybrid symbol / path / wiki search. | When you don't know where something lives. |
 | `get_risk(targets)` | Hotspot score, dependents, co-change partners, risk summary per target. | Before modifying indexed files. |
 | `get_change_risk(revspec?)` | What a commit, range or uncommitted change newly made worse, with attribution. | Before merging a commit or PR range. |
@@ -1301,7 +1324,6 @@ JobSystem
        │                        → Graph (node.page_id linked)
        │
        ├── Level 2: file pages (parallel, RAG pool growing with each completed page)
-       ├── Level 3: SCC pages
        ├── Level 4: module pages
        ├── Level 5: cross-package pages (monorepos)
        ├── Level 6: repo overview + architecture diagram
@@ -1634,7 +1656,7 @@ Full configuration with defaults (`.repowise/config.yaml`):
 ```yaml
 provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
 model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | litellm | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true
@@ -1672,6 +1694,7 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
+  detect_unused_methods: true      # C# only
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7

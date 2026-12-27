@@ -17,6 +17,7 @@ from repowise.cli.mcp_config import (
     merge_mcp_entry,
     read_hooks_block,
     resolve_repowise_command,
+    running_from_worktree,
 )
 
 
@@ -115,13 +116,13 @@ def planned_global_entry(
     in the project directory; Claude Desktop has no project, so it gets a path.
     """
     target = _resolve_mcp_target(repo_path)
-    command = resolve_repowise_command()
+    command = _entry_command(None if retarget else stored)
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
-    # A kept entry only ever gets its command refreshed: its args (extra flags
-    # such as --tools) are the user's.
-    refreshed = {**stored, "command": command}
+    # A kept entry only ever gets its command and description refreshed: its
+    # args (extra flags such as --tools) are the user's.
+    refreshed = {**stored, "command": command, "description": fresh["description"]}
     current = _entry_repo_target(stored)
     if current is None:
         # Ours with no path follows the launch dir already; a hand-shaped
@@ -132,6 +133,21 @@ def planned_global_entry(
     if not Path(current).is_dir():
         return fresh
     return refreshed if _pinned_command_missing(stored) else None
+
+
+def _entry_command(stored: dict | None) -> str:
+    """The running install's command, unless it lives in a git worktree and *stored* still launches.
+
+    A worktree is deleted with its venv, so a working command is never moved onto it.
+    """
+    kept = (stored or {}).get("command")
+    if (
+        isinstance(kept, str)
+        and not _pinned_command_missing(stored or {})
+        and running_from_worktree()
+    ):
+        return kept
+    return resolve_repowise_command()
 
 
 def _user_entry(target: Path | None, command: str) -> dict:
@@ -412,6 +428,7 @@ _LEGACY_AUGMENT_MATCHERS = (
 # is excluded on purpose: the block usually survives compaction in the summary,
 # and re-emitting it there would double it up.
 _SESSION_START_MATCHER = "startup|resume|clear"
+_SUBAGENT_START_MATCHER = ".*"
 
 #: Hook commands run through a shell, so absence of the console script is a
 #: ``command not found`` on *every* matched tool call — non-blocking, but
@@ -473,8 +490,7 @@ _CAPTURE_HOOK_COMMAND = (
 #: augment package, so a stop in a repository without the switch pays one
 #: config read. No matcher: Stop has no tool to match.
 _STOP_HOOK_COMMAND = (
-    "if command -v repowise-augment >/dev/null 2>&1; "
-    "then exec repowise-augment --decision-stop; fi"
+    "if command -v repowise-augment >/dev/null 2>&1; then exec repowise-augment --decision-stop; fi"
 )
 
 _AUGMENT = "repowise-augment"
@@ -544,9 +560,10 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     """Whether to replace *cmd* with *want*.
 
     ``repin`` (init, ``agents refresh``) points the hook at the running
-    install, as the MCP registration is. The self-heal passes False and only
-    moves a command that is unpinned or whose pinned script is gone, so two
-    installs on one machine do not take turns rewriting the file.
+    install, as the MCP registration is, unless that install lives in a git
+    worktree. The self-heal passes False and only moves a command that is
+    unpinned or whose pinned script is gone, so two installs on one machine do
+    not take turns rewriting the file.
     """
     if want == cmd:
         return False
@@ -555,7 +572,9 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     if not hook_pinned_paths(want):
         return False  # nothing better to offer than what is there
     paths = hook_pinned_paths(cmd)
-    return repin or not paths or not any(Path(p).is_file() for p in paths)
+    live = bool(paths) and any(Path(p).is_file() for p in paths)
+    # A live pin never moves to a worktree's install, which is deleted with it.
+    return not live or (repin and not running_from_worktree())
 
 
 def _all_hooks(hooks: object) -> list[dict]:
@@ -584,7 +603,14 @@ def _refresh_hook_commands(hooks: dict, *, repin: bool) -> bool:
 #: Where :func:`claude_code_hook_commands` says a user-level hook lives. Only
 #: these commands carry a pinned path that ``repowise agents refresh`` rewrites.
 CLAUDE_SETTINGS_LABEL = "~/.claude/settings.json"
-_PLUGIN_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop")
+_PLUGIN_EVENTS = (
+    "SessionStart",
+    "SubagentStart",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+)
 
 
 def claude_code_hook_commands(repo_path: Path | None = None) -> list[tuple[str, str]]:
@@ -809,6 +835,10 @@ def _session_start_entry() -> dict:
     }
 
 
+def _subagent_start_entry() -> dict:
+    return {**_session_start_entry(), "matcher": _SUBAGENT_START_MATCHER}
+
+
 def _backfill_event(hooks: dict, event: str, entry_factory) -> bool:
     """Add this event's augment entry if the install predates it.
 
@@ -832,9 +862,7 @@ def _stop_entry() -> dict:
 
 def _plugin_ships_stop_hook() -> bool:
     """Whether an enabled repowise plugin already carries the Stop entry."""
-    return any(
-        _has_repowise_hook(entries) for _, entries in _plugin_hook_entries("Stop")
-    )
+    return any(_has_repowise_hook(entries) for _, entries in _plugin_hook_entries("Stop"))
 
 
 def _failure_entry() -> dict:
@@ -1026,7 +1054,8 @@ def install_claude_code_hooks() -> Path | None:
     Read-intelligence notices, and a shell entry asks for a decision after a
     commit and checks freshness after a commit, pull, merge, rebase or
     cherry-pick; SessionStart injects the live index-freshness
-    context block; PostToolUseFailure carries the wrong-path rescue; Stop
+    context block; SubagentStart gives each subagent the steer;
+    PostToolUseFailure carries the wrong-path rescue; Stop
     carries the opt-in decision ask, silent unless a repository turns on
     ``decisions.stop_prompt``. Existing user hooks are preserved.
     """
@@ -1069,11 +1098,13 @@ def install_claude_code_hooks() -> Path | None:
             post_hooks.append(post_hook_entry)
 
         # SessionStart: live index-freshness context at session start.
+        # SubagentStart: deferred steer context for subagents.
         # PostToolUseFailure: the wrong-path rescue.
-        # Both go through the same helper as the self-heal, which leaves a
+        # All three go through the same helper as the self-heal, which leaves a
         # hand-written non-list value alone instead of iterating it into an
         # AttributeError the OSError handler below would not catch.
         _backfill_event(hooks, "SessionStart", _session_start_entry)
+        _backfill_event(hooks, "SubagentStart", _subagent_start_entry)
         _backfill_event(hooks, "PostToolUseFailure", _failure_entry)
         if not _plugin_ships_stop_hook():
             _backfill_event(hooks, "Stop", _stop_entry)
@@ -1231,7 +1262,6 @@ def uninstall_claude_code_distill_allow_rules() -> bool:
     return _write_settings(settings_path, existing)
 
 
-
 def _migrate_legacy_rewrite_matcher(hook_list: list) -> bool:
     """Widen legacy rewrite-hook matchers in place (``Bash`` → current)."""
     changed = False
@@ -1285,9 +1315,9 @@ def uninstall_claude_code_augment_hooks() -> bool:
     The sibling of :func:`uninstall_claude_code_rewrite_hook`, and deliberately
     a separate function: the rewrite hook is one opt-in entry under one event,
     while the augment hooks are installed across ``SessionStart``,
-    ``PostToolUse`` and ``PostToolUseFailure``. Sweeping every event with the
-    same predicate is what keeps a future fourth event from being missed here
-    while ``install_claude_code_hooks`` grows one.
+    ``SubagentStart``, ``PostToolUse``, ``PostToolUseFailure`` and ``Stop``.
+    Sweeping every event with the same predicate is what keeps a future event
+    from being missed here while ``install_claude_code_hooks`` grows one.
 
     Prunes as it goes, in the same order the file nests: our command out of an
     entry, an entry we emptied out of its event, an event we emptied out of
@@ -1337,7 +1367,9 @@ def uninstall_claude_code_mcp_entry() -> bool:
     from repowise.cli.agent_targets.types import FileAction
 
     try:
-        action = remove_json_object_member(_claude_code_user_config_path(), "mcpServers", "repowise")
+        action = remove_json_object_member(
+            _claude_code_user_config_path(), "mcpServers", "repowise"
+        )
     except (OSError, click.ClickException):
         return False
     return action is FileAction.REMOVED
@@ -1626,9 +1658,7 @@ def _strip_hooks(hook_list: list, predicate) -> bool:
 
 def _has_repowise_hook(hook_list: list) -> bool:
     """Check if a repowise hook is already registered, current or legacy."""
-    return any(
-        any(_is_repowise_hook(hook) for hook in _hooks_of(entry)) for entry in hook_list
-    )
+    return any(any(_is_repowise_hook(hook) for hook in _hooks_of(entry)) for entry in hook_list)
 
 
 def _is_repowise_hook(hook: dict) -> bool:
@@ -1704,6 +1734,8 @@ def migrate_claude_code_hooks() -> bool:
     # purpose.
     if isinstance(post, list) and _has_repowise_hook(post):
         if _backfill_event(hooks, "SessionStart", _session_start_entry):
+            changed = True
+        if _backfill_event(hooks, "SubagentStart", _subagent_start_entry):
             changed = True
         if _backfill_event(hooks, "PostToolUseFailure", _failure_entry):
             changed = True

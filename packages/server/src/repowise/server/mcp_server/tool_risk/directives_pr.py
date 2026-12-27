@@ -15,6 +15,7 @@ from repowise.core.analysis.risk_semantics import structural_impact_band
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import filter_path_list, is_excluded
 from repowise.server.mcp_server._test_selection import APART_KEYS, apart_sentence, run_kind
+from repowise.server.mcp_server._tool_selection import tool_listed
 
 #: :data:`APART_KEYS` as the directive names them.
 APART_FIELDS = tuple(f"tests_{key}" for key in APART_KEYS)
@@ -294,9 +295,14 @@ def cross_repo_summary(relationships: dict[str, Any]) -> str:
     )
 
 
-def reach_band(structural_score: Any) -> str | None:
-    """Band of the structural heuristic: how far the import graph reaches, not what breaks."""
-    return structural_impact_band(float(structural_score)) if structural_score is not None else None
+def reach_band(structural_score: Any, dependents: int) -> str | None:
+    """Band of the structural heuristic: how far the import graph reaches, not what breaks.
+
+    *dependents* is the ``may_break`` total the band sits beside, so the two agree.
+    """
+    if structural_score is None:
+        return None
+    return structural_impact_band(float(structural_score), dependents)
 
 
 def governance_summary(governance_risk: list[dict[str, Any]]) -> str:
@@ -333,13 +339,14 @@ def conformance_summary(violations: list[Any], cycles: list[Any]) -> str:
 
 def next_calls(may_break: list[str]) -> list[dict[str, Any]]:
     """What to call next; ``tests_to_run`` already answers "which tests"."""
-    calls = [
-        ActionCommand.call(
-            "The diff itself: review priority, health delta and impacted tests",
-            "get_change_risk",
-            cli="repowise risk",
-        )
-    ]
+    purpose = "The diff itself: review priority, health delta and impacted tests"
+    # The lean profile lists get_risk without get_change_risk: the CLI line alone.
+    diff = (
+        ActionCommand.call(purpose, "get_change_risk", cli="repowise risk")
+        if tool_listed("get_change_risk")
+        else ActionCommand(purpose, cli="repowise risk")
+    )
+    calls = [diff]
     if may_break:
         calls.append(
             ActionCommand.call(

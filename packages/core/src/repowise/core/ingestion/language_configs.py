@@ -168,6 +168,10 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             # assignment never reads as a callable that hides the definitions
             # nested under it; the parser sets the kind.
             "assignment_expression": "constant",
+            # A function in an object, and ``export default () => {}``: value kinds for
+            # the same reason.
+            "pair": "constant",
+            "export_statement": "constant",
             # Overload signatures (the .scm keeps method ones to class bodies).
             "function_signature": "function",
             "method_signature": "method",
@@ -191,6 +195,8 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             "lexical_declaration": "function",
             "variable_declarator": "constant",
             "assignment_expression": "constant",  # see typescript
+            "pair": "constant",
+            "export_statement": "constant",
         },
         import_node_types=["import_statement"],
         export_node_types=["export_statement"],
@@ -411,6 +417,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         export_node_types=[],
         visibility_fn=vbnet_visibility,
         modifier_node_types=frozenset({"modifiers"}),
+        construction_call_node_types=frozenset({"new_expression"}),
         parent_extraction="nesting",
         parent_class_types=frozenset(
             {
@@ -471,6 +478,9 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             "enum_declaration": "enum",
             "extension_declaration": "class",
             "function_signature": "function",
+            "constructor_signature": "function",
+            "factory_constructor_signature": "function",
+            "constant_constructor_signature": "function",
             "getter_signature": "function",
             "setter_signature": "function",
             "type_alias": "type_alias",
@@ -743,6 +753,8 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         # members it logically owns, not their ancestor, so a script-level
         # func gets no parent -- which is correct, it belongs to the file.
         parent_class_types=frozenset({"class_definition"}),
+        # Tells the script's own class from an inner one.
+        modifier_node_types=frozenset({"class_name"}),
     ),
     "luau": LanguageConfig(
         symbol_node_types={
@@ -801,6 +813,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
 LANGUAGE_CONFIGS["svelte"] = LANGUAGE_CONFIGS["typescript"]
 LANGUAGE_CONFIGS["vue"] = LANGUAGE_CONFIGS["typescript"]
 LANGUAGE_CONFIGS["astro"] = LANGUAGE_CONFIGS["typescript"]
+LANGUAGE_CONFIGS["arkts"] = LANGUAGE_CONFIGS["typescript"]
 # Razor projects its C# regions (``@code`` / ``@{ }`` blocks) into a C#
 # buffer through the same sfc_source seam, so the C# config applies verbatim.
 LANGUAGE_CONFIGS["razor"] = LANGUAGE_CONFIGS["csharp"]

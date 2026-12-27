@@ -1,4 +1,4 @@
-import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { MeasuredFunction, MeasuredResponse } from "@repowise-dev/types/runtime-evidence";
 
@@ -134,8 +134,8 @@ describe("Drawer: runs that measured it", () => {
     expect(within(panel).getByText("cli build · entry point")).toBeTruthy();
     expect(within(panel).getByText("2.9%")).toBeTruthy();
     expect(within(panel).getByText("2.5 to 3.4%")).toBeTruthy();
-    expect(within(panel).getByText(/154 of 5,312 samples · self time · 4f9c2a1 · current/)).toBeTruthy();
-    expect(within(panel).getByText(/Inclusive share in cli build: 6.8%, for context. The rank is by self time./)).toBeTruthy();
+    expect(within(panel).getByText(/154 of 5,312 samples · self with libraries · 4f9c2a1 · current/)).toBeTruthy();
+    expect(within(panel).getByText(/Inclusive share in cli build: 6.8%, for context. The rank is by self time, with the libraries it calls./)).toBeTruthy();
     expect(within(panel).getByText(/1 other run also measured it/)).toBeTruthy();
     expect(getMeasuredFunctions).toHaveBeenCalledWith({ symbolId: expect.any(String) });
   });
@@ -198,6 +198,16 @@ describe("Runtime evidence notices", () => {
     );
     expect(await screen.findByText("Measured at another commit.")).toBeTruthy();
     expect(screen.getByText("repowise evidence setup")).toBeTruthy();
+  });
+
+  it("leaves the stale notice to the host while the host asks for the refresh itself", async () => {
+    const getMeasured = vi.fn(async () => unranked("stale", "repowise evidence setup"));
+    const listEvidenceRuns = vi.fn(async () => ({ ...RUNS, runs: [] }));
+    render(<PerformanceView adapter={adapter({ getMeasured, listEvidenceRuns })} stepAsks={{ stale: true }} />);
+    // The runs are read only once the stale status has landed; let that read answer too.
+    await waitFor(() => expect(listEvidenceRuns).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByText("Measured at another commit.")).toBeNull();
   });
 
   it("says the per-function view waits on an update", async () => {
@@ -263,7 +273,7 @@ describe("Runtime evidence notices", () => {
     expect(screen.queryByText("Measured in tests only.")).toBeNull();
     expect(screen.getByText("Profiled in tests only.")).toBeTruthy();
     expect(screen.getByText(/production statement windows do not rank functions/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Measured in tests/ })).toBeTruthy();
   });
 
@@ -281,7 +291,7 @@ describe("Runtime evidence notices", () => {
       />,
     );
     expect(await screen.findByText("Measured in tests only.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });

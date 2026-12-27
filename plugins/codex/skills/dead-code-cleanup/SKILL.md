@@ -13,6 +13,7 @@ Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags
 - `--safe-only` — only deletion-ready findings (high confidence, no runtime-load risk factors)
 - `--kind unreachable_file` — files with no importers
 - `--kind unused_export` — public symbols nobody uses
+- `--kind unused_method` — C# methods nothing uses, private ones included
 - `--kind zombie_package` — monorepo packages with no consumers
 - `--min-confidence 0.7` — raise the floor for a release-ready cleanup
 - `--format json` — machine output

@@ -5,10 +5,10 @@ from ..spec import LanguageSpec
 SPEC = LanguageSpec(
     tag="ruby",
     display_name="Ruby",
+    file_loops_ordinary=True,
     import_support="full",
     test_stem_suffixes=("_spec",),
     test_fixture_stems=("spec_helper", "test_helper"),
-    suite_anchor_stems=("spec_helper", "test_helper"),
     # RSpec: a Ruby file under spec/ is test material whatever its name
     # (support helpers, vendored fixtures) — no filename corroboration.
     test_dir_tokens=("spec", "specs"),
@@ -24,6 +24,7 @@ SPEC = LanguageSpec(
     scm_file="ruby.scm",
     heritage_node_types=frozenset({"class"}),
     manifest_files=("Gemfile",),
+    manifest_globs=("*.gemspec",),
     lock_files=("Gemfile.lock",),
     shebang_tokens=("ruby",),
     builtin_calls=frozenset(

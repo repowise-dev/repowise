@@ -1,18 +1,21 @@
 """Vector store abstract base class and shared helpers.
 
 The concrete implementations live in sibling modules
-(:mod:`in_memory`, :mod:`lancedb_store`, :mod:`pgvector_store`) and are
+(:mod:`in_memory`, :mod:`numpy_store`, :mod:`pgvector_store`) and are
 re-exported from the package ``__init__`` so the historical import path
 ``repowise.core.persistence.vector_store`` keeps working unchanged.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
+import os
+import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,6 +24,7 @@ from ..search import FILE_VOCABULARY_KEY, SearchResult
 
 __all__ = [
     "EMBED_BATCH_MAX_ITEMS",
+    "EMBED_MAX_CHARS_ENV",
     "EMBED_TEXT_MAX_CHARS",
     "FILE_VOCABULARY_KEY",
     "STORED_SNIPPET_CHARS",
@@ -28,9 +32,13 @@ __all__ = [
     "BatchEmbeddingError",
     "VectorStore",
     "cap_embed_text",
+    "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
+    "embed_text_max_chars",
     "iter_embed_chunks",
+    "reset_truncated_embed_count",
+    "truncated_embed_count",
 ]
 
 EmbeddingItem = tuple[str, str, dict]
@@ -87,6 +95,11 @@ EMBED_BATCH_MAX_ITEMS = 16
 # recovered by a bounded, smaller retry in the reindex command.
 EMBED_TEXT_MAX_CHARS = 16_000
 
+#: Lowers the cap for a model with a shorter input window, for example a
+#: self-hosted 512-token model behind an OpenAI-compatible server, which
+#: rejects every page cut at the default.
+EMBED_MAX_CHARS_ENV = "REPOWISE_EMBEDDING_MAX_CHARS"
+
 # How much of a page's content a vector row keeps for its evidence snippet.
 #
 # Defined here rather than in a backend because it belongs to the item every
@@ -98,26 +111,94 @@ EMBED_TEXT_MAX_CHARS = 16_000
 STORED_SNIPPET_CHARS = 2_000
 
 
-def cap_embed_text(page_id: str, text: str) -> str:
+_truncation_lock = threading.Lock()
+# Inputs whose embedding text exceeded EMBED_TEXT_MAX_CHARS this run.
+# Kept process-wide (same pattern as information_floor._pages_denied_a_vector)
+# so batched, single-item, and config-refresh embed paths all roll up to one
+# closing CLI summary without changing every VectorStore signature.
+_truncated_embed_count = 0
+
+
+def truncated_embed_count() -> int:
+    """How many inputs :func:`cap_embed_text` shortened in the current process."""
+    with _truncation_lock:
+        return _truncated_embed_count
+
+
+def reset_truncated_embed_count() -> None:
+    """Clear the truncation tally between runs and between tests."""
+    global _truncated_embed_count
+    with _truncation_lock:
+        _truncated_embed_count = 0
+
+
+def consume_truncated_embed_count() -> int:
+    """Return the truncation count accumulated so far and reset it to zero."""
+    global _truncated_embed_count
+    with _truncation_lock:
+        count = _truncated_embed_count
+        _truncated_embed_count = 0
+        return count
+
+
+def embed_text_max_chars() -> int:
+    """The per-input cap: ``$REPOWISE_EMBEDDING_MAX_CHARS`` when set, else the default."""
+    return _parse_max_chars(os.environ.get(EMBED_MAX_CHARS_ENV, "").strip())
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_max_chars(raw: str) -> int:
+    # Cached per value, so a bad setting warns once per process, not per page.
+    if not raw:
+        return EMBED_TEXT_MAX_CHARS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    # Only ever lowers the cap: the batch size above is safe for the default.
+    if 0 < value <= EMBED_TEXT_MAX_CHARS:
+        return value
+    logger.warning(
+        "%s=%r is not a whole number from 1 to %d; using %d",
+        EMBED_MAX_CHARS_ENV,
+        raw,
+        EMBED_TEXT_MAX_CHARS,
+        EMBED_TEXT_MAX_CHARS,
+    )
+    return EMBED_TEXT_MAX_CHARS
+
+
+def cap_embed_text(page_id: str, text: str, *, embedder: object | None) -> str:
     """Return text bounded for one embedding input and report any loss.
 
     Both batch and single-item writers use this helper. Previously only the
     batch path applied the cap, so a page could succeed during generation but
     fail during ``doctor --repair`` or reindex's per-item isolation depending
     solely on which writer happened to touch it.
+
+    A keyless run's text is cut without counting or logging it: its hash
+    vectors carry no meaning, so nothing searchable was lost.
     """
-    if len(text) <= EMBED_TEXT_MAX_CHARS:
+    cap = embed_text_max_chars()
+    if len(text) <= cap:
         return text
-    logger.error(
+    from repowise.core.providers.embedding import is_semantic_embedder
+
+    if not is_semantic_embedder(embedder):
+        return text[:cap]
+    global _truncated_embed_count
+    with _truncation_lock:
+        _truncated_embed_count += 1
+    logger.warning(
         # ``page_id`` is empty for the raw ``embed_texts`` path, which embeds
         # loose strings belonging to no page.
         "embed_text_truncated page_id=%s chars=%d chars_dropped=%d cap=%d",
         page_id,
         len(text),
-        len(text) - EMBED_TEXT_MAX_CHARS,
-        EMBED_TEXT_MAX_CHARS,
+        len(text) - cap,
+        cap,
     )
-    return text[:EMBED_TEXT_MAX_CHARS]
+    return text[:cap]
 
 
 def embed_item(
@@ -218,10 +299,12 @@ def _vocabulary(page_metadata: Mapping[str, object] | str | None) -> str:
 
 def iter_embed_chunks(
     items: list[tuple[str, str, dict]],
+    *,
+    embedder: object | None = None,
 ) -> Iterator[tuple[list[tuple[str, str, dict]], list[str]]]:
     """Yield ``(chunk, capped_texts)`` slices sized for one embedder request.
 
-    Text past :data:`EMBED_TEXT_MAX_CHARS` is dropped, and dropping it is
+    Text past :func:`embed_text_max_chars` is dropped, and dropping it is
     reported. The cap was sized when the largest page in a corpus was well
     under it, so for a long time it bound on nothing; a corpus whose page mix
     has since changed can push pages over it, and the characters past the cut
@@ -229,14 +312,16 @@ def iter_embed_chunks(
     from a page that never said those words, so the only place the loss is
     observable is here.
 
-    Reported at ``error`` although the run continues, because the CLI pins
-    ``repowise.core`` to that level unless ``--verbose`` is passed. Anything
-    quieter would be discarded by the very commands that write the index,
-    which is a report that exists only in the tests for it.
+    Logged at ``warning`` per item so default ``init`` / ``update`` runs
+    (where ``repowise.core`` is pinned to ``ERROR``) stay clean and emit one
+    closing summary via :func:`truncated_embed_count`, while ``--verbose``
+    surfaces each truncated ``page_id``.
     """
     for start in range(0, len(items), EMBED_BATCH_MAX_ITEMS):
         chunk = items[start : start + EMBED_BATCH_MAX_ITEMS]
-        yield chunk, [cap_embed_text(page_id, text) for page_id, text, _ in chunk]
+        yield chunk, [
+            cap_embed_text(page_id, text, embedder=embedder) for page_id, text, _ in chunk
+        ]
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -304,7 +389,10 @@ class VectorStore(ABC):
         if not texts:
             return []
         out: list[list[float]] = []
-        for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts]):
+        for _chunk, capped_texts in iter_embed_chunks(
+            [("", t, {}) for t in texts],
+            embedder=embedder,
+        ):
             out.extend(await embedder.embed(capped_texts, kind=kind))
         return out
 
@@ -330,6 +418,24 @@ class VectorStore(ABC):
         :meth:`embed_batch`), ``True`` after a successful write.
         """
         return False
+
+    async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
+        """Copy stored vectors and metadata to new IDs without embedding.
+
+        Each destination has one source. Snapshot all sources before writing
+        any destination so occupied-key chains work. Leave sources intact;
+        return the source IDs copied.
+        Unsupported backends return an empty set. Write failures propagate.
+        """
+        return set()
+
+    async def vectors_match(self, page_ids: set[str]) -> bool:
+        """Confirm all requested IDs hold the same vector and stored metadata."""
+        return False
+
+    async def preserve_vectors(self, page_ids: set[str]) -> Callable[[], Awaitable[None]] | None:
+        """Capture exact rows for restoring these keys if a caller rolls back."""
+        return None
 
     @abstractmethod
     async def search(
@@ -403,6 +509,10 @@ class VectorStore(ABC):
         inconsistencies.  Implementations may override for efficiency.
         """
         return set()  # default: empty (subclasses should override)
+
+    async def existing_page_ids(self, page_ids: set[str]) -> set[str]:
+        """Return which of the requested IDs currently have a stored vector."""
+        return page_ids & await self.list_page_ids() if page_ids else set()
 
     async def holds_current_vectors(self) -> bool:
         """Whether stored vectors have the width the running embedder writes.

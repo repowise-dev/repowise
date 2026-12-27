@@ -15,6 +15,12 @@ Resolution algorithm (in priority order):
        b. Then files inside any directly-referenced project (ProjectReference).
        c. Otherwise pick the first match anywhere in the repo (rare —
           a .cs file outside any project).
+   For a plain *namespace* ``using`` (not ``using static``, not an alias)
+   step 3 resolves to nothing locally: which file a namespace ``using``
+   implies depends on the types the importer actually names, so those edges
+   are emitted per type by the same-namespace scan's explicit-using tier
+   (see :mod:`..languages.csharp_same_namespace`) instead of one arbitrary
+   file here.
 
 4. If no match is found and the namespace prefix matches a declared
    ``<PackageReference>``, register an external NuGet node.
@@ -97,9 +103,24 @@ def _matches_package_prefix(module_path: str, packages: set[str]) -> bool:
 
 
 def resolve_csharp_import(
-    module_path: str, importer_path: str, ctx: ResolverContext
+    module_path: str,
+    importer_path: str,
+    ctx: ResolverContext,
+    *,
+    is_type_target: bool = True,
 ) -> str | None:
-    """Resolve a C# using directive to a repo-relative file path or external key."""
+    """Resolve a C# using directive to a repo-relative file path or external key.
+
+    *is_type_target* marks a ``using`` that names a **type** (``using static
+    Foo.Bar.Baz`` or an alias ``using X = Foo.Bar.Baz``) rather than a plain
+    namespace ``using Foo.Bar``. A type using resolves to the file that
+    declares its namespace, exactly as before. A namespace using no longer
+    picks an arbitrary file: it resolves to nothing locally (or to an
+    external node), because the per-type edges a namespace using implies are
+    emitted by the explicit-using tier of the same-namespace scan
+    (:mod:`..languages.csharp_same_namespace`), which links each *named* type
+    to the single file that declares it.
+    """
     index = get_or_build_index(ctx)
     if index is None or not ctx.repo_path:
         # No repo path — fall back to stem-match only.
@@ -123,6 +144,12 @@ def resolve_csharp_import(
     repo_root_resolved = _repo_root_resolved(index, ctx.repo_path)
 
     if ordered:
+        if not is_type_target:
+            # A plain namespace ``using``: every file in the namespace is a
+            # potential target, and picking ``ordered[0]`` grants that file a
+            # false importer. The named types get their own edges from the
+            # same-namespace scan's explicit-using tier instead.
+            return None
         # Index paths are already resolved, so the lexical form is enough;
         # resolving again costs a stat per path component on Windows.
         rel = repo_relative(ordered[0], repo_root_resolved)

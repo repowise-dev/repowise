@@ -41,7 +41,6 @@ Schema (validated on load, errors logged but never raised):
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +48,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.repo_config import get_repowise_dir, load_repo_config
 from repowise.core.settings.model import flag
 
@@ -172,7 +172,7 @@ def glob_narrowed_by_gitignore_semantics(pattern: str) -> bool:
     return any(match.end() != len(pattern) for match in _LONE_STAR.finditer(head))
 
 
-def _compile_glob(pattern: str) -> Any:
+def compile_glob(pattern: str) -> Any:
     """Compile one path glob to a matcher, using gitignore semantics.
 
     One engine for every glob a user writes — the same one the exclusion
@@ -238,7 +238,7 @@ class HealthRule:
 
     def __post_init__(self) -> None:
         if self.matcher is None:
-            self.matcher = _compile_glob(self.path_glob)
+            self.matcher = compile_glob(self.path_glob)
 
     def matches(self, path: str) -> bool:
         return bool(self.matcher.match_file(path))
@@ -349,6 +349,18 @@ class HealthConfig:
             refactoring_min_confidence=floor,
         )
 
+    @classmethod
+    def analyzer_config(
+        cls, repo_path: Path | str, file_paths: list[str]
+    ) -> dict[str, object] | None:
+        """The repository's settings as analyzer config; ``None`` without any.
+
+        Every pass that scores stored rows reads them here, so an update cannot
+        honour fewer of them than a full index.
+        """
+        cfg = cls.load(repo_path)
+        return cfg.to_analyzer_config(file_paths) if cfg.has_overrides() else None
+
     def has_overrides(self) -> bool:
         """True when this config carries any analysis-time override.
 
@@ -376,7 +388,7 @@ class HealthConfig:
         Raises ``ValueError`` when it is not a JSON object; a bad entry inside
         one is dropped with a warning, as :meth:`load` does.
         """
-        raw = json.loads(text)
+        raw = load_json(text, HEALTH_RULES_FILENAME)
         if not isinstance(raw, dict):
             raise ValueError(f"{HEALTH_RULES_FILENAME} must be a JSON object")
         return cls.from_dict(raw)

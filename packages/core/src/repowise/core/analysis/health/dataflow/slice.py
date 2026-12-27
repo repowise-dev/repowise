@@ -12,11 +12,11 @@ infers the helper's signature:
 **Extractability predicate (precision-first).** A span is a candidate only when
 it cuts at statement boundaries within a single block (so never a partial
 branch or a mid-``try`` split), contains no control-flow jump that leaves the
-region (``return`` / ``raise`` / ``break`` / ``continue`` -> single clean exit),
-removes real complexity (at least one decision point), is substantial enough to
-matter without being nearly the whole body, and has at most one return and a
-small parameter list. Everything else is suppressed -- ten great extractions,
-not two hundred maybes.
+region (``return`` / ``raise`` / ``break`` / ``continue`` / ``goto`` or its
+label -> single clean exit), removes real complexity (at least one decision
+point), is substantial enough to matter without being nearly the whole body,
+and has at most one return and a small parameter list. Everything else is
+suppressed -- ten great extractions, not two hundred maybes.
 
 Node kinds come from the language's ``LanguageNodeMap``, so one slicer serves
 every full-tier language. The helpers live in the ``slice_*`` modules and are
@@ -523,6 +523,8 @@ def _scan_for(lmap: LanguageNodeMap, receiver: Receiver | None, fn_node: Node) -
         | lmap.raise_kinds
         | lmap.break_kinds
         | lmap.continue_kinds
+        | lmap.goto_kinds
+        | (lmap.label_kinds if lmap.goto_kinds else frozenset())
         | lmap.yield_kinds,
         scopes=lmap.function_kinds | lmap.lambda_kinds,
         exit_macros=_exit_macros(lmap),

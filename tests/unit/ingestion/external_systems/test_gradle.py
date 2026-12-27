@@ -5,7 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from repowise.core.analysis.change_risk.fix_history import is_dependency_file
-from repowise.core.ingestion.external_systems import extract_external_systems, is_manifest_path
+from repowise.core.ingestion.external_systems import (
+    affects_packages,
+    extract_external_systems,
+    is_manifest_path,
+)
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -138,3 +142,11 @@ def test_interpolation_strings_and_assignments(tmp_path: Path) -> None:
     found = {r.name: r for r in extract_external_systems(tmp_path)}
     assert set(found) == {"org.foo:bar", "e:f", "org.q:r"}  # "c:d)" is no coordinate
     assert found["org.foo:bar"].version == "2"
+
+
+def test_gradle_properties_is_a_version_input_not_a_manifest() -> None:
+    for name in ("gradle.properties", "app/gradle.properties"):
+        assert affects_packages(name)
+        assert not is_manifest_path(name)
+    assert not affects_packages("src/main/resources/application.properties")
+    assert affects_packages("app/build.gradle")

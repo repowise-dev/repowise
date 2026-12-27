@@ -347,7 +347,7 @@ def _repo_file_items(repo_path: Path) -> list[Item]:
 
 
 def _hook_item(repo_path: Path) -> Item | None:
-    """The post-commit auto-sync hook, as one row in ``REPO_FILES``.
+    """The auto-sync hooks (post-commit and its siblings), as one row in ``REPO_FILES``.
 
     Grouped with the generated blocks rather than given its own group, per
     repo instructions: the hook only runs ``repowise update``, which is
@@ -375,7 +375,11 @@ def _hook_item(repo_path: Path) -> Item | None:
             size=_size_of(hook_path),
             blocked="the hook file could not be read (binary or non-UTF-8 content)",
         )
-    installed = outcome.startswith("installed")
+    # A post-merge or post-rewrite block left after the post-commit one went
+    # still runs `repowise update`, so it counts as installed here too.
+    installed = outcome.startswith("installed") or any(
+        hooks._has_sync_block(hooks_dir / name) for name in hooks.SYNC_HOOK_NAMES
+    )
     return Item(
         group=Group.REPO_FILES,
         path=hook_path,

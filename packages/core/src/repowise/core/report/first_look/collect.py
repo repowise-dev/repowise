@@ -26,6 +26,7 @@ from .model import (
     SetupStep,
     Stamp,
     first_look_sections,
+    scoped_item_id,
 )
 from .rank import group_items, order_items, section_key, top_items
 
@@ -52,7 +53,13 @@ async def collect_sections(
         try:
             async with ctx.session.begin_nested():
                 found = await section.collect(ctx)
-            out[key] = dataclasses.replace(found, items=group_items(found.items))
+            out[key] = dataclasses.replace(
+                found,
+                items=tuple(
+                    dataclasses.replace(i, id=scoped_item_id(i.id, ctx.repository), key=i.id)
+                    for i in group_items(found.items)
+                ),
+            )
         except UnavailableError as exc:
             unavailable[key] = str(exc) or _UNREADABLE
         except Exception:  # one section must not cost the report
@@ -117,6 +124,7 @@ async def collect_first_look(
     cost: float | None = None,
     now: datetime | None = None,
     unavailable: Mapping[str, str] | None = None,
+    facts: Any | None = None,
 ) -> FirstLookReport:
     """The canonical report for *repository_id*, from what the index stores.
 
@@ -128,8 +136,9 @@ async def collect_first_look(
     (a host that never persisted them). Those sections are not collected and
     are listed under ``unavailable`` with that reason, as a section that could
     not be read is, so "Do these first" is picked over the rest.
+    *facts* are the index's facts, for a caller that already read them.
     """
-    ctx = await load_context(session, repository_id, repo_root)
+    ctx = await load_context(session, repository_id, repo_root, facts=facts)
     collected, missing = await collect_sections(ctx, skip=unavailable or ())
     unavailable = {**missing, **(unavailable or {})}
     blocks = tuple(

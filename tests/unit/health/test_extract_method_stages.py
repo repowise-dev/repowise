@@ -3,7 +3,7 @@
 One helper cannot take a CCN 30+ function under the bar, so the plan cuts its
 effective body (under a dominant ``try`` / ``with`` wrapper) into stages, each
 a helper with CCN <= 10 and NLOC <= 60, and credits the summed drop. The
-fixture mirrors ``update_cmd/persistence.py::_persist_full_update_async``: an
+fixture has the shape of a large persistence function: an
 ``async with`` session inside a ``try``, sections each wrapped in
 ``try / except: _skip(...); if strict: raise``, a list that sections extend.
 """
@@ -927,12 +927,11 @@ def test_typescript_loop_bodies_are_cut(shape):
         )
     src = f"function run(items, a, b, seen, {opts}) {{\n{loop}  return seen;\n}}\n"
     plan = _plans(src, "typescript", "ts")["run"]
-    if shape == "labelled":
-        # The flow graph keeps a labelled statement whole, so nothing in it
-        # is known to be bound: no stage is cut there.
-        assert "stages" not in plan.plan
-        return
     assert len(plan.plan["stages"]) >= 2
+    if shape == "labelled":
+        # The label is looked through: the loop binds ``item``, which every
+        # stage takes.
+        assert all("item" in s["params"] for s in plan.plan["stages"])
     if shape == "do_while":
         writer = _stage_writing(plan.plan["stages"], src.splitlines(), "if (item.next && item.ok) { item = item.next; } else if (item.done || a) { item = null; }")
         assert writer["returns"] == ["item"]
