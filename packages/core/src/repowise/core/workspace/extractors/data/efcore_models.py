@@ -351,12 +351,41 @@ _Renamed = dict[tuple[str, _Type | None, str], list[_Table]]
 _Schemas = dict[tuple[str, str | None, _Type | None], set[str | None]]
 
 
-def _counts_for(holders: _Contexts, path: str, within: _Type | None) -> _Contexts:
-    """The contexts a name written in *path*, in the type *within*, counts for."""
+def _contexts(files: list[_File]) -> dict[str, _Contexts]:
+    """The contexts in *files* that hold each entity."""
+    out: dict[str, _Contexts] = defaultdict(lambda: defaultdict(dict))
+    for file in files:
+        for entity, _table, context, schema in file.sets:
+            out[entity][file.ctx.rel_path][context] = schema
+    return out
+
+
+def _counts_for(
+    holders: _Contexts, path: str, within: _Type | None
+) -> list[tuple[str, _Type | None, str | None]]:
+    """The contexts a name written in *path*, in the type *within*, counts for.
+
+    Each with its file and its default schema.
+    """
     own = holders.get(path, {})
     if within is not None and within in own:
-        return {path: {within: own[within]}}
-    return {holder: holders[holder] for holder in _nearest(set(holders), path)}
+        return [(path, within, own[within])]
+    near = _nearest(set(holders), path)
+    return [(h, context, schema) for h in near for context, schema in holders[h].items()]
+
+
+def _settle_file(
+    file: _File, contexts: dict[str, _Contexts], renamed: _Renamed, schemas: _Schemas
+) -> None:
+    """Note in *renamed* and *schemas* what the names in *file* say of *contexts*."""
+    path = file.ctx.rel_path
+    for entity, within in {(e, w) for e, _table, w in file.named if e in contexts}:
+        counted = _counts_for(contexts[entity], path, within)
+        schemas[path, entity, within].update(schema for _, _, schema in counted)
+    for entity in file.entities.keys() & contexts.keys():
+        for table, within in file.entities[entity]:
+            for holder, context, _ in _counts_for(contexts[entity], path, within):
+                renamed[holder, context, entity].append(table)
 
 
 class _ModelPass:
@@ -377,22 +406,9 @@ class _ModelPass:
         renamed: _Renamed = defaultdict(list)
         schemas: _Schemas = defaultdict(set)
         for files in sides.values():
-            holders: dict[str, _Contexts] = defaultdict(lambda: defaultdict(dict))
+            contexts = _contexts(files)
             for file in files:
-                for entity, _table, context, schema in file.sets:
-                    holders[entity][file.ctx.rel_path][context] = schema
-            for file in files:
-                path = file.ctx.rel_path
-                for entity, within in {(e, w) for e, _table, w in file.named if e in holders}:
-                    for contexts in _counts_for(holders[entity], path, within).values():
-                        schemas[path, entity, within].update(contexts.values())
-                for entity, tables in file.entities.items():
-                    if entity not in holders:
-                        continue
-                    for table, within in tables:
-                        for holder, contexts in _counts_for(holders[entity], path, within).items():
-                            for context in contexts:
-                                renamed[holder, context, entity].append(table)
+                _settle_file(file, contexts, renamed, schemas)
         return renamed, schemas
 
     def finish(self) -> list[Contract]:
