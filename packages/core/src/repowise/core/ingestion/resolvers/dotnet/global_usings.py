@@ -29,6 +29,12 @@ _DEFAULT_IMPLICIT_USINGS: frozenset[str] = frozenset(
     }
 )
 
+
+def is_implicit_using(namespace: str) -> bool:
+    """Whether ``ImplicitUsings`` adds *namespace* to a project of any SDK."""
+    return namespace in _DEFAULT_IMPLICIT_USINGS
+
+
 # Web SDK adds these on top of the defaults.
 _WEB_IMPLICIT_USINGS: frozenset[str] = frozenset(
     {

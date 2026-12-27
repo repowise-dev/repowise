@@ -375,6 +375,7 @@ def test_base_includes_all_models():
         "issue_links",
         "external_call_sites",
         "external_call_sites_stamp",
+        "open_calls",
         "pipeline_jobs",
         "graph_metrics",
         "graph_node_membership",

@@ -419,15 +419,20 @@ def test_brief_prints_themes_shape_and_what_might_break():
         "other_changes": 1,
     }
     lines = brief_lines(out)
-    assert lines[0] == "What changed in the 7 days to 2026-03-10: 3 change(s), 2 to production code, 2 component(s)."
-    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 public API changes" in lines
+    assert lines[0] == "What changed in the 7 days to 2026-03-10: 3 changes, 2 to production code, 2 components."
+    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 removed or changed public declaration" in lines
     assert "     pr-7  Downloads resume" in lines  # plain reads the headline
     assert "     pr-7  get in api/routes.py removed" in lines
-    assert any("dependencies added httpx" in line for line in lines)
+    assert "     Dependencies: added httpx" in lines
+    assert any(line.startswith("Shape: 1 new production file,") for line in lines)
+    out["stories"] = [{"title": "Ingestion", "change_count": 7,
+                       "why": "7 of 40 changes (18%), 5 of them on “resolve calls”.",
+                       "changes": [{"id": f"pr-{i}", "ref": f"#{i}"} for i in range(1, 8)]}]
+    assert "  Ingestion: 7 of 40 changes (18%), 5 of them on “resolve calls” (#1, #2, #3, #4, #5 and 2 more)" in brief_lines(out)
     out["depth"], out["might_break"] = "technical", []
     lines = brief_lines(out)
     assert "     pr-7  feat: ranges" in lines
-    assert "     Nothing measured changes a public interface." in lines
+    assert "     Nothing measured removes or breaks a public declaration." in lines
     assert not any("structure of" in line for line in lines)
 
 
@@ -448,8 +453,8 @@ def test_brief_says_when_the_structure_is_not_read():
     }
     lines = brief_lines(out)
     assert lines[-2:] == [
-        "The structure of 34 larger change(s) is not read yet, so these counts may grow.",
-        "The structure of 2 change(s) could not be read, so its facts are unknown.",
+        "The structure of 34 larger changes is not read yet, so these counts may grow.",
+        "The structure of 2 changes could not be read, so its facts are unknown.",
     ]
 
 
@@ -468,7 +473,20 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
                   "dependencies": [], "links": [], "links_total": 0},
         "other_changes": 0,
     }
-    assert "     #7  Api.get in api/routes.py possibly changed" in brief_lines(out)
+    assert "     #7  Api.get in api/routes.py: possible change, not confirmed" in brief_lines(out)
+    # A rebuilt store is said apart from rewritten history, and a capped list says what is left.
+    rebuilt = {**out, "window": {**out["window"], "kind": "since", "history_reset": True, "history_rebuilt": True}}
+    assert any(line.startswith("The index was rebuilt") for line in brief_lines(rebuilt))
+    assert "     and 4 more" in brief_lines({**out, "might_break_total": 5})
+    groups = [{"component": f"c{i}", "title": None, "count": 9 - i} for i in range(7)]
+    said = brief_lines({**out, "might_break_total": 42, "might_break_groups": groups})
+    assert "     By component: c0 9, c1 8, c2 7, c3 6, c4 5 and 7 in 2 more" in said
+    # A removal the comparison could not confirm is possible too, with its reason.
+    moved = {**out["might_break"][0], "change": "removed", "reason": "moved to api/v2.py"}
+    assert (
+        "     #7  Api.get in api/routes.py: possible removal, not confirmed (moved to api/v2.py)"
+        in brief_lines({**out, "might_break": [moved]})
+    )
 
     def href(kind, item):
         return {"change": f"https://x/c/{item.get('ref')}", "component": "https://x/m/api", "file": None}[kind]
@@ -476,7 +494,7 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
     linked = brief_lines(out, href)
     assert "1. [api](https://x/m/api): 3 production lines" in linked
     assert "     [#7](https://x/c/#7)  feat: ranges" in linked
-    assert "     [#7](https://x/c/#7)  Api.get in api/routes.py possibly changed" in linked
+    assert "     [#7](https://x/c/#7)  Api.get in api/routes.py: possible change, not confirmed" in linked
     assert show_refs("a [pr-7]", {"pr-7": "#7"}, href) == "a [#7](https://x/c/#7)"
     odd = {**out["might_break"][0], "path": "src/a].py"}
     assert "[src/a\\].py](https://x/f%28a%29)" in brief_lines(

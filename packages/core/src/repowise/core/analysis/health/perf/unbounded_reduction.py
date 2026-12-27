@@ -7,20 +7,18 @@ result is passed to. A read filtered to a set of input keys holds the rows of
 those keys, so it counts only when the loop keeps one row per that same key.
 Python only: the dialect names the bounding methods, and every other dialect
 names none.
+
+One file's text decides it, so the complexity walk runs it on the tree it has
+parsed and the walk cache keeps the result.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-import structlog
-
-from ..complexity.ast_utils import _collect_function_nodes, _find_function_entry_name
 from ..complexity.models import PerfHit
 from .dialects import PERF_DIALECTS
-from .io_boundaries import collect_io_names, walked_io_names
 from .reduction_idioms import (
     field_text,
     ident,
@@ -31,15 +29,10 @@ from .reduction_idioms import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from tree_sitter import Node
 
-    from ..complexity.models import FileComplexity
-    from ..source_reader import SourceReader
+    from ..complexity.languages import LanguageNodeMap
     from .dialects.base import BasePerfDialect
-
-log = structlog.get_logger(__name__)
 
 _KIND = "unbounded_read_reduced_in_memory"
 _LOOPS = ("for_statement", "while_statement")
@@ -98,45 +91,20 @@ class _FileScan:
         return not (len(fields) == 1 and fields <= keyed - {"id"})
 
 
-def collect_unbounded_reductions(
-    walked: Iterable[tuple[Any, FileComplexity]],
-    read_source: SourceReader | None = None,
-) -> None:
-    """Append hits to each file's ``perf_hits``; one file failing skips only it."""
-    reader = read_source or _disk_read
-    for pf, fcx in walked:
-        try:
-            fcx.perf_hits.extend(_file_hits(pf, reader, walked_io_names(fcx)))
-        except Exception as exc:
-            log.debug("unbounded_reduction_failed", path=pf.file_info.abs_path, error=str(exc))
-
-
-def _disk_read(abs_path: str) -> bytes | None:
-    try:
-        return Path(abs_path).read_bytes()
-    except OSError:
-        return None
-
-
-def _file_hits(
-    pf: Any, read_source: SourceReader, io_names: dict[str, str] | None = None
+def unbounded_reductions(
+    named: list[tuple[Node, str | None]],
+    language: str,
+    lmap: LanguageNodeMap,
+    io_names: dict[str, str],
 ) -> list[PerfHit]:
-    language = pf.file_info.language
+    """The hits of one file, from its functions (with their names) in walk order."""
     dialect = PERF_DIALECTS.get(language)
     bound_methods = dialect.unbounded_read_bound_methods() if dialect else frozenset()
-    source = read_source(pf.file_info.abs_path) if bound_methods else None
-    if dialect is None or source is None:
+    if dialect is None or not bound_methods:
         return []
-    from ..dataflow.parsing import parse_source  # deferred: dataflow imports perf
-
-    parsed = parse_source(pf.file_info.abs_path, language, source)
-    if parsed is None:
-        return []
-    root, lmap = parsed
-    named = [(fn, _find_function_entry_name(fn, lmap)) for fn in _collect_function_nodes(root, lmap)]
     scan = _FileScan(
         dialect=dialect,
-        io_names=io_names if io_names is not None else collect_io_names(root, language),
+        io_names=io_names,
         bound_methods=bound_methods,
         functions={name: fn for fn, name in reversed(named) if name},
         scopes=lmap.function_kinds | lmap.lambda_kinds,
@@ -337,4 +305,4 @@ def _reducing_helper(fn: Node, var: str, scan: _FileScan) -> tuple[str, Node] | 
     return None
 
 
-__all__ = ["collect_unbounded_reductions"]
+__all__ = ["unbounded_reductions"]

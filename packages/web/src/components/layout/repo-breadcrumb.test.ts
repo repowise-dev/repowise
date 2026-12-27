@@ -146,6 +146,39 @@ describe("RepoBreadcrumb on a settings page", () => {
   });
 });
 
+describe("RepoBreadcrumb steps without a page", () => {
+  const trail = (pathname: string) => {
+    navigation.pathname = pathname;
+    return render(createElement(RepoBreadcrumb, { repoName: "orbit-api" })).container;
+  };
+
+  it("does not link the modules index, which does not exist", () => {
+    trail("/repos/r1/modules/core");
+    expect(screen.getByText("Modules")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Modules" })).toBeNull();
+  });
+
+  it("links the files page but not a file's folders", () => {
+    trail("/repos/r1/files/src/app.ts");
+    expect(screen.getByRole("link", { name: "Files" }).getAttribute("href")).toBe("/repos/r1/files");
+    expect(screen.queryByRole("link", { name: "src" })).toBeNull();
+  });
+
+  it("names doc freshness, refactoring, report and stats", () => {
+    const last = (path: string) => {
+      const text = trail(`/repos/r1/${path}`).querySelector('[aria-current="location"]')?.textContent;
+      cleanup();
+      return text;
+    };
+    expect(["docs/coverage", "refactoring", "report", "stats"].map(last)).toEqual([
+      "Doc freshness",
+      "Refactoring",
+      "Report",
+      "Stats",
+    ]);
+  });
+});
+
 describe("showsRouteBreadcrumb", () => {
   it("stands down on the docs reader, which draws its own trail", () => {
     expect(showsRouteBreadcrumb("/repos/abc/docs")).toBe(false);

@@ -15,7 +15,7 @@ from tests.unit.server.conftest import create_test_repo
 async def _insert_dead_code(session_factory, repo_id: str) -> str:
     """Insert test dead code findings and return a finding ID."""
     async with get_session(session_factory) as session:
-        await crud.save_dead_code_findings(
+        await crud.replace_dead_code_findings(
             session,
             repo_id,
             [

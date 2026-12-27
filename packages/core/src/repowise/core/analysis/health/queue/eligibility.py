@@ -194,9 +194,8 @@ def _path_reason(
     elif ctx == "test" and _in_test_tree(path):
         return "test"
     # ``unknown`` under a directory is an example, demo or docs segment at any
-    # depth. A production origin outranks it: the classifier counts such a
-    # segment only at the root or under a docs root, so ``com/example/demo/``
-    # ships. A root-level file stays eligible.
+    # depth. A production origin outranks it: the classifier reads
+    # ``com/example/demo/`` as a package that ships. A root-level file stays eligible.
     nested_unknown = ctx == "unknown" and "/" in path
     if ctx == "tooling" or (nested_unknown and origin != "production"):
         return "tooling"

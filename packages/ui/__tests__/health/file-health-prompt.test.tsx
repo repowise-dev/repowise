@@ -112,7 +112,7 @@ describe("buildFileHealthAiPrompt", () => {
     expect(out).toContain("31 commits in the last 90 days");
     expect(out).toContain("bug magnet");
     expect(out).toContain("2026-08-26");
-    expect(out).toContain("14 files import this one");
+    expect(out).toContain("14 files depend on this one");
   });
 
   it("names an untested file as untested", () => {
@@ -175,7 +175,7 @@ describe("the drawer's prompt affordance", () => {
       reason: "Oversized function.",
     };
     render(<HealthFileDrawer open onClose={() => {}} metric={m} findings={[f]} />);
-    fireEvent.click(screen.getByRole("button", { name: "Agent prompt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     expect(screen.getByText(/AI prompt for this file/i)).toBeInTheDocument();
   });
 

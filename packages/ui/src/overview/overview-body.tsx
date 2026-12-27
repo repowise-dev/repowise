@@ -69,7 +69,7 @@ export interface OverviewBodySlots {
   /** @deprecated Ignored: the report's Start here stays on the report page;
    *  "Do next" is the Overview's one work list. */
   startHere?: React.ReactNode;
-  /** What changed, under "Do next". Called with the seven-day line the
+  /** What changed, above "Do next" (see `actNow`). Called with the seven-day line the
    *  page would render, so a host can keep it, replace it or show it beside
    *  its own (OSS: the "since you looked" briefing replaces it for a
    *  returning reader). Omitted, the line renders alone. The second
@@ -85,12 +85,12 @@ export interface OverviewBodySlots {
   trailing?: React.ReactNode;
   /** @deprecated Renders where `trailing` does, after Explore. */
   beforeExplore?: React.ReactNode;
-  /** The ask box, after "Since you looked": a reader asks once they have met
+  /** The ask box, after what changed and "Do next": a reader asks once they have met
    *  something worth asking about. Omitted where the host routes to a chat
    *  page from Explore instead. */
   ask?: React.ReactNode;
   /** The "Do next" list, bound to the host's routes and write path: the
-   *  page's one work list. When present the per-detector areas fold into an
+   *  page's one work list, after what changed unless `actNow`. When present the per-detector areas fold into an
    *  inventory lower down; when absent (a host not yet serving actions) the
    *  areas take its place. */
   actions?: React.ReactNode;
@@ -130,6 +130,8 @@ export interface OverviewBodyProps {
   /** @deprecated Ignored; size figures live on the Stats page. */
   totalNloc?: number | null;
   LinkComponent?: React.ElementType;
+  /** "Do next" holds something that cannot wait (`hasActNow`): it then comes before what changed. */
+  actNow?: boolean | undefined;
   slots?: OverviewBodySlots;
   /** Section titles and labels. English by default. */
   copy?: Partial<OverviewBodyCopy>;
@@ -182,9 +184,11 @@ export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
  * not fetch can.
  *
  * In reading order: identity and freshness, the change in progress, the one
- * open setup step, where the codebase stands (the snapshot), the one work list
- * ("Do next"), what changed, the ask box, the inventory behind the work list,
+ * open setup step, where the codebase stands (the snapshot), what changed, the
+ * one work list ("Do next"), the ask box, the inventory behind the work list,
  * a few doors into the pages that own each subject, and optional setup last.
+ * A reader is caught up before being handed work, unless the work cannot wait
+ * (`actNow`): then "Do next" comes before what changed.
  * Anything a deeper page already shows in full is a link rather than a copy
  * here.
  */
@@ -196,6 +200,7 @@ export function OverviewBody({
   now,
   today,
   LinkComponent,
+  actNow = false,
   slots = {},
   copy,
 }: OverviewBodyProps) {
@@ -232,10 +237,10 @@ export function OverviewBody({
     />
   );
 
-  // Reading order: what this is and how current (header), the change in
-  // progress, the one open setup step, where the code stands, what to do
-  // next, what changed, then asking, the full inventory, doors to the pages
-  // that own each subject, and optional setup last.
+  const changed = slots.change ? slots.change(weekLine, weekData) : weekLine;
+  // A host without "Do next" keeps its attention areas first.
+  const workFirst = actNow || !slots.actions;
+
   return (
     <PageFrame>
       {slots.header}
@@ -255,6 +260,8 @@ export function OverviewBody({
         copy={c.snapshot}
       />
 
+      {!workFirst && changed}
+
       {slots.actions ?? (
         <AttentionSection
           summary={summary}
@@ -266,7 +273,7 @@ export function OverviewBody({
 
       {slots.wins}
 
-      {slots.change ? slots.change(weekLine, weekData) : weekLine}
+      {workFirst && changed}
 
       {slots.ask}
 

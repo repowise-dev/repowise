@@ -115,3 +115,45 @@ def test_contract_without_schema_omits_key():
     )
     assert "schema" not in contract.to_dict()
     assert Contract.from_dict(contract.to_dict()).schema is None
+
+
+_HTTP_OPTIONS = """
+syntax = "proto3";
+package memo;
+
+// A "service Ghost {" in a comment opens nothing.
+service UserService {
+  rpc GetUser(GetUserRequest) returns (User) {
+    option (google.api.http) = { get: "/api/v1/{name=users/*}" };
+  }
+  /* rpc Old(User) returns (User); */
+  rpc ListUsers(User) returns (User) {
+    option (google.api.http) = { get: "/api/v1/users}" };  // it's a stray brace
+  }
+}
+
+service MemoService {
+  rpc GetMemo(User) returns (User);
+}
+
+message GetUserRequest { string name = 1; }
+message User {
+  string name = 1;
+  /* string gone = 2; */
+}
+"""
+
+
+def test_a_comment_or_brace_inside_a_string_hides_no_service():
+    ctx = ScanContext(
+        repo_alias="api", rel_path="user.proto", suffix=".proto", content=_HTTP_OPTIONS
+    )
+    contracts = ProtoDialect().extract(ctx)
+    assert [c.contract_id for c in contracts] == [
+        "grpc::memo.UserService/GetUser",
+        "grpc::memo.UserService/ListUsers",
+        "grpc::memo.MemoService/GetMemo",
+    ]
+    schema = contracts[0].schema
+    assert [f.name for f in schema.request_fields] == ["name"]
+    assert [f.name for f in schema.response_fields] == ["name"]

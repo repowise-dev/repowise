@@ -514,6 +514,18 @@ def test_a_long_line_of_files_that_re_export_their_neighbours_is_followed_to_its
     ]
 
 
+def test_a_type_only_re_export_is_published(tmp_path):
+    files = {
+        "index.ts": "export type { Shape } from './shape';\nexport type * from './kinds';\n",
+        "shape.ts": "export interface Shape {}\n",
+        "kinds.ts": "export type Kind = 'a';\n",
+    }
+    assert _exported(_Resolver(_index(tmp_path, files)), "index.ts") == [
+        ("Shape", "shape.ts::Shape"),
+        ("Kind", "kinds.ts::Kind"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("files", "root", "expected"),
     [
@@ -578,6 +590,26 @@ def test_a_long_line_of_files_that_re_export_their_neighbours_is_followed_to_its
             "d.ts",
             [],
             id="a re-export by name that finds nothing does not fall to the stars",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { q } from './b';\n",
+                "b.ts": "import h from 'p';\nexport { h as q };\nexport * from './a';\nexport * from './d';\n",
+                "d.ts": "export const q = 1;\n",
+            },
+            "a.ts",
+            [],
+            id="an export alias of an imported binding hides the stars",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { y as default } from './b';\n",
+                "b.ts": "import y from 'p';\nexport { y as y };\nexport * from './f0';\nexport * from './a';\n",
+                "f0.ts": "export const y = 1;\n",
+            },
+            "a.ts",
+            [("default", "f0.ts::y")],
+            id="an export clause that keeps the name of an import does not hide the stars",
         ),
         pytest.param(
             {

@@ -150,7 +150,7 @@ export function PerformanceTab({ repoId }: { repoId: string }) {
       getRefactoringPlanPrompt: async (planId, flavor) =>
         (await getRefactoringPlanPrompt(repoId, planId, { flavor })).text,
       refactoringPlanHref: (planId) =>
-        `/repos/${repoId}/refactoring?type=performance_fix&plan=${encodeURIComponent(planId)}`,
+        `/repos/${repoId}/refactoring?plan=${encodeURIComponent(planId)}`,
       // Onto the one galaxy, on the performance lens, with the cause's files
       // pinned. The map guarantees them a node rather than hoping the size
       // ranking happened to include them.

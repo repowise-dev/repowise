@@ -143,13 +143,12 @@ class ReportContext:
     async def components(self) -> Any:
         """Declared and derived components (:class:`RepoComponents`)."""
         if "components" not in self._cache:
-            from repowise.core.components.store import load_repo_components, workspace_services
+            from repowise.core.components.store import load_repo_components
 
             self._cache["components"] = await load_repo_components(
                 self.session,
                 self.repository_id,
                 self.repo_root,
-                services=workspace_services(self.repo_root),
             )
         return self._cache["components"]
 
@@ -163,15 +162,11 @@ class ReportContext:
             everything = sorted(
                 {f for paths in files.values() for f in paths} | set(found.resolved.unassigned)
             )
-            rolled: dict[Any, dict[str, Any]] = await component_rollups(
-                self.session, self.repository_id, files, found.test_files
+            # One batch, so the whole repository is folded from the same reads.
+            batch: dict[Any, list[str]] = {**files, None: everything} if everything else files
+            self._cache["rollups"] = await component_rollups(
+                self.session, self.repository_id, batch, found.test_files
             )
-            if everything:
-                whole = await component_rollups(
-                    self.session, self.repository_id, {"": everything}, found.test_files
-                )
-                rolled[None] = whole[""]
-            self._cache["rollups"] = rolled
         return self._cache["rollups"]
 
 

@@ -133,6 +133,7 @@ export interface GraphPathResponse {
   path: string[];
   distance: number;
   explanation: string;
+  guessed_hops?: number[];
   visual_context?: unknown;
 }
 

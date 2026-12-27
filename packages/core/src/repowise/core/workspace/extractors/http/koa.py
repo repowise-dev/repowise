@@ -29,6 +29,7 @@ from ..base import line_at
 from ..calls import file_strings, outside_comments
 from ..langs import JS_TS
 from .dialect import build_provider_contract
+from .js_handlers import written_handler
 from .mounts import (
     add_mounts,
     compose_prefix,
@@ -129,12 +130,15 @@ class KoaDialect:
             within = f.prefix_of(receiver)
             if within is None:
                 continue
+            handler = written_handler(ctx, route.paren_offset)
             c = build_provider_contract(
                 ctx,
                 method=verb,
                 path_raw=compose_prefix(compose_prefix(module, within), route.path),
                 framework="koa",
                 line=line_at(ctx.content, route.offset),
+                handler=handler.name,
+                handler_lines=handler.lines,
             )
             if c is not None:
                 out.append(c)

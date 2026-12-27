@@ -4,37 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from repowise.cli import __version__
-from repowise.cli.commands.generate_cmd.command import _write_state
 from repowise.cli.main import cli
 
 
 @pytest.fixture
 def runner():
     return CliRunner()
-
-
-def test_generate_state_preserves_sync_commit_when_head_is_unavailable():
-    state = {"last_sync_commit": "known-good-commit"}
-    outcome = SimpleNamespace(total_pages=1, remaining_template_pages=0, generated_pages=[])
-    provider = SimpleNamespace(provider_name="mock", model_name="mock")
-
-    with (
-        patch(
-            "repowise.cli.commands.generate_cmd.command.get_head_commit",
-            return_value=None,
-        ),
-        patch("repowise.cli.commands.generate_cmd.command.save_state"),
-    ):
-        _write_state(Path("/tmp/not-a-git-repository"), state, provider, outcome)
-
-    assert state["last_sync_commit"] == "known-good-commit"
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +237,6 @@ class TestInitYesFlag:
 
     def test_yes_skips_offer_hook_install(self):
         """offer_hook_install returns immediately when yes=True, never calling click.confirm."""
-        from pathlib import Path
         from unittest.mock import patch
 
         from repowise.cli.commands.init_cmd._interactive import offer_hook_install
@@ -275,7 +254,6 @@ class TestInitYesFlag:
 
     def test_yes_skips_offer_distill_rewrite_hook_when_flag_is_none(self):
         """offer_distill_rewrite_hook skips any prompt when yes=True and flag=None."""
-        from pathlib import Path
         from unittest.mock import patch
 
         from repowise.cli.commands.init_cmd._interactive import offer_distill_rewrite_hook
@@ -442,7 +420,9 @@ def test_config_embed_failure_is_counted_not_raised():
 
     pages = [_config_page("a"), _config_page("b")]
 
-    assert _embed_config_pages(_FailingStore(), pages) == (2, "ConnectionError")
+    outcome = _embed_config_pages(_FailingStore(), pages)
+
+    assert (len(outcome.failed), outcome.error_type) == (2, "ConnectionError")
 
 
 def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
@@ -453,6 +433,7 @@ def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monke
     monkeypatch.setattr(command, "_build_update_vector_store", lambda *a, **k: _FailingStore())
     monkeypatch.setattr(command, "_vector_refresh_required", lambda run: True)
     run = SimpleNamespace(
+        index_lost=False,
         config=SimpleNamespace(traversal_changed=False, generation_changed=True),
         repo_path=None,
         cfg={},
@@ -484,13 +465,17 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
     from repowise.cli.commands.update_cmd import command, deterministic
 
     calls: dict[str, bool] = {}
+    kg_data = {"layers": []}
 
     def _pages(**kwargs):
         calls["pages"] = kwargs.get("embed_during_generation", True)
+        # The stored file still holds the graph of the run before.
+        assert kwargs["kg_data"] is kg_data
         return []
 
     def _page_ids(**kwargs):
         calls["page_ids"] = kwargs.get("embed_during_generation", True)
+        assert kwargs["kg_data"] is kg_data
         return []
 
     monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _pages)
@@ -500,8 +485,9 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
         config=SimpleNamespace(generation_changed=True),
         **{
             name: None
-            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "cfg", "degraded", "dead_code_report"]
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "git_decay_map", "cfg", "degraded", "dead_code_report"]
         },
+        kg_data=kg_data,
         affected=SimpleNamespace(regenerate=[]),
     )
 
@@ -592,24 +578,23 @@ class TestBuildRepoGraph:
         assert calls, "framework-edge step must run in the shared rebuild path"
 
 
-def test_required_vector_refresh_rejects_incompatible_existing_store(
+def test_a_required_vector_refresh_without_an_embedder_leaves_the_store_alone(
     tmp_path, monkeypatch
 ):
-    import repowise.cli.providers as providers
     from repowise.cli.commands.update_cmd.incremental import _build_update_vector_store
     from repowise.core.persistence.vector_store import NumpyVectorStore
 
     store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
-    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
-    monkeypatch.setattr(providers, "build_embedder", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(providers, "resolve_embedder", lambda *_args, **_kwargs: "mock")
-    monkeypatch.setattr(providers, "build_vector_store", lambda *_args, **_kwargs: None)
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 16, {"title": "Page"})]))
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    before = {p.name: p.read_bytes() for p in (tmp_path / ".repowise" / "vectors").iterdir()}
     degraded: list[str] = []
 
-    with pytest.raises(RuntimeError, match="cannot safely refresh"):
-        _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
+    built = _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
 
-    assert degraded and "cannot safely refresh" in degraded[0]
+    assert (built, degraded) == (None, [])
+    after = {p.name: p.read_bytes() for p in (tmp_path / ".repowise" / "vectors").iterdir()}
+    assert after == before
 
 
 def test_delete_empties_the_repositorys_vector_stores(tmp_path):

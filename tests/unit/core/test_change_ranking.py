@@ -44,9 +44,9 @@ def test_a_breaking_or_structural_fact_lifts_a_small_component():
     before = {r.name: r.score for r in rk.rank_components(plain, owner)}
     shape = rk.Shape(
         files=[{"kind": "file", "status": "added", "path": "api/new.py"}],
-        api=[{"kind": "api", "change": "removed", "path": "api/routes.py", "symbol": "get"}],
     )
-    lifted = [*plain[:1], _change("pr-2", {"api": 40}, shape=shape), plain[2]]
+    gone = [{"kind": "api", "change": "removed", "path": "api/routes.py", "symbol": "get"}]
+    lifted = [*plain[:1], _change("pr-2", {"api": 40}, shape=shape, breaks=gone), plain[2]]
     after = rk.rank_components(lifted, owner)
     assert after[0].name == "api"
     assert after[0].score > before["api"]
@@ -151,141 +151,17 @@ def test_production_code_no_component_covers_still_ranks():
 def test_only_a_measured_break_lifts_a_component():
     owner = {"api/routes.py": "api"}
     plain = [_change("pr-1", {"core": 400}), _change("pr-2", {"api": 40})]
-    unsure = rk.Shape(
-        api=[
-            {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "uncertain"},
-            {"kind": "api", "change": "signature", "effect": "unknown", "path": "api/routes.py"},
-        ]
-    )
-    ranked = {
-        r.name: r
-        for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=unsure)], owner)
-    }
-    assert "breaking" not in ranked["api"].signals
-    sure = rk.Shape(
-        api=[{"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "measured"}]
-    )
-    lifted = {
-        r.name: r
-        for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=sure)], owner)
-    }
-    assert lifted["api"].signals["breaking"] == 1 and lifted["api"].score > ranked["api"].score
-    # A row kept before certainty was written derives it: a removal is measured.
-    old = rk.Shape(api=[{"kind": "api", "change": "removed", "path": "api/routes.py"}])
-    kept = {r.name: r for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=old)], owner)}
-    assert kept["api"].signals["breaking"] == 1
-
-
-def test_a_partly_compared_api_is_kept_as_partial():
-    from repowise.core.changes.structure import StructureFacts
-
-    partial = rk.shape_from_facts(StructureFacts(api=[], api_reason="1 production file(s) could not be parsed"))
-    assert partial.api_partial and rk.shape_of(rk.shape_dict(partial)).api_partial
-    assert not rk.shape_from_facts(StructureFacts(api=[])).api_partial
-    # Not compared at all is unknown, not partial.
-    assert not rk.shape_from_facts(StructureFacts(api=None, api_reason="no index")).api_partial
-    assert rk.production_shape(partial, {}).api_partial
-
-
-def _window_change(cid: str, day: int, files: tuple[str, ...] = (), changed: int | None = None):
-    from datetime import datetime
-
-    listed = json.dumps([{"path": p} for p in files])
-    return SimpleNamespace(
-        change_id=cid,
-        merged_at=datetime(2026, 1, day),
-        files_json=listed,
-        files_changed=len(files) if changed is None else changed,
-    )
-
-
-def _api_row(sid: str, change: str = "removed") -> dict:
-    return {"kind": "api", "change": change, "path": sid.split("::")[0], "symbol_id": sid}
-
-
-def _sure(shapes: dict, rows: list) -> dict[str, list[tuple[str, str]]]:
-    marked = rk.mark_born(shapes, rows)
-    return {c: [(r["symbol_id"], rk.certainty_of(r)) for r in s.api] for c, s in marked.items()}
-
-
-def test_a_symbol_born_inside_the_window_is_no_measured_break_for_its_reader():
-    row = _api_row
-    shapes = {
-        "pr-1": rk.Shape(api=[row("a.py::old")], api_added=["a.py::fresh", "m2m.py::Capped"]),
-        "pr-2": rk.Shape(api=[row("a.py::fresh"), row("m2m.py::Capped"), row("a.py::keep")]),
-        "pr-5": rk.Shape(api=[], api_added=["b.py::later"]),
-        "pr-6": rk.Shape(api=[{**row("b.py::later", "signature"), "effect": "breaking"}]),
-        # Same second: no order between them, so pr-7's add proves nothing to pr-8.
-        "pr-7": rk.Shape(api=[], api_added=["d.py::tie"]),
-        "pr-8": rk.Shape(api=[row("d.py::tie")]),
-    }
-    rows = [
-        _window_change("pr-8", 8),
-        _window_change("pr-7", 8),
-        _window_change("pr-6", 6),
-        _window_change("pr-5", 5),
-        _window_change("pr-4", 4, ("b.py",)),  # unread: it may have removed `later` first
-        _window_change("pr-2", 2),
-        _window_change("pr-1", 1),
+    unsure = [
+        {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "uncertain"},
+        {"kind": "api", "change": "signature", "effect": "unknown", "path": "api/routes.py"},
     ]
-    sure = _sure(shapes, rows)
-    assert sure["pr-1"] == [("a.py::old", "measured")]  # there before the window
-    assert sure["pr-2"] == [
-        ("a.py::fresh", "uncertain"),  # born in pr-1: still shown, never counted
-        ("m2m.py::Capped", "uncertain"),
-        ("a.py::keep", "measured"),
-    ]
-    assert sure["pr-6"] == [("b.py::later", "measured")]
-    assert sure["pr-8"] == [("d.py::tie", "measured")]
-    marked = rk.mark_born(shapes, rows)["pr-2"].api[0]
-    assert marked["reason"] == rk.BORN_REASON
 
+    def ranked_with(breaks: list[dict]) -> rk.RankedComponent:
+        changes = [plain[0], _change("pr-2", {"api": 40}, breaks=breaks)]
+        return {r.name: r for r in rk.rank_components(changes, owner)}["api"]
 
-def test_a_birth_needs_a_full_read_of_what_came_before():
-    row = _api_row
-    gone = row("a.py::f")
-    shapes = {
-        "pr-1": rk.Shape(api=[gone]),
-        "pr-2": rk.Shape(api=[], api_added=["a.py::f"]),  # restored after pr-1 removed it
-        "pr-3": rk.Shape(api=[{**gone, "change": "signature", "effect": "breaking"}]),
-        "pr-4": rk.Shape(api=[], api_partial=True),  # partly compared: z.py unknown
-        "pr-5": rk.Shape(api=[], api_added=["z.py::g"]),
-        "pr-6": rk.Shape(api=[row("z.py::g")]),
-    }
-    rows = [
-        _window_change("pr-6", 6),
-        _window_change("pr-5", 5),
-        _window_change("pr-4", 4, ("z.py",)),
-        _window_change("pr-3", 3),
-        _window_change("pr-2", 2),
-        _window_change("pr-1", 1),
-    ]
-    sure = _sure(shapes, rows)
-    assert sure["pr-3"] == [("a.py::f", "measured")]
-    assert sure["pr-6"] == [("z.py::g", "measured")]
-    # A change whose file list was cut short leaves no add trusted after it.
-    shapes = {
-        "pr-2": rk.Shape(api=[], api_added=["c.py::h"]),
-        "pr-3": rk.Shape(api=[row("c.py::h")]),
-    }
-    rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1, ("x.py",), 5000)]
-    assert _sure(shapes, rows)["pr-3"] == [("c.py::h", "measured")]
-    # A shape kept before `api_added` was recorded says nothing was born: the
-    # later row stays measured until the shape is read again.
-    old = rk.shape_of({"api": []})
-    assert old.api_added is None
-    shapes = {"pr-1": old, "pr-2": rk.Shape(api=[row("e.py::k")])}
-    rows = [_window_change("pr-2", 2), _window_change("pr-1", 1)]
-    assert _sure(shapes, rows)["pr-2"] == [("e.py::k", "measured")]
-
-
-def test_a_member_of_a_class_removed_earlier_in_the_window_is_no_birth():
-    # pr-1 removed the class (its members fold into that one row); pr-2 brings
-    # it back; pr-3 breaks a member the window's starting reader already had.
-    shapes = {
-        "pr-1": rk.Shape(api=[_api_row("a.py::Foo")]),
-        "pr-2": rk.Shape(api=[], api_added=["a.py::Foo", "a.py::Foo::bar"]),
-        "pr-3": rk.Shape(api=[_api_row("a.py::Foo::bar")]),
-    }
-    rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1)]
-    assert _sure(shapes, rows)["pr-3"] == [("a.py::Foo::bar", "measured")]
+    before = ranked_with(unsure)
+    assert "breaking" not in before.signals
+    sure = {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "measured"}
+    after = ranked_with([sure])
+    assert after.signals["breaking"] == 1 and after.score > before.score

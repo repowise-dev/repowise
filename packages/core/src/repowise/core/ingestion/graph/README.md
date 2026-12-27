@@ -62,6 +62,9 @@ recompute that the fast index already did.
 ## Internal layout
 
 - `builder.py` — `GraphBuilder` core: node/edge construction + `build()`.
+- `_passes.py` — `PASSES`: every pass in build order, the edges it owns, and
+  whether a full build, a patch or a refreshing patch runs it.
+- `_scoped.py` — `ScopedBuildMixin`: seeding a patch and clearing its stale edges.
 - `_metrics.py` — `MetricsMixin`: centrality, communities, degrees, SQL routing.
 - `_resolvers.py` — `ResolveMixin`: heritage / member-read / call passes.
 - `_edges.py` — `EdgesMixin`: co-change / dynamic / framework edges.
@@ -72,7 +75,7 @@ recompute that the fast index already did.
 ## Extension points
 
 - New edge kind: add a method to `EdgesMixin` or a resolution pass to
-  `ResolveMixin`, then call it from `build()`.
+  `ResolveMixin`, then a row to `PASSES` in `_passes.py`.
 - New metric: add a cached method to `MetricsMixin` and include it in
   `file_metrics_snapshot()` if it should be materialized.
 

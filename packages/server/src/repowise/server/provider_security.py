@@ -10,16 +10,9 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 
-from repowise.core.persistence import crud
-from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.resolve import base_url_trusted, resolve_api_key
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
-from repowise.server.deps import (
-    repo_identifiers,
-    request_principal,
-    resolve_session_factory,
-    scoped_repo_id,
-)
+from repowise.server.deps import request_principal
 from repowise.server.provider_config import resolve_for_repo
 
 _BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "metadata"})
@@ -124,26 +117,6 @@ def refuse_scoped_server_write(request: Request) -> None:
             detail="This changes a setting every repository on the server uses, "
             "which a repository-scoped credential may not do",
         )
-
-
-async def enforce_body_repo_scope(request: Request, body_repo_id: str | None) -> None:
-    """Verify a JSON body's repo_id matches a repo-scoped credential."""
-    scoped = scoped_repo_id(request)
-    if scoped is None:
-        return
-    if not body_repo_id:
-        raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
-    if body_repo_id == scoped:
-        return
-    try:
-        factory = resolve_session_factory(request.app.state, body_repo_id)
-        async with get_session(factory) as session:
-            repo = await crud.get_repository(session, body_repo_id)
-            known_as = await repo_identifiers(session, repo) if repo is not None else ()
-    except Exception:
-        known_as = ()
-    if scoped not in known_as:
-        raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 
 def _same_url(a: str | None, b: str | None) -> bool:

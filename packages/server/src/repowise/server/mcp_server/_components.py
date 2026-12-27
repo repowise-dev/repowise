@@ -19,11 +19,9 @@ from repowise.core.components.store import (
     component_ownership,
     component_rollups,
     load_repo_components,
-    services_from_system_graph,
 )
-from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector
-from repowise.server.mcp_server._helpers import _is_workspace_mode, is_excluded
+from repowise.server.mcp_server._helpers import is_excluded
 from repowise.server.mcp_server._index_state import index_state_key
 
 COMPONENT_PREFIX = "component:"
@@ -69,19 +67,13 @@ def _catalog_times(repo_root: Any) -> tuple[int, ...]:
 
 
 async def _load(
-    session: Any, repository: Any, repo_root: Any, alias: str | None, exclude_spec: Any
+    session: Any, repository: Any, repo_root: Any, exclude_spec: Any
 ) -> RepoComponents:
-    graph = None
-    enricher = _state.visible_enricher()
-    if enricher is not None and _is_workspace_mode() and enricher.has_system_graph:
-        graph = enricher.get_system_graph()
     key = (
         repository.id,
         index_state_key(repository),
         str(repo_root),
         _catalog_times(repo_root),
-        alias,
-        id(graph),
         id(exclude_spec),
     )
     cached = _CACHE.get(key)
@@ -91,7 +83,6 @@ async def _load(
         session,
         repository.id,
         repo_root,
-        services=services_from_system_graph(graph, alias),
         is_excluded=(lambda p: is_excluded(p, exclude_spec)) if exclude_spec else None,
     )
     if len(_CACHE) >= _CACHE_LIMIT:
@@ -140,14 +131,13 @@ async def component_cards(
     targets: list[str],
     *,
     repo_root: Any,
-    alias: str | None,
     exclude_spec: Any,
     ownership: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """get_context cards for ``component:<name>`` *targets*: components resolved
     once and each fact table read once for the whole batch, in turn on *session*.
     *ownership* adds each card's declared against observed ownership block."""
-    found = await _load(session, repository, repo_root, alias, exclude_spec)
+    found = await _load(session, repository, repo_root, exclude_spec)
     wanted = {t: found.resolved.get(t[len(COMPONENT_PREFIX) :].strip()) for t in targets}
     to_fold = {
         c.name: found.resolved.files[c.name]
@@ -209,12 +199,11 @@ async def component_list(
     repository: Any,
     *,
     repo_root: Any,
-    alias: str | None,
     exclude_spec: Any,
     collector: OmissionCollector,
 ) -> dict[str, Any]:
     """The get_overview ``components`` block: declared first, then derived by size."""
-    found = await _load(session, repository, repo_root, alias, exclude_spec)
+    found = await _load(session, repository, repo_root, exclude_spec)
     files = found.resolved.files
     declared = [c for c in found.resolved.components if c.declared]
     derived = sorted(

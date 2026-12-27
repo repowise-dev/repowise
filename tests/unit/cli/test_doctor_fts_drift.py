@@ -101,8 +101,17 @@ def _fts_columns(repo_path: Path) -> list[str]:
 
 
 def test_the_drift_is_reported(tmp_path: Path) -> None:
-    """The check runs on the old column set — it reads ``page_id`` only."""
+    """Orphans on the current column set. Opening the old one already clears them."""
     repo_path = asyncio.run(_build_drifted_repo(tmp_path))
+    repo_checks._run_repo_checks(repo_path, repair=False)
+    conn = sqlite3.connect(repo_path / ".repowise" / "wiki.db")
+    conn.executemany(
+        "INSERT INTO page_fts(page_id, title, repository_id) "
+        "SELECT ?, 'swept', id FROM repositories",
+        [(f"module:legacy/pkg_{i}",) for i in range(ORPHANS)],
+    )
+    conn.commit()
+    conn.close()
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     rows = {c.name: (c.ok, c.detail) for c in checks}
@@ -120,6 +129,45 @@ def test_repair_clears_the_orphans_instead_of_raising(tmp_path: Path) -> None:
     repo_checks._run_repo_checks(repo_path, repair=True)
 
     assert _indexed_ids(repo_path) == {f"file_page:src/mod_{i}.py" for i in range(LIVE_PAGES)}
+
+
+def _drop_one_indexed_page(repo_path: Path) -> None:
+    repo_checks._run_repo_checks(repo_path, repair=False)  # settles the old column set
+    conn = sqlite3.connect(repo_path / ".repowise" / "wiki.db")
+    conn.execute("DELETE FROM page_fts WHERE rowid = (SELECT MIN(rowid) FROM page_fts)")
+    conn.commit()
+    conn.close()
+
+
+def _fts_row(checks) -> tuple[bool, str]:
+    return next((c.ok, c.detail) for c in checks if c.name == "SQL ↔ FTS Index")
+
+
+def test_a_repaired_check_reports_its_state_after_the_repair(tmp_path: Path, capsys) -> None:
+    repo_path = asyncio.run(_build_drifted_repo(tmp_path))
+    _drop_one_indexed_page(repo_path)
+    capsys.readouterr()
+
+    _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=True)
+
+    assert _fts_row(checks) == (True, "in sync")
+    assert "After the repair" in capsys.readouterr().out
+
+
+def test_a_repair_that_did_not_work_still_fails(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.commands.doctor_cmd import _repair
+
+    async def repairs_nothing(_ctx) -> int:
+        return 0
+
+    repo_path = asyncio.run(_build_drifted_repo(tmp_path))
+    _drop_one_indexed_page(repo_path)
+    monkeypatch.setattr(_repair, "_repair_stores", repairs_nothing)
+
+    all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=True)
+
+    assert all_ok is False
+    assert _fts_row(checks) == (False, "1 missing, 0 orphaned")
 
 
 def test_repair_leaves_the_index_on_the_current_column_set(tmp_path: Path) -> None:

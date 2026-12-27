@@ -15,6 +15,7 @@ from .manager import (
     assess,
     mark_wiki_rebuilt,
     pending_wiki_rebuilds,
+    rebuild_depends_on_sharing,
     stamp,
 )
 from .registry import MIGRATIONS, Migration, migrations_between
@@ -52,5 +53,6 @@ __all__ = [
     "mark_wiki_rebuilt",
     "migrations_between",
     "pending_wiki_rebuilds",
+    "rebuild_depends_on_sharing",
     "stamp",
 ]

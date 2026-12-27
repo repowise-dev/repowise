@@ -56,9 +56,11 @@ import json
 import logging
 import posixpath
 import re
-from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections import Counter, deque
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
+from itertools import groupby
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -71,7 +73,7 @@ from repowise.core.evidence.statement_join import (
     select_list,
     statement_shape,
 )
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
@@ -88,19 +90,22 @@ from .java_queries import OTHER_JVM as _OTHER_JVM
 from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
 from .java_queries import SUFFIX as _JAVA_SUFFIX
 from .java_queries import read_java_sites
+from .kept_sites import SiteReads
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
+from .sql_text import reads_as_sql
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
 from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
 from .typeorm_queries import read_typeorm_sites
+from .unread_files import UnreadFiles
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 13
+STATEMENT_SITES_VERSION = 15
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -111,6 +116,8 @@ _PREFILTER_RE = re.compile(
     r"|(?<![.\w])(?:select|insert|update|delete)\s*\("
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
+#: The files a site can be read in; elsewhere no query is seen.
+STATEMENT_SUFFIXES = frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, _GO_SUFFIX, _JAVA_SUFFIX})
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
 _IMPORTS_DJANGO_RE = re.compile(
     r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
@@ -225,6 +232,8 @@ class _Module:
     #: Every node of a kind the scan reads, gathered in the one walk.
     nodes: list[ast.AST] = field(default_factory=list)
     classes: list[ast.ClassDef] = field(default_factory=list)
+    #: Every ``import`` and ``from ... import`` of the module, wherever it stands.
+    import_statements: list[ast.Import | ast.ImportFrom] = field(default_factory=list)
     #: Module-level ``name = functools.partial(f, key=...)``: name -> that call.
     partials: dict[str, ast.Call] = field(default_factory=dict)
     #: Per function node, the names its own ``from x import y`` binds (read once).
@@ -232,6 +241,8 @@ class _Module:
     #: Per function node, the names it binds itself (:func:`_local_names`).
     local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
     _import_aliases: list[tuple[str, str]] | None = None
+    _importing: frozenset[ast.AST] | None = None
+    _reached_into: frozenset[str] | None = None
     _top_classes: Counter[str] | None = None
 
     def top_classes(self) -> Counter[str]:
@@ -247,12 +258,35 @@ class _Module:
         if self._import_aliases is None:
             self._import_aliases = [
                 (alias.asname, alias.name)
-                for node in ast.walk(self.tree)
+                for node in self.import_statements
                 if isinstance(node, ast.ImportFrom)
                 for alias in node.names
                 if alias.asname and alias.asname != alias.name
             ]
         return self._import_aliases
+
+    def importing(self) -> frozenset[ast.AST]:
+        """The nodes of the functions with an import somewhere inside."""
+        if self._importing is None:
+            found: set[ast.AST] = set()
+            for stmt in self.import_statements:
+                fn = self.enclosing(stmt)
+                while fn is not None:
+                    found.add(fn.node)
+                    fn = self.enclosing(fn.node)
+            self._importing = frozenset(found)
+        return self._importing
+
+    def reached_into(self) -> frozenset[str]:
+        """Every name the module takes an attribute or an item of (``NAME.x``, ``NAME[x]``)."""
+        if self._reached_into is None:
+            self._reached_into = frozenset(
+                node.value.id
+                for node in ast.walk(self.tree)
+                if isinstance(node, (ast.Attribute, ast.Subscript))
+                and isinstance(node.value, ast.Name)
+            )
+        return self._reached_into
 
     def enclosing(self, node: ast.AST) -> _Function | None:
         cur = self.parents.get(node)
@@ -264,6 +298,11 @@ class _Module:
         return None
 
 
+#: What :attr:`_Module.nodes` gathers.
+_SCANNED = frozenset({ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr})
+_CHILDLESS = frozenset({ast.Constant, ast.Name})
+
+
 def _parse(path: str, text: str) -> _Module | None:
     try:
         tree = parse_python(text)
@@ -273,15 +312,22 @@ def _parse(path: str, text: str) -> _Module | None:
     package = posixpath.dirname(path).replace("/", ".")
     if path.endswith("/__init__.py"):
         package = path[: -len("/__init__.py")].replace("/", ".")
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            mod.parents[child] = parent
-        if isinstance(
-            parent, (ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr)
-        ):
+    # ``ast.walk``'s order, listing each node's children once.
+    todo: deque[ast.AST] = deque([tree])
+    while todo:
+        parent = todo.popleft()
+        kind = type(parent)
+        if kind not in _CHILDLESS:
+            children = child_nodes(parent)
+            for child in children:
+                mod.parents[child] = parent
+            todo.extend(children)
+        if kind in _SCANNED:
             mod.nodes.append(parent)
         elif isinstance(parent, ast.ClassDef):
             mod.classes.append(parent)
+        elif isinstance(parent, (ast.Import, ast.ImportFrom)):
+            mod.import_statements.append(parent)
     for stmt in tree.body:
         _read_module_statement(mod, stmt, package)
     for name in mod.rebound:
@@ -396,8 +442,14 @@ def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
     return rows or None
 
 
+#: The nodes that can hold a ``def``: an expression never does.
+_HOLDS_DEFS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
 def _collect_functions(mod: _Module, node: ast.AST, scope: tuple[str, ...], in_class: bool) -> None:
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
+        if not isinstance(child, _HOLDS_DEFS):
+            continue
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn = _Function(mod, child, ".".join([*scope, child.name]), in_class)
             mod.functions.append(fn)
@@ -475,7 +527,7 @@ def _file_references(text: str) -> frozenset[str] | None:
     say nothing. None when it does not parse."""
     try:
         tree = parse_python(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     by_name = {
@@ -529,8 +581,11 @@ class _Repo:
         texts: Mapping[str, str],
         graph: GraphCalls | None = None,
         origins: Mapping[str, str] | None = None,
+        unread: UnreadFiles | None = None,
     ) -> None:
         self.texts = texts
+        #: Files left out of the read, which the lookups know by their text.
+        self.unread = unread if unread is not None else UnreadFiles(texts)
         #: The stored code graph's calls (see :func:`graph_calls`); empty without one.
         self.graph: GraphCalls = graph or {}
         #: Stored ``code_origin`` per path (see :meth:`origin`); empty without an index.
@@ -544,7 +599,7 @@ class _Repo:
                     self.by_dotted.setdefault(dotted, []).append(path)
         self.models: dict[str, str | None] = {}
         self.top_packages = {dotted.split(".")[0] for dotted in self.by_dotted}
-        self._unparsed: set[str] = set()
+        self._unparsed: set[str] = set(self.unread)
         self._defined_sends: frozenset[str] | None = None
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
@@ -565,7 +620,14 @@ class _Repo:
     def module(self, path: str) -> _Module | None:
         if path not in self.modules:
             text = self.texts.get(path)
-            parsed = _parse(path, text) if text is not None and path not in self._unparsed else None
+            parsed = None
+            if text is not None and path not in self._unparsed:
+                try:
+                    parsed = _parse(path, text)
+                except Exception as exc:  # nested deeper than ``ast`` or the walk reads
+                    _log.debug("statement sites: %s does not parse", path, exc_info=exc)
+                if parsed is None:
+                    self.unread.unparsed.add(path)
             if parsed is None:
                 self._unparsed.add(path)
                 return None
@@ -596,9 +658,11 @@ class _Repo:
     def named_uncalled(self, name: str) -> bool:
         """Whether a file not parsed names *name* other than to call it (a
         reference). The word count is a floor (a comment or a docstring says
-        ``all`` too); a file over it is read for what its code reaches by name."""
+        ``all`` too); a file over it is read for what its code reaches by name.
+        A file that could not be read may call it with anything."""
         return any(
-            words[name] > calls[name] and self._reaches(path, name)
+            (path in self.unread and calls[name])
+            or (words[name] > calls[name] and self._reaches(path, name))
             for path, (words, calls) in self._counts().items()
             if path not in self.modules
         )
@@ -797,7 +861,7 @@ def _own_nodes(fn: _Function) -> Iterator[ast.AST]:
     while stack:
         node = stack.pop()
         yield node
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             if not isinstance(
                 child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
             ):
@@ -1118,10 +1182,10 @@ def _schema_of(call: ast.Call) -> str | None:
 
 def _imports_postgrest(mod: _Module) -> bool:
     """Whether *mod* imports a PostgREST client (``supabase``, ``postgrest``)."""
-    for node in ast.walk(mod.tree):
+    for node in mod.import_statements:
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        elif node.level == 0:
             names = [node.module or ""]
         else:
             continue
@@ -1535,6 +1599,18 @@ def _partial(mod: _Module, node: ast.Constant) -> bool:
     return isinstance(mod.parents.get(node), ast.BinOp)
 
 
+def _joined_text(mod: _Module, node: ast.Constant) -> str:
+    """The text of the ``+`` chain *node* opens, with a hole for each part that is no literal."""
+    text, at = node.value, node
+    while isinstance(up := mod.parents.get(at), ast.BinOp) and up.left is at:
+        if isinstance(up.op, ast.Add):
+            part = up.right
+            literal = isinstance(part, ast.Constant) and isinstance(part.value, str)
+            text += part.value if literal else _HOLE
+        at = up
+    return text
+
+
 _HOLE = "repowise_hole"
 
 
@@ -1636,10 +1712,11 @@ def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | Non
 
 
 def _sql_site(
-    path: str, text: str, line: int, *, partial: bool, whole: bool = False
+    path: str, text: str, line: int, *, partial: bool, whole: bool = False, joined: str = ""
 ) -> StatementSite | None:
-    """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
-    shape = statement_shape(text)
+    """A literal SQL statement as a site; part of a text says nothing of what it lacks.
+    *joined*: the longer text it opens, which tells SQL from a sentence."""
+    shape = statement_shape(text) if reads_as_sql(joined or text) else None
     if shape is None or shape.channel != "sql":
         return None
     # Ceiling: a literal may grow later (``sql += " WHERE ..."``, ``.format``), so
@@ -1722,7 +1799,7 @@ def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None
             return None
         return _sql_site(
             mod.path, node.value, node.lineno, partial=_partial(mod, node),
-            whole=_whole_statement(repo, mod, node),
+            whole=_whole_statement(repo, mod, node), joined=_joined_text(mod, node),
         )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.
@@ -1954,7 +2031,7 @@ def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None
         if bound is None:
             bound = {
                 alias.asname or alias.name: (_import_source(mod, inner), alias.name)
-                for inner in _own_nodes(fn)
+                for inner in (_own_nodes(fn) if fn.node in mod.importing() else ())
                 if isinstance(inner, ast.ImportFrom)
                 for alias in inner.names
             }
@@ -2278,8 +2355,9 @@ def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
         names = set(fn.node_params())
         for node in _own_nodes(fn):
             names.update(_assigned_names(node))
-            for inner in [node, *ast.iter_child_nodes(node)]:
-                names.update(_bound_by(inner))
+            names.update(_bound_by(node))
+            # Left out of its own nodes, but their names are bound here.
+            names.update(filter(None, map(_local_binding, child_nodes(node))))
         found = mod.local_names[fn.node] = frozenset(names)
     return found
 
@@ -2517,8 +2595,22 @@ def read_python_sites(
     graph's calls (:func:`graph_calls`), which place a helper's callers the
     module's own imports do not (a package re-export). *origins*: the stored
     ``code_origin`` of *texts*' paths; a path without one reads its origin from the path.
+    A file that cannot be read costs its own sites (:mod:`.unread_files`).
     """
-    repo = _Repo(texts, graph, origins)
+    unread = UnreadFiles(texts)
+    return unread.read(partial(_read_python, texts, inputs, unread, graph, origins))
+
+
+def _read_python(
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None,
+    unread: UnreadFiles,
+    graph: GraphCalls | None = None,
+    origins: Mapping[str, str] | None = None,
+) -> list[StatementSite]:
+    """One pass of :func:`read_python_sites` without the files of *unread*."""
+    unread.unparsed.clear()  # each pass parses again
+    repo = _Repo(texts, graph, origins, unread)
     wanted, names = _parse_wanted(repo, texts)
     mods = [repo.modules[path] for path in dict.fromkeys(wanted) if path in repo.modules]
     # A helper's callers may sit in files the prefilter passed over:
@@ -2528,16 +2620,18 @@ def read_python_sites(
     sites.extend(_open_sites(repo, open_builders))
     templates: list[_Template] = []
     for mod in mods:
-        found, helpers = _scan(repo, mod, read)
-        sites.extend(found)
-        templates.extend(helpers)
+        with unread.reading(mod.path):
+            found, helpers = _scan(repo, mod, read)
+            sites.extend(found)
+            templates.extend(helpers)
     for template in templates:
-        sites.extend(_resolve(repo, calls, template))
+        with unread.reading(template.function.module.path):
+            sites.extend(_resolve(repo, calls, template))
     django, django_names = read_django_sites(repo)
     sites.extend(django)
     if inputs is not None:
         _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
-    return sorted(set(sites), key=_site_order)
+    return _in_order(sites)
 
 
 def _record_inputs(
@@ -2563,8 +2657,9 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     for path in wanted:
         repo.module(path)
     for mod in list(repo.modules.values()):
-        for name, table in declared_tables(mod):
-            _add_model(repo, name, table)
+        with repo.unread.reading(mod.path):
+            for name, table in declared_tables(mod):
+                _add_model(repo, name, table)
     # ``session.get(User, ...)``, ``session.add(User(...))``: a file that names a
     # model and nothing else the prefilter reads.
     models = [name for name, table in repo.models.items() if table]
@@ -2589,14 +2684,17 @@ def _open_sites(
     FROM it had when it went, its own table as read before), never named alone."""
     out = []
     for node, (mod, tables) in builders.items():
-        site = _builder_site(repo, mod, node)
-        if site is not None and site.verb != "select":
-            out.append(site)  # ``session.query(M).delete()``: the write's own site
-            continue
-        names = set(tables) | ({site.name} if site is not None and site.name else set())
-        base = site or StatementSite(mod.path, node.lineno, "sql", "table", None, "select", "open")
-        # Built here, sent who knows where: a candidate, never the named sender.
-        out.extend(replace(base, name=name, via="open") for name in sorted(names))
+        with repo.unread.reading(mod.path):
+            site = _builder_site(repo, mod, node)
+            if site is not None and site.verb != "select":
+                out.append(site)  # ``session.query(M).delete()``: the write's own site
+                continue
+            names = set(tables) | ({site.name} if site is not None and site.name else set())
+            base = site or StatementSite(
+                mod.path, node.lineno, "sql", "table", None, "select", "open"
+            )
+            # Built here, sent who knows where: a candidate, never the named sender.
+            out.extend(replace(base, name=name, via="open") for name in sorted(names))
     return out
 
 
@@ -2612,6 +2710,22 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
     rel = s.relationship.key if s.relationship is not None else ""
     return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
+
+
+def _in_order(sites: Iterable[StatementSite]) -> list[StatementSite]:
+    """*sites*, each once, in one order whatever order they came in."""
+    out: list[StatementSite] = []
+    for _, tied in groupby(sorted(set(sites), key=_site_order), key=_site_order):
+        same = list(tied)
+        out.extend(sorted(same, key=_spelled) if len(same) > 1 else same)
+    return out
+
+
+def _spelled(s: StatementSite) -> str:
+    """The rest of *s*, for sites :func:`_site_order` does not tell apart."""
+    rest = (s.columns, s.filters, s.clauses, s.relationship)
+    said = [part.as_json() if part is not None else None for part in rest]
+    return json.dumps([s.name, s.verb, s.channel, s.schema, s.symbol_id, *said], sort_keys=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2729,25 +2843,109 @@ def read_sites(
     inputs: dict[str, list[str]] | None = None,
     graph: GraphCalls | None = None,
     origins: Mapping[str, str] | None = None,
+    reads: SiteReads | None = None,
 ) -> list[StatementSite]:
     """Code and schedule sites of *texts* (``rel path -> source``), no functions attached.
 
     *inputs*, *graph*, *origins*: see :func:`read_python_sites`; schedule files join ``files``.
+    A file that cannot be read costs its own sites: it joins ``files``, so that its
+    next change reads again, and ``unread`` under its reader. A reader that fails where
+    no file explains it costs its own language, and joins ``given_up``. ``found_by``: the
+    readers that found a site. *reads*: what each file gave the last read, used again
+    where it stands; it keeps this one when nothing was left out.
     """
-    sites = read_python_sites(texts, inputs, graph, origins)
-    sites.extend(read_prisma_sites(texts, inputs))
-    sites.extend(read_typeorm_sites(texts, inputs))
-    sites.extend(read_go_sites(texts, inputs))
-    sites.extend(read_java_sites(texts, inputs))
+    unread: dict[str, UnreadFiles] = {}
+    found_by: list[str] = []
+    given_up: list[str] = []
+    sites: list[StatementSite] = []
+    readers: dict[str, Callable[..., list[StatementSite]]] = {
+        "python": partial(_read_python, graph=graph, origins=origins),
+        "prisma": partial(read_prisma_sites, reads=reads),
+        "typeorm": read_typeorm_sites,
+        "go": read_go_sites,
+        "java": read_java_sites,
+    }
+    for name, reader in readers.items():
+        files = unread[name] = UnreadFiles(texts)
+        try:
+            found = files.read(partial(reader, texts, inputs, files))
+            sites.extend(found)
+            found_by.extend([name] if found else [])
+        except Exception:
+            _log.warning("statement sites: the %s reader failed", name, exc_info=True)
+            given_up.append(name)
     scheduled = []
+    files = unread["schedule"] = UnreadFiles(texts)
     for path, text in texts.items():
         # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
         if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
-            sites.extend(read_schedule_sites(path, text))
             scheduled.append(path)
+            try:
+                sites.extend(read_schedule_sites(path, text))
+            except Exception:
+                files.failed.add(path)
+    if left_out := sorted({path for files in unread.values() for path in files}):
+        _log.warning(
+            "statement sites: %d file(s) could not be read: %s",
+            len(left_out),
+            ", ".join(left_out[:5]) + (", ..." if len(left_out) > 5 else ""),
+        )
+    if reads is not None and (left_out or given_up):
+        reads.forget()
     if inputs is not None:
-        inputs["files"] = sorted({*inputs.get("files", ()), *scheduled})
-    return sorted(set(sites), key=_site_order)
+        inputs["files"] = sorted({*inputs.get("files", ()), *scheduled, *left_out})
+        inputs["unread"] = {name: list(files) for name, files in unread.items() if list(files)}
+        inputs["given_up"] = given_up
+        inputs["found_by"] = found_by
+    return _in_order(sites)
+
+
+#: The files each reader's sites are in; the JavaScript readers share theirs.
+_READER_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "python": (".py",),
+    "prisma": (*_PRISMA_SUFFIXES, ".prisma"),
+    "typeorm": (*_PRISMA_SUFFIXES, ".prisma"),
+    "go": (_GO_SUFFIX, ".sql"),
+    "java": (_JAVA_SUFFIX, ".sql"),
+}
+
+
+def _with_stored(
+    sites: list[StatementSite],
+    stored: Iterable[StatementSite],
+    changed: Collection[str],
+    inputs: dict[str, Any],
+    used: Mapping[str, Any] | None,
+) -> list[StatementSite]:
+    """*sites*, with the *stored* ones of each file a reader left out and of each reader
+    given up, while the file is not in *changed*. *used*: what the stored read noted.
+
+    A row does not say which reader found it. Ceiling: where two readers of one suffix
+    both found sites in the repo, a file with sites of this read keeps those alone,
+    and one with none keeps what the other reader found there before.
+    """
+    before = None if used is None else used.get("found_by")
+    lost = {
+        name: None if name in inputs["given_up"] else frozenset(inputs["unread"].get(name, ()))
+        for name in (*inputs["given_up"], *inputs["unread"])
+        if name == "schedule" or before is None or name in before
+    }
+    found = {(s.file_path, s.scheduled) for s in sites}
+
+    def kept(site: StatementSite) -> bool:
+        path = site.file_path
+        if path in changed or (path, site.scheduled) in found:
+            return False
+        if site.scheduled:
+            return path in (lost.get("schedule") or ())
+        return any(
+            path.lower().endswith(_READER_SUFFIXES[name]) if files is None else path in files
+            for name, files in lost.items()
+            if name != "schedule"
+        )
+
+    inputs["found_by"] = sorted({*inputs["found_by"], *(lost.keys() - {"schedule"})})
+    return _in_order([*sites, *(s for s in stored if kept(s))])
 
 
 def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any]) -> bool:
@@ -2758,6 +2956,8 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     resolved (a new caller). Ceiling: a file it never parsed that changes only
     a value one of those reads (``from x import *``) waits for the next read.
     """
+    if inputs.get("given_up"):  # that reader did not say what it used
+        return sites_relevant(changed)
     files = set(inputs.get("files") or ())
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
@@ -2877,11 +3077,12 @@ def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
     )
 
 
-def sites_fingerprint(repo_path: Path) -> str:
-    """What the stored rows were read with: this module's version and the repo's excludes."""
+def sites_fingerprint(repo_path: Path, graph: str | None = None) -> str:
+    """What the stored rows were read with: this module's version, the repo's excludes and
+    the code that built the *graph* whose calls and functions they name."""
     from .repo_contracts import _repo_exclude_patterns
 
-    raw = json.dumps([STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path)]).encode()
+    raw = json.dumps([STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path), graph]).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
@@ -2935,25 +3136,35 @@ def _java_texts(read: Any) -> dict[str, str]:
     }
 
 
-def _repo_texts(repo_path: Path) -> dict[str, str]:
+#: Every suffix :func:`_repo_texts` reads.
+_READ_SUFFIXES = (
+    frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, ".prisma", ".mod", _GO_SUFFIX}) | _JAVA_READ
+)
+
+
+def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None) -> dict[str, str]:
     """The files sites are read from: Python and SQL, TypeORM candidates,
     with a Prisma schema the remaining TypeScript and JavaScript too,
     and with a ``go.mod`` the Go files and every ``go.mod``.
 
-    One walk of the repo serves every read (each read once walked it again).
+    One walk of the repo serves every read, or none when the caller hands over
+    the files it walked (*held*, :func:`refresh_statement_sites`'s).
     """
-    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
+    from .extractors.base import (
+        held_source_files,
+        make_exclude_predicate,
+        read_source_files,
+        walk_source_files,
+    )
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
     suffixes = frozenset({*_SUFFIXES, ".prisma"})
-    walked = list(
-        walk_source_files(
-            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
-        )
-    )
+    walked = list(walk_source_files(repo_path, _READ_SUFFIXES)) if held is None else []
 
     def read(extensions: Any) -> Any:
+        if held is not None:
+            return held_source_files(repo_path, held, frozenset(extensions), exclude)
         return read_source_files(walked, frozenset(extensions), exclude)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
@@ -2975,8 +3186,15 @@ async def read_statement_sites(
     repo_id: str,
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
+    run_origins: Mapping[str, str] | None = None,
+    reads: SiteReads | None = None,
 ) -> list[StatementSite]:
-    """Every statement site of the checkout at *repo_path*, functions from the stored symbols."""
+    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+
+    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*, *reads*
+    :func:`read_sites`'s.
+    """
     import asyncio
 
     from sqlalchemy import select
@@ -2984,8 +3202,10 @@ async def read_statement_sites(
     from repowise.core.evidence.ingest import load_origins
     from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
-    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
+    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve(), held)
     origins = await load_origins(session, repo_id, texts)
+    if run_origins is not None:
+        origins = {path: run_origins.get(path) or known for path, known in origins.items()}
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
     texts = {
@@ -3010,9 +3230,9 @@ async def read_statement_sites(
             )
         ).all()
     )
-    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
-    reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
-    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
+    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins, reads)
+    related = [s.relationship.reads or () for s in sites if s.relationship is not None]
+    files = sorted({s.file_path for s in sites} | {path for found in related for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -3048,6 +3268,9 @@ async def refresh_statement_sites(
     repo_path: Path | str,
     *,
     changed_paths: Iterable[str] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
+    graph: str | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3057,19 +3280,30 @@ async def refresh_statement_sites(
     and returns None when it skipped. A read is the whole repo (a helper's
     callers and imported constants cross files); the prefilter keeps it to
     the files that can hold a site.
+    What a read could not read (:func:`read_sites`) keeps its stored rows while
+    the file is unchanged, on an update of rows this version stored.
     A failed read keeps the stored rows and clears the stamp so the next
-    update reads again. The write is one savepoint.
+    update reads again. The write is one savepoint. *held* is every file an
+    index just walked with its bytes, where it has them
+    (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
+    ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
+    has yet to store it.
     """
     from repowise.core.persistence.crud.statement_sites import (
+        list_statement_sites,
         replace_statement_sites,
         stamp_sites_fingerprint,
         stored_sites_stamp,
     )
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    fingerprint = sites_fingerprint(repo_path)
+    fingerprint = sites_fingerprint(
+        repo_path, graph or await graph_code_in_store(session, repo_id, repo_path)
+    )
+    changed: list[str] | None = None  # since the stored rows were read, when that is known
     if changed_paths is not None:
         stored, used = await stored_sites_stamp(session, repo_id)
         if stored == fingerprint:
@@ -3078,9 +3312,17 @@ async def refresh_statement_sites(
                 _touches(repo_path, changed, used) if used is not None else sites_relevant(changed)
             ):
                 return None
-    inputs: dict[str, list[str]] = {}
+    inputs: dict[str, Any] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs)
+        reads = SiteReads(repo_path / ".repowise")
+        sites = await read_statement_sites(
+            session, repo_id, repo_path, inputs, held, origins, reads
+        )
+        if changed is not None and (inputs["unread"] or inputs["given_up"]):
+            unread = {path for files in inputs["unread"].values() for path in files}
+            few = None if inputs["given_up"] or len(unread) > 500 else sorted(unread)
+            before = await list_statement_sites(session, repo_id, few)
+            sites = _with_stored(sites, before, set(changed), inputs, used)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():
@@ -3093,11 +3335,13 @@ async def refresh_statement_sites(
         async with session.begin_nested():
             await stamp_sites_fingerprint(session, repo_id, None)
         raise
+    reads.save()
     return len(sites)
 
 
 __all__ = [
     "STATEMENT_SITES_VERSION",
+    "STATEMENT_SUFFIXES",
     "attach_functions",
     "graph_calls",
     "read_python_sites",

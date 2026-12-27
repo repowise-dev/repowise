@@ -123,6 +123,8 @@ export interface CommitListProps {
   healthLabels?: Partial<HealthDeltaLabels> | undefined;
   /** Word marking a commit that made health worse in a hotspot file. */
   hotspotLabel?: string | undefined;
+  /** Word marking a bug fix commit. */
+  fixLabel?: string | undefined;
   /**
    * When only the time window narrows the list, what an empty list says and
    * the one step that widens it: "No commits in the past month" with "Show
@@ -145,17 +147,18 @@ export function CommitList({
   loadingMore,
   onLoadMore,
   healthLabels,
-  hotspotLabel = "Hotspot",
+  hotspotLabel = "hotspot",
+  fixLabel = "bug fix",
   emptyWindow,
 }: CommitListProps) {
-  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel), [healthLabels, hotspotLabel]);
+  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel, fixLabel), [healthLabels, hotspotLabel, fixLabel]);
   const shown = useMemo(() => filterCommits(commits, search), [commits, search]);
 
   if (commits.length === 0 && !narrowed && !search.trim()) {
     return (
       <EmptyState
         title="No commits indexed"
-        description="Per-commit change-risk is captured on the next full index of this repo."
+        description="Commits and their change risk come from git history. A folder without git has none to show; in a git repository, the next full index reads them."
       />
     );
   }
@@ -173,7 +176,7 @@ export function CommitList({
     return <EmptyState title="No matches" description="Try adjusting your search or filters." />;
   }
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)]">
+    <div className="border-y border-[var(--color-border-default)]">
       <ResponsiveTable
         columns={cols}
         rows={shown.map((c, i) => ({ ...c, _idx: i }))}
@@ -181,7 +184,6 @@ export function CommitList({
         caption="Commits, each led by what it did to code health"
         {...(onSelect ? { onRowClick: onSelect } : {})}
         stacked="sm"
-        bare
       />
       {total != null && (
         <ResultsFooter

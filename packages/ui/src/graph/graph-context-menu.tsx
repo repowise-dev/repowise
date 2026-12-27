@@ -32,7 +32,7 @@ export const GraphContextMenu = memo(function GraphContextMenu({
       // `--z-sidebar`. Not `--z-dropdown`: that is the floating tier, which now
       // outranks every surface, and this menu should still yield to a dialog
       // and to the command palette.
-      className="fixed z-[var(--z-modal)] min-w-[200px] rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-xl shadow-black/40 backdrop-blur-md py-1 text-xs"
+      className="panel-overlay fixed z-[var(--z-modal)] min-w-[200px] rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-[var(--shadow-lg)] py-1 text-xs"
       style={{ left: x, top: y }}
     >
       <div className="px-3 py-1.5 text-[10px] text-[var(--color-text-tertiary)] font-mono truncate border-b border-[var(--color-border-default)] mb-1">
@@ -41,17 +41,17 @@ export const GraphContextMenu = memo(function GraphContextMenu({
 
       <button
         onClick={onViewDocs}
-        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
+        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-selected)] hover:text-[var(--color-text-primary)] transition-colors"
       >
-        <FileText className="w-3.5 h-3.5 text-[var(--color-accent-primary)]" />
+        <FileText className="w-3.5 h-3.5 text-[var(--color-text-tertiary)]" />
         View Documentation
       </button>
 
       <button
         onClick={onExplore}
-        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
+        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-selected)] hover:text-[var(--color-text-primary)] transition-colors"
       >
-        <Search className="w-3.5 h-3.5 text-[var(--color-accent-primary)]" />
+        <Search className="w-3.5 h-3.5 text-[var(--color-text-tertiary)]" />
         {isModule ? "Explore Module" : "Explore Neighborhood"}
       </button>
 
@@ -59,17 +59,17 @@ export const GraphContextMenu = memo(function GraphContextMenu({
 
       <button
         onClick={onPathFrom}
-        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
+        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-selected)] hover:text-[var(--color-text-primary)] transition-colors"
       >
-        <ArrowRightFromLine className="w-3.5 h-3.5 text-[var(--color-accent-graph)]" />
+        <ArrowRightFromLine className="w-3.5 h-3.5 text-[var(--color-text-tertiary)]" />
         Find paths from here
       </button>
 
       <button
         onClick={onPathTo}
-        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
+        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-selected)] hover:text-[var(--color-text-primary)] transition-colors"
       >
-        <ArrowLeftToLine className="w-3.5 h-3.5 text-[var(--color-accent-graph)]" />
+        <ArrowLeftToLine className="w-3.5 h-3.5 text-[var(--color-text-tertiary)]" />
         Find paths to here
       </button>
     </div>

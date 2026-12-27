@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import posixpath
 import re
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..langs import RUBY
@@ -68,6 +70,27 @@ class _Scope:
     prefix: str = ""
     resource: str = ""
     singular: bool = False
+
+
+@dataclass
+class _Reading:
+    """What one ``routes.rb`` and the files it draws share while they are read."""
+
+    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]] = field(default_factory=dict)
+    #: The drawn files and concern bodies being read, outermost first.
+    open: list[object] = field(default_factory=list)
+
+    @contextmanager
+    def entered(self, part: object) -> Iterator[bool]:
+        """Whether *part* may be read here: not inside itself, where it would never end."""
+        if part in self.open:
+            yield False
+            return
+        self.open.append(part)
+        try:
+            yield True
+        finally:
+            self.open.pop()
 
 
 def _parse_options(text: str) -> tuple[set[str] | None, set[str]]:
@@ -217,21 +240,28 @@ def _parse_concerns(text: str) -> list[str]:
     return re.findall(r"\w+", raw)
 
 
+def _read_concern(name: str, stack: list[_Scope], reading: _Reading) -> list[Contract]:
+    """The routes of the concern *name* where it is used; none when no file defines it."""
+    if name not in reading.concerns:
+        return []
+    ctx, statements = reading.concerns[name]
+    # By identity: a drawn file may define the name again.
+    with reading.entered(("concern", id(statements))) as may_read:
+        return _extract_statements(statements, stack, ctx, reading) if may_read else []
+
+
 def _apply_resource_concerns(
-    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]],
     res_concerns: list[str],
     res_names: list[str],
     stack: list[_Scope],
     is_singular: bool,
-    ctx: ScanContext,
+    reading: _Reading,
 ) -> list[Contract]:
     out: list[Contract] = []
     for name in res_names:
         c_stack = [*stack, _Scope(kind="resource", resource=name, singular=is_singular)]
         for c_name in res_concerns:
-            if c_name in concerns:
-                c_ctx, c_stmts = concerns[c_name]
-                out.extend(_extract_statements(c_stmts, c_stack, c_ctx, concerns))
+            out.extend(_read_concern(c_name, c_stack, reading))
     return out
 
 
@@ -241,7 +271,7 @@ def _handle_resources(
     push_block: bool,
     stack: list[_Scope],
     ctx: ScanContext,
-    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]],
+    reading: _Reading,
 ) -> list[Contract] | None:
     m = _RESOURCES_RE.search(line)
     if not m:
@@ -260,9 +290,7 @@ def _handle_resources(
     out = _expand_actions(actions, res_names, base, filter_opts, line_no, ctx)
     res_concerns = _parse_concerns(rest)
     if res_concerns:
-        out.extend(
-            _apply_resource_concerns(concerns, res_concerns, res_names, stack, is_singular, ctx)
-        )
+        out.extend(_apply_resource_concerns(res_concerns, res_names, stack, is_singular, reading))
     if push_block:
         for name in res_names:
             stack.append(_Scope(kind="resource", resource=name, singular=is_singular))
@@ -366,12 +394,12 @@ def _process_statement(
     push_block: bool,
     stack: list[_Scope],
     ctx: ScanContext,
-    concerns: dict[str, list[tuple[int, str]]],
+    reading: _Reading,
 ) -> list[Contract] | None:
     if _handle_scope(line, push_block, stack):
         return []
 
-    res_contracts = _handle_resources(line, line_no, push_block, stack, ctx, concerns)
+    res_contracts = _handle_resources(line, line_no, push_block, stack, ctx, reading)
     if res_contracts is not None:
         return res_contracts
 
@@ -389,7 +417,7 @@ def _handle_draw(
     name: str,
     stack: list[_Scope],
     ctx: ScanContext,
-    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]],
+    reading: _Reading,
 ) -> list[Contract]:
     if ctx.repo_root is None:
         return []
@@ -410,7 +438,10 @@ def _handle_draw(
         if not child_file.is_file():
             return []
         child_rel = alt_rel
-    child_content = child_file.read_text(encoding="utf-8")
+    try:
+        child_content = child_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
     from ..base import ScanContext as ScanCtx
 
     child_ctx = ScanCtx(
@@ -425,7 +456,8 @@ def _handle_draw(
     mask = child_ctx._mask()
     lines = (mask if mask is not None else child_content).splitlines()
     statements = _read_statements(lines, child_ctx)
-    return _extract_statements(statements, list(stack), child_ctx, concerns)
+    with reading.entered(("file", child_rel)) as may_read:
+        return _extract_statements(statements, list(stack), child_ctx, reading) if may_read else []
 
 
 def _collect_concern_body(
@@ -480,20 +512,18 @@ def _handle_draw_or_concerns(
     line: str,
     stack: list[_Scope],
     ctx: ScanContext,
-    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]],
+    reading: _Reading,
 ) -> list[Contract] | None:
     draw_match = _DRAW_CALL_RE.search(line)
     if draw_match:
         d_name = next(g for g in draw_match.groups() if g is not None)
-        return _handle_draw(d_name, stack, ctx, concerns)
+        return _handle_draw(d_name, stack, ctx, reading)
     concerns_call = _CONCERNS_CALL_RE.search(line)
     if concerns_call:
         raw_c = next(g for g in concerns_call.groups() if g is not None)
         out: list[Contract] = []
         for c_name in re.findall(r"\w+", raw_c):
-            if c_name in concerns:
-                c_ctx, c_stmts = concerns[c_name]
-                out.extend(_extract_statements(c_stmts, list(stack), c_ctx, concerns))
+            out.extend(_read_concern(c_name, list(stack), reading))
         return out
     return None
 
@@ -510,10 +540,10 @@ def _extract_statements(
     statements: list[tuple[int, str]],
     stack: list[_Scope],
     ctx: ScanContext,
-    concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]],
+    reading: _Reading,
 ) -> list[Contract]:
     out: list[Contract] = []
-    remaining = _collect_concerns(statements, concerns, ctx)
+    remaining = _collect_concerns(statements, reading.concerns, ctx)
 
     for line_no, raw in remaining:
         if _handle_statement_end(raw, stack):
@@ -527,13 +557,13 @@ def _extract_statements(
         had_do = bool(_DO_BLOCK_RE.search(line))
         push_block = had_do and not has_inline_end
 
-        special = _handle_draw_or_concerns(line, stack, ctx, concerns)
+        special = _handle_draw_or_concerns(line, stack, ctx, reading)
         if special is not None:
             out.extend(special)
             _pop_if_enclosing(has_inline_end, had_do, stack)
             continue
 
-        contracts = _process_statement(line, line_no, push_block, stack, ctx, concerns)
+        contracts = _process_statement(line, line_no, push_block, stack, ctx, reading)
         if contracts is not None:
             out.extend(contracts)
         elif push_block:
@@ -556,5 +586,4 @@ class RailsRoutesDialect:
 
         stack: list[_Scope] = []
         statements = _read_statements(lines, ctx)
-        concerns: dict[str, tuple[ScanContext, list[tuple[int, str]]]] = {}
-        return _extract_statements(statements, stack, ctx, concerns)
+        return _extract_statements(statements, stack, ctx, _Reading(open=[("file", ctx.rel_path)]))
