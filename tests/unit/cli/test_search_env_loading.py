@@ -35,7 +35,9 @@ def _target(*, repo_path: Path | None = None, repos: list[Path] | None = None) -
         repo_path=None if workspace else repo_path,
         ws_root=(repo_path if workspace else None),
         ws_config=(
-            SimpleNamespace(repos=[SimpleNamespace(path=name, alias=f"{name}-alias") for name in repos])
+            SimpleNamespace(
+                repos=[SimpleNamespace(path=name, alias=f"{name}-alias") for name in repos]
+            )
             if workspace
             else None
         ),
@@ -143,3 +145,31 @@ def test_fan_out_does_not_leak_one_repo_env_into_the_next(tmp_path, monkeypatch)
     # And the command leaves the process environment as it found it.
     assert os.environ.get("OPENAI_BASE_URL") is None
     assert os.environ.get("OPENAI_API_KEY") is None
+
+
+def test_configured_db_url_allows_search_without_local_repowise_dir(tmp_path, monkeypatch) -> None:
+    """With REPOWISE_DB_URL set, search proceeds even when .repowise/ is absent (#8572)."""
+    repo = tmp_path / "checkout"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}")
+
+    loaded: list[Path] = []
+    searched: list[Path] = []
+    monkeypatch.setattr(
+        "repowise.cli.helpers.resolve_command_target",
+        lambda **_kw: _target(repo_path=repo),
+    )
+    monkeypatch.setattr("repowise.cli.ui.load_dotenv", loaded.append)
+
+    def _run(repo_path, *_args, **_kwargs):
+        searched.append(Path(repo_path))
+        raise _Stop
+
+    monkeypatch.setattr(search_cmd, "_run_search", _run)
+
+    with pytest.raises(_Stop):
+        _search()
+
+    assert loaded == [repo]
+    assert searched == [repo]
+    assert not (repo / ".repowise").exists()
