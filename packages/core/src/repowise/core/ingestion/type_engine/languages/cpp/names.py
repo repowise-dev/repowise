@@ -65,13 +65,13 @@ def primitive(name: str) -> Type:
 
 def bare(t: Type) -> Type:
     """*t* without a reference and without ``const`` on the value itself."""
-    while t is not None and t[0] in ("r", "k"):
+    while t is not None and t[0] in ("&", "k"):
         t = t[1]
     return t
 
 
 def is_const(t: Type) -> bool:
-    while t is not None and t[0] == "r":
+    while t is not None and t[0] == "&":
         t = t[1]
     return t is not None and t[0] == "k"
 
@@ -84,7 +84,7 @@ def pointed(t: Type) -> Type:
 
 def lvalue(t: Type) -> Type:
     """*t* as a name of it gives it."""
-    return t if t is None or t[0] == "r" else ("r", t, "&")
+    return t if t is None or t[0] == "&" else ("&", t, "&")
 
 
 def around(space: str) -> Iterator[str]:
@@ -430,10 +430,10 @@ class Names:
             return ("a", self.read(ref[1], at))
         if kind == "const":
             t = self.read(ref[1], at)
-            return t if t is None or t[0] in ("k", "r") else ("k", t)
+            return t if t is None or t[0] in ("k", "&") else ("k", t)
         if kind == "ref":
             t = self.read(ref[1], at)
-            return t if t is None else ("r", t[1], "&") if t[0] == "r" else ("r", t, ref[2])
+            return t if t is None else ("&", t[1], "&") if t[0] == "&" else ("&", t, ref[2])
         if kind == "fn":
             return ("f", tuple(self.read(p, at) for p in ref[1]), self.read(ref[2], at), False, None)
         if kind == "val":
@@ -530,7 +530,7 @@ class Names:
         plain = {bare(t) for t in found}
         if len(plain) == 1 and (t := plain.pop()) is not None:
             # By value here, by reference there: both take the same.
-            return ("r", ("k", t), "&")
+            return ("&", ("k", t), "&")
         # One and the same type wherever it is written, and not known more than that.
         return ("p", _EITHER, None, hits[0].member.id) if hits else None
 
@@ -662,10 +662,10 @@ class Names:
             hits = self.of_scope(base, t[3], self.index._inside(info, path, line), TYPES).hits
             return self._meant(hits, t[3], None, Place(path, line, info.space))
         made = rebuilt(t, self._settled)
-        if made is not None and made[0] == "r" and made[1] is not None and made[1][0] == "r":
+        if made is not None and made[0] == "&" and made[1] is not None and made[1][0] == "&":
             both = made[2] == "&&" and made[1][2] == "&&"
-            return ("r", made[1][1], "&&" if both else "&")
-        if made is not None and made[0] == "k" and made[1] is not None and made[1][0] in ("r", "k"):
+            return ("&", made[1][1], "&&" if both else "&")
+        if made is not None and made[0] == "k" and made[1] is not None and made[1][0] in ("&", "k"):
             return made[1]
         return made
 
@@ -786,7 +786,7 @@ class Names:
     ) -> bool | None:
         if wanted[0] != t[0] or (wanted[0] in ("c", "x") and wanted[1] != t[1]):
             return False
-        if wanted[0] == "r" and wanted[2] != t[2]:
+        if wanted[0] == "&" and wanted[2] != t[2]:
             return False
         if wanted[0] == "f" and (wanted[1] is None or t[1] is None):
             return None
@@ -1015,10 +1015,10 @@ def deduced(written: TRef, value: Type) -> Type:
     if written[0] == "ref":
         if value is None:
             return None
-        inner = value[1] if value[0] == "r" else value
+        inner = value[1] if value[0] == "&" else value
         if written[1] is not None and written[1][0] == "const" and inner is not None and inner[0] != "k":
             inner = ("k", inner)
-        return ("r", inner, "&")
+        return ("&", inner, "&")
     if written[0] == "arr":
         return bare(value)
     return None
@@ -1043,7 +1043,7 @@ def _depends(t: Type) -> bool:
         return False
     if t[0] == "p":
         return True
-    if t[0] in ("r", "k") and t[1] is not None and t[1][0] in ("r", "k"):
+    if t[0] in ("&", "k") and t[1] is not None and t[1][0] in ("&", "k"):
         return True
     return any(map(_depends, parts(t)))
 
@@ -1071,7 +1071,7 @@ def agrees_apart(a: Type, b: Type) -> bool:
         return True
     if a[0] in ("v", "p") or b[0] in ("v", "p"):
         return a[0] in ("v", "p") and b[0] in ("v", "p")
-    if a[0] != b[0] or (a[0] in ("c", "x") and a[1] != b[1]) or (a[0] == "r" and a[2] != b[2]):
+    if a[0] != b[0] or (a[0] in ("c", "x") and a[1] != b[1]) or (a[0] == "&" and a[2] != b[2]):
         return False
     left, right = tuple(parts(a)), tuple(parts(b))
     return len(left) == len(right) and all(map(agrees_apart, left, right))

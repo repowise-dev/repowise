@@ -1,6 +1,6 @@
 """One body, read once: what each expression is, and what each name called in it runs.
 
-A type keeps its ``const`` and its reference (``("k", T)``, ``("r", T, "&")``), as both
+A type keeps its ``const`` and its reference (``("k", T)``, ``("&", T, "&")``), as both
 choose between functions. A pointer and an array are ``("a", T)``.
 """
 
@@ -236,7 +236,7 @@ class CppReader:
                 return t
             if self._names.members(bare(t), "operator&").hits:
                 return self._operated("operator&", t, ())
-            return ("a", t[1] if t is not None and t[0] == "r" else t) if t is not None else None
+            return ("a", t[1] if t is not None and t[0] == "&" else t) if t is not None else None
         value = bare(t)
         if op in ("!", "not"):
             return self._truth("!", t, ())
@@ -930,7 +930,7 @@ class CppReader:
     def _copied(self, t: Type, own: tuple[Hit, ...], args: list[Argument]) -> bool:
         """Whether *args* is one *t* and no constructor of *own* runs for it."""
         given = bare(args[0].type) if len(args) == 1 else None
-        if given == t and args[0].type is not None and args[0].type[0] != "r":
+        if given == t and args[0].type is not None and args[0].type[0] != "&":
             # A value without a name is not copied, it is the object.
             return True
         if given is None or all(a.type != t for a in self._index.ancestors(given).chain):
@@ -957,7 +957,7 @@ def _has_auto(ref: TRef) -> bool:
 
 def _within_const(t: Type, member: MemberInfo) -> Type:
     """What the field *member* of type *t* is in a constant object."""
-    if t is None or t[0] in ("r", "k") or not {"static", "mutable"}.isdisjoint(member.decl.mods):
+    if t is None or t[0] in ("&", "k") or not {"static", "mutable"}.isdisjoint(member.decl.mods):
         return t
     return ("k", t)
 

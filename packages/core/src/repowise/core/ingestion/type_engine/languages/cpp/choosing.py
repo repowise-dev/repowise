@@ -223,7 +223,7 @@ class Chooser:
         whose own type parameters are fixed in *bindings*."""
         if wanted is None:
             return _OPEN
-        how = wanted[2] if wanted[0] == "r" else ""
+        how = wanted[2] if wanted[0] == "&" else ""
         inner = wanted[1] if how else wanted
         fixed = inner is not None and inner[0] == "k"
         target = bare(inner)
@@ -247,7 +247,7 @@ class Chooser:
     ) -> Rank | None:  # fmt: skip
         """How a *given* goes with a *target*, which is taken by reference where *how* says
         so, and is *fixed* where that is a ``const`` one."""
-        is_name = given[0] == "r" and given[2] == "&"
+        is_name = given[0] == "&" and given[2] == "&"
         constant = is_const(given)
         value = bare(given)
         own = bool(owner) and mentions(target, owner)
@@ -328,7 +328,7 @@ class Chooser:
             if bindings.get(target) is not None:
                 same = bindings[target] == value or bare(bindings[target]) == value
                 return _SAME if same else self.converts(value, bare(bindings[target]))
-            bindings[target] = given if forwards and given[0] == "r" and given[2] == "&" else value
+            bindings[target] = given if forwards and given[0] == "&" and given[2] == "&" else value
             return _SAME
         tried = dict(bindings)
         fits = self._names.unify(target, value, tried, owner)
@@ -546,7 +546,7 @@ class Chooser:
         if mine[:2] == theirs[:2] and position >= 0:
             # Only two references differ in how they bind.
             bound = [f.params[position] for f in (a, b) if position < len(f.params)]
-            if any(p is not None and p[0] != "r" for p in bound):
+            if any(p is not None and p[0] != "&" for p in bound):
                 return None
         return mine < theirs
 
