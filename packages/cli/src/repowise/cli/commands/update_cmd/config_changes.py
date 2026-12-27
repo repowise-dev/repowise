@@ -46,6 +46,34 @@ def retain_stale_buckets(
     }
 
 
+def _recorded_by_generate(repo_path: Path, state: dict, cfg: dict[str, Any]) -> bool:
+    """Whether the generation settings moved only by what ``generate`` itself recorded.
+
+    Reads a state whose ``generate`` left its provider, and the embedder it
+    switched to from the keyless mock, out of the stamp. The pages were written
+    with them when the state names the same writer and, for the embedder, says
+    its vectors are in place, so neither owes a page.
+    """
+    from repowise.core.repo_config import config_dependency_fingerprints
+
+    writer = (cfg.get("provider"), cfg.get("model"))
+    if writer[0] is None or writer != (state.get("provider"), state.get("model")):
+        return False
+    before = {k: v for k, v in cfg.items() if k not in ("provider", "model")}
+    candidates = [before]
+    scope = state.get("index_scope") or {}
+    embedder = (scope.get("provider") or {}).get("embedder")
+    vectors = (scope.get("search") or {}).get("semantic")
+    if embedder and embedder == cfg.get("embedder") and vectors == "available":
+        keyless = {k: v for k, v in before.items() if k != "embedding_model"}
+        candidates.append({**keyless, "embedder": "mock"})
+    stored = state["config_dependency_fingerprints"].get("generation")
+    return any(
+        config_dependency_fingerprints(repo_path, config=c)["generation"] == stored
+        for c in candidates
+    )
+
+
 def classify_config_changes(
     repo_path: Path, state: dict, cfg: dict[str, Any], index_ahead: IndexAhead | None = None
 ) -> ConfigChanges:
@@ -73,6 +101,8 @@ def classify_config_changes(
     )
     legacy_config_change = config_changed and changed_dependencies is None
     dependency_changes = changed_dependencies or set()
+    if "generation" in dependency_changes and _recorded_by_generate(repo_path, state, cfg):
+        dependency_changes.discard("generation")
     undone = index_ahead.undone(curr_dependency_fps) if index_ahead is not None else set()
     config_changed = config_changed or bool(undone)
     index_changes = dependency_changes | undone

@@ -115,3 +115,37 @@ def test_restyle_known_styles_accepted_past_validation(tmp_path):
         # Past the unknown-style guard → fails on the missing index instead.
         assert "Unknown style" not in result.output
         assert "No index found" in result.output
+
+
+def test_a_restyle_owes_the_next_update_nothing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd.config_changes import classify_config_changes
+    from repowise.cli.helpers import config_fingerprint, load_config, load_state, save_state
+    from repowise.core.repo_config import config_dependency_fingerprints
+
+    (tmp_path / ".repowise").mkdir()
+    save_state(
+        tmp_path,
+        {
+            "docs_mode": "llm",
+            "config_fingerprint": config_fingerprint(tmp_path),
+            "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
+        },
+    )
+
+    async def rewrite(*_args, **_kwargs):
+        return [object()]
+
+    provider = SimpleNamespace(provider_name="mock", model_name="mock")
+    monkeypatch.setattr(restyle_cmd, "resolve_provider", lambda *_a, **_k: provider)
+    monkeypatch.setattr(restyle_cmd, "_run_restyle", rewrite)
+
+    result = CliRunner().invoke(cli, ["restyle", "caveman", str(tmp_path), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    config = load_config(tmp_path)
+    assert config["wiki_style"] == "caveman"
+    changes = classify_config_changes(tmp_path, load_state(tmp_path), config)
+    assert not changes.generation_changed
+    assert not changes.changed
