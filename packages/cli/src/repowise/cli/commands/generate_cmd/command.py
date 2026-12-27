@@ -355,6 +355,14 @@ def run_generate(
     load_dotenv(repo_path)
     state = load_state(repo_path)
     if not state:
+        from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
+
+        if (repo_path / WORKSPACE_CONFIG_FILENAME).is_file():
+            raise reasoned_error(
+                f"{repo_path} is a workspace, and `repowise generate` writes one repo at a time. "
+                "Run it inside a repo, or pass that repo's path.",
+                reason="no_index",
+            )
         raise reasoned_error(
             f"No index found at {repo_path}. Run `repowise init` first.", reason="no_index"
         )
