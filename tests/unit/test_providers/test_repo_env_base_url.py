@@ -286,3 +286,13 @@ def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
         console, typed, base_url=GATEWAY, api_key="sk-shell", save_key=True
     )
     assert _llm("openai", typed)["base_url"] == GATEWAY
+
+
+def test_confirming_the_printed_url_covers_a_bare_host_for_every_member(tmp_path):
+    primary = _repo(tmp_path, "OLLAMA_BASE_URL=gpu-box:11434", name="a")
+    member = _repo(tmp_path, "", name="b")
+    load_dotenv(primary)
+    with pytest.raises(UntrustedBaseUrlError, match=r"ollama\.base_url http://gpu-box:11434`"):
+        _llm("ollama", member)
+    resolve.trust_base_url(primary, "http://gpu-box:11434")
+    assert _llm("ollama", member)["base_url"] == "gpu-box:11434"

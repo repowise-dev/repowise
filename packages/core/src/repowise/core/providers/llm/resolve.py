@@ -197,7 +197,12 @@ def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) ->
     if base_url_trusted(repo_path, url):
         return True
     try:
-        return _is_loopback(url) or _is_public_host(provider, url)
+        return (
+            # The form a refusal prints, so the command it gives confirms this URL.
+            base_url_trusted(repo_path, _printed_url(url))
+            or _is_loopback(url)
+            or _is_public_host(provider, url)
+        )
     except ValueError:  # not a URL at all
         return False
 
@@ -677,7 +682,7 @@ def check_repo_base_url(
             raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
     if key_source == REPO_ENV_SOURCE or base_url_confirmed(provider, url, repo_path):
         return
-    shown = without_credentials(_with_scheme(url))
+    shown = _printed_url(url)
     where, here = "This repo's .repowise/config.yaml", "in this repo"
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
@@ -712,6 +717,11 @@ def _shell_word(url: str) -> str:
 def _with_scheme(url: str) -> str:
     """*url*, or ``http://`` before a bare ``host:port`` such as OLLAMA_BASE_URL may hold."""
     return url if "://" in url else f"http://{url}"
+
+
+def _printed_url(url: str) -> str:
+    """*url* as a refusal prints it and ``repowise config set`` then records it."""
+    return without_credentials(_with_scheme(url))
 
 
 def _is_public_host(provider: str, url: str) -> bool:
