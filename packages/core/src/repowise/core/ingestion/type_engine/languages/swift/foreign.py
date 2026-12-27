@@ -32,9 +32,7 @@ def foreign_header(symbols: Iterable[Symbol], called: Collection[str]) -> Header
     """The types among *symbols*, and the functions of a name in *called*."""
     types: dict[str, list[Symbol]] = {}
     members: dict[str, dict[str, list[Symbol]]] = {}
-    for symbol in symbols:
-        if symbol.visibility == "private" and not _in_header(symbol):
-            continue
+    for symbol in filter(_is_seen, symbols):
         owner = _owner(symbol)
         # ``fetch:then:`` is ``fetch(_:then:)`` in Swift.
         name = symbol.name.partition(":")[0]
@@ -51,6 +49,11 @@ def foreign_header(symbols: Iterable[Symbol], called: Collection[str]) -> Header
         held = _members(members.get(name, {}))
         made.append(TypeDecl(name, "class", members=held, symbol_id=_written(found)[0].id if found else None))
     return Header(tuple(made))
+
+
+def _is_seen(symbol: Symbol) -> bool:
+    """What is private to a file stays there, but one in a header is in each that reads it."""
+    return symbol.visibility != "private" or _in_header(symbol)
 
 
 def _owner(symbol: Symbol) -> str | None:

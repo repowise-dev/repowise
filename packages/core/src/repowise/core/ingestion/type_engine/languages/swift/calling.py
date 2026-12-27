@@ -358,13 +358,13 @@ class Caller(Walker):
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
-        if outside or not self.index.runs_own(name) or (misfits and not own):
-            # An outside type may be one of a protocol the repo extends: nobody has read that.
-            beside = self._on_outside_protocols(name) if outside and not misfits else ()
-            self.answer(site, Answer(unknown="member", candidates=beside) if beside else OUTSIDE)
-            return None
-        between = dict.fromkeys(s for h in own if (s := h.member.decl.symbol_id) is not None)
-        self.answer(site, _undecided(tuple(between), on))
+        if outside and not misfits and (beside := self._on_outside_protocols(name)):
+            # The outside type may be one of the protocol: nobody has read that.
+            self.answer(site, Answer(unknown="member", candidates=beside))
+        elif outside or not self.index.runs_own(name) or (misfits and not own):
+            self.answer(site, OUTSIDE)
+        else:
+            self.answer(site, _undecided(_symbols(own), on))
         return None
 
     def _on_outside_protocols(self, name: str) -> tuple[str, ...]:
@@ -481,6 +481,10 @@ class Caller(Walker):
             return self.open_type(value, function)
         finally:
             self._recording = recording
+
+
+def _symbols(hits: list[Hit]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(s for h in hits if (s := h.member.decl.symbol_id) is not None))
 
 
 def _undecided(between: tuple[str, ...], on: Type) -> Answer:
