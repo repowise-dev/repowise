@@ -154,3 +154,40 @@ def test_an_update_draws_the_edges_a_fresh_index_draws(
         assert plan.eligible, (step, plan.reason)
         held = {target for source, target in repo.full[1] if source == "tools/load.ts" and "::" not in target}
         assert held == loaded, step
+
+
+def test_a_wildcard_goes_when_the_template_path_stops_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    paths = {"@/*": ["src/*", "lib/*"]}
+    before = {
+        "tsconfig.json": json.dumps({"compilerOptions": {"baseUrl": ".", "paths": paths}}),
+        "app/main.ts": (
+            "import { hi } from '../lib/langs/en';\n"
+            "export const load = (x: string) => import(`@/langs/${x}.ts`);\nhi();\n"
+        ),
+        "lib/langs/en.ts": "export function hi() {}\nexport function lone() {}\n",
+    }
+    repo = PatchedRepo(tmp_path, before)
+    pair = ("app/main.ts", "lib/langs/en.ts")
+    assert "*" in str(repo.full[1][pair])
+    # The new file takes the alias, so the path no longer names the one in lib.
+    _, wrong, _ = repo.update({**before, "src/langs/en.ts": "export const hi = 1;\n"})
+    assert not wrong
+    assert "*" not in str(repo.full[1][pair])
+    _, wrong, _ = repo.update(before)
+    assert not wrong
+
+
+@pytest.mark.parametrize("glob", ["import(`~x/${g}/${n}.ts`)", "import.meta.glob('~x/*/*.ts')"])
+def test_an_alias_of_one_folder_matches_beside_its_namesakes(glob: str, tmp_path: Path) -> None:
+    paths = {"~x/icons/*": ["src/icons/*"]}
+    files = {
+        "tsconfig.json": json.dumps({"compilerOptions": {"baseUrl": ".", "paths": paths}}),
+        "main.ts": f"export const load = (g, n) => {glob};\n",
+        "src/icons/m.ts": "export const m = 1;\n",
+        **{f"src/{d}/m.ts": "export const m = 2;\n" for d in ("a", "b", "other", "z")},
+    }
+    graph, _ = _build(tmp_path, files)
+    assert set(_imports_from(graph, "main.ts")) == {"src/icons/m.ts"}

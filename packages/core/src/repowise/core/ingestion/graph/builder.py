@@ -713,6 +713,8 @@ class GraphBuilder(
         """
         for path, parsed in self._scoped_items(scope):
             computed = [i for i in parsed.imports if isinstance(i, GlobImport) and i.computed]
+            if computed:
+                self._restate_imported_names(path, parsed)
             for imp in computed:
                 targets = resolve_contained(
                     self.resolve_failures, "template_paths", path, resolve_template_path, imp, path, ctx
@@ -731,6 +733,20 @@ class GraphBuilder(
                         type_only=False,
                         hint_source=TEMPLATE_PATH_HINT,
                     )
+
+    def _restate_imported_names(self, path: str, parsed: ParsedFile) -> None:
+        """Give *path*'s seeded import edges the names its imports write, without
+        the wildcard a template path added when it still matched the target."""
+        names: dict[str, list[str]] = {}
+        resolved = zip(parsed.imports, self.import_resolutions.get(path, ()), strict=False)
+        implicit = ((i, (i.resolved_file,)) for i in self._implicit_imports.get(path, ()))
+        for imp, targets in (*resolved, *implicit):
+            for target in targets:
+                names.setdefault(target, []).extend(imp.imported_names)
+        for target, written in names.items():
+            edge = self._graph.get_edge_data(path, target)
+            if edge is not None and edge.get("edge_type") == "imports":
+                edge["imported_names"] = list(dict.fromkeys(written))
 
     def _workspace_cpp_index(self, ctx: ResolverContext) -> Any | None:
         """The C/C++ workspace index import resolution used."""

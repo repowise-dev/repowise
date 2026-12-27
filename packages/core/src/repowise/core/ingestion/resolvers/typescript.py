@@ -444,10 +444,6 @@ def _alias_glob_files(pattern: str, importer_path: str, ctx: ResolverContext) ->
     # one candidate split; with ``**`` every split is tried.
     fixed = None if "**" in tail else tail.count("/") + 1
     hits: set[str] = set()
-    # Folders the static directory does not name, by extension, as a package's
-    # ``exports`` can open one kind of file. A file that resolves nowhere rules
-    # out its like in the folder; one that resolves to a namesake does not.
-    unnamed: set[tuple[str, str]] = set()
     for path in ctx.path_set:
         parts = path.split("/")
         starts = range(1, len(parts)) if fixed is None else (len(parts) - fixed,)
@@ -455,13 +451,9 @@ def _alias_glob_files(pattern: str, importer_path: str, ctx: ResolverContext) ->
             if start < 1:
                 continue
             rest = "/".join(parts[start:])
-            kind = ("/".join(parts[:start]), posixpath.splitext(rest)[1])
-            if kind in unnamed or not tail_regex.match(rest):
-                continue
-            found = _resolve_in_repo(f"{static}/{rest}", importer_path, ctx)
-            if found == path:
+            if tail_regex.match(rest) and (
+                _resolve_in_repo(f"{static}/{rest}", importer_path, ctx) == path
+            ):
                 hits.add(path)
                 break
-            if found is None:
-                unnamed.add(kind)
     return hits
