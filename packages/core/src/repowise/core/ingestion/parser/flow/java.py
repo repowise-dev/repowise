@@ -12,7 +12,18 @@ from typing import Any
 
 from ...models import Symbol
 from ...return_types import declared_return_type, signature_parameters
-from ...type_engine.facts import REST, Body, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
+from ...type_engine.facts import (
+    REST,
+    Body,
+    Bound,
+    Expr,
+    FlowFacts,
+    Header,
+    Member,
+    Param,
+    TRef,
+    TypeDecl,
+)
 from .java_body import OBJECT, BodyReader, named
 from .symbols import SymbolIds
 
@@ -354,11 +365,21 @@ class _File(BodyReader):
         return beside[-1] if beside else None
 
     def _made_type(self, symbol: Symbol, outer: int) -> TypeDecl:
+        bounds = _bounds_of_text(symbol.signature)
+        names = tuple(b.param for b in bounds)
+        above = self._types[outer].decl.bases[:1]
+        base = OBJECT
+        if names and above and above[0] is not None and above != (OBJECT,):
+            # One with type parameters derives from the builder of the superclass.
+            own = tuple(named(name) for name in names)
+            base = ("n", f"{above[0][1]}Builder", own, above[0])
         return TypeDecl(
             symbol.name,
             "class",
             self._space,
-            bases=(OBJECT,),
+            names,
+            bounds=bounds,
+            bases=(base,),
             outer=outer,
             mods=("static", *symbol.modifiers),
             symbol_id=symbol.id,
@@ -394,6 +415,17 @@ def _outside(t: TRef, names: tuple[str, ...]) -> TRef:
     if t[1] in names and t[3] is None:
         return OBJECT
     return ("n", t[1], tuple(_outside(a, names) for a in t[2]), t[3])
+
+
+def _bounds_of_text(signature: str) -> tuple[Bound, ...]:
+    """The type parameters that the header ``class A<B extends C, ..>`` writes."""
+    tokens = _TOKEN.findall(signature.partition("<")[2])
+    bounds: list[Bound] = []
+    while len(tokens) > 2 and tokens[1] == "extends":
+        bound, rest = _parsed(tokens[2:])
+        bounds.append(Bound(tokens[0], bound))
+        tokens = rest[1:]
+    return tuple(bounds)
 
 
 def _type_of_text(text: str) -> TRef:

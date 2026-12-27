@@ -236,7 +236,8 @@ def applied(
     info: TypeInfo, targs: tuple[Type, ...], index: Index, at: Place, outer: Type = None
 ) -> Type:
     """An instance of *info* with the type arguments *targs*. One written without them is
-    raw: each stands for what its parameter is bound to."""
+    raw. Raw or open (``?``), an argument with a bound is its own parameter, whose members
+    are those of the bound."""
     params = index.parameters(info)
     if not params:
         return ("c", info.key, ())
@@ -245,9 +246,15 @@ def applied(
     if len(fixed) != len(around):
         # Inside the outer type its own parameters are meant.
         fixed = tuple(p if p is not None and at.params.get(p[2]) == p else None for p in around)
-    if targs and len(targs) == len(info.params):
-        return ("c", info.key, fixed + targs)
-    return ("c", info.key, fixed + (None if targs else OBJECT,) * len(info.params))
+    if not targs or len(targs) != len(info.params):
+        targs = (None if targs else OBJECT,) * len(info.params)
+    if OBJECT in targs:
+        bounded = {b.param for f in info.fragments for b in f.decl.bounds}
+        targs = tuple(
+            p if t == OBJECT and p is not None and p[2] in bounded else t
+            for t, p in zip(targs, info.params, strict=True)
+        )
+    return ("c", info.key, fixed + targs)
 
 
 def path_of(found: MemberInfo | TypeInfo) -> str:
