@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from repowise.core.persistence.database import init_db
+from tests.unit.schema_template import init_memory_db
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ async def async_engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    await init_db(engine)
+    await init_memory_db(engine)
     yield engine
     await engine.dispose()
 

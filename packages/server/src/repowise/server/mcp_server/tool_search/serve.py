@@ -60,6 +60,9 @@ _UNSERVED_ROW_KEYS: dict[str | None, tuple[str, ...]] = {
 # A unique exact hit's body served inline, when the whole body is this short.
 # Reading that hit's range is the usual next step; a longer body keeps it.
 _UNIQUE_BODY_LINES = 20
+#: A bundled file holds its whole program on one line. Served as a body, that
+#: line fills the response budget and the matched row itself is cut.
+_UNIQUE_BODY_CHARS = 4_000
 
 
 def _attach_paths(output: list[dict], page_info: dict) -> None:
@@ -185,7 +188,7 @@ async def attach_unique_body(response: dict, row: dict, ctx, repository) -> None
 
     The body replaces ``signature`` (its first lines say it) and the row's
     lines become the live ones. Nothing is added for a body over
-    ``_UNIQUE_BODY_LINES`` lines, one the live file no longer locates, or an
+    ``_UNIQUE_BODY_LINES`` lines or ``_UNIQUE_BODY_CHARS``, one the live file no longer locates, or an
     unreadable file: the row then reads as before and get_symbol serves it.
     """
     try:
@@ -211,6 +214,8 @@ async def attach_unique_body(response: dict, row: dict, ctx, repository) -> None
     if not check.verified or check.end_line - check.start_line + 1 > _UNIQUE_BODY_LINES:
         return
     source, start, end, _total = _slice_text(text, check.start_line, check.end_line, 0)
+    if len(source) > _UNIQUE_BODY_CHARS:
+        return
     row["start_line"], row["end_line"] = start, end
     row.pop("signature", None)
     row["source"] = _number_lines(source, start)

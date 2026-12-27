@@ -121,7 +121,7 @@ def collapse_empty_duplicate_headings(content: str) -> str:
     return content
 
 
-def _is_infra_file(parsed: ParsedFile) -> bool:
+def is_infra_path(path: str, language: str, *, is_test: bool) -> bool:
     """Whether a file is documented as infrastructure rather than as code.
 
     The one definition selection, generation and the sweeps share. Build and
@@ -130,16 +130,20 @@ def _is_infra_file(parsed: ParsedFile) -> bool:
     for a file page, unless it is a container entrypoint: the script the
     deployment itself runs. Tests are never infrastructure.
     """
-    fi = parsed.file_info
-    if fi.is_test:
+    if is_test:
         return False
-    name = Path(fi.path).name
-    if fi.language == "shell":
+    name = Path(path).name
+    if language == "shell":
         # Ceiling: matched by name. A script a Dockerfile runs under another
         # name (``CMD ["./start.sh"]``) stays code; reading the Dockerfile's
         # ENTRYPOINT/CMD would catch it at the cost of a cross-file pass.
         return "entrypoint" in name.lower()
-    return fi.language in _INFRA_LANGUAGES or name in _INFRA_FILENAMES
+    return language in _INFRA_LANGUAGES or name in _INFRA_FILENAMES
+
+
+def _is_infra_file(parsed: ParsedFile) -> bool:
+    fi = parsed.file_info
+    return is_infra_path(fi.path, fi.language, is_test=fi.is_test)
 
 
 def is_code_file(parsed: ParsedFile) -> bool:

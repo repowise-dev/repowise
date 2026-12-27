@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.code_origin import code_origin, is_build_file
+from repowise.core.code_origin import NON_SERVING_ORIGINS, code_origin, is_build_file
 from repowise.core.support_paths import is_example_path
 
 from .callgraph import CallGraphIndex
@@ -40,25 +40,18 @@ if TYPE_CHECKING:
 # The boundary-kind detail convention shared with the cross-function N+1 pass.
 LOCK_IO_KIND = "blocking_io_under_lock"
 
-# Origins whose code serves no request: tests, tooling (scripts, CI,
-# benchmarks, migrations), docs examples, and code nobody here maintains by
-# hand. A blocking call there is how the job is done, so it never becomes a
-# ``hot_path_sync_io`` finding however many callers it has. A CLI is product
-# code (``code_origin`` calls it production) and still fires.
-_NON_SERVING_ORIGINS = frozenset({"test", "tooling", "docs_example", "generated", "vendored", "data"})
-
 
 def _may_serve_requests(path: str, origins: Mapping[str, str] | None) -> bool:
     """Whether code at *path* can sit on a path that serves requests.
 
     *origins* is the content-aware ``code_origin`` the health pass already
     decided per file; a path missing from it falls back to the path-only answer.
-    An example tree at any depth is excluded too: ``code_origin`` counts only a
-    root-level one as ``docs_example``, but a nested ``examples/`` shows how to
-    use the code rather than being it.
+    An example tree at any depth is excluded too: ``code_origin`` counts a
+    singular ``example/`` or ``demo/`` as ``docs_example`` only at the root, but
+    a nested one shows how to use the code rather than being it.
     """
     origin = (origins or {}).get(path) or code_origin(path)
-    return origin not in _NON_SERVING_ORIGINS and not is_example_path(path)
+    return origin not in NON_SERVING_ORIGINS and not is_example_path(path)
 
 
 def _in_rust_test_range(line: int, ranges: tuple[tuple[int, int], ...]) -> bool:

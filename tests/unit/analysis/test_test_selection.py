@@ -1472,7 +1472,6 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
 
     from repowise.core.analysis.test_collection import (
         Checkout,
-        _checkout_tests,
         empty_result,
         select,
     )
@@ -1490,7 +1489,7 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
         read=texts.get,
         exists=lambda path: path in texts,
     )
-    tests, unreadable = _checkout_tests(checkout)
+    tests, unreadable = checkout.tests
     assert tests == ["generic/parser.test", "tests/test_py.py"]
     assert unreadable == ["tests/missing.test"]
 

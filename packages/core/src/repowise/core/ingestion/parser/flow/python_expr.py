@@ -51,7 +51,7 @@ def text(node: Any) -> str:
 
 
 def named(node: Any) -> list[Any]:
-    return [c for c in node.named_children if c.type != "comment"]
+    return [c for c in node.named_children if c.type not in ("comment", "line_continuation")]
 
 
 def path_of(node: Any) -> str | None:

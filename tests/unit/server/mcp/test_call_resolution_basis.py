@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 
 from repowise.core.analysis.execution_graph import UNRELIABLE_EXECUTION_ORIGINS
 from repowise.core.ingestion.resolution_basis import guessed_share
@@ -167,6 +168,77 @@ async def test_get_context_empty_callers_carry_a_basis(setup_mcp, session):
     called = (await get_context([_CALLED], include=["callers"], compact=False))["targets"][_CALLED]
     assert called["callers"]
     assert "callers_basis" not in called
+
+
+async def _callers_basis_of_lonely() -> dict:
+    from repowise.server.mcp_server import get_context
+    from repowise.server.mcp_server._graph_files import reset_cache
+
+    reset_cache()
+    card = (await get_context([_LONELY], include=["callers"], compact=False))["targets"][_LONELY]
+    assert card["callers"] == []
+    return card["callers_basis"]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setup_mcp, session):
+    import networkx as nx
+
+    from repowise.core.ingestion.open_calls import OpenCall, stamp_open_calls
+    from repowise.core.persistence.crud import replace_open_calls
+
+    await _seed(session, setup_mcp)
+    # An index that recorded no undecided call knows of none, which is not zero.
+    assert (await _callers_basis_of_lonely())["unresolved_call_sites"] is None
+
+    path, name = "src/other.py", _LONELY.rpartition("::")[2]
+    session.add(
+        GraphNode(
+            id="b_other", repository_id=setup_mcp, node_id=path, node_type="file",
+            language="python", created_at=_NOW,
+        )
+    )  # fmt: skip
+    graph = nx.DiGraph()
+    files = select(GraphNode.node_id).where(GraphNode.node_type == "file")
+    for file in {path, *(await session.scalars(files))}:
+        graph.add_node(file)
+        stamp_open_calls(graph, file, ())
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] == 0
+    assert "No undecided call could run this symbol" in basis["note"]
+
+    # Two reasons in one function are one place that may call it.
+    rows = [
+        OpenCall(name, f"{path}::a", 3, "receiver"),
+        OpenCall(name, f"{path}::a", 5, "limit"),
+        OpenCall(name, f"{path}::b", 9, "receiver"),
+        OpenCall("unrelated", f"{path}::c", 12, "receiver"),
+        # Runs one of two other symbols of that name, and nothing else.
+        OpenCall(name, f"{path}::d", 15, "overload", (f"{path}::X", f"{path}::Y"), True),
+    ]
+    stamp_open_calls(graph, path, rows)
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] == 2
+    assert "Could not decide the calls to this name in 2 places" in basis["note"]
+
+    # With a file whose calls were never read there is no zero to state.
+    session.add(
+        GraphNode(
+            id="b_unread", repository_id=setup_mcp, node_id="src/unread.py", node_type="file",
+            language="python", created_at=_NOW,
+        )
+    )  # fmt: skip
+    stamp_open_calls(graph, path, ())
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] is None
+    assert basis["note"].startswith("Calls in 1 file were not read in full")
+    assert "No undecided call" not in basis["note"]
 
 
 @pytest.mark.asyncio

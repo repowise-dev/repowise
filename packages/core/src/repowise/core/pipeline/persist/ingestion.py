@@ -71,8 +71,37 @@ async def persist_external_call_sites(session: Any, repo_id: str, graph_builder:
         raise
 
 
+async def persist_open_calls(session: Any, repo_id: str, graph_builder: Any) -> None:
+    """Store the calls *graph_builder*'s graph could not decide (``open_calls``).
+
+    Skipped when no build ran in this process: a graph read back from SQL carries no
+    records, which is not the same as calls nobody read. A failed write drops the stored
+    records, so they never answer for a newer graph: the calls read as not read until the
+    next update that has work to do.
+    """
+    if getattr(graph_builder, "external_call_sites", None) is None:
+        return
+    from repowise.core.persistence.crud import clear_open_calls, replace_open_calls
+
+    try:
+        async with session.begin_nested():
+            await replace_open_calls(session, repo_id, graph_builder.graph())
+    except Exception:
+        try:
+            async with session.begin_nested():
+                await clear_open_calls(session, repo_id)
+        except Exception as exc:  # keep the write's error, the root cause
+            logger.warning("open_calls_not_cleared", error=repr(exc))
+        raise
+
+
 async def persist_ingestion(
-    result: Any, session: Any, repo_id: str, *, timings: Any | None = None
+    result: Any,
+    session: Any,
+    repo_id: str,
+    *,
+    timings: Any | None = None,
+    progress: Any | None = None,
 ) -> int:
     """Persist ingestion-phase outputs: graph nodes/edges, build units,
     external systems, symbols, and the per-file security scan.
@@ -84,7 +113,8 @@ async def persist_ingestion(
 
     ``timings`` is an optional :class:`PhaseTimings` table; when given, the
     security scan is timed into it as ``persist.security_scan`` so a caller that
-    times the whole write can see how much of it was the scan.
+    times the whole write can see how much of it was the scan. ``progress`` is
+    told of the files that scan failed on.
 
     Returns the number of symbols written (for the summary log). Mutates
     ``sym.file_path`` on symbols that lack one — callers should treat the
@@ -97,6 +127,7 @@ async def persist_ingestion(
         link_graph_nodes_to_external_systems,
     )
     from repowise.core.pipeline.phase_timing import timed
+    from repowise.core.pipeline.progress import emit_warning
 
     # ---- Graph nodes ---------------------------------------------------------
     # Prefer the full candidate-score map (all scored entry points), falling
@@ -136,6 +167,10 @@ async def persist_ingestion(
         await _persist.persist_external_call_sites(session, repo_id, result.graph_builder)
     except Exception as exc:  # a derived table never fails an index
         logger.warning("external_call_sites_not_written", error=repr(exc))
+    try:
+        await _persist.persist_open_calls(session, repo_id, result.graph_builder)
+    except Exception as exc:
+        logger.warning("open_calls_not_written", error=repr(exc))
 
     # ---- External systems (C4 L1) -------------------------------------------
     # Persist before symbols so the FK linkage step below sees the IDs.
@@ -174,7 +209,9 @@ async def persist_ingestion(
     # Best-effort — never breaks the rest of the phase.
     try:
         with timed(timings, "persist.security_scan"):
-            await _persist.persist_security_findings(result, session, repo_id)
+            not_checked = await _persist.persist_security_findings(result, session, repo_id)
+        if not_checked:
+            emit_warning(progress, not_checked)
     except Exception as _sec_err:
         logger.warning("security_scan_skipped", error=str(_sec_err))
 

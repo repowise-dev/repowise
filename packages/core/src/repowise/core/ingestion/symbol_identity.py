@@ -21,6 +21,9 @@ gains a discriminator:
   A Kotlin extension's receiver leads its types, as it leads the JVM
   signature it compiles to: ``Byte.toHexString()`` is
   ``Util.kt::toHexString#0(Byte)``, beside ``toHexString#0(Int)``.
+  Swift spells each parameter's argument label before its type, which keeps its
+  type arguments: ``index#2(of:TokenType,after:Int)``. Functions equal even there
+  (another result or constraint, a requirement and its default) take ``~<n>``.
   C++ template definitions those types still join (SFINAE overloads that
   differ only in their constraints) append their template parameters,
   compacted: ``write#2(OutputIt,T)<Char,T,FMT_ENABLE_IF(is_integral<T>)>``.
@@ -67,6 +70,7 @@ from typing import Any
 
 from ..ids import SYMBOL_SEP
 from .decorator_names import property_mutator_role
+from .lang_helpers import swift
 from .lang_helpers.python import is_local
 from .models import Symbol
 from .return_types import signature_parameter_count, signature_parameters
@@ -390,6 +394,8 @@ def _parameter_types(symbol: Symbol) -> str:
     A Kotlin extension's receiver comes first, which is what tells
     ``Byte.toHexString()`` from ``Int.toHexString()``.
     """
+    if symbol.language == "swift":
+        return "(" + ",".join(swift.spelled_parameters(symbol.signature or "")) + ")"
     receiver = [symbol.written_receiver] if symbol.written_receiver else []
     return "(" + ",".join(receiver + erased_parameter_types(symbol)) + ")"
 
@@ -535,6 +541,7 @@ _DISCRIMINATORS: dict[str, Callable[[Symbol], str | None]] = {
     "csharp": _parameter_count,
     "cpp": _parameter_count,
     "kotlin": _parameter_count,
+    "swift": _parameter_count,
     "rust": _rust_cfg_predicate,
 }
 
@@ -670,6 +677,8 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
         keyed = [(symbol, discriminator(symbol)) for symbol in members]
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
+        if language == "swift":
+            keyed = _number_equal_keys(keyed)
         if language == "cpp":
             # Whether the set splits is decided blind to constness, so a
             # non-const twin keeps its id.
@@ -728,6 +737,20 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)
+    return out
+
+
+def _number_equal_keys(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
+    """Append ``~2``, ``~3`` to the second and later members of one key.
+
+    Swift declares two functions of one name, labels and parameter types that differ in
+    their result or constraints, or as a protocol's requirement and its default.
+    """
+    seen: Counter[str | None] = Counter()
+    out = []
+    for symbol, key in keyed:
+        seen[key] += 1
+        out.append((symbol, f"{key}~{seen[key]}" if key is not None and seen[key] > 1 else key))
     return out
 
 

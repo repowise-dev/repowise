@@ -101,3 +101,62 @@ def test_a_whole_class_that_appears_and_goes(tmp_path: Path, language: str) -> N
         _plan, wrong, _moved = repo.update({path: text, **callers})
         assert not wrong
         assert len(_sizes(repo)) == count
+
+
+_JOB = "{open}interface IJob {{\n  void Run();\n}}\nclass Nest {{\n  public class Job : IJob {{\n    public void Run() {{ }}\n  }}\n}}\n{close}"
+
+#: The scope around the types changes, and the ids of their members do not.
+_SCOPES = {
+    "csharp": (
+        "Jobs.cs",
+        [
+            _JOB.format(open="namespace A {\n", close="}\n"),
+            _JOB.format(open="namespace B {\n", close="}\n"),
+            _JOB.format(open="", close=""),
+        ],
+        {"Main.cs": "class Host {\n  void Go(IJob job) { job.Run(); }\n}\n"},
+    ),
+    "java": (
+        "Jobs.java",
+        [
+            f"class {outer} {{\n  interface Job {{ void run(); }}\n"
+            "  static class Print implements Job {\n    public void run() { }\n  }\n}\n"
+            for outer in ("Jobs", "Tasks")
+        ],
+        {},
+    ),
+    # Unlike the two above, this edit is patched: a Python file shows others its names only.
+    "python": (
+        "jobs.py",
+        [
+            f"class {outer}:\n    class Job:\n        def run(self): pass\n\n"
+            "    class Print(Job):\n        def run(self): pass\n"
+            for outer in ("Jobs", "Tasks")
+        ],
+        {},
+    ),
+}
+
+
+@pytest.mark.parametrize("language", _SCOPES)
+def test_an_edited_body_keeps_its_owner_and_its_dispatch(tmp_path: Path, language: str) -> None:
+    path, versions, others = _SCOPES[language]
+    repo = PatchedRepo(tmp_path, {path: versions[0], **others})
+    before = repo.full[1]
+    # A longer body moves the end of the types around it.
+    edited = versions[0].replace("{ }", "{\n      int n = 1;\n    }").replace("pass", "return 1")
+    plan, wrong, _moved = repo.update({path: edited, **others})
+    assert plan.eligible
+    assert not wrong
+    assert repo.full[1] == before
+
+
+@pytest.mark.parametrize("language", _SCOPES)
+def test_a_scope_around_the_types_that_changes(tmp_path: Path, language: str) -> None:
+    path, versions, others = _SCOPES[language]
+    repo = PatchedRepo(tmp_path, {path: versions[0], **others})
+    for text in (*versions[1:], versions[0]):
+        plan, wrong, _moved = repo.update({path: text, **others})
+        assert plan.eligible == (language == "python")
+        assert not wrong
+        assert "dispatches_to" in {dict(edge)["edge_type"] for edge in repo.full[1].values()}

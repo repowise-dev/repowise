@@ -211,6 +211,7 @@ async def test_dead_code_summary_names_production_code_no_pass_judges(
         [],
         {"cobol": 2},
     )
+    assert data["coverage"].startswith("Not judged for COBOL (2 files")
 
 
 @pytest.mark.asyncio

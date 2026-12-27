@@ -12,33 +12,17 @@
  */
 
 import {
-  Activity,
-  BarChart3,
-  BookOpen,
-  Boxes,
-  DollarSign,
   FileText,
-  FlaskConical,
-  FolderTree,
-  Gauge,
-  GitCommitHorizontal,
-  GitPullRequestArrow,
   GitMerge,
-  HeartPulse,
   LayoutDashboard,
   Layers,
-  Lightbulb,
   Link2,
   ListChecks,
-  MessageSquare,
-  ScanSearch,
   Settings,
-  Shield,
   ShieldCheck,
-  Users,
   Waypoints,
-  Wrench,
 } from "lucide-react";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export interface NavItem {
   /**
@@ -66,7 +50,7 @@ export interface NavGroup {
 
 export const GLOBAL_NAV: NavItem[] = [
   { label: "Dashboard", labelKey: "dashboard", href: "/", icon: LayoutDashboard },
-  { label: "Settings", labelKey: "settings", href: "/settings", icon: Settings },
+  { label: "Settings", labelKey: "settings", href: "/settings", icon: VIEW_ICONS.settings },
 ];
 
 export const WORKSPACE_NAV: NavItem[] = [
@@ -75,7 +59,7 @@ export const WORKSPACE_NAV: NavItem[] = [
   { label: "Conformance", labelKey: "conformance", href: "/workspace/conformance", icon: ShieldCheck },
   { label: "Contracts", labelKey: "contracts", href: "/workspace/contracts", icon: Link2 },
   { label: "Co-Changes", labelKey: "coChanges", href: "/workspace/co-changes", icon: GitMerge },
-  { label: "Estate report", labelKey: "estateReport", href: "/workspace/estate", icon: FileText },
+  { label: "Workspace report", labelKey: "workspaceReport", href: "/workspace/report", icon: FileText },
   { label: "Setup", labelKey: "setup", href: "/workspace/setup", icon: ListChecks },
 ];
 
@@ -85,9 +69,9 @@ export function repoNavGroups(repoId: string): NavGroup[] {
     {
       id: "start",
       items: [
-        { label: "Overview", labelKey: "overview", href: `${base}/overview`, icon: Activity },
-        { label: "Chat", labelKey: "chat", href: `${base}/chat`, icon: MessageSquare },
-        { label: "Review", labelKey: "review", href: `${base}/review`, icon: GitPullRequestArrow },
+        { label: "Overview", labelKey: "overview", href: `${base}/overview`, icon: VIEW_ICONS.overview },
+        { label: "Chat", labelKey: "chat", href: `${base}/chat`, icon: VIEW_ICONS.chat },
+        { label: "Review", labelKey: "review", href: `${base}/review`, icon: VIEW_ICONS.review },
       ],
     },
     {
@@ -95,10 +79,10 @@ export function repoNavGroups(repoId: string): NavGroup[] {
       label: "Understand",
       labelKey: "groupUnderstand",
       items: [
-        { label: "Docs", labelKey: "docs", href: `${base}/docs`, icon: BookOpen },
-        { label: "Architecture", labelKey: "architecture", href: `${base}/architecture`, icon: Boxes },
-        { label: "Knowledge Graph", labelKey: "knowledgeGraph", href: `${base}/knowledge-graph`, icon: ScanSearch },
-        { label: "Files", labelKey: "files", href: `${base}/files`, icon: FolderTree },
+        { label: "Docs", labelKey: "docs", href: `${base}/docs`, icon: VIEW_ICONS.docs },
+        { label: "Architecture", labelKey: "architecture", href: `${base}/architecture`, icon: VIEW_ICONS.architecture },
+        { label: "Knowledge Graph", labelKey: "knowledgeGraph", href: `${base}/knowledge-graph`, icon: VIEW_ICONS.knowledgeGraph },
+        { label: "Files", labelKey: "files", href: `${base}/files`, icon: VIEW_ICONS.files },
       ],
     },
     {
@@ -106,11 +90,11 @@ export function repoNavGroups(repoId: string): NavGroup[] {
       label: "Code quality",
       labelKey: "groupCodeQuality",
       items: [
-        { label: "Code Health", labelKey: "codeHealth", href: `${base}/code-health`, icon: HeartPulse },
-        { label: "Refactoring", labelKey: "refactoring", href: `${base}/refactoring`, icon: Wrench },
-        { label: "Production", labelKey: "production", href: `${base}/production`, icon: Gauge },
-        { label: "Tests", labelKey: "tests", href: `${base}/tests`, icon: FlaskConical },
-        { label: "Security", labelKey: "security", href: `${base}/security`, icon: Shield },
+        { label: "Code Health", labelKey: "codeHealth", href: `${base}/code-health`, icon: VIEW_ICONS.codeHealth },
+        { label: "Refactoring", labelKey: "refactoring", href: `${base}/refactoring`, icon: VIEW_ICONS.refactoring },
+        { label: "Production", labelKey: "production", href: `${base}/production`, icon: VIEW_ICONS.production },
+        { label: "Tests", labelKey: "tests", href: `${base}/tests`, icon: VIEW_ICONS.tests },
+        { label: "Security", labelKey: "security", href: `${base}/security`, icon: VIEW_ICONS.security },
       ],
     },
     {
@@ -118,9 +102,9 @@ export function repoNavGroups(repoId: string): NavGroup[] {
       label: "People & History",
       labelKey: "groupPeopleAndHistory",
       items: [
-        { label: "Ownership", labelKey: "contributors", href: `${base}/owners`, icon: Users },
-        { label: "Commits", labelKey: "commits", href: `${base}/commits`, icon: GitCommitHorizontal },
-        { label: "Decisions", labelKey: "decisions", href: `${base}/decisions`, icon: Lightbulb },
+        { label: "Ownership", labelKey: "contributors", href: `${base}/owners`, icon: VIEW_ICONS.ownership },
+        { label: "Commits", labelKey: "commits", href: `${base}/commits`, icon: VIEW_ICONS.commits },
+        { label: "Decisions", labelKey: "decisions", href: `${base}/decisions`, icon: VIEW_ICONS.decisions },
       ],
     },
     {
@@ -128,9 +112,9 @@ export function repoNavGroups(repoId: string): NavGroup[] {
       label: "Settings",
       labelKey: "groupSettings",
       items: [
-        { label: "Stats", labelKey: "stats", href: `${base}/stats`, icon: BarChart3 },
-        { label: "Usage & savings", labelKey: "usageAndSavings", href: `${base}/costs`, icon: DollarSign },
-        { label: "Settings", labelKey: "settings", href: `${base}/settings`, icon: Settings },
+        { label: "Stats", labelKey: "stats", href: `${base}/stats`, icon: VIEW_ICONS.stats },
+        { label: "Usage & savings", labelKey: "usageAndSavings", href: `${base}/costs`, icon: VIEW_ICONS.usage },
+        { label: "Settings", labelKey: "settings", href: `${base}/settings`, icon: VIEW_ICONS.settings },
       ],
     },
   ];

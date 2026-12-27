@@ -134,9 +134,19 @@ class Unit:
         )
 
 
+def _is_slice(expr: Expr) -> bool:
+    """Whether *expr* was sliced before, so its numbers are its own. An argument or a
+    parameter named ``slice`` starts with the same word, but holds no list of expressions."""
+    if expr[0] != "slice" or len(expr) != 3 or not isinstance(expr[1], tuple):
+        return False
+    return bool(expr[1]) and not isinstance(expr[1][0], str)
+
+
 def _ids_in(expr: Expr, found: list[int]) -> None:
     """Add the numbers of the definitions *expr* uses to *found*, from left to right."""
     if not expr:
+        return
+    if _is_slice(expr):
         return
     if expr[0] == "use":
         found += expr[1]
@@ -147,7 +157,7 @@ def _ids_in(expr: Expr, found: list[int]) -> None:
 
 
 def _renumbered(expr: Any, order: dict[int, int]) -> Any:
-    if not isinstance(expr, tuple) or not expr:
+    if not isinstance(expr, tuple) or not expr or _is_slice(expr):
         return expr
     if expr[0] == "use":
         return ref(order[i] for i in expr[1])

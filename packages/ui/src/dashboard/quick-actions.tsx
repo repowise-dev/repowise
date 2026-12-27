@@ -49,7 +49,7 @@ export const DEFAULT_QUICK_ACTIONS: QuickActionDef[] = [
   {
     key: "sync",
     label: "Sync",
-    description: "Update everything — only affected pages regenerated",
+    description: "Update everything: only affected pages regenerated",
     icon: Zap,
     destructive: false,
     needsConfirm: true,
@@ -220,7 +220,7 @@ export function QuickActions({
                   <p className="text-[10px] text-[var(--color-text-tertiary)]">tokens</p>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--color-accent-primary)] tabular-nums">
+                  <p className="text-sm font-semibold text-[var(--color-text-primary)] tabular-nums">
                     ~{formatCost(estimate.cost)}
                   </p>
                   <p className="text-[10px] text-[var(--color-text-tertiary)]">
@@ -239,7 +239,7 @@ export function QuickActions({
           {estimate && estimate.cost === 0 && (
             <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] p-3">
               <p className="text-xs text-[var(--color-success)] text-center">
-                No API cost — running locally via Ollama
+                No API cost: running locally via Ollama
               </p>
             </div>
           )}

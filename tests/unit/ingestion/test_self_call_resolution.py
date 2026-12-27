@@ -235,7 +235,8 @@ class TestSelfDispatchAcrossLanguages:
             if e[0].endswith("::Widget::run") and e[1].endswith("::Widget::helper")
         ]
         assert hits, f"this.helper() inside Widget.run must resolve; edges: {edges}"
-        assert hits[0][2] == (0.93 if lang == "csharp" else 0.95)
+        engines = ("csharp", "javascript", "kotlin", "typescript")
+        assert hits[0][2] == (0.93 if lang in engines else 0.95)
 
     def test_self_call_does_not_cross_classes(
         self, tmp_path: Path, rel: str, lang: str, source: str

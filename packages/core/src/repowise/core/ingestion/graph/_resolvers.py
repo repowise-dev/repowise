@@ -14,10 +14,12 @@ from typing import Any
 import structlog
 
 from ...cancellation import check_cancelled
+from ..celery_jobs import CeleryTasks, starts_a_task
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from ..models import (
+    CELERY_HINT,
     CONTAINMENT_EDGE_TYPES,
     REGISTRATION_HINT,
     UNPLACED,
@@ -178,8 +180,10 @@ class ResolveMixin:
         statement, so cohesive packages otherwise produce zero edges
         between sibling files. Conservative text-level scan against the
         JVM workspace index (already built — cached on *ctx* — by the
-        import resolution phase).
+        import resolution phase). Imports that only a comment uses are
+        hinted first, off the same texts.
         """
+        from ..languages.jvm_comment_imports import mark_comment_only_imports
         from ..languages.jvm_same_package import (
             collect_jvm_source_texts,
             resolve_jvm_same_package_refs,
@@ -201,6 +205,7 @@ class ResolveMixin:
             texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
             if scope is not None:
                 texts = {path: text for path, text in texts.items() if path in scope}
+            mark_comment_only_imports(self._graph, self._parsed_files, texts)
             added = resolve_jvm_same_package_refs(
                 self._graph, jvm_index, texts, build_units=self.build_units
             )
@@ -763,7 +768,18 @@ class ResolveMixin:
         early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
-        for path, parsed in files_with_calls:
+        asked = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls or pf.references]
+        if scope is None:
+            resolver.hold_engines_for(
+                (path for path, _ in asked), later=(path for path, _ in sites or ())
+            )
+        for path, parsed in asked:
+            if not parsed.calls:
+                stamp_open_calls(self._graph, path, ())
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
+                resolver.file_done(path)
+                check_cancelled()
+                continue
             external: list[ExternalCallSite] = []
             undecided = OpenCallLog()
             resolved = resolve_contained(
@@ -842,6 +858,7 @@ class ResolveMixin:
                     existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
             if parsed.references:
                 early_references[path] = self._reference_candidates(resolver, path, parsed)
+            resolver.file_done(path)
             check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
@@ -849,11 +866,9 @@ class ResolveMixin:
         called = {path for path, _ in files_with_calls}
         uncalled = [path for path, _ in self._scoped_items(scope) if path not in called]
         for path in uncalled:
-            stamp_open_calls(self._graph, path, ())
+            if path not in early_references:
+                stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
-        for path, _ in self._scoped_items(scope):
-            if (row := resolver.engine_reads(path)) is not None:
-                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -869,6 +884,10 @@ class ResolveMixin:
         )
 
         self._add_reference_edges(resolver, scope, early_references)
+        # Taken when each file was done, its references included (``file_done``).
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
@@ -1086,6 +1105,71 @@ class ResolveMixin:
                     rc.callee_id, rc.caller_id, rc, hint_source=REGISTRATION_HINT
                 )
         log.info("Registration edges resolved", total=total)
+
+
+    def _add_job_edges(self, scope: frozenset[str] | None, everything: bool) -> None:
+        """Link each function to the Celery tasks it starts (``starts_job``) and
+        to those it only builds a signature of (``references``).
+
+        Read from the imports, not by the call resolver: a typed ``x.delay``
+        belongs to the package. A pair has one edge: a direct call keeps
+        ``calls``, and a start replaces a mention.
+        """
+        users = [
+            (path, parsed)
+            for path, parsed in self._scoped_items(None if everything else scope)
+            if parsed.task_uses
+        ]
+        tasks = CeleryTasks(self._parsed_files, self._shared_import_maps()) if users else None
+        started = named = 0
+        for path, parsed in users:
+            uses = resolve_contained(
+                self.resolve_failures, "celery_jobs", path, _task_uses, tasks, path, parsed
+            )
+            for call, rc in uses or ():
+                source = use_source(self._graph, rc.caller_id, rc.callee_id)
+                rc = replace(rc, caller_id=source)
+                if starts_a_task(call):
+                    started += self._add_start_edge(rc)
+                else:
+                    named += self._add_reference_edge(
+                        rc.caller_id, rc.callee_id, rc, hint_source=CELERY_HINT
+                    )
+        log.info("Celery job edges resolved", started=started, named=named)
+
+    def _add_start_edge(self, rc: ResolvedCall) -> int:
+        if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
+            return 0
+        held = self._graph.get_edge_data(rc.caller_id, rc.callee_id)
+        if held is not None and held["edge_type"] == "starts_job":
+            held["call_lines"] = sorted({*held["call_lines"], rc.line})
+            return 0
+        if held is not None:
+            # A registration is the target's own edge: a body-only patch does not redraw it.
+            if held["edge_type"] != "references" or held.get("hint_source") == REGISTRATION_HINT:
+                return 0
+            self._graph.remove_edge(rc.caller_id, rc.callee_id)
+        self._graph.add_edge(
+            rc.caller_id,
+            rc.callee_id,
+            edge_type="starts_job",
+            confidence=rc.confidence,
+            resolution_origin=rc.origin,
+            hint_source=CELERY_HINT,
+            call_lines=[rc.line],
+        )
+        return 1
+
+
+def _task_uses(
+    tasks: CeleryTasks, path: str, parsed: ParsedFile
+) -> list[tuple[CallSite, ResolvedCall]]:
+    """Each use of a task in *parsed*, by the function or the module that holds it."""
+    found = []
+    for call in parsed.task_uses:
+        if (rc := tasks.used(path, call)) is not None:
+            found.append((call, replace(rc, caller_id=rc.caller_id or module_symbol_id(path))))
+    return found
 
 
 def use_source(graph: Any, caller: str, callee: str) -> str:

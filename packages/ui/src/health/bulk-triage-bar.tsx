@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { FindingStatus } from "./refactoring-card";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * Status writes in flight at once. There is no batch route, so a bulk action
@@ -119,7 +120,7 @@ export function BulkTriageBar({
             type="button"
             onClick={onSelectAll}
             disabled={running != null}
-            className="px-1.5 py-1 text-[var(--color-text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)] disabled:opacity-50"
+            className={`px-1.5 py-1 disabled:opacity-50 ${ACTION_LINK}`}
           >
             Select all on this page
           </button>
@@ -131,7 +132,7 @@ export function BulkTriageBar({
             onClear();
           }}
           disabled={running != null}
-          className="px-1.5 py-1 text-[var(--color-text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)] disabled:opacity-50"
+          className={`px-1.5 py-1 disabled:opacity-50 ${ACTION_LINK}`}
         >
           Clear
         </button>

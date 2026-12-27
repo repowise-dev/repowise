@@ -179,14 +179,14 @@ def test_an_import_that_moves_no_type_reaches_no_other_file(case: str, tmp_path:
     assert plan.scope == ("hold.py",)
 
 
-def test_a_star_import_of_other_names_widens_through_what_it_passes_on(tmp_path: Path) -> None:
+def test_a_star_import_of_other_names_reaches_no_file_that_only_spells_them(tmp_path: Path) -> None:
     before = {**_REPO, "hold.py": _hold("import os", "    cb: os.PathLike")}
     repo = PatchedRepo(tmp_path, before)
     after = before["hold.py"].replace("import os\n", "import os\nfrom pkg.v1.util import *\n")
     plan, wrong, _ = repo.update({**before, "hold.py": after, "far.py": "cb = 1\n"})
     assert not wrong
     assert plan.eligible, plan.reason
-    assert plan.scope == ("far.py", "hold.py", "use.py")
+    assert plan.scope == ("far.py", "hold.py")
 
 
 def test_an_import_that_hides_a_repository_class_patches_to_the_full_graph(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { firstPrompts, type FirstPromptFacts } from "@repowise-dev/ui/onboarding/first-prompts";
 import { setSetupHook, type SetupResponse } from "@/lib/api/setup";
 import { hostedLink } from "@/lib/hosted";
-import { MOMENT_BODY, MOMENT_CAPTION, MOMENT_CARD, MOMENT_LINK } from "@/components/layout/moment-shell";
+import { MOMENT_BODY, MOMENT_CAPTION, MOMENT_LINK, MOMENT_LIST } from "@/components/layout/moment-shell";
 import { CopyQuestion } from "./welcome-step-agent";
 
 const ROW = "flex items-center justify-between gap-4 py-4 last:pb-0";
@@ -39,9 +39,9 @@ export function WelcomeStepAsk({
   const questions = firstPrompts(repoName, promptFacts);
   return (
     <div className="space-y-6">
-      <ul className={`${MOMENT_CARD} divide-y divide-[var(--color-border-default)]`}>
+      <ul className={MOMENT_LIST}>
         {questions.map((q) => (
-          <li key={q} className="flex items-center justify-between gap-4 py-1 pl-4 pr-2">
+          <li key={q} className="flex items-center justify-between gap-4 py-1">
             <span className={`${MOMENT_BODY} min-w-0 py-2 text-[var(--color-text-primary)] [overflow-wrap:anywhere]`}>
               {q}
             </span>

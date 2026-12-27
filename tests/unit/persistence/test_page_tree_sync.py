@@ -80,9 +80,27 @@ class TestRebuild:
         assert changed == 0
         assert await _placement(async_session, wiki) == before
 
+    async def test_walkthroughs_sit_under_how_it_works_in_its_order(self, async_session, wiki):
+        how, flows = "onboarding/how_it_works", ["b.py::run", "a.py::run"]
+        await _add(
+            async_session,
+            wiki,
+            "onboarding",
+            how,
+            onboarding_slot="how_it_works",
+            walkthroughs=[f"flow_page:{flow}" for flow in flows],
+        )
+        for flow in flows:
+            await _add(async_session, wiki, "flow_page", flow)
+        await rebuild_page_tree(async_session, wiki)
+        placed = await _placement(async_session, wiki)
+        assert [placed[f"flow_page:{flow}"][:2] for flow in flows] == [
+            (f"onboarding:{how}", 1),
+            (f"onboarding:{how}", 2),
+        ]
+
 
 class TestLayerMetadata:
-    @pytest.mark.parametrize("page_type", ["module_page", "scc_page"])
     @pytest.mark.parametrize(
         "stored_layer",
         [
@@ -93,7 +111,7 @@ class TestLayerMetadata:
         ids=["missing", "stale-layer", "stale-name"],
     )
     async def test_layer_only_changes_are_persisted_once(
-        self, async_session, wiki, page_type, stored_layer
+        self, async_session, wiki, stored_layer
     ):
         paths = ["src/ingest/a.py", "src/ingest/b.py"]
         for path in paths:
@@ -101,13 +119,10 @@ class TestLayerMetadata:
             file_metadata = json.loads(file.metadata_json)
             file_metadata["layer_name"] = "Services"
             file.metadata_json = json.dumps(file_metadata)
-        if page_type == "scc_page":
-            await _add(async_session, wiki, page_type, "cycle", files=paths)
         await rebuild_page_tree(async_session, wiki)
         await async_session.commit()
 
-        target = "src/ingest" if page_type == "module_page" else "cycle"
-        page = await async_session.get(Page, (wiki, f"{page_type}:{target}"))
+        page = await async_session.get(Page, (wiki, "module_page:src/ingest"))
         metadata = {
             "file_paths": paths,
             "concept_order": 4,

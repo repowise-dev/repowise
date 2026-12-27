@@ -68,6 +68,9 @@ class FindingSets:
     #: Targeted mode: rows a file or row hold kept off the list, which the
     #: score still counts (history markers on a production file, for one).
     held_rows: list[Any] = field(default_factory=list)
+    #: Targeted mode: rows of a dimension the call did not name, which the
+    #: ranked list leaves out by default. They cost no points.
+    unranked_rows: list[Any] = field(default_factory=list)
 
     def head(self) -> Any | None:
         """The first ranked finding, ranking now if the call skipped it."""
@@ -166,6 +169,10 @@ async def load_targeted_findings(
         findings_total=len(emitted),
         lower_priority=labels,
         held_rows=[f for f in dimensioned if f.id not in listed_ids],
+        # A caller who named a dimension knows what the others would add.
+        unranked_rows=[]
+        if req.dimension_filter
+        else [f for f in finding_rows if not _in_dimensions(f, req.ranked_dimensions)],
     )
 
 

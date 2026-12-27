@@ -16,6 +16,7 @@ from repowise.cli.ui.plan_screen.keys import (
 )
 from repowise.cli.ui.plan_screen.render import render_plan, render_plan_body
 from repowise.cli.ui.plan_screen.state import (
+    ALREADY_INDEXED,
     ModelOffer,
     ModelPrice,
     PlanState,
@@ -26,6 +27,7 @@ from repowise.cli.ui.plan_screen.state import (
 )
 
 __all__ = [
+    "ALREADY_INDEXED",
     "EDIT",
     "MODEL",
     "QUIT",

@@ -24,11 +24,21 @@ Everything Repowise knows about your repository, created at the repo root by
 └── .env                 # API keys (gitignored automatically)
 ```
 
-`.repowise/` is a local cache that `init` can rebuild. Add it to your
-`.gitignore` if you like (Repowise does not edit that file). Only
-[`decisions.yaml`](#repowisedecisionsyaml) is meant to be committed. The secrets
-`.env` and `events.key` are ignored by `.repowise/.gitignore`, so they stay out
-of git even where `.repowise/` is committed.
+The index is a local cache that `init` can rebuild, and Repowise keeps it out of
+git: `init` writes `.repowise/.gitignore`, which ignores everything in the
+folder, the secrets `.env` and `events.key` included, except the files a team
+shares:
+
+- `config.yaml`, `components.yaml`, `teams.yaml`, `policies.yaml`,
+  `health-rules.json`
+- [`decisions.yaml`](#repowisedecisionsyaml) and `security-dismissals.yaml`
+- your own wiki styles under `styles/`
+
+Commit the ones you want to share, or add `.repowise/` to the root `.gitignore`
+to share none. A repository whose own rules already ignore the index gets no
+`.repowise/.gitignore`. An index made by an earlier version gets it on its next
+`init` or `update`. One you edited is left as it is, and a file git already
+tracks stays tracked.
 
 ## `config.yaml`
 
@@ -626,14 +636,20 @@ the same way, so a developer portal shares it. See
 | `repowise.dev/criticality` | `low`, `medium`, `high`, `critical`. |
 | `repowise.dev/tags`, `repowise.dev/capability` | Tags and capability. |
 
-- Without a file, components derive from workspace services, then build units
+- Without a file, components derive from build units
   (when the units below the repo root hold at least half of the code files, with the rest in
-  `outside-build-units`), then module pages, then top-level directories.
+  `outside-build-units`), then module pages, then top-level directories. A
+  folder with a `Dockerfile` and code but no package is a component too, as it is
+  a service on the system map.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.
-- Derived names come from the directory. When two clash, the deeper one adds
-  its parent (`workspace-web`).
+- A component from a build unit has the name of its service: the last part of
+  the package name, else the directory. Other derived names come from the
+  directory. When two clash, the deeper one adds its parent (`workspace-web`).
+- A name an earlier release gave a component (the directory, or the whole
+  package name) still finds it in a catalog file and in a policy, as long as
+  one component had it.
 
 ## `.repowise/policies.yaml`
 
@@ -665,9 +681,20 @@ rules:
 | `gate`, `with` | Wrap `security`, `coverage`, `doc_drift` or `health` with that command's options. |
 
 - Conditions: `attribution`, `agent_tier` (1, 2 or 3), `reaching_tests`
-  (`missing` or `present`), `contract_break`, `decision_crossed`,
-  `bus_factor_below`. No risk-score condition.
+  (`missing` or `present`), `decision_crossed`, `bus_factor_below`. No risk-score condition.
 - A rule whose evidence is missing (no index, attribution off) never fires.
+- A name, tag or criticality no component has gets a warning with the closest
+  name, and does not change the exit code. Without an index, or with a catalog
+  entry that did not load, the names are not checked and the output says so.
+- A component's earlier name still matches, with a warning that says the new one.
+  When another component has that name now, the rule covers the one that had it in
+  the stored snapshots or system graph. With neither it could be either: `match`
+  covers both and `exclude` covers neither until you write which one, and the
+  warning says so. A component's folder
+  (`apps/api`) also works as its name, and always means that component.
+- The same holds for an entry with no paths in `.repowise/components.yaml` or
+  `catalog-info.yaml`, which with neither stays on the component that has the
+  name now. `repowise components list` prints the warning.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
@@ -1001,25 +1028,35 @@ Performance group, together with `wiki.page_versions_keep` and
 
 ## The `contracts:` block
 
-Contracts inside one repository, off by default. When on, `init` and `update`
-read the repo's HTTP routes and client calls, gRPC services, sockets and
-message topics into `.repowise/contracts.json` and link each caller to the
-route it reaches. Each run prints the contracts found, links inside the repo
-(`contract_links`) and links to other repos known only by host
-(`service_links`). `get_context` on a route or client file then shows its
-callers or the routes it calls, and `get_change_risk` names callers a change
-leaves without their route. A workspace keeps its own contracts in
-`.repowise-workspace/contracts.json`.
+Contracts inside one repository, on by default. `init`, `update` and a sync from
+the web UI read the repo's HTTP routes and client calls, gRPC services, sockets
+and message topics into `.repowise/contracts.json` and link each caller to the
+route it reaches, and an API gateway to the services its settings forward to. The
+commands print the contracts found, links inside the repo and links to other repos
+known only by host; a repo with none prints nothing. `get_context` on a route or
+client file then shows its callers or the routes it calls, and
+`get_change_risk` names callers a change leaves without their route.
+`.repowise/run_view.json` beside it says
+[what runs](../scale/WORKSPACES.md#what-runs) in the repo. An index made before
+this was the default gets both on the next `update`, new commit or not.
+
+A workspace member is left out: the workspace keeps its contracts, links inside
+one member included, in `.repowise-workspace/contracts.json`. A member that sets
+`in_repo: true` itself also gets its own files, refreshed when it is updated
+alone (`repowise update --no-workspace`).
+
+To turn it off (what an earlier run stored is no longer shown, and the next
+`update` of the repository itself removes it):
 
 ```yaml
 contracts:
-  in_repo: true
+  in_repo: false
 ```
 
 <!-- BEGIN GENERATED settings:contracts (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `in_repo` | `false` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. |
+| `in_repo` | `true` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. Unset, a workspace member is left out: its workspace links the same calls. |
 <!-- END GENERATED settings:contracts -->
 
 ## The `assertions:` block
@@ -1121,14 +1158,14 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 repowise init --provider anthropic --model claude-haiku-5-5
 ```
 
-Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-5`
-(best balance), `claude-opus-5-5` (highest quality, higher cost).
+Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-6`
+(best balance), `claude-opus-5-6` (highest quality, higher cost).
 
 ### OpenAI (GPT)
 
 ```bash
 export OPENAI_API_KEY="sk-..."
-repowise init --provider openai --model gpt-5.6-luna
+repowise init --provider openai --model gpt-6-luna
 ```
 
 An OpenAI-compatible Qwen3 endpoint on vLLM or SGLang:
@@ -1235,8 +1272,8 @@ installed:
 
 | Installed with | Command run |
 |---|---|
-| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.90.7,<2"` |
-| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.90.7,<2"`, with repowise's own interpreter |
+| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.101.3,<2"` |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
 
 A source checkout, a system-managed Python, a read-only environment, `--yes`
 runs, the MCP server and the web UI print the command instead of installing.
@@ -1292,6 +1329,11 @@ model and base URL the same way; first match wins:
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
 5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
 
+- `init` uses a provider from step 5 only with `--prose`. `update --full` does
+  the same with `--yes` or no terminal, where `--provider` turns the model on.
+  An ordinary `update` of pages a model wrote uses such a key too.
+  Change summaries, briefing texts and the server's sync jobs use such a key
+  only when that provider already wrote the repo's documentation.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1302,15 +1344,26 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there is used
-  only after you confirm it on this machine, with or without a key, since the
-  requests carry the repo's code. Confirm it by running
+- Because `config.yaml` and `.repowise/.env` may be committed, a non-local base
+  URL in either is used only after you confirm it on this machine, with or
+  without a key, since the requests carry the repo's code. The provider's own
+  API over https needs no confirmation. Confirm any other by running
   `repowise config set <provider>.base_url <url>` in a terminal, or by saving
   it in Settings. Run from a script or an agent with no console, that command
   writes the value without confirming it.
   A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one. A base URL from your shell or the web UI's
+  file links to another one, so a gateway and its key both saved there work.
+  A base URL from your shell or the web UI's
   global default is yours already and needs none.
+- An exported variable wins over the repo's `.repowise/.env`. In a workspace
+  command the primary repo's file comes last: a member with no address of its
+  own uses the primary's gateway, with the key saved beside it, and once you
+  confirmed that address a stored key may go there too.
+- LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
+  their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
+  From `.repowise/.env` only a local or confirmed one reaches them, and repowise
+  prints a line naming the ones it skips. Export them in your shell. A gateway
+  saved there as `OPENAI_BASE_URL` serves the `openai` provider, not an agent CLI.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1369,7 +1422,7 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
-  a non-local URL there is used only after you confirm it, keyless embedders
+  a non-local URL there or in `.repowise/.env` is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 
@@ -1404,7 +1457,8 @@ repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+`VERTEXAI_LOCATION`. `LITELLM_BASE_URL` is another name for `LITELLM_API_BASE`
+and wins when both are set in the same place. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
 a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
 Cohere models get `search_query` or `search_document` as their input type.
 
@@ -1501,7 +1555,7 @@ and carries on.
   override exceeds the model's native width.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 10 seconds, and for `ollama` 30 seconds
   plus 2 ms per input character. Raise it for a slow local endpoint, where a
-  timed-out batch shows as `N/N items failed to embed`.
+  timed-out batch shows as `Embedding failed for N page(s)` with a timeout error.
 - The first vector query after a start can take much longer than later ones.
   Raise `REPOWISE_VECTOR_SEARCH_TIMEOUT_S` on a slow disk or large wiki. A
   timeout drops semantic results with a warning and keeps full-text hits.
@@ -1541,7 +1595,23 @@ and carries on.
 <!-- END GENERATED settings:env-indexing -->
 
 `REPOWISE_PARSE_WORKERS` defaults to the CPU count, at most 8. Each worker
-holds about 50 MB, and more than 8 is not measurably faster.
+holds about 50 MB, and more than 8 is not measurably faster. A run with little
+to parse, such as most updates, starts with fewer.
+
+#### Grammars offline
+
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise. Wheels cover Linux
+(x86_64 and aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform these grammars download on first use.
+
+To use them there offline, run `repowise grammars fetch <dir>` on a machine with
+network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI ([OFFLINE.md](../start/OFFLINE.md)). With `REPOWISE_OFFLINE` set,
+a grammar that is neither in the wheel nor staged is never downloaded, and the
+run reports it with the fix. `repowise doctor` reports where each grammar loads
+from.
 
 ### MCP server and get_answer
 
@@ -1716,7 +1786,8 @@ OPENBLAS_NUM_THREADS=4 repowise init   # 4 BLAS threads instead of 1
 
 ### Cache integrity key
 
-repowise integrity-checks its on-disk caches with a machine-local key.
+repowise integrity-checks its on-disk caches with a machine-local key. Both
+variables are read from the process environment only, never from a `.env` file.
 
 | Variable | Description |
 |----------|-------------|
@@ -1822,11 +1893,38 @@ export REPOWISE_POSTGRES_COMMAND_TIMEOUT=600   # optional, seconds
   these startup parameters (for example with PgBouncer's
   `ignore_startup_parameters`). Repowise does not detect poolers.
 
+### One database for a workspace
+
+On a server, every repo of a [workspace](../scale/WORKSPACES.md) can live in one database. With `REPOWISE_DB_URL` set, the workspace MCP server reads every member from that database instead of each repo's `.repowise/wiki.db`, matched by checkout path. A member not indexed yet answers "not indexed" until its first index lands, with no restart. Repositories with the same file paths each keep their own pages, versions and notes.
+
+Put the workspace file in a directory above the checkouts, index each checkout with the same `REPOWISE_DB_URL`, and start the server in the default repo:
+
+```yaml
+# /srv/repowise/.repowise-workspace.yaml
+version: 1
+default_repo: app
+repos:
+  - {path: repos/app, alias: app}
+  - {path: docs-mirror, alias: docs}
+```
+
+```bash
+export REPOWISE_DB_URL=postgresql+asyncpg://repowise:secret@db:5432/repowise
+repowise init /srv/repowise/repos/app --no-prose --yes --no-editor-setup
+repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
+repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
+```
+
+A running server picks up what `repowise update --workspace` writes from another process or container, with no restart. Restart it after you add a repository to the workspace.
+
+Scoped tokens hold per repo. A token whose `repos` lists `app` reaches `app`, is refused on `docs`, and gets answers that leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. Syncing or removing a member through `/api/workspace` needs a token without `repos`. What happens when members
+change is in [architecture/workspace.md](../architecture/workspace.md#serving-a-workspace-that-another-process-updates).
+
 ## Workspace config (`.repowise-workspace.yaml`)
 
 A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
-`contracts:` block that tunes cross-repo contract detection.
+`contracts:` block that tunes cross-repo contract detection ([every key](WORKSPACE_CONTRACTS.md#the-contracts-settings)).
 
 For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
@@ -1870,7 +1968,13 @@ conformance:
 | `description` | `""` | Rationale shown in reports |
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
-never to behavioral co-change.
+never to behavioral co-change. A `source` or `target` that matches no service
+gets a warning with the closest name, on the Conformance view too, and does not
+change the exit code. One
+that uses a service's folder name from 0.65 still applies to
+that service, with the new name in the warning
+([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the
+output says which repo.
 
 ## Deprecated / legacy aliases
 

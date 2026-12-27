@@ -87,6 +87,17 @@ def test_a_method_edit_names_the_method_not_its_class(make_repo):
     assert (changed[0].start_line, changed[0].end_line) == (20, 23)
 
 
+def test_a_property_is_no_method(make_repo):
+    head = "class Box:\n    @property\n    def size(self):\n        return {}\n\n    def grow(self):\n        return {}\n"
+    repo = make_repo()
+    repo.commit("base", {"box.py": head.format(1, 1)})
+    repo.commit("head", {"box.py": head.format(2, 2)})
+
+    got = {r.symbol: r.kind for r in compare(repo).changed_symbols}
+
+    assert got == {"Box::size": "property", "Box::grow": "method"}
+
+
 def test_lines_deleted_inside_a_body_edit_that_symbol(make_repo):
     repo = make_repo()
     repo.commit("base", {"tool.py": TOOL})

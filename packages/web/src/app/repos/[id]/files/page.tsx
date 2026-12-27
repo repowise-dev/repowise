@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { getTranslations } from "next-intl/server";
-import { Files } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { FilesExplorer } from "@/components/files/files-explorer";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("views.files");
@@ -20,7 +20,7 @@ export default async function FilesIndexPage({
   return (
     <PageShell
       maxWidth="wide"
-      icon={<Files />}
+      icon={<VIEW_ICONS.files />}
       title={t("title")}
       description={t("description")}
     >

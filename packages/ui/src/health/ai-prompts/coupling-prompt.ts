@@ -1,3 +1,4 @@
+import { formatScore } from "@repowise-dev/types/health";
 import {
   bulletList,
   closingSections,
@@ -61,7 +62,7 @@ const STRUCTURAL_VERDICT = new Map<string, string>([
 function fileFacts(path: string, label: string, node: CouplingPromptNode | undefined): string {
   const facts: string[] = [];
   if (node?.module) facts.push(`module \`${node.module}\``);
-  if (typeof node?.score === "number") facts.push(`health ${node.score.toFixed(1)}/10`);
+  if (typeof node?.score === "number") facts.push(`health ${formatScore(node.score)}/10`);
   if (typeof node?.nloc === "number" && node.nloc > 0) facts.push(`${node.nloc} lines`);
   return facts.length
     ? `File ${label}: \`${path}\` (${facts.join(", ")})`

@@ -66,6 +66,23 @@ def test_every_assigned_form_is_a_symbol(parser: ASTParser, language: str) -> No
     ]
 
 
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_an_owner_is_kept_when_repeated_properties_ahead_are_dropped(
+    parser: ASTParser, language: str
+) -> None:
+    source = (
+        "const COLUMNS = [{ value: () => 1 }, { value: () => 2 }];\n"
+        "function Foo() {}\n"
+        "Foo.first = function () { return 1; };\n"
+        "function last() {}\n"
+        "Foo.second = function () { return 2; };\n"
+    )
+    rows = _rows(parser, source, language)
+    assert ("Foo::first", "method", "Foo", 3) in rows
+    assert ("last", "function", None, 4) in rows
+    assert ("Foo::second", "method", "Foo", 5) in rows
+
+
 def test_typescript_annotated_forms(parser: ASTParser) -> None:
     source = (
         "const obj: any = {};\n"

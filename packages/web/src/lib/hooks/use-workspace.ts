@@ -2,21 +2,20 @@
 
 import useSWR from "swr";
 import {
+  getWorkspace,
   getWorkspaceSystemGraph,
   getWorkspaceDiagnostics,
   getWorkspaceGraph,
-  getWorkspaceBlastRadius,
   getWorkspaceBreakingChanges,
-  getWorkspaceConformance,
   getWorkspaceArchitecture,
+  getWorkspaceRunView,
+  getRepoRunView,
 } from "@/lib/api/workspace";
 import type {
   ExtractionDiagnostics,
   WorkspaceSystemGraphResponse,
   WorkspaceGraphResponse,
-  WorkspaceBlastRadiusResponse,
   WorkspaceBreakingChangesResponse,
-  WorkspaceConformanceResponse,
   WorkspaceArchitectureResponse,
 } from "@/lib/api/types";
 
@@ -45,30 +44,6 @@ export function useWorkspaceDiagnostics(enabled = true) {
 }
 
 /**
- * Cross-repo blast radius for a selected target service. Pass ``null`` to skip
- * the request (no target selected).
- */
-export function useWorkspaceBlastRadius(
-  target: string | null,
-  opts?: { maxDepth?: number; includeBehavioral?: boolean },
-) {
-  const key = target
-    ? `workspace:blast-radius:${target}:${opts?.maxDepth ?? ""}:${opts?.includeBehavioral ?? ""}`
-    : null;
-  const { data, error, isLoading } = useSWR<WorkspaceBlastRadiusResponse>(
-    key,
-    () =>
-      getWorkspaceBlastRadius({
-        target: target as string,
-        ...(opts?.maxDepth != null ? { maxDepth: opts.maxDepth } : {}),
-        ...(opts?.includeBehavioral != null ? { includeBehavioral: opts.includeBehavioral } : {}),
-      }),
-    { revalidateOnFocus: false },
-  );
-  return { data: data ?? null, isLoading, error };
-}
-
-/**
  * Breaking-change report from the most recent workspace update. Pass
  * ``enabled=false`` to skip the request until the user opens the panel.
  */
@@ -76,19 +51,6 @@ export function useWorkspaceBreakingChanges(enabled = true) {
   const { data, error, isLoading } = useSWR<WorkspaceBreakingChangesResponse>(
     enabled ? "workspace:breaking-changes" : null,
     () => getWorkspaceBreakingChanges(),
-    { revalidateOnFocus: false },
-  );
-  return { data: data ?? null, isLoading, error };
-}
-
-/**
- * Architecture conformance report from the most recent workspace update. Pass
- * ``enabled=false`` to skip the request until the view needs it.
- */
-export function useWorkspaceConformance(enabled = true) {
-  const { data, error, isLoading } = useSWR<WorkspaceConformanceResponse>(
-    enabled ? "workspace:conformance" : null,
-    () => getWorkspaceConformance(),
     { revalidateOnFocus: false },
   );
   return { data: data ?? null, isLoading, error };
@@ -115,4 +77,25 @@ export function useWorkspaceGraph() {
     { revalidateOnFocus: false },
   );
   return { data: data ?? null, isLoading, error };
+}
+
+/** A run view is an addition: a server without it answers with an error, which reads as nothing. */
+const RUN_VIEW_OPTS = { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false };
+
+/** What runs in the workspace and what it talks to. */
+export function useWorkspaceRunView() {
+  const { data, isLoading } = useSWR("workspace:run-view", () => getWorkspaceRunView(), RUN_VIEW_OPTS);
+  return { data: data ?? null, isLoading };
+}
+
+/** Whether the server has `repoId` as one repository of a workspace. */
+export function useIsWorkspaceMember(repoId: string): boolean {
+  const { data } = useSWR("workspace:info", () => getWorkspace(), { revalidateOnFocus: false });
+  return Boolean(data?.is_workspace && data.repos.some((r) => r.repo_id === repoId));
+}
+
+/** What runs in one repository. */
+export function useRepoRunView(repoId: string) {
+  const { data, isLoading } = useSWR(`run-view:${repoId}`, () => getRepoRunView(repoId), RUN_VIEW_OPTS);
+  return { data: data ?? null, isLoading };
 }

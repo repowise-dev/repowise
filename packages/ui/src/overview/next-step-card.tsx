@@ -1,4 +1,6 @@
 import * as React from "react";
+import { AiPromptButton } from "../health/ai-prompt-button";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** The essential setup steps Overview offers, in the ladder's order: an agent on the index, then sync. */
 export type NextStep = "agent" | "sync";
@@ -34,12 +36,16 @@ export interface NextStepCopy {
   agentWaitingAction: string;
   /** Under the agent step while sync is open too. */
   agentThen: string;
+  /** The agent step's copy button, when the host passes its prompt. */
+  copyPrompt?: string;
+  copied?: string;
+  copyFailed?: string;
   syncTitle: string;
   syncBody: string;
   syncAction: string;
 }
 
-export const NEXT_STEP_COPY: NextStepCopy = {
+export const NEXT_STEP_COPY: Required<NextStepCopy> = {
   next: "Next",
   stepOf: (step, total) => `Step ${step} of ${total}`,
   progress: (done, total) => `${done} of ${total} setup steps done`,
@@ -52,6 +58,9 @@ export const NEXT_STEP_COPY: NextStepCopy = {
     "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
   agentWaitingAction: "Agent setup",
   agentThen: "Then: turn on sync",
+  copyPrompt: "Copy prompt",
+  copied: "Copied",
+  copyFailed: "Couldn't copy",
   syncTitle: "Turn on automatic sync",
   syncBody:
     "Automatic sync is off, so the index only moves when you sync by hand. The sync hook updates it, these figures and the last 7 days after every commit.",
@@ -69,6 +78,9 @@ export interface NextStepCardProps {
   agentConnected: boolean | null;
   /** The host's agent setup (Setup's agent row). */
   agentHref: string;
+  /** The prompt that takes the agent step. With it the step's action is to copy
+   *  the prompt, and `agentHref` becomes a quiet link beside it. */
+  agentPrompt?: (() => string) | undefined;
   /** The host's sync setup (Setup's sync row). */
   syncHref: string;
   /**
@@ -102,6 +114,7 @@ export function NextStepCard({
   syncOpen,
   agentConnected,
   agentHref,
+  agentPrompt,
   syncHref,
   progress,
   LinkComponent,
@@ -148,9 +161,24 @@ export function NextStepCard({
           ) : null}
         </p>
       </div>
-      <A href={href} className={ACTION}>
-        {action}
-      </A>
+      {isAgent && agentPrompt ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+          <A href={href} className={`text-xs ${ACTION_LINK}`}>
+            {action}
+          </A>
+          <AiPromptButton
+            className="order-first sm:order-none"
+            copyText={agentPrompt}
+            label={c.copyPrompt}
+            copiedLabel={c.copied}
+            failedLabel={c.copyFailed}
+          />
+        </div>
+      ) : (
+        <A href={href} className={ACTION}>
+          {action}
+        </A>
+      )}
     </section>
   );
 }

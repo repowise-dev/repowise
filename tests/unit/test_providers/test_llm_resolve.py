@@ -325,12 +325,23 @@ def test_keyless_request_to_an_unconfirmed_url_is_refused(tmp_path):
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
 
 
-def test_the_printed_command_quotes_a_url_a_shell_would_read(tmp_path):
-    url = "http://gpu-box:11434/$(touch x);y"
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gpu-box:11434/$(touch x);y",
+        "https://gateway.example/v1&whoami&rem",
+        "https://gateway.example/%PATH%",
+        "http://[fd00::1]:11434",
+    ],
+)
+def test_a_url_a_shell_would_read_is_not_put_in_the_printed_command(tmp_path, url):
     repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
     with pytest.raises(resolve.UntrustedBaseUrlError) as info:
         llm_provider_kwargs(resolve_llm(repo), repo)
-    assert f"ollama.base_url '{url}'`" in str(info.value)
+    message = str(info.value)
+    assert "`repowise config set ollama.base_url <url>`" in message
+    assert all(url not in part for part in message.split("`")[1::2])
+    assert f"requests to {url}, which" in message
 
 
 def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, monkeypatch):

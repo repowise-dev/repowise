@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
+from repowise.core.analysis.health.file_evaluator import FileEvaluator
+from repowise.core.analysis.health.finding_identity import finding_public_id
 from repowise.core.analysis.health.history_refresh import (
     REFRESHABLE_MARKERS,
     as_biomarker_result,
     refresh_history,
 )
+from repowise.core.analysis.health.marks import NOT_DETECTED_KEY
 from repowise.core.analysis.health.models import (
     HealthFileMetricData,
     HealthFindingData,
@@ -177,3 +181,47 @@ def test_stored_legacy_biomarker_id_refreshes_as_canonical() -> None:
     assert from_legacy.score == from_canonical.score
     assert from_legacy.defect_score == from_canonical.defect_score
     assert from_legacy.structure_deduction == from_canonical.structure_deduction
+
+
+_DEFECTS = {"prior_defect_count": 9, "prior_defect_pct": 0.99}
+
+
+def _marked(finding: HealthFindingData, status: str) -> SimpleNamespace:
+    return SimpleNamespace(**vars(finding), status=status, public_id=finding_public_id(finding))
+
+
+def test_a_history_finding_marked_false_positive_does_not_count_when_it_fires_again() -> None:
+    (scored,) = _run(git_meta=_DEFECTS, findings=[])
+    assert scored.history_deduction > 0
+    stored = [_marked(f, "false_positive") for f in scored.findings]
+
+    (refreshed,) = _run(git_meta=_DEFECTS, findings=stored)
+
+    assert [(f.biomarker_type, f.health_impact) for f in refreshed.findings] == [
+        (f.biomarker_type, 0.0) for f in scored.findings
+    ]
+    assert (refreshed.score, refreshed.history_deduction) == (10.0, 0.0)
+
+
+def test_a_resolved_history_finding_is_written_again_when_it_goes_or_stays() -> None:
+    """Its row has to be reopened, or noted as gone, before the next score reads it."""
+    from repowise.core.pipeline.incremental import _history_findings_moved
+
+    (scored,) = _run(git_meta=_DEFECTS, findings=[])
+    stored = [_marked(f, "resolved") for f in scored.findings]
+    for git_meta in (_DEFECTS, {"prior_defect_count": 0}):
+        (refreshed,) = _run(git_meta=git_meta, findings=stored)
+        assert _history_findings_moved(refreshed, stored)
+
+
+def test_a_marked_blame_finding_that_is_gone_is_not_replayed() -> None:
+    """Without a blame index the stored finding stands in for one, if there is one."""
+    live = _marked(_finding("code_age_volatility"), "acknowledged")
+    gone = _marked(_finding("code_age_volatility", details={NOT_DETECTED_KEY: True}), "resolved")
+    stored = {"src/auth.py": [live, gone]}
+    evaluator = SimpleNamespace(analyzer=SimpleNamespace(stored_blame_findings=stored))
+    ctx = SimpleNamespace(file_path="src/auth.py", all_functions=[])
+
+    (replayed,) = FileEvaluator._replayed(evaluator, ctx, [])
+
+    assert NOT_DETECTED_KEY not in replayed.details

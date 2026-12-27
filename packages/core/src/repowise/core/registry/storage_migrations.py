@@ -20,6 +20,7 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Column, MetaData, String, Table, inspect, select, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 
 from repowise.core.persistence.sql import begin_immediate, file_is_read_only
@@ -67,9 +68,13 @@ def _write_refused(exc: DBAPIError) -> str | None:
     return None
 
 
+def _store_name(url: URL) -> str:
+    """A store's URL with any password hidden."""
+    return url.render_as_string(hide_password=True)
+
+
 def _store(conn: AsyncConnection) -> str:
-    """The store behind *conn*, as its URL with any password hidden."""
-    return conn.engine.url.render_as_string(hide_password=True)
+    return _store_name(conn.engine.url)
 
 
 async def applied_revisions(conn: AsyncConnection) -> dict[tuple[str, str], str]:
@@ -120,6 +125,12 @@ class StorageMigrationRegistry:
     def signature(self) -> str:
         """The registered revisions as text, the same whatever order plugins loaded in."""
         return ";".join(f"{m.namespace}:{m.revision}:{m.checksum}" for m in self.revisions())
+
+    def pending_on(self, url: str) -> bool:
+        """Whether an open in this process left the store at *url* a revision to apply."""
+        store = _store_name(make_url(url))
+        # A copy: this runs in a worker thread while other opens change the marks.
+        return any(name == store for name, _namespace in list(self._pending))
 
     async def behind(self, conn: AsyncConnection) -> bool:
         """Whether a revision changed after it applied, or is unapplied and not known pending."""

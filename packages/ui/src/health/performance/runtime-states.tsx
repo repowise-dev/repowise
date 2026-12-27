@@ -162,7 +162,7 @@ function NoticeFor({
           {askedByHost ? null : (
             <span className="mt-2 block">
               <AiPromptButton
-                label="Copy prompt for your agent"
+                label="Copy prompt"
                 copyText={() => connectPrompt()}
               />
             </span>

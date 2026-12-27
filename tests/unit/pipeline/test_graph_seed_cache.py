@@ -751,6 +751,98 @@ async def test_a_graph_or_metric_input_change_computes_afresh(
         await engine.dispose()
 
 
+def _add_co_change(builder: SimpleNamespace | GraphBuilder, weight: float) -> None:
+    builder.graph().add_edge(
+        "b.py", "c.py", edge_type="co_changes", weight=weight, imported_names=[]
+    )
+
+
+async def _update_with_co_change(root: Path, monkeypatch, sf) -> GraphBuilder:
+    """:func:`_update_after_a_memo` on a graph that holds one co-change edge."""
+    plain = _gb
+
+    def with_pair() -> SimpleNamespace:
+        built = plain()
+        _add_co_change(built, 0.99)
+        return built
+
+    monkeypatch.setitem(globals(), "_gb", with_pair)
+    async with get_session(sf) as session:
+        repo = (await session.execute(select(Repository))).scalar_one()
+        await batch_upsert_graph_edges(
+            session,
+            repo.id,
+            [
+                {
+                    "source_node_id": "b.py",
+                    "target_node_id": "c.py",
+                    "edge_type": "co_changes",
+                    "imported_names_json": "[]",
+                }
+            ],
+        )
+    return await _update_after_a_memo(root)
+
+
+async def test_aged_co_change_weights_replay_the_metrics_and_are_stored(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, engine, sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_with_co_change(root, monkeypatch, sf)
+        _add_co_change(builder, 0.98)
+
+        assert _replay(root, builder) is True
+
+        assert builder.graph_metrics_reused is True
+        assert builder.metric_memo() == await _fresh_metrics(builder)
+        writes = _count_writes(monkeypatch)
+        builder.graph_nodes_written = True
+        builder.metrics_on_final_graph = True
+        await save_seed_edge_cache(root, builder)
+        assert len(writes) == 1
+        snapshot = await load_seed_edges(root)
+        assert snapshot is not None
+        weights = [a["weight"] for _, _, a in snapshot["edges"] if a["edge_type"] == "co_changes"]
+        assert weights == [0.98]
+
+        # The metrics travel with the rewritten snapshot: the next aged graph replays too.
+        following = GraphBuilder(root)
+        following.seed_graph_snapshot(snapshot)
+        following._built = True
+        following.previous_seed_edges = snapshot
+        following.seed_snapshot_kept = invalidate_seed_edge_cache(root, keep=True)
+        _add_co_change(following, 0.97)
+        assert _replay(root, following) is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "change", ["appears", "disappears", "other_attribute", "other_edge_weight"]
+)
+async def test_any_other_co_change_difference_computes_afresh(
+    tmp_path: Path, monkeypatch, change: str
+) -> None:
+    root, engine, sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_with_co_change(root, monkeypatch, sf)
+        graph = builder.graph()
+        if change == "appears":
+            graph.add_edge("a.py::run", "c.py", edge_type="co_changes", weight=1.0)
+        elif change == "disappears":
+            graph.remove_edge("b.py", "c.py")
+        elif change == "other_attribute":
+            graph["b.py"]["c.py"]["imported_names"] = ["x"]
+        else:
+            graph["a.py"]["b.py"]["weight"] = 2.0
+
+        assert _replay(root, builder) is False
+        assert builder.graph_metrics_reused is False
+    finally:
+        await engine.dispose()
+
+
 async def test_a_full_rescore_computes_afresh_on_an_unchanged_graph(
     tmp_path: Path, monkeypatch
 ) -> None:
