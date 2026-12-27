@@ -1725,12 +1725,13 @@ class LanguageStrategiesMixin:
         if pkg is None:
             return None
         clause = pkg.file_heads.get(file_path, (None,))[0]
+        table = self._file_top_level if self._go_bare_call(file_path, call) else self._file_symbols
         for sibling in pkg.files:
             if sibling == file_path:
                 continue
             if clause and pkg.file_heads.get(sibling, (clause,))[0] != clause:
                 continue
-            syms = self._file_symbols.get(sibling, {})
+            syms = table.get(sibling, {})
             sym_id = syms.get(call.target_name)
             if sym_id is not None and sym_id != caller_id:
                 return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")

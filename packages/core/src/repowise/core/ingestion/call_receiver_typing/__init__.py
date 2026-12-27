@@ -812,6 +812,11 @@ class ReceiverTypingMixin(
         language = self._language_of(file_path) or ""
         if call.receiver_name:
             return False
+        if language == "go":
+            # Reuse the selector walk's block scopes, including named results.
+            return call.receiver_call is None and self._go_selectors().is_local(
+                file_path, call.line, call.target_name, byte=call.start_byte
+            )
         return language in CALL_SHADOW_LANGUAGES and self._binds_locally(
             file_path, caller_id, language, call.target_name, call.line, call.start_byte or None
         )

@@ -223,9 +223,12 @@ class Binding:
     line: int
     scope: tuple[int, int]
     declared: VarSpec | None = None
+    byte_span: tuple[int, int] | None = None
 
-    def reaches(self, line: int) -> bool:
-        """Whether a use on *line* can see this binding: in its scope, at or after it."""
+    def reaches(self, line: int, byte: int = 0) -> bool:
+        """Whether a use can see this binding, down to the byte when known."""
+        if byte > 0 and self.byte_span is not None:
+            return self.byte_span[0] <= byte < self.byte_span[1]
         return self.line <= line and self.scope[0] <= line <= self.scope[1]
 
 
@@ -282,16 +285,22 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
         scope = node.parent
         while scope is not None and scope.type not in _SCOPES:
             scope = scope.parent
-        span = (scope or function).start_point[0] + 1, (scope or function).end_point[0] + 1
+        scope = scope or function
+        span = scope.start_point[0] + 1, scope.end_point[0] + 1
+        # A local starts after its declaration. In "f := f()", the call
+        # still sees the outer f, even on the same line as the new binding.
+        byte_span = node.end_byte, scope.end_byte
         bound.setdefault(name, []).append(
-            Binding(spec, node.start_point[0] + 1, span, declared)
+            Binding(spec, node.start_point[0] + 1, span, declared, byte_span)
         )
 
     stack = [function]
     while stack:
         node = stack.pop()
-        stack.extend(node.children)
         kind = node.type
+        if kind in ("function_type", "method_elem"):
+            continue  # Names in a signature like var f func(x int) are not locals.
+        stack.extend(node.children)
         if kind in ("var_spec", "short_var_declaration"):
             for i, (name, spec) in enumerate(var_spec_values(node)):
                 add(name, spec, node, _called(node) if spec is None and i == 0 else None)
@@ -311,9 +320,11 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
             if left is None:
                 continue
             idents = [left] if left.type == "identifier" else left.named_children
+            # A type switch binds its alias after the guard, inside the switch.
+            guard = node.child_by_field_name("value") if kind == "type_switch_statement" else None
             for ident in idents:
                 if ident.type == "identifier":
-                    add(_text(ident), None, node)
+                    add(_text(ident), None, guard or node)
     return bound
 
 
@@ -573,9 +584,10 @@ class GoSelectorTypes(Generic[T]):
             return package
         return package if {self.facts(p).package for p in self._files_in(package)} == {local} else None
 
-    def is_local(self, path: str, line: int, name: str) -> bool:
+    def is_local(self, path: str, line: int, name: str, *, byte: int = 0) -> bool:
         """Whether a binding of *name* in the function holding *line* is visible there."""
-        return any(b.reaches(line) for b in (self._function_at(path, line) or {}).get(name, ()))
+        bindings = (self._function_at(path, line) or {}).get(name, ())
+        return any(b.reaches(line, byte) for b in bindings)
 
     def _local(self, path: str, line: int, name: str) -> VarSpec | None:
         """The spec of the one binding of *name* visible on *line*, or None."""

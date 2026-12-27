@@ -4,7 +4,7 @@
 caller passes in, not the module's ``Class``: the parameter shadows every
 same-named import and top-level declaration. The same holds for a local and
 for a parameter of a function enclosing the caller, in TypeScript,
-JavaScript and Python alike, and in Swift and Dart. Kotlin resolves a call
+JavaScript and Python alike, and in Go, Swift and Dart. Kotlin resolves a call
 past a binding it cannot invoke, so only a function-typed one shadows there.
 """
 
@@ -57,6 +57,74 @@ def _callees(tmp_path: Path, files: dict[str, str], language: str, caller: str) 
         for rc in resolver.resolve_file(api, parsed[api].calls)
         if rc.caller_id == f"{api}::{caller}"
     }
+
+
+class TestGo:
+    @pytest.mark.parametrize(
+        "caller",
+        [
+            "func run() { add := func(int) {}; add(3) }",
+            "func run() { var add = func(int) {}; add(3) }",
+            "func run(add func(int)) { add(3) }",
+            "func run() (add func(int)) { add = func(int) {}; add(3); return }",
+        ],
+    )
+    def test_local_hides_a_package_function(self, tmp_path: Path, caller: str) -> None:
+        files = {"api.go": "package p\n" + caller, "util.go": "package p\nfunc add(int) {}\n"}
+        assert _callees(tmp_path, files, "go", "run") == set()
+
+    @pytest.mark.parametrize("path", ["calc/c.go", "helpers.go"])
+    @pytest.mark.parametrize("local", ["", "add := func(int) {}; "])
+    def test_bare_call_never_names_a_method(self, tmp_path: Path, path: str, local: str) -> None:
+        package = "calc" if path.startswith("calc/") else "main"
+        files = {
+            "main.go": "package main\nfunc main() { " + local + "add(3) }\n",
+            path: f"package {package}\ntype Acc struct{{}}\nfunc (*Acc) add(int) {{}}\n",
+        }
+        parsed = _parse_all(tmp_path, files, "go")
+        resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+        assert resolver.resolve_file("main.go", parsed["main.go"].calls) == []
+
+    def test_local_scope_excludes_initializer_and_ends_with_block(self, tmp_path: Path) -> None:
+        files = {
+            "main.go": (
+                "package main\r\nfunc add() func() { return nil }\r\nfunc run() {\r\n"
+                "    { add := add(); add() }\r\n"
+                "    add()\r\n}\r\n"
+            ),
+        }
+        parsed = _parse_all(tmp_path, files, "go")
+        resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+        hits = resolver.resolve_file("main.go", parsed["main.go"].calls)
+        assert [(h.line, h.callee_id) for h in hits] == [(4, "main.go::add"), (5, "main.go::add")]
+
+    def test_sibling_function_beats_same_file_method(self, tmp_path: Path) -> None:
+        files = {
+            "api.go": "package p\ntype Acc struct{}\nfunc (Acc) add() {}\nfunc run() { add() }\n",
+            "util.go": "package p\nfunc add() {}\n",
+        }
+        assert _callees(tmp_path, files, "go", "run") == {"util.go::add"}
+
+    def test_dot_import_names_a_function_not_a_method(self, tmp_path: Path) -> None:
+        files = {
+            "api.go": 'package p\nimport . "m/util"\nfunc run() { Add() }\n',
+            "util/u.go": "package util\nfunc Add() {}\ntype Acc struct{}\nfunc (Acc) Add() {}\n",
+        }
+        assert _callees(tmp_path, files, "go", "run") == {"util/u.go::Add"}
+
+    def test_parameter_of_a_function_type_is_not_a_local(self, tmp_path: Path) -> None:
+        files = {
+            "api.go": "package p\nfunc run(f func(add int)) { add() }\n",
+            "util.go": "package p\nfunc add() {}\n",
+        }
+        assert _callees(tmp_path, files, "go", "run") == {"util.go::add"}
+
+    def test_local_does_not_hide_a_selector(self, tmp_path: Path) -> None:
+        files = {
+            "api.go": "package p\nfunc run(a Acc, add func()) { a.add(); add() }\n",
+            "util.go": "package p\ntype Acc struct{}\nfunc (Acc) add() {}\n",
+        }
+        assert _callees(tmp_path, files, "go", "run") == {"util.go::Acc::add"}
 
 
 TS_UTIL = """\

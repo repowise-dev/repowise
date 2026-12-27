@@ -94,6 +94,15 @@ class GoReturnTypes:
             return None
         return ResolvedCall(caller_id, hit[1], 0.88, call.line, "receiver_chain_import")
 
+    def _go_bare_call(self, file_path: str, call: CallSite) -> bool:
+        """A Go call written without a receiver, not a selector falling back by name."""
+        return (
+            self._language_of(file_path) == "go"
+            and not call.receiver_name
+            and call.receiver_call is None
+            and not call.on_unnamed_object
+        )
+
     def _go_selectors(self) -> GoSelectorTypes[tuple[str, str]]:
         """The selector walk over this resolver's parsed Go files, built once."""
         if self._go_selector_walk is None:
@@ -102,8 +111,12 @@ class GoReturnTypes:
                 type_id = self._only_type_in_dir(type_name, package)
                 return None if type_id is None else self._package_method(type_id, method)
 
+            # Keep CRLFs so binding offsets match the parser's call sites.
+            def source(path: str) -> str:
+                return self._raw_source(path).decode("utf-8", errors="replace")
+
             self._go_selector_walk = GoSelectorTypes(
-                self._go_package_files, self._text_of, self._imported_dir, method_of
+                self._go_package_files, source, self._imported_dir, method_of
             )
         return self._go_selector_walk
 
