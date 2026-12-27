@@ -1310,7 +1310,8 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """The leaf that says what ended the run.
 
     An interrupt first, so Ctrl-C is still a stop whatever else failed beside
-    it. Then the first error that is not a hang-up, then any error. A
+    it. Then a damaged index, the only error with recovery steps to show. Then
+    the first error that is not a hang-up, then any error. A
     SystemExit, a cancellation or a broken pipe that rode along beside a real
     error is not the explanation: raised first, it filed the crash under the
     group's wrapper class, or as a closed pipe. A group with none of these
@@ -1318,6 +1319,7 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """
     ranked = (
         lambda leaf: isinstance(leaf, KeyboardInterrupt),
+        lambda leaf: damaged_index(leaf) is not None,
         lambda leaf: isinstance(leaf, Exception) and not is_client_closure(leaf),
         lambda leaf: isinstance(leaf, Exception),
     )
