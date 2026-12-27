@@ -502,3 +502,54 @@ func run() {
         "objc": "Api.go", "selector": "Api.fetch:then:", "kotlin": "Clock.tick",
         "objc_class": "Api",
     }
+
+
+def test_an_alias_inside_a_type_hides_nothing_outside_it(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "A.swift": "class View { init() {} ; func draw() {} }\n"
+        "class Config { init(q: Int) {} ; func load() {} }\n",
+        "B.swift": "struct Other { typealias View = Int\n typealias Config = String }\n",
+        "C.swift": """
+class Sub: Config {
+    init() { super.«above»init(q: 1) }
+    func go() { «inherited»load(); «made»View().«on_made»draw() }
+    func again() { let x = type(of: self).«of_self»init(); x.«on_again»load() }
+}
+struct Plain {
+    init(a: Int) {}
+    init() { self.«delegates»init(a: 1) }
+    static func make() -> Plain { .«dot»init(a: 1) }
+    static func bare() -> Plain { «bare»init(a: 1) }
+}
+class Orphan: UIView { init(z: Int) { super.«outside»init(frame: z) } }
+""",
+    })
+    assert found == {
+        "above": "Config", "inherited": "Config.load", "made": "View", "on_made": "View.draw",
+        "of_self": "Sub", "on_again": "Config.load", "delegates": "Plain", "dot": "Plain",
+        "bare": "?no_symbol", "outside": "outside",
+    }
+
+
+def test_static_and_instance_functions_and_bounded_extensions(one) -> None:
+    found = one("""
+enum Size: String { case small }
+extension Array where Element: Equatable {
+    func text(or other: Element? = nil) -> Int where Element: RawRepresentable { 1 }
+    func text(or: Element? = nil) -> String { "" }
+}
+struct Table {
+    func same<T: Collection>(_ a: String, _ b: T) -> Bool { false }
+    static func same(_ a: String, _ b: String) -> Bool { true }
+    func held(_ a: String) -> Bool { «instance»same(a, a) }
+    static func shared(_ a: String) -> Bool { «static»same(a, a) }
+}
+func go(names: [String], sizes: [Size]) {
+    names.«plain»text(or: "a")
+    sizes.«raw»text(or: .small)
+}
+""")
+    assert found == {
+        "instance": "Table.same#2(_:String,_:T)", "static": "Table.same#2(_:String,_:String)",
+        "plain": "Array.text#1~2", "raw": "Array.text#1",
+    }
