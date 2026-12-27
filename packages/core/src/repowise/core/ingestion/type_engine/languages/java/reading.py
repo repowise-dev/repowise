@@ -368,7 +368,11 @@ class JavaReader(Walker):
         """The methods *name* of *t* that code at *env* may call, and whether it may
         have others, in a type nobody read."""
         found = self.index.members(t, name)
-        hits = [h for h in found.hits if h.member.is_function and self._reaches(h.member, env)]
+        hits = [
+            h
+            for h in found.hits
+            if h.member.is_function and self._reaches(h.member, env) and _is_inherited(h)
+        ]
         chain = self.index.ancestors(t).chain
         unseen = any(a.type is not None and a.type[0] == "x" for a in chain)
         return hits, unseen or any(
@@ -383,9 +387,8 @@ class JavaReader(Walker):
             return True
         if "private" in mods:
             return outermost(owner) is outermost(at)
-        # A method an annotation processor adds says nothing of who may call it.
-        package = "protected" not in mods and member.decl.body is not None
-        return not package or owner.space == at.space
+        # What an annotation processor adds says nothing of who may call it.
+        return "protected" in mods or "made" in mods or owner.space == at.space
 
     def _bare(self, name: str, env: Env) -> tuple[Sequence[Hit], Answer]:
         """The methods a plain ``name(..)`` can mean: those of the innermost type around
@@ -778,6 +781,13 @@ class JavaReader(Walker):
         args = [self.argument(value, env) for _, _, value in written]
         self._finish(self._constructed(t, args, env, site), None)
         return None
+
+
+def _is_inherited(hit: Hit) -> bool:
+    """Whether the type asked has the method: an interface keeps its static ones."""
+    owner = hit.member.owner
+    interface = owner is not None and owner.kind == "interface"
+    return not (hit.depth and hit.member.static is True and interface)
 
 
 def _of_either(first: list[Candidate], on_first: list[Candidate]) -> list[Candidate]:

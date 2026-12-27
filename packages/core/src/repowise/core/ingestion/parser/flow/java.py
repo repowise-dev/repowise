@@ -38,6 +38,8 @@ _TYPE_NODES = {
 _IMPLIED = {"enum": "java.lang.Enum", "record": "java.lang.Record"}
 #: The modifier of a member that the language itself adds.
 IMPLIED = "implied"
+#: The modifier of a member that an annotation processor adds.
+MADE = "made"
 #: The modifier of a class that stands in a body.
 LOCAL = "local"
 
@@ -400,7 +402,7 @@ class _File(BodyReader):
             "constructor" if makes else "method",
             tuple(params),
             ret=_type_of_text(returned) if returned and not makes else None,
-            mods=tuple(symbol.modifiers),
+            mods=(MADE, *symbol.modifiers),
             symbol_id=symbol.id,
             line=symbol.start_line,
         )
