@@ -96,7 +96,7 @@ def test_a_server_job_leaves_both_stamps_on_one_commit(repo) -> None:
     from repowise.server.job_state import _stamp_last_sync_commit
 
     path, _old, new = repo
-    _stamp_last_sync_commit(path)
+    _stamp_last_sync_commit(path, new)
     assert _state_commit(path) == new
     assert asyncio.run(_row_commit(path)) == new
 
@@ -136,6 +136,6 @@ async def test_a_server_index_job_restamps_the_row_off_the_loop(repo) -> None:
     run = types.SimpleNamespace(
         spec=types.SimpleNamespace(is_initial_index=False, repo_path=str(path), job_id="j")
     )
-    await _write_index_state(run, types.SimpleNamespace(), total_pages=0)
+    await _write_index_state(run, types.SimpleNamespace(), head=new, total_pages=0)
     assert _state_commit(path) == new
     assert await _row_commit(path) == new

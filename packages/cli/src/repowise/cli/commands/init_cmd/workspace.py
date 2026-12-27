@@ -376,6 +376,9 @@ class _RepoIndex:
     result: Any
     callback: Any
     provider: Any
+    #: HEAD before the code was read: the commit this index holds. HEAD can move
+    #: while documentation is generated.
+    indexed_commit: str | None
     #: Billed by decision mining during indexing, reused by generation.
     cost_tracker: Any = None
 
@@ -460,9 +463,8 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
         )
 
     persist_warnings = _persist_repo_index(repo.path, index)
-    head = get_head_commit(repo.path)
     prior_state = load_state(repo.path)
-    state = _repo_state(head, repo.path, ctx, index, docs, persist_warnings)
+    state = _repo_state(repo.path, ctx, index, docs, persist_warnings)
     # Fully indexed here (concept tree included), so stamp the terminal store
     # format rather than clamping below the reindex gate.
     save_state(repo.path, state, full_index=True)
@@ -473,7 +475,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
 
     entry = ctx.ws_config.get_repo(repo.alias)
     if entry is not None:
-        stamp_workspace_entry(entry, repo.path, head)
+        stamp_workspace_entry(entry, repo.path, index.indexed_commit)
 
     # As single-repo init does, before the editor files that quote Fix first:
     # the Fix first queue writes each plan's and finding's judgement here, and
@@ -519,6 +521,7 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
 
         # Before the walk, so a commit linked to a bug issue counts as a fix.
         sync_before_index(repo.path)
+    indexed_commit = get_head_commit(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -553,7 +556,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     if cost_tracker is not None:
         flush_cost_tracker(cost_tracker)
     return _RepoIndex(
-        result=result, callback=callback, provider=repo_provider, cost_tracker=cost_tracker
+        result=result,
+        callback=callback,
+        provider=repo_provider,
+        indexed_commit=indexed_commit,
+        cost_tracker=cost_tracker,
     )
 
 
@@ -706,7 +713,6 @@ def _scope_embedder(ctx: _WorkspaceCtx, docs: _RepoDocs) -> str | None:
 
 
 def _repo_state(
-    head: str | None,
     repo_path: Path,
     ctx: _WorkspaceCtx,
     index: _RepoIndex,
@@ -717,7 +723,7 @@ def _repo_state(
     result = index.result
     pages_count = len(result.generated_pages or [])
     state: dict[str, Any] = {
-        "last_sync_commit": head,
+        "last_sync_commit": index.indexed_commit,
         "total_pages": pages_count,
         **docs_mode_state_fields(docs.docs_mode),
     }
@@ -730,7 +736,9 @@ def _repo_state(
         state["phase_timings"] = repo_phase_timings
     apply_git_history_coverage_state(state, result)
     # Same ledger write the single-repo paths make (#6031).
-    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), index.indexed_commit
+    )
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
     keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)

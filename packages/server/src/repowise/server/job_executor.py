@@ -718,6 +718,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
         if owed:
             how = "Run a full resync" if run.llm_client else "Run `repowise update` in the checkout"
             run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
+    head = await asyncio.to_thread(_read_head_sha, Path(spec.repo_path))
     result = await _run_index_pipeline(run, docs)
     incremental_pages = await _sync_incremental_pages(run, result)
     # Check again at the persistence boundary after the pipeline's read phase.
@@ -739,6 +740,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     await _write_index_state(
         run,
         docs,
+        head=head,
         total_pages=len(all_pages),
         health_rescored=getattr(result, "health_report", None) is not None,
         wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
@@ -933,6 +935,7 @@ async def _write_index_state(
     run: _JobRun,
     docs: _DocsPlan,
     *,
+    head: str | None,
     total_pages: int,
     health_rescored: bool = False,
     wiki_rewritten: bool = False,
@@ -949,6 +952,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _persist_initial_index_state,
                 Path(spec.repo_path),
+                head=head,
                 llm_client=run.llm_client,
                 docs_mode=docs.docs_mode,
                 docs_skip_reason=run.docs_skip_reason,
@@ -961,6 +965,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _stamp_last_sync_commit,
                 Path(spec.repo_path),
+                head,
                 health_rescored=health_rescored,
                 wiki_rewritten=wiki_rewritten,
             )

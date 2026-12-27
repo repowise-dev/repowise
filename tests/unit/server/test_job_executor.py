@@ -1093,7 +1093,7 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
     with (
         patch("repowise.server.job_executor.run_pipeline", side_effect=pipeline),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
@@ -1279,7 +1279,7 @@ async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_f
     with (
         patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
