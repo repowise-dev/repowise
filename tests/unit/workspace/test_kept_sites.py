@@ -184,7 +184,7 @@ export async function findPosts(where) { return prisma.post.findMany({ where });
 def test_a_failure_is_laid_on_the_file_a_full_read_lays_it_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reader fails on ``x.ts``, once ``y.ts`` has a query to ask it for."""
+    """The reader fails on ``x.ts``, once ``y.ts`` has a query to ask it for: ``y.ts`` is unread."""
     imported_from = prisma_queries._Reader._imported_from
 
     def failing(self, file, name, *seen):
@@ -199,10 +199,10 @@ def test_a_failure_is_laid_on_the_file_a_full_read_lays_it_on(
         "src/x.ts": "import * as n from './y';\nn.list({ id: 1 });\n" + query,
         "src/y.ts": "export const y = 1;\n",
     }
-    _after(texts, tmp_path)
+    assert not _after(texts, tmp_path)[1]["unread"]
     texts["src/y.ts"] = "export function list(where) { return prisma.user.findMany({ where }); }\n"
     full = _read(texts)
-    assert full[1]["unread"]
+    assert full[1]["unread"] == {"prisma": ["src/y.ts"]}
     assert _after(texts, tmp_path) == full
 
 
