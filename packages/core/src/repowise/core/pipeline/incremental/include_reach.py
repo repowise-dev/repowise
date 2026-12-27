@@ -39,6 +39,10 @@ files that reach it (they read its context for a receiver declared there)
 and its symbols' users are named in :attr:`ReachVerdict.widen`; a base of its
 classes that can be followed differently is refused, as for the file itself.
 
+The type engine of C++ also reads the reach of a file that declares what a call
+goes through, wherever it is. It logs that (``("reach", path)``), and the files
+whose answers rest on a reach that moved are named in :attr:`ReachVerdict.widen`.
+
 Every other reader (receiver typing, alias chains and free-function rivals
 from the caller, the import-merged name views) is keyed by the file being
 resolved or a file it reaches. Ceiling: the narrowing is only as complete as
@@ -56,6 +60,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
+from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -67,11 +72,13 @@ class ReachVerdict:
     """What a moved include reach asks of the patch.
 
     ``refusal`` names why only a full build is safe; otherwise ``widen`` are
-    the files to re-resolve beside the patch's scope (empty: keep the patch).
+    the files to re-resolve beside the patch's scope (empty: keep the patch) and
+    ``moved`` those whose own reach moved.
     """
 
     refusal: str | None = None
     widen: frozenset[str] = frozenset()
+    moved: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -196,7 +203,7 @@ def _verdict_for(
     if _bases_move(path, moved, before, after):
         return ReachVerdict(f"{path}: a base of its classes can bind or be followed differently")
     users = _users_of(path, parsed_files, before, after)
-    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})))
+    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})), moved=frozenset({path}))
 
 
 def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> set[str]:
@@ -266,17 +273,19 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
         _Contexts(after, _reversed(after.reach), is_test, {}),
     )
     widen: set[str] = set()
+    changed: set[str] = set()
     for header in _context_candidates(moved, parsed_files, graphs):
         old, new = _unit_context(header, graphs[0]), _unit_context(header, graphs[1])
         if old == new:
             continue
+        changed.add(header)
         if _bases_move(header, old ^ new, before, after):
             return ReachVerdict(f"{header}: a base of its classes can be followed differently")
         found = _context_readers(header, parsed_files, graphs)
         if found is None:
             return ReachVerdict(f"{header}: the files that can read its context are too many")
         widen |= found
-    return ReachVerdict(widen=frozenset(widen & parsed_files.keys()))
+    return ReachVerdict(widen=frozenset(widen & parsed_files.keys()), moved=frozenset(changed))
 
 
 def _deleted_units(moved: Collection[str], parsed_files: Mapping[str, Any]) -> list[str]:
@@ -366,11 +375,13 @@ def include_reach_verdict(
     seed: Mapping[str, Any],
     parsed_files: Mapping[str, Any],
     scope: Collection[str] = (),
+    engine_reads: bytes | None = None,
 ) -> ReachVerdict:
     """What the patched *graph* needs to equal a full build.
 
-    *seed* is the snapshot the patch started from and *scope* the files the
-    patch re-resolved; ``widen`` holds only files outside it. Only C, C++ and
+    *seed* is the snapshot the patch started from, *scope* the files the
+    patch re-resolved and *engine_reads* what the last build saved of the
+    typed calls; ``widen`` holds only files outside the scope. Only C, C++ and
     Objective-C files are compared: no other resolver follows includes
     transitively (an Objective-C++ definition pairs with a header it reaches). A reach is
     compared over repository files, a deleted one included. A file whose includes moved
@@ -387,12 +398,18 @@ def include_reach_verdict(
     after = _scan(graph.edges(data=True), lambda node: graph.nodes[node])
     known = seed_nodes.keys()
     widen: set[str] = set()
+    moved: set[str] = set()
     for path in sorted(c_files & known):
         verdict = _verdict_for(path, parsed_files, before, after)
         if verdict.refusal is not None:
             return verdict
         widen |= verdict.widen
+        moved |= verdict.moved
     verdict = _context_verdict(parsed_files, before, after)
     if verdict.refusal is not None:
         return verdict
+    moved |= verdict.moved
+    if moved and engine_reads:
+        rows = unpack_rows(engine_reads)
+        widen |= readers(rows, {("reach", path) for path in moved}) & parsed_files.keys()
     return ReachVerdict(widen=frozenset((widen | verdict.widen) - set(scope)))

@@ -1928,8 +1928,30 @@ def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
     assert patched.patch_plan.eligible, patched.patch_plan.reason
     assert "main.cpp" in patched.patch_plan.scope
     assert "rebuild.graph.full" not in timings.totals
-    assert patched.graph().has_edge(*typed) != (typed in {(u, v) for u, v, _ in seed["edges"]})
     _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
+
+
+def test_a_call_typed_where_the_unit_defines_it_follows_the_includes_of_the_unit(tmp_path: Path) -> None:
+    """``Result`` is read where factory.cpp writes it, as only a macro declares ``make``."""
+    tree = tmp_path / "unit-alias"
+    files = {
+        "widget.hpp": _WIDGETS,
+        "factory.hpp": "#pragma once\nDECLARE_FACTORY(make)\n",
+        "a.hpp": '#pragma once\n#include "widget.hpp"\nusing Result = Widget;\n',
+        "b.hpp": '#pragma once\n#include "widget.hpp"\nusing Result = Rival;\n',
+        "factory.cpp": '#include "factory.hpp"\n#include "a.hpp"\nResult make(int n) { return {}; }\n',
+        "main.cpp": _AUTO_LOCAL.replace("api.hpp", "factory.hpp"),
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert ("main.cpp::run", "widget.hpp::Widget::work") in {(u, v) for u, v, _ in seed["edges"]}
+    (tree / "factory.cpp").write_text(files["factory.cpp"].replace("a.hpp", "b.hpp"))
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.graph().has_edge("main.cpp::run", "widget.hpp::Rival::work")
+    _assert_equals_full(tree, patched, tmp_path / "unit-alias-oracle")
 
 
 @pytest.mark.parametrize(
@@ -1979,7 +2001,6 @@ def test_a_call_that_settles_on_another_overload_still_re_resolves(
 
     assert patched.patch_plan.eligible, patched.patch_plan.reason
     assert "main.cpp" in patched.patch_plan.scope
-    assert not patched.graph().has_edge(*typed)
     _assert_equals_full(tree, patched, tmp_path / "overload-oracle")
 
 

@@ -14,6 +14,7 @@ from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr, TRef
 from ...frontend import Place
 from ...index import Index, MemberInfo
+from ...reads import PAIRED
 from ...types import NULL, Type, erase
 from ...values import Hit
 from .choosing import Argument, Choice, Chooser, is_number
@@ -685,6 +686,7 @@ class CppReader:
             return Answer((next(iter(symbols)),))
         if symbols:
             # One for each platform or build, say.
+            self._index.log.ask(PAIRED)
             linked = self._names.linked(member.decl.symbol_id) if member.decl.symbol_id else None
             if linked in symbols and len({b.place.path for b in bodies}) > 1:
                 return Answer((linked,))
