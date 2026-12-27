@@ -235,3 +235,21 @@ def test_an_index_with_an_unstamped_provider_resends_only_what_changed(
     save_state(tmp_path, state)
 
     assert _owed(tmp_path) is owed
+
+
+@pytest.mark.parametrize(("writer", "owed"), [("m", False), ("other", True)])
+def test_removing_the_provider_that_wrote_the_pages_resends_none(tmp_path, writer, owed):
+    _indexed(tmp_path)
+    save_config_partial(tmp_path, provider="openai", model="m")
+    state = load_state(tmp_path) | {
+        "docs_mode": "llm",
+        "provider": "openai",
+        "model": writer,
+        "config_fingerprint": config_fingerprint(tmp_path),
+        "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
+    }
+    save_state(tmp_path, state)
+
+    (tmp_path / ".repowise" / "config.yaml").write_text("embedder: mock\n", encoding="utf-8")
+
+    assert _owed(tmp_path) is owed

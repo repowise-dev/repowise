@@ -46,26 +46,27 @@ def retain_stale_buckets(
     }
 
 
-def _recorded_by_generate(repo_path: Path, state: dict, cfg: dict[str, Any]) -> bool:
-    """Whether the generation settings moved only by what ``generate`` itself recorded.
+def _names_the_same_writer(repo_path: Path, state: dict, cfg: dict[str, Any]) -> bool:
+    """Whether the generation settings moved only in naming the model that wrote the pages.
 
-    Reads a state whose ``generate`` left its provider, and the embedder it
-    switched to from the keyless mock, out of the stamp. The pages were written
-    with them when the state names the same writer and, for the embedder, says
-    its vectors are in place, so neither owes a page.
+    ``generate`` can leave the provider it recorded, and the embedder it
+    switched to from the keyless mock, out of the stamp; removing both lines
+    makes the repo follow the default again. The pages were written with that
+    model and, for the embedder, their vectors are in place, so none is owed.
     """
     from repowise.core.repo_config import config_dependency_fingerprints
 
-    writer = (cfg.get("provider"), cfg.get("model"))
-    if writer[0] is None or writer != (state.get("provider"), state.get("model")):
+    writer = {k: state.get(k) for k in ("provider", "model")}
+    named = {k: cfg.get(k) for k in writer}
+    if writer["provider"] is None or (named != writer and any(named.values())):
         return False
-    before = {k: v for k, v in cfg.items() if k not in ("provider", "model")}
-    candidates = [before]
+    unnamed = {k: v for k, v in cfg.items() if k not in writer}
+    candidates = [unnamed, {**unnamed, **writer}]
     scope = state.get("index_scope") or {}
     embedder = (scope.get("provider") or {}).get("embedder")
     vectors = (scope.get("search") or {}).get("semantic")
     if embedder and embedder == cfg.get("embedder") and vectors == "available":
-        keyless = {k: v for k, v in before.items() if k != "embedding_model"}
+        keyless = {k: v for k, v in unnamed.items() if k != "embedding_model"}
         candidates.append({**keyless, "embedder": "mock"})
     stored = state["config_dependency_fingerprints"].get("generation")
     return any(
@@ -101,7 +102,7 @@ def classify_config_changes(
     )
     legacy_config_change = config_changed and changed_dependencies is None
     dependency_changes = changed_dependencies or set()
-    if "generation" in dependency_changes and _recorded_by_generate(repo_path, state, cfg):
+    if "generation" in dependency_changes and _names_the_same_writer(repo_path, state, cfg):
         dependency_changes.discard("generation")
     undone = index_ahead.undone(curr_dependency_fps) if index_ahead is not None else set()
     config_changed = config_changed or bool(undone)
