@@ -922,6 +922,26 @@ def upgrade_to_full(
         release_update_lock(repo_path)
 
 
+def unused_model_note(
+    provider_name: str | None, model: str | None, repo_path: Path, *, yes: bool
+) -> str | None:
+    """What to say when a run that cannot ask finds a key nobody chose, else ``None``."""
+    from repowise.cli.cost_gate import _is_noninteractive_stream
+
+    if not (yes or _is_noninteractive_stream()):
+        return None
+    found = unchosen_provider(repo_path, provider_name, model)
+    return None if found is None else unused_key_note(found, repo_path, FAST_TO_FULL_COMMAND)
+
+
+def written_by_a_model_error(note: str) -> click.ClickException:
+    """The refusal to touch a model's documentation without a chosen model."""
+    return reasoned_error(
+        f"This repo's documentation was written by a model. {note}",
+        reason="no_provider_configured",
+    )
+
+
 def _resolve_upgrade_provider(
     provider_name: str | None,
     model: str | None,
@@ -937,20 +957,14 @@ def _resolve_upgrade_provider(
     code would replace that writing. A run that cannot ask leaves a key it only
     found alone, as ``init`` does.
     """
-    from repowise.cli.cost_gate import _is_noninteractive_stream
     from repowise.core.docs_mode import resolve_docs_mode
 
-    if yes or _is_noninteractive_stream():
-        found = unchosen_provider(repo_path, provider_name, model)
-        if found is not None:
-            note = unused_key_note(found, repo_path, FAST_TO_FULL_COMMAND)
-            if resolve_docs_mode(state) == "llm":
-                raise reasoned_error(
-                    f"This repo's documentation was written by a model. {note}",
-                    reason="no_provider_configured",
-                )
-            console.print(note, soft_wrap=True)
-            return None
+    note = unused_model_note(provider_name, model, repo_path, yes=yes)
+    if note is not None:
+        if resolve_docs_mode(state) == "llm":
+            raise written_by_a_model_error(note)
+        console.print(note, soft_wrap=True)
+        return None
 
     try:
         return resolve_provider(provider_name, model, repo_path=repo_path)

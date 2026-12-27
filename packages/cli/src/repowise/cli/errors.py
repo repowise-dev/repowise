@@ -247,6 +247,18 @@ def reasoned_error(
     return exc
 
 
+def no_index_error(repo_path: object, *, otherwise: str = "") -> click.ClickException:
+    """What a command that reads the index says where there is none.
+
+    ``otherwise`` is the command's other way out, as ``pass --x to do y``.
+    """
+    return reasoned_error(
+        f"{repo_path} has no repowise index, here or in a folder above it. Run "
+        f"`repowise init` at the repository root{f', or {otherwise}' if otherwise else ''}.",
+        reason="no_index",
+    )
+
+
 def with_reason(exc: _E, reason: str) -> _E:
     """*exc* with the same coarse ``reason`` slug as :func:`reasoned_error`.
 

@@ -484,6 +484,94 @@ def test_a_workspace_leaves_a_found_key_alone(
     assert load_state(sibling)["docs_mode"] == "deterministic"
 
 
+@pytest.mark.parametrize("chosen", ["other", "repo"], ids=["primary", "second"])
+def test_a_workspace_writes_only_the_repo_that_names_a_provider(
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str], chosen: str
+) -> None:
+    named = tmp_path / chosen
+    found = repo if named == sibling else sibling
+    _saved_provider(named)
+
+    result = _init_workspace(tmp_path, "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert calls
+    assert load_state(named)["docs_mode"] == "llm"
+    assert load_state(found)["docs_mode"] == "deterministic"
+    assert "provider" not in load_config(found)
+    out = " ".join(result.output.split())
+    assert out.count(_NAMED) == 1
+    assert f"{found.name} {_NAMED}" in out
+    # A bare `repowise generate` is refused in the workspace root.
+    assert f'repowise generate "{found}" --provider anthropic' in result.output.replace("\n", "")
+
+
+def test_a_repo_picked_without_the_primary_follows_its_own_settings(
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
+) -> None:
+    assert _init_workspace(tmp_path, "--yes").exit_code == 0
+    _saved_provider(sibling)
+
+    result = CliRunner().invoke(
+        cli, ["init", str(tmp_path), "--yes", "--repos", "repo", "--no-editor-setup"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert load_state(repo)["docs_mode"] == "deterministic"
+
+
+@pytest.mark.parametrize("primary_names", ["anthropic", "openai"])
+def test_prose_writes_each_workspace_repo_with_its_own_provider(
+    tmp_path: Path,
+    repo: Path,
+    sibling: Path,
+    key: None,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    primary_names: str,
+) -> None:
+    from repowise.cli import helpers
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+    second = "openai" if primary_names == "anthropic" else "anthropic"
+    for path, name in ((sibling, primary_names), (repo, second)):
+        (path / ".repowise").mkdir()
+        (path / ".repowise" / "config.yaml").write_text(f"provider: {name}\n", encoding="utf-8")
+    asked: dict[Path, tuple] = {}
+    real = helpers.resolve_provider
+
+    def resolve(name: str | None, model: str | None, repo_path: Path | None = None) -> Any:
+        asked[Path(repo_path)] = (name, model)
+        return real(name, model, repo_path)
+
+    monkeypatch.setattr(helpers, "resolve_provider", resolve)
+
+    result = _init_workspace(tmp_path, "--yes", "--prose", "--embedder", "mock")
+
+    assert result.exit_code == 0, result.output
+    assert asked == {sibling: (None, None), repo: (None, None)}
+
+
+def test_a_blank_model_flag_chooses_nothing_in_a_workspace(
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
+) -> None:
+    result = _init_workspace(tmp_path, "--yes", "--model", "   ")
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert load_state(repo)["docs_mode"] == load_state(sibling)["docs_mode"] == "deterministic"
+
+
+def test_a_provider_flag_counts_for_every_workspace_repo(
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
+) -> None:
+    result = _init_workspace(tmp_path, "--yes", "--provider", "anthropic")
+
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["docs_mode"] == load_state(sibling)["docs_mode"] == "llm"
+
+
 def test_a_workspace_uses_the_key_with_prose(
     tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
 ) -> None:
@@ -562,6 +650,42 @@ def test_update_full_follows_the_same_rule(
 def test_update_full_refuses_to_replace_written_documentation(repo: Path, key: None) -> None:
     with pytest.raises(click.ClickException, match="Found ANTHROPIC_API_KEY"):
         upgrade_flow._resolve_upgrade_provider(None, None, repo, {"docs_mode": "llm"}, yes=True)
+
+
+def test_update_full_leaves_a_found_key_alone_on_a_full_index(
+    repo: Path, key: None, calls: list[str]
+) -> None:
+    assert _init(repo, "--yes", "--prose").exit_code == 0
+    (repo / ".repowise" / "config.yaml").unlink()
+    _commit(repo)
+    pages, before = _pages(repo), load_state(repo)
+    calls.clear()
+
+    result = CliRunner().invoke(cli, ["update", str(repo), "--full", "--yes", "--no-workspace"])
+
+    assert result.exit_code != 0
+    assert _NAMED in " ".join(result.output.split())
+    assert calls == []
+    assert _pages(repo) == pages
+    assert load_state(repo) == before
+
+    preview = CliRunner().invoke(
+        cli, ["update", str(repo), "--full", "--yes", "--dry-run", "--no-workspace"]
+    )
+    assert preview.exit_code == 0, preview.output
+    assert _NAMED in " ".join(preview.output.split())
+    assert calls == []
+
+
+def test_generate_in_a_workspace_root_asks_for_one_repo(tmp_path: Path) -> None:
+    (tmp_path / ".repowise-workspace.yaml").write_text("version: 1\nrepos: []\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["generate", str(tmp_path)])
+
+    assert result.exit_code != 0
+    out = " ".join(result.output.split())
+    assert "Run it inside a repo" in out
+    assert "repowise init" not in out
 
 
 def test_an_interrupted_run_resumes_with_the_model_it_was_given(

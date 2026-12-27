@@ -7,6 +7,7 @@ import json
 import click
 from rich.table import Table
 
+from repowise.cli.errors import no_index_error
 from repowise.cli.helpers import console, run_async
 
 # Rich style, mark and label per alert kind. ``history_drag`` is a fall the
@@ -39,10 +40,8 @@ def _render_trend(repo_path: object, *, fmt: str) -> None:
     )
     from repowise.core.persistence.database import has_db_store
 
-    from .persist import no_index_error
-
     if not has_db_store(repo_path):
-        raise no_index_error(repo_path, recomputes=False)
+        raise no_index_error(repo_path)
 
     async def _fetch() -> tuple[list[dict], object]:
         url = get_db_url_for_repo(repo_path)

@@ -18,7 +18,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import no_index_error, reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -65,7 +65,6 @@ from .persist import (
     _load_stored_analyzer_version,
     _load_stored_report,
     _persist_health,
-    no_index_error,
 )
 from .refactoring_targets import (
     _render_plan_recipe,
@@ -485,7 +484,9 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
         )
     stored = _load_stored_report(repo_path)
     if stored is None:
-        raise no_index_error(repo_path)
+        raise no_index_error(
+            repo_path, otherwise="pass --recompute to analyze without an index"
+        )
     return stored
 
 
