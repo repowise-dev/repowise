@@ -16,6 +16,7 @@ from repowise.core.workspace.extractors.http.fastapi import FastApiDialect
 from repowise.core.workspace.extractors.http.java_clients import (
     JavaClientsDialect,
     MicroProfileClientsDialect,
+    RetrofitClientsDialect,
     feign_calls,
     java_net_http_calls,
     resttemplate_calls,
@@ -796,3 +797,97 @@ class TestMicroProfileClients:
         assert served(MICROPROFILE_CLIENT) == []
         assert served(JAXRS_RESOURCE) == ["http::GET::/api/stock/{param}"]
         assert microprofile(JAXRS_RESOURCE) == []
+
+
+# A Retrofit interface declares calls out; `@Path` names a parameter, so the
+# JAX-RS reader used to serve `GET /id` for the first method below.
+RETROFIT_CLIENT = """package x;
+
+import retrofit2.Call;
+import retrofit2.http.GET;
+import retrofit2.http.Path;
+
+public interface Api {
+    @GET("users/{id}")
+    Call<String> user(@Path("id") int id);
+
+    @GET("users")
+    Call<String> list();
+}
+"""
+
+RETROFIT_KOTLIN = """package x
+
+import retrofit2.http.*
+
+interface Api {
+    @GET("users/{id}")
+    suspend fun user(@Path("id") id: Int): String
+
+    @POST("users")
+    suspend fun create(@Body body: String): String
+}
+"""
+
+# One file, two owners: `@GET` is Retrofit's, `@POST` is Jakarta's.
+RETROFIT_AND_JAXRS = """package x;
+
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import retrofit2.Call;
+import retrofit2.http.GET;
+
+interface Api {
+    @GET("users/{id}")
+    Call<String> user(@retrofit2.http.Path("id") int id);
+}
+
+@Path("/api/stock")
+class StockResource {
+    @POST
+    @Path("/reserve")
+    public Stock reserve(Reservation r) { return null; }
+}
+"""
+
+RETROFIT_CONSTANT_PATH = """package x;
+
+import retrofit2.Call;
+import retrofit2.http.GET;
+import retrofit2.http.Path;
+
+public interface Api {
+    @GET(Paths.USERS)
+    Call<String> list(@Path("id") int id);
+}
+"""
+
+
+def retrofit(content: str, name: str = "Api.java") -> list[str]:
+    suffix = ".kt" if name.endswith(".kt") else ".java"
+    ctx = ScanContext("svc", name, suffix, content, {}, None)
+    return [c.contract_id for c in RetrofitClientsDialect().extract(ctx)]
+
+
+class TestRetrofitClients:
+    def test_a_retrofit_interface_is_a_consumer_not_a_provider(self) -> None:
+        assert retrofit(RETROFIT_CLIENT) == [
+            "http::GET::/users/{param}",
+            "http::GET::/users",
+        ]
+        assert served(RETROFIT_CLIENT) == []
+
+    def test_a_kotlin_wildcard_import_is_read(self) -> None:
+        assert retrofit(RETROFIT_KOTLIN, "Api.kt") == [
+            "http::GET::/users/{param}",
+            "http::POST::/users",
+        ]
+        assert served(RETROFIT_KOTLIN) == []
+
+    def test_a_jaxrs_resource_beside_the_client_still_serves(self) -> None:
+        assert retrofit(RETROFIT_AND_JAXRS) == ["http::GET::/users/{param}"]
+        assert served(RETROFIT_AND_JAXRS) == ["http::POST::/api/stock/reserve"]
+
+    def test_a_constant_path_is_refused(self) -> None:
+        assert retrofit(RETROFIT_CONSTANT_PATH) == []
+        assert served(RETROFIT_CONSTANT_PATH) == []
