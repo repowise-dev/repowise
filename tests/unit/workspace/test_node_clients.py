@@ -265,6 +265,28 @@ class TestInstances:
             ("axios", "GET", "/v2/star", ""),
         }
 
+    @pytest.mark.parametrize("comment", ["// {}", "/* {} */"])
+    @pytest.mark.parametrize(
+        ("live_export", "disabled_export"),
+        [
+            ("export { api } from './client';", "export { api } from './old';"),
+            ("export * from './client';", "export * from './old';"),
+            ("export * from './client';", "export const api = { get() {} };"),
+            ("export * from './client';", "export { other as api };"),
+        ],
+    )
+    def test_commented_barrel_exports_do_not_change_client_resolution(
+        self, tmp_path: Path, comment: str, live_export: str, disabled_export: str
+    ) -> None:
+        make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
+        files = {
+            "web/client.ts": make.format("/v2"),
+            "web/old.ts": make.format("/v1"),
+            "web/index.ts": live_export + "\n" + comment.format(disabled_export) + "\n",
+            "web/use.ts": "import { api } from './index';\napi.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v2/orders", "")}
+
     def test_a_package_index_barrel_reaches_the_instance_with_the_bare_spec(
         self, tmp_path: Path
     ) -> None:

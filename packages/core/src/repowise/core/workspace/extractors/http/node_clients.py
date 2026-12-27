@@ -591,7 +591,7 @@ _LOCAL_EXPORT_LIST_RE = re.compile(r"(?<![\w$])export\s*\{(?P<names>[^{}]*)\}(?!
 
 def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
     """Record the instances this barrel re-exports by name or through ``export *``."""
-    content = ctx.content
+    content = ctx.uncommented
     if "export" not in content or "from" not in content:
         return
     for m in _REEXPORT_LIST_RE.finditer(content):
