@@ -32,35 +32,40 @@ def foreign_header(symbols: Iterable[Symbol], called: Collection[str]) -> Header
     """The types among *symbols*, and the functions of a name in *called*."""
     types: dict[str, list[Symbol]] = {}
     members: dict[str, dict[str, list[Symbol]]] = {}
-    free: dict[str, list[Symbol]] = {}
     for symbol in symbols:
         if symbol.visibility == "private" and not _in_header(symbol):
             continue
-        # The members of a category are those of its class.
-        owner = symbol.parent_name.partition("(")[0] if symbol.parent_name else None
-        plain = symbol.language in _FUNCTIONS_ONLY
+        owner = _owner(symbol)
         # ``fetch:then:`` is ``fetch(_:then:)`` in Swift.
         name = symbol.name.partition(":")[0]
-        if owner is None and symbol.kind == "function":
-            if symbol.language == "kotlin":
-                # What a file declares outside any class is in one named after it.
-                around = f"{PurePosixPath(file_of_symbol(symbol.id)).stem}Kt"
-                around = around[:1].upper() + around[1:]
-                types.setdefault(around, [])
-                members.setdefault(around, {}).setdefault(name, []).append(symbol)
-            elif name in called:
-                free.setdefault(name, []).append(symbol)
-        elif plain:
-            continue
-        elif owner is None and symbol.kind in _TYPES and "(" not in name:
+        if owner is not None:
+            if symbol.kind in _MEMBERS and (owner != FILE or name in called):
+                members.setdefault(owner, {}).setdefault(name, []).append(symbol)
+            if symbol.parent_name is None and owner != FILE:
+                types.setdefault(owner, [])
+        elif symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in name:
             types.setdefault(name, []).append(symbol)
-        elif owner is not None and symbol.kind in _MEMBERS:
-            members.setdefault(owner, {}).setdefault(name, []).append(symbol)
+    free = members.get(FILE, {})
     made = [TypeDecl(FILE, "package", members=_members(free))]
     for name, found in types.items():
         held = _members(members.get(name, {}))
         made.append(TypeDecl(name, "class", members=held, symbol_id=_written(found)[0].id if found else None))
     return Header(tuple(made))
+
+
+def _owner(symbol: Symbol) -> str | None:
+    """The type Swift finds *symbol* in, :data:`FILE` for a function outside of any. None for
+    what is no member and for what Swift does not see."""
+    if symbol.parent_name is not None:
+        # The members of a category are those of its class.
+        return None if symbol.language in _FUNCTIONS_ONLY else symbol.parent_name.partition("(")[0]
+    if symbol.kind != "function":
+        return None
+    if symbol.language != "kotlin":
+        return FILE
+    # What a file declares outside any class is in one named after it.
+    stem = PurePosixPath(file_of_symbol(symbol.id)).stem
+    return f"{stem[:1].upper()}{stem[1:]}Kt"
 
 
 def _written(found: list[Symbol]) -> list[Symbol]:

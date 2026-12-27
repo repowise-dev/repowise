@@ -317,6 +317,10 @@ class SwiftReader(Caller):
         found, t = self._run_operator(op, [a, b])
         if found:
             return t
+        return self._library_operator(op, a, b)
+
+    def _library_operator(self, op: str, a: Type, b: Type) -> Type:
+        """What an operator of the library gives for an *a* and a *b*."""
         held = common(self.relations, self.program, [a, b])
         if op in ("..<", "..."):
             t = self.program.reduced(held)

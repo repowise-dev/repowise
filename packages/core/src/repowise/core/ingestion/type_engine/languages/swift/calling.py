@@ -354,16 +354,14 @@ class Caller(Walker):
         near = [h for h in own if self.chooser.placed(h.member, args) is not None]
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
         outside = on is not None and (on[0] == "x" or self._is_library(on))
-        if outside and not misfits and (beside := self._on_outside_protocols(name)):
-            # The outside type may be one of the protocol: nobody has read that.
-            self.answer(site, Answer(unknown="member", candidates=beside))
-            return None
         if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
         if outside or not self.index.runs_own(name) or (misfits and not own):
-            self.answer(site, OUTSIDE)
+            # An outside type may be one of a protocol the repo extends: nobody has read that.
+            beside = self._on_outside_protocols(name) if outside and not misfits else ()
+            self.answer(site, Answer(unknown="member", candidates=beside) if beside else OUTSIDE)
             return None
         between = dict.fromkeys(s for h in own if (s := h.member.decl.symbol_id) is not None)
         self.answer(site, _undecided(tuple(between), on))
