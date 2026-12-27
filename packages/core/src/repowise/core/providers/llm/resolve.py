@@ -729,14 +729,16 @@ def found_key_provider(repo_path: Path | str | None) -> str | None:
 def background_model_allowed(repo_path: Path | str) -> bool:
     """Whether work nobody started by hand may call the model *repo_path* resolves to.
 
-    Not with a key that was only found, unless a model already wrote this wiki.
+    Not with a key that was only found, unless that provider already wrote this wiki.
     """
-    if found_key_provider(repo_path) is None:
+    found = found_key_provider(repo_path)
+    if found is None:
         return True
     from repowise.core.docs_mode import resolve_docs_mode
     from repowise.core.workspace.state import read_repo_state
 
-    return resolve_docs_mode(read_repo_state(Path(repo_path))) == "llm"
+    state = read_repo_state(Path(repo_path))
+    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, found)
 
 
 def record_index_selection(

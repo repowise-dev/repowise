@@ -169,7 +169,9 @@ class InitRun:
     def go_on_without_model(self) -> bool:
         """Settle what happens to the documentation of a run no model writes; True when it stays."""
         self.keep_written_docs = keeps_written_docs(
-            self.prior_docs_mode, asked_for_code=self.opts.index_only
+            self.prior_docs_mode,
+            # Fast mode is index-only too, but it leaves documentation out rather than asks for it.
+            asked_for_code=self.opts.index_only and self.opts.run_mode != "fast",
         )
         return self.keep_written_docs
 

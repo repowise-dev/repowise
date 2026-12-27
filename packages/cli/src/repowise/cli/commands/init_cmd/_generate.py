@@ -437,7 +437,8 @@ def _after_cost_declined(run: InitRun) -> None:
 def _generate(run: InitRun) -> bool:
     """Phase 3. True when init should stop here (a dry run)."""
     opts = run.opts
-    if run.keep_written_docs:
+    # Fast mode says below what it leaves out.
+    if run.keep_written_docs and opts.run_mode != "fast":
         console.print("  [dim]Keeping the documentation a model already wrote.[/dim]")
         return opts.dry_run
     # The priced branch has its own dry-run exit.

@@ -683,8 +683,8 @@ def keep_prior_documentation(
 
     Fast mode writes and removes no pages, so over an index that has them the
     pages stay and so must what state says about them. The git tier stays
-    this run's: fast re-indexed git at the essential tier. *kept* is a standard
-    run that left model-written pages alone.
+    this run's: fast re-indexed git at the essential tier. *kept* is a run,
+    fast or not, that left model-written pages alone.
     """
     from repowise.core.docs_mode import resolve_docs_mode
 

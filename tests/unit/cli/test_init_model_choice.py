@@ -309,6 +309,22 @@ def test_a_workspace_keeps_the_pages_of_a_repo_that_is_not_the_primary(
 
 
 @pytest.mark.parametrize("workspace", [False, True])
+def test_a_fast_init_leaves_the_pages_owed_their_update(
+    written: Path, sibling: Path, workspace: bool
+) -> None:
+    pages, before = _pages(written), load_state(written)
+
+    if workspace:
+        result = _init_workspace(written.parent, "--yes", "--mode", "fast")
+    else:
+        result = _init(written, "--yes", "--mode", "fast")
+
+    assert result.exit_code == 0, result.output
+    _assert_kept(written, pages, before)
+    assert load_state(written)["run_mode"] == "fast"
+
+
+@pytest.mark.parametrize("workspace", [False, True])
 def test_a_declined_cost_keeps_written_pages(
     written: Path, sibling: Path, calls: list[str], monkeypatch: pytest.MonkeyPatch, workspace: bool
 ) -> None:
@@ -390,11 +406,18 @@ def test_kept_documentation_keeps_what_it_still_owes(
 
 
 @pytest.mark.parametrize(
-    ("docs_mode", "saved", "wanted"),
-    [("deterministic", False, False), ("deterministic", True, True), ("llm", False, True)],
+    ("docs_mode", "writer", "saved", "wanted"),
+    [
+        ("deterministic", None, False, False),
+        ("deterministic", None, True, True),
+        ("llm", None, False, True),
+        ("llm", "anthropic", False, True),
+        ("llm", "openai", False, False),
+        ("llm", "openai", True, True),
+    ],
 )
 def test_background_work_leaves_a_found_key_alone(
-    repo: Path, key: None, docs_mode: str, saved: bool, wanted: bool
+    repo: Path, key: None, docs_mode: str, writer: str | None, saved: bool, wanted: bool
 ) -> None:
     """The change summaries an update starts, and the server's sync job."""
     from repowise.core.changes.summary import summaries_wanted
@@ -403,7 +426,7 @@ def test_background_work_leaves_a_found_key_alone(
     if saved:
         _saved_provider(repo)
     (repo / ".repowise").mkdir(exist_ok=True)
-    save_state(repo, {"docs_mode": docs_mode})
+    save_state(repo, {"docs_mode": docs_mode, "provider": writer})
     spec = _JobSpec("job", "repo", str(repo), {}, "sync", [], "comprehensive")
 
     assert summaries_wanted(repo) is wanted

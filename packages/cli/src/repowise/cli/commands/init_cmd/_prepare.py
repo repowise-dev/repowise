@@ -190,6 +190,7 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
     run.prior_docs_mode = resolve_docs_mode(prior_state)
     opts = run.opts
     if opts.run_mode == "fast":
+        run.go_on_without_model()
         _announce_kept_documentation(run)
         return True
     if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.approve_spend:

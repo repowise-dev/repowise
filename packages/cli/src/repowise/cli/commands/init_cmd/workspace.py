@@ -561,7 +561,8 @@ def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _Re
     elif ctx.run_mode == "fast":
         # Fast mode is a graph-and-git index by design, as in single-repo init;
         # the panel names it Index only rather than calling it skipped.
-        console.print()
+        if not _keep_written_docs(repo, ctx, docs):
+            console.print()
     elif not ctx.index_only and ctx.provider is not None:
         _generate_repo_with_model(repo, ctx, index, docs)
     elif not _keep_written_docs(repo, ctx, docs):
@@ -993,7 +994,7 @@ def _workspace_init(
         os.environ.get("REPOWISE_EMBEDDER", "").strip()
     )
     # Read before a missing model also ends up as index-only below.
-    asked_for_code = answers.index_only
+    asked_for_code = answers.index_only and run_mode != "fast"
     unused = (
         None
         if answers.index_only or asked_for_model
