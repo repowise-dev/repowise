@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol
 
 FrameLanguage = Literal[
-    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp"
+    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp", "ruby"
 ]
 
 #: JVM frames: no file of their own, placed by class name (:func:`place_jvm_frames`).
@@ -277,8 +277,10 @@ def resolve_frames(
     ``fn`` of that name. C and C++ need the demangled name
     (``ns::Class::method``, with or without template arguments and
     parameters) to agree with the innermost function at its line, and for a
-    method its class. A frame is never put on one overload of several by
-    name alone.
+    method its class. Ruby needs the method name (``Cart#total``,
+    ``Cart.total``, ``Shop::Cart#total``; ``::`` and ``#`` read as dots) to be
+    a dotted tail of the innermost callable's ``qualified_name``. A frame is
+    never put on one overload of several by name alone.
 
     Folding, when the frame's own function has no symbol: a Go closure
     (``Outer.func1``) whose start line lies inside ``Outer``; a Python frame
@@ -291,10 +293,13 @@ def resolve_frames(
     function into the file; a C++ lambda or a method of a class local to a
     function (``Outer::run()::Visitor::visit``) whose enclosing function is
     the symbol at its line; a Pascal nested routine declared inside the symbol
-    above the frame's line. Module bodies (Python ``<module>``, the Go package
-    initializer, the CommonJS wrapper at 1:1, a JVM static initializer, a
-    Pascal program or unit block) resolve to the file, and a Python frame on a
-    decorator line resolves to the function it decorates. A JVM lambda
+    above the frame's line; a Ruby ``block in X`` (with optional level count)
+    or ``rescue in X`` frame folded into ``X``. Module bodies (Python
+    ``<module>``, the Go package initializer, the CommonJS wrapper at 1:1, a
+    JVM static initializer, a Pascal program or unit block, a Ruby
+    ``<class:X>``, ``<module:X>``, ``<main>`` or ``<top (required)>`` body)
+    resolve to the file, and a Python frame on a decorator line resolves to the
+    function it decorates. A JVM lambda
     (``lambda$name$0``, Kotlin ``name$lambda$0``) and a method of an anonymous class (``Outer$1``) fold
     into the method at their line; compiler-made accessors and bridges
     (``access$000``, ``$default``, ``$$Lambda``, ``$$`` proxies) are
@@ -654,6 +659,7 @@ def _resolve(
         "pascal",
         "c",
         "cpp",
+        "ruby",
         *_BY_NAME,
     ):
         if jinja[0] and _is_jinja_frame(frame):
@@ -716,6 +722,8 @@ def _by_language(
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
         outcome = _cpp(frame, symbols, lines)
+    elif frame.language == "ruby":
+        outcome = _ruby(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
     return outcome
@@ -2345,6 +2353,34 @@ def _pascal(
     declared = re.compile(rf"\s*(?:procedure|function)\s+{re.escape(name)}(?!\w)", re.IGNORECASE)
     if any(declared.match(line) for line in text[symbol.start_line : frame.line]):
         return (symbol, True)
+    return "second_signal_mismatch"
+
+
+# -- Ruby ----------------------------------------------------------------------
+
+# rbspy prefixes blocks and rescue bodies: ``block in X``,
+# ``block (2 levels) in X``, ``rescue in X``.
+_RUBY_FOLD_RE = re.compile(r"^(?:block(?:\s+\(\d+\s+levels?\))?|rescue)\s+in\s+")
+# Ruby class, module and top-level load-time bodies.
+_RUBY_BODY_RE = re.compile(r"^<(?:(?:class|module):[^>]+|main|top \(required\))>$")
+
+
+def _ruby(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    name = frame.function.strip()
+    if not name:
+        return "no_second_signal"
+    folded = False
+    while (match := _RUBY_FOLD_RE.match(name)) is not None:
+        name = name[match.end() :]
+        folded = True
+    if not name:
+        return "no_second_signal"
+    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), frame.line)
+    if symbol is None:
+        return (None, folded) if _RUBY_BODY_RE.fullmatch(name) else "no_span"
+    dotted = name.replace("::", ".").replace("#", ".")
+    if _qualname_tail(dotted, symbol.qualified_name):
+        return (symbol, folded)
     return "second_signal_mismatch"
 
 
