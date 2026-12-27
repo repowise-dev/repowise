@@ -358,14 +358,19 @@ class Caller(Walker):
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
+        self.answer(site, self._why_none(name, misfits, own, on, outside))
+        return None
+
+    def _why_none(
+        self, name: str, misfits: list[Hit], own: list[Hit], on: Type, outside: bool
+    ) -> Answer:
+        """What a call that no function of the repo takes is said to run."""
         if outside and not misfits and (beside := self._on_outside_protocols(name)):
             # The outside type may be one of the protocol: nobody has read that.
-            self.answer(site, Answer(unknown="member", candidates=beside))
-        elif outside or not self.index.runs_own(name) or (misfits and not own):
-            self.answer(site, OUTSIDE)
-        else:
-            self.answer(site, _undecided(_symbols(own), on))
-        return None
+            return Answer(unknown="member", candidates=beside)
+        if outside or not self.index.runs_own(name) or (misfits and not own):
+            return OUTSIDE
+        return _undecided(_symbols(own), on)
 
     def _on_outside_protocols(self, name: str) -> tuple[str, ...]:
         """What the repo declares as *name* in extensions of protocols of others."""
