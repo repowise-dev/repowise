@@ -160,7 +160,7 @@ def test_page_totals_leave_out_document_sections(tmp_path: Path, monkeypatch) ->
     table = CliRunner().invoke(status_cmd.status_command, args, terminal_width=200).output
     assert "│ 70" not in table
     assert "document_section " not in table
-    assert "Plus 60 document sections, kept for search only." in table
+    assert "60 document sections are kept for search and are not pages." in table
 
     result = CliRunner().invoke(status_cmd.status_command, [*args, "--format", "json"])
     data = json.loads(result.stdout)

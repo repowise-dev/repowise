@@ -1316,10 +1316,10 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         pages_table.add_row("[bold]Total[/bold]", f"[bold]{sum(counts.values())}[/bold]")
         pages_table.add_row("Total tokens", f"{total_db_tokens:,}")
         console.print(pages_table)
-        if section_count:
-            console.print(
-                f"[dim]Plus {section_count:,} document sections, kept for search only.[/dim]"
-            )
+    if section_count:
+        console.print(
+            f"[dim]{section_count:,} document sections are kept for search and are not pages.[/dim]"
+        )
 
     latency_table = _latency_table(repo_path)
     if latency_table is not None:
