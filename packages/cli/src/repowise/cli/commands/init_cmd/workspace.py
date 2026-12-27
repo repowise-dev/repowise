@@ -43,6 +43,7 @@ from repowise.cli.helpers import (
     get_repowise_dir,
     load_config,
     load_state,
+    names_a_model,
     resolve_explicit_provider_or_prompt,
     resolve_max_file_pages,
     resolve_provider,
@@ -1007,18 +1008,16 @@ def _workspace_init(
     )
     # Read before a missing model also ends up as index-only below.
     asked_for_code = answers.index_only and run_mode != "fast"
-    unused = (
-        None
-        if answers.index_only or asked_for_model
-        else unchosen_provider(primary_repo.path, answers.provider_name, answers.model)
+    models = _resolve_workspace_models(
+        answers,
+        selected,
+        primary_repo,
+        asked_for_model=asked_for_model,
+        yes=yes,
+        save_key=save_key,
     )
-    if unused is not None:
-        note = unused_key_note(unused, primary_repo.path, MODEL_COMMAND)
-        console.print(f"  {note}", soft_wrap=True)
-        answers.index_only = True
-    provider, resolved_reasoning = _resolve_workspace_provider(
-        answers, primary_repo, yes=yes, save_key=save_key
-    )
+    # Every member gets its own below; a kept primary need not be among them.
+    first_model = next(iter(models.values()))
     from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
@@ -1029,12 +1028,12 @@ def _workspace_init(
     from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
 
     ctx = _WorkspaceCtx(
-        provider=provider,
+        provider=first_model.provider,
         ws_config=ws_config,
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
-        index_only=answers.index_only,
+        index_only=first_model.index_only,
         dry_run=dry_run,
         force=force,
         follow_renames=answers.follow_renames,
@@ -1051,8 +1050,8 @@ def _workspace_init(
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,
         language=answers.language or "en",
-        resolved_reasoning=resolved_reasoning,
-        embedder_name_resolved=answers.embedder_name_resolved,
+        resolved_reasoning=first_model.resolved_reasoning,
+        embedder_name_resolved=first_model.embedder_name_resolved,
         embedder_was_requested=embedder_was_requested,
         resolved_commit_limit=clamp_commit_limit(answers.commit_limit),
         run_mode=run_mode,
@@ -1062,7 +1061,8 @@ def _workspace_init(
         # A failed snapshot only costs the restart list its non-Claude hosts.
         with contextlib.suppress(Exception):
             ctx.agent_configs_before = snapshot_agent_configs(primary_repo.path)
-    totals = _index_workspace_repos(selected, ctx)
+    member_ctxs = {alias: replace(ctx, **vars(model)) for alias, model in models.items()}
+    totals = _index_workspace_repos(selected, member_ctxs)
 
     # A dry run writes nothing for any repo, so nothing at the workspace level.
     repointed = False
@@ -1090,8 +1090,7 @@ def _workspace_init(
         total_symbols=totals.total_symbols,
         primary_alias=primary_alias,
         elapsed=time.monotonic() - start,
-        index_only=answers.index_only,
-        provider=provider,
+        provider=next((m.provider for m in models.values() if m.provider is not None), None),
         docs_outcomes=totals.docs_outcomes,
         dry_run=dry_run,
         setup=setup,
@@ -1301,49 +1300,88 @@ def _save_workspace(
     return repointed
 
 
-def _resolve_workspace_provider(
+@dataclass
+class _RepoModel:
+    """What one repo writes its documentation with, by ``_WorkspaceCtx`` field name."""
+
+    provider: Any
+    index_only: bool
+    resolved_reasoning: str
+    embedder_name_resolved: str
+
+
+def _resolve_workspace_models(
     answers: WorkspaceAnswers,
+    selected: list[Any],
     primary_repo: Any,
     *,
+    asked_for_model: bool,
     yes: bool,
     save_key: bool,
-) -> tuple[Any, str]:
-    """Resolve the provider once for every repo; index-only when setup fails."""
-    primary_cfg = load_config(primary_repo.path)
-    resolved_reasoning = resolve_reasoning(answers.reasoning, primary_cfg)
-    provider = None
-    if not answers.index_only:
-        try:
-            provider = resolve_explicit_provider_or_prompt(
-                answers.provider_name,
-                answers.model,
-                primary_repo.path,
-                interactive=sys.stdin.isatty() and not yes and not answers.index_only,
-                save_key=save_key,
-            )
-            # Re-resolve: interactive provider selection may just have set the
-            # provider's API key in os.environ.
-            answers.embedder_name_resolved = resolve_embedder(
-                answers.embedder_name,
-                repo_path=primary_repo.path,
-                provider=provider.provider_name,
-            )
-            console.print(
-                f"  Provider: [{VALUE}]{provider.provider_name}[/] / "
-                f"Model: [{VALUE}]{provider.model_name}[/]"
-            )
-            console.print(f"  Embedder: [{VALUE}]{answers.embedder_name_resolved}[/]\n")
-            if resolved_reasoning != "auto":
-                console.print(f"  Reasoning: [{VALUE}]{resolved_reasoning}[/]\n")
-        except Exception as exc:
-            if answers.provider_name is not None:
-                raise
-            console.print(
-                f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
-            )
-            answers.index_only = True
-            provider = None
-    return provider, resolved_reasoning
+) -> dict[str, _RepoModel]:
+    """The model of every repo by alias: the run's when it names one, else each repo's own."""
+    if answers.index_only or names_a_model(answers.provider_name, answers.model):
+        model, lines = _resolve_repo_model(answers, primary_repo, yes=yes, save_key=save_key)
+        models, said = {repo.alias: model for repo in selected}, {lines: []}
+    else:
+        models, said = {}, {}
+        for repo in selected:
+            unused = None if asked_for_model else unchosen_provider(repo.path)
+            if unused is not None:
+                own = replace(answers, index_only=True)
+                model, _ = _resolve_repo_model(own, repo, yes=yes, save_key=save_key)
+                command = f'{MODEL_COMMAND} "{repo.path}"'
+                lines = f"  {escape(unused_key_note(unused, repo.path, command))}"
+            else:
+                model, lines = _resolve_repo_model(answers, repo, yes=yes, save_key=save_key)
+            models[repo.alias] = model
+            said.setdefault(lines, []).append(repo.alias)
+    for lines, aliases in said.items():
+        if len(said) > 1:
+            console.print(f"  [bold]{escape(', '.join(aliases))}[/bold]")
+        if lines:
+            console.print(lines, soft_wrap=True)
+    return models
+
+
+def _resolve_repo_model(
+    answers: WorkspaceAnswers, repo: Any, *, yes: bool, save_key: bool
+) -> tuple[_RepoModel, str]:
+    """Resolve one repo's model and what to print about it; no model when setup fails."""
+    model = _RepoModel(
+        provider=None,
+        index_only=answers.index_only,
+        resolved_reasoning=resolve_reasoning(answers.reasoning, load_config(repo.path)),
+        embedder_name_resolved=answers.embedder_name_resolved,
+    )
+    if answers.index_only:
+        return model, ""
+    try:
+        provider = resolve_explicit_provider_or_prompt(
+            answers.provider_name,
+            answers.model,
+            repo.path,
+            interactive=sys.stdin.isatty() and not yes,
+            save_key=save_key,
+        )
+        # Re-resolve: interactive provider selection may just have set the
+        # provider's API key in os.environ.
+        model.embedder_name_resolved = resolve_embedder(
+            answers.embedder_name, repo_path=repo.path, provider=provider.provider_name
+        )
+    except Exception as exc:
+        if answers.provider_name is not None:
+            raise
+        model.index_only = True
+        return model, f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
+    model.provider = provider
+    lines = (
+        f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"
+        f"\n  Embedder: [{VALUE}]{model.embedder_name_resolved}[/]\n"
+    )
+    if model.resolved_reasoning != "auto":
+        lines += f"\n  Reasoning: [{VALUE}]{model.resolved_reasoning}[/]\n"
+    return model, lines
 
 
 def _workspace_config(pick: WorkspacePick, *, ask: bool, dry_run: bool) -> Any:
@@ -1392,11 +1430,11 @@ def _workspace_editor_options(
     )
 
 
-def _index_workspace_repos(selected: list[Any], ctx: _WorkspaceCtx) -> _WorkspaceTotals:
+def _index_workspace_repos(selected: list[Any], ctxs: dict[str, _WorkspaceCtx]) -> _WorkspaceTotals:
     """Index (always generate_docs=False; generation is separate) each selected repo."""
     totals = _WorkspaceTotals()
     for i, repo in enumerate(selected, 1):
-        outcome = _ingest_and_generate_repo(repo, i, len(selected), ctx)
+        outcome = _ingest_and_generate_repo(repo, i, len(selected), ctxs[repo.alias])
         if outcome.error:
             totals.errors.append((repo.alias, outcome.error))
             continue

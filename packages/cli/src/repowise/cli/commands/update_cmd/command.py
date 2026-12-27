@@ -972,9 +972,17 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
 
 def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """``--full``: catch a full index up, or upgrade a lesser one from the persisted graph."""
+    from repowise.cli.commands.upgrade_flow import unused_model_note, written_by_a_model_error
+
     from .catch_up import bring_commits_in, catch_up, is_full_index
 
     if is_full_index(run.repo_path):
+        note = unused_model_note(opts.provider_name, opts.model, run.repo_path, yes=opts.yes)
+        if note is not None and not opts.dry_run:
+            with _errors_reported(run):
+                raise written_by_a_model_error(note)
+        if note is not None:
+            console.print(note, soft_wrap=True)
         return catch_up(opts, run.repo_path)
     if opts.dry_run:
         run.state = load_state(run.repo_path)

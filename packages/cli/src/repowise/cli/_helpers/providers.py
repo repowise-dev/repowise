@@ -42,6 +42,14 @@ def resolve_provider(
     return _build_provider(selection, _provider_kwargs_or_error(selection, repo_path))
 
 
+def names_a_model(provider_name: str | None, model: str | None) -> bool:
+    """Whether ``--provider`` or ``--model`` names one.
+
+    Blank is what a script passes for an unset variable, and names nothing.
+    """
+    return bool((provider_name or "").strip() or (model or "").strip())
+
+
 def unchosen_provider(
     repo_path: Path | None, provider_name: str | None = None, model: str | None = None
 ) -> str | None:
@@ -50,8 +58,7 @@ def unchosen_provider(
     ``--provider`` and ``--model`` name one too, so a run that cannot ask may
     use those and must leave this one alone.
     """
-    # Blank is what a script passes for an unset variable, and names nothing.
-    if (provider_name or "").strip() or (model or "").strip():
+    if names_a_model(provider_name, model):
         return None
     from repowise.core.providers.llm.resolve import found_key_provider
 
