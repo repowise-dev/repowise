@@ -268,3 +268,257 @@ def test_a_precompiled_header_is_included(asked: Asked, stated: str) -> None:
         "src/apart.cpp": "void g(Job& job) { job./*apart*/run(); }\n",
     })  # fmt: skip
     assert found == {"stated": "src/all.h:2", "apart": "?receiver"}
+
+def test_a_function_instantiated_elsewhere_hides_nothing_behind_it(asked: Asked) -> None:
+    found = asked("""namespace app {
+template <class T> T read(int);
+extern template int read<int>(int);
+extern template char* read<>(int);
+struct Text { void add(); };
+}
+void f(app::Text& text) { text./*behind*/add(); app::/*itself*/read<int>(1); }
+""")
+    assert found == {"behind": "5", "itself": "2"}
+
+
+def test_a_table_reads_the_macro_that_its_includer_takes_back(asked: Asked) -> None:
+    found = asked({
+        "table.inc.h": "/*row*/ROW(Head)\n",
+        "rows.h": '#pragma once\nstruct Head;\n#define ROW(x) x* get_##x();\n#include "table.inc.h"\n#undef ROW\n',
+        "main.cpp": '#include "rows.h"\nvoid f() { /*after*/ROW(1); }\n',
+    })  # fmt: skip
+    assert found["row"].startswith("rows.h:3") and found["after"] == "?name"
+
+
+def test_a_macro_can_stand_for_a_list_of_parameters(asked: Asked) -> None:
+    found = asked("""#define PARAMS int first, const char* rest
+#define GIVEN first, rest
+#define NOTHING void
+struct Text { };
+void say(PARAMS);
+void say(int first, const char* rest) { }
+void show(const Text& text);
+void show(Text& to, PARAMS) { /*passed*/say(GIVEN); }
+void stop(NOTHING);
+void f(Text text) {
+  /*two*/say(1, "a");
+  /*one*/show(text);
+  /*three*/show(text, 1, "a");
+  /*none*/stop();
+}
+""")
+    assert found == {"passed": "6", "two": "6", "one": "7", "three": "8", "none": "9"}
+
+
+def test_a_macro_has_the_type_of_its_value(asked: Asked) -> None:
+    found = asked("""namespace io { struct Here { int line; }; struct Error { }; }
+#define HERE io::Here{ __LINE__ }
+#define NAME "name"
+#define COUNT (12)
+#define NONE 0
+void put(io::Here);
+void put(io::Error&);
+void put(const char*);
+void put(int);
+void take(io::Error*);
+void f() { /*made*/put(HERE); /*text*/put(NAME); /*number*/put(COUNT); /*zero*/take(NONE); }
+""")
+    assert found == {"made": "6", "text": "8", "number": "9", "zero": "10"}
+
+
+def test_a_specialisation_runs_for_its_types_only(asked: Asked) -> None:
+    found = asked({
+        "read.h": "#pragma once\nstruct In { template <class T> static T read(int); };\n"
+        "template <class T> T one(int);\n",
+        "read.cpp": '#include "read.h"\ntemplate <> int In::read(int i) { return i; }\n'
+        "template <> bool In::read(int i) { return i; }\ntemplate <> int one(int i) { return i; }\n",
+        "main.cpp": '#include "read.h"\nvoid f() { In::/*int*/read<int>(1); In::/*bool*/read<bool>(1);\n'
+        "In::/*other*/read<char>(1); /*sole*/one<int>(1); /*none*/one<char>(1); }\n",
+    })  # fmt: skip
+    assert found == {
+        "int": "read.cpp:2", "bool": "read.cpp:3", "other": "read.h:2", "sole": "read.cpp:4", "none": "read.h:3",
+    }  # fmt: skip
+
+
+def test_a_condition_on_a_type_parameter_decides(asked: Asked) -> None:
+    found = asked("""#include <type_traits>
+#include <vector>
+enum class Mode { on };
+template <class T, std::enable_if_t<std::is_integral<T>::value, bool> = true> bool same(const T a, const T b);
+template <class T, std::enable_if_t<std::is_floating_point<T>::value, bool> = true>
+bool same(const T a, const T b, const T by = T());
+template <class T, std::enable_if_t<std::is_lvalue_reference_v<T> || std::is_const_v<T>, int> = 0> void map(T&&) { }
+template <class T, std::enable_if_t<!(std::is_lvalue_reference_v<T> || std::is_const_v<T>), int> = 0> void map(T&&) { }
+template <class T> typename std::enable_if<std::is_enum<T>::value, int>::type put(T) { }
+template <class T> typename std::enable_if<!std::is_enum<T>::value, int>::type put(T) { }
+template <class T, std::enable_if_t<is_mine_v<T>, int> = 0> void own(T) { }
+template <class T, std::enable_if_t<!is_mine_v<T>, int> = 0> void own(T) { }
+std::vector<int> made();
+void f(std::vector<int> row) {
+  /*whole*/same(1, 2); /*broken*/same(1.0f, 2.0f); /*named*/map(row); /*fresh*/map(made());
+  /*enum*/put(Mode::on); /*number*/put(1); /*open*/own(1);
+}
+""")
+    assert found == {
+        "whole": "4", "broken": "6", "named": "7", "fresh": "8", "enum": "9", "number": "10", "open": "?overload",
+    }  # fmt: skip
+
+
+def test_a_text_of_other_letters_is_no_view(asked: Asked) -> None:
+    found = asked("""#include <string>
+void clean(std::string_view text, char by = 'a');
+void clean(std::wstring_view text, wchar_t by = L'a');
+std::wstring wide();
+void f() { /*wide*/clean(wide()); /*plain*/clean(std::string("a")); }
+""")
+    assert found == {"wide": "3", "plain": "2"}
+
+
+def test_a_comment_in_a_macro_is_no_end_of_it(asked: Asked) -> None:
+    found = asked("""#define CLOSE(x) \\
+  shut(x); /* who cares */ \\
+  x = 0;
+struct Row { void add(); };
+void f(Row& row) { /*macro*/CLOSE(a); row./*behind*/add(); }
+""")
+    assert found == {"macro": "1", "behind": "4"}
+
+
+def test_a_namespace_nobody_includes_is_not_meant(asked: Asked) -> None:
+    found = asked({
+        "app.h": "#pragma once\nnamespace app { namespace msg { void say(); } }\n",
+        "other.cpp": "namespace msg { void other(); }\n",
+        "main.cpp": '#include "app.h"\nusing namespace app;\nvoid f() { msg::/*said*/say(); }\n',
+    })  # fmt: skip
+    assert found == {"said": "app.h:2"}
+
+
+def test_only_the_argument_that_a_macro_pastes_is_not_called(asked: Asked) -> None:
+    found = asked("""#define KEEP(id, made) auto id##_kept = (made)
+int make(int);
+int id(int);
+void f() { KEEP(/*pasted*/id(1), /*whole*/make(1)); }
+""")
+    assert found == {"pasted": "?name", "whole": "2"}
+
+
+def test_a_macro_defined_in_a_body_stands_for_the_function(asked: Asked) -> None:
+    found = asked("""int total(int);
+void f() {
+  /*before*/total(2);
+#define total(x) (x)
+  /*macro*/total(2);
+#undef total
+  /*after*/total(2);
+}
+""")
+    # The macro is no node.
+    assert found == {"before": "1", "macro": "?unresolved", "after": "1"}
+
+
+def test_a_friend_is_found_by_its_class_only(asked: Asked) -> None:
+    found = asked({
+        "expr.h": "#pragma once\nnamespace lang { struct Expr { friend bool same(const Expr& a, const Expr& b); }; }\n"
+        "bool same(int a, int b);\n",
+        "expr.cpp": '#include "expr.h"\nnamespace lang {\nbool same(const Expr& a, const Expr& b) { return true; }\n}\n',
+        "main.cpp": '#include "expr.h"\nnamespace lang { void f(Expr e) { /*own*/same(e, e); /*other*/same(1, 1); } }\n',
+    })  # fmt: skip
+    assert found == {"own": "expr.cpp:3", "other": "expr.h:3"}
+
+
+def test_a_suffix_calls_its_operator(asked: Asked) -> None:
+    found = asked("""namespace text { struct Ref { }; }
+constexpr text::Ref operator ""_ref(const char* s, unsigned long n);
+int operator ""_kb(unsigned long long n);
+void put(text::Ref ref);
+void put(const char* s);
+void put(int n);
+void f() { /*text*/put("a"_ref); /*number*/put(4_kb); }
+""")
+    assert found == {"text": "4", "number": "6"}
+
+
+def test_a_namespace_goes_before_a_type_in_it(asked: Asked) -> None:
+    found = asked("""namespace app::vars { using vars = int; struct Table { void load(); }; Table* made(); }
+namespace app { void f() { vars::/*made*/made()->/*load*/load(); } }
+""")
+    assert found == {"made": "1", "load": "1"}
+
+
+def test_a_stream_is_no_text(asked: Asked) -> None:
+    found = asked("""#include <sstream>
+struct Item { void load(std::istream& in); void load(const std::string& in); };
+void f(Item item) { std::istringstream in("a"); item./*stream*/load(in); item./*text*/load(in.str()); }
+""")
+    assert found == {"stream": "2", "text": "2"}
+
+
+def test_what_the_template_decides_later_leaves_the_object(asked: Asked) -> None:
+    found = asked("""struct Buffer {
+  int& at(unsigned i);
+  const int& at(unsigned i) const;
+};
+template <class T> void f(Buffer* one, const Buffer* two, const T* index) {
+  one->/*plain*/at(index[0]); two->/*const*/at(index[0]);
+}
+""")
+    assert found == {"plain": "2", "const": "3"}
+
+
+def test_a_type_as_an_argument_of_a_macro_ends_nothing(asked: Asked) -> None:
+    found = asked("""#define SAME(T, a, b) check<T>(a, b)
+struct Row { int add(); };
+void f(Row row) {
+  // Twice.
+  SAME(int, row./*first*/add(), 0);
+  SAME(auto, row./*second*/add(), 0);
+  row./*behind*/add();
+}
+""")
+    assert found == {"first": "2", "second": "2", "behind": "2"}
+
+
+def test_constructors_inherited_from_the_library_are_the_class(asked: Asked) -> None:
+    found = asked("""#include <vector>
+struct Names : std::vector<int> { using std::vector<int>::vector; };
+void f() { Names names/*listed*/{1, 2}; g(/*made*/Names{1, 2}); }
+""".replace("names/*listed*/{", "names{"))
+    assert found == {"made": "2"}
+
+
+def test_a_pure_virtual_function_has_not_the_body_of_another(asked: Asked) -> None:
+    found = asked({
+        "files.h": "#pragma once\n#include <system_error>\nstruct Here { int line; };\nstruct Files {\n"
+        "  virtual int read(int path, std::error_code& ec) const = 0;\n  int read(int path, Here here) const;\n};\n",
+        "files.cpp": '#include "files.h"\nint Files::read(int path, Here here) const { return 0; }\n',
+        "main.cpp": '#include "files.h"\nvoid f(const Files& files) { std::error_code ec; files./*pure*/read(1, ec); '
+        "files./*plain*/read(1, Here{1}); }\n",
+    })  # fmt: skip
+    assert found == {"pure": "files.h:5", "plain": "files.cpp:2"}
+
+
+def test_a_condition_in_a_macro_may_leave_a_template_out(asked: Asked) -> None:
+    found = asked("""struct Text { Text(const char* s); };
+template <class S, ENABLE_IF(is_ready<S>::value)> void show(const S& s) { }
+void show(Text s) { }
+void f() { /*open*/show("a"); }
+""")
+    assert found == {"open": "?overload"}
+
+
+def test_a_condition_on_a_less_special_template_leaves_the_other_one_ahead(asked: Asked) -> None:
+    found = asked("""template <class T> struct Buffer { T* data; };
+template <class T> void show(const Buffer<T>& b) { }
+template <class T, ENABLE_IF(is_ready<T>::value)> void show(const T& t) { }
+template <class T, std::enable_if_t<true, int> = 0> void put(T) { }
+template <class T, std::enable_if_t<!true, int> = 0> void put(T) { }
+void f(Buffer<int> b) { /*special*/show(b); /*plain*/put(1); }
+""")
+    assert found == {"special": "2", "plain": "4"}
+
+
+def test_a_copy_in_a_variable_names_no_class(asked: Asked) -> None:
+    found = asked("""struct Path { int depth = 0; };
+struct Holder { Path mPath; void f() const { /*var*/Path path(mPath); g(/*made*/Path(mPath)); } };
+""")
+    assert found == {"var": "?no_symbol", "made": "1"}

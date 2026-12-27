@@ -22,6 +22,7 @@ in reach tell a function from a type::
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -43,7 +44,7 @@ _SUFFIXES = {"s": "string", "sv": "string_view"}
 _SKIPPED = frozenset(
     {"comment", "break_statement", "continue_statement", "goto_statement", "attribute_declaration"}
     | {"attribute_specifier", "access_specifier", "statement_identifier", "preproc_include"}
-    | {"preproc_def", "preproc_function_def", "preproc_call", "preproc_directive"}
+    | {"preproc_directive"}
     | {"gnu_asm_expression", "literal_suffix", "string_content"}
 )
 #: What the compiler puts in place of a name.
@@ -54,6 +55,36 @@ _PREDEFINED: dict[Any, Expr] = {
 _INTEGERS = {"l": "long", "ll": "long long", "z": "long"}
 #: Forms no name is called in.
 _PLAIN = frozenset({"lit", "zero", "str", "null", "this", "local"})
+
+
+_NUMBER_RE = re.compile(r"[-+]?(?!0$)(\d[\w.']*)")
+_MADE_RE = re.compile(r"(?:::)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\{.*\}", re.DOTALL)
+
+
+def _number_type(written: str) -> str:
+    written = written.lower().replace("'", "")
+    if not written.startswith("0x") and any(c in written for c in ".e"):
+        return "float" if written.endswith("f") else "double"
+    suffix = written[len(written.rstrip("ulz")) :]
+    word = _INTEGERS.get(suffix.replace("u", ""), "int")
+    return f"unsigned {word}" if "u" in suffix else word
+
+
+def macro_value(value: str) -> TRef:
+    """The type of what a macro without parameters stands for, where its text shows it:
+    a number, a text or ``A::B{..}``. A zero may be a null pointer."""
+    value = value.replace("\\\n", " ").strip()
+    while value.startswith("(") and value.endswith(")") and ")" not in value[:-1]:
+        value = value[1:-1].strip()
+    if number := _NUMBER_RE.fullmatch(value):
+        return ("prim", _number_type(number[1]))
+    if value.startswith('"') and value.endswith('"'):
+        return ("arr", ("const", ("prim", "char")))
+    made = _MADE_RE.fullmatch(value)
+    ref: TRef = None
+    for name in made[1].split("::") if made is not None else ():
+        ref = ("n", name, None, ref)
+    return ref
 
 
 def shows_nothing(expr: Expr) -> bool:
@@ -141,14 +172,8 @@ class BodyReader(SyntaxReader):
         return self.expression(node)
 
     def _number(self, node: Any) -> Expr:
-        written = text(node).lower().replace("'", "")
-        if written == "0":
-            return ("zero",)
-        if not written.startswith("0x") and any(c in written for c in ".e"):
-            return ("lit", "float" if written.endswith("f") else "double")
-        suffix = written[len(written.rstrip("ulz")) :]
-        word = _INTEGERS.get(suffix.replace("u", ""), "int")
-        return ("lit", f"unsigned {word}" if "u" in suffix else word)
+        written = text(node)
+        return ("zero",) if written == "0" else ("lit", _number_type(written))
 
     def _char(self, node: Any) -> Expr:
         return ("lit", _CHARS.get(text(node).partition("'")[0], "char"))
@@ -159,11 +184,22 @@ class BodyReader(SyntaxReader):
         return ("str", _CHARS.get(text(node).partition('"')[0].rstrip("R"), "char"))
 
     def _suffixed(self, node: Any) -> Expr:
-        """``"text"s`` and ``"text"sv``. What any other suffix makes is not known."""
-        made = _SUFFIXES.get(text(child_of(node, "literal_suffix")))
-        if made is None or child_of(node, "string_literal", "raw_string_literal") is None:
+        """``"text"s``, ``"text"sv`` and a call of ``operator""_x``."""
+        suffix = text(child_of(node, "literal_suffix"))
+        is_text = child_of(node, "string_literal", "raw_string_literal") is not None
+        if suffix.startswith("_"):
+            args: tuple[Expr, ...] = (("lit", "unsigned long long"),)
+            if is_text:
+                args = (("str", "char"), ("lit", "unsigned long"))
+            return ("call", ("name", ("n", f'operator""{suffix}', None, None), None), args)
+        made = _SUFFIXES.get(suffix)
+        if made is None or not is_text:
             return ("seq", ())
         return ("cast", ("n", made, None, ("n", "std", None, None)), None)
+
+    def _define(self, node: Any) -> Expr:
+        self.directive(node)
+        return None
 
     def _parenthesized(self, node: Any) -> Expr:
         return self.expression(first(node))
@@ -320,6 +356,10 @@ class BodyReader(SyntaxReader):
         if ends < len(held):
             self.outside(held[ends:])
         return ("block", tuple(read)) if read else None
+
+    def directive(self, node: Any) -> None:
+        """Read a ``#define`` or an ``#undef`` that stands in a body."""
+        raise NotImplementedError
 
     def outside(self, nodes: list[Any]) -> None:
         """Read *nodes*, which the parser put into a body, where they belong."""
@@ -548,6 +588,9 @@ _READERS: dict[str, Any] = {
     "raw_string_literal": BodyReader._string,
     "concatenated_string": BodyReader._string,
     "user_defined_literal": BodyReader._suffixed,
+    "preproc_def": BodyReader._define,
+    "preproc_function_def": BodyReader._define,
+    "preproc_call": BodyReader._define,
     "parenthesized_expression": BodyReader._parenthesized,
     "binary_expression": BodyReader._binary,
     "unary_expression": BodyReader._unary,

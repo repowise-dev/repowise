@@ -195,6 +195,17 @@ class Names:
             info.kind == "namespace" for info in self.index.declared(space, 0)
         )
 
+    def _first_space(self, spaces: Sequence[str], path: str) -> str | None:
+        """The first of *spaces* that there is, before all one that *path* sees opened."""
+        held = [space for space in spaces if self.is_space(space)]
+        for space in held if len(held) > 1 else ():
+            infos = self.index.declared(space, 0)
+            if space == GLOBAL or any(
+                i.kind == "namespace" and self.sees(path, i.fragments[0].path) for i in infos
+            ):
+                return space
+        return held[0] if held else None
+
     def macros(self, name: str, path: str, line: int | None = None) -> tuple[MemberInfo, ...]:
         """The macros *name* that stand at *line* of *path*, at its end where none is given."""
         said = [m for m in self.in_space(GLOBAL, name, path) if m.decl.kind in ("macro", "undef")]
@@ -203,7 +214,12 @@ class Names:
             return self._standing(here)
         # What is included stands before the call.
         files = dict.fromkeys(m.place.path for m in said if m.place.path != path)
-        left = {f: self._standing([m for m in said if m.place.path == f]) for f in files}
+        left = {}
+        for f in files:
+            held = [m for m in said if m.place.path == f]
+            # ``#define X .. / #include "table.h" / #undef X``: the table reads the macro.
+            within = path != f and self.sees(f, path)
+            left[f] = tuple(m for m in held if m.decl.kind == "macro") if within else self._standing(held)
         gone = [f for f in files if not left[f]]
         return tuple(m for f in files for m in left[f] if not any(self.sees(g, f) for g in gone))
 
@@ -212,6 +228,24 @@ class Names:
         """What is left of the ``#define`` and ``#undef`` lines *said* of one file."""
         last = max((m.decl.line for m in said if m.decl.kind == "undef"), default=-1)
         return tuple(m for m in said if m.decl.kind == "macro" and m.decl.line > last)
+
+    def pasted(self, member: MemberInfo) -> tuple[int, int] | None:
+        """Which parameter of *member* is a macro that stands for any number of them, and
+        the fewest arguments it takes."""
+
+        def compute() -> tuple[int, int] | None:
+            for i, param in enumerate(member.decl.params):
+                ref = param.type
+                if param.name or ref is None or ref[0] != "n" or ref[2] is not None or ref[3] is not None:
+                    continue
+                macros = self.macros(ref[1], member.place.path)
+                if any("object" in m.decl.mods for m in macros):
+                    return i, int(any("many" in m.decl.mods for m in macros))
+            return None
+
+        if all(p.name for p in member.decl.params):
+            return None
+        return self.index.answer(("pasted", member.id), compute, None)
 
     def _from_space(
         self, space: str, name: str, at: Place, kinds: frozenset[str], depth: int = 0
@@ -234,6 +268,8 @@ class Names:
         """What *space* itself has as *name*, brought in by a ``using a::b;`` or not."""
         found: list[Hit] = []
         for member in self.in_space(space, name, at.path):
+            if "hidden" in member.decl.mods:
+                continue
             if member.decl.kind == "using" and member.decl.kind in kinds:
                 found += self._brought(member, kinds, depth)
             elif member.decl.kind in kinds:
@@ -246,7 +282,7 @@ class Names:
         def compute() -> tuple[str, ...]:
             found: dict[str, None] = {}
             for member in self.in_space(space, "*", path):
-                opened = self._written_space(member.decl.ret, space, tuple(found))
+                opened = self._written_space(member.decl.ret, space, tuple(found), path)
                 if opened is not None and opened != space:
                     found[opened] = None
             return tuple(found)
@@ -280,19 +316,15 @@ class Names:
             if space in held or f"{LIBRARY}|{space}" in self.index.types:
                 yield space
 
-    def _written_space(self, ref: TRef, space: str, opened: tuple[str, ...] = ()) -> str | None:
+    def _written_space(self, ref: TRef, space: str, opened: tuple[str, ...], path: str) -> str | None:
         """The namespace *ref* names in *space*, where *opened* are open already."""
         names: list[str] = []
         while ref is not None and ref[0] == "n":
             names.append(ref[1])
             ref = ref[3]
-        path = "::".join(reversed(names))
-        for outer in around(space):
-            inner = path if outer == GLOBAL else f"{outer}::{path}"
-            if self.is_space(inner):
-                return inner
-        inside = (f"{outer}::{path}" for outer in opened)
-        return next(filter(self.is_space, inside), path if path.startswith("std::") else None)
+        written = "::".join(reversed(names))
+        inside = [written if outer == GLOBAL else f"{outer}::{written}" for outer in (*around(space), *opened)]
+        return self._first_space(inside, path) or (written if written.startswith("std::") else None)
 
     def _brought(self, member: MemberInfo, kinds: frozenset[str], depth: int) -> tuple[Hit, ...]:
         """What ``using a::b;`` brings in."""
@@ -428,6 +460,8 @@ class Names:
         if kinds is not TYPES and name in SPEC.builtin_calls:
             return ()
         held = self._spaced(name)
+        if held and kinds is TYPES and self._space(name, at) is not None:
+            return ()
         found: dict[str, tuple[Hit, ...]] = {}
         for space in held:
             hits = [m for m in self.in_space(space, name, at.path) if m.decl.kind in kinds]
@@ -439,7 +473,7 @@ class Names:
             return ()
         if kinds is not TYPES:
             return self._by_header(self.spaces(at), name, at) or self._by_includer(held, name, at)
-        if self._space(name, at) is not None or not self._ahead(held, name, at):
+        if not self._ahead(held, name, at):
             return ()
         around_it = (self._defined((space,), name, at) for space in self.spaces(at))
         return next(filter(None, around_it), ()) or self._defined(held, name, at)
@@ -617,14 +651,13 @@ class Names:
 
     def _space(self, name: str, at: Place) -> Type:
         """The namespace the free *name* means."""
+        inner: list[str] = []
         for space, opened in self._levels(at):
             if any(m.decl.kind == "inline" for m in self.in_space(space, name, at.path)):
-                return ("ns", space)
-            for outer in (space, *opened):
-                inner = name if outer == GLOBAL else f"{outer}::{name}"
-                if self.is_space(inner):
-                    return ("ns", inner)
-        return None
+                return ("ns", self._first_space(inner, at.path) or space)
+            inner += [name if outer == GLOBAL else f"{outer}::{name}" for outer in (space, *opened)]
+        found = self._first_space(inner, at.path)
+        return ("ns", found) if found is not None else None
 
     def _arguments(self, args: Any, at: Place) -> tuple[Type, ...]:
         return tuple(self.read(a, at) for a in args or ())
@@ -1082,7 +1115,9 @@ class Names:
             and len(m.decl.params) == len(member.decl.params)
             and ON_OBJECT.intersection(m.decl.mods) == on
         ]
-        if len(same) > 1 or (same and owner.kind == "namespace"):
+        beside = [m for m in self.index.own(owner, member.name) if len(m.decl.params) == len(member.decl.params)]
+        # One of two that are declared may have no body, as a pure virtual one.
+        if len(same) > 1 or (same and (owner.kind == "namespace" or len(beside) > 1)):
             params, _ = self.signature(member)
             same = [
                 (m, fixed)

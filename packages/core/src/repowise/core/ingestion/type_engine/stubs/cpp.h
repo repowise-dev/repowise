@@ -67,6 +67,25 @@ template <class C> class __view {
 using string_view = __view<char>; using wstring_view = __view<wchar_t>;
 template <class C, class Tr = void> using basic_string_view = __view<C>;
 
+class ios_base { public: explicit operator bool() const; bool operator!() const; };
+class ostream : public ios_base { public: ostream& write(const char* s, long n); ostream& flush(); };
+class istream : public ios_base { public: istream& read(char* s, long n); istream& ignore(); };
+class iostream : public istream, public ostream {};
+class ofstream : public ostream { public: ofstream(); explicit ofstream(const string& path); };
+class ifstream : public istream { public: ifstream(); explicit ifstream(const string& path); };
+class fstream : public iostream { public: fstream(); explicit fstream(const string& path); };
+class ostringstream : public ostream {
+ public: ostringstream(); explicit ostringstream(const string& s); string str() const; void str(const string& s);
+};
+class istringstream : public istream {
+ public: istringstream(); explicit istringstream(const string& s); string str() const; void str(const string& s);
+};
+class stringstream : public iostream {
+ public: stringstream(); explicit stringstream(const string& s); string str() const; void str(const string& s);
+};
+extern ostream cout; extern ostream cerr; extern ostream clog; extern istream cin;
+istream& getline(istream& in, string& to); istream& getline(istream& in, string& to, char end);
+
 template <class T, class A = void> class vector {
  public:
   using value_type = T; using iterator = __iterator<T>; using const_iterator = __iterator<const T>;

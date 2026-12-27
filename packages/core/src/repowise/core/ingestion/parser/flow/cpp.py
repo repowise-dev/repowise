@@ -51,7 +51,7 @@ from ...type_engine.facts import (
     TypeDecl,
 )
 from ..grammars import _get_language
-from .cpp_body import BodyReader, bodied, shows_nothing
+from .cpp_body import BodyReader, bodied, macro_value, shows_nothing
 from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
@@ -249,13 +249,20 @@ class _File(BodyReader):
             made = tuple(Param(text(c) or "...") for c in params.named_children if c.type != "comment")
             if text(params).rstrip(") \t").endswith("...") and (not made or made[-1].name != "..."):
                 made = (*made, Param("..."))
-        mods = () if params is not None else ("object",)
         value = text(node.child_by_field_name("value"))
-        if any(re.search(rf"(::|##)\s*{p.name}\b|\b{p.name}\s*##", value) for p in made if p.name.isidentifier()):
-            mods = ("renames",)
+        mods, held = ((), None) if params is not None else (("object",), macro_value(value))
+        if params is None and _is_list(value):
+            mods = ("object", "many")
+        renamed = [
+            str(i)
+            for i, p in enumerate(made)
+            if p.name.isidentifier() and re.search(rf"(::|##)\s*{p.name}\b|\b{p.name}\s*##", value)
+        ]
+        if renamed:
+            mods = ("renames", *renamed)
         symbol = self.ids.at(node, name)
         self.scope(GLOBAL).members.append(
-            Member(name, "macro", made, mods=mods, symbol_id=symbol, line=node.start_point[0] + 1)
+            Member(name, "macro", made, ret=held, mods=mods, symbol_id=symbol, line=node.start_point[0] + 1)
         )
 
     def _directive(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:
@@ -446,6 +453,12 @@ class _File(BodyReader):
         return tuple(names), tuple(bounds)
 
     # -- What the parser nests wrongly ---------------------------------------------
+
+    def directive(self, node: Any) -> None:
+        if node.type == "preproc_call":
+            self._directive(node, self._at, ())
+        else:
+            self._macro(node, self._at, ())
 
     def outside(self, nodes: list[Any]) -> None:
         at = self._home
@@ -916,14 +929,20 @@ class _File(BodyReader):
     def _friend(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         """A function a class defines as its friend belongs to the namespace around."""
         for child in node.named_children:
-            if child.type == "function_definition":
-                around = self.scope(at.space)
-                before = len(around.members)
-                self._at = around
+            named = self.wrapped(None, child.child_by_field_name("declarator")).node
+            is_declared = child.type == "declaration" and named is not None and named.type != "qualified_identifier"
+            if child.type != "function_definition" and not is_declared:
+                continue
+            around = self.scope(at.space)
+            before = len(around.members)
+            self._at = around
+            if is_declared:
+                self._declaration(child, around, templates)
+            else:
                 self._definition(child, around, templates)
-                around.members[before:] = [
-                    m._replace(mods=(*m.mods, "friend")) for m in around.members[before:]
-                ]
+            # Only a call with an object of the class finds one that nothing else declares.
+            mods = ("friend", "hidden") if is_declared else ("friend",)
+            around.members[before:] = [m._replace(mods=(*m.mods, *mods)) for m in around.members[before:]]
 
     def _lost(self, node: Any, at: _Scope, _templates: tuple[Any, ...]) -> None:
         """The head of a function in what the parser could not read: its statements follow."""
@@ -955,6 +974,19 @@ def _is_qualified(node: Any) -> bool:
     while declarator is not None and declarator.type != "qualified_identifier":
         declarator = declarator.child_by_field_name("declarator")
     return declarator is not None
+
+
+_TEXTS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+
+
+def _is_list(value: str) -> bool:
+    """Whether the text of a macro stands for several arguments, or for a pack of them."""
+    depth = 0
+    for c in _TEXTS_RE.sub("", value):
+        depth += (c in "([{<") - (c in ")]}>")
+        if c == "," and depth == 0:
+            return True
+    return value.rstrip().endswith("...")
 
 
 def _range(node: Any) -> Range:

@@ -15,6 +15,7 @@ from ...facts import REST, Member
 from ...index import MemberInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
+from .conditions import conditions_of, exists, kind_of
 from .names import FUNCTIONS, ON_OBJECT, Names, bare, is_const, is_loose, is_unseen, unscoped
 
 ELLIPSIS = "ellipsis"
@@ -29,6 +30,8 @@ _OPEN: Rank = (9, 0, 0)
 #: The same for a value without a name that a ``const &`` would take: ``&&`` goes first.
 _OPEN_CONST: Rank = (9, 0, 1)
 _OPENS = (_OPEN, _OPEN_CONST)
+#: The parameter of an argument that a macro takes. No type the code can name.
+_PASTED: Type = ("x", "#pasted", ())
 
 _SMALL = frozenset({"bool", "char", "signed char", "unsigned char", "short", "unsigned short"}
                    | {"char8_t", "char16_t", "char32_t", "wchar_t"})  # fmt: skip
@@ -126,10 +129,18 @@ class Chooser:
             counted = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
             counted = self._distinct(counted) if len(counted) > 1 else counted
             return Choice(counted[0] if len(counted) == 1 else None, tuple(f.hit.member for f in counted))
-        if args is not None and any(is_loose(a.type) for a in args):
+        if args is not None and any(
+            is_loose(a.type) and not self._alike_at(fits, i) for i, a in enumerate(args)
+        ):
             # Decided where the template around the call is used.
             return Choice(None, tuple(f.hit.member for f in fits))
         return self._best(fits)
+
+    @staticmethod
+    def _alike_at(fits: list[Fit], position: int) -> bool:
+        """Whether all of *fits* take the argument at *position* as the same type."""
+        wanted = {f.params[position] if position < len(f.params) else None for f in fits}
+        return len(wanted) == 1 and None not in wanted
 
     def takes(self, hit: Hit, args: Sequence[Argument]) -> bool:
         """Whether *hit* surely takes *args*."""
@@ -137,13 +148,29 @@ class Chooser:
         return fit is not None and not any(rank in _OPENS for rank in fit.ranks)
 
     def _exists(self, fit: Fit, args: Sequence[Argument] | None) -> bool:
-        """Whether a template of the library can be made for *args*: not where what it
-        returns, a type of its argument, is none."""
+        """Whether a template can be made for *args*: not where a condition says no, nor where
+        what one of the library returns, a type of its argument, is none."""
         member = fit.hit.member
+        if member.decl.tparams and _is_constrained(member):
+            return exists(member.decl, member.id, fit.bindings, self._kind) is not False
         if not member.library or not member.decl.tparams or any(a.type is None for a in args or ()):
             return True
         ret = self._names.signature(member)[1]
         return ret is None or ret[0] != "p" or self._names.applied(ret, fit.bindings) is not None
+
+    def _is_open(self, fit: Fit) -> bool:
+        """Whether nobody can say that the template of *fit* can be made."""
+        member = fit.hit.member
+        if not member.decl.tparams or not _is_constrained(member):
+            return False
+        return exists(member.decl, member.id, fit.bindings, self._kind) is None
+
+    def _kind(self, t: Type) -> str | None:
+        def is_enum(t: Type) -> bool | None:
+            info = self._index.info(t)
+            return None if info is None else info.kind == "enum"
+
+        return kind_of(t, is_enum, NUMBERS)
 
     def _best(self, fits: list[Fit]) -> Choice:
         first = fits[0]
@@ -151,7 +178,8 @@ class Chooser:
             if self._better(fit, first):
                 first = fit
         if all(other is first or self._better(first, other) for other in fits):
-            return Choice(first)
+            open_ = self._is_open(first)
+            return Choice(None, tuple(f.hit.member for f in fits)) if open_ else Choice(first)
         if len(fits) > _TOO_MANY:
             return Choice(None, tuple(f.hit.member for f in fits))
         best = [f for f in fits if not any(o is not f and self._better(o, f) for o in fits)]
@@ -193,6 +221,9 @@ class Chooser:
     ) -> tuple[tuple[Rank, ...], tuple[Type, ...]] | None:  # fmt: skip
         """How each of *args* goes with its parameter, and that parameter."""
         decl = member.decl
+        pasted = self._names.pasted(member)
+        if pasted is not None:
+            return self._before(*pasted, args, params, member, bindings, typed)
         last = decl.params[-1].mode if decl.params else None
         many = last in (REST, ELLIPSIS)
         if len(args) < _least(decl) or (len(args) > len(params) and not many):
@@ -219,6 +250,22 @@ class Chooser:
         if last == REST and rest and (pack := bare(params[-1])) is not None and pack[0] == "v":
             bindings.setdefault(pack, ("t", tuple(rest), ()))
         return tuple(ranks), tuple(used)
+
+    def _before(
+        self, pasted: int, least: int, args: Sequence[Argument], params: tuple[Type, ...], member: MemberInfo,
+        bindings: dict[Any, Type], typed: bool,
+    ) -> tuple[tuple[Rank, ...], tuple[Type, ...]] | None:  # fmt: skip
+        """The same where the parameter *pasted* is a macro that stands for the rest, *least*
+        of them or more."""
+        if len(args) < pasted + least:
+            return None
+        ranks = [_OPEN] * len(args)
+        for i, (arg, wanted) in enumerate(zip(args[:pasted], params[:pasted], strict=True)):
+            rank = self._rank(arg, wanted, bindings, member.id if member.decl.tparams else "")
+            if rank is None and typed:
+                return None
+            ranks[i] = rank or _OPEN
+        return tuple(ranks), (*params[:pasted], *[_PASTED] * (len(args) - pasted))
 
     def _add_defaults(self, hit: Hit, bindings: dict[Any, Type]) -> None:
         """Give each type parameter that nothing fixes its default."""
@@ -517,8 +564,14 @@ class Chooser:
             return _OPEN, False
         if wanted[0] == "c":
             chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
-            is_base = any(b.type is not None and b.type[1] == wanted[1] for b in chain)
-            return ((MADE, 0, 0), True) if wanted[1] != p[1] and is_base else (None, False)
+            bases = [b.type for b in chain if b.type is not None and b.type[1] == wanted[1]]
+            if wanted[1] == p[1] or not bases:
+                return None, False
+            if wanted in bases:
+                return (MADE, 0, 0), True
+            # ``wstring`` makes no ``string_view``.
+            unsure = is_open(wanted) or is_loose(wanted) or any(is_open(b) or is_loose(b) for b in bases)
+            return (_OPEN if unsure else None), False
         rank = self.converts(a, wanted)
         if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
             return (MADE, 0, 0), True
@@ -545,6 +598,12 @@ class Chooser:
                     break
             else:
                 kept.append(fit)
+        ahead = [f for f in kept if "declared" in f.hit.member.decl.mods] if len(kept) == 2 else []
+        if len(ahead) == 1 and self._names.pasted(ahead[0].hit.member) is not None:
+            # Its parameters cannot be compared: it declares the one function that is defined.
+            defined = kept[kept[0] is ahead[0]]
+            alike = bool(defined.hit.member.decl.tparams) == bool(ahead[0].hit.member.decl.tparams)
+            return [defined] if alike and "declared" not in defined.hit.member.decl.mods else kept
         return kept
 
     def _is_same(self, a: Fit, b: Fit) -> bool:
@@ -555,7 +614,9 @@ class Chooser:
             return False
         if ON_OBJECT.intersection(x.decl.mods) != ON_OBJECT.intersection(y.decl.mods):
             return False
-        return self._names.takes_the_same(x, y)
+        mine, theirs = list(conditions_of(x.decl)), list(conditions_of(y.decl))
+        # A default is written once: only two conditions say that there are two functions.
+        return (not mine or not theirs or mine == theirs) and self._names.takes_the_same(x, y)
 
     def _better(self, a: Fit, b: Fit) -> bool:
         """Whether *a* is better for one argument, or more special, and *b* for none."""
@@ -593,7 +654,8 @@ class Chooser:
         """The same where one of the two is not known."""
         if 0 <= position < min(len(a.params), len(b.params)):
             wanted, other = a.params[position], b.params[position]
-            if wanted == other and (wanted is not None or _written_alike(a, b, position)):
+            open_ = wanted is None or (wanted != other and is_loose(wanted) and is_loose(other))
+            if (_written_alike(a, b, position)) if open_ else (wanted == other):
                 return None
             both_open = mine in _OPENS and theirs in _OPENS and mine != theirs
             if both_open and bare(wanted) is not None and bare(wanted) == bare(other):
@@ -640,7 +702,7 @@ def _is_more_special(a: Fit, b: Fit) -> bool:
     x, y = a.hit.member, b.hit.member
     if bool(x.decl.tparams) != bool(y.decl.tparams):
         return not x.decl.tparams
-    if not x.decl.tparams or _is_constrained(x) or _is_constrained(y):
+    if not x.decl.tparams or _is_constrained(x):
         return False
     return sum(map(_detail, a.params)) > sum(map(_detail, b.params))
 
@@ -655,6 +717,12 @@ def _detail(t: Type) -> int:
 def _is_constrained(member: MemberInfo) -> bool:
     """Whether a condition on its type parameters says when *member* exists."""
     if "constrained" in member.decl.mods:
+        return True
+    if any(
+        # ``template <class T, ENABLE_IF(..)>`` reads as a function type.
+        b.param[:1] == "#" and b.type is not None and b.type[0] == "fn" and str((b.type[2] or " ")[1]).isupper()
+        for b in member.decl.bounds
+    ):
         return True
     return any(
         b.param == "?" or (b.param[:1] in "=#" and ("enable_if" in repr(b.type) or "void_t" in repr(b.type)))
