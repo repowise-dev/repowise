@@ -27,7 +27,7 @@ Number = tuple[str, int]
 
 _BITS = {"byte": 8, "short": 16, "char": 16, "int": 32, "long": 64}
 _NAMES = {library(name): name for name in (*_BITS, "boolean")}
-_COMPARED: dict[str, Callable[[int, int], bool]] = {
+_COMPARED: dict[str, Callable[[int, int], bool | int]] = {
     "==": operator.eq,
     "!=": operator.ne,
     "<": operator.lt,
@@ -35,7 +35,15 @@ _COMPARED: dict[str, Callable[[int, int], bool]] = {
     ">": operator.gt,
     ">=": operator.ge,
 }
-_OF_BOOLEANS = {"&&": "&", "||": "|", "&": "&", "|": "|", "^": "^", "==": "==", "!=": "!="}
+_OF_BOOLEANS: dict[str, Callable[[int, int], bool | int]] = {
+    "&&": operator.and_,
+    "||": operator.or_,
+    "&": operator.and_,
+    "|": operator.or_,
+    "^": operator.xor,
+    "==": operator.eq,
+    "!=": operator.ne,
+}
 #: How many constants in a row are followed, each written with the next.
 _FOLLOWED = 40
 
@@ -174,20 +182,22 @@ def _signed(op: str, held: Number | None) -> Number | None:
     return _wrapped(name, signed) if signed is not None else None
 
 
+def _tested(op: str, a: Number, b: Number) -> Number | None:
+    """What an operator of two booleans, or one that compares, gives."""
+    truth = _OF_BOOLEANS if a[0] == b[0] == "boolean" else _COMPARED
+    if op not in truth or (a[0] == "boolean") != (b[0] == "boolean"):
+        return None
+    return "boolean", int(truth[op](a[1], b[1]))
+
+
 def _calculated(op: str, a: Number | None, b: Number | None) -> Number | None:
     if NOT_CONSTANT in (a, b):
         return NOT_CONSTANT
     if a is None or b is None:
         return None
     x, y = a[1], b[1]
-    if "boolean" in (a[0], b[0]):
-        if a[0] != b[0] or op not in _OF_BOOLEANS:
-            return None
-        op = _OF_BOOLEANS[op]
-        if op in "&|^":
-            return "boolean", {"&": x & y, "|": x | y, "^": x ^ y}[op]
-    if op in _COMPARED:
-        return "boolean", int(_COMPARED[op](x, y))
+    if op in _COMPARED or "boolean" in (a[0], b[0]):
+        return _tested(op, a, b)
     if op in ("<<", ">>", ">>>"):
         name = "long" if a[0] == "long" else "int"
         y &= _BITS[name] - 1
