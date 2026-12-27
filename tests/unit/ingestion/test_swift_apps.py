@@ -189,6 +189,48 @@ def test_a_target_is_imported_by_the_name_of_its_product(tmp_path: Path) -> None
     assert [c.callee_id for c in calls] == ["KitA/F.swift::Banner"]
 
 
+_BOX = """public class Box {
+ func save(_ n: Int) {}
+ public func save(_ n: Any) {}
+}
+public protocol Shape { func draw() }
+public extension Shape {
+ func glow() {}
+ internal func dim() {}
+}
+extension Box { func hide() {}; package func pack() {} }
+"""
+
+
+@pytest.mark.parametrize(
+    ("imported", "kit", "saves", "hides"),
+    [
+        ("import Kit", ["Kit/K.swift"], 3, True),
+        ("@testable import Kit", ["Kit/K.swift"], 2, False),
+        # In both targets, or in one nobody knows, everything is seen.
+        ("import Kit", ["Kit/K.swift", "App/A.swift"], 2, False),
+        ("import Kit", ["Kit/Other.swift"], 2, False),
+    ],
+)
+def test_a_target_shows_another_one_what_is_public(
+    tmp_path: Path, imported: str, kit: list[str], saves: int, hides: bool
+) -> None:
+    _write(tmp_path, "All.xcodeproj/project.pbxproj", _project(
+        ("App", ["App/A.swift"], ""), ("Kit", kit, ""),
+    ))
+    parsed = _parsed(tmp_path, {
+        "Kit/K.swift": _BOX,
+        "App/A.swift": f"{imported}\nfunc run(b: Box, s: any Shape) {{\n b.save(1)\n b.hide()\n b.pack()\n"
+        " s.draw()\n s.glow()\n s.dim()\n}\n",
+    })
+    lines = {s.id: s.start_line for s in parsed["Kit/K.swift"].symbols}
+    calls = _resolver(tmp_path, parsed).resolve_file("App/A.swift", parsed["App/A.swift"].calls)
+    found = {c.line: c.callee_id for c in calls}
+    assert lines[found[3]] == saves
+    assert {found[line].rpartition("::")[2] for line in (6, 7)} == {"draw", "glow"}
+    assert {4, 5, 8}.isdisjoint(found) if hides else {4, 5, 8} <= found.keys()
+
+
 def test_who_tests_an_app_sees_what_its_bridging_header_shows(tmp_path: Path) -> None:
     _write(tmp_path, "All.xcodeproj/project.pbxproj", _project(
         ("App", ["App/A.swift", "App/Note.m"], "App/App.h"), ("AppTests", ["AppTests/T.swift"], ""),

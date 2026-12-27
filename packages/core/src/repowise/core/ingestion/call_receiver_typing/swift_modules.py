@@ -142,10 +142,21 @@ class Projects:
             return NEAR
         if not own.isdisjoint(other):
             return _OWN
-        names = {re.sub(r"\W", "_", name) for i in other for name in self.targets[i].modules}
-        if names.isdisjoint(imports):
+        if self._built_as(other).isdisjoint(imports):
             return None if self.only_tests(candidate) else FAR
         return IMPORTED
+
+    def is_apart(self, importer: str, candidate: str, tested: frozenset[str]) -> bool:
+        """Whether the two files are known to be of different targets only, and *importer*
+        does not test one of *candidate*: *tested* are the modules it does."""
+        own, other = self._targets_of(importer), self._targets_of(candidate)
+        if not own or not other or not own.isdisjoint(other):
+            return False
+        return self._built_as(other).isdisjoint(tested)
+
+    def _built_as(self, targets: Iterable[int]) -> frozenset[str]:
+        """The names that files import *targets* by."""
+        return frozenset(re.sub(r"\W", "_", n) for i in targets for n in self.targets[i].modules)
 
     def only_tests(self, path: str) -> bool:
         """Whether the targets that compile *path* are all bundles of tests."""
@@ -321,10 +332,14 @@ class Modules:
         """Whether a declaration of *candidate* with the modifiers *mods* is for others than
         its own module, or *importer* tests that module."""
         other = self._module.get(candidate)
+        tested = self._tested.get(importer, frozenset())
+        if other is None:
+            # ``package`` is for the targets of one package.
+            open_ = any(word in _OPEN and word != "package" for word in mods)
+            return open_ or not self._projects.is_apart(importer, candidate, tested)
         return (
-            other is None
-            or other.id not in self._imported(importer)
-            or other.name in self._tested.get(importer, ())
+            other.id not in self._imported(importer)
+            or other.name in tested
             or not _OPEN.isdisjoint(mods)
         )
 

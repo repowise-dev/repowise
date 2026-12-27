@@ -41,6 +41,7 @@ class Modules(Protocol):
 
 
 _OF_FILE = frozenset({"private", "fileprivate"})
+_ACCESS = _OF_FILE | {"internal", "package", "public", "open"}
 
 
 def names_a_type(name: str) -> bool:
@@ -68,7 +69,8 @@ def _access(it: MemberInfo) -> Iterable[str]:
     if owner is None:
         return it.decl.mods
     if owner.kind == "impl":
-        return (*it.decl.mods, *owner.mods)
+        # What an extension says is for the members that do not say it themselves.
+        return it.decl.mods if not _ACCESS.isdisjoint(it.decl.mods) else (*it.decl.mods, *owner.mods)
     if owner.kind == "protocol" or "case" in (it.decl.kind, *it.decl.mods):
         # As open as the type itself.
         return owner.mods
