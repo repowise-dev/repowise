@@ -242,7 +242,8 @@ and the root `.mcp.json` are always written.
 
 Only the Claude integration implements `register_client`. Codex and VS Code
 read project-local config. The distill rewrite hook is machine-wide too, and
-`offer_distill_rewrite_hook` asks about it separately (on by default).
+`offer_distill_rewrite_hook` asks about it separately, after the finish panel (on
+by default).
 
 `--no-editor-setup` turns off both groups. Only `.repowise/` is written,
 including `.repowise/mcp.json`, which no editor reads unless pointed at it and

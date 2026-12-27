@@ -170,7 +170,9 @@ def register_clients(run: InitRun) -> None:
         no_editor_setup=no_editor_setup,
     ):
         run.mcp_repointed = _mcp_entry_moves(run.repo_path)
-        register_editor_clients(console, run.repo_path, no_editor_setup=no_editor_setup)
+        run.files_written += register_editor_clients(
+            console, run.repo_path, no_editor_setup=no_editor_setup
+        )
 
     # Before the config fingerprint: left unwritten, the first update writes it,
     # sees a fingerprint change and re-scores every file.
@@ -572,7 +574,11 @@ def _record_setup_answer(repo_path: Path) -> None:
 
 
 def complete_setup(run: InitRun) -> None:
-    """State, read views and editor files, hook offers, then the completion panel."""
+    """State, read views, editor files and the sync hook, then the completion panel.
+
+    The rewrite hook comes after the panel, so its question never stands
+    between a finished run and its result.
+    """
     opts = run.opts
     repo_path = run.repo_path
     # The prompts below cannot run under a live display, so it closes first.
@@ -585,7 +591,8 @@ def complete_setup(run: InitRun) -> None:
     _record_init_outcome(run)
     _record_setup_answer(repo_path)
 
-    offer_hook_install(
+    run.files_written += files_written
+    run.files_written += offer_hook_install(
         console,
         [repo_path],
         flag=opts.hook,
@@ -593,20 +600,9 @@ def complete_setup(run: InitRun) -> None:
         no_editor_setup=not opts.editor_setup,
     )
 
-    offer_distill_rewrite_hook(
-        console,
-        [repo_path],
-        opts.distill_hook,
-        yes=opts.yes,
-        no_editor_setup=not opts.editor_setup,
-    )
-    warn_unresolved_hooks(console, [repo_path], no_editor_setup=not opts.editor_setup)
-
-    # Last, so the panel reflects what setup did. `interactive` mirrors the
-    # offers' gate: when they were skipped the panel names their hooks.
+    # After registration and the sync hook, so the panel reflects what setup did.
     from repowise.cli.editor_setup import detect_editor_setup_outcome
 
-    run.files_written = files_written
     run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
         repo_path,
         interactive=(sys.stdin.isatty() and not opts.yes),
@@ -637,6 +633,15 @@ def complete_setup(run: InitRun) -> None:
     from repowise.cli.providers.vector_store import warn_truncated_embed_pages
 
     warn_truncated_embed_pages()
+
+    run.files_written += offer_distill_rewrite_hook(
+        console,
+        [repo_path],
+        opts.distill_hook,
+        yes=opts.yes,
+        no_editor_setup=not opts.editor_setup,
+    )
+    warn_unresolved_hooks(console, [repo_path], no_editor_setup=not opts.editor_setup)
 
 
 def _gaps(run: InitRun) -> list[str]:

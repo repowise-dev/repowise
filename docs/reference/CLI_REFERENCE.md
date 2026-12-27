@@ -98,7 +98,8 @@ repowise init . --yes --repos api,web                # workspace dir, two of its
 `init` parses the code, reads git history, runs the analyses (dead code, decisions, communities, execution flows),
 writes the wiki pages and stores everything in `.repowise/`, then wires your editor, MCP server and hooks. In a
 folder of repos it also runs the cross-repo analysis. The finish panel gives the result, one **Next** step (the one
-`repowise next` opens on) and one **Also** line for `repowise serve`.
+`repowise next` opens on) and one **Also** line for `repowise serve`. On a terminal, the question about the Claude Code
+hooks (`--distill-hook`) comes after it.
 
 **Model, content and scope**
 
@@ -192,7 +193,8 @@ the index and renders the structural wiki, unless a model already wrote one.
 - Each line has `v` (schema, `1`) and `event` (`stage`, `phase`, `warning`, and a last `summary`).
 - `summary.status` is `ready`, `degraded`, `interrupted` or `failed` (exit `0`, `2`, `130`, other). It also carries
   `restart_required` and `restart_hosts`, `spend`, `warnings`, `files_written`, `next` and `long_running` (run those in
-  the background), `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
+  the background). `files_written` holds the repo's editor files and git hooks, and client config in the home folder with
+  its full path. Also `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
   `onboarding` (the step the finish panel leads with), and `steps`, the hand-off in order (`restart`, `run`, `ask`).
 
 </details>
@@ -2181,7 +2183,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet. `json`: with target, scope, repo, docs URL. | `table` |
 
-- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask (JSON `restart_hosts`, `first_prompt`).
+- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask, the one a single-repo `init` asks (JSON `restart_hosts`, `first_prompt`).
 - `refresh` only repoints wired agents (after an upgrade or a repo move) and never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry and writes nothing, for hosts like Cline, Zed and Gemini CLI.
 

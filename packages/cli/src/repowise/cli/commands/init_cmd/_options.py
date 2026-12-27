@@ -158,6 +158,7 @@ class InitRun:
     #: Agent config bytes before setup wrote anything, to name the hosts to restart.
     agent_configs_before: dict[str, Any] | None = None
     setup_outcome: Any = None
+    #: Editor files, client config in the home folder and git hooks, for the JSON summary.
     files_written: list[Path] = field(default_factory=list)
     next_steps: list[tuple[str, str]] = field(default_factory=list)
     #: The finish panel's findings (StoodOut) and its first question for the agent.
