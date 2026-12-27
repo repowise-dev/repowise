@@ -156,6 +156,7 @@ def call_sites(
     strings: FileStrings | None = None,
     *,
     empty: bool = False,
+    uncommented: bool = False,
 ) -> Iterator[tuple[CallShape, list[str], re.Match[str], FileStrings]]:
     """Each call in *ctx* one of *calls* recognises, with its argument list.
 
@@ -165,14 +166,23 @@ def call_sites(
     set: for a decorator such as ``@Get()`` the missing argument is the
     answer. Pass *strings* when the caller already holds the file's, so its
     constants are read once. The strings given back are those :meth:`FileStrings.at` the call.
+
+    *uncommented* reads the arguments from the file's comment-blanked text,
+    which the bracket scan needs: an apostrophe in a comment opens a string
+    that never closes, and a comment in front of a key hides it. The raw text
+    is still read when the blanked one yields no arguments, so a mask that
+    takes ``//`` in JSX text for a comment costs nothing.
     """
+    code = ctx.uncommented if uncommented else None
     for call in calls:
         if ctx.suffix not in call.extensions:
             continue
         if call.requires and not ctx.has_any(call.requires):
             continue
         for m in code_matches(ctx, call.head):
-            args = call_arguments(ctx.content, m.end() - 1)
+            args = call_arguments(code, m.end() - 1) if code is not None else None
+            if args is None:
+                args = call_arguments(ctx.content, m.end() - 1)
             if args is None or not (args or empty):
                 continue
             if strings is None:

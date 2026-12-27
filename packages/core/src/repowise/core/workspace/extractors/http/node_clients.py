@@ -748,7 +748,9 @@ def client_calls(
         return [], frozenset()
     fields = FieldScope(strings)
     out: list[Contract] = []
-    for _call, args, m, here in call_sites(ctx, _calls_for(names), strings):
+    for _call, args, m, here in call_sites(
+        ctx, _calls_for(names), strings, uncommented=True
+    ):
         if any("this." in a for a in args[:3]):
             fields.enter(m.start())  # read only for a call whose URL may name a field
         if m.start() in answered or not receiver_at(content, m.start(), _QUALIFIER_RE):
