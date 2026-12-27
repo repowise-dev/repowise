@@ -423,6 +423,9 @@ def _is_bound_value(node: Node, holder: Node) -> bool:
     return value is not None and value.start_byte <= node.start_byte < value.end_byte
 
 
+_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
+
+
 def _find_call_callback_callee(node: Node) -> str | None:
     parent = node.parent
     while parent is not None and parent.type in _TRANSPARENT_LAMBDA_PARENTS:
@@ -439,12 +442,14 @@ def _find_call_callback_callee(node: Node) -> str | None:
     if not _PLAIN_PATH.fullmatch(path):
         # A chained callee (``new Command().name(...).action``) keeps only
         # its root (assigned variable if any, else first identifier) and the
-        # final method name.
+        # final method name, unless it is a test-suite wrapper chain.
         segments = _identifier_chain(callee, lower=False)
         if not segments:
             return None
         if len(segments) == 1:
             path = segments[0]
+        elif any(segment in _TEST_SUITE_CALLBACK_CALLEES for segment in segments):
+            path = ".".join(segments)
         else:
             bound = _find_assigned_lambda_name(call)
             root = bound if bound and _PLAIN_PATH.fullmatch(bound) else segments[0]
@@ -455,9 +460,6 @@ def _find_call_callback_callee(node: Node) -> str | None:
         tail = path[-_MAX_CALLEE_PATH:]
         path = tail.partition(".")[2] or tail
     return path or None
-
-
-_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
 
 
 def _is_test_suite_callback(node: Node, lmap: LanguageNodeMap) -> bool:

@@ -277,6 +277,18 @@ test.describe("routes", () => {
     assert "beforeEach callback" in names
 
 
+def test_assigned_chained_test_suite_callback_preserves_suite_classification():
+    _require_language("javascript")
+    source = b"""
+const x = describe.only.each(rows)("g", () => { it("c", () => 1); });
+"""
+    fcx = walk_file("/tmp/suite.test.js", "javascript", source)
+    names = [fn.name for fn in fcx.functions]
+    assert "describe.only.each callback" not in names
+    assert "x.each callback" not in names
+    assert names == ["it callback"]
+
+
 def test_a_chained_callee_names_its_callback_by_identifier_path():
     """A zod schema's ``superRefine`` callback was named after the whole
     ``z.object({...})`` expression, a name thousands of characters long."""
