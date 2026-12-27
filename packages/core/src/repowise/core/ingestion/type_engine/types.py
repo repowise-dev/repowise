@@ -24,6 +24,10 @@
 ``("i", parts)``                        an intersection: a value that is each of *parts*
 ``("m", path)``                         a module
 ``("n",)``                              null
+``("w", bound, how)``                   a type argument that is no exact one, only among
+                                        *args*: how is ``extends`` or ``super`` for a
+                                        wildcard, ``raw`` where none is written, ``loose``
+                                        where its language says it elsewhere
 ``("x", name, args)``                   a type outside the repo, by its full name if known
 ======================================  ================================================
 
@@ -60,7 +64,11 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
     "s": ((2, False),),
     "l": ((1, False),),
     "i": ((1, True),),
+    "w": ((1, False),),
 }
+#: The forms with type arguments, the only place where a ``w`` stands: a wildcard whose
+#: bound is a type parameter may hold another one.
+_APPLIED = frozenset({"c", "o", "w", "x"})
 
 
 def takes(function: tuple[Any, ...], count: int) -> tuple[Type, ...]:
@@ -126,12 +134,21 @@ def substitute(t: Type, bindings: Mapping[Any, Type]) -> Type:
     return made if made is t else bounded(made)
 
 
-def _substituted(t: Type, bindings: Mapping[Any, Type]) -> Type:
+def _substituted(t: Type, bindings: Mapping[Any, Type], argument: bool = False) -> Type:
     if t is None or _is_fixed(t):
         return t
     if t[0] == "v":
-        return bindings.get(t, t)
-    return rebuilt(t, lambda part: _substituted(part, bindings))
+        made = bindings.get(t, t)
+        return made if argument else bound_of(made)
+    applied = t[0] in _APPLIED
+    return rebuilt(t, lambda part: _substituted(part, bindings, applied))
+
+
+def bound_of(t: Type) -> Type:
+    """The type argument *t* as the type of a value: a wildcard is its bound."""
+    while t is not None and t[0] == "w":
+        t = t[1]
+    return t
 
 
 def mentions(t: Type, owner: str) -> bool:
@@ -175,6 +192,8 @@ def agrees(a: Type, b: Type) -> bool:
     if a[0] != b[0] or a[0] in ("v", "m", "n"):
         return False
     if a[0] in ("c", "o", "x") and a[1] != b[1]:
+        return False
+    if a[0] == "w" and a[2] != b[2]:
         return False
     if a[0] == "f":
         pairs = paired(a, b)

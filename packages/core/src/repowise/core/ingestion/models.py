@@ -403,9 +403,6 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
-    # that resolves it is still no bare ``m()``.
-    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -469,12 +466,11 @@ class CallSite:
     spawned: bool = False
     # COBOL ``CALL`` / ``LINK`` / ``XCTL``: names a PROGRAM-ID, never a paragraph.
     program_call: bool = False
-    # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
-    # ``"null"``), a class literal (``"Class"``), a String concatenation or a
-    # lambda (``"->0:value"``), else None; None overall when no argument is one.
+    # Apex, C++: each argument's type where it is a literal (``"String"``), else
+    # None; None overall when no argument is one.
     # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
-    # Java: each argument that is a bare name (``start``), else None; None overall
+    # Apex, C++: each argument that is a bare name (``start``), else None; None overall
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
@@ -488,8 +484,7 @@ class CallSite:
     def on_unnamed_object(self) -> bool:
         """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds a Java one, and only the object's type a
-        C# one. A call with a receiver never is one.
+        Only the object's type binds one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 

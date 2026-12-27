@@ -20,6 +20,7 @@ from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
 from .gdscript import lower_gdscript
+from .java import lower_java
 from .kotlin import lower_kotlin
 from .php import lower_php
 from .python import lower_python
@@ -34,6 +35,7 @@ _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
     "gdscript": lower_gdscript,
+    "java": lower_java,
     "kotlin": lower_kotlin,
     "php": lower_php,
     "python": lower_python,
@@ -50,9 +52,10 @@ def flow_facts(
     source: bytes,
     symbols: Iterable[Symbol],
     dropped: Iterable[Symbol],
+    calls: Iterable[CallSite] = (),
 ) -> tuple[bytes | None, list[CallSite]]:
     """The packed facts of one file, None where its language has no lowering, and its
-    calls where the lowering reads those too (no query does then).
+    calls where the lowering reads those too: all of them, or those none of *calls* is.
 
     A file that cannot be lowered keeps its parse and loses only its facts: without them
     no call in it is resolved.
@@ -61,7 +64,7 @@ def flow_facts(
     if lower is None:
         return None, []
     make_room()
-    ids = SymbolIds(symbols, dropped)
+    ids = SymbolIds(symbols, dropped, calls)
     try:
         return pack(lower(root, source, ids)), ids.calls
     except Exception as exc:

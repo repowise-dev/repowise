@@ -1712,8 +1712,7 @@
         "receiver_call": {
           "target_name": "execute",
           "receiver_name": "session",
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 1457,
         "scope_name": null,
@@ -1807,8 +1806,7 @@
         "receiver_call": {
           "target_name": "select",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 1838,
         "scope_name": null,
@@ -1866,8 +1864,7 @@
         "receiver_call": {
           "target_name": "open",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 2228,
         "scope_name": null,
