@@ -45,6 +45,7 @@ from repowise.core.decision_lanes import set_pending_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.repo_config import config_dependency_fingerprints, move_config_fingerprints
 from repowise.core.settings.model import flag
 
 from ..decision_lanes import print_lane_estimate
@@ -362,6 +363,8 @@ def run_generate(
         raise reasoned_error(PRUNE_HOLD_MESSAGE, reason="prune_held")
 
     cfg = load_config(repo_path)
+    # Before the provider prompt, which can already save an answer to config.yaml.
+    config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
 
     # An explicit page id must name a page a model writes. Caught up front so a
     # `--page file_page:...` is a clear error, not a silent no-op deep in resolve.
@@ -420,7 +423,14 @@ def run_generate(
         if outcome is None:
             return None  # nothing generated, dry run, or declined — messaging already printed
 
-        _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
+        _write_state(
+            repo_path,
+            state,
+            provider,
+            outcome,
+            embedder=embedder_name,
+            config_before=config_before,
+        )
         # Telemetry never ends a run whose pages are already saved.
         with contextlib.suppress(Exception):
             _record_written(outcome)
@@ -780,6 +790,7 @@ def _write_state(
     outcome: Any,
     *,
     embedder: str | None = None,
+    config_before: tuple[str, dict[str, str]] | None = None,
 ) -> None:
     """Persist the post-run state: page count, provider, docs mode and scope.
 
@@ -789,6 +800,8 @@ def _write_state(
     nothing leaves the recorded author alone, or removes it when no page has one.
     ``last_sync_commit`` stays: the run reuses the stored graph, so commits made
     since the last sync are still the next update's to bring in.
+    *config_before* is the config's fingerprints ahead of this run: the provider
+    recorded here wrote the pages already, so the next update owes nothing for it.
     """
     from repowise.core.index_scope import stamp_index_scope, withdraw_model_claim
 
@@ -803,6 +816,8 @@ def _write_state(
             withdraw_model_claim(state, load_config(repo_path))
         save_state(repo_path, state)
         return
+    if config_before is None:
+        config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
     if flipped:
@@ -816,7 +831,8 @@ def _write_state(
             provider=provider.provider_name,
             model=provider.model_name,
         )
-        state["config_fingerprint"] = config_fingerprint(repo_path)
+    state.setdefault("config_fingerprint", config_before[0])
+    move_config_fingerprints(state, repo_path, config_before)
     provider_block = {
         "name": provider.provider_name,
         "model": provider.model_name,
