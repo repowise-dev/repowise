@@ -349,6 +349,11 @@ class TestParseSettingsInclude:
                 "modules/scheduler",
             ),
             ("project(':sched').projectDir = file(\"it's/scheduler\")", "it's/scheduler"),
+            (
+                "maven { url 'https://repo.example' }; "
+                "project(':sched').projectDir = file('modules/scheduler')",
+                "modules/scheduler",
+            ),
             ('// project(":sched").projectDir = file("modules/scheduler")', None),
             ('/* project(":sched").projectDir = file("modules/scheduler") */', None),
             ("project(':sched').projectDir = file(schedulerDir)", None),

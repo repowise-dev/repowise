@@ -179,7 +179,7 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     code = _GRADLE_BLOCK_COMMENT_RE.sub(
         lambda m: "\n" * m.group(0).count("\n"), text
     )
-    code = _GRADLE_LINE_COMMENT_RE.sub("", code)
+    code = _TRAILING_COMMENT_RE.sub("", code)
 
     modules: list[str] = []
     for match in _INCLUDE_RE.finditer(code):
