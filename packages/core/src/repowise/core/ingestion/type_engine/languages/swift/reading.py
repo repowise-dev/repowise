@@ -14,7 +14,7 @@ from ...index import MemberInfo
 from ...types import NULL, Type
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, _Function
-from .calling import Caller, Level
+from .calling import OF_THEIRS, Caller, Level, is_open_form
 from .choosing import Given
 from .known import (
     ARRAY,
@@ -26,11 +26,14 @@ from .known import (
     FROM,
     INT,
     LIKE_ITSELF,
+    OF_STYLE,
     ONE_OF_ITSELF,
+    PARTS_OF_STYLE,
     RANGE,
     STRING,
     THROUGH,
     UP_TO,
+    VIEW,
     VOID,
     is_optional,
     literal,
@@ -187,7 +190,20 @@ class SwiftReader(Caller):
 
     def _read_member(self, expr: Any, env: Any, wanted: Type) -> Value:
         asked = wanted if starts_with_dot(expr) else None
-        return self.select(self.read(expr[1], env, asked), expr[2], env)
+        held = self.read(expr[1], env, asked)
+        found = self.select(held, expr[2], env)
+        if found is None and expr[2] in PARTS_OF_STYLE and held == OF_STYLE:
+            return VIEW
+        return found
+
+    def _read_assign(self, expr: Any, env: Any, wanted: Type) -> Value:
+        _, target, value = expr
+        if value is not None and is_open_form(value) and target is not None and target[0] == "member":
+            on = self.type_of(self.read(target[1], env))
+            if self.is_of_apple(on) and self.type_of(self.select(on, target[2], env)) is None:
+                self.given(value, env, OF_THEIRS)
+                return None
+        return super()._read_assign(expr, env, wanted)
 
     def _read_dot(self, expr: Any, env: Any, wanted: Type) -> Value:
         t = stripped(wanted)
@@ -370,15 +386,27 @@ class SwiftReader(Caller):
 
     # -- Calls -------------------------------------------------------------
 
+    def _read_named(self, expr: Any, env: Any, _wanted: Type) -> Value:
+        """A function named without its labels, which runs later."""
+        _, written, site = expr
+        value = self.read(written, env)
+        if isinstance(value, Group):
+            nearest = min(h.depth for h in value.hits)
+            self._answer_members(site, (h.member for h in value.hits if h.depth == nearest))
+        else:
+            self._unread(written[1] if written[0] == "name" else written[2], site, [])
+        return None
+
     def _read_call(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, callee, written = expr
         form = callee[0] if callee is not None else None
         if form == "name":
             args = self.arguments_of(written, env)
             gives = self.run(self.levels(callee[1], env), callee[1], callee[3], args, env, wanted)
-            if gives is None and callee[1] in LIKE_ITSELF:
+            if gives is None and not self.index.runs_own(callee[1]):
                 around = next(self._around(env), None)
-                return around if around is not None and around[0] == "x" else None
+                if around is not None and around[0] == "x":
+                    return around if callee[1] in LIKE_ITSELF else VIEW if self.is_view(around) else None
             return gives
         if form in ("member", "dot"):
             return self._call_member(callee, written, env, wanted)
@@ -403,7 +431,9 @@ class SwiftReader(Caller):
         if callee[0] == "dot":
             name, site = callee[1], callee[3]
             args = self.arguments_of(written, env)
-            t = stripped(wanted) or self.implied(name, args)
+            t = stripped(wanted)
+            if t is None or t == OF_THEIRS:
+                t = self.implied(name, args, t is not None)
             receiver = TypeName(t) if t is not None else None
         else:
             asked = wanted if starts_with_dot(callee) else None
@@ -419,8 +449,6 @@ class SwiftReader(Caller):
         if t is not None and t[0] == "y":
             receiver, t = TypeName(t[1]), t[1]
         if t == NULL or t is None:
-            if hits := self.of_protocol_around(name, env):
-                return self.run([Level(hits)], name, site, args, env, wanted)
             return self._unread(name, site, args)
         if name == INIT:
             return self.construct(t, site, args, env, wanted)
@@ -445,13 +473,15 @@ class SwiftReader(Caller):
         elif is_optional(t):
             # A function of the value itself, where the grammar lost its ``?``.
             levels += self._levels(self._parted(self.members(stripped(t), name)))
-        if t[0] == "x" and not isinstance(receiver, TypeName):
-            levels.append(Level(self.of_protocol_around(name, env)))
         gives = self.run(levels, name, site, args, env, wanted, on=t)
-        if gives is not None or t[0] != "x" or any(at.hits for at in levels):
+        if gives is not None:
             return gives
-        # ``X.default()`` is that of a class of Objective-C.
-        return t if name in (ONE_OF_ITSELF if isinstance(receiver, TypeName) else LIKE_ITSELF) else None
+        same = ONE_OF_ITSELF if isinstance(receiver, TypeName) else LIKE_ITSELF
+        if t[0] == "x" and name in same and not any(at.hits for at in levels):
+            # ``X.default()`` is that of a class of Objective-C.
+            return t
+        # Whatever a view has that nobody read makes another one of it.
+        return VIEW if not isinstance(receiver, TypeName) and self.is_view(t) else None
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
         found = [Level(), *self.levels(name, Env(env.at, env.function))]

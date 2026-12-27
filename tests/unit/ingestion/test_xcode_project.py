@@ -52,6 +52,28 @@ def test_a_bridging_header_is_written_with_the_settings_of_its_target() -> None:
     assert kit.bridging_headers == ("ios/Kit/Kit-Bridge.h",)
 
 
+def test_a_target_is_a_module_with_the_name_of_its_product() -> None:
+    app, kit = read_targets("ios/App.xcodeproj", _read)
+    assert (app.modules, kit.modules) == (("App",), ("Kit",))
+    text = _PROJECT.replace("baseConfigurationReference = X; buildSettings = { };", "buildSettings = { PRODUCT_NAME = Tools; };")
+    _, kit = read_targets("ios/App.xcodeproj", lambda _: text)
+    assert kit.modules == ("Tools",)
+
+
+def test_a_bundle_of_tests_says_so() -> None:
+    kind = 'productType = "com.apple.product-type.bundle.unit-test"; '
+    text = _PROJECT.replace("name = App; ", f"name = App; {kind}")
+    app, kit = read_targets("ios/App.xcodeproj", lambda _: text)
+    assert (app.tests, kit.tests) == (True, False)
+
+
+def test_an_exception_adds_a_file_to_a_target_without_the_folder() -> None:
+    text = _PROJECT.replace("(Sub/No.swift, ); target = U;", "(Sub/No.swift, ); target = T;")
+    app, kit = read_targets("ios/App.xcodeproj", lambda _: text)
+    assert app.compiles("ios/Synced/Sub/No.swift")
+    assert kit.compiles("ios/Synced/Sub/No.swift")
+
+
 def test_settings_files_that_include_each_other_end() -> None:
     assert read_xcconfig("ios/Config/U.xcconfig", _read) == {"PREFIX": "Kit", "OTHER": "1"}
 

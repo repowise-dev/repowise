@@ -105,27 +105,123 @@ ABOVE = _above(
     NSAttributedString="NSMutableAttributedString",
     NSMutableAttributedString="NSTextStorage",
     CALayer="CAShapeLayer CAGradientLayer CATextLayer CAMetalLayer",
+    View="AnyView AsyncImage Button Canvas Chart Color ColorPicker Content ControlGroup DatePicker"
+    " DisclosureGroup Divider EditButton EllipticalGradient EmptyView EquatableView ForEach Form"
+    " Gauge GeometryReader Grid GridRow Group GroupBox HSplitView HStack Image KeyframeAnimator"
+    " Label LabeledContent LazyHGrid LazyHStack LazyVGrid LazyVStack LinearGradient Link List Map"
+    " Menu MeshGradient ModifiedContent MultiDatePicker NavigationLink NavigationSplitView"
+    " NavigationStack NavigationView OutlineGroup PasteButton PhaseAnimator PhotosPicker Picker"
+    " ProgressView RadialGradient AngularGradient RenameButton ScrollView ScrollViewReader Section"
+    " SecureField SettingsLink Shape ShareLink SignInWithAppleButton Slider Spacer SpriteView"
+    " Stepper Table TabView Text TextEditor TextField TimelineView Toggle VSplitView VStack"
+    " VideoPlayer ViewThatFits ZStack",
+    Shape="AnyShape Capsule Circle ContainerRelativeShape Ellipse InsettableShape Path Rectangle"
+    " RoundedRectangle UnevenRoundedRectangle",
 )
-#: The members of outside types that hold the one instance of the type.
-ONE_OF_ITSELF = _words("default shared sharedInstance standard main current general")
+#: What every view of SwiftUI is. A method of one that nobody has read gives another.
+VIEW: Type = ("x", "View", ())
+#: What a style of SwiftUI is given, and which of its parts are views.
+OF_STYLE: Type = ("x", "Configuration", ())
+PARTS_OF_STYLE = _words("label content icon title trigger")
+#: The static members of outside types that give an instance of the type.
+ONE_OF_ITSELF = _words(
+    "default shared sharedInstance standard main current general systemFont boldSystemFont"
+    " italicSystemFont monospacedSystemFont monospacedDigitSystemFont preferredFont"
+)
 #: The methods of outside types that give another one of the type.
 LIKE_ITSELF = _words(
     "addingTimeInterval appendingPathComponent appendingPathExtension deletingLastPathComponent"
     " deletingPathExtension resizableImage resolvedColor withAlphaComponent withConfiguration"
     " withRenderingMode withSize withTintColor resizable renderingMode interpolation antialiased"
 )
-#: Methods of Apple's frameworks that repos give a second form with a parameter that can
-#: be left out: without it their own runs.
-TWICE_NAMED = _words(
-    "addSubview insertSubview addArrangedSubview addChild present dismiss show push pop"
-    " pushViewController popViewController popToRootViewController popToViewController setTitle"
-    " setImage setBackgroundImage setAttributedTitle setViewControllers reloadData reloadSections"
-    " reloadRows selectRow deselectRow scrollToRow scrollToItem scrollRectToVisible setContentOffset"
-    " dequeueReusableCell register addTarget addGestureRecognizer animate addObserver"
-    " removeObserver post data dataTask object set performSegue becomeFirstResponder"
-    " resignFirstResponder layoutIfNeeded setNeedsLayout draw save fetch perform padding frame"
-    " background overlay foregroundColor font onTapGesture onAppear sheet alert"
+
+
+def _signatures(**written: str) -> dict[str, tuple[tuple[str, str], ...]]:
+    """``f(a:b:)`` of each class by its name: the class and the labels."""
+    found: dict[str, tuple[tuple[str, str], ...]] = {}
+    for owner, listed in written.items():
+        for one in listed.split():
+            name, _, labels = one.rstrip(")").partition("(")
+            found[name] = (*found.get(name, ()), (owner, labels))
+    return found
+
+
+#: Methods of Apple's frameworks that repos give a second form with a parameter that can be
+#: left out: a call without it runs their own.
+OF_APPLE = _signatures(
+    UIView="addSubview(_:) insertSubview(_:at:) insertSubview(_:aboveSubview:)"
+    " insertSubview(_:belowSubview:) addGestureRecognizer(_:) animate(withDuration:animations:)"
+    " animate(withDuration:animations:completion:) layoutIfNeeded() setNeedsLayout() draw(_:)"
+    " animate(withDuration:delay:options:animations:completion:)",
+    NSView="addSubview(_:) addSubview(_:positioned:relativeTo:) addGestureRecognizer(_:) draw(_:)",
+    UIStackView="addArrangedSubview(_:)",
+    NSStackView="addArrangedSubview(_:)",
+    UIViewController="addChild(_:) present(_:animated:) present(_:animated:completion:)"
+    " dismiss(animated:) dismiss(animated:completion:) show(_:sender:)"
+    " performSegue(withIdentifier:sender:)",
+    NSViewController="addChild(_:) dismiss(_:) performSegue(withIdentifier:sender:)",
+    UINavigationController="pushViewController(_:animated:) popViewController(animated:)"
+    " popToRootViewController(animated:) popToViewController(_:animated:)"
+    " setViewControllers(_:animated:)",
+    UITabBarController="setViewControllers(_:animated:)",
+    UIPageViewController="setViewControllers(_:direction:animated:)"
+    " setViewControllers(_:direction:animated:completion:)",
+    UIResponder="becomeFirstResponder() resignFirstResponder()",
+    UIControl="addTarget(_:action:for:)",
+    UIButton="setTitle(_:for:) setImage(_:for:) setBackgroundImage(_:for:)"
+    " setAttributedTitle(_:for:)",
+    UIScrollView="scrollRectToVisible(_:animated:) setContentOffset(_:animated:)",
+    UITableView="reloadData() reloadSections(_:with:) reloadRows(at:with:)"
+    " selectRow(at:animated:scrollPosition:) deselectRow(at:animated:)"
+    " scrollToRow(at:at:animated:) dequeueReusableCell(withIdentifier:)"
+    " dequeueReusableCell(withIdentifier:for:) register(_:forCellReuseIdentifier:)"
+    " register(_:forHeaderFooterViewReuseIdentifier:)",
+    NSTableView="reloadData()",
+    UICollectionView="reloadData() reloadSections(_:) scrollToItem(at:at:animated:)"
+    " dequeueReusableCell(withReuseIdentifier:for:) register(_:forCellWithReuseIdentifier:)",
+    NSObject="perform(_:) perform(_:with:) perform(_:with:afterDelay:)"
+    " addObserver(_:forKeyPath:options:context:) removeObserver(_:forKeyPath:)",
+    NotificationCenter="addObserver(_:selector:name:object:) removeObserver(_:)"
+    " addObserver(forName:object:queue:using:) removeObserver(_:name:object:) post(_:)"
+    " post(name:object:) post(name:object:userInfo:)",
+    URLSession="data(for:) data(from:) data(for:delegate:) data(from:delegate:) dataTask(with:)"
+    " dataTask(with:completionHandler:)",
+    UserDefaults="object(forKey:) set(_:forKey:)",
+    NSManagedObjectContext="save() fetch(_:) perform(_:) object(with:)",
+    UIImage="draw(at:) draw(in:)",
+    NSImage="draw(in:)",
+    NSAttributedString="draw(at:) draw(in:) draw(with:options:context:)",
+    UIBezierPath="fill() stroke()",
+    NSString="draw(at:withAttributes:) draw(in:withAttributes:)",
+    View="padding() padding(_:) padding(_:_:) frame(width:) frame(height:) frame(width:height:)"
+    " frame(width:height:alignment:) frame(maxWidth:) frame(maxHeight:) frame(maxWidth:maxHeight:)"
+    " frame(minWidth:) frame(maxWidth:alignment:) background(_:) background(_:alignment:)"
+    " background(alignment:content:) background(content:) background(_:in:) overlay(_:)"
+    " overlay(_:alignment:) overlay(alignment:content:) overlay(content:) foregroundColor(_:)"
+    " font(_:) onTapGesture(perform:) onTapGesture(count:perform:) onAppear() onAppear(perform:)"
+    " sheet(isPresented:content:) sheet(isPresented:onDismiss:content:) sheet(item:content:)"
+    " sheet(item:onDismiss:content:) alert(isPresented:content:) alert(item:content:)"
+    " alert(_:isPresented:actions:) alert(_:isPresented:actions:message:)",
 )
+#: The parts of a class of Apple's that hold one of another.
+PARTS: dict[str, dict[str, str]] = {
+    "view": {"UIViewController": "UIView", "NSViewController": "NSView"},
+    "superview": {"UIView": "UIView", "NSView": "NSView"},
+    "window": {"UIView": "UIWindow", "NSView": "NSWindow", "NSWindowController": "NSWindow"},
+    "contentView": {"NSWindow": "NSView", "UITableViewCell": "UIView", "UICollectionViewCell": "UIView"},
+    "navigationController": {"UIViewController": "UINavigationController"},
+    "tabBarController": {"UIViewController": "UITabBarController"},
+    "navigationBar": {"UINavigationController": "UINavigationBar"},
+    "layer": {"UIView": "CALayer", "NSView": "CALayer"},
+}
+
+
+def classes_above(name: str) -> tuple[str, ...]:
+    """The class *name* of Apple's and those it derives from."""
+    found = [name]
+    while (above := ABOVE.get(found[-1])) is not None:
+        found.append(above)
+    return tuple(found)
 
 
 def optional(t: Type) -> Type:

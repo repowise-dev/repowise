@@ -406,7 +406,11 @@ class Chooser:
             return FREE
         if expr[0] == "items" and to[0] == "c":
             # A literal is an array first, whatever else can be written as one.
-            return SAME if to[1] == ARRAY else SAME + 1
+            if to[1] != ARRAY:
+                return SAME + 1
+            first = expr[1][0] if expr[1] else None
+            inside = first is not None and (first[0] == "items" or starts_with_dot(first))
+            return self._place_score(first, stripped(to[2][0])) if inside else SAME
         if not starts_with_dot(expr):
             return FREE
         root, called = expr, False
@@ -558,15 +562,16 @@ def _waits(arg: Given, param: Param) -> int | None:
     return None if ref is not None and ref[0] == "fn" and param.mode != ASYNC else SAME
 
 
-def _is_closure(param: Param) -> bool:
+def _is_closure(param: Param, named_apart: bool) -> bool:
     """Whether *param* may take a closure behind the parentheses: a type that is only
-    named may be an alias of a function."""
+    named may be an alias of a function. *named_apart*: so may ``Other.Name``, which more
+    often is not."""
     ref = param.type
     while ref is not None and ref[0] == "opt":
         ref = ref[1]
     if ref is None or ref[0] == "fn":
         return True
-    return ref[0] == "n" and ref[3] is None and ref[1] not in _NO_CLOSURE
+    return ref[0] == "n" and (named_apart or ref[3] is None) and ref[1] not in _NO_CLOSURE
 
 
 _NO_CLOSURE = frozenset(
@@ -635,13 +640,14 @@ def _next_named(params: Sequence[Param], at: int, label: str | None) -> int | No
 def _place_closures(params: Sequence[Param], at: int, closures: Sequence[Given]) -> list[int] | None:
     """The parameters of the *closures* behind the parentheses: the first one goes to the
     first that takes a closure, the others by their labels."""
-    for first in range(at, len(params)):
-        if _is_closure(params[first]):
-            placed = _place_labelled(params, first, closures[1:])
-            if placed is not None:
-                return placed
-        if not _may_be_left_out(params[first]):
-            return None
+    for named_apart in (False, True):
+        for first in range(at, len(params)):
+            if _is_closure(params[first], named_apart):
+                placed = _place_labelled(params, first, closures[1:])
+                if placed is not None:
+                    return placed
+            if not _may_be_left_out(params[first]):
+                break
     return None
 
 

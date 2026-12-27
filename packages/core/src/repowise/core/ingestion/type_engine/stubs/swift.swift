@@ -554,6 +554,25 @@ extension StringProtocol {
   public func write(toFile path: String, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {}
   public func write(to url: URL, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {}
   public func enumerateLines(invoking body: @escaping (String, inout Bool) -> Void) {}
+  public func appending<T: StringProtocol>(_ aString: T) -> String {}
+  public func appendingFormat<T: StringProtocol>(_ format: T, _ arguments: Any...) -> String {}
+  public func capitalized(with locale: Locale?) -> String {}
+  public func lowercased(with locale: Locale?) -> String {}
+  public func uppercased(with locale: Locale?) -> String {}
+  public var localizedCapitalized: String { get }
+  public var localizedLowercase: String { get }
+  public var localizedUppercase: String { get }
+  public func folding(options: String.CompareOptions = [], locale: Locale?) -> String {}
+  public func applyingTransform(_ transform: StringTransform, reverse: Bool) -> String? {}
+  public func rangeOfCharacter(from aSet: CharacterSet, options mask: String.CompareOptions = [], range aRange: Range<String.Index>? = nil) -> Range<String.Index>? {}
+  public func lineRange<R: RangeExpression>(for aRange: R) -> Range<String.Index> {}
+  public func paragraphRange<R: RangeExpression>(for aRange: R) -> Range<String.Index> {}
+  public func lengthOfBytes(using encoding: String.Encoding) -> Int {}
+  public func localizedCompare<T: StringProtocol>(_ aString: T) -> ComparisonResult {}
+  public func localizedCaseInsensitiveCompare<T: StringProtocol>(_ aString: T) -> ComparisonResult {}
+  public func localizedStandardCompare<T: StringProtocol>(_ string: T) -> ComparisonResult {}
+  public func localizedCaseInsensitiveContains<T: StringProtocol>(_ other: T) -> Bool {}
+  public func localizedStandardContains<T: StringProtocol>(_ string: T) -> Bool {}
 }
 public struct String: StringProtocol, RangeReplaceableCollection, LosslessStringConvertible, Codable {
   public typealias Element = Character

@@ -15,6 +15,7 @@ PROJECT = {
         '  .target(name: "Spare"),\n  .target(name: "Sound"),\n])\n'
     ),
     "Sources/Kit/Kit.swift": "public struct Tool { public init() {} ; public func turn() {} }\n",
+    "Sources/Kit/List.swift": "public struct List { public init(id: Int) {} }\n",
     "Sources/Spare/Spare.swift": "public struct Tool { public init() {} ; public func turn() {} }\n",
     "Sources/Shop/Base.swift": "class Base { func save() {} }\n",
     "Sources/Shop/Other.swift": "class Other { func save() {} }\n",
@@ -29,8 +30,10 @@ PROJECT = {
     "Sources/Shop/Put.swift": (
         "protocol Mark {}\nstruct Dot {}\nfunc put(_ a: Mark) {}\nfunc put(_ a: Any) {}\n"
     ),
+    "Sources/Shop/Keys.swift": "extension EnvironmentValues { var kept: Base { Base() } }\n",
     "Sources/Shop/Use.swift": (
-        "import Kit\nimport Sound\nfunc use(box: Box) {\n    box.made.save()\n    box.take().save()\n"
+        "import Kit\nimport Sound\nstruct Page {\n    @Environment(\\.kept) var kept\n"
+        "    func go() { kept.save(); _ = List { 1 } }\n}\nfunc use(box: Box) {\n    box.made.save()\n    box.take().save()\n"
         "    box.written.save()\n    box.more().save()\n    box.each { $0.save() }\n"
         "    Tool().turn()\n    sum(1)\n    beep()\n    put(Dot())\n}\n"
     ),
@@ -82,6 +85,8 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
         ({**PROJECT, f"{SHOP}New.swift": "extension Child { func save(_ a: Int = 0) {} }\n"}, False),
         ({**PROJECT, f"{SHOP}New.swift": "extension Box { func beep() {} }\nfunc beep() {}\n"}, True),
         ({**PROJECT, f"{SHOP}New.swift": "extension Dot: Mark {}\n"}, True),
+        (_swap(f"{SHOP}Keys.swift", "Base { Base() }", "Other { Other() }"), True),
+        (_swap("Sources/Kit/List.swift", "init(id: Int)", "init(_ made: () -> Int)"), True),
         ({k: v for k, v in PROJECT.items() if k != f"{SHOP}Box+More.swift"}, True),
         (_swap("Package.swift", '"Kit"),', '"Kit", path: "Sources/Spare"),'), True),
         (_swap("Package.swift", '"Sound"', '"Noise"'), True),
@@ -93,7 +98,8 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
     ids=[
         "inferred-property-type", "return-type", "closure-parameter", "alias-target",
         "base-class", "member-made-private", "overload-changed", "extension-added",
-        "nearer-function-added", "protocol-adopted", "extension-removed", "target-moved", "target-renamed",
+        "nearer-function-added", "protocol-adopted", "value-of-a-key-path", "initializer-now-fits",
+        "extension-removed", "target-moved", "target-renamed",
         "header-shows-another", "import-changed",
         "c-function-renamed", "body",
     ],

@@ -12,7 +12,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-from ....parser.flow.swift import INIT, LOCAL, SELF, TWICE, labels_of
+from ....parser.flow.swift import BEHIND, INIT, LOCAL, SELF, TWICE, labels_of
 from ....parser.flow.swift_body import TRAILING
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
@@ -22,7 +22,17 @@ from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
 from .choosing import Chooser, Fit, Given, Overloads
-from .known import ONE_OF_ITSELF, TWICE_NAMED, is_optional, optional, stripped
+from .known import (
+    ABOVE,
+    OF_APPLE,
+    ONE_OF_ITSELF,
+    PARTS,
+    VIEW,
+    classes_above,
+    is_optional,
+    optional,
+    stripped,
+)
 from .names import FAR, names_a_type
 from .program import Program
 from .relations import SwiftRelations, starts_with_dot
@@ -38,6 +48,8 @@ T = TypeVar("T")
 _RUN = frozenset({"function", "case", "constructor"})
 #: The functions of a scope, and the first variable or property.
 _Part = tuple[Sequence[Hit], Hit | None]
+#: What the place of an argument asks for that a function of Apple's takes: a type of theirs.
+OF_THEIRS: Type = ("x", "?", ())
 
 
 class Level(NamedTuple):
@@ -189,7 +201,12 @@ class Caller(Walker):
         return t[1][names.index(name)] if name in names else None
 
     def _given(self, t: Type, name: str) -> Type:
-        """What every ``enum`` with a raw type has without writing it."""
+        """What every ``enum`` with a raw type has without writing it, and a class of Apple's
+        or one derived from it."""
+        if (held := PARTS.get(name)) is not None and t is not None:
+            line = self.index.ancestors(t).chain
+            of = (held[at[1]] for at, _, _ in line if at is not None and at[0] == "x" and at[1] in held)
+            return ("x", found, ()) if (found := next(of, None)) is not None else None
         info = self.index.info(t)
         if info is None or info.kind != "enum" or name != "rawValue":
             return None
@@ -238,6 +255,8 @@ class Caller(Walker):
         """What a free *name* that is no variable is."""
         for t in self._around(env):
             found = self._member(t, name)
+            if found is None and name in PARTS:
+                found = self._given(t, name)
             if found is not None:
                 return found
             if self.members(t, name):
@@ -358,7 +377,7 @@ class Caller(Walker):
             and (t := self.program.extended(owner)) is not None
             and t[0] == "x"
             and not any(map(self._is_own, fit.wanted, fit.scores))
-            and _has_a_twin(fit, args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            and _has_a_twin(fit, t[1], args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
             for fit in best
         )
 
@@ -402,25 +421,37 @@ class Caller(Walker):
             return True, self.settled(self._best(fits, args, wanted), site, args)
         return False, None
 
-    def implied(self, name: str, args: Sequence[Given]) -> Type:
+    def implied(self, name: str, args: Sequence[Given], of_apple: bool) -> Type:
         """The type that ``.name(args)`` makes one of where nobody knows what its place asks
         for: the only one of the repo's code with such a static function. None where a case
-        or the library may be meant."""
+        or the library may be meant. *of_apple*: the place is one of Apple's, which asks for
+        a type of theirs."""
         found: set[Type] = set()
+        cases: list[Type] = []
         for owner in self.index.declaring(name):
             t = self.program.itself(owner)
             for member in self.index.own(owner, name):
+                if self.chooser.placed(member, args) is None or not self.is_visible(member):
+                    continue
                 if member.decl.kind == "case":
-                    return None
-                gives = stripped(self.program.returned(member))
-                if (
+                    cases.append(t)
+                elif (
                     "static" in member.decl.mods
-                    and gives in (t, ("v", owner.key, "Self"))
-                    and self.is_visible(member)
-                    and self.chooser.placed(member, args) is not None
+                    and stripped(self.program.returned(member)) in (t, ("v", owner.key, "Self"))
+                    and (not of_apple or (t is not None and t[0] == "x"))
                 ):
                     found.add(t)
-        return found.pop() if len(found) == 1 and name not in self._library_statics() else None
+        if len(found) != 1 or name in self._library_statics():
+            return None
+        t = found.pop()
+        return t if all(self._stands_for(case, t) for case in cases) else None
+
+    def _stands_for(self, case: Type, t: Type) -> bool:
+        """Whether the ``enum`` *case* is one of the protocol whose static function *t* has:
+        its case of that name is the function."""
+        protocol = self.program.protocol_of(t[1]) if t is not None and t[0] == "v" else None
+        line = self.index.ancestors(case).chain
+        return protocol is not None and any(info is protocol for _, info, _ in line)
 
     def _library_statics(self) -> frozenset[str]:
         def compute() -> frozenset[str]:
@@ -434,31 +465,21 @@ class Caller(Walker):
 
         return self.index.answer(("sw library statics",), compute, frozenset())
 
-    def of_protocol_around(self, name: str, env: Env) -> list[Hit]:
-        """The functions *name* the repo gives an outside protocol, if it gives them to
-        nothing else and the ``struct`` around the call is one: ``x.styled()`` in a view,
-        where nobody has read what the views of the library are."""
-        targets = {
-            self.program.extended(owner) if owner.kind == "impl" else None
-            for owner in self.index.declaring(name)
-        }
-        protocol = targets.pop() if len(targets) == 1 else None
-        if protocol is None or protocol[0] != "x":
-            return []
-        for around in self._around(env):
-            info = self.index.info(around)
-            if info is None or info.kind not in ("struct", "enum"):
-                continue
-            if any(t == protocol for t, _, _ in self.index.ancestors(around).chain):
-                held = (m for o in self.index.declaring(name) for m in self.index.own(o, name))
-                return self._seen(Hit(m, {}, 0) for m in held)
-        return []
+    def is_view(self, t: Type) -> bool:
+        """Whether a *t* is known to be a view of SwiftUI."""
+        if t is None or t[0] not in ("c", "v", "x", "i"):
+            return False
+        return t == VIEW or any(at == VIEW for at, _, _ in self.index.ancestors(t).chain)
+
+    def is_of_apple(self, t: Type) -> bool:
+        """Whether *t* is a type of Apple's frameworks that is known by its name."""
+        return t is not None and t[0] == "x" and (t[1] in ABOVE or t == VIEW)
 
     def _misfit(
         self, name: str, misfits: list[Hit], site: int | None, args: list[Given], on: Type
     ) -> Type:
         """Answers a call that no function of the *name* takes."""
-        self.settle(args)
+        self.settle(args, [OF_THEIRS] * len(args) if self.is_of_apple(on) else ())
         own = [h for h in misfits if not h.member.library]
         near = [h for h in own if self.chooser.placed(h.member, args) is not None]
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
@@ -540,6 +561,11 @@ class Caller(Walker):
         hits = self.of_kind(self._generic(t, info), INIT, "constructor")
         fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
         best = self._best(fits, args) if fits else []
+        if hits and not best and info is not None and info.name in ABOVE and self._is_theirs(info):
+            # ``List { }`` of SwiftUI, and no ``List(id:)`` of another module of the repo.
+            self.answer(site, OUTSIDE)
+            self.settle(args)
+            return ("x", info.name, ())
         made = [fit.member for fit in best] or [h.member for h in hits]
         if best and self._may_be_outside(best, args):
             self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
@@ -552,6 +578,9 @@ class Caller(Walker):
         if gives is None or stripped(gives) is None or stripped(gives)[1:2] != t[1:2]:
             gives = optional(t) if is_optional(gives) else t
         return gives
+
+    def _is_theirs(self, info: TypeInfo) -> bool:
+        return not info.library and not self.program.names.hides_library(self.path, info)
 
     def _generic(self, t: Any, info: TypeInfo | None) -> Type:
         """*t* with its own type parameters where nothing is written for them: what the
@@ -619,19 +648,27 @@ def _undecided(between: tuple[str, ...], on: Type) -> Answer:
     return Answer(unknown=reason, candidates=between)
 
 
-def _has_a_twin(fit: Fit, args: Sequence[Given], unread: bool) -> bool:
-    """Whether the type of *fit* is known, or likely, to have one that takes *args*."""
+def _has_a_twin(fit: Fit, of: str, args: Sequence[Given], unread: bool) -> bool:
+    """Whether the outside type *of* is known, or likely, to have one like the function *fit*
+    of an extension that takes *args*."""
     decl = fit.member.decl
-    listed = [a.label for a in args if a.mode != TRAILING]
-    mark = TWICE + labels_of(listed)
-    if unread or fit.unfilled:
-        behind = len(listed) < len(args)
-        if any(m.startswith(mark) if behind else m == mark for m in decl.mods):
-            return True
+    labels = labels_of(a.label for a in args if a.mode != TRAILING)
+
+    def takes(other: str) -> bool:
+        # The labels of closures behind the parentheses are not written.
+        return other.startswith(labels) and other.count(":") + other.count(BEHIND) == len(args)
+
+    if (unread or fit.unfilled) and any(
+        takes(m.removeprefix(TWICE)) for m in decl.mods if m.startswith(TWICE)
+    ):
+        return True
     if not fit.unfilled:
         return False
-    # Every type may have an initializer without arguments, and one that takes what is unread.
-    return decl.name in TWICE_NAMED or (decl.name == INIT and (fit.maybe or not fit.scores))
+    if decl.name == INIT:
+        # Every type may have one without arguments, and one without labels for what is unread.
+        return not args or (fit.maybe and not labels.replace("_:", ""))
+    above = classes_above(of)
+    return any(owner in above and takes(other) for owner, other in OF_APPLE.get(decl.name, ()))
 
 
 def _is_static(hit: Hit) -> bool:

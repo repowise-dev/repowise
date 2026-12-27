@@ -130,8 +130,8 @@ def _renamed(symbol: Symbol) -> str | None:
 
 def _swift_names(symbol: Symbol, name: str) -> list[str]:
     """What Swift may call the method *name* of Objective-C: it takes ``SimperiumKey`` of
-    ``noteWithSimperiumKey:`` as a label, and leaves the ``Manager`` out of a
-    ``sharedManager`` that gives an ``SPManager``."""
+    ``noteWithSimperiumKey:`` as a label, and leaves the ``Manager`` out of the
+    ``sharedManager`` of an ``SPManager`` that gives one."""
     if (given_name := _renamed(symbol)) is not None:
         return [given_name]
     if symbol.language != "objectivec" or symbol.kind != "method":
@@ -141,7 +141,9 @@ def _swift_names(symbol: Symbol, name: str) -> list[str]:
         at = max((i for i, w in enumerate(words) if w.lower() in _PREPOSITIONS), default=0)
         return [name, "".join(words[:at])] if at else [name]
     given, _ = _result(symbol)
-    of_type = _WORDS.findall(given[1]) if given is not None and given[0] == "n" else []
+    around = (symbol.parent_name or "").partition("(")[0].strip()
+    gives_one = given == SELF or (given is not None and given[1] == around)
+    of_type = _WORDS.findall(around) if gives_one else []
     same = 0
     while same < min(len(words) - 1, len(of_type)) and words[-1 - same] == of_type[-1 - same]:
         same += 1
