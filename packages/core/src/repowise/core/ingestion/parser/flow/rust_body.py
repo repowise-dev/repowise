@@ -174,11 +174,9 @@ class BodyReader(SyntaxReader):
             return None
         pattern = binding.child_by_field_name("pattern")
         value = binding.child_by_field_name("value")
-        if value is None or value.type != "scoped_identifier" or pattern is None:
+        if pattern is None or self.text(pattern) != self.text(function):
             return None
-        if pattern.type != "identifier" or self.text(pattern) != self.text(function):
-            return None
-        return self.path(value)
+        return self.path(value) if value is not None and value.type == "scoped_identifier" else None
 
     def _call_expression(self, node: Any) -> Expr:
         function = node.child_by_field_name("function")

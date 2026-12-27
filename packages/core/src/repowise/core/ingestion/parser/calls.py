@@ -462,6 +462,17 @@ class _Scopes(NamedTuple):
         return self.innermost[line] if line < len(self.innermost) else None
 
 
+def _method_value_names(
+    language: str, site: Node, names: tuple[str, str | None], src: str
+) -> tuple[str, str | None]:
+    if language != "go" or names[1] is not None:
+        return names
+    function = site.child_by_field_name("function")
+    if function is None or function.type != "identifier":
+        return names
+    return _adjacent_method(site, names[0], src) or names
+
+
 def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
     """Follow a local method value only into the immediately following call.
 
@@ -480,7 +491,10 @@ def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
     right = declaration.child_by_field_name("right")
     if node_text(left, src) != name or right is None or right.named_child_count != 1:
         return None
-    selector = right.named_children[0]
+    return _selector_names(right.named_children[0], name, src)
+
+
+def _selector_names(selector: Node, name: str, src: str) -> tuple[str, str] | None:
     if selector.type != "selector_expression":
         return None
     owner = selector.child_by_field_name("operand")
@@ -511,13 +525,7 @@ def _call_from_match(
     )
     if names is None:
         return None
-    target_name, receiver_name = names
-    if receiver_name is None and language == "go":
-        function = site_node.child_by_field_name("function")
-        if function is not None and function.type == "identifier":
-            names = _adjacent_method(site_node, target_name, src)
-            if names is not None:
-                target_name, receiver_name = names
+    target_name, receiver_name = _method_value_names(language, site_node, names, src)
     # F#: a dotted static path (``Path.Combine(a, b)``) is one identifier node,
     # so it splits on the text, after the builtin check above.
     if language == "fsharp" and receiver_name is None and "." in target_name:
