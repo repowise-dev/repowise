@@ -16,6 +16,7 @@ from repowise.core.analysis.changed_lines import (
     change_set,
     changed_lines,
     diff_since,
+    parse_unified_diff,
     split_commit_patches,
 )
 
@@ -539,3 +540,10 @@ def _commit_all(repo, files: dict[str, str]) -> None:
         (repo / name).write_text(body, encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.email=t@t.co", "-c", "user.name=t", "commit", "-qm", "c")
+
+
+def test_a_unicode_line_separator_in_a_name_or_a_line_ends_no_line() -> None:
+    diff = "--- a/x\u2028y.py\n+++ b/x\u2028y.py\n@@ -1 +1 @@\n-a\n+b\fc\n"
+    parsed = parse_unified_diff(diff)
+    assert list(parsed) == ["x\u2028y.py"]
+    assert (parsed["x\u2028y.py"].removed, parsed["x\u2028y.py"].added) == (["a"], ["b\fc"])

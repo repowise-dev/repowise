@@ -8,6 +8,19 @@ from ..lang_helpers import swift
 from .helpers import node_text
 
 
+def _type_parameter_decl(def_node: Node, src: str) -> str:
+    """PEP 695 type parameters of a Python ``def`` or ``class``, brackets included.
+
+    The Python grammar keeps ``type_parameter`` as an unfielded child between the
+    name and the parameter list, so a signature built from the name alone drops
+    the type variables the body then uses.
+    """
+    for child in def_node.children:
+        if child.type == "type_parameter":
+            return node_text(child, src)
+    return ""
+
+
 def build_signature(
     node_type: str,
     name: str,
@@ -20,9 +33,9 @@ def build_signature(
     """Build a human-readable signature string."""
 
     # Helper: try multiple field names for "return type", fall back gracefully.
-    def _ret(fields: tuple[str, ...]) -> str:
+    def _ret(fields: tuple[str, ...], node: Node | None = None) -> str:
         for f in fields:
-            n = def_node.child_by_field_name(f)
+            n = (node or def_node).child_by_field_name(f)
             if n is not None:
                 text = node_text(n, src)
                 # TypeScript/JavaScript's return_type is a type_annotation
@@ -50,7 +63,8 @@ def build_signature(
             return f"{name}{params_text}{_ret(('type',))}"
         # Detect async via child "async" keyword (tree-sitter-python >= 0.23)
         prefix = "async " if any(c.type == "async" for c in def_node.children) else ""
-        return f"{prefix}def {name}{params_text}{_ret(('return_type',))}"
+        type_parameters = _type_parameter_decl(def_node, src)
+        return f"{prefix}def {name}{type_parameters}{params_text}{_ret(('return_type',))}"
     if node_type in ("function_item", "function_signature_item"):
         # Rust: return_type field. A bodiless ``function_signature_item`` carries
         # the same ``name`` / ``parameters`` / ``return_type`` fields, so it
@@ -82,7 +96,7 @@ def build_signature(
             returns += node_text(child, src)
         return f"{name} -> {returns}" if returns else name
     if node_type in ("class_definition", "class_declaration", "abstract_class_declaration"):
-        base = f"class {name}"
+        base = f"class {name}{_type_parameter_decl(def_node, src)}"
         if params_text:
             base += params_text
         return base
@@ -131,10 +145,11 @@ def build_signature(
         ):
             # Java/C#: the declared type is the return type; there is no method keyword.
             return f"{name}{params_text}{_ret(declared_type_fields)}"
-        # Go method: include receiver text and result type.
+        # Go method: include receiver text and result type. A PHP method lands
+        # here too and names its declared type ``return_type``.
         recv_text = node_text(recv_node, src) if recv_node else ""
         recv_prefix = f"{recv_text} " if recv_text else ""
-        return f"func {recv_prefix}{name}{params_text}{_ret(('result',))}"
+        return f"func {recv_prefix}{name}{params_text}{_ret(('result', 'return_type'))}"
     if node_type in ("struct_item", "struct_specifier"):
         return f"struct {name}"
     if node_type in ("enum_item", "enum_specifier"):
@@ -155,14 +170,18 @@ def build_signature(
         if len(first_line) > 160:
             first_line = first_line[:157] + "..."
         return first_line
-    if node_type in ("lexical_declaration", "assignment_expression"):
-        # Arrow function assigned to const/let, or a function assigned to a
-        # property (``obj.f = (a) => ...``).
+    if node_type in ("lexical_declaration", "assignment_expression", "public_field_definition"):
+        # Arrow function assigned to const/let, a function assigned to a
+        # property (``obj.f = (a) => ...``), or a TS class field holding one.
         # params_text is either "(a, b)" (formal_parameters) or a bare
         # identifier "x" (unparenthesized single-param arrow: x => ...).
+        from ..parser_helpers import _bound_function_value  # parser_helpers imports this package
+
         if params_text and not params_text.startswith("("):
-            return f"{name}({params_text})"
-        return f"{name}{params_text}"
+            params_text = f"({params_text})"
+        # The return type is on the function value, not on the binding.
+        value = _bound_function_value(def_node, name, src)
+        return f"{name}{params_text}{_ret(('return_type',), value) if value else ''}"
     # Fallback
     return f"{name}{params_text}"
 

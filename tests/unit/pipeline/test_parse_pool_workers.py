@@ -143,15 +143,22 @@ class TestBothCallSitesAreBounded:
         assert "_parse_stage(" in src, f"{func} must parse via the shared stage"
         assert "os.cpu_count()" not in src, f"{func} must not size its pool from the host core count"
 
-    async def test_the_bound_reaches_the_real_executor(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("bytes_per_worker,expected", [(None, 1), (1, 8)])
+    async def test_the_bound_reaches_the_real_executor(
+        self, tmp_path, monkeypatch, bytes_per_worker, expected
+    ):
         """Record what ``ProcessPoolExecutor`` is really constructed with.
 
         The source-text assertions above cannot catch a regression spelled a
         different way; this pins the argument itself on a real ingestion run.
+        Twelve tiny files repay one worker, and the cap holds for larger work.
         """
         monkeypatch.delenv(ing._PARSE_WORKERS_ENV, raising=False)
         monkeypatch.setattr(ing.os, "cpu_count", lambda: 64)
         monkeypatch.setattr(ing.os, "process_cpu_count", lambda: 64, raising=False)
+
+        if bytes_per_worker is not None:
+            monkeypatch.setattr(ing, "_BYTES_PER_PARSE_WORKER", bytes_per_worker)
 
         for i in range(12):
             (tmp_path / f"mod_{i}.py").write_text(f"def f_{i}(x):\n    return x + {i}\n")
@@ -179,7 +186,7 @@ class TestBothCallSitesAreBounded:
 
         assert parsed, "ingestion parsed nothing, so the run proves nothing"
         assert seen, "no process pool was constructed, so the bound was never exercised"
-        assert seen == [8], f"expected the capped count to reach the executor, got {seen}"
+        assert seen == [expected], f"expected {expected} to reach the executor, got {seen}"
 
 
 class TestWorkerImportWeight:

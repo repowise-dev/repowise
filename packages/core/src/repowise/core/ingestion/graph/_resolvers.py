@@ -180,8 +180,10 @@ class ResolveMixin:
         statement, so cohesive packages otherwise produce zero edges
         between sibling files. Conservative text-level scan against the
         JVM workspace index (already built — cached on *ctx* — by the
-        import resolution phase).
+        import resolution phase). Imports that only a comment uses are
+        hinted first, off the same texts.
         """
+        from ..languages.jvm_comment_imports import mark_comment_only_imports
         from ..languages.jvm_same_package import (
             collect_jvm_source_texts,
             resolve_jvm_same_package_refs,
@@ -203,6 +205,7 @@ class ResolveMixin:
             texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
             if scope is not None:
                 texts = {path: text for path, text in texts.items() if path in scope}
+            mark_comment_only_imports(self._graph, self._parsed_files, texts)
             added = resolve_jvm_same_package_refs(
                 self._graph, jvm_index, texts, build_units=self.build_units
             )

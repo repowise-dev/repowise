@@ -296,6 +296,8 @@ export type {
   BreakingChangeSeverity,
   ConformanceRule,
   ConformanceViolation,
+  EmptyRuleMatcher,
+  RenamedRuleMatcher,
   DependencyCycle,
   ConformanceReport,
   DsmCell,

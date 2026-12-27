@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ...persistence.vector_store import embed_item
+from ...persistence.vector_store import EmbedOutcome, embed_item, embed_pages
 from ...pipeline.phase_timing import timed
 from ..context_assembler import FilePageContext
 from ..mermaid_safety import sanitize_pages
@@ -244,7 +244,6 @@ class _GenerationRun:
         self.sel_api_paths: set[str] = set()
         self.sel_infra_paths: set[str] = set()
         self.sel_module_groups: list[Any] = []
-        self.sel_scc_groups: list[Any] = []
         self._flow_plans: list[Any] | None = None
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
@@ -421,7 +420,6 @@ class _GenerationRun:
                     betweenness=self.betweenness,
                     community=self.community,
                     community_info=community_info_map,
-                    sccs=list(self.sccs),
                     git_meta_map=self.git_meta_map,
                     config=self.config,
                     kg_file_scores=kg_scores or None,
@@ -441,7 +439,6 @@ class _GenerationRun:
         self.sel_api_paths = set(selection.api_contract_paths)
         self.sel_infra_paths = set(selection.infra_paths)
         self.sel_module_groups = list(selection.module_groups)
-        self.sel_scc_groups = list(selection.scc_groups)
 
         # One model call names every concept group. It runs here, after the
         # partition exists and before any page id is computed, because naming
@@ -623,7 +620,6 @@ class _GenerationRun:
             counts["api_contract"]
             + counts["symbol_spotlight"]
             + counts["file_page"]
-            + counts["scc_page"]
             + counts["module_page"]
             + int(self.selection.emit_repo_overview)
             + counts["infra_page"]
@@ -870,28 +866,8 @@ class _GenerationRun:
                     if self.on_embed is not None:
                         self.on_embed(len(embed_items), False)
                     with timed(self.timings, "generation.embed"):
-                        try:
-                            await self.vector_store.embed_batch(embed_items)
-                            if self.on_embed is not None:
-                                self.on_embed(len(embed_items), True)
-                        except Exception as e:
-                            self.gen.embed_failed_pages += len(embed_items)
-                            self.gen.embed_error_type = (
-                                getattr(self.gen, "embed_error_type", None) or type(e).__name__
-                            )
-                            log.warning(
-                                "rag.embed_batch_failed",
-                                level=level,
-                                count=len(embed_items),
-                                error=str(e),
-                                hint="semantic search will miss these pages; run `repowise reindex` to repair",
-                            )
-                            if self.on_warning is not None:
-                                self.on_warning(
-                                    f"Embedding failed for {len(embed_items)} page(s) "
-                                    f"({type(e).__name__}: {e}) — semantic search will "
-                                    "miss them; run `repowise reindex` to repair."
-                                )
+                        outcome = await embed_pages(self.vector_store, embed_items)
+                    _note_embedded(self, outcome, level)
                 pages = [r for r in results if isinstance(r, GeneratedPage)]
                 with timed(self.timings, "generation.checkpoint"):
                     if self.job_system is not None and self.job_id is not None:
@@ -988,11 +964,6 @@ class _GenerationRun:
 
         # Reads manifests over the checkout: not on the loop a server answers from.
         await asyncio.to_thread(getattr, self, "external_systems")
-
-        # Level 3 (scc_page).
-        with timed(self.timings, "generation.llm.build.level3"):
-            level3 = _levels.build_level3_coros(self)
-        all_pages.extend(await self.run_level(level3, 3))
 
         # Level 4 (module_page), in waves: a map page reads how the pages of
         # its parts open, so the parts are written first.
@@ -1162,7 +1133,12 @@ class _GenerationRun:
                         all_pages,
                         import_edges=self._file_import_edges(),
                         git_meta_map=self.git_meta_map,
-                        module_groups=self.sel_module_groups,
+                        # Groups made from the changed files alone are not the modules.
+                        module_groups=(
+                            None
+                            if getattr(self.config, "file_pages_only", False)
+                            else self.sel_module_groups
+                        ),
                         pagerank=self.pagerank,
                         # On incremental updates only the affected pages are in
                         # all_pages; the persisted ids keep resolution repo-wide.
@@ -1205,7 +1181,7 @@ class _GenerationRun:
 # How each structurally-keyed type derives its identity. Member-keyed types
 # hash the files they cover; a layer is identified by its curated id, which is
 # minted once and does not move.
-_MEMBER_KEYED_PREFIX = {"module_page": "module", "scc_page": "scc"}
+_MEMBER_KEYED_PREFIX = {"module_page": "module"}
 
 
 def _stamp_structural_keys(pages: list[GeneratedPage]) -> None:
@@ -1294,6 +1270,22 @@ def _compute_kg_file_scores(kg_ctx: Any) -> dict[str, float]:
                     if bonus > scores.get(fp, 0.0):
                         scores[fp] = bonus
     return scores
+
+
+def _note_embedded(run: Any, outcome: EmbedOutcome, level: int) -> None:
+    """Count and report the pages of one level that got no vector."""
+    if run.on_embed is not None and outcome.embedded:
+        run.on_embed(outcome.embedded, True)
+    gen = run.gen
+    if outcome.refused_ids:
+        gen.embed_refused_pages = getattr(gen, "embed_refused_pages", 0) + len(outcome.refused_ids)
+    if outcome.failed:
+        gen.embed_failed_pages += len(outcome.failed)
+        gen.embed_error_type = getattr(gen, "embed_error_type", None) or outcome.error_type
+    for message in outcome.warnings():
+        log.warning("rag.pages_not_embedded", level=level, error=message)
+        if run.on_warning is not None:
+            run.on_warning(message)
 
 
 async def _new_vectors_only(run: Any, items: list, pages: list) -> list:

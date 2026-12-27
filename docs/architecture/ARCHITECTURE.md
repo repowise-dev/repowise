@@ -266,8 +266,8 @@ The graph is used for:
   pages that reference its symbols and mark them as stale
 - **PageRank**: runs on `file_subgraph()` (file + package nodes only) to identify
   the most central files, which get richer generation prompts
-- **SCC detection**: static import cycle clusters require a special generation
-  strategy (see [Section 5.3](#53-dependency-graph-construction))
+- **SCC detection**: finds static import cycles for the Repo report and the
+  Break Cycle plans
 - **Co-change edges**: temporal coupling from git history. Files that frequently
   change together (but may have no import relationship) get `co_changes` edges.
   These participate in change propagation and are shown in the graph visualization
@@ -548,20 +548,12 @@ After graph construction, the builder computes:
   Used to decide generation priority. Spotlight pages rank each symbol by its
   own production callers instead (`selection/scoring.py::score_symbol`).
 - **Strongly Connected Components (SCCs)**: groups of files with static import cycles.
-  Logged as warnings. Require special generation handling (see below).
+  Counted on the repo overview; see
+  [graph algorithms](graph-algorithms.md) for the rules.
 - **Betweenness centrality**: identifies "bridge" symbols whose removal would
   disconnect the graph. These are the most critical to document well.
 - **Community detection (Leiden when the `graph-extra` extra is installed, Louvain otherwise)**: discovers logical modules even when the
   directory structure doesn't reflect them. These communities become module pages.
-
-**Static import cycle handling:**
-
-Files in an SCC cannot be generated in strict bottom-up order because each one
-depends on the others. Strategy:
-1. Generate each SCC member with reduced context (own source + signatures of
-   cycle partners only, no full docs)
-2. Generate a dedicated `SCC` wiki page explaining the cycle and how to navigate it
-3. In a second pass, upgrade each member's page with cross-references to the others
 
 **Graph scalability:**
 
@@ -636,10 +628,6 @@ Level 1: Symbol spotlight pages (most-called public symbols, at most 8 per file)
 Level 2: File pages
          → uses: source + symbol docs + import summaries (from RAG)
          → parallelizable within this level
-         → SCC members generate with stubs, upgraded in second pass
-
-Level 3: SCC pages
-         → must wait for all member files to complete Level 2
 
 Level 4: Module/package pages
          → uses: all file pages within the module
@@ -740,7 +728,9 @@ haven't actually changed in a meaningful way.
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
 and `HEAD`. A directory with no commit diffs content fingerprints against
-`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`).
+When git no longer has `last_sync_commit`, every file counts as changed and the
+index is rebuilt with no model or embedding call (`update_cmd/lost_base.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
@@ -1334,7 +1324,6 @@ JobSystem
        │                        → Graph (node.page_id linked)
        │
        ├── Level 2: file pages (parallel, RAG pool growing with each completed page)
-       ├── Level 3: SCC pages
        ├── Level 4: module pages
        ├── Level 5: cross-package pages (monorepos)
        ├── Level 6: repo overview + architecture diagram

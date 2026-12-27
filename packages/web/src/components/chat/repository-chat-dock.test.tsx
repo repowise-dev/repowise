@@ -31,6 +31,10 @@ describe("RepositoryChatDock", () => {
     expect(hidesRepositoryDockPill("architecture", "files")).toBe(true);
   });
 
+  it("hides the pill on the Overview, which has its own ask box", () => {
+    expect(hidesRepositoryDockPill("overview")).toBe(true);
+  });
+
   it("keeps the pill everywhere else", () => {
     // Architecture's table tabs and the tree outline mount no canvas, and
     // other pages, the Knowledge Graph included, own no bottom-right controls.

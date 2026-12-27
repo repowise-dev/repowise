@@ -331,7 +331,7 @@ Sent on `command_run` when a failure ends the run.
 | `store_open_failed` | The index store could not be created or opened. |
 | `db_url_unreachable` | The database REPOWISE_DB_URL names is unreachable. |
 | `workspace_default_failed` | The workspace's default repo store could not open. |
-| `missing_dependency` | A module the command needs is missing from the install. |
+| `missing_dependency` | A module the command needs is missing from the install, or a PYTHONPATH folder hides it. |
 | `home_folder` | The path is the home folder, which cannot hold an index. |
 | `invalid_path` | The path given does not exist or is not a folder. |
 | `no_source_files` | The folder has no source files to index. |
@@ -347,7 +347,6 @@ Sent on `command_run` when a failure ends the run.
 | `embedder_unavailable` | The embedder named could not start (key or package missing). |
 | `embedder_failed` | The embedder failed on consecutive batches, so the run stopped. |
 | `embed_failed` | Embedding failed for every item, so nothing was stored. |
-| `embedder_cannot_refresh` | The index needs an embedder to refresh and this run has none. |
 | `mock_would_replace_store` | Test vectors would replace a store a real embedder built. |
 | `no_real_embedder` | The step needs a real embedder, not the mock. |
 | `no_vector_store` | The step needs a vector store and there is none. |
@@ -372,7 +371,7 @@ Sent on `command_run` when a failure ends the run.
 | `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
-| `all_pages_failed` | Every page generate planned failed, so none was written. |
+| `all_pages_failed` | Every page the model was asked for failed, so none was written. |
 | `source_not_configured` | The source named by --source lacks a setting it needs. |
 | `source_refused` | The source's far side refused a value its settings hold. |
 | `source_unavailable` | The source's far side could not be reached. |

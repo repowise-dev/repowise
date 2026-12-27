@@ -331,7 +331,7 @@ class _Files:
         out = []
         deps = dependents if dependents is not None else self.dependents(path)
         if deps:
-            label = "files that import its file" if function else "files that import it"
+            label = "files that use its file" if function else "files that use it"
             out.append(FixFact(label, str(deps)))
         commits = self.commits(path)
         if commits:
@@ -497,7 +497,7 @@ def _reach_facts(deps: int | None, central: bool, credited: int | None) -> list[
     share = f", {credited} counted for its share of the file" if credited != deps else ""
     return [
         FixRankFact(
-            "files that import it", f"{deps or 0}{' (top fifth)' if central else ''}{share}"
+            "files that use it", f"{deps or 0}{' (top fifth)' if central else ''}{share}"
         ),
     ]
 

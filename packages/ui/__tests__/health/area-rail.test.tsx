@@ -13,6 +13,7 @@ import { OVERLAY_SPECS, lensAvailable, resolveLens } from "../../src/health/map/
 import { NEUTRAL_FILL, QUIET_FILL } from "../../src/health/map/lens.js";
 import { areaFills } from "../../src/health/map/fills.js";
 import { buildAreaAiPrompt } from "../../src/health/ai-prompts/area-prompt.js";
+import { AreaRail } from "../../src/health/area-rail/area-rail.js";
 import { AreaCard } from "../../src/health/area-rail/area-card.js";
 import { DEFAULT_AREA_RAIL_LABELS } from "../../src/health/area-rail/labels.js";
 import { NODE_RAMP_STOP, healthBandMapFill } from "../../src/health/tokens.js";
@@ -240,5 +241,37 @@ describe("the area card", () => {
     fireEvent.click(getByRole("link", { name: "Findings here" }));
     expect(onNavigate).toHaveBeenCalledWith("/f?area=app");
     expect(queryByRole("link", { name: "Contributors here" })).not.toBeInTheDocument();
+  });
+});
+
+describe("an area that did not load", () => {
+  const HINT = DEFAULT_AREA_RAIL_LABELS.heldOutHint;
+  const rail = (key: string, error: unknown) =>
+    render(
+      <AreaRail
+        cacheKey={key}
+        getAreaDetail={() => Promise.reject(error)}
+        area="lib"
+        index={index}
+        nameOf={(p) => p}
+        labels={DEFAULT_AREA_RAIL_LABELS}
+        selectedFile={null}
+        fileDetail={null}
+        onClearFile={vi.fn()}
+        onSelectArea={vi.fn()}
+        onSelectFile={vi.fn()}
+        errorHint={HINT}
+      />,
+    );
+
+  it("says the map may leave its files out only when the server has no such area", async () => {
+    const { findByText } = rail("missing", Object.assign(new Error("API error 404: no such area"), { status: 404 }));
+    expect(await findByText(HINT)).toBeInTheDocument();
+  });
+
+  it("says what failed for any other error", async () => {
+    const { findByText, queryByText } = rail("down", new Error("Failed to fetch"));
+    expect(await findByText(/Could not reach the server/)).toBeInTheDocument();
+    expect(queryByText(HINT)).not.toBeInTheDocument();
   });
 });

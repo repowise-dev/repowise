@@ -8,10 +8,12 @@ reverse walk order: a completion-ordered collection fails here.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
 
+from repowise.core import file_threads
 from repowise.core.ingestion import FileTraverser
 from repowise.core.pipeline import parse_pool
 from repowise.core.pipeline.phases import ingestion as ing
@@ -108,3 +110,25 @@ async def test_both_entry_points_use_the_shared_stages(repo, monkeypatch, single
     # Same files, same order, same bytes from either entry point.
     assert [p.file_info.path for p in full[0]] == [p.file_info.path for p in resume[0]]
     assert full[3] == resume[3]
+
+
+async def test_a_cancelled_walk_stops_its_thread(repo, monkeypatch):
+    seen: list[str] = []
+
+    def slow(self, path):
+        seen.append(path.name)
+        time.sleep(0.05)
+
+    monkeypatch.setattr(file_threads, "_BATCH", 1)
+    monkeypatch.setattr(file_threads, "_WAIT_S", 60)
+    monkeypatch.setattr(FileTraverser, "_build_file_info", slow)
+    walk = asyncio.create_task(ing._build_file_infos(FileTraverser(repo), None))
+    while not seen:
+        await asyncio.sleep(0.01)
+    walk.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await walk
+    await asyncio.sleep(0.15)
+    at_rest = len(seen)
+    await asyncio.sleep(0.15)
+    assert len(seen) == at_rest < _FILES

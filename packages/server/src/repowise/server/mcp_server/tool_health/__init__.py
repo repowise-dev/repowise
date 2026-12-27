@@ -1,6 +1,6 @@
 """MCP tool: get_health — code-health markers and per-file scores.
 
-``tool.py`` holds the registered tool; the sibling modules hold the pieces it
+``tool.py`` answers the tool ``_declared`` lists; the siblings hold the pieces it
 composes. The private names below are re-exported because other tools and the
 tests import them from ``tool_health`` directly.
 """

@@ -315,11 +315,8 @@ def test_unreadable_git_history_leaves_the_change_for_the_next_update(
         finally:
             release_update_lock(repo)
 
-    async def unreadable(*args):
-        return None
-
     with monkeypatch.context() as broken:
-        broken.setattr(deterministic, "_load_git_meta", unreadable)
+        broken.setattr(deterministic, "with_stored_git_meta", lambda *args, **kwargs: None)
         failed = update(*flags)
     assert failed.exit_code != 0
     state = load_state(repo)
@@ -554,7 +551,7 @@ def test_the_update_command_reports_template_changes_to_the_planner(tmp_path, mo
         repo_path=tmp_path, parsed_files=[], source_map={}, graph_builder=None,
         repo_structure=None, render_git_meta={}, affected=SimpleNamespace(regenerate=[]),
         cfg={}, degraded=[], dead_code_report=None, file_diffs=[],
-        renderer_changed=True, wiki_rebuild=False,
+        renderer_changed=True, wiki_rebuild=False, kg_data=None,
         config=SimpleNamespace(generation_changed=False),
     )
     out = command._TemplatePages(docs_mode="deterministic")

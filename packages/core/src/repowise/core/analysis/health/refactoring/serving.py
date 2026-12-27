@@ -315,8 +315,9 @@ def _gated_lead(lead: Any, include_unverified: bool) -> bool:
 def summary_payload(row: Any | None, *, include_unverified: bool = False) -> dict[str, Any]:
     """The Level-1 rollup from the stored summary row.
 
-    A lead on a gated language is not named (``lead`` is ``None``); the stored
-    totals still count every opportunity.
+    A lead on a gated language is not named (``lead`` is ``None``). The totals
+    here count every opportunity; ``served_refactoring_rollup`` recounts them
+    over what the lists serve.
     """
     if row is None:
         return dict(UNAVAILABLE)
@@ -329,14 +330,19 @@ def summary_payload(row: Any | None, *, include_unverified: bool = False) -> dic
     return payload
 
 
-def directive_from_summary(row: Any | None, *, include_unverified: bool = False) -> dict[str, Any]:
+def directive_from_summary(
+    row: Any | None, *, include_unverified: bool = False, served_total: int | None = None
+) -> dict[str, Any]:
     """The Level-0 lead from the stored summary row: one opportunity, and the
-    exact call that opens it."""
+    exact call that opens it. ``served_total`` is how many open opportunities
+    the lists hold; without it the stored count stands."""
     if row is None:
         return dict(UNAVAILABLE)
     payload = _loads_dict(field(row, "summary_json"))
     lead = payload.get("lead")
-    total = int(payload.get("opportunities_total") or 0)
+    total = (
+        int(payload.get("opportunities_total") or 0) if served_total is None else served_total
+    )
     if _gated_lead(lead, include_unverified):
         # Deliberate shortcut: the finalizer stores one lead, so a gated lead
         # is withheld rather than replaced by the best shown opportunity.
@@ -352,7 +358,7 @@ def directive_from_summary(row: Any | None, *, include_unverified: bool = False)
         }
     if not lead:
         # The finalizer never leads with a test file, so opportunities
-        # without a lead are all in tests.
+        # without a lead are all in tests; none served means none is open.
         return {
             "status": "clear",
             "reason": "only_test_file_opportunities" if total else "no_open_opportunities",

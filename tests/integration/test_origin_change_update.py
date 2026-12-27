@@ -15,15 +15,25 @@ import pytest
 from click.testing import CliRunner
 from sqlalchemy import text
 
+from repowise.cli.commands.update_cmd.workspace import _repo_staleness
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core import code_origin
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
 from repowise.core.pipeline import held_routes
+from repowise.core.pipeline.full_index import index_repo_full
+from repowise.core.pipeline.incremental import rescore
+from repowise.core.repo_config import config_dependency_fingerprints, config_fingerprint
 from repowise.core.workspace import repo_routes, statement_sites
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
-from repowise.core.workspace.update import update_single_repo_index
+from repowise.core.workspace.update import (
+    RepoUpdateResult,
+    update_single_repo_index,
+    update_workspace,
+)
+from repowise.core.workspace.update.workspace_pass import _repo_is_stale
 
 _APP = """\
 from flask import Flask, request
@@ -315,3 +325,90 @@ def test_an_update_drops_the_contracts_of_a_nested_example(repo: Path) -> None:
     assert any(path.startswith("web/samples/") for *_, path in _contracts(repo))
     _run("update", repo)
     assert {path for *_, path in _contracts(repo)} == {"web/app.py"}
+
+
+@pytest.mark.parametrize("how", ["update", "workspace", "index"])
+def test_a_gitattributes_edit_reaches_the_file_it_marks(repo: Path, how: str) -> None:
+    """The file itself has no change, and this process read the rules before the edit."""
+    _run("init", repo)
+    assert _stored(repo)["origins"]["web/app.py"] == "production"
+    assert not code_origin.is_vendored_or_generated_path("web/app.py", repo_root=repo)
+
+    (repo / ".gitattributes").write_text("web/app.py linguist-generated\n", encoding="utf-8")
+    if how == "update":  # not committed yet
+        _run("update", repo)
+    elif how == "index":
+        asyncio.run(index_repo_full(repo))
+    else:
+        _git(repo, "add", ".gitattributes")
+        _git(repo, "commit", "-qm", "mark")
+        assert asyncio.run(update_single_repo_index(repo)).health_rescored
+    assert _stored(repo)["origins"]["web/app.py"] == "generated"
+    assert code_origin.is_vendored_or_generated_path("web/app.py", repo_root=repo)
+
+
+def _update_workspace_of(repo: Path) -> RepoUpdateResult:
+    members = WorkspaceConfig(repos=[RepoEntry(path=repo.name, alias="shop")])
+    (result,) = asyncio.run(update_workspace(repo.parent, members, run_hooks=False))
+    return result
+
+
+def test_a_workspace_scores_a_member_whose_only_change_is_a_mark(repo: Path) -> None:
+    """The mark is not committed, so HEAD and the config say the member is up to date."""
+    _run("init", repo)
+    head = json.loads((repo / ".repowise" / "state.json").read_text("utf-8"))["last_sync_commit"]
+
+    def update() -> RepoUpdateResult:
+        return _update_workspace_of(repo)
+
+    assert update().skipped_reason == "up_to_date"
+    assert not _repo_staleness(repo, head, False).is_stale
+
+    (repo / ".gitattributes").write_text("web/app.py linguist-generated\n", encoding="utf-8")
+    assert _repo_staleness(repo, head, False).is_stale
+    assert update().health_rescored
+    assert _stored(repo)["origins"]["web/app.py"] == "generated"
+    assert update().skipped_reason == "up_to_date"
+    assert not _repo_staleness(repo, head, False).is_stale
+
+
+def test_a_marked_member_without_a_head_is_not_stale(tmp_path: Path) -> None:
+    """Its state is never written, so it would be updated on every pass."""
+    (tmp_path / ".repowise").mkdir()
+    state = {
+        "config_fingerprint": config_fingerprint(tmp_path),
+        "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
+    }
+    (tmp_path / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert not asyncio.run(_repo_is_stale(tmp_path, False))[0]
+    assert not _repo_staleness(tmp_path, None, False).is_stale
+
+
+@pytest.mark.parametrize("member", ["scoring fails", "docs only"])
+def test_a_workspace_scores_a_marked_member_once(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    """Whatever comes of the score, the next pass has nothing to do."""
+    tries: list[str] = []
+    real = rescore.rescore_health_from_store
+
+    async def tried(*args: Any, **kwargs: Any) -> Any:
+        tries.append(member)
+        if member == "scoring fails":
+            raise RuntimeError("no score")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(rescore, "rescore_health_from_store", tried)
+    if member == "docs only":
+        _git(repo, "rm", "-rq", "web")
+        (repo / "README.md").write_text("# Shop\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(repo, "commit", "-qm", "docs only")
+    _run("init", repo)
+    (repo / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert _update_workspace_of(repo).updated
+    assert _update_workspace_of(repo).skipped_reason == "up_to_date"
+    assert tries == [member]

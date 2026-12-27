@@ -242,6 +242,16 @@ def emit_json(payload: Any) -> None:
 _DOCUMENT_FORMATS = ("json", "jsonl", "in-toto")
 
 
+def owes_document(ctx: click.Context) -> bool:
+    """Whether the command run under *ctx* was asked for a JSON document on stdout."""
+    from repowise.cli._helpers.console import MACHINE_OUTPUT_KEY
+
+    params = ctx.meta.get(MACHINE_OUTPUT_KEY, {})
+    if "fmt" not in params:
+        return bool(params.get("as_json"))
+    return params["fmt"] in _DOCUMENT_FORMATS or bool(params.get("as_json") or params.get("full"))
+
+
 def emit_error(message: str, fmt: str, reason: str) -> NoReturn:
     """Report *message* in the caller's format and exit 1 with *reason*.
 

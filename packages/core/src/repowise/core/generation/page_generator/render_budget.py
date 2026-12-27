@@ -41,8 +41,6 @@ async def _render_census(run: Any) -> tuple[set[str], dict[str, set[str]]]:
     candidates = selection_page_ids(run.selection, run.repo_name)
     await levels.assemble_file_contexts(run)
     subjects = _module_subjects(run, candidates)
-    subjects.update({compute_page_id("scc_page", key): set(members)
-                     for key, members in run.sel_scc_groups})
     if run.config.file_pages_only:
         candidates = {pid for pid in candidates if pid.split(":", 1)[0] in _FILE_TYPES}
     else:
@@ -74,7 +72,7 @@ def _renderer_revision(run: Any) -> str:
 
 def _template_fingerprints(run: Any) -> list[str]:
     templates = ["file_page.j2", "symbol_spotlight.j2", "api_contract.j2",
-                 "infra_page.j2", "scc_page.j2", "stub/module_page.j2",
+                 "infra_page.j2", "stub/module_page.j2",
                  "stub/repo_overview.j2", "stub/flow_page.j2"]
     templates.extend(f"stub/onboarding/{spec.template}" for spec in onboarding.iter_specs())
     return [run.gen._structural_fingerprint(template) for template in templates]

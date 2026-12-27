@@ -238,11 +238,18 @@ def _located(payload: dict[str, Any]) -> set[str]:
 
 
 def _reply_texts(payload: dict[str, Any]) -> list[str]:
-    """The prose a reply writes code names in: answer, mined comments, guess reasons."""
+    """The prose a reply writes code names in: answer, mined comments, guess reasons.
+
+    A generated "Defines ..." reason is left out where the guess lists definitions
+    with lines: those were chosen for the question, the reason's names were not.
+    """
     texts = [payload.get("answer")]
     texts += [r.get("comment") for r in payload.get("code_rationale") or [] if isinstance(r, dict)]
     texts += [
-        r.get("why_relevant") for r in payload.get("best_guesses") or [] if isinstance(r, dict)
+        r.get("why_relevant")
+        for r in payload.get("best_guesses") or []
+        if isinstance(r, dict)
+        and not (r.get("functions") and str(r.get("why_relevant")).startswith("Defines `"))
     ]
     return [t for t in texts if isinstance(t, str) and "`" in t]
 

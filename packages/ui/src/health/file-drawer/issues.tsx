@@ -41,6 +41,7 @@ import {
 } from "./model";
 import { MICRO_LABEL, POOLED_FILE_KEY, QUIET_LINK, STATUS_LABEL, TRIAGE_STATUSES } from "./shared";
 import { formatNumber } from "../../lib/format";
+import { withInlineCode } from "../../shared/inline-code";
 
 /** What every row needs from the drawer: links, triage, and its opened detail. */
 export interface RowContext {
@@ -186,7 +187,7 @@ function IssueEvidence({
         <span className="font-medium text-[var(--color-text-primary)]">
           {biomarkerLabel(f.biomarker_type)}.
         </span>{" "}
-        {f.reason}
+        {withInlineCode(f.reason)}
       </p>
       <span className="flex flex-wrap gap-1.5 empty:hidden">
         <VerificationTag verification={f.verification} />
@@ -377,7 +378,7 @@ function FindingRow({ finding: f, ctx }: { finding: HealthDrawerFinding; ctx: Ro
           />
         </span>
       </div>
-      <p className="text-xs text-[var(--color-text-secondary)]">{f.reason}</p>
+      <p className="text-xs text-[var(--color-text-secondary)]">{withInlineCode(f.reason)}</p>
       {ctx.detail(f)}
     </li>
   );

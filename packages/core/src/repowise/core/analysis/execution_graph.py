@@ -374,6 +374,26 @@ class ExecutionGraphIndex:
             "name-fallback",
         )
 
+    def called_only_at(
+        self, sites: Mapping[str, Container[tuple[str, int]]]
+    ) -> dict[str, set[str]]:
+        """The callees each caller in *sites* reaches at none but its
+        ``(callee name, line)`` pairs there."""
+        only: dict[str, set[str]] = {}
+        elsewhere: set[tuple[str, str]] = set()
+        for (caller, line), targets in self._by_caller_line.items():
+            if caller not in sites:
+                continue
+            for target in targets:
+                if (self.name.get(target), line) in sites[caller]:
+                    only.setdefault(caller, set()).add(target)
+                else:
+                    elsewhere.add((caller, target))
+        return {
+            caller: {t for t in targets if (caller, t) not in elsewhere}
+            for caller, targets in only.items()
+        }
+
     def affected_files(
         self,
         changed_files: Iterable[str],

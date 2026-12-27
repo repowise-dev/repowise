@@ -509,8 +509,8 @@ class InstallLifecycle(Protocol):
         """
         ...
 
-    def register_client(self, console_obj: object, repo_path: Path) -> None:
-        """Register user-level client configuration for this agent."""
+    def register_client(self, console_obj: object, repo_path: Path) -> list[Path] | None:
+        """Register user-level client configuration for this agent, returning the files written."""
         ...
 
     def refresh_project_files(

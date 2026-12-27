@@ -17,7 +17,7 @@ interface Props {
   activeConversationId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
-  variant?: "popover" | "rail";
+  variant?: "popover" | "icon" | "rail";
   collapsible?: boolean;
   railPreferenceKey?: string;
   className?: string;
