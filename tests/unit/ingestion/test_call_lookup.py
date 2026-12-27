@@ -49,3 +49,10 @@ def test_generic_parameter_does_not_name_package_type(tmp_path):
     assert not targets(
         tmp_path, "func Process[Worker any](m map[int]Worker) { w := m[0]; w.ExecuteJob() }"
     )
+
+
+def test_multi_rhs_is_not_comma_ok(tmp_path):
+    assert not targets(
+        tmp_path,
+        "func Process(m map[int]Worker) { w, _ := unknown(), m[0]; w.ExecuteJob() }",
+    )
