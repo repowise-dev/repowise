@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from repowise.cli.commands.generate_cmd.command import _write_state
 from repowise.cli.helpers import (
@@ -27,8 +26,7 @@ def test_write_state_persists_provider_when_all_pages_written(tmp_path):
     )
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-3-5-sonnet")
 
-    with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
-        _write_state(tmp_path, state, provider, outcome)
+    _write_state(tmp_path, state, provider, outcome)
 
     cfg = load_config(tmp_path)
     assert cfg.get("provider") == "anthropic"
@@ -54,8 +52,7 @@ def test_write_state_persists_provider_when_a_partial_run_wrote_pages(tmp_path):
     )
     provider = SimpleNamespace(provider_name="claude_cli", model_name="claude_cli/claude-haiku")
 
-    with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
-        _write_state(tmp_path, state, provider, outcome)
+    _write_state(tmp_path, state, provider, outcome)
 
     assert load_config(tmp_path).get("provider") == "claude_cli"
     # A mixed wiki is not claimed to be model-written.
@@ -79,8 +76,7 @@ def test_write_state_does_not_persist_provider_when_no_page_was_written(tmp_path
     )
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-3-5-sonnet")
 
-    with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
-        _write_state(tmp_path, state, provider, outcome)
+    _write_state(tmp_path, state, provider, outcome)
 
     cfg = load_config(tmp_path)
     assert not cfg.get("provider")
@@ -97,8 +93,7 @@ def test_write_state_does_not_overwrite_existing_provider(tmp_path):
     )
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-3-5-sonnet")
 
-    with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
-        _write_state(tmp_path, state, provider, outcome)
+    _write_state(tmp_path, state, provider, outcome)
 
     cfg = load_config(tmp_path)
     assert cfg.get("provider") == "openai"
