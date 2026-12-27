@@ -12,10 +12,12 @@ from typing import Any
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import NO_IMPORT, Type
+from ...values import TypeName, Value
 from .known import OBJECT, PRIMITIVES
 
-#: How far what the second path declares is from the code of the first one.
-Rank = Callable[[str, str], int]
+#: How far what the second path declares is from the code of the first one, None where
+#: that code is built without it.
+Rank = Callable[[str, str], int | None]
 
 _LANGUAGE = "java.lang"
 
@@ -87,25 +89,23 @@ class Names:
 
         def compute() -> tuple[TypeInfo | None]:
             around, _, name = full.rpartition(".")
-            same = [t for t in self._named(name, index) if full_name(t) == full]
+            far = [
+                (self._far(path, t), t) for t in self._named(name, index) if full_name(t) == full
+            ]
+            same = [(rank, i) for i, (rank, _) in enumerate(far) if rank is not None]
             if same:
-                return (self._nearest(same, path),)
+                return (far[min(same)[1]][1],)
             # Named through a class that inherits it.
             outer = self.of_full_name(around, path, index) if around else None
             return (self.inherited(outer, name, index) if outer is not None else None,)
 
         return index.answer_in(path, ("java named", path, full), compute, (None,))[0]
 
-    def _nearest(self, same: Sequence[TypeInfo], path: str) -> TypeInfo:
-        if len(same) == 1:
-            return same[0]
-        return min(same, key=lambda t: self._far(path, t))
-
-    def _far(self, path: str, info: TypeInfo) -> tuple[int, str]:
+    def _far(self, path: str, info: TypeInfo) -> tuple[int, str] | None:
         other = info.fragments[0].path
         # What the repo declares comes before the bundled signatures of the same type.
         far = -1 if other == path else 1 << 30 if info.library else self._rank(path, other)
-        return far, other
+        return None if far is None else (far, other)
 
     @staticmethod
     def inherited(info: TypeInfo, name: str, index: Index) -> TypeInfo | None:
@@ -276,6 +276,19 @@ def applied(
             for t, p in zip(targs, info.params, strict=True)
         )
     return ("c", info.key, fixed + targs)
+
+
+def resource(outside: str, name: str) -> Value:
+    """What *name* is in the class ``R`` that an Android build writes, *outside* being
+    that class (then a kind of resource) or one of its kinds (then a number of one, or
+    the numbers of a ``styleable``)."""
+    around, _, last = outside.removeprefix(NO_IMPORT).rpartition(".")
+    if last == "R":
+        return TypeName(("x", f"{outside}.{name}", ()))
+    if around.rpartition(".")[2] != "R":
+        return None
+    number = PRIMITIVES["int"]
+    return ("a", number) if last == "styleable" and "_" not in name else number
 
 
 def path_of(found: MemberInfo | TypeInfo) -> str:

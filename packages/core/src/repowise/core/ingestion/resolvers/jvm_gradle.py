@@ -502,6 +502,19 @@ def _locate_source_set(path: str) -> tuple[str, str] | None:
     return path[: match.start()], match.group(0).strip("/").split("/")[1]
 
 
+#: ``test``, ``androidTest``, ``testDebug``; ``testFixtures`` may be lent to other code.
+_OF_TESTS = re.compile(r"^test(?!Fixtures)|Test")
+
+
+def only_tests_see(importer: str, candidate: str) -> bool:
+    """Whether *candidate* stands in a source set of tests and *importer* in one of the
+    code they test, which is built without them."""
+    located, other = _locate_source_set(importer), _locate_source_set(candidate)
+    if located is None or other is None:
+        return False
+    return bool(_OF_TESTS.search(other[1])) and not _OF_TESTS.search(located[1])
+
+
 def _read_build_script(module_dir: Path) -> str:
     """The comment-free text of *module_dir*'s ``build.gradle(.kts)``, or ``""``."""
     texts: list[str] = []

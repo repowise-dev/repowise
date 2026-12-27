@@ -21,12 +21,12 @@ from ...values import Deferred, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker, _Function
 from .choosing import Candidate, Chooser, Shape
 from .known import BOOLEAN, BOX, CLASS, OBJECT, STRING, UNBOX, VOID, WIDER, boxed, library
-from .names import nested, outermost
+from .names import nested, outermost, resource
 
 if TYPE_CHECKING:
     from .frontend import Java
 
-_INT = library("int")
+_INT, _DOUBLE = library("int"), library("double")
 #: What the methods give that every value has.
 _GIVEN: dict[str, Type] = {
     "equals": BOOLEAN,
@@ -135,7 +135,8 @@ class JavaReader(Walker):
         t = self.lang.names.type(name, (), env.at, self.index)
         if t is None or (t[0] == "x" and t[1].startswith(NO_IMPORT)):
             package = name[:1].islower() or self.lang.names.is_package(name, self.index)
-            return Namespace(name) if package else None
+            # The class of resources stands in the package of the app and is imported by none.
+            return Namespace(name) if package else TypeName(t) if name == "R" else None
         return TypeName(t)
 
     def _variable(self, name: str, env: Env) -> tuple[bool, Value]:
@@ -185,8 +186,10 @@ class JavaReader(Walker):
             if info is not None:
                 inner = self.lang.names.inherited(info, name, self.index)
                 return TypeName(self.index.instance(inner)) if inner is not None else None
-            if t[0] == "x" and name[:1].isupper() and not name.isupper():
+            held = resource(t[1], name) if t[0] == "x" else None
+            if held is None and t[0] == "x" and name[:1].isupper() and not name.isupper():
                 return TypeName(("x", f"{t[1]}.{name}", ()))
+            return held
         return None
 
     def type_of(self, value: Value) -> Type:
@@ -210,27 +213,19 @@ class JavaReader(Walker):
         if owner is None:
             return None
         if expr[1] is None:
-            return self._superclass(owner)
+            return self.lang.superclass(owner, self.index)
         t = self.index.resolve(expr[1], env.at)
         info = self.index.info(t)
         if info is None or t is None:
             return t
         if info.kind != "interface":
-            return self._superclass(info)
+            return self.lang.superclass(info, self.index)
         # ``A.super.m()``: the one of the class's own interfaces.
         return next((b for b in self.index.bases(owner) if b and b[1] == t[1]), t)
 
-    def _superclass(self, info: TypeInfo) -> Type:
-        """What the class derives from: written first, unless it is an interface that a
-        class without a name is made of."""
-        bases = self.index.bases(info)
-        above = self.index.info(bases[0]) if bases else None
-        if above is not None and above.kind == "interface":
-            return OBJECT
-        return bases[0] if bases else OBJECT
-
     def _base_class(self, env: Any) -> Type:
-        return self._superclass(env.at.owner) if env.at.owner is not None else None
+        owner = env.at.owner
+        return self.lang.superclass(owner, self.index) if owner is not None else None
 
     # -- Operators -----------------------------------------------------------
 
@@ -448,6 +443,16 @@ class JavaReader(Walker):
         """The type of an argument as far as it says it itself."""
         return arg.type if isinstance(arg, Pending) else arg
 
+    def least(self, arg: Any) -> Type:
+        """What an argument surely is that gives a type parameter nothing settles yet."""
+        if not isinstance(arg, Pending) or arg.type is not None or len(arg.call.candidates) != 1:
+            return None
+        c = arg.call.candidates[0]
+        ret = self._written_return(arg.call, c)
+        if ret is None or ret[0] != "v" or ret[1] not in self._owners(arg.call, c):
+            return None
+        return next(iter(self.index.bounds(ret)), None)
+
     def _alone(self, call: Selected) -> Type:
         """What *call* gives, without its lambdas and the place it stands in."""
         if call.made is not None:
@@ -513,6 +518,9 @@ class JavaReader(Walker):
         return self._closed(substitute(ret, {**hint, **bound}), call, owners)
 
     def _closed(self, t: Type, call: Selected, owners: Sequence[str] = ()) -> Type:
+        if t is not None and t[0] == "v" and t[1] in owners:
+            # Nothing says what it stands for: what it is declared to derive from.
+            t = next(iter(self.index.bounds(t)), None)
         info = self.index.info(call.made)
         for owner in (*owners, *((info.key,) if info is not None else ())):
             t = erase(t, owner)
@@ -795,7 +803,11 @@ class JavaReader(Walker):
         owner = env.at.owner
         if owner is None:
             return None
-        t = self.index.instance(owner) if which == "this" else self._superclass(owner)
+        t = (
+            self.index.instance(owner)
+            if which == "this"
+            else self.lang.superclass(owner, self.index)
+        )
         args = [self.argument(value, env) for _, _, value in written]
         self._finish(self._constructed(t, args, env, site), None)
         return None
@@ -840,6 +852,9 @@ def _operated(op: str, left: Type, right: Type) -> Type:
     a, b = UNBOX.get(left, left), UNBOX.get(right, right)
     if a == BOOLEAN or b == BOOLEAN:
         return BOOLEAN
+    if op not in _SHIFTS and (a in WIDER if b is None else a is None) and _DOUBLE in (a, b):
+        # Whatever the other number is; with a plus it may be text.
+        return _DOUBLE if op != "+" else None
     if a is None or a not in WIDER:
         return None
     a = _wider(a, _INT)

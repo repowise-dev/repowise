@@ -154,6 +154,9 @@ class Chooser:
     def fits(self, arg: Any, formal: Type) -> int | None:
         """The score of passing *arg* as a *formal*."""
         if not isinstance(arg, Deferred):
+            least = self._reader.least(arg)
+            if least is not None:
+                return self._open_fits(least, formal)
             return self._lang.passes(self._reader.shallow(arg), formal, self._index)
         if arg.expr[0] not in ("lambda", "ref"):
             # A choice between open ones: each arm has to fit.
@@ -172,6 +175,15 @@ class Chooser:
         if arg.expr[0] == "ref":
             return self._reference_fits(arg, function)
         return self._lambda_fits(arg, function)
+
+    def _open_fits(self, least: Type, formal: Type) -> int | None:
+        """The score of a value of any type that derives from *least*."""
+        score = self._lang.passes(least, formal, self._index)
+        if score is not None:
+            return max(score, 1)
+        info = self._index.info(formal)
+        below = self._lang.passes(formal, least, self._index) is not None
+        return FREE if below or info is None or info.kind == "interface" else None
 
     def _open(self, t: Type) -> bool:
         return self._index.ancestors(t).unseen
@@ -247,7 +259,23 @@ class Chooser:
             # They take the same: the one that has a body, else any of them.
             real = [c for c in best if "abstract" not in c.member.decl.mods]
             return (real or best)[:1]
-        return best
+        sure = [
+            c
+            for c in best
+            if FREE not in c.scores and all(o is c or self._cannot_beat(o, c, args) for o in best)
+        ]
+        return sure if len(sure) == 1 else best
+
+    def _cannot_beat(self, a: Candidate, b: Candidate, args: Sequence[Any]) -> bool:
+        """Whether *a* is surely not the more specific one. Beside a *b* that surely
+        takes the arguments it takes them not, or the call would not compile."""
+        for i, arg in enumerate(args):
+            p, q = self._bound(a, i), self._bound(b, i)
+            if isinstance(arg, Deferred) or p is None or q is None:
+                continue
+            if self._lang.passes(p, q, self._index) is None:
+                return True
+        return False
 
     @staticmethod
     def _alike(a: Candidate, b: Candidate) -> bool:

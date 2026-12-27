@@ -537,7 +537,9 @@ class BodyReader(SyntaxReader):
                     guards += self.each(part.named_children)
                 elif part.type in ("pattern", "type_pattern", "record_pattern"):
                     patterns.append(self._pattern(part))
-            rest = [c for c in one.named_children if c.type != "switch_label"]
+            rest = [
+                c for c in one.named_children if c.type != "switch_label" and not _is_empty(c)
+            ]
             body: Expr
             if one.type == "switch_rule":
                 inside = rest[0] if rest else None

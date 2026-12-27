@@ -372,6 +372,76 @@ def test_java_calls_a_class_of_scala(tmp_path: Path) -> None:
     assert _ask(files, tmp_path) == {"1": "Item.run", "2": "Item.run"}
 
 
+# -- Android, and what is only partly known ----------------------------------
+
+_KEEPER = """package app;
+import android.content.*; import android.content.res.Resources;
+public class Keeper {
+    public Keeper(Context c) {} public Keeper(ContentResolver r) {}
+    public static void show(int id) {} public static void show(int[] ids) {}
+    public static void at(double a) {} public static void at(String a) {}
+    public static void with(Context c) {} public static void with(Resources r) {}
+}"""
+
+
+@pytest.mark.parametrize(
+    ("head", "call", "expected"),
+    [
+        ("extends androidx.appcompat.app.AppCompatActivity", "new «1»Keeper(this);", "Keeper#1(Context)"),
+        ("extends androidx.fragment.app.Fragment", "new «1»Keeper(getContext());", "Keeper#1(Context)"),
+        ("extends androidx.lifecycle.AndroidViewModel", "new «1»Keeper(getApplication());", "Keeper#1(Context)"),
+        ("extends android.app.Service", "Keeper.«1»with(getResources());", "with#1(Resources)"),
+        ("", "Keeper.«1»show(R.string.name);", "show#1(int)"),
+        ("", "Keeper.«1»show(android.R.id.home);", "show#1(int)"),
+        ("", "Keeper.«1»show(R.styleable.Chart);", "show#1(int[])"),
+        ("", "Keeper.«1»show(R.styleable.Chart_width);", "show#1(int)"),
+        ("", "Keeper.«1»at(2.0 * lib.Clock.now());", "at#1(double)"),
+        ("", "Keeper.«1»at(2.0 + lib.Clock.now());", "?overload"),
+    ],
+)  # fmt: skip
+def test_an_android_class_and_a_resource_have_types(head: str, call: str, expected: str) -> None:
+    use = f"package app;\npublic class Use {head} {{ void go() {{ {call} }} }}"
+    found = _ask({"app/Keeper.java": _KEEPER, "app/Use.java": use})["1"]
+    assert found.removeprefix("Keeper.") == expected
+
+
+def test_a_type_parameter_nothing_settles_is_what_it_derives_from() -> None:
+    members = (
+        "static class Mid { void run() {} } static class Low extends Mid {}\n"
+        "<X extends Mid> X get() { return null; }\n"
+        "void f(Mid a) {} void f(String a) {} void g(Mid a) {} void g(Low a) {}"
+    )
+    body = "get().«1»run(); «2»f(get()); «3»g(get());"
+    assert _in(members, body) == {"1": "Mid.run", "2": "T.f#1(Mid)", "3": "?overload"}
+
+
+def test_an_overload_that_would_not_compile_beside_the_sure_one_is_not_meant() -> None:
+    text = (
+        "import lib.Request; import java.util.*;\nclass T {\n"
+        "void f(String a, Map<String, String> b, Map<String, String> c) {}\n"
+        "void f(String a, String b, Request c) {}\n"
+        "void g(Object a) {} void g(List<String> a) {}\n"
+        'void go(Request r, Own o) { «1»f("", null, r); «2»g(o); }\n}\n'
+        "class Own extends lib.Base {}"
+    )
+    assert _one(text) == {"1": "T.f#3(String,String,Request)", "2": "?overload"}
+
+
+def test_a_comment_between_an_arrow_and_its_code_hides_nothing() -> None:
+    body = "switch (1) { case 1 -> // why\n «1»a(); default -> { «2»a(); } }"
+    assert _in("void a() {}", body) == {"1": "T.a", "2": "T.a"}
+
+
+@pytest.mark.parametrize("folder", ["src/test/java", "src/androidTest/java"])
+def test_shipped_code_does_not_mean_a_class_that_only_tests_declare(folder: str) -> None:
+    files = {
+        f"{folder}/lib/Clock.java": "package lib;\npublic class Clock { public static void now() {} }",
+        "src/main/java/app/A.java": "package app;\nclass A { void go() { lib.Clock.«1»now(); } }",
+        f"{folder}/app/B.java": "package app;\nclass B { void go() { lib.Clock.«2»now(); } }",
+    }
+    assert _ask(files) == {"1": "outside", "2": "Clock.now"}
+
+
 # -- Odd input ---------------------------------------------------------------
 
 

@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 #: What an instance of the type around it goes without.
 _STATIC_KINDS = frozenset({"interface", "enum", "record"})
+#: More classes than one derives from.
+_DEEPEST = 64
 #: The members of ``Object``, which every value has, with their numbers of parameters.
 UNIVERSAL = {
     "equals": (1,),
@@ -87,7 +89,9 @@ class Java:
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
         if ref is not None and ref[0] == "union":
             read = [index.resolve(one, at) for one in ref[1]]
-            return self.joined(read, index)
+            # What of a package is caught among others: one that nobody read.
+            outside = (t for t in read if t is not None and t[0] == "x")
+            return self.joined(read, index) or next(outside, None)
         return None
 
     def lookup(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Value:
@@ -335,8 +339,7 @@ class Java:
         info = index.info(p)
         return FREE if info is not None and info.library and p[1] not in FINAL else None
 
-    @staticmethod
-    def _from_class(a: Any, p: Any, index: Index) -> int | None:
+    def _from_class(self, a: Any, p: Any, index: Index) -> int | None:
         chain, unseen, unknown, _ = index.ancestors(a)
         name = p[1].partition("|")[2] if p[0] == "c" else ""
         for found, _, depth in chain:
@@ -352,9 +355,33 @@ class Java:
         if not unseen or p[0] == "a" or a[1] in FINAL:
             return None
         wanted = index.info(p)
+        if wanted is not None and wanted.kind != "interface" and self._classes_read(a, index):
+            return None
         # What an unread base derives from is a type of a library, never the repo's.
         open_ = p[0] == "x" or (wanted is not None and wanted.library and p[1] not in FINAL)
         return FREE if open_ else None
+
+    @staticmethod
+    def superclass(info: TypeInfo, index: Index) -> Type:
+        """What the class derives from: written first, unless it is an interface that a
+        class without a name is made of."""
+        bases = index.bases(info)
+        above = index.info(bases[0]) if bases else None
+        if above is not None and above.kind == "interface":
+            return OBJECT
+        return bases[0] if bases else OBJECT
+
+    def _classes_read(self, t: Type, index: Index) -> bool:
+        """Whether every class that the class *t* derives from is read, so that only an
+        interface can be missing."""
+        for _ in range(_DEEPEST):
+            info = index.info(t)
+            if info is None or info.kind == "interface":
+                return False
+            if t == OBJECT:
+                return True
+            t = self.superclass(info, index)
+        return False
 
     def joined(self, types: Iterable[Type], index: Index) -> Type:
         """The type of a value that is one of *types*, None where that is not known."""

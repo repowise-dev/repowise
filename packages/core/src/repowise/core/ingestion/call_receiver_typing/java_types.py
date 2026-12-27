@@ -8,6 +8,7 @@ from repowise.core.code_origin import path_origin
 
 from ..models import ParsedFile
 from ..parser.flow import library_modules
+from ..resolvers.jvm_gradle import only_tests_see
 from ..return_types import declared_return_type
 from ..type_engine.engine import TypeEngine
 from ..type_engine.facts import Header, Member, unpack_header
@@ -65,9 +66,12 @@ class JavaTypes:
             )
         )
 
-    def _java_distance(self, importer: str, candidate: str) -> int:
+    def _java_distance(self, importer: str, candidate: str) -> int | None:
         """How far the file *candidate* is from the code of *importer*, for a type that
-        several files declare: its own build and module first, tests last for production."""
+        several files declare: its own build and module first, tests last for production.
+        None where the build of *importer* leaves it out."""
+        if only_tests_see(importer, candidate):
+            return None
         far = self._get_source_set_graph().module_distance(  # type: ignore[attr-defined]
             importer, candidate
         )

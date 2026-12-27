@@ -620,7 +620,7 @@ parser lowers each file to compact facts while the tree is open
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
 | `languages/java/` | What only Java does: packages, imports and nested types (`names.py`), the overload the arguments mean (`choosing.py`), type arguments worked out from the arguments and the place a call stands in, lambdas and method references by their functional interface (`reading.py`), Kotlin and Scala declarations as Java sees them |
-| `stubs/java/` | Signatures of the JDK members whose results or functional interfaces repo code calls on |
+| `stubs/java/` | Signatures of the JDK and Android members whose results or functional interfaces repo code calls on |
 | `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
 | `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
