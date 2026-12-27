@@ -266,20 +266,19 @@ class _File(BodyReader):
         target: TRef = None
         qualifier: TRef = None
         mods: tuple[str, ...] = ()
+        shown = name
         if named is not None:
             ref = self.ref(named)
             if ref is None or ref[0] != "n":
                 return UNREAD
             name, qualifier = ref[1], ref[3]
+            shown = self._shown(named)
             if ref[2] is not None:
                 target = ("n", name, ref[2], None)
                 name = "".join(text(self.last(named).parent).split())
                 mods = ("special",)
-        assert name is not None
+        assert name is not None and shown is not None
         plain = str(target[1]) if target is not None else name
-        written = named if named is None or named.type != "qualified_identifier" else self.last(named)
-        special = named is not None and named.type == "template_type"
-        shown = cpp_template_type_name(named, "") if special else text(written) if named else name
         symbol = self._symbol(shown, *templates, node, *((node.parent,) if named is None else ()))
         kind = _KINDS[node.type]
         if kind == "enum" and any(c.type in ("class", "struct") for c in node.children):
@@ -293,10 +292,7 @@ class _File(BodyReader):
             local = False
         outer = at.number
         if local and outer is None and self._around is not None:
-            # What the class of the function around has is seen here, too.
-            outer = len(self._types)
-            self._types.append(TypeDecl(f"impl#{outer}", "impl", space, target=self._around))
-            self._classes[outer] = _Scope(at.space, outer)
+            outer = self._around_local(at, space)
         number = len(self._types)
         bases = child_of(node, "base_class_clause") if kind != "enum" else None
         made = TypeDecl(
@@ -318,10 +314,7 @@ class _File(BodyReader):
         if kind == "enum":
             self._enumerators(body, inner, at if "scoped" not in mods else None, base)
         else:
-            sites, inside = self.sites, self._inside
-            self.sites, self._inside = None, False
-            self.items(body.named_children, inner)
-            self.sites, self._inside, self._at = sites, inside, at
+            self._read_class(body, inner, at)
         if misread and kind in ("struct", "union") and self._bare(node):
             # What an unnamed one holds belongs to the scope around it.
             at.members.extend(m for m in inner.members if m.kind == "field")
@@ -329,6 +322,25 @@ class _File(BodyReader):
             inside = space if outer is None else f"{space}.impl#{outer}"
             return ("local", name, inside, len(tparams))
         return base
+
+    def _shown(self, named: Any) -> str:
+        """The name that the symbol of a type has."""
+        if named.type == "template_type":
+            return cpp_template_type_name(named, "")
+        return text(self.last(named) if named.type == "qualified_identifier" else named)
+
+    def _around_local(self, at: _Scope, space: str) -> int:
+        """What the class of the function around a local type has is seen there, too."""
+        outer = len(self._types)
+        self._types.append(TypeDecl(f"impl#{outer}", "impl", space, target=self._around))
+        self._classes[outer] = _Scope(at.space, outer)
+        return outer
+
+    def _read_class(self, body: Any, inner: _Scope, at: _Scope) -> None:
+        sites, inside = self.sites, self._inside
+        self.sites, self._inside = None, False
+        self.items(body.named_children, inner)
+        self.sites, self._inside, self._at = sites, inside, at
 
     @staticmethod
     def _bare(node: Any) -> bool:
@@ -568,28 +580,16 @@ class _File(BodyReader):
             return
         if last.type == "operator_cast":
             # ``operator T() const``
-            around = last.child_by_field_name("declarator")
-            ret = self.wrapped(self.type(last.child_by_field_name("type")), None).type
-            name, shown, function = ".conv", "operator " + text(last.child_by_field_name("type")), around
-            while function is not None and function.type != "abstract_function_declarator":
-                ret = ("arr", ret) if "pointer" in function.type else ("ref", ret, "&")
-                function = function.child_by_field_name("declarator") or first(function)
+            ret, function = self._cast_to(last)
             if function is None:
                 return
+            name, shown = ".conv", "operator " + text(last.child_by_field_name("type"))
         else:
             ret = made.type
             ref = self.ref(last)
             assert ref is not None
             name, shown = str(ref[1]), text(last)
-        if any(c.type == "template_function" for c in (named, last.parent) if c is not None):
-            mods = (*mods, "special")
-        words = {text(c) for c in function.children if c.type in ("type_qualifier", "ref_qualifier")}
-        mods = (*mods, *sorted(words & {"const", "&", "&&", "volatile"}))
-        clause = next((c.type for c in node.named_children if c.type in _NO_BODY), None)
-        if clause == "delete_method_clause":
-            mods = (*mods, "deleted")
-        if child_of(function, "requires_clause") is not None:
-            mods = (*mods, "constrained")
+        mods = (*mods, *self._marks(node, named, last, function))
         qualified = named.type == "qualified_identifier" and at.number is None
         owner = at.name if at.number is not None else None
         kind = "method" if at.number is not None else "function"
@@ -610,12 +610,7 @@ class _File(BodyReader):
             count = _templated(ref[3] if ref is not None else None)
             own, around = templates[count:], self._parameters(templates[:count])
         tparams, bounds = self._parameters(own)
-        listed = function.child_by_field_name("parameters")
-        params = self.parameters(listed)
-        for child in listed.named_children if listed is not None else ():
-            given = child.child_by_field_name("default_value")
-            if given is not None:
-                self._loose(given, at, ())
+        params = self._read_parameters(function, at)
         value: Expr = None
         if written is not None and _is_auto(ret):
             value = self._gives(written)
@@ -624,9 +619,8 @@ class _File(BodyReader):
         body = None
         if written is not None:
             ref = self.ref(named) if qualified and around == ((), ()) else None
-            self._around, kept = ref[3] if ref is not None else self._class_ref(at.number), self._around
-            body = self._body(node, written)
-            self._around = kept
+            of = ref[3] if ref is not None else self._class_ref(at.number)
+            body = self._body(node, written, of)
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
@@ -637,6 +631,37 @@ class _File(BodyReader):
             self._outside(named, member, at, around)
         else:
             at.members.append(member)
+
+    def _cast_to(self, last: Any) -> tuple[TRef, Any]:
+        """The type an ``operator T()`` gives, and its declarator."""
+        ret = self.wrapped(self.type(last.child_by_field_name("type")), None).type
+        function = last.child_by_field_name("declarator")
+        while function is not None and function.type != "abstract_function_declarator":
+            ret = ("arr", ret) if "pointer" in function.type else ("ref", ret, "&")
+            function = function.child_by_field_name("declarator") or first(function)
+        return ret, function
+
+    @staticmethod
+    def _marks(node: Any, named: Any, last: Any, function: Any) -> Iterator[str]:
+        """What a function says of itself behind its name."""
+        if any(c.type == "template_function" for c in (named, last.parent) if c is not None):
+            yield "special"
+        words = {text(c) for c in function.children if c.type in ("type_qualifier", "ref_qualifier")}
+        yield from sorted(words & {"const", "&", "&&", "volatile"})
+        clause = next((c.type for c in node.named_children if c.type in _NO_BODY), None)
+        if clause == "delete_method_clause":
+            yield "deleted"
+        if child_of(function, "requires_clause") is not None:
+            yield "constrained"
+
+    def _read_parameters(self, function: Any, at: _Scope) -> tuple[Param, ...]:
+        listed = function.child_by_field_name("parameters")
+        params = self.parameters(listed)
+        for child in listed.named_children if listed is not None else ():
+            given = child.child_by_field_name("default_value")
+            if given is not None:
+                self._loose(given, at, ())
+        return params
 
     def _outside(
         self, named: Any, member: Member, at: _Scope, around: tuple[tuple[str, ...], tuple[Bound, ...]]
@@ -692,8 +717,9 @@ class _File(BodyReader):
             ref = ("n", name, None, ref)
         return ref
 
-    def _body(self, node: Any, written: Any) -> int | None:
-        """Read the statements of a function, None where they call nothing."""
+    def _body(self, node: Any, written: Any, of: TRef) -> int | None:
+        """Read the statements of a function of the class *of*, None where they call nothing."""
+        self._around, around = of, self._around
         self._functions += 1
         sites, inside, at = self.sites, self._inside, self._at
         self.sites, self._inside = [], True
@@ -707,7 +733,7 @@ class _File(BodyReader):
                 read.append(self._initializer(init))
         read.append(self.expression(written))
         found, self.sites = self.sites, sites
-        self._inside, self._at = inside, at
+        self._inside, self._at, self._around = inside, at, around
         if not found or all(map(shows_nothing, read)):
             return None
         self._bodies.append(Body(("block", tuple(read)), tuple(found)))

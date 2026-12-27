@@ -13,7 +13,7 @@ from typing import Any
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr, TRef
 from ...frontend import Place
-from ...index import Index, MemberInfo
+from ...index import Index, MemberInfo, TypeInfo
 from ...reads import PAIRED
 from ...types import NULL, Type, erase
 from ...values import Hit
@@ -731,31 +731,35 @@ class CppReader:
             return t
         _, name, _, qualifier = ref
         args = self._arguments(given)
-        hits: tuple[Hit, ...] = ()
-        if qualifier is None:
-            known, t = self._find(name)
-            if known and (t is None or t[0] != "#"):
-                self._note(site, _HELD)
-                return self._call_value(t, args)
-            macros = self._names.macros(name, self._at.path)
-            if macros:
-                return self._call_macro(site, macros, given)
-            if known:
-                hits = t[1]
-            elif name in self._at.params:
-                return self._constructed(ref, self._at.params[name], args, given, site, False)
-            else:
-                hits = self._meant(ref)
-            if not _in_class(hits):
-                hits += self._beside(name, args, hits)
-        else:
+        if qualifier is not None:
             scope = self._names.entity(qualifier, self._at)
             if scope is not None and scope[0] == "x":
                 return self._note(site, OUTSIDE)
             hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES, written=qualifier).hits
-            if not hits:
-                outside = scope is not None and scope[0] == "ns" and scope[1].partition("::")[0] == "std"
-                return self._note(site, OUTSIDE if outside else _UNKNOWN if scope is None or scope[0] != "ns" else _NOT_FOUND)
+            if hits:
+                return self._call_hits(callee, hits, args, given)
+            if scope is None or scope[0] != "ns":
+                return self._note(site, _UNKNOWN)
+            return self._note(site, OUTSIDE if scope[1].partition("::")[0] == "std" else _NOT_FOUND)
+        known, t = self._find(name)
+        if known and (t is None or t[0] != "#"):
+            self._note(site, _HELD)
+            return self._call_value(t, args)
+        macros = self._names.macros(name, self._at.path)
+        if macros:
+            return self._call_macro(site, macros, given)
+        if not known and name in self._at.params:
+            return self._constructed(ref, self._at.params[name], args, given, site, False)
+        hits = t[1] if known else self._meant(ref)
+        if not _in_class(hits):
+            hits += self._beside(name, args, hits)
+        return self._call_hits(callee, hits, args, given)
+
+    def _call_hits(
+        self, callee: Any, hits: tuple[Hit, ...], args: list[Argument], given: Sequence[Expr]
+    ) -> Type:
+        """A call of a name that *hits* are what it can mean."""
+        _, ref, site = callee
         functions = tuple(h for h in hits if h.member.decl.kind in FUNCTIONS)
         if functions and any(h.member.decl.kind in ("variable", "field") for h in hits):
             return self._note(site, _HELD)
@@ -771,7 +775,7 @@ class CppReader:
                 return self._call_value(self._names.held((hit,)), args)
         t = self._names.entity(ref, self._at)
         if t is None or t[0] == "ns":
-            if name.isupper() and self._member is not None:
+            if ref[1].isupper() and self._member is not None:
                 # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
                 self._not_called(given, self._member.decl.symbol_id)
             return self._note(site, _NOT_FOUND)
@@ -863,6 +867,14 @@ class CppReader:
         if info is None or info.library:
             self._note(site, OUTSIDE)
             return t
+        self._note(site, self._maker(ref, value, info, args, given, braces, written))
+        return t
+
+    def _maker(
+        self, ref: TRef, value: tuple[Any, ...], info: TypeInfo, args: list[Argument],
+        given: Sequence[Expr], braces: bool, written: bool,
+    ) -> Answer:  # fmt: skip
+        """What a construction of the class *value* runs."""
         itself = Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL
         alias = self._alias_of(ref)
         if alias is not None and not written:
@@ -870,41 +882,36 @@ class CppReader:
             alias = None
         if info.kind == "enum" or is_loose(value) or any(is_loose(a.type) for a in args):
             # Which constructor runs depends on what the template is used with.
-            self._note(site, alias or itself)
-            return t
-        found = self._names.members(value, ".ctor")
-        own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
+            return alias or itself
         if value[2]:
             # The class made for these arguments has its own constructor, which is no node.
-            self._note(site, alias or (itself if written else _NO_SYMBOL))
-            return t
+            return alias or (itself if written else _NO_SYMBOL)
+        found = self._names.members(value, ".ctor")
+        own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
         if self._copied(value, own, args):
             # The compiler makes the copy, and no name says so where a variable is made.
-            self._note(site, (alias or itself) if written else _NO_SYMBOL)
-            return t
+            return (alias or itself) if written else _NO_SYMBOL
         if not own:
             # The compiler makes it: the name that is written stands for it.
-            self._note(site, alias or itself)
-            return t
-        count = args if self._counted(given) else None
-        if braces and count is not None:
-            listed = self._listed(own)
-            if listed:
-                self._note(site, self._run(listed[0].member) if len(listed) == 1 else self._undecided(tuple(h.member for h in listed)))
-                return t
-        choice = self._chooser.choose(own, count, None)
+            return alias or itself
+        return self._constructor(own, info, args if self._counted(given) else None, braces, itself)
+
+    def _constructor(
+        self, own: tuple[Hit, ...], info: TypeInfo, count: list[Argument] | None, braces: bool, itself: Answer
+    ) -> Answer:
+        """Which of the constructors *own* of a class takes these arguments."""
+        listed = self._listed(own) if braces and count is not None else ()
+        if listed:
+            return self._run(listed[0].member) if len(listed) == 1 else self._undecided(tuple(h.member for h in listed))
+        fit, left = self._chooser.choose(own, count, None)
         inherited = {h.member.id for h in own if h.member.owner is not info}
-        if inherited and (choice.fit is None or choice.fit.hit.member.id in inherited):
+        if inherited and (fit is None or fit.hit.member.id in inherited):
             # ``using Base::Base``: the compiler makes one of each here.
-            self._note(site, itself)
-        elif choice.fit is not None:
-            self._note(site, self._run(choice.fit.hit.member))
-        elif choice.left:
-            self._note(site, self._undecided(choice.left))
-        else:
-            # A copy, or a constructor the compiler makes.
-            self._note(site, _NO_SYMBOL)
-        return t
+            return itself
+        if fit is not None:
+            return self._run(fit.hit.member)
+        # With nothing left it is a copy, or a constructor the compiler makes.
+        return self._undecided(left) if left else _NO_SYMBOL
 
     def _alias_of(self, ref: TRef) -> Answer | None:
         """The alias that *ref* names, None where it names none."""

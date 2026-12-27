@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from ...facts import REST
+from ...facts import REST, Member
 from ...index import MemberInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
@@ -110,10 +110,6 @@ class Chooser:
         self, hits: Sequence[Hit], args: Sequence[Argument] | None, targs: tuple[Type, ...] | None, on: Type
     ) -> Choice:
         fits = [f for f in (self._fit(h, args, targs, on) for h in hits) if f is not None]
-        if args is not None and any(is_loose(a.type) for a in args) and len(fits) > 1:
-            # Decided where the template around the call is used.
-            fits = self._distinct(fits)
-            return Choice(fits[0]) if len(fits) == 1 else Choice(None, tuple(f.hit.member for f in fits))
         if len(fits) > 1:
             fits = self._distinct(fits)
         if len(fits) == 1:
@@ -123,6 +119,12 @@ class Chooser:
             counted = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
             counted = self._distinct(counted) if len(counted) > 1 else counted
             return Choice(counted[0] if len(counted) == 1 else None, tuple(f.hit.member for f in counted))
+        if args is not None and any(is_loose(a.type) for a in args):
+            # Decided where the template around the call is used.
+            return Choice(None, tuple(f.hit.member for f in fits))
+        return self._best(fits)
+
+    def _best(self, fits: list[Fit]) -> Choice:
         first = fits[0]
         for fit in fits:
             if self._better(fit, first):
@@ -144,33 +146,37 @@ class Chooser:
         where it is not *typed*."""
         member = hit.member
         decl = member.decl
-        if decl.kind not in FUNCTIONS or (targs is not None and not decl.tparams):
+        bindings = _written(member, targs) if decl.kind in FUNCTIONS else None
+        if bindings is None:
             return None
-        written, _ = self._names.signature(member)
-        params = tuple(self._names.applied(p, hit.bindings) for p in written) if hit.bindings else written
-        bindings: dict[Any, Type] = {}
-        packs = {b.param[3:] for b in decl.bounds if b.param.startswith("...")}
-        for param, given in zip(member.params, targs or (), strict=False):
-            assert param is not None
-            if param[2] in packs:
-                bindings[param] = ("t", (targs or ())[len(bindings) :], ())
-                break
-            bindings[param] = given
-        if targs is not None and len(targs) > len(member.params) and not packs:
-            return None
-        ranks: list[Rank] = []
+        params, _ = self._names.signature(member)
+        if hit.bindings:
+            params = tuple(self._names.applied(p, hit.bindings) for p in params)
+        ranks: tuple[Rank, ...] = ()
         if on is not None and decl.kind == "method" and "static" not in decl.mods:
             rank = self._object(on, decl.mods)
             if rank is None and typed:
                 return None
-            ranks.append(rank or _OPEN)
+            ranks = (rank or _OPEN,)
         if args is None:
             return Fit(hit, (*ranks, _OPEN), (None,), bindings)
+        ranked = self._ranked(args, params, member, bindings, typed)
+        if ranked is None:
+            return None
+        self._add_defaults(hit, bindings)
+        return Fit(hit, (*ranks, *ranked[0]), ranked[1], bindings)
+
+    def _ranked(
+        self, args: Sequence[Argument], params: tuple[Type, ...], member: MemberInfo,
+        bindings: dict[Any, Type], typed: bool,
+    ) -> tuple[tuple[Rank, ...], tuple[Type, ...]] | None:  # fmt: skip
+        """How each of *args* goes with its parameter, and that parameter."""
+        decl = member.decl
         last = decl.params[-1].mode if decl.params else None
         many = last in (REST, ELLIPSIS)
-        least = sum(1 for p in decl.params if p.default is None and p.mode is None)
-        if len(args) < least or (len(args) > len(params) and not many):
+        if len(args) < _least(decl) or (len(args) > len(params) and not many):
             return None
+        ranks: list[Rank] = []
         used: list[Type] = []
         fixed = len(params) - (1 if many else 0)
         rest: list[Type] = []
@@ -182,25 +188,26 @@ class Chooser:
             wanted = params[min(i, len(params) - 1)]
             own = dict(bindings) if i >= fixed else bindings
             rank = self._rank(arg, wanted, own, member.id if decl.tparams else "")
-            if rank is None:
-                if typed:
-                    return None
-                rank = _OPEN
+            if rank is None and typed:
+                return None
             if i >= fixed:
                 pack = bare(wanted)
                 rest.append(own.get(pack) if pack is not None and pack[0] == "v" else None)
-            ranks.append(rank)
+            ranks.append(rank or _OPEN)
             used.append(wanted)
         if last == REST and rest and (pack := bare(params[-1])) is not None and pack[0] == "v":
             bindings.setdefault(pack, ("t", tuple(rest), ()))
-        for bound in decl.bounds:
-            # A parameter nothing fixes has its default.
+        return tuple(ranks), tuple(used)
+
+    def _add_defaults(self, hit: Hit, bindings: dict[Any, Type]) -> None:
+        """Give each type parameter that nothing fixes its default."""
+        member = hit.member
+        for bound in member.decl.bounds:
             if bound.param.startswith("="):
-                own_param = ("v", member.id, bound.param[1:])
-                if bindings.get(own_param) is None:
+                param = ("v", member.id, bound.param[1:])
+                if bindings.get(param) is None:
                     default = self._names.read(bound.type, self._names.outside(member))
-                    bindings[own_param] = self._names.applied(default, {**hit.bindings, **bindings})
-        return Fit(hit, tuple(ranks), tuple(used), bindings)
+                    bindings[param] = self._names.applied(default, {**hit.bindings, **bindings})
 
     @staticmethod
     def _object(on: Type, mods: tuple[str, ...]) -> Rank | None:
@@ -232,32 +239,42 @@ class Chooser:
             if target[0] == "v" and target[1] == owner:
                 bindings.setdefault(target, None)
             return _OPEN
+        return self._rank_type(given, target, how, fixed, bindings, owner)
+
+    def _rank_type(
+        self, given: tuple[Any, ...], target: tuple[Any, ...], how: str, fixed: bool,
+        bindings: dict[Any, Type], owner: str,
+    ) -> Rank | None:  # fmt: skip
+        """How a *given* goes with a *target*, which is taken by reference where *how* says
+        so, and is *fixed* where that is a ``const`` one."""
         is_name = given[0] == "r" and given[2] == "&"
         constant = is_const(given)
         value = bare(given)
-        own = owner and mentions(target, owner)
+        own = bool(owner) and mentions(target, owner)
         if own:
             rank = self._deduced(target, given, value, how == "&&" and not fixed, bindings, owner)
         else:
             rank = self.converts(value, target)
-        if rank is None:
+        if rank is None or not how:
+            return rank
+        free = own and target[0] == "v"
+        if how == "&&":
+            named = is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1]))
+            return None if named and not free else rank
+        if not fixed:
+            return self._bound(rank, is_name, constant and not free)
+        if rank is _OPEN:
+            return rank if is_name else _OPEN_CONST
+        # Another function may take it as it is.
+        return rank if is_name and constant else (rank[0], rank[1], rank[2] + 1)
+
+    @staticmethod
+    def _bound(rank: Rank, is_name: bool, constant: bool) -> Rank | None:
+        """*rank* for a ``&`` that is not ``const``: it takes a name of the type or of a
+        class under it, and no *constant*."""
+        if rank[0] in (PROMOTED, MADE) or (rank[0] == CONVERTED and not rank[1]):
             return None
-        if how == "&" and not fixed:
-            if rank[0] in (PROMOTED, MADE) or (rank[0] == CONVERTED and not rank[1]):
-                return None
-            if constant and not (own and target[0] == "v"):
-                return None
-            if not is_name and rank is not _OPEN:
-                return None
-        elif how == "&" and rank is _OPEN and not is_name:
-            return _OPEN_CONST
-        elif how == "&&" and not (own and target[0] == "v"):
-            if is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1])):
-                return None
-        elif how == "&" and rank is not _OPEN and not (is_name and constant):
-            # Another function may take it as it is.
-            rank = (rank[0], rank[1], rank[2] + 1)
-        return rank
+        return None if constant or not (is_name or rank is _OPEN) else rank
 
     def _formed(self, arg: Argument, target: Type, bindings: dict[Any, Type], owner: str) -> Rank | None:
         assert target is not None
@@ -297,7 +314,7 @@ class Chooser:
         if not made.hits:
             return True
         return any(
-            (sum(1 for p in h.member.decl.params if p.default is None and p.mode is None) <= count
+            (_least(h.member.decl) <= count
             and (count <= len(h.member.decl.params) or any(p.mode for p in h.member.decl.params)))
             or any("initializer_list" in repr(p.type) for p in h.member.decl.params)
             for h in made.hits
@@ -348,23 +365,23 @@ class Chooser:
             return None if p[1] in ("void", "va_list", "FILE") else _OPEN
         if p[0] == "f":
             return _OPEN if a[0] in ("f", "c", "x", "a") and not is_number(a) else None
-        if p[0] != "c":
-            return _OPEN
-        if a[0] == "c":
-            seen = self._index.ancestors(a)
-            for base, _, depth in seen.chain:
-                if base is not None and base[1] == p[1]:
-                    if base == p:
-                        return (CONVERTED, depth, 0) if depth else _SAME
-                    if is_open(base) or is_open(p) or is_loose(base) or is_loose(p):
-                        return _OPEN
-                    break
-            by_class = self._from_class(a, p)
-            if by_class is not None:
-                return by_class
-            if seen.unseen:
-                return _OPEN
-        return self._made(a, p)
+        return self._to_class(a, p) if p[0] == "c" else _OPEN
+
+    def _to_class(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
+        if a[0] != "c":
+            return self._made(a, p)
+        seen = self._index.ancestors(a)
+        for base, _, depth in seen.chain:
+            if base is not None and base[1] == p[1]:
+                if base == p:
+                    return (CONVERTED, depth, 0) if depth else _SAME
+                if is_open(base) or is_open(p) or is_loose(base) or is_loose(p):
+                    return _OPEN
+                break
+        by_class = self._from_class(a, p)
+        if by_class is not None:
+            return by_class
+        return _OPEN if seen.unseen else self._made(a, p)
 
     def _to_pointer(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if a[0] == "c":
@@ -386,14 +403,17 @@ class Chooser:
         if wanted == ("x", "void", ()):
             return (CONVERTED, 50, adds)
         if given[0] == "c" and wanted[0] == "c":
-            chain = self._index.ancestors(given)
-            for base, _, depth in chain.chain:
-                if base is not None and base[1] == wanted[1]:
-                    return (CONVERTED, depth, adds) if base == wanted else _OPEN
-            return _OPEN if chain.unseen else None
+            return self._to_base(given, wanted, adds)
         if {given[0], wanted[0]} <= {"c", "a", "f"} or is_number(given) or is_number(wanted):
             return _OPEN if is_open(given) or is_open(wanted) else None
         return _OPEN
+
+    def _to_base(self, given: Type, wanted: tuple[Any, ...], adds: int) -> Rank | None:
+        chain = self._index.ancestors(given)
+        for base, _, depth in chain.chain:
+            if base is not None and base[1] == wanted[1]:
+                return (CONVERTED, depth, adds) if base == wanted else _OPEN
+        return _OPEN if chain.unseen else None
 
     def _to_number(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if is_number(a):
@@ -435,25 +455,9 @@ class Chooser:
             found = self._names.members(p, ".ctor")
             best: Rank | None = None
             for hit in found.hits:
-                decl = hit.member.decl
-                least = sum(1 for d in decl.params if d.default is None and d.mode is None)
-                if "explicit" in decl.mods or "deleted" in decl.mods or least > 1 or not decl.params:
-                    continue
-                if decl.tparams:
-                    best = best or _OPEN
-                    continue
-                wanted = bare(self._names.applied(self._names.signature(hit.member)[0][0], hit.bindings))
-                if wanted is None or wanted[0] in ("v", "p"):
-                    best = best or _OPEN
-                    continue
-                if wanted[0] == "c":
-                    chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
-                    if wanted[1] != p[1] and any(b.type is not None and b.type[1] == wanted[1] for b in chain):
-                        return (MADE, 0, 0)
-                    continue
-                rank = self.converts(a, wanted)
-                if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
-                    return (MADE, 0, 0)
+                rank, sure = self._through(hit, a, p)
+                if sure:
+                    return rank
                 best = best or rank
             if best is None and (found.unseen or info.library):
                 return _OPEN
@@ -462,6 +466,25 @@ class Chooser:
         # ``False`` stands for no: an answer of None would be worked out again.
         made = self._index.answer(("made", a, p), lambda: compute() or False, False)
         return made or None
+
+    def _through(self, hit: Hit, a: Type, p: tuple[Any, ...]) -> tuple[Rank | None, bool]:
+        """How the constructor *hit* of *p* takes an *a*, and whether that settles it."""
+        decl = hit.member.decl
+        if "explicit" in decl.mods or "deleted" in decl.mods or _least(decl) > 1 or not decl.params:
+            return None, False
+        if decl.tparams:
+            return _OPEN, False
+        wanted = bare(self._names.applied(self._names.signature(hit.member)[0][0], hit.bindings))
+        if wanted is None or wanted[0] in ("v", "p"):
+            return _OPEN, False
+        if wanted[0] == "c":
+            chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
+            is_base = any(b.type is not None and b.type[1] == wanted[1] for b in chain)
+            return ((MADE, 0, 0), True) if wanted[1] != p[1] and is_base else (None, False)
+        rank = self.converts(a, wanted)
+        if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
+            return (MADE, 0, 0), True
+        return rank, False
 
     # -- Two functions -------------------------------------------------------------------
 
@@ -497,57 +520,80 @@ class Chooser:
         return self._names.takes_the_same(x, y)
 
     def _better(self, a: Fit, b: Fit) -> bool:
-        ahead = False
-        if len(a.ranks) != len(b.ranks):
+        """Whether *a* is better for one argument, or more special, and *b* for none."""
+        left, right = a.ranks, b.ranks
+        if len(left) != len(right):
             # A static function beside one that has an object.
-            shorter = min(len(a.ranks), len(b.ranks))
-            left, right = a.ranks[-shorter:] if shorter else (), b.ranks[-shorter:] if shorter else ()
-        else:
-            left, right = a.ranks, b.ranks
+            shorter = min(len(left), len(right))
+            left, right = left[len(left) - shorter :], right[len(right) - shorter :]
         offset = len(left) - len(a.params)
+        ahead = False
         for i, (mine, theirs) in enumerate(zip(left, right, strict=True)):
-            if mine == theirs and mine not in _OPENS:
-                continue
-            position = i - offset
-            if mine not in _OPENS and theirs not in _OPENS and mine[:2] == theirs[:2] and position >= 0:
-                # Only two references differ in how they bind.
-                bound = [f.params[position] for f in (a, b) if position < len(f.params)]
-                if any(p is not None and p[0] != "r" for p in bound):
-                    continue
             if mine in _OPENS or theirs in _OPENS:
-                same = (
-                    0 <= position < min(len(a.params), len(b.params))
-                    and a.params[position] is not None
-                    and a.params[position] == b.params[position]
-                )
-                if same:
-                    continue
-                if mine in _OPENS and theirs in _OPENS and mine != theirs:
-                    left_, right_ = a.params[position], b.params[position]
-                    if bare(left_) is not None and bare(left_) == bare(right_):
-                        if mine is _OPEN_CONST:
-                            return False
-                        ahead = True
-                        continue
-                sure = position >= len(b.params) or not is_loose(b.params[position])
-                if mine not in _OPENS and mine[0] == EXACT and (sure or not mine[2]):
-                    ahead = True
-                    continue
+                wins = self._beats_open(a, b, i - offset, mine, theirs)
+            else:
+                wins = self._beats(a, b, i - offset, mine, theirs)
+            if wins is False:
                 return False
-            if mine > theirs:
-                return False
-            ahead = True
-        if ahead:
-            return True
-        x, y = a.hit.member, b.hit.member
-        if bool(x.decl.tparams) != bool(y.decl.tparams):
-            return not x.decl.tparams
-        if x.decl.tparams:
-            if _is_constrained(x) or _is_constrained(y):
-                return False
-            mine_, theirs_ = (sum(map(_detail, f.params)) for f in (a, b))
-            return mine_ > theirs_
+            ahead = ahead or wins is True
+        return ahead or _is_more_special(a, b)
+
+    @staticmethod
+    def _beats(a: Fit, b: Fit, position: int, mine: Rank, theirs: Rank) -> bool | None:
+        """Whether *a* takes the argument at *position* better than *b*, None for as well."""
+        if mine == theirs:
+            return None
+        if mine[:2] == theirs[:2] and position >= 0:
+            # Only two references differ in how they bind.
+            bound = [f.params[position] for f in (a, b) if position < len(f.params)]
+            if any(p is not None and p[0] != "r" for p in bound):
+                return None
+        return mine < theirs
+
+    @staticmethod
+    def _beats_open(a: Fit, b: Fit, position: int, mine: Rank, theirs: Rank) -> bool | None:
+        """The same where one of the two is not known."""
+        if 0 <= position < min(len(a.params), len(b.params)):
+            wanted, other = a.params[position], b.params[position]
+            if wanted is not None and wanted == other:
+                return None
+            both_open = mine in _OPENS and theirs in _OPENS and mine != theirs
+            if both_open and bare(wanted) is not None and bare(wanted) == bare(other):
+                return mine is not _OPEN_CONST
+        sure = not 0 <= position < len(b.params) or not is_loose(b.params[position])
+        return mine not in _OPENS and mine[0] == EXACT and (sure or not mine[2])
+
+
+def _written(member: MemberInfo, targs: tuple[Type, ...] | None) -> dict[Any, Type] | None:
+    """What the written *targs* fix, None where *member* does not take them."""
+    if targs is None:
+        return {}
+    decl = member.decl
+    packs = {b.param[3:] for b in decl.bounds if b.param.startswith("...")}
+    if not decl.tparams or (len(targs) > len(member.params) and not packs):
+        return None
+    bindings: dict[Any, Type] = {}
+    for param, given in zip(member.params, targs, strict=False):
+        assert param is not None
+        if param[2] in packs:
+            bindings[param] = ("t", targs[len(bindings) :], ())
+            break
+        bindings[param] = given
+    return bindings
+
+
+def _least(decl: Member) -> int:
+    """How many arguments a call has to give."""
+    return sum(1 for p in decl.params if p.default is None and p.mode is None)
+
+
+def _is_more_special(a: Fit, b: Fit) -> bool:
+    x, y = a.hit.member, b.hit.member
+    if bool(x.decl.tparams) != bool(y.decl.tparams):
+        return not x.decl.tparams
+    if not x.decl.tparams or _is_constrained(x) or _is_constrained(y):
         return False
+    return sum(map(_detail, a.params)) > sum(map(_detail, b.params))
 
 
 def _detail(t: Type) -> int:

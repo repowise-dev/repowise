@@ -566,3 +566,17 @@ def test_a_header_counts_on_the_header_beside_it(asked: Asked) -> None:
         "lib/use.cpp": '#include "made_by_the_build.h"\n#include "bits.h"\nint u() { return low(1); }\n',
     })  # fmt: skip
     assert found == {"beside": "lib/macros.h:1", "away": "?name"}
+
+
+def test_a_class_that_a_class_declares_and_another_place_defines(asked: Asked) -> None:
+    found = asked("""class Store {
+  struct State;
+  void run();
+};
+struct Store::State { State(int size); void go(); };
+void Store::run() {
+  State* made = new /*new*/State(1);
+  made->/*go*/go();
+}
+""")
+    assert found == {"new": "5", "go": "5"}

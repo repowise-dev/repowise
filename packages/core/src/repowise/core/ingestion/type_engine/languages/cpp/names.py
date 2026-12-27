@@ -779,6 +779,11 @@ class Names:
             return None
         if t[0] == "k" and not exact:
             return self.unify(wanted, t[1], bindings, owner)
+        return self._unify_parts(wanted, t, bindings, owner, exact)
+
+    def _unify_parts(
+        self, wanted: tuple[Any, ...], t: tuple[Any, ...], bindings: dict[Any, Type], owner: str, exact: bool
+    ) -> bool | None:
         if wanted[0] != t[0] or (wanted[0] in ("c", "x") and wanted[1] != t[1]):
             return False
         if wanted[0] == "r" and wanted[2] != t[2]:
@@ -932,28 +937,10 @@ class Names:
     def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
         owner = member.owner
         assert owner is not None
-        name = member.name
-        found: list[tuple[MemberInfo, Mapping[Any, Type]]] = []
-        if owner.kind == "namespace":
-            for info in self._spaced(name).get(owner.name, ()):
-                found += [(m, {}) for m in self.index.own(info, name)]
-            for info in self.index.impls(owner.name.rpartition("::")[2]):
-                if self.target(info) == ("ns", owner.name):
-                    found += [(m, {}) for m in self.index.own(info, name)]
-        else:
-            plain = owner.fragments[0].decl
-            head = plain.target[1] if plain.target is not None and "special" in owner.mods else owner.name
-            for info in self.index.impls(head):
-                t = self.target(info)
-                shape = self.shape(t)
-                held = self.index.info(t) if shape is None else shape.info
-                if held is owner and t is not None:
-                    fixed = shape.bindings if shape is not None else {}
-                    found += [(m, fixed) for m in self.index.own(info, name)]
         const = "const" in member.decl.mods
         same = [
             (m, fixed)
-            for m, fixed in found
+            for m, fixed in self._written_apart(owner, member.name)
             if m.decl.kind in ("function", member.decl.kind)
             and "declared" not in m.decl.mods
             and len(m.decl.params) == len(member.decl.params)
@@ -973,11 +960,36 @@ class Names:
             same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
             # ``template <> void A<int>::f()`` stands in for the body for one argument only.
             same = [(m, f) for m, f in same if all(t and t[0] == "v" for t in f.values())] or same
+        if owner.kind != "namespace":
+            return tuple(m for m, _ in same)
+        path = member.place.path
+        return tuple(
+            m
+            for m, _ in same
+            if self.sees(m.place.path, path) and (m.place.path == path or "static" not in m.decl.mods)
+        )
+
+    def _written_apart(self, owner: TypeInfo, name: str) -> list[tuple[MemberInfo, Mapping[Any, Type]]]:
+        """The functions *name* defined for *owner* apart from it, and what their
+        ``template <..>`` calls its parameters."""
+        found: list[tuple[MemberInfo, Mapping[Any, Type]]] = []
         if owner.kind == "namespace":
-            path = member.place.path
-            seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
-            same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
-        return tuple(m for m, _ in same)
+            for info in self._spaced(name).get(owner.name, ()):
+                found += [(m, {}) for m in self.index.own(info, name)]
+            for info in self.index.impls(owner.name.rpartition("::")[2]):
+                if self.target(info) == ("ns", owner.name):
+                    found += [(m, {}) for m in self.index.own(info, name)]
+            return found
+        plain = owner.fragments[0].decl
+        head = plain.target[1] if plain.target is not None and "special" in owner.mods else owner.name
+        for info in self.index.impls(head):
+            t = self.target(info)
+            shape = self.shape(t)
+            held = self.index.info(t) if shape is None else shape.info
+            if held is owner and t is not None:
+                fixed = shape.bindings if shape is not None else {}
+                found += [(m, fixed) for m in self.index.own(info, name)]
+        return found
 
 
 def _is_header(path: str) -> bool:
