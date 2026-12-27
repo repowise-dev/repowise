@@ -2550,7 +2550,7 @@ repowise uninstall --all --dry-run --format json
 | Group | What it covers |
 |------|-------------|
 | `agents` | Every wired agent, both scopes, via each target's uninstall |
-| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md` |
+| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md`; the auto-sync and security git hooks |
 | `index` | The repo's `.repowise/` |
 | `global` | `~/.repowise/`: login, caches, telemetry preference |
 
