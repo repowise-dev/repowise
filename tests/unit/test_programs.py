@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from repowise.core import programs
+from repowise.core.command_runner import run_command
 from repowise.core.programs import find_program
 
 _NAME = "sometool.exe" if os.name == "nt" else "sometool"
@@ -40,3 +45,57 @@ def test_a_missing_program_is_none(folders) -> None:
 def test_the_answer_of_which_is_kept(monkeypatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/sometool")
     assert find_program("sometool") == "/usr/bin/sometool"
+
+
+@pytest.fixture
+def lookups(monkeypatch):
+    """The lookup variables as a user has them: unset, and put back afterwards."""
+    monkeypatch.setattr(programs, "_added", set())
+    for name in ("PYTHONSAFEPATH", "NoDefaultCurrentDirectoryInExePath"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
+def test_a_typed_command_gets_the_users_own_environment(lookups, monkeypatch) -> None:
+    before = dict(os.environ)
+    programs.look_outside_the_working_folder()
+    assert os.environ["PYTHONSAFEPATH"] == "1"
+    assert programs.user_environ() == before
+    print_it = f'"{sys.executable}" -c "import os; print(os.environ.get(\'PYTHONSAFEPATH\'))"'
+    assert run_command(print_it).output_tail.strip() == "None"
+
+
+def test_a_setting_of_the_user_stays_theirs(lookups, monkeypatch) -> None:
+    monkeypatch.setenv("PYTHONSAFEPATH", "yes")
+    programs.look_outside_the_working_folder()
+    assert programs.user_environ()["PYTHONSAFEPATH"] == "yes"
+
+
+_IN_A_CHECKOUT = """
+import {entry}, subprocess
+from repowise.core.pipeline.parse_pool import PENDING, run_with_deadline
+
+if __name__ == "__main__":
+    results = [PENDING]
+    run_with_deadline(str.upper, ["a"], 1, results, timeout=None)
+    git = subprocess.run(["git", "--version"], capture_output=True, text=True)
+    print(results, git.stdout.startswith("git version"))
+"""
+
+
+@pytest.mark.parametrize("entry", ["repowise.cli", "repowise.server.app"])
+def test_programs_and_modules_come_from_path_and_the_installation(
+    entry, lookups, tmp_path
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "multiprocessing.py").write_text("NAME = 'of the checkout'\n", encoding="utf-8")
+    if os.name == "nt":
+        # Another program of the same name.
+        shutil.copy(Path(os.environ["SYSTEMROOT"], "System32", "where.exe"), checkout / "git.exe")
+    script = tmp_path / "script.py"
+    script.write_text(_IN_A_CHECKOUT.format(entry=entry), encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, str(script)], cwd=checkout, capture_output=True, text=True, timeout=120
+    )
+    assert run.stdout.strip() == "['A'] True", run.stderr[-2000:]

@@ -30,7 +30,6 @@ import asyncio
 import contextlib
 import json
 import re
-import shutil
 from abc import abstractmethod
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
@@ -40,6 +39,7 @@ from typing import Any, ClassVar
 import structlog
 
 from repowise.core.agents.identity import get_identity
+from repowise.core.programs import find_program
 from repowise.core.providers.llm._concurrency import resolve_concurrency
 from repowise.core.providers.llm.base import (
     BaseProvider,
@@ -189,7 +189,7 @@ class AgentCliProvider(BaseProvider):
         return model_label(self._model, self.provider_name)
 
     def resolve_executable(self) -> str | None:
-        return shutil.which(self.executable_name)
+        return find_program(self.executable_name)
 
     # -- subclass hooks -------------------------------------------------------
 

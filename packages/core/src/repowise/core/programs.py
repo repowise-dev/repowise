@@ -1,9 +1,36 @@
-"""Where repowise finds the programs it starts. Stdlib only: hooks import it."""
+"""Where repowise finds the programs and modules it starts. Stdlib only: hooks import it."""
 
 from __future__ import annotations
 
 import os
-import shutil
+
+#: ``PYTHONSAFEPATH``: a child ``python -c`` or ``-m``, pool workers included,
+#: imports installed modules only. The other makes Windows, in ``CreateProcess``
+#: as in cmd.exe, find a bare name such as ``git`` on PATH only.
+_LOOKUP_ENV = {"PYTHONSAFEPATH": "1"}
+if os.name == "nt":
+    _LOOKUP_ENV["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+#: What :func:`look_outside_the_working_folder` set, and the user had not.
+_added: set[str] = set()
+
+
+def look_outside_the_working_folder() -> None:
+    """Make this process and its children find programs and modules by PATH and installation.
+
+    A command runs in the folder of the repository it reads, which can hold files of
+    the same names.
+    """
+    for name, value in _LOOKUP_ENV.items():
+        if not os.environ.get(name):
+            os.environ[name] = value
+            _added.add(name)
+
+
+def user_environ() -> dict[str, str]:
+    """The environment for a command the user typed: theirs, without what was added here."""
+    added = {os.path.normcase(name) for name in _added}
+    return {k: v for k, v in os.environ.items() if os.path.normcase(k) not in added}
 
 
 def find_program(name: str) -> str | None:
@@ -12,6 +39,8 @@ def find_program(name: str) -> str | None:
     ``shutil.which`` on Windows looks in the working folder too, and Python 3.11
     has no way to turn that off.
     """
+    import shutil  # slow to import, and the shell hook, which starts nothing, loads this module
+
     found = shutil.which(name)
     if found is None or os.path.dirname(found) != os.curdir:
         return found
