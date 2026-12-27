@@ -111,12 +111,9 @@ class GoReturnTypes:
                 type_id = self._only_type_in_dir(type_name, package)
                 return None if type_id is None else self._package_method(type_id, method)
 
-            # Keep CRLFs so binding offsets match the parser's call sites.
-            def source(path: str) -> str:
-                return self._raw_source(path).decode("utf-8", errors="replace")
-
+            # Binding spans and call sites must use the same original bytes.
             self._go_selector_walk = GoSelectorTypes(
-                self._go_package_files, source, self._imported_dir, method_of
+                self._go_package_files, self._raw_source, self._imported_dir, method_of
             )
         return self._go_selector_walk
 

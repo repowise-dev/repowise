@@ -10,6 +10,7 @@ past a binding it cannot invoke, so only a function-typed one shadows there.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
@@ -21,12 +22,15 @@ from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
 
 
-def _parse_all(tmp_path: Path, files: dict[str, str], language: str) -> dict[str, ParsedFile]:
+def _parse_all(
+    tmp_path: Path, files: Mapping[str, str | bytes], language: str
+) -> dict[str, ParsedFile]:
     out: dict[str, ParsedFile] = {}
     for rel, content in files.items():
         abs_ = tmp_path / rel
         abs_.parent.mkdir(parents=True, exist_ok=True)
-        abs_.write_text(content, encoding="utf-8")
+        source = content if isinstance(content, bytes) else content.encode("utf-8")
+        abs_.write_bytes(source)
         info = FileInfo(
             path=rel,
             abs_path=str(abs_),
@@ -39,7 +43,7 @@ def _parse_all(tmp_path: Path, files: dict[str, str], language: str) -> dict[str
             is_api_contract=False,
             is_entry_point=False,
         )
-        out[rel] = parse_file(info, content.encode("utf-8"))
+        out[rel] = parse_file(info, source)
     return out
 
 
@@ -97,6 +101,18 @@ class TestGo:
         resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
         hits = resolver.resolve_file("main.go", parsed["main.go"].calls)
         assert [(h.line, h.callee_id) for h in hits] == [(4, "main.go::add"), (5, "main.go::add")]
+
+    def test_invalid_bytes_in_a_comment_do_not_shift_local_scope(self, tmp_path: Path) -> None:
+        source = (
+            b"package p\nfunc add() {}\nfunc run() {\n"
+            b"    // caf\xe9, d\xe9j\xe0 vu\n"
+            b"    { add := func() {}; add() }\n"
+            b"    add()\n}\n"
+        )
+        parsed = _parse_all(tmp_path, {"main.go": source}, "go")
+        resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+        hits = resolver.resolve_file("main.go", parsed["main.go"].calls)
+        assert [(h.line, h.callee_id) for h in hits] == [(6, "main.go::add")]
 
     def test_sibling_function_beats_same_file_method(self, tmp_path: Path) -> None:
         files = {

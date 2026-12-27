@@ -85,12 +85,15 @@ class GoFileFacts:
 _NO_FACTS = GoFileFacts({}, {}, {}, frozenset())
 
 
-def go_file_facts(text: str) -> GoFileFacts:
-    """Read *text*'s imports, package variables and struct types."""
+def _source_tree(text: str | bytes) -> Node | None:
     from .go_interface_satisfaction import _parse_go
 
-    src = text.encode("utf-8")
-    root = _parse_go(src)
+    return _parse_go(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+
+def go_file_facts(text: str | bytes) -> GoFileFacts:
+    """Read *text*'s imports, package variables and struct types."""
+    root = _source_tree(text)
     if root is None:
         return _NO_FACTS
     imports: dict[str, str] = {}
@@ -236,7 +239,7 @@ class Binding:
 FunctionBindings = tuple[int, int, dict[str, list[Binding]]]
 
 
-def function_bindings(text: str) -> tuple[FunctionBindings, ...]:
+def function_bindings(text: str | bytes) -> tuple[FunctionBindings, ...]:
     """Every name each top-level function of *text* binds, with each binding's spec.
 
     Parameters, results and receivers (of the function and of any function
@@ -244,9 +247,7 @@ def function_bindings(text: str) -> tuple[FunctionBindings, ...]:
     type-switch bindings all count, in any block: a name bound anywhere in a
     body is treated as maybe the one a selector in it names.
     """
-    from .go_interface_satisfaction import _parse_go
-
-    root = _parse_go(text.encode("utf-8"))
+    root = _source_tree(text)
     if root is None:
         return ()
     return tuple(
@@ -490,7 +491,7 @@ class GoSelectorTypes(Generic[T]):
     def __init__(
         self,
         files_in: Callable[[str], Sequence[str]],
-        text: Callable[[str], str],
+        text: Callable[[str], str | bytes],
         imported_dir: Callable[[str, str], str | None],
         method_of: Callable[[str, str, str], T | None],
         *,
