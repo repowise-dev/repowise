@@ -101,6 +101,8 @@ class _File(BodyReader):
         #: The scopes of functions around, innermost last: a type in a body has none.
         self._functions = 0
         self._inside = False
+        #: In a namespace without a name: nothing there is seen by another file.
+        self._hidden = False
 
     def scope(self, space: str) -> _Scope:
         return self._namespaces.setdefault(space, _Scope(space))
@@ -172,7 +174,9 @@ class _File(BodyReader):
                 inner = self.scope(path if at.space == GLOBAL else f"{at.space}::{path}")
         body = node.child_by_field_name("body")
         if body is not None:
+            hidden, self._hidden = self._hidden, self._hidden or name is None
             self.items(body.named_children, inner)
+            self._hidden = hidden
 
     def _linkage(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         body = node.child_by_field_name("body")
@@ -532,6 +536,8 @@ class _File(BodyReader):
         elif node.child_by_field_name("type") is None and last.type != "operator_cast" and not qualified:
             # A macro that declares something: ``TEST(a, b) { }``.
             mods = (*mods, "unread") if not name.startswith(("~", "operator")) else mods
+        if self._hidden and at.number is None:
+            mods = (*mods, "static")
         written = node.child_by_field_name("body") or child_of(node, "try_statement", "constructor_try_statement")
         apart = sum(1 for _ in templates)
         own = templates

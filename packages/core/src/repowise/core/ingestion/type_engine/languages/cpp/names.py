@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
 from ...facts import TRef
@@ -93,9 +94,13 @@ def around(space: str) -> Iterator[str]:
 
 
 class Names:
-    def __init__(self, index: Index, reach: Callable[[str], frozenset[str]]) -> None:
+    def __init__(
+        self, index: Index, reach: Callable[[str], frozenset[str]], linked: Callable[[str], str | None]
+    ) -> None:
         self.index = index
         self._reach = reach
+        #: The body that a declaration in a header is paired with, by its symbol.
+        self.linked = linked
         #: What evaluates an expression outside any body (``decltype``, ``auto x = ..``).
         self.evaluate: Callable[[Any, Place, Mapping[str, Type]], Type] = lambda _e, _p, _v: None
 
@@ -297,9 +302,49 @@ class Names:
                 found[space] = tuple(Hit(m, {}, 0) for m in hits if m.decl.kind != "using")
         if len(found) == 1:
             return next(iter(found.values()))
-        if found or kinds is not TYPES:
+        if found:
             return ()
+        if kinds is not TYPES:
+            return self._by_header(name, at)
         return self._anywhere([info for infos in held.values() for info in infos], name)
+
+    def _by_header(self, name: str, at: Place) -> tuple[Hit, ...]:
+        """The function *name* that a source file defines whose header *at* includes, where
+        that header declares it in a way nobody could read."""
+        for space in self.spaces(at):
+            held = [
+                m
+                for info in self._spaced(name).get(space, ())
+                for m in self.index.own(info, name)
+                if m.decl.kind == "function" and "static" not in m.decl.mods
+            ]
+            if held:
+                files = {m.place.path for m in held}
+                told = len(files) == 1 and self._shares_header(files.pop(), at.path)
+                return tuple(Hit(m, {}, 0) for m in held) if told else ()
+        return ()
+
+    def _shares_header(self, source: str, path: str) -> bool:
+        stem = PurePosixPath(source).stem
+        both = self._reach(source) & self._reach(path)
+        return any(PurePosixPath(p).stem == stem for p in both if p != source)
+
+    def _only_special(self, spaces: Iterable[str], name: str, args: Any, at: Place) -> Type:
+        """The specialisation ``name<args>`` of a template that is declared, but not defined."""
+        if args is None:
+            return None
+        for space in spaces:
+            for member in self.in_space(space, name, at.path):
+                if member.decl.kind != "special" or member.decl.value is None or member.owner is None:
+                    continue
+                key = f"{member.owner.key}.{member.decl.value[0]}"
+                info = self.index.types.get(key)
+                if info is None or info.all_params:
+                    continue
+                target = info.fragments[0].decl.target
+                if target is not None and self._arguments(target[2], at) == self._arguments(args, at):
+                    return ("c", key, ())
+        return None
 
     def _anywhere(self, infos: Iterable[TypeInfo], name: str) -> tuple[Hit, ...]:
         """The one type *name* that the namespaces *infos* hold: a file that only declares
@@ -353,7 +398,7 @@ class Names:
             if given is not None:
                 return given
             t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
-            t = t or self._space(name, at)
+            t = t or self._only_special(self.spaces(at), name, args, at) or self._space(name, at)
             return t if t is not None or name not in _BUILT_IN else ("x", name, ())
         scope = self.entity(qualifier, at)
         if scope is None:
@@ -366,6 +411,7 @@ class Names:
             t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
             return ("p", scope, None, name) if t is None and is_loose(scope) else t
         t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
+        t = t or self._only_special((scope[1],), name, args, at)
         if t is not None:
             return t
         inner = name if scope[1] == GLOBAL else f"{scope[1]}::{name}"
@@ -754,6 +800,15 @@ class Names:
         t = self.index.answer(("held", member.id), compute, None)
         return self.applied(t, hit.bindings)
 
+    def takes_the_same(self, a: MemberInfo, b: MemberInfo) -> bool:
+        """Whether *a* and *b* have the same parameters. A type nobody knows is the same
+        where it is written the same."""
+        types = zip(self.signature(a)[0], self.signature(b)[0], a.decl.params, b.decl.params, strict=True)
+        return all(
+            agrees_apart(p, q) if p is not None and q is not None else _last(x.type) == _last(y.type)
+            for p, q, x, y in types
+        )
+
     # -- Bodies ------------------------------------------------------------------------------
 
     def body(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
@@ -802,11 +857,22 @@ class Names:
                     for p, q in zip(params, self.signature(m)[0], strict=True)
                 )
             ]
+        if len(same) > 1:
+            same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
         if owner.kind == "namespace":
             path = member.place.path
             seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
             same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
         return tuple(m for m, _ in same)
+
+
+def _last(ref: TRef) -> TRef:
+    """*ref* without the scopes in front of its names: they depend on where it stands."""
+    if ref is None or not isinstance(ref, tuple):
+        return ref
+    if ref[0] == "n":
+        return ("n", ref[1], ref[2] and tuple(map(_last, ref[2])), None)
+    return tuple(_last(part) if isinstance(part, tuple) and part[:1] != () else part for part in ref)
 
 
 def deduced(written: TRef, value: Type) -> Type:

@@ -437,7 +437,14 @@ class CppReader:
                 self._note(site, _HELD)
                 self._arguments(args)
                 return None
-        self._construct(ref, self._type(ref), args, site, braces)
+        t = self._type(ref)
+        info = self._index.info(t) if t is not None and t[0] == "c" else None
+        if self._at.params and info is not None and info.symbol_id is not None and self._alias_of(ref) is None:
+            # In a template all of it waits for the use, but the name of the class.
+            self._note(site, Answer((info.symbol_id,)))
+            self._arguments(args)
+            return None
+        self._construct(ref, t, args, site, braces)
         return None
 
     def _lambda(self, expr: Any) -> Type:
@@ -665,15 +672,17 @@ class CppReader:
             return OUTSIDE
         bodies = self._names.body(member)
         if len(bodies) > 1:
-            # One for each platform, say: only the file of the call may tell which.
             here = tuple(b for b in bodies if b.place.path == self._at.path)
-            if len({b.place.path for b in bodies}) > 1 and len(here) != 1:
-                found = {b.decl.symbol_id for b in bodies if b.decl.symbol_id is not None}
-                return Answer(unknown="unresolved", candidates=tuple(sorted(found)))
-            bodies = here
+            bodies = here if len(here) == 1 else bodies
         symbols = {b.decl.symbol_id for b in bodies if b.decl.symbol_id is not None}
         if len(symbols) == 1:
             return Answer((next(iter(symbols)),))
+        if symbols:
+            # One for each platform or build, say.
+            linked = self._names.linked(member.decl.symbol_id) if member.decl.symbol_id else None
+            if linked in symbols and len({b.place.path for b in bodies}) > 1:
+                return Answer((linked,))
+            return Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
         if member.decl.symbol_id is not None:
             return Answer((member.decl.symbol_id,))
         return _NO_SYMBOL
@@ -730,7 +739,7 @@ class CppReader:
         t = self._names.entity(ref, self._at)
         if t is None or t[0] == "ns":
             return self._note(site, _NOT_FOUND)
-        return self._constructed(ref, t, args, given, site, False)
+        return self._constructed(ref, t, args, given, site, False, True)
 
     def _macro(self, ref: TRef, site: int | None) -> bool:
         """Answer *site* where the *ref* that reads as something else is a macro."""
@@ -775,7 +784,7 @@ class CppReader:
 
     def _make(self, expr: Any) -> Type:
         _, ref, given, braces, site = expr
-        return self._construct(ref, self._type(ref), given, site, braces)
+        return self._constructed(ref, self._type(ref), self._arguments(given), given, site, braces, True)
 
     def _new(self, expr: Any) -> Type:
         _, ref, given, _, site = expr
@@ -790,9 +799,11 @@ class CppReader:
         return self._constructed(ref, t, self._arguments(given), given, site, braces)
 
     def _constructed(
-        self, ref: TRef, t: Type, args: list[Argument], given: Sequence[Expr], site: int | None, braces: bool
-    ) -> Type:
-        """Answer *site* with the constructor of *t* that takes *args*."""
+        self, ref: TRef, t: Type, args: list[Argument], given: Sequence[Expr], site: int | None,
+        braces: bool, written: bool = False,
+    ) -> Type:  # fmt: skip
+        """Answer *site* with the constructor of *t* that takes *args*. *written*: as a call
+        ``T(..)`` or ``T{..}``, not to make a variable."""
         value = bare(t)
         if value is None and self._macro(ref, site):
             return None
@@ -804,13 +815,17 @@ class CppReader:
             self._note(site, OUTSIDE)
             return t
         itself = Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL
-        if info.kind == "enum" or is_loose(value):
+        alias = self._alias_of(ref)
+        if alias is not None and not written:
+            itself = _NO_SYMBOL
+            alias = None
+        if info.kind == "enum" or is_loose(value) or any(is_loose(a.type) for a in args):
             # Which constructor runs depends on what the template is used with.
-            self._note(site, self._alias_of(ref) or itself)
+            self._note(site, alias or itself)
             return t
         if value[2]:
             # The class made for these arguments has its own constructor, which is no node.
-            self._note(site, _NO_SYMBOL)
+            self._note(site, alias or _NO_SYMBOL)
             return t
         found = self._names.members(value, ".ctor")
         own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
@@ -843,9 +858,11 @@ class CppReader:
             hits = self._names.lookup(ref[1], self._at, TYPES).hits
         else:
             hits = self._names.of_scope(self._names.entity(ref[3], self._at), ref[1], self._at, TYPES).hits
-        if len(hits) != 1 or hits[0].member.decl.kind != "alias" or hits[0].member.decl.symbol_id is None:
+        if len(hits) != 1 or hits[0].member.decl.kind != "alias":
             return None
-        return Answer((hits[0].member.decl.symbol_id,))
+        alias = hits[0].member.decl
+        # An alias template is another way to write what it stands for.
+        return Answer((alias.symbol_id,)) if alias.symbol_id and not alias.tparams else _NO_SYMBOL
 
     def _copied(self, t: Type, own: tuple[Hit, ...], args: list[Argument]) -> bool:
         """Whether *args* is one *t*, and no constructor of *own* is written for that."""

@@ -19,4 +19,5 @@ class CppTypes:
             library_header("cpp", "cpp.h"),
             files.items(),
             self._cpp_include_closure,  # type: ignore[attr-defined]
+            self._decl_to_def.get,  # type: ignore[attr-defined]
         )

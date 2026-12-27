@@ -15,7 +15,7 @@ from ...facts import REST
 from ...index import MemberInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
-from .names import FUNCTIONS, Names, agrees_apart, bare, is_const, is_loose
+from .names import FUNCTIONS, Names, bare, is_const, is_loose
 
 ELLIPSIS = "ellipsis"
 
@@ -73,6 +73,10 @@ class Chooser:
         """The function of *hits* that runs with *args*, None for a number nobody knows.
         *on* is the object it is called on."""
         fits = [f for f in (self._fit(h, args, targs, on) for h in hits) if f is not None]
+        if args is not None and any(is_loose(a.type) for a in args) and len(fits) > 1:
+            # Decided where the template around the call is used.
+            fits = self._distinct(fits)
+            return Choice(fits[0]) if len(fits) == 1 else Choice(None, tuple(f.hit.member for f in fits))
         if len(fits) > 1:
             fits = self._distinct(fits)
         if len(fits) == 1:
@@ -437,8 +441,7 @@ class Chooser:
             return False
         if ("const" in x.decl.mods) != ("const" in y.decl.mods):
             return False
-        mine, theirs = self._names.signature(x)[0], self._names.signature(y)[0]
-        return all(agrees_apart(p, q) for p, q in zip(mine, theirs, strict=True))
+        return self._names.takes_the_same(x, y)
 
     def _better(self, a: Fit, b: Fit) -> bool:
         ahead = False
@@ -452,8 +455,13 @@ class Chooser:
         for i, (mine, theirs) in enumerate(zip(left, right, strict=True)):
             if mine == theirs and mine is not _OPEN:
                 continue
+            position = i - offset
+            if mine is not _OPEN and theirs is not _OPEN and mine[:2] == theirs[:2] and position >= 0:
+                # Only two references differ in how they bind.
+                bound = [f.params[position] for f in (a, b) if position < len(f.params)]
+                if any(p is not None and p[0] != "r" for p in bound):
+                    continue
             if mine is _OPEN or theirs is _OPEN:
-                position = i - offset
                 same = (
                     0 <= position < min(len(a.params), len(b.params))
                     and a.params[position] is not None
