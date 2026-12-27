@@ -122,6 +122,22 @@ def _java_written_object_type(obj: Node, src: str) -> str | None:
     return None
 
 
+def _java_field_owner(site_node: Node, src: str) -> str | None:
+    """``System`` of ``System.out.m()``: the type a field access starts at.
+
+    Only a capitalised name holding a lower-case letter, so not a constant.
+    """
+    obj = site_node.child_by_field_name("object")
+    if obj is None or obj.type != "field_access":
+        return None
+    while obj is not None and obj.type == "field_access":
+        obj = obj.child_by_field_name("object")
+    if obj is None or obj.type != "identifier":
+        return None
+    name = _node_text(obj, src)
+    return name if name[0].isupper() and any(c.islower() for c in name) else None
+
+
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
     """Describe a Swift call captured as another call's receiver."""
     named = call.named_children
@@ -551,6 +567,9 @@ def _call_from_match(
         program_call=language == "cobol" and site_node.type == "call_statement",
         bare_name_fallback=on_unnamed_object,
         is_construction=site_node.type in config.construction_call_node_types,
+        object_type=(
+            _java_field_owner(site_node, src) if language == "java" and on_unnamed_object else None
+        ),
     )
     return (site_node.start_byte, site_node.end_byte, target_name), call
 

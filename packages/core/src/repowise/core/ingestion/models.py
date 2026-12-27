@@ -480,6 +480,9 @@ class CallSite:
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
+    # Java: the type that heads an unnamed field access (``System`` of
+    # ``System.out.println()``), else None.
+    object_type: str | None = None
 
     @property
     def on_unnamed_object(self) -> bool:

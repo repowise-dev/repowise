@@ -1427,6 +1427,9 @@ class CallResolver(
         if receiver_call is not None and not (bare_fallback and strategies.chain_bare_fallback):
             return None
         if call.on_unnamed_object:
+            # ``System.out.printf()``: a field of a type the repository does not declare.
+            if call.object_type and not self._declared_types_named(call.object_type):
+                return None
             # A call on an object no pattern names: a tier keyed on the
             # caller's file, class or imports would read the method as theirs.
             return self._global_unique_call(file_path, call, caller_id)

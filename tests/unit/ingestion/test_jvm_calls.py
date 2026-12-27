@@ -6,6 +6,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
@@ -151,6 +153,37 @@ class TestJavaMethodReference:
             "C.java::C::m" in u and "Foo.java::Foo::bar" in v
             for u, v, _ in edges
         ), edges
+
+
+class TestJavaFieldOfOutsideType:
+    @pytest.mark.parametrize(
+        ("head", "linked"),
+        [
+            ("System.out", False),
+            ("System.err", False),
+            ("Logger.GLOBAL.sink", False),
+            ("Holder.out", True),
+            ("Color.RED", True),
+            ("list[0]", True),
+        ],
+    )
+    def test_only_a_repository_type_lets_the_name_answer(
+        self, tmp_path: Path, head: str, linked: bool
+    ) -> None:
+        files = {
+            "TPWriter.java": ("java", "public class TPWriter { public void printf(String s) {} }"),
+            "Holder.java": ("java", "public class Holder { static TPWriter out; }"),
+            "Color.java": ("java", "public enum Color { RED; }"),
+            "Main.java": (
+                "java",
+                "import org.vendor.Logger;\n"
+                f'class Main {{ void run(TPWriter[] list) {{ {head}.printf("hi"); }} }}',
+            ),
+        }
+        edges = _resolve_calls(_parse_all(tmp_path, files), tmp_path)
+        assert [callee for _, callee, _ in edges] == (
+            ["TPWriter.java::TPWriter::printf"] if linked else []
+        )
 
 
 class TestKotlinImportBindings:
