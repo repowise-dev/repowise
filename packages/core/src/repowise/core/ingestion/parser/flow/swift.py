@@ -355,31 +355,38 @@ class SwiftFile:
                 Member(name, "property", ret=written_type(node), mods=(*mods, "abstract"))
             )
             return
-        for pattern, written, value, block in bindings(node):
-            at = child(pattern, "simple_identifier")
+        for binding in bindings(node):
+            at = child(binding[0], "simple_identifier")
             if at is None:
-                self._taken_apart(pattern, value, held, mods)
-                continue
-            computes = block is not None and block.type == "computed_property"
-            own = (*mods, "computed") if computes else mods
-            reader = SwiftBody(self)
-            read = reader.read(value)
-            handed = None
-            if written is None and read is None and not computes:
-                written, handed = _wrapped(node, reader)
-            member = Member(
-                simple(at),
-                "property",
-                ret=written,
-                mods=(*own, "set") if value is not None else own,
-                line=node.start_point[0] + 1,
-                value=(outline(read) or handed) if written is None else None,
-            )
-            parts = [("return", read)] if read is not None else []
-            if block is not None:
-                parts.append(reader.accessors(block))
-            root = _plain(parts[0] if len(parts) == 1 else ("block", tuple(parts)))
-            self._keep(held, member, _given(reader, root))
+                self._taken_apart(binding[0], binding[2], held, mods)
+            else:
+                self._bound(node, simple(at), binding, held, mods)
+
+    def _bound(
+        self, node: Any, name: str, binding: Any, held: _Open, mods: tuple[str, ...]
+    ) -> None:
+        """One name that the property *node* declares."""
+        _, written, value, block = binding
+        computes = block is not None and block.type == "computed_property"
+        own = (*mods, "computed") if computes else mods
+        reader = SwiftBody(self)
+        read = reader.read(value)
+        handed = None
+        if written is None and read is None and not computes:
+            written, handed = _wrapped(node, reader)
+        member = Member(
+            name,
+            "property",
+            ret=written,
+            mods=(*own, "set") if value is not None else own,
+            line=node.start_point[0] + 1,
+            value=(outline(read) or handed) if written is None else None,
+        )
+        parts = [("return", read)] if read is not None else []
+        if block is not None:
+            parts.append(reader.accessors(block))
+        root = _plain(parts[0] if len(parts) == 1 else ("block", tuple(parts)))
+        self._keep(held, member, _given(reader, root))
 
     def _taken_apart(self, pattern: Any, value: Any, held: _Open, mods: tuple[str, ...]) -> None:
         """``let (a, b) = value`` outside a body."""
@@ -585,23 +592,30 @@ def _wrapped(node: Any, reader: SwiftBody) -> tuple[TRef, Expr]:
     ``EnvironmentValues``. Other wrappers with a key path name their values the same way."""
     modifiers = child(node, "modifiers")
     for attribute in modifiers.children if modifiers is not None else ():
-        wrapper = simple(child(attribute, "user_type")) if attribute.type == "attribute" else ""
-        held = child(attribute, "navigation_expression") if wrapper else None
-        if held is None:
+        held = child(attribute, "navigation_expression")
+        if attribute.type != "attribute" or held is None:
             continue
+        wrapper = simple(child(attribute, "user_type"))
         of, _, last = text(held).rpartition(".")
         if last == "self" and wrapper == "Environment" and _DOTTED.fullmatch(of):
             made: TRef = None
             for name in of.split("."):
                 made = ("n", name, (), made)
             return made, None
-        path = reader.read(held)
-        if path is not None and path[0] == "keypath" and path[1] is None and all(path[2]):
-            value: Expr = ("as", None, ("n", f"{wrapper}Values", (), None), "")
-            for name in path[2]:
-                value = ("member", value, name, (), None)
+        value = _in_values(wrapper, reader.read(held))
+        if value is not None:
             return None, value
     return None, None
+
+
+def _in_values(wrapper: str, path: Expr) -> Expr:
+    """What the key path *path* of *wrapper* leads to, as members of its values."""
+    if path is None or path[0] != "keypath" or path[1] is not None or not all(path[2]):
+        return None
+    value: Expr = ("as", None, ("n", f"{wrapper}Values", (), None), "")
+    for name in path[2]:
+        value = ("member", value, name, (), None)
+    return value
 
 
 def _may_call_itself(body: str, call: str) -> bool:

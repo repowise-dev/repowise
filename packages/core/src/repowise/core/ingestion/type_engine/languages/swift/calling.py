@@ -561,7 +561,7 @@ class Caller(Walker):
         hits = self.of_kind(self._generic(t, info), INIT, "constructor")
         fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
         best = self._best(fits, args) if fits else []
-        if hits and not best and info is not None and info.name in ABOVE and self._is_theirs(info):
+        if hits and not best and self._is_theirs(info):
             # ``List { }`` of SwiftUI, and no ``List(id:)`` of another module of the repo.
             self.answer(site, OUTSIDE)
             self.settle(args)
@@ -571,16 +571,22 @@ class Caller(Walker):
             self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
         else:
             self.answer(site, self._made_by(t, info, made, bool(best)))
-        if not best:
-            self.settle(args)
-            return t
-        gives = self.settled(best, None, args)
+        if best:
+            return self._made(t, self.settled(best, None, args))
+        self.settle(args)
+        return t
+
+    def _made(self, t: Type, gives: Type) -> Type:
+        """*t*, or an optional of it where the initializer that *gives* may fail."""
         if gives is None or stripped(gives) is None or stripped(gives)[1:2] != t[1:2]:
-            gives = optional(t) if is_optional(gives) else t
+            return optional(t) if is_optional(gives) else t
         return gives
 
-    def _is_theirs(self, info: TypeInfo) -> bool:
-        return not info.library and not self.program.names.hides_library(self.path, info)
+    def _is_theirs(self, info: TypeInfo | None) -> bool:
+        """Whether *info* has a name of Apple, whose type this file sees as well."""
+        if info is None or info.library or info.name not in ABOVE:
+            return False
+        return not self.program.names.hides_library(self.path, info)
 
     def _generic(self, t: Any, info: TypeInfo | None) -> Type:
         """*t* with its own type parameters where nothing is written for them: what the
