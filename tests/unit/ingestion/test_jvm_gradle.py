@@ -338,3 +338,21 @@ class TestParseSettingsInclude:
         assert "core" in index.modules
         assert "api" in index.modules
         assert api_path in index.lookup_class("com.example.api.Api")
+
+    def test_project_dir_override_supports_single_and_mixed_quotes(self, tmp_path: Path) -> None:
+        (tmp_path / "settings.gradle").write_text(
+            "include ':sched', ':web'\n"
+            "project(':sched').projectDir = file('modules/scheduler')\n"
+            "project(\":web\").projectDir = file('apps/web')\n"
+        )
+        (tmp_path / "build.gradle").write_text("// root\n")
+        sched_path = _make_java_class(tmp_path, "modules/scheduler", "com.example.sched", "Runner")
+        web_path = _make_java_class(tmp_path, "apps/web", "com.example.web", "Controller")
+
+        modules, overrides = parse_settings(tmp_path / "settings.gradle")
+        assert modules == ["sched", "web"]
+        assert overrides == {"sched": "modules/scheduler", "web": "apps/web"}
+
+        index = build_jvm_gradle_index(tmp_path)
+        assert sched_path in index.lookup_class("com.example.sched.Runner")
+        assert web_path in index.lookup_class("com.example.web.Controller")

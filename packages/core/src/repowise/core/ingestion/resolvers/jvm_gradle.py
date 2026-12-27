@@ -55,7 +55,7 @@ _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE
 # A line comment, not the ``//`` of a repository's URL.
 _TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
-    r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
+    r"""project\s*\(\s*(["'])(?P<module>[^"'\n]+)\1\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*(["'])(?P<dir>[^"'\n]+)\3\s*\)"""
 )
 _SRCDIRS_RE = re.compile(
     r'srcDirs?\s*[=(]\s*((?:listOf|setOf)?\s*\(?\s*(?:"[^"]+"\s*,?\s*)+\)?)',
@@ -195,8 +195,8 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     # Project-dir overrides: project(":foo").projectDir = file("custom/path")
     overrides: dict[str, str] = {}
     for match in _PROJECT_DIR_RE.finditer(text):
-        mod = match.group(1).lstrip(":")
-        overrides[mod] = match.group(2)
+        mod = match.group("module").lstrip(":")
+        overrides[mod] = match.group("dir")
 
     return result, overrides
 
