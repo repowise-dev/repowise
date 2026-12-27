@@ -152,6 +152,31 @@ def test_r_is_offered_on_the_workspace_screen_only() -> None:
     assert "Press Enter to start, or m, e, r or q." in console.export_text()
 
 
+def test_a_workspace_is_already_indexed_once_every_picked_repo_is(tmp_path: Path) -> None:
+    from repowise.cli.commands.init_cmd._workspace_plan import workspace_indexed
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    repos = [SimpleNamespace(path=tmp_path / name) for name in ("a", "b", "new")]
+    for repo in repos:
+        (repo.path / ".repowise").mkdir(parents=True)
+    (repos[0].path / ".repowise" / "state.json").write_text('{"last_sync_commit": "x"}')
+    assert not workspace_indexed(tmp_path, repos[:1])  # no workspace: update covers nothing
+    entries = [RepoEntry(path=name, alias=name) for name in ("a", "b")]
+    WorkspaceConfig(repos=entries).save(tmp_path)
+
+    assert workspace_indexed(tmp_path, repos[:1])
+    assert not workspace_indexed(tmp_path, repos[:2])  # b never finished
+    (repos[1].path / ".repowise" / "state.json").write_text('{"index_scope": {}}')
+    assert workspace_indexed(tmp_path, repos[:2])
+    assert not workspace_indexed(tmp_path, repos)  # new is not a member
+
+
+def test_the_workspace_screen_names_a_finished_index() -> None:
+    line = "Already indexed. repowise update brings it up to date."
+    assert line in _flat(_state(2, already_indexed=True))
+    assert line not in _flat(_state(2))
+
+
 def test_choose_repos_takes_numbers_and_ranges_then_the_primary(monkeypatch: Any) -> None:
     monkeypatch.setattr(workspace_selection.Prompt, "ask", lambda *a, **k: "2")
     state = _state(5)

@@ -8,7 +8,7 @@ from typing import Any
 
 import click
 
-from repowise.cli.helpers import console, load_config
+from repowise.cli.helpers import console, index_finished, load_config, load_state
 from repowise.cli.providers import resolve_embedder
 from repowise.cli.ui import (
     agent_providers_set_up,
@@ -117,6 +117,18 @@ class _Screen:
     sync: bool = True
 
 
+def workspace_indexed(root: Path, repos: list[Any]) -> bool:
+    """Whether a plain ``update`` at *root* covers *repos*, each with a finished index."""
+    from repowise.core.workspace.config import WorkspaceConfig
+
+    try:
+        config = WorkspaceConfig.load(root)
+        members = {(root / entry.path).resolve() for entry in config.repos}
+        return all(r.path.resolve() in members and index_finished(load_state(r.path)) for r in repos)
+    except Exception:  # no workspace yet, or a file the run itself will report on
+        return False
+
+
 def _primary_path(screen: _Screen) -> Any:
     return next(r.repo.path for r in screen.state.repos if r.repo.alias == screen.state.primary)
 
@@ -156,6 +168,7 @@ def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
             unplanned_agents(primary, screen.editor_options) if plan.editor_setup else ()
         ),
         sync=screen.sync,
+        already_indexed=workspace_indexed(state.root, [r.repo for r in state.picked]),
         outside=outside_lines(primary) if plan.editor_setup else (),
     )
 

@@ -246,6 +246,22 @@ class TestProseFlag:
         result = runner.invoke(cli, ["init", str(tmp_path), "--no-prose", "--yes"])
         assert result.exit_code == 0, result.output
 
+    def test_a_finished_index_is_named_before_it_is_built_again(
+        self, runner, tmp_path, keyless_env
+    ):
+        _a_source_file(tmp_path)
+
+        def init(*flags: str) -> str:
+            args = ["init", str(tmp_path), "--no-prose", "--yes", "--no-editor-setup", *flags]
+            result = runner.invoke(cli, args)
+            assert result.exit_code == 0, result.output
+            return " ".join(result.output.split())
+
+        line = "Already indexed. repowise update brings it up to date."
+        assert line not in init()
+        assert line in init()
+        assert line not in init("--force")
+
     @pytest.mark.parametrize(
         "flags",
         [

@@ -20,6 +20,7 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
+    index_finished,
     load_config,
     load_state,
     resolve_max_file_pages,
@@ -97,6 +98,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
         start=start,
         is_interactive=is_interactive,
         generate_docs=not opts.index_only,
+        already_indexed=not (opts.force or opts.resume) and index_finished(load_state(repo_path)),
     )
 
 

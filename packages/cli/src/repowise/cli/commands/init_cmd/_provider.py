@@ -21,9 +21,16 @@ from repowise.cli.ui import MODEL, OK, VALUE, WARN
 from repowise.cli.ui.glyphs import glyph
 from repowise.cli.ui.mascot import owl_status
 from repowise.cli.ui.mode_names import BUILT_FROM_CODE, INDEX_ONLY, model_name, written_by
+from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 
 from ._options import InitRun
+
+
+def _print_header(run: InitRun, mode: str) -> None:
+    console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+    if run.already_indexed:
+        console.print(ALREADY_INDEXED)
 
 
 def announce_index_only(run: InitRun) -> None:
@@ -35,7 +42,7 @@ def announce_index_only(run: InitRun) -> None:
     fast = run.opts.run_mode == "fast"
     if not run.is_interactive:
         mode = INDEX_ONLY if fast else BUILT_FROM_CODE
-        console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+        _print_header(run, mode)
         if fast:
             console.print(
                 "Indexing the graph and git history [dim](no documentation, no spend).[/dim]"
@@ -56,7 +63,7 @@ def _leave_found_key(run: InitRun, provider: str) -> None:
     run.no_provider = True
     run.unused_provider = provider
     mode, command = _without_model(run)
-    console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+    _print_header(run, mode)
     console.print(f"  {unused_key_note(provider, run.repo_path, command)}", soft_wrap=True)
 
 
@@ -95,7 +102,7 @@ def _resolve_or_fall_back(run: InitRun) -> None:
         run.no_provider = True
         mode, command = _without_model(run)
         if not run.is_interactive:
-            console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+            _print_header(run, mode)
         instead = (
             "The documentation a model already wrote stays as it is."
             if run.keep_written_docs
@@ -152,7 +159,7 @@ def _print_provider_summary(run: InitRun) -> None:
         mode = written_by(
             model_name(provider.provider_name, provider.model_name) if provider else None
         )
-        console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+        _print_header(run, mode)
     if provider is not None:
         shown = model_name(provider.provider_name, provider.model_name)
         console.print(

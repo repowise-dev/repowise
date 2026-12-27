@@ -18,6 +18,7 @@ from repowise.cli.helpers import (
     db_configured,
     get_db_url_for_repo,
     get_repowise_dir,
+    index_finished,
     load_config,
     load_state,
     reconcile_schema_best_effort,
@@ -650,10 +651,8 @@ _RESUME_COMMAND = "repowise init --resume"
 def _incomplete_index(repo_path: Path, state: dict) -> dict | None:
     """Why the index is unfinished, or ``None``.
 
-    A live ``init`` holds its lock for the whole run. Without one, ``init``
-    writes state.json last, with ``index_scope`` (and ``last_sync_commit`` in a
-    git repo), so persisted graph rows without either are a run that stopped
-    before it finished.
+    A live ``init`` holds its lock for the whole run. Without one, persisted
+    graph rows without a finished state are a run that stopped before its end.
     """
     from datetime import datetime
 
@@ -663,8 +662,7 @@ def _incomplete_index(repo_path: Path, state: dict) -> dict | None:
     if lock is not None:
         started = datetime.fromtimestamp(lock["started_at"], UTC).isoformat()
         return {"reason": "running", "started_at": started, "next_command": "repowise status"}
-    finished = state.get("last_sync_commit") or "index_scope" in state
-    if finished or not _query_repo_counts(repo_path)[0]:
+    if index_finished(state) or not _query_repo_counts(repo_path)[0]:
         return None
     return {"reason": "interrupted", "next_command": _RESUME_COMMAND}
 

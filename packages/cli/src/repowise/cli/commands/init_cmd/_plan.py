@@ -141,6 +141,7 @@ def _base_state(run: InitRun, scan: Any, prefer: tuple[str, ...]) -> PlanState:
     return PlanState(
         repo_name=run.repo_path.name or str(run.repo_path),
         scan=scan,
+        already_indexed=run.already_indexed,
         offer=offer,
         editor_setup=editor_setup,
         outside=outside_lines(run.repo_path) if editor_setup else (),

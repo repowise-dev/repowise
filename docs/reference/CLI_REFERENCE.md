@@ -158,6 +158,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 **Plan screen.** A terminal run without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` shows the scan, ETA, plan and an
 opt-in model line. Keys:
 
+- On a finished index, the plan screen and the run header say "Already indexed" and name `repowise update`. Going on indexes it again. A workspace says it when every picked repo is a finished member.
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files).
 - `r`: folder of repos: pick repos and primary.

@@ -75,6 +75,7 @@ from repowise.cli.ui import (
 )
 from repowise.cli.ui.glyphs import glyph
 from repowise.cli.ui.mode_names import pages
+from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.decision_lanes import record_decision_lanes
@@ -94,7 +95,12 @@ from ._interactive import (
 )
 from ._options import keeps_written_docs
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
-from ._workspace_plan import WorkspaceAnswers, WorkspacePlan, run_workspace_plan_screen
+from ._workspace_plan import (
+    WorkspaceAnswers,
+    WorkspacePlan,
+    run_workspace_plan_screen,
+    workspace_indexed,
+)
 from ._workspace_repos import repos_primary_line, select_workspace_repos
 from .generation import (
     CostGateDeclined,
@@ -979,6 +985,8 @@ def _workspace_init(
     # setup read the same repo the workspace names.
     pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
+    if plan is None and not (force or resume) and workspace_indexed(root, selected):
+        console.print(f"  {ALREADY_INDEXED}", highlight=False)
     if plan is not None:
         answers = plan.answers
         hook = plan.sync if plan.sync is not None else hook

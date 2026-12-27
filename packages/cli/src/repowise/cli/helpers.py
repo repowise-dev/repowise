@@ -232,6 +232,9 @@ from repowise.cli._helpers.state import (
     ONBOARDING_SLOTS_OFFERED_KEY as ONBOARDING_SLOTS_OFFERED_KEY,
 )
 from repowise.cli._helpers.state import (
+    index_finished as index_finished,
+)
+from repowise.cli._helpers.state import (
     load_state as load_state,
 )
 from repowise.cli._helpers.state import (
