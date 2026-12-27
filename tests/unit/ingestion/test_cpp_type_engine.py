@@ -50,6 +50,7 @@ def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Asked:
         for path, text in files.items():
             for mark in _MARK.finditer(text):
                 answer = engine.answers(path)[len(text[: mark.end()].encode())]
+                assert answer.unknown != "error", "a rule raised: see type_engine_body_failed"
                 unknown = f"?{answer.unknown}" if answer.unknown else "outside"
                 found[mark[1]] = " ".join(places[s] for s in answer.symbols) or unknown
         return found
@@ -580,3 +581,109 @@ void Store::run() {
 }
 """)
     assert found == {"new": "5", "go": "5"}
+
+
+def test_a_library_that_the_repo_does_not_hold_is_known_by_what_is_written(asked: Asked) -> None:
+    found = asked("""#include <QList>
+class Entry { public: void save(); QList<Entry*> parts(); };
+class Base { public: QSharedPointer<Entry> entry(); };
+void put(QString text);
+void put(QDate day);
+void t(Base* base, QString text, QDate day, QMap<QString, Entry*> all) {
+  base->entry()->/*arrow*/save();
+  for (auto* one : base->entry()->parts()) one->/*loop*/save();
+  base->entry()->parts().first()->/*first*/save();
+  base->entry()->parts()[0]->/*item*/save();
+  all.value(text)->/*value*/save();
+  auto made = QSharedPointer<Entry>::create();
+  made->/*made*/save();
+  made.data()->/*data*/save();
+  /*same*/put(text);
+  /*other*/put(day);
+  /*open*/put(text.left(1));
+}
+""")
+    assert found.pop("same") == "4"
+    assert found.pop("other") == "5"
+    assert found.pop("open") == "?overload"
+    assert set(found.values()) == {"2"}
+
+
+def test_a_name_from_elsewhere_may_be_another_ones_alias(asked: Asked) -> None:
+    found = asked("""void take(int n);
+void take(const char* s);
+class Mine {};
+void own(Mine m);
+void own(guint n);
+void t(guint a, gchar* b) {
+  /*number*/take(a);
+  /*text*/take(b);
+  /*mine*/own(a);
+  a./*member*/go();
+}
+""")
+    assert found == {"number": "?overload", "text": "2", "mine": "5", "member": "?receiver"}
+
+
+def test_two_programs_with_a_class_of_one_name(asked: Asked) -> None:
+    def program(name: str) -> dict[str, str]:
+        return {
+            f"{name}/session.h": "#pragma once\nclass Session { public: void open(); };\n",
+            f"{name}/app.h": f"#pragma once\nclass Session;\nclass {name}App {{ void run(); Session* held_; }};\n",
+            f"{name}/app.cpp": f"""#include "app.h"
+#include "session.h"
+void {name}App::run() {{ held_->/*{name}*/open(); }}
+""",
+        }
+
+    found = asked(program("gtk") | program("qt"))
+    assert found == {"gtk": "gtk/session.h:2", "qt": "qt/session.h:2"}
+
+
+def test_a_written_argument_is_a_type_or_a_value(asked: Asked) -> None:
+    found = asked("""struct Any {
+  template <class T> T* get(int at);
+  template <int I> int* get(long at);
+};
+constexpr int First = 0;
+struct Text {};
+void t(Any a) {
+  a./*type*/get<Text>(1);
+  a./*value*/get<First>(1);
+  a./*number*/get<1>(1);
+}
+""")
+    assert found == {"type": "2", "value": "3", "number": "3"}
+
+
+def test_text_with_a_suffix_of_the_library(asked: Asked) -> None:
+    found = asked("""#include <string_view>
+void put(std::string_view text);
+void put(bool on);
+using namespace std::literals;
+void t() { /*view*/put("a"sv); /*plain*/put("a"); /*mine*/put("a"_x); }
+""")
+    # A pointer becomes a bool before it becomes a class.
+    assert found == {"view": "2", "plain": "3", "mine": "?overload"}
+
+
+def test_a_const_rvalue_takes_no_name(asked: Asked) -> None:
+    found = asked("""template <class T> const T& fixed(T& t);
+template <class T> void fixed(const T&&) = delete;
+void t(int a) { /*name*/fixed(a); }
+""")
+    assert found == {"name": "1"}
+
+
+def test_a_function_that_is_only_named(asked: Asked) -> None:
+    found = asked("""int first(int x) { return x; }
+int second(int x) { return x; }
+class Widget {};
+int (*table[])(int) = { /*table*/first };
+struct Row { const char* name; int (*run)(int); };
+Row rows[] = { { "b", /*row*/second } };
+REGISTER_TYPE(/*macro*/Widget);
+struct Hooks { int (*run)(int); };
+int itself(Hooks* h) { h->run = /*itself*/itself; h->run = /*field*/first; return 0; }
+""")
+    assert found == {"table": "1", "row": "2", "macro": "3", "itself": "?name", "field": "1"}

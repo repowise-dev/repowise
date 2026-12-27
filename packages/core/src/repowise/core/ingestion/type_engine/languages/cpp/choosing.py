@@ -15,7 +15,7 @@ from ...facts import REST, Member
 from ...index import MemberInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
-from .names import FUNCTIONS, Names, bare, is_const, is_loose
+from .names import FUNCTIONS, Names, bare, is_const, is_loose, is_unseen, unscoped
 
 ELLIPSIS = "ellipsis"
 
@@ -35,6 +35,8 @@ _SMALL = frozenset({"bool", "char", "signed char", "unsigned char", "short", "un
 _WHOLE = _SMALL | {"int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long"}
 _BROKEN = frozenset({"float", "double", "long double"})
 NUMBERS = _WHOLE | _BROKEN
+#: Classes of the library whose constructors are all on record.
+_WHOLE_CLASSES = frozenset({"__string", "__view"})
 #: From this many functions of one name, those that take just what is given go first.
 _MANY = 12
 #: More that are left are not weighed against each other.
@@ -260,7 +262,7 @@ class Chooser:
         free = own and target[0] == "v"
         if how == "&&":
             named = is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1]))
-            return None if named and not free else rank
+            return None if named and (fixed or not free) else rank
         if not fixed:
             return self._bound(rank, is_name, constant and not free)
         if rank is _OPEN:
@@ -404,6 +406,8 @@ class Chooser:
             return (CONVERTED, 50, adds)
         if given[0] == "c" and wanted[0] == "c":
             return self._to_base(given, wanted, adds)
+        if is_unseen(given) or is_unseen(wanted):
+            return _OPEN
         if {given[0], wanted[0]} <= {"c", "a", "f"} or is_number(given) or is_number(wanted):
             return _OPEN if is_open(given) or is_open(wanted) else None
         return _OPEN
@@ -437,7 +441,7 @@ class Chooser:
         for hit in found.hits:
             _, ret = self._names.signature(hit.member)
             ret = bare(self._names.applied(ret, hit.bindings))
-            if ret is None or is_open(ret) or ret[0] == "v":
+            if ret is None or is_open(ret) or ret[0] == "v" or is_unseen(ret):
                 return _OPEN
             if ret == p or (is_number(ret) and is_number(p)) or (ret[0] == "a" and p[0] == "a" and bare(ret[1]) == bare(p[1])):
                 return (MADE, 0, 0)
@@ -459,7 +463,8 @@ class Chooser:
                 if sure:
                     return rank
                 best = best or rank
-            if best is None and (found.unseen or info.library):
+            known = info.library and info.name in _WHOLE_CLASSES
+            if best is None and (found.unseen or (info.library and not known)):
                 return _OPEN
             return best
 
@@ -555,7 +560,7 @@ class Chooser:
         """The same where one of the two is not known."""
         if 0 <= position < min(len(a.params), len(b.params)):
             wanted, other = a.params[position], b.params[position]
-            if wanted is not None and wanted == other:
+            if wanted == other and (wanted is not None or _written_alike(a, b, position)):
                 return None
             both_open = mine in _OPENS and theirs in _OPENS and mine != theirs
             if both_open and bare(wanted) is not None and bare(wanted) == bare(other):
@@ -570,6 +575,7 @@ def _written(member: MemberInfo, targs: tuple[Type, ...] | None) -> dict[Any, Ty
         return {}
     decl = member.decl
     packs = {b.param[3:] for b in decl.bounds if b.param.startswith("...")}
+    values = {b.param[1:] for b in decl.bounds if b.param.startswith("#")}
     if not decl.tparams or (len(targs) > len(member.params) and not packs):
         return None
     bindings: dict[Any, Type] = {}
@@ -578,8 +584,18 @@ def _written(member: MemberInfo, targs: tuple[Type, ...] | None) -> dict[Any, Ty
         if param[2] in packs:
             bindings[param] = ("t", targs[len(bindings) :], ())
             break
+        if given is not None and not is_unseen(given):
+            is_value = given[0] == "x" and given[1].startswith("#")
+            if is_value != (param[2] in values) and given[0] not in ("v", "p"):
+                return None
         bindings[param] = given
     return bindings
+
+
+def _written_alike(a: Fit, b: Fit, position: int) -> bool:
+    """Whether a parameter that nobody can read is written the same in both."""
+    refs = [p[min(position, len(p) - 1)].type for p in (f.hit.member.decl.params for f in (a, b)) if p]
+    return len(refs) == 2 and refs[0] is not None and unscoped(refs[0]) == unscoped(refs[1])
 
 
 def _least(decl: Member) -> int:

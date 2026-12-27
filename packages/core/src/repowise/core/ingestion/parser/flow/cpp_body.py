@@ -38,6 +38,7 @@ _NAMES = frozenset(
     | {"type_identifier", "template_type", "dependent_name", "namespace_identifier"}
 )
 _CHARS = {"L": "wchar_t", "u": "char16_t", "U": "char32_t", "u8": "char8_t"}
+_SUFFIXES = {"s": "string", "sv": "string_view"}
 _SKIPPED = frozenset(
     {"comment", "break_statement", "continue_statement", "goto_statement", "attribute_declaration"}
     | {"attribute_specifier", "access_specifier", "statement_identifier", "preproc_include"}
@@ -110,7 +111,9 @@ class BodyReader(SyntaxReader):
         """The arguments in the parentheses or braces *node*. One of unknown value is None."""
         if node is None:
             return ()
-        return tuple([self.expression(c) for c in node.named_children if c.type != "comment"])
+        # Braces may hold a table of functions.
+        read = self._reference if node.type == "initializer_list" else self.expression
+        return tuple([read(c) for c in node.named_children if c.type != "comment"])
 
     # -- Values ----------------------------------------------------------------
 
@@ -143,6 +146,13 @@ class BodyReader(SyntaxReader):
         if node.type == "concatenated_string":
             node = child_of(node, "string_literal", "raw_string_literal") or node
         return ("str", _CHARS.get(text(node).partition('"')[0].rstrip("R"), "char"))
+
+    def _suffixed(self, node: Any) -> Expr:
+        """``"text"s`` and ``"text"sv``. What any other suffix makes is not known."""
+        made = _SUFFIXES.get(text(child_of(node, "literal_suffix")))
+        if made is None or child_of(node, "string_literal", "raw_string_literal") is None:
+            return ("seq", ())
+        return ("cast", ("n", made, None, ("n", "std", None, None)), None)
 
     def _parenthesized(self, node: Any) -> Expr:
         return self.expression(first(node))
@@ -461,7 +471,7 @@ _READERS: dict[str, Any] = {
     "string_literal": BodyReader._string,
     "raw_string_literal": BodyReader._string,
     "concatenated_string": BodyReader._string,
-    "user_defined_literal": lambda _self, _node: ("seq", ()),
+    "user_defined_literal": BodyReader._suffixed,
     "parenthesized_expression": BodyReader._parenthesized,
     "binary_expression": BodyReader._binary,
     "unary_expression": BodyReader._unary,

@@ -850,7 +850,13 @@ def _templated(ref: TRef) -> int:
     return count
 
 
+#: Of a function that the parser lost the head of.
+_STATEMENTS = (
+    "expression_statement", "compound_statement", "if_statement", "for_statement", "for_range_loop",
+    "while_statement", "do_statement", "switch_statement", "return_statement",
+)  # fmt: skip
 _ITEMS: dict[str, Any] = {
+    **dict.fromkeys(_STATEMENTS, _File._loose),
     "template_declaration": _File._template,
     "namespace_definition": _File._namespace,
     "linkage_specification": _File._linkage,
@@ -864,7 +870,5 @@ _ITEMS: dict[str, Any] = {
     "using_declaration": _File._brought,
     "namespace_alias_definition": _File._renamed,
     "friend_declaration": _File._friend,
-    "expression_statement": _File._loose,
-    "compound_statement": _File._loose,
     "static_assert_declaration": _File._loose,
 }

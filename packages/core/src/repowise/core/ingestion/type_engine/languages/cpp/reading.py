@@ -26,8 +26,10 @@ from .names import (
     Names,
     bare,
     deduced,
+    element,
     is_const,
     is_loose,
+    is_unseen,
     lvalue,
     pointed,
 )
@@ -238,6 +240,8 @@ class CppReader:
                 return self._operated("operator&", t, ())
             return ("a", t[1] if t is not None and t[0] == "&" else t) if t is not None else None
         value = bare(t)
+        if is_unseen(value) and op != "!":
+            return lvalue(value[2][0]) if op == "*" and value[2] else None
         if op in ("!", "not"):
             return self._truth("!", t, ())
         if op == "*":
@@ -267,7 +271,7 @@ class CppReader:
                 return one
         if (a is not None and a[0] == "c") or (b is not None and b[0] == "c"):
             return self._operated(f"operator{op}", left, (right,))
-        if a is None or b is None:
+        if a is None or b is None or is_unseen(a) or is_unseen(b):
             return None
         if a[0] == "a":
             return ("x", "long", ()) if b[0] == "a" else a
@@ -281,7 +285,7 @@ class CppReader:
         """What a comparison gives: ``bool``, but where the repo says otherwise."""
         op = {"and": "&&", "or": "||"}.get(op, op)
         name = f"operator{op}"
-        kinds = {None if (t := bare(one)) is None else t[0] for one in (on, *others)}
+        kinds = {None if (t := bare(one)) is None or is_unseen(t) else t[0] for one in (on, *others)}
         found = self._operated(name, on, others) if "c" in kinds and kinds.isdisjoint("vp") else None
         if found is not None or kinds <= {"x", "a"}:
             return found or BOOL
@@ -344,7 +348,7 @@ class CppReader:
             return lvalue(value[1])
         if value[0] == "c":
             return self._operated("operator[]", t, tuple(a.type for a in args))
-        return None
+        return lvalue(element(value))
 
     # -- Declarations ----------------------------------------------------------------
 
@@ -415,7 +419,7 @@ class CppReader:
         if value[0] == "a":
             return lvalue(value[1])
         if value[0] != "c":
-            return None
+            return lvalue(element(value)) if value[0] == "x" and len(value[2]) == 1 else None
         found = self._names.members(value, "begin")
         if not found.hits:
             return None
@@ -506,7 +510,18 @@ class CppReader:
             known, t = self._find(name)
             if known:
                 return self._hits_type(t[1], site) if t is not None and t[0] == "#" else t
-        return self._hits_type(self._meant(ref), site)
+        hits = self._meant(ref)
+        if site is None:
+            return self._hits_type(hits, None)
+        t = self._hits_type(hits, site)
+        # ``REGISTER(Widget)``: a class that a macro takes.
+        info = self._index.info(self._names.entity(ref, self._at)) if not hits else None
+        if info is not None and info.symbol_id is not None:
+            self._answers[site] = Answer((info.symbol_id,))
+        if self._member is not None and self._answers.get(site) == Answer((self._member.decl.symbol_id,)):
+            # A function that only names itself is not used by that.
+            self._answers[site] = _NOT_FOUND
+        return t
 
     def _meant(self, ref: Any) -> tuple[Hit, ...]:
         """What the name *ref*, no variable of the body, can be."""
@@ -568,6 +583,9 @@ class CppReader:
                 return None
             if value[0] == "a":
                 return lvalue(value[1])
+            if value[0] == "x" and value[2]:
+                # A smart pointer that only its name is known of.
+                return lvalue(value[2][0])
             if value[0] != "c":
                 return None
             found = self._names.members(value, "operator->")
@@ -646,7 +664,8 @@ class CppReader:
         if value is None:
             return self._note(site, _UNKNOWN)
         if value[0] != "c":
-            return self._note(site, OUTSIDE if value[0] == "x" else _UNKNOWN)
+            self._note(site, OUTSIDE if value[0] == "x" and not is_unseen(value) else _UNKNOWN)
+            return self._from_unseen(value, callee[3])
         ref = callee[3]
         functions = tuple(h for h in found.hits if h.member.decl.kind in FUNCTIONS)
         if not functions:
@@ -659,11 +678,20 @@ class CppReader:
             return self._note(site, _UNKNOWN if found.unseen else _NOT_FOUND)
         return self._chosen(site, functions, args if self._counted(given) else None, ref, on)
 
+    @staticmethod
+    def _from_unseen(value: tuple[Any, ...], ref: Any) -> Type:
+        """What the usual members of a container or a pointer give that only its name is known of."""
+        if value[0] != "x" or not value[2] or ref is None:
+            return None
+        if ref[1] in _GIVES_POINTER:
+            return ("a", value[2][0])
+        return lvalue(element(value)) if ref[1] in _GIVES_ELEMENT else None
+
     def _chosen(
         self, site: int | None, hits: tuple[Hit, ...], args: list[Argument] | None, ref: Any, on: Type = None
     ) -> Type:
         """Answer *site* with the function that runs, and say what it returns."""
-        targs = tuple(self._type(a) for a in ref[2]) if ref is not None and ref[2] is not None else None
+        targs = tuple(map(self._given_for, ref[2])) if ref is not None and ref[2] is not None else None
         choice = self._chooser.choose(hits, args, targs, on)
         if choice.fit is None:
             if on is not None and not choice.left:
@@ -675,6 +703,13 @@ class CppReader:
                 return self._agreed(choice.left, hits) if choice.left else None
         self._note(site, self._run(choice.fit.hit.member))
         return self._given(choice)
+
+    def _given_for(self, ref: TRef) -> Type:
+        """What a written template argument is: a type, or a value where a name is one's."""
+        t = self._type(ref)
+        if t is None and ref is not None and ref[0] == "n" and self._meant(ref):
+            return ("x", f"#{ref[1]}", ())
+        return t
 
     def _given(self, choice: Choice) -> Type:
         """What the chosen function returns."""
@@ -733,13 +768,14 @@ class CppReader:
         args = self._arguments(given)
         if qualifier is not None:
             scope = self._names.entity(qualifier, self._at)
-            if scope is not None and scope[0] == "x":
+            if scope is not None and scope[0] == "x" and not is_unseen(scope):
                 return self._note(site, OUTSIDE)
             hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES, written=qualifier).hits
             if hits:
                 return self._call_hits(callee, hits, args, given)
             if scope is None or scope[0] != "ns":
-                return self._note(site, _UNKNOWN)
+                self._note(site, _UNKNOWN)
+                return scope if is_unseen(scope) and scope[2] and name in _MAKES else None
             return self._note(site, OUTSIDE if scope[1].partition("::")[0] == "std" else _NOT_FOUND)
         known, t = self._find(name)
         if known and (t is None or t[0] != "#"):
@@ -774,7 +810,7 @@ class CppReader:
                 self._note(site, _HELD)
                 return self._call_value(self._names.held((hit,)), args)
         t = self._names.entity(ref, self._at)
-        if t is None or t[0] == "ns":
+        if t is None or t[0] == "ns" or is_unseen(t):
             if ref[1].isupper() and self._member is not None:
                 # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
                 self._not_called(given, self._member.decl.symbol_id)
@@ -858,10 +894,11 @@ class CppReader:
         """Answer *site* with the constructor of *t* that takes *args*. *written*: as a call
         ``T(..)`` or ``T{..}``, not to make a variable."""
         value = bare(t)
-        if value is None and self._macro(ref, site):
+        if (value is None or is_unseen(value)) and self._macro(ref, site):
             return None
         if value is None or value[0] != "c":
-            self._note(site, _UNKNOWN if value is None or value[0] in ("v", "p") else OUTSIDE)
+            open_ = value is None or value[0] in ("v", "p") or is_unseen(value)
+            self._note(site, _UNKNOWN if open_ else OUTSIDE)
             return t
         info = self._index.info(value)
         if info is None or info.library:
@@ -965,6 +1002,13 @@ def _within_const(t: Type, member: MemberInfo) -> Type:
 def _in_class(hits: Sequence[Hit]) -> bool:
     return any(h.member.owner is not None and h.member.owner.kind != "namespace" for h in hits)
 
+
+#: What makes a ``Pointer<T>`` as its static member.
+_MAKES = frozenset({"create", "make"})
+#: What a member gives by its name, where the class is only known by its own.
+_GIVES_POINTER = frozenset({"data", "get"})
+_GIVES_ELEMENT = frozenset({"at", "back", "constFirst", "constLast", "first", "front", "last"}
+                           | {"takeAt", "takeFirst", "takeLast", "value"})  # fmt: skip
 
 _FORMS: dict[str, Any] = {
     "lit": CppReader._lit,

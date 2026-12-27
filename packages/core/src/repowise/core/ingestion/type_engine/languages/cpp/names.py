@@ -34,8 +34,12 @@ _WIDTHS = {
     "int64_t": "long", "uint64_t": "unsigned long",
 }  # fmt: skip
 #: What the compiler supplies under a name of the C library.
+_PLAIN = frozenset({"bool", "char", "double", "float", "int", "long", "short", "void"})
 _BUILT_IN = frozenset({"va_list", "FILE"})
 _MAX_ANCESTORS = 60
+#: In front of a name that the repo uses and does not declare: of a library, most likely.
+#: Two that are written the same are the same, and nothing else is known of them.
+_UNSEEN_NAME = "?"
 #: The base of a type that each ``#if`` arm says otherwise: ``("p", _EITHER, None, id)``.
 _EITHER: Type = ("x", "#if", ())
 #: How deep an alias or a base may lead before it is given up.
@@ -74,6 +78,19 @@ def is_const(t: Type) -> bool:
     while t is not None and t[0] == "&":
         t = t[1]
     return t is not None and t[0] == "k"
+
+
+def is_unseen(t: Type) -> bool:
+    """Whether *t* is a type known by its name alone, which may be another one's alias."""
+    return t is not None and t[0] == "x" and t[1].startswith(_UNSEEN_NAME)
+
+
+def element(t: Type) -> Type:
+    """What a container that is only known by its name holds: ``List<T>``, ``Map<K, T>``."""
+    if t is None or t[0] != "x" or not 0 < len(t[2]) < 3:
+        return None
+    held = t[2][-1]
+    return held if held is None or held[0] != "x" or not held[1].startswith("#") else None
 
 
 def pointed(t: Type) -> Type:
@@ -217,7 +234,7 @@ class Names:
         written: TRef = None,
     ) -> Found:  # fmt: skip
         """What ``scope::name`` can mean. *written*: the scope as the code has it."""
-        if scope is None:
+        if scope is None or is_unseen(scope):
             return Found(self._from_ending(written, name, at, kinds), True)
         if scope[0] != "ns":
             found = self.members(scope, name)
@@ -227,7 +244,7 @@ class Names:
             # A namespace that a macro opens is no node: what is in it reads as global.
             hits = self._from_space(GLOBAL, name, at, kinds, depth)
         if not hits and kinds is TYPES:
-            hits = self._defined((scope[1],), name) if self._ahead((scope[1],), name, at) else ()
+            hits = self._defined((scope[1],), name, at) if self._ahead((scope[1],), name, at) else ()
         elif not hits and scope[1] != GLOBAL:
             hits = self._by_header((scope[1],), name, at)
         return Found(hits)
@@ -343,8 +360,8 @@ class Names:
             return self._by_header(self.spaces(at), name, at) or self._by_includer(held, name, at)
         if self._space(name, at) is not None or not self._ahead(held, name, at):
             return ()
-        around_it = (self._defined((space,), name) for space in self.spaces(at))
-        return next(filter(None, around_it), ()) or self._defined(held, name)
+        around_it = (self._defined((space,), name, at) for space in self.spaces(at))
+        return next(filter(None, around_it), ()) or self._defined(held, name, at)
 
     def _by_header(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
         """The function *name* that a source file defines whose header *at* includes, where
@@ -408,10 +425,15 @@ class Names:
         """Whether *at* sees ``class name;`` in one of *spaces*, without what defines it."""
         return any(m.decl.kind == "forward" for s in spaces for m in self.in_space(s, name, at.path))
 
-    def _defined(self, spaces: Iterable[str], name: str) -> tuple[Hit, ...]:
+    def _defined(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
         """The one type *name* that *spaces* hold in any file."""
         infos = [i for space in spaces for i in self._spaced(name).get(space, ())]
         held = [m for i in infos for m in self.index.own(i, name) if m.decl.kind in ("type", "alias")]
+        if len(held) > 1 and at.owner is not None:
+            # Two programs have one each: the one that the bodies of the class around see.
+            users = {i.fragments[0].path for i in self.index.impls(at.owner.name)}
+            users = {u for u in users if self.sees(u, at.path)}
+            held = [m for m in held if any(self.sees(u, m.place.path) for u in users)]
         return (Hit(held[0], {}, 0),) if len(held) == 1 else ()
 
     # -- Types ---------------------------------------------------------------------
@@ -461,7 +483,9 @@ class Names:
                 return at.params[name]
             t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
             t = t or self._only_special(self.spaces(at), name, args, at) or self._space(name, at)
-            return t if t is not None or name not in _BUILT_IN else ("x", name, ())
+            if t is not None:
+                return t
+            return ("x", name, ()) if name in _BUILT_IN else self._unseen(name, args, at)
         scope = self.entity(qualifier, at)
         if scope is None:
             return None
@@ -487,6 +511,19 @@ class Names:
             # Known by its name alone.
             return ("x", inner, self._arguments(args, at))
         return None
+
+    def _unseen(self, name: str, args: Any, at: Place) -> Type:
+        def compute() -> bool:
+            held = (m for i in self.index.declaring(name) for m in self.index.own(i, name))
+            return any(m.decl.kind != "forward" for m in held)
+
+        if name in _PLAIN:
+            # A macro in front of it made it look like a class.
+            return primitive(name)
+        # A lone letter is a type parameter the parser lost.
+        if len(name) == 1 or self.index.answer(("is declared", name), compute, True):
+            return None
+        return ("x", _UNSEEN_NAME + name, self._arguments(args, at))
 
     def _space(self, name: str, at: Place) -> Type:
         """The namespace the free *name* means."""
@@ -784,6 +821,8 @@ class Names:
     def _unify_parts(
         self, wanted: tuple[Any, ...], t: tuple[Any, ...], bindings: dict[Any, Type], owner: str, exact: bool
     ) -> bool | None:
+        if wanted[:2] != t[:2] and (is_unseen(wanted) or is_unseen(t)):
+            return None
         if wanted[0] != t[0] or (wanted[0] in ("c", "x") and wanted[1] != t[1]):
             return False
         if wanted[0] == "&" and wanted[2] != t[2]:
@@ -922,7 +961,9 @@ class Names:
         where it is written the same."""
         types = zip(self.signature(a)[0], self.signature(b)[0], a.decl.params, b.decl.params, strict=True)
         return all(
-            agrees_apart(p, q) if p is not None and q is not None else _last(x.type) == _last(y.type)
+            unscoped(x.type) == unscoped(y.type)
+            if any(bare(t) is None or is_unseen(bare(t)) for t in (p, q))
+            else agrees_apart(p, q)
             for p, q, x, y in types
         )
 
@@ -996,13 +1037,13 @@ def _is_header(path: str) -> bool:
     return PurePosixPath(path).suffix.lower().startswith((".h", ".i", ".t"))
 
 
-def _last(ref: TRef) -> TRef:
+def unscoped(ref: TRef) -> TRef:
     """*ref* without the scopes in front of its names: they depend on where it stands."""
     if ref is None or not isinstance(ref, tuple):
         return ref
     if ref[0] == "n":
-        return ("n", ref[1], ref[2] and tuple(map(_last, ref[2])), None)
-    return tuple(_last(part) if isinstance(part, tuple) and part[:1] != () else part for part in ref)
+        return ("n", ref[1], ref[2] and tuple(map(unscoped, ref[2])), None)
+    return tuple(unscoped(part) if isinstance(part, tuple) and part[:1] != () else part for part in ref)
 
 
 def deduced(written: TRef, value: Type) -> Type:
@@ -1067,7 +1108,7 @@ def agrees_apart(a: Type, b: Type) -> bool:
         a = a[1]
     if b is not None and b[0] == "k":
         b = b[1]
-    if a is None or b is None or a == b:
+    if a is None or b is None or a == b or is_unseen(a) or is_unseen(b):
         return True
     if a[0] in ("v", "p") or b[0] in ("v", "p"):
         return a[0] in ("v", "p") and b[0] in ("v", "p")
