@@ -64,3 +64,17 @@ def test_shared_declaration_lines_cannot_be_used_as_unique_targets(tmp_path):
     (tmp_path / "src/lib.rs").write_text("pub fn first() {} pub fn second() {}\n")
     names, _ = graph(tmp_path)
     assert 0 not in names
+
+
+def test_extended_probes_map_to_distinct_callers_and_definitions(tmp_path):
+    from scripts.benchmark_rust_calls import EXTENDED
+
+    source = SOURCE + EXTENDED
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.rs").write_text(source)
+    names, _ = graph(tmp_path)
+    sites = probes(source)
+    assert len({names[line] for line in sites}) == 14
+    assert set(probes(SOURCE)) < set(sites)
+    assert any(name.endswith("::Render::render") for name in names.values())
+    assert any(name.endswith("::Red::draw") for name in names.values())

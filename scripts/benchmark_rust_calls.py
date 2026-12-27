@@ -8,6 +8,7 @@ byte columns regardless of encoding negotiation. No Rust tools run on import.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -30,7 +31,9 @@ impl Red {
 impl Blue {
     pub fn draw(&self) {}
 }
-pub trait Render { fn render(&self); }
+pub trait Render {
+    fn render(&self);
+}
 impl Render for Red {
     fn render(&self) {}
 }
@@ -43,6 +46,20 @@ pub fn borrowed(x: &Red) { x./*call*/draw(); }
 pub fn bound(x: Red) { let y = x; y./*call*/draw(); }
 pub fn implementation(x: Red) { x./*call*/render(); }
 pub fn qualified(x: Red) { <Red as Render>::/*call*/render(&x); }
+"""
+
+# Keep the original eight probes stable for historical comparisons.
+EXTENDED = """pub struct Wrapper(pub Red);
+impl std::ops::Deref for Wrapper {
+    type Target = Red;
+    fn deref(&self) -> &Red { &self.0 }
+}
+pub fn generic<T: Render>(x: &T) { x./*call*/render(); }
+pub fn constrained<T>(x: &T) where T: Render { x./*call*/render(); }
+pub fn dynamic(x: &dyn Render) { x./*call*/render(); }
+pub fn explicit<T: Render>(x: &T) { <T as Render>::/*call*/render(x); }
+pub fn deref(x: Wrapper) { x./*call*/draw(); }
+pub fn deref_ref(x: &Wrapper) { x./*call*/draw(); }
 """
 
 _MARK = "/*call*/"
@@ -222,6 +239,11 @@ def score(
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--extended", action="store_true", help="include generic, trait and Deref probes"
+    )
+    source = SOURCE + (EXTENDED if parser.parse_args().extended else "")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         (root / "Cargo.toml").write_text(
@@ -229,8 +251,8 @@ def main() -> int:
         )
         path = root / "src/lib.rs"
         path.parent.mkdir()
-        path.write_text(SOURCE)
-        version, expected = definitions(path, probes(SOURCE))
+        path.write_text(source)
+        version, expected = definitions(path, probes(source))
         with contextlib.redirect_stdout(sys.stderr):
             report = score(expected, *graph(root))
         print(json.dumps({"rust_analyzer": version, **report}, indent=2))

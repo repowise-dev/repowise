@@ -87,3 +87,8 @@ Each probe has one call. A wrong target counts as both a missing expected
 edge and an unexpected edge. A location with no unique local definition or
 no matching graph symbol is reported separately. The fixture checks selected
 patterns and does not estimate accuracy across whole projects.
+
+Pass `--extended` to include six more calls through generic bounds, a
+trait object, qualified trait syntax and custom Deref. The definition of
+a method on an abstract receiver is the trait declaration. These probes
+do not assert a concrete implementation at runtime.
