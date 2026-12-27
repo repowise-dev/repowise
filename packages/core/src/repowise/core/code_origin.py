@@ -1457,6 +1457,22 @@ _TOOLING_DIR_TOKENS = frozenset(
         "migrations",
     }
 )
+# A coding agent's folder: the skills, hooks and plugins installed for it. Not
+# its prose: the rules, specs and skill pages there are the project's own documents.
+# A repository that publishes skills keeps the source elsewhere
+# (``skills/``, ``plugins/``). Ceiling: one that keeps it only here reads as tooling.
+_AGENT_DIRS = frozenset(
+    {
+        ".agents",
+        ".claude",
+        ".codex",
+        ".cursor",
+        ".gemini",
+        ".kiro",
+        ".opencode",
+        ".windsurf",
+    }
+)
 # Build logic kept as its own Gradle build at the repository root. Root only:
 # deeper, a ``build-tools`` package is as likely the product of a repository
 # that ships build tooling.
@@ -1682,6 +1698,7 @@ def _is_tooling(
 ) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
+        or _is_agent_code(name, dirs)
         or _in_benchmark_project(normalized)
         or _is_pascal_tools_script(normalized, name, dirs)
         or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
@@ -1695,6 +1712,13 @@ def _is_tooling(
             repo_root is not None
             and normalized.startswith(_plugin_build_dirs(os.fspath(repo_root)))
         )
+    )
+
+
+def _is_agent_code(name: str, dirs: list[str]) -> bool:
+    return (
+        not _AGENT_DIRS.isdisjoint(dirs)
+        and PurePosixPath(name).suffix.lower() not in DOC_EXTENSIONS
     )
 
 
