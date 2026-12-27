@@ -39,8 +39,6 @@ keep_lines_matching = [
   "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
 ]
 
-on_empty = "plan: no changes"
-
 # ---- inline tests ------------------------------------------------------------
 
 [[tests.infra_plan]]
