@@ -18,6 +18,7 @@ artifact (see :mod:`repowise.core.workspace.system_graph`) and surfaced through
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -957,7 +958,7 @@ def _unmatched_consumers(
 def _orphan_providers(
     providers: list[Contract],
     matched_providers: set[tuple[str, str, str]],
-    in_service: list[Contract] | tuple[Contract, ...] = (),
+    in_service: Iterable[Contract] = (),
 ) -> list[OrphanProvider]:
     """Providers no consumer reaches, one row per repo, service and id.
 

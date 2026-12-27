@@ -237,6 +237,7 @@ def test_in_service_orphan_exclusion_respects_service_and_contract_type():
         ("api", "h.py", "topic::events"),
     ]
     assert len(diag.in_service_consumers) == 6
+    assert diag.unmatched_consumers == []
 
 
 def test_unlinked_data_read_does_not_hide_orphan_provider():
@@ -250,6 +251,7 @@ def test_unlinked_data_read_does_not_hide_orphan_provider():
     ]
     diag = build_diagnostics(contracts, [])
     assert [u.reason for u in diag.unmatched_consumers] == [UnmatchedReason.UNLINKED]
+    assert diag.unmatched_by_reason == {UnmatchedReason.UNLINKED: 1}
     assert diag.in_service_consumers == []
     assert [(o.repo, o.file_path, o.contract_id) for o in diag.orphan_providers] == [
         ("mono", "a/schema.sql", "data::orders"),
