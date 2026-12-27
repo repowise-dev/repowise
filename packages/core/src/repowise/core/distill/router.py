@@ -108,9 +108,11 @@ _INERT_RES = tuple(
 # A lone `&` backgrounds a command (in cmd.exe it runs the next one); `2>&1`,
 # `&>` and `|&` are redirections.
 _SEPARATOR_RE = re.compile(r"&&|\|\||;|\n|(?<![<>|&])&(?![>&])")
-# Commands that print nothing of their own.
+# Commands that print nothing of their own. Bare `export` and `set` list
+# variables, and `cd -` names the folder.
 _SILENT_RE = re.compile(
-    r"^(?:(?:cd|export|set|unset|sleep|true|false|exit|:)(?=\s|$)|\w+=\S*$"
+    r"^(?:cd(?=\s|$)(?!\s+-$)|(?:unset|sleep|true|false|exit|:)(?=\s|$)"
+    r"|(?:export|set)\s+(?!-p\b)\S|\w+=\S*$"
     r"|(?:source|\.)\s+\S*activate\S*$)"
 )
 # A command line handed to another shell: its separators sit inside quotes.
