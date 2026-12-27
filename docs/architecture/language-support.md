@@ -675,8 +675,10 @@ differ only in whether a type is nullable are left undecided.
 In C++ a name means what the files that the caller's includes lead to declare. A name that
 no include leads to is not looked for in the rest of the repo, but for a class the file
 declares ahead (`class Node;`) and a function whose header the file includes. A call runs
-the body, not the declaration in the header. Headers go through the engine, those of a C repo
-too; `.c` files keep the tiers. Undecided are a call on a value whose type depends on a
+the body, not the declaration in the header. A class of a library that the repo does not hold is
+known by its name: `->` on `Ptr<Node>` gives a `Node`, and a call of the class's own stays open.
+Headers go through the engine, those of a C repo too; `.c` files keep the tiers.
+Undecided are a call on a value whose type depends on a
 template parameter, overloads that differ only in an argument nobody can type, and a macro
 or type that each `#if` branch defines, unless a compile database says which one is built.
 Implicit conversions, destructors and operators are not recorded as calls.
