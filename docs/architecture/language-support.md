@@ -614,7 +614,7 @@ parser lowers each file to compact facts while the tree is open
 | `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
 | `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
 | `languages/swift/` | What only Swift does: argument labels and trailing closures, extensions with a `where` clause, protocols and their associated types, `.name` read by the type its place asks for, module and `import` order |
-| `stubs/swift.swift` | Signatures of the standard library, Foundation and Dispatch members whose results repo code calls on |
+| `stubs/swift.swift` | Signatures of the standard library, of what Foundation adds to its types, and of XCTest, whose results repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 | `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |

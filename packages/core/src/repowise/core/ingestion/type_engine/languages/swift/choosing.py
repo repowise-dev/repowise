@@ -101,6 +101,9 @@ class Chooser:
         if placed is None or not self._handed_over(params, placed, args):
             return None
         signature = self._index.signature(member)
+        for i, arg in zip(placed, args, strict=True):
+            if self._never_goes(arg.type, signature.params[i]):
+                return None
         fixed = hit.bindings
         asked = [self._seen(signature.params[i], fixed) for i in placed]
         owners = (member.id,) if made is None else (member.id, made)
@@ -132,6 +135,15 @@ class Chooser:
             FREE in scores,
         )
 
+    def _never_goes(self, a: Type, p: Type) -> bool:
+        """Whether an *a* is plainly no *p*, asked before the type parameters are solved."""
+        if a is None or p is None or a == p or not (_is_plain(a) and _is_plain(p)):
+            return False
+        known = self._program.plain_misfits
+        if (a, p) not in known:
+            known[a, p] = self._relate.converts(a, p) is None
+        return known[a, p]
+
     @staticmethod
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
         """Whether just what goes to an ``inout`` parameter is written with ``&``."""
@@ -154,9 +166,11 @@ class Chooser:
     ) -> None:
         """Bind what the ``==`` of the ``where`` clause of *member* says of its type
         parameters."""
+        said = [b.param for b in member.decl.bounds if b.param.startswith(EQUAL)]
+        if not said:
+            return
         around = self._index.parameters(member.owner) if member.owner is not None else ()
         held = (*member.params, *around)
-        said = (b.param for b in member.decl.bounds if b.param.startswith(EQUAL))
         for name in dict.fromkeys(said):
             first, *rest = name.removeprefix(EQUAL).split(".")
             p = next((p for p in held if p is not None and p[2] == first), None)
@@ -376,6 +390,10 @@ class Chooser:
         if down is not None and up is None:
             return -1
         return (near < far) - (near > far)
+
+
+def _is_plain(t: Any) -> bool:
+    return bool(t[0] == "c" and not t[2])
 
 
 def takes_names(function: Any, count: int) -> bool:

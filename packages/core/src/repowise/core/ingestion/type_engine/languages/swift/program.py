@@ -9,6 +9,7 @@ each is ``("p", type, None, name)`` until :meth:`Program.reduced` says what that
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from ....parser.flow.swift import EQUAL
@@ -29,7 +30,9 @@ _MAX_STEPS = 12
 
 def is_part(t: Type) -> bool:
     """Whether *t* holds an associated type or a literal."""
-    return t is not None and (t[0] in ("p", "l") or any(map(is_part, parts(t))))
+    if t is None or (t[0] == "c" and not t[2]):
+        return False
+    return t[0] in ("p", "l") or any(map(is_part, parts(t)))
 
 
 class Program:
@@ -40,6 +43,8 @@ class Program:
         self.names = names
         self._reader = reader
         self._steps = 0
+        #: Per pair of types without arguments, whether the first never goes as the second.
+        self.plain_misfits: dict[tuple[Type, Type], bool] = {}
 
     # -- Extensions --------------------------------------------------------
 
@@ -186,10 +191,17 @@ class Program:
         own = self._nested(target, name)
         if own is not None:
             return True, self.expanded(own, targs, self.itself(owner))
-        if not self._holds_type(target, name):
+        if name not in self._inner_names or not self._holds_type(target, name):
             return False, None
         held = self.inside(self.itself(owner), name, targs, own=False)
         return held is not None, held
+
+    @cached_property
+    def _inner_names(self) -> frozenset[str]:
+        """The names of every type inside another one, and of every type parameter."""
+        types = self.index.types.values()
+        nested = {name for info in types for name, _ in info.nested}
+        return frozenset(nested | {p[2] for info in types for p in info.params if p is not None})
 
     def _holds_type(self, info: TypeInfo, name: str) -> bool:
         """Whether *info* or a type above it has a type *name*. What ``Self`` is in an

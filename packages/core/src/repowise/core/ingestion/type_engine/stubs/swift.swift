@@ -1,4 +1,4 @@
-// The part of Swift's standard library, and of Foundation's additions to its types, that
+// The part of Swift's standard library, of Foundation's additions to its types and of XCTest that
 // calls are typed through.
 //
 // A signature says what a call takes and gives, nothing more: `rethrows`, `mutating`,

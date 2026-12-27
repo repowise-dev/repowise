@@ -93,7 +93,11 @@ def simple(node: Any) -> str:
 
 
 def child(node: Any, *kinds: str) -> Any:
-    return next((c for c in node.children if c.type in kinds), None)
+    # Asked half a million times a repository: a loop costs half of what ``next`` does.
+    for c in node.children:
+        if c.type in kinds:
+            return c
+    return None
 
 
 def named(node: Any) -> list[Any]:
