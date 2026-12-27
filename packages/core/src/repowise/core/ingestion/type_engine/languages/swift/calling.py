@@ -12,10 +12,12 @@ from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-from ....parser.flow.swift import INIT, LOCAL, SELF, TWICE
+from ....parser.flow.swift import INIT, LOCAL, SELF, TWICE, labels_of
+from ....parser.flow.swift_body import TRAILING
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
+from ...relate import FREE
 from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
@@ -343,16 +345,22 @@ class Caller(Walker):
     def _may_be_outside(self, best: list[Fit], args: Sequence[Given]) -> bool:
         """Whether *best* are of an extension of an outside type that may have one of its own
         for just these arguments, which would run instead: *best* leave out a parameter, or
-        nobody knows what an argument is."""
+        nobody knows what an argument is. None of others takes a type of the repo."""
         unread = {i for i, a in enumerate(args) if a.type is None and a.open is None and not a.functions}
         return all(
             (owner := fit.member.owner) is not None
             and owner.kind == "impl"
             and (t := self.program.extended(owner)) is not None
             and t[0] == "x"
-            and _has_a_twin(fit, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            and not any(map(self._is_own, fit.wanted, fit.scores))
+            and _has_a_twin(fit, args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
             for fit in best
         )
+
+    def _is_own(self, wanted: Type, score: int) -> bool:
+        """Whether an argument goes to a type of the repo, and somebody read that it does."""
+        info = self.index.info(stripped(wanted))
+        return score != FREE and info is not None and not info.library
 
     def _may_give(self, ret: Type, wanted: Type) -> bool:
         return self.relations.converts(ret, wanted) is not None or (
@@ -596,11 +604,19 @@ def _undecided(between: tuple[str, ...], on: Type) -> Answer:
     return Answer(unknown=reason, candidates=between)
 
 
-def _has_a_twin(fit: Fit, unread: bool) -> bool:
+def _has_a_twin(fit: Fit, args: Sequence[Given], unread: bool) -> bool:
+    """Whether the type of *fit* is known, or likely, to have one that takes *args*."""
     decl = fit.member.decl
-    if TWICE in decl.mods and (unread or fit.unfilled):
-        return True
-    return fit.unfilled > 0 and (decl.name == INIT or decl.name in TWICE_NAMED)
+    listed = [a.label for a in args if a.mode != TRAILING]
+    mark = TWICE + labels_of(listed)
+    if unread or fit.unfilled:
+        behind = len(listed) < len(args)
+        if any(m.startswith(mark) if behind else m == mark for m in decl.mods):
+            return True
+    if not fit.unfilled:
+        return False
+    # Every type may have an initializer without arguments, and one that takes what is unread.
+    return decl.name in TWICE_NAMED or (decl.name == INIT and (fit.maybe or not fit.scores))
 
 
 def _is_static(hit: Hit) -> bool:

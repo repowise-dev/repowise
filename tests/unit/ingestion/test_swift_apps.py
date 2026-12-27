@@ -258,6 +258,51 @@ func run(d: Defaults) {
     }
 
 
+def test_an_initializer_that_leaves_a_default_out_is_ours_unless_theirs_takes_it(one) -> None:
+    assert one("""
+struct Shade {}
+extension Queue {
+    convenience init(level: Int = 0, limit: Int = 1, name: String? = nil) { self.init() }
+}
+extension Command {
+    convenience init(input: String, action: Selector, title: String? = nil) {
+        self.init(input: input, action: action)
+    }
+}
+extension Paint {
+    convenience init(_ value: UInt32, _ alpha: Double = 1) { self.init(red: value, alpha: alpha) }
+    convenience init(shade: Shade, alpha: Double = 1) { self.init(shade: shade, alpha: alpha) }
+}
+func run() {
+    «ours»Queue(limit: 1, name: "a"); «bare»Queue()
+    «theirs»Command(input: "a", action: s); «titled»Command(input: "a", action: s, title: "b")
+    «unread»Paint(.accent); «number»Paint(7); «own_type»Paint(shade: Shade())
+}
+""") == {
+        "ours": "Queue", "bare": "?member", "theirs": "?member", "titled": "Command",
+        "unread": "?member", "number": "Paint", "own_type": "Paint",
+    }
+
+
+def test_an_argument_of_a_type_of_the_repo_goes_to_no_function_of_others(one) -> None:
+    assert one("""
+extension Headers {
+    struct Name { static let host = Name(); let text: String }
+    func add(name: Name, value: String) { self.add(name: name.text, value: value) }
+}
+func run(h: Headers) { h.«own_name»add(name: .host, value: unread); h.«unread»add(name: unread, value: "a") }
+""") == {"own_name": "Headers.add", "unread": "?member"}
+
+
+def test_a_type_s_own_function_wins_over_one_of_its_protocol(one) -> None:
+    assert one("""
+protocol Query { func text(trim: Bool) -> String }
+extension Query { func text() -> String { text(trim: true) } }
+class Element: Query { func text(trim: Bool = true) -> String { "" } }
+func run(e: Element, q: Query) { e.«own»text(); q.«of_protocol»text() }
+""") == {"own": "Element.text", "of_protocol": "Query.text#0"}
+
+
 def test_an_extension_of_a_class_of_apple_holds_for_its_subclasses(one) -> None:
     assert one("""
 extension NSObject { func note(_ a: NSInteger) {} }

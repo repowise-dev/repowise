@@ -47,9 +47,9 @@ LEFT_OUT = "left out"
 LOCAL = "local"
 #: The mark of such a type in a block of the body: behind the block nobody sees it.
 IN_BLOCK = "in block"
-#: The mark of a function of an extension that calls one written like itself: the type has
-#: one of that name already.
-TWICE = "twice"
+#: What the mark of a function of an extension that calls one of its own name starts with.
+#: The labels of that call follow: the type has such a one already.
+TWICE = "twice "
 #: The most different items of a literal that say what a property holds.
 _MAX_ITEMS = 256
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
@@ -325,8 +325,8 @@ class SwiftFile:
             self._keep(held, Member("deinit", "deinit"), lambda r: _plain(r.body(child(node, "function_body"))))
             return
         member = self.function(node)
-        if held.decl.kind == "impl" and member.kind == "function" and _calls_alike(node, member):
-            member = member._replace(mods=(*member.mods, TWICE))
+        if held.decl.kind == "impl" and member.kind != SUBSCRIPT:
+            member = member._replace(mods=(*member.mods, *_calls_alike(node, member.name)))
         self._keep(held, member, lambda r: r.function(node))
         for inside in _displaced(node):
             self._function(inside, held)
@@ -559,12 +559,27 @@ def _calls_in_attributes(node: Any) -> list[Any]:
     ]
 
 
-def _calls_alike(node: Any, member: Member) -> bool:
-    """Whether the body of *member* calls one of its own name and first label."""
-    label = member.params[0].name if member.params else ""
-    first = r"(?!\w+\s*:|\))" if label == "_" else rf"{label}\s*:" if label else r"\)"
-    call = rf"(?<![\w.])(?:self\.)?{re.escape(member.name)}\(\s*{first}"
-    return re.search(call, text(child(node, "function_body"))) is not None
+def _calls_alike(node: Any, name: str) -> tuple[str, ...]:
+    """The marks of the calls of *name* on ``self`` in the body of *node*."""
+    body = child(node, "function_body")
+    if not re.search(rf"(?<![\w.])(?:self\.)?{re.escape(name)}\(", text(body)):
+        return ()
+    marks: dict[str, None] = {}
+    pending = [body]
+    while pending:
+        at = pending.pop()
+        pending += at.children
+        if at.type == "call_expression" and text(at.children[0]) in (name, f"self.{name}"):
+            listed = child(child(at, "call_suffix"), "value_arguments")
+            parts = [c for c in listed.children if c.type == "value_argument"] if listed is not None else []
+            written = (child(part, "value_argument_label") for part in parts)
+            marks[TWICE + labels_of(simple(w) if w is not None else None for w in written)] = None
+    return tuple(marks)
+
+
+def labels_of(labels: Iterable[str | None]) -> str:
+    """``_:with:``"""
+    return "".join(f"{label or '_'}:" for label in labels)
 
 
 def _memberwise(members: list[Member]) -> Member:
@@ -668,4 +683,4 @@ def _sites_out(expr: Any) -> Any:
     return tuple(map(_sites_out, expr))
 
 
-__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "LOCAL", "SELF", "VARIADIC", "library_type", "lower_swift"]
+__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "LOCAL", "SELF", "VARIADIC", "labels_of", "library_type", "lower_swift"]
