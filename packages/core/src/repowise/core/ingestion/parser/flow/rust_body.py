@@ -173,10 +173,15 @@ class BodyReader(SyntaxReader):
         if binding is None or binding.type != "let_declaration":
             return None
         pattern = binding.child_by_field_name("pattern")
-        value = binding.child_by_field_name("value")
         if pattern is None or self.text(pattern) != self.text(function):
             return None
-        return self.path(value) if value is not None and value.type == "scoped_identifier" else None
+        return self._bound_path(binding)
+
+    def _bound_path(self, binding: Any) -> Any:
+        value = binding.child_by_field_name("value")
+        if value is None or value.type != "scoped_identifier":
+            return None
+        return self.path(value)
 
     def _call_expression(self, node: Any) -> Expr:
         function = node.child_by_field_name("function")
