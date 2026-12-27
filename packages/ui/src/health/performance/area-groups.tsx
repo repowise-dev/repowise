@@ -7,35 +7,34 @@ import type { PerformanceOpportunity } from "@repowise-dev/types/health";
 
 import { bulkAgentPromptLabel } from "../ai-prompt-action";
 import { AiPromptButton } from "../ai-prompt-button";
-import { hairlineCardClass } from "../../shared/hairline-card";
 import type { PerformanceViewAdapter } from "./adapter";
 import type { PerformanceAreaGroup } from "./grouping";
 import { ACTIONABILITY_LABEL } from "./presentation";
-import { OpportunityList, QUIET_LINK_CLS, type RowCallbacks } from "./queue";
+import { OpportunityList, type RowCallbacks } from "./queue";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
- * The queue grouped by area: one card per directory, the area with the most
+ * The queue grouped by area: one group per directory, the area with the most
  * plan-ready causes first, each showing its leading causes and a way to the
- * rest. A card is an object here, since it can be opened, collapsed and
- * handed to an agent as a batch.
+ * rest. A group can be collapsed and handed to an agent as a batch.
  */
 
-/** Causes a card lists before "Show all". */
+/** Causes a group lists before "Show all". */
 export const AREA_PREVIEW = 3;
 
 export function areaLabel(area: string): string {
   return area || "Repository root";
 }
 
-/** A card's heading: an area, or the opened area's own files. */
+/** A group's heading: an area, or the opened area's own files. */
 function cardLabel(group: PerformanceAreaGroup): string {
   if (!group.own) return areaLabel(group.area);
   return group.area ? `Files directly in ${group.area}` : "Files at the repository root";
 }
 
-/** Cards past this many never fetch their own rows, so a wide scope is not a burst. */
-const FETCHING_CARDS = 8;
+/** Groups past this many never fetch their own rows, so a wide scope is not a burst. */
+const FETCHING_GROUPS = 8;
 
 function countsLine(group: PerformanceAreaGroup): string {
   const parts = (["plan_ready", "advisory", "investigate", "expected"] as const)
@@ -73,16 +72,16 @@ export function AreaGroups({
   onOpenArea: (area: string) => void;
   /** `partial` when the rows are only the area's leading causes. */
   onAreaPrompt: (area: string, items: PerformanceOpportunity[], partial: boolean) => void;
-  /** Causes each card lists before "Show all"; `Infinity` lists every one. */
+  /** Causes each group lists before "Show all"; `Infinity` lists every one. */
   preview?: number;
 }) {
   return (
-    <div className="space-y-4">
+    <div className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
       {groups.map((group, index) => (
-        <AreaCard
+        <AreaGroup
           key={`${group.own ? "own:" : ""}${group.area}`}
           group={group}
-          mayFetch={index < FETCHING_CARDS}
+          mayFetch={index < FETCHING_GROUPS}
           adapter={adapter}
           selectedId={selectedId}
           callbacks={callbacks}
@@ -96,7 +95,7 @@ export function AreaGroups({
   );
 }
 
-const AreaCard = memo(function AreaCard({
+const AreaGroup = memo(function AreaGroup({
   group,
   adapter,
   selectedId,
@@ -121,7 +120,7 @@ const AreaCard = memo(function AreaCard({
   const [open, setOpen] = useState(true);
   const label = cardLabel(group);
   // The loaded page may hold none of a small area's causes; ask for them.
-  // An own-files card cannot be asked for by area, which would list its subareas too.
+  // An own-files group cannot be asked for by area, which would list its subareas too.
   const short = group.items.length === 0 && group.total > 0 && !group.own && mayFetch;
   const { data: fetched } = useSWR<PerformanceOpportunity[]>(
     open && short && topRows ? `performance-area-top:${topRows.key}:${group.area}` : null,
@@ -132,11 +131,8 @@ const AreaCard = memo(function AreaCard({
   const shown = rows.slice(0, preview);
   const rest = group.total - shown.length;
   return (
-    <section
-      aria-label={`${label}, ${group.total} causes`}
-      className={hairlineCardClass("group")}
-    >
-      <header className="flex flex-col items-start gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
+    <section aria-label={`${label}, ${group.total} causes`}>
+      <header className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
@@ -154,18 +150,15 @@ const AreaCard = memo(function AreaCard({
             {countsLine(group)}
           </span>
         </button>
-        {/* Ghost: the tab has no scope-level prompt, so no card claims the
-            one filled prompt; the drawer holds it for a single cause. */}
         <AiPromptButton
-          variant="ghost"
+          variant="link"
           label={bulkAgentPromptLabel(rows.length)}
           ariaLabel={`${bulkAgentPromptLabel(rows.length)} in ${label}`}
           onClick={() => onAreaPrompt(group.area, rows, rows.length < group.total)}
-          className="-mr-2 whitespace-nowrap"
         />
       </header>
       {open ? (
-        <div className="px-3 pb-3">
+        <div className="pb-4 sm:pl-6">
           <OpportunityList
             items={shown}
             adapter={adapter}
@@ -177,7 +170,7 @@ const AreaCard = memo(function AreaCard({
             <button
               type="button"
               onClick={() => onOpenArea(group.area)}
-              className={`${QUIET_LINK_CLS} mt-2 px-1 text-xs`}
+              className={`${ACTION_LINK} mt-2 rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
             >
               Show all {formatNumber(group.total)} in {label}
             </button>

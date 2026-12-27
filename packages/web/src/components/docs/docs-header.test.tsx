@@ -3,13 +3,13 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const nav = vi.hoisted(() => ({ pathname: "/repos/r1/docs" }));
+const nav = vi.hoisted(() => ({ pathname: "/repos/r1/docs", drift: undefined as number | undefined }));
 
 vi.mock("next/navigation", () => ({
   usePathname: () => nav.pathname,
   useParams: () => ({ id: "r1" }),
 }));
-vi.mock("swr", () => ({ default: () => ({ data: undefined }) }));
+vi.mock("swr", () => ({ default: () => ({ data: nav.drift === undefined ? undefined : { summary: { findings_total: nav.drift } } }) }));
 vi.mock("@/lib/api/doc-drift", () => ({ getDocDrift: vi.fn() }));
 
 import { DocsHeader } from "./docs-header";
@@ -22,6 +22,19 @@ describe("DocsHeader", () => {
   afterEach(cleanup);
   beforeEach(() => {
     nav.pathname = "/repos/r1/docs";
+    nav.drift = undefined;
+  });
+
+  it("counts doc drift only when there is some", () => {
+    const drift = () =>
+      screen.getByRole("navigation", { name: "Docs views" }).querySelectorAll("a")[1]!.textContent;
+    nav.drift = 0;
+    render(<DocsHeader />);
+    expect(drift()).toBe("Doc drift");
+    cleanup();
+    nav.drift = 3;
+    render(<DocsHeader />);
+    expect(drift()).toBe("Doc drift3");
   });
 
   it("switches between Explorer and Doc drift only", () => {

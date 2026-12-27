@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -1498,42 +1497,32 @@ class TestIndexRepoDoesNotBlockLoop:
 
     @pytest.mark.asyncio
     async def test_blocking_setup_does_not_stall_event_loop(self) -> None:
-        # Warm the lazy import index_repo does on the loop; a cold import in an
-        # isolated run would otherwise show up as lag unrelated to git setup.
-        import repowise.core.pipeline.phase_timing  # noqa: F401
+        import threading
 
         indexer = GitIndexer("/tmp/repo")
         repo = MagicMock()
         repo.git.config.side_effect = ["", ""]
+        loop = asyncio.get_running_loop()
+        loop_answered: list[bool] = []
 
         def slow_tracked_files(_repo: object) -> list[str]:
-            time.sleep(0.6)  # stands in for ls-files plus the commit walk
+            # Stands in for ls-files plus the commit walk: it returns once the
+            # loop has run a callback, which it cannot do if setup blocks it.
+            answered = threading.Event()
+            loop.call_soon_threadsafe(answered.set)
+            loop_answered.append(answered.wait(timeout=10))
             return []
-
-        lags: list[float] = []
-        stop = asyncio.Event()
-
-        async def probe() -> None:
-            while not stop.is_set():
-                t0 = time.monotonic()
-                await asyncio.sleep(0.01)
-                lags.append(time.monotonic() - t0 - 0.01)
 
         with (
             patch.object(indexer, "_get_repo", return_value=repo),
             patch.object(indexer, "_skip_partial_clone_history", return_value=False),
             patch.object(indexer, "_get_tracked_files", side_effect=slow_tracked_files),
         ):
-            task = asyncio.create_task(probe())
-            await asyncio.sleep(0)  # let the probe start ticking
             summary, metadata = await indexer.index_repo("test-repo-id")
-            stop.set()
-            await task
 
+        assert loop_answered == [True], "the loop was blocked while git setup ran"
         assert summary.files_indexed == 0
         assert metadata == []
-        assert len(lags) > 5, "probe barely ran: the loop was blocked"
-        assert max(lags) < 0.2
 
     @pytest.mark.asyncio
     async def test_on_start_runs_on_event_loop_thread(self) -> None:

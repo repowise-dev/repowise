@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.analysis.health.complexity import walk_file
 from tests.unit.health.test_perf_loop_sources_dialects import _loops
 
 _RUST = """const KINDS: &[&str] = &["a", "b"];
@@ -435,3 +436,30 @@ def test_a_recursive_read_is_one_row_s_tree_only_when_its_seed_keys_on_one_id(sq
         "}\n",
     )
     assert go[5] == ("unknown" if parent else "grows_with_data", "query")
+
+
+@pytest.mark.parametrize(
+    ("header", "chunked"),
+    [
+        ("batch in rows.chunks(500)", True),
+        ("batch in rows.chunks_exact(size)", True),
+        ("(i, batch) in rows.chunks(500).enumerate()", True),
+        ("batch in &rows.into_iter().chunks(500)", True),
+        ("start in (0..rows.len()).step_by(500)", True),
+        ("batch in rows.chunks(500).filter(|b| !b.is_empty())", True),
+        ("batch in rows.chunks(500).inspect(|b| log(b))", True),
+        ("batch in rows.chunks(500).step_by(2)", True),
+        ("batch in rows.chunks(500).chain(more.chunks(500))", True),
+        ("batch in rows.chunks(500).chain(more)", False),
+        ("row in rows.iter().filter(|r| r.ok)", False),
+        ("row in rows", False),
+        ("row in rows.chunks(1)", False),
+        ("row in rows.chunks(500).flatten()", False),
+        ("row in rows.iter().step_by(2)", False),
+    ],
+)
+def test_rust_loop_over_chunks_is_chunked(header: str, chunked: bool):
+    source = f'fn f() {{\n for {header} {{ sqlx::query("x").fetch_one(pool).await?; }}\n}}\n'
+    fc = walk_file("f.rs", "rust", source.encode())
+    (hit,) = [h for h in fc.perf_hits if h.kind == "io_in_loop"]
+    assert (hit.loop is not None and hit.loop.chunked) is chunked

@@ -10,47 +10,47 @@ import {
 import type { FileCardData, FileCardLinks } from "@repowise-dev/ui/shared/file-card";
 import { reviewHref } from "@/lib/changes";
 
-/**
- * Stateful host for FileCardDialog. Pages that have a list of files (hotspots,
- * dead code, ownership, search results) can open the universal file card by
- * calling `open(data)` returned from this hook. Links default to the
- * standard per-repo deep links if a `repoId` is provided.
- */
-export function useFileCardHost(repoId?: string) {
-  const [open, setOpen] = useState(false);
-  const [data, setData] = useState<FileCardData | null>(null);
-  const [links, setLinks] = useState<FileCardLinks | undefined>(undefined);
+interface ShownFile {
+  data: FileCardData;
+  onCopyPrompt?: (() => void) | undefined;
+}
 
-  const showFile = useCallback(
-    (next: FileCardData, customLinks?: FileCardLinks) => {
-      setData(next);
-      const linksToUse: FileCardLinks | undefined =
-        customLinks ??
-        (repoId
-          ? {
-              file: fileEntityPath(`/repos/${repoId}`, next.file_path),
-              graph: `/repos/${repoId}/architecture?view=files&node=${encodeURIComponent(next.file_path)}`,
-              // `?file=` was read by nothing in the docs surface, so this
-              // button silently opened the repo overview — a different file's
-              // prose, looking exactly like the link had worked. The reader is
-              // `?page=`, keyed by the wiki page id. Most files have no page,
-              // and that case now says so by name rather than landing the
-              // reader somewhere plausible and wrong.
-              docs: docsPagePath(`/repos/${repoId}`, filePageId(next.file_path)),
-              symbols: `/repos/${repoId}/architecture?view=symbols&q=${encodeURIComponent(next.file_path)}`,
-              blastRadius: reviewHref(repoId, { file: [next.file_path] }),
-              deadCode: `/repos/${repoId}/code-health?tab=dead-code`,
-              decisions: `/repos/${repoId}/decisions?file=${encodeURIComponent(next.file_path)}`,
-            }
-          : undefined);
-      setLinks(linksToUse);
-      setOpen(true);
-    },
-    [repoId],
-  );
+function repoLinks(repoId: string, path: string): FileCardLinks {
+  const base = `/repos/${repoId}`;
+  const encoded = encodeURIComponent(path);
+  return {
+    file: fileEntityPath(base, path),
+    graph: `${base}/architecture?view=files&node=${encoded}`,
+    // Keyed by the wiki page id: the docs surface reads no `?file=`.
+    docs: docsPagePath(base, filePageId(path)),
+    symbols: `${base}/architecture?view=symbols&q=${encoded}`,
+    blastRadius: reviewHref(repoId, { file: [path] }),
+    deadCode: `${base}/code-health?tab=dead-code`,
+    decisions: `${base}/decisions?file=${encoded}`,
+  };
+}
+
+/**
+ * Stateful host for `FileCardDialog`. A page with a list of files calls
+ * `showFile(data)` to open the card, with a prompt callback when it has one.
+ */
+export function useFileCardHost(repoId: string) {
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<ShownFile | null>(null);
+
+  const showFile = useCallback((data: FileCardData, onCopyPrompt?: () => void) => {
+    setFile({ data, onCopyPrompt });
+    setOpen(true);
+  }, []);
 
   const dialog = (
-    <FileCardDialog open={open} onOpenChange={setOpen} data={data} links={links} />
+    <FileCardDialog
+      open={open}
+      onOpenChange={setOpen}
+      data={file?.data ?? null}
+      links={file ? repoLinks(repoId, file.data.file_path) : undefined}
+      onCopyPrompt={file?.onCopyPrompt}
+    />
   );
 
   return { showFile, dialog };

@@ -49,7 +49,7 @@ def _run(monkeypatch, *args: str, stored: list[SimpleNamespace] | None = None) -
         stored = [_finding("complex_method", 2.0), _finding("dry_violation", 1.0)]
 
     @asynccontextmanager
-    async def _session(_path):
+    async def _session(_path, **_kw):
         yield object(), "repo-1"
 
     async def _findings(_session, _repo_id, **kwargs):

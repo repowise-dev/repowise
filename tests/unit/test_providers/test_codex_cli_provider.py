@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import json
+import subprocess
 from typing import Any
 
 import pytest
@@ -169,6 +171,27 @@ def test_supported_reasoning_modes_reflect_codex_catalog(monkeypatch, tmp_path):
         "high",
         "xhigh",
     )
+
+
+@pytest.mark.parametrize(
+    ("module", "load"),
+    [("codex_cli", "_load_codex_model_catalog"), ("opencode", "_load_opencode_model_catalog")],
+)
+def test_the_model_list_is_read_as_utf8_whatever_the_system_code_page(monkeypatch, module, load):
+    """The Codex list holds characters that Windows' cp1252 cannot decode."""
+    loader = getattr(importlib.import_module(f"repowise.core.providers.llm.{module}"), load)
+    asked: dict[str, Any] = {}
+
+    def fake_run(args, **kwargs):
+        asked.update(kwargs)
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    loader.cache_clear()
+    loader("agent")
+    loader.cache_clear()
+
+    assert (asked["encoding"], asked["errors"]) == ("utf-8", "replace")
 
 
 def test_available_model_options_reflect_codex_catalog(monkeypatch, tmp_path):

@@ -3,10 +3,11 @@ import { getTranslations } from "next-intl/server";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
 import { evidenceValueText } from "@/lib/changes";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type Row = Record<string, unknown>;
 
-const LINK = "text-[var(--color-accent-primary)] hover:underline";
+const LINK = INLINE_LINK;
 
 /** The later commit or change a link row names, as a link to it. */
 function LaterRef({ r, repoId }: { r: Row; repoId: string }) {

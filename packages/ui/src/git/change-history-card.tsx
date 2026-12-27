@@ -1,5 +1,6 @@
 import { Activity, Bug, FileSymlink, History } from "lucide-react";
 import { ChurnBar } from "./churn-bar";
+import { MICRO } from "../health/tokens";
 import { formatRelativeTimeOrNull } from "../lib/format";
 
 export interface ChangeHistoryCardProps {
@@ -42,7 +43,7 @@ export function ChangeHistoryCard({
 
   return (
     <div className={className}>
-      <p className="text-xs font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider mb-2">
+      <p className={`mb-2 ${MICRO}`}>
         Change Complexity & Defect History
       </p>
       <div className="space-y-2.5">
@@ -100,7 +101,7 @@ export function ChangeHistoryCard({
         {commitCountCapped && (
           <div className="flex items-center gap-1.5 text-[10px] text-[var(--color-text-tertiary)]">
             <History className="h-3 w-3 shrink-0" />
-            <span>History capped during indexing — older commits not analysed.</span>
+            <span>History capped during indexing: older commits not analysed.</span>
           </div>
         )}
       </div>

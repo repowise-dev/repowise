@@ -1,6 +1,5 @@
 "use client";
 
-import { Bot } from "lucide-react";
 import { cn } from "../lib/cn";
 
 /** Human-readable autonomy tier: 1 = bot, 2 = agent driven by a human in the
@@ -19,22 +18,21 @@ export interface AgentBadgeProps {
   className?: string;
 }
 
-/** Compact provenance chip for agent-attributed commits. */
+/** Who wrote an agent-attributed commit, as plain grey words. */
 export function AgentBadge({ agentName, tier, confidence, className }: AgentBadgeProps) {
   const tierLabel = agentTierLabel(tier);
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--color-selection-wash)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary)]",
+        "text-[11px] text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]",
         className,
       )}
       title={`Attributed to ${agentName}${tierLabel ? ` (${tierLabel})` : ""}${
-        confidence ? ` — ${confidence} confidence` : ""
+        confidence ? `, ${confidence} confidence` : ""
       }`}
     >
-      <Bot className="h-2.5 w-2.5" />
-      <span className="max-w-[110px] truncate">{agentName}</span>
-      {tierLabel && <span className="opacity-70">{tierLabel}</span>}
+      {agentName}
+      {tierLabel && `, ${tierLabel}`}
     </span>
   );
 }
@@ -60,7 +58,7 @@ export function isNewContributor(commitCount: number | null | undefined): boolea
 export function NewContributorBadge({ commitCount }: { commitCount: number }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center rounded-md bg-[var(--color-caution)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-caution)]"
+      className="text-[11px] text-[var(--color-text-tertiary)]"
       title={`Author has ${commitCount} commit${commitCount === 1 ? "" : "s"} in the indexed history`}
     >
       new contributor

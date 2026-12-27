@@ -176,7 +176,7 @@ export function CouplingTable({
         >
           <Anchor
             href={linkForPath(path)}
-            className={cn(cls, "hover:text-[var(--color-accent-primary)] hover:underline")}
+            className={cn(cls, "hover:text-[var(--color-text-primary)] hover:underline")}
           >
             {prefix}
             {labelFor(path)}
@@ -258,8 +258,8 @@ export function CouplingTable({
               }
               return (
                 <span className="break-words text-[var(--color-text-secondary)]">
-                  {a ?? "—"} <span className="text-[var(--color-text-tertiary)]">↔</span>{" "}
-                  {b ?? "—"}
+                  {a ?? "no module"} <span className="text-[var(--color-text-tertiary)]">↔</span>{" "}
+                  {b ?? "no module"}
                 </span>
               );
             },

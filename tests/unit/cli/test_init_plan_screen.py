@@ -64,6 +64,12 @@ def test_keyless_plan_is_the_free_run_with_a_visible_model_opt_in() -> None:
     assert "\N{EM DASH}" not in out
 
 
+def test_a_finished_index_is_named_with_the_command_that_refreshes_it() -> None:
+    line = "Already indexed. repowise update brings it up to date."
+    assert line in _render(_state(already_indexed=True))
+    assert line not in _render(_state())
+
+
 def test_a_detected_key_is_named_with_cost_and_time_and_never_used_unasked() -> None:
     offer = build_offer({"openai": "OPENAI_API_KEY"}, (), RunShape(_SCAN))
     out = _render(_state(offer=offer, model_embedder="openai"))
@@ -325,8 +331,8 @@ def test_yes_help_says_everything_it_skips() -> None:
     flat = " ".join(result.output.split())
     for phrase in (
         "Skips the plan screen",
-        "written by a model only when a provider is configured",
-        "used only with --provider",
+        "written by a model only when one was chosen",
+        "it finds is named, not used",
         "cost confirmation is accepted",
         "advanced options keep their defaults",
         "Claude Code and VS Code config is written (Codex with --codex",
@@ -349,28 +355,34 @@ def test_eof_after_a_key_restores_the_run(plan: Any, tmp_path: Path, monkeypatch
     assert run.is_interactive is False
 
 
-def test_q_removes_the_repowise_dir_this_run_made(plan: Any, tmp_path: Path) -> None:
-    (tmp_path / ".repowise").mkdir()
-    run = _run(tmp_path)
-    run.repowise_dir_created = True
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(run, QUIT)
+def _quit_a_real_init(repo: Path, monkeypatch: Any, typed_key: str | None = None) -> None:
+    from repowise.cli.commands.init_cmd import command
+    from repowise.cli.helpers import ensure_repowise_dir
+
+    def prepare(_opts: Any, repo_path: Path, _start: float) -> None:
+        index_dir = ensure_repowise_dir(repo_path)
+        if typed_key:
+            (index_dir / ".env").write_text(typed_key, encoding="utf-8")
+        raise click.exceptions.Exit(0)
+
+    monkeypatch.setattr(command, "_prepare_single_repo", prepare)
+    result = CliRunner().invoke(cli, ["init", str(repo)])
+    assert result.exit_code == 0, result.output
+
+
+def test_quitting_removes_the_repowise_dir_this_run_made(tmp_path: Path, monkeypatch: Any) -> None:
+    _quit_a_real_init(tmp_path, monkeypatch)
     assert not (tmp_path / ".repowise").exists()
 
 
-def test_q_keeps_a_repowise_dir_that_was_there_or_holds_a_key(
-    plan: Any, tmp_path: Path
-) -> None:
+def test_quitting_keeps_a_repowise_dir_that_was_there(tmp_path: Path, monkeypatch: Any) -> None:
     (tmp_path / ".repowise").mkdir()
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(_run(tmp_path), QUIT)
+    _quit_a_real_init(tmp_path, monkeypatch)
     assert (tmp_path / ".repowise").is_dir()
 
-    (tmp_path / ".repowise" / ".env").write_text("GEMINI_API_KEY=x\n")
-    run = _run(tmp_path)
-    run.repowise_dir_created = True
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(run, QUIT)
+
+def test_quitting_keeps_a_key_typed_into_the_picker(tmp_path: Path, monkeypatch: Any) -> None:
+    _quit_a_real_init(tmp_path, monkeypatch, typed_key="GEMINI_API_KEY=x\n")
     assert (tmp_path / ".repowise" / ".env").exists()
 
 

@@ -12,7 +12,7 @@ import {
   type DecisionDetailAdapter,
 } from "@repowise-dev/ui/decisions";
 import { fileHref } from "../../runtime/fileLinks";
-import { DecisionRecordPrompts, decisionHref, type BoardContext } from "./Board";
+import { decisionHref, type BoardContext } from "./Board";
 import { useRead } from "./useRead";
 import type { DecisionRecord } from "@repowise-dev/types/decisions";
 
@@ -20,11 +20,6 @@ export function DecisionRecordView({ ctx, decisionId }: { ctx: BoardContext; dec
   const { host, repoId, epoch, refresh, LinkComponent } = ctx;
   const read = useRead(`decision:${decisionId}`, () => host.api.decision(decisionId), epoch);
   const decision = read.data;
-  const review = useRead(
-    decision && decision.currency == null ? `prompt:review:${decisionId}` : null,
-    () => host.api.decisionAgentPrompt("review", decisionId),
-    epoch,
-  ).data;
 
   const adapter = useMemo<DecisionDetailAdapter>(
     () => ({
@@ -56,10 +51,10 @@ export function DecisionRecordView({ ctx, decisionId }: { ctx: BoardContext; dec
       hotspotsHref: () => `/repos/${repoId}/code-health`,
       fileHref,
       LinkComponent,
-      ...(review ? { reviewPrompt: () => review.text } : {}),
-      renderRecordPrompts: () => (decision ? <DecisionRecordPrompts ctx={ctx} decision={decision} /> : null),
+      loadRecordPrompt: (kind) =>
+        host.api.decisionAgentPrompt(kind, decisionId).then((r) => r.text),
     }),
-    [ctx, host, repoId, decisionId, refresh, LinkComponent, review, decision],
+    [host, repoId, decisionId, refresh, LinkComponent],
   );
 
   if (read.error !== undefined && !decision) {

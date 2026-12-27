@@ -10,6 +10,7 @@
  * is the registry's description, the same words `repowise config explain` uses.
  */
 
+import { withInlineCode } from "../shared/inline-code";
 import * as React from "react";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsRows, type SaveState } from "./settings-primitives";
@@ -152,7 +153,7 @@ function AlwaysLoadRow({
       htmlFor={id}
       hint={
         <>
-          {setting.description}
+          {withInlineCode(setting.description)}
           <CommandLine prefix={labels.sameAs} command={`repowise config set ${MCP_ALWAYS_LOAD_KEY} ${on}`} />
         </>
       }
@@ -239,7 +240,7 @@ export function McpToolSurfaceEditor({
               key={tool.name}
               inline
               label={<code className="font-mono">{tool.name}</code>}
-              hint={facts.length ? `${facts.join(" · ")} · ${tool.description}` : tool.description}
+              hint={withInlineCode([...facts, tool.description].join(" · "))}
               {...(savedTool === tool.name ? { saveState, saveError } : {})}
             >
               <Switch

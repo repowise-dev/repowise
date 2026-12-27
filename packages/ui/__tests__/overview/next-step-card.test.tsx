@@ -23,6 +23,12 @@ describe("NextStepCard", () => {
     expect(screen.getByText("Then: turn on sync")).toBeInTheDocument();
   });
 
+  it("copies the host's prompt in place, with its setup page as the quiet way", () => {
+    render(<NextStepCard step="agent" syncOpen agentConnected={false} agentPrompt={() => "Connect it"} {...hrefs} />);
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connect agent" })).toHaveAttribute("href", "/r/setup#agent");
+  });
+
   it("asks for a restart and a question once an agent is connected and has not called", () => {
     render(<NextStepCard step="agent" agentWaiting syncOpen={false} agentConnected={false} {...hrefs} />);
     expect(screen.getByRole("heading", { name: "Ask your agent about this repo" })).toBeInTheDocument();

@@ -27,7 +27,7 @@ export const ELK_MAX_NODES = 500;
  * you use them. Advice that cannot work is worse than no advice.
  */
 export function elkSkipReason(order: number): string {
-  return `Hierarchical layout needs ${ELK_MAX_NODES} nodes or fewer — this view has ${formatNumber(order)}.`;
+  return `Hierarchical layout needs ${ELK_MAX_NODES} nodes or fewer; this view has ${formatNumber(order)}.`;
 }
 
 /**

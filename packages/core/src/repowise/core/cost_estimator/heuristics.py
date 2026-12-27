@@ -19,7 +19,6 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
     "api_contract": (8_000, 3_000),
     "symbol_spotlight": (8_000, 2_500),
     "file_page": (25_000, 5_000),
-    "scc_page": (12_000, 4_000),
     "module_page": (45_000, 6_000),
     "repo_overview": (30_000, 5_000),
     "infra_page": (4_000, 2_000),

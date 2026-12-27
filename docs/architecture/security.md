@@ -49,15 +49,17 @@ reported twice.
 A keyword secret whose value names something is skipped too, in any language:
 
 - A settings path or an identifier made of joined words (`"db.password"`,
-  `".data-api"`, `"logout+jwt"`). For a password only a path that ends in the
+  `".data-api"`, `"logout+jwt"`) or a namespaced class
+  (`"App\\Query\\Token"`). For a password only a path that ends in the
   setting's name counts, since `correct.horse` can be one.
 - A value that repeats the words of the constant it is assigned to
   (`INVALID_PASSWORD = "invalidPasswordMessage"`, `AuthToken = "Twilio.AuthToken"`).
 - A URI or URN made of words, with no random part and no credentials.
 - A query parameter (`"&client_secret="`), the output of a command (`$(...)`) and
   the character set of a generator.
-- A message of six or more words, and bracketed text such as `[link removed]` or
-  `[GTM_ID]`.
+- A message of six or more words, two of them grammar words (`the`, `or`) or format
+  slots. A first word that says what went wrong (`unknown`, `missing`) counts as
+  one of the two. Bracketed text such as `[link removed]` or `[GTM_ID]` is skipped too.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
   build marker (`#version#`), a Razor expression (`@Model.Token`), a translation
   lookup (`$t('key')`) or a CSS variable (`var(--accent)`).
@@ -95,6 +97,24 @@ stops matching when the flagged line's visible text changes, when a vendor key's
 value changes, or when the file is renamed, and each of those is a finding to
 look at again. One matcher applies dismissals on every surface, and it reads
 expiry on each run.
+
+## Line verification
+
+A stored line number goes stale as the file moves on, so each served finding is
+re-checked against the live file using its stored snippet:
+
+| `line_verified` | `line_number` | Meaning |
+|---|---|---|
+| `true` | a line | The snippet is on that line (possibly after correction) |
+| `false` | a line | The snippet occurs more than once, so the line is a guess |
+| `false` | `null` | The snippet is gone, so the finding is stale |
+
+When the file cannot be read, the stored line is returned unverified.
+
+Snippets are stored trimmed to 120 characters with every credential value masked
+to its first four characters and `****`. The raw value is never stored. The REST
+route, `get_risk` and every `check` format give a credential's kind and location
+only, never its snippet.
 
 ## Precision checks
 
@@ -159,7 +179,8 @@ summarises.
   `projectId`, `storageBucket`, `messagingSenderId` and `measurementId` near
   the key), in mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML,
   an Android resource file, any file under `android/` or `ios/`) or in a Maps
-  JavaScript URL.
+  JavaScript URL. Such a key ships to every user of the app by design, so
+  restrict it by app or referrer rather than rotating it.
 
 ## Per-kind match details
 
@@ -167,6 +188,7 @@ summarises.
 |---|---|
 | `eval_call` | Includes a receiver chain (`vm.eval(`). In Python only the builtin. In compiled languages only a free or namespace-qualified call, in JVM languages only a script engine's |
 | `exec_call` | The Python builtin only. Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
+| `hardcoded_password`, `hardcoded_secret` | The type a declaration puts between the name and the `=` may be a text type (`: str`, `: Final[str]`, `: string \| null`, `: &'static str`, Go's `token string`, VB's `As String`) or a bare `Final`. An object or dictionary entry (`token: "..."`) does not fire |
 | `pickle_loads` | A round trip of an own object (`pickle.loads(pickle.dumps(x))`) does not fire |
 | `subprocess_shell_true` | Also matches across lines |
 | `google_api_key` | Not matched from inside a base64 run |

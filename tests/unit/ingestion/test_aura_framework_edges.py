@@ -179,8 +179,10 @@ def test_bundle_edges(tmp_path: Path) -> None:
         (f"{ctrl}::doInit", f"{ctrl}::onKey"),
         (f"{ctrl}::doInit", f"{_A}/base/baseHelper.js::shared"),
         (f"{cmp_}::__module__", f"{ctrl}::pick"),
-        (f"{_A}/base/baseHelper.js::shared", f"{_A}/base/baseHelper.js::inner"),
     } <= binds
+    # ``this.inner()`` in a helper is a plain call.
+    own_call = g.edges[f"{_A}/base/baseHelper.js::shared", f"{_A}/base/baseHelper.js::inner"]
+    assert own_call["edge_type"] == "calls"
     assert (f"{ctrl}::onRow", f"{helper}::notCalled") not in binds
     cls = "force-app/main/default/classes/AccountCtrl.cls"
     assert (f"{_A}/base/base.cmp", cls) in framework

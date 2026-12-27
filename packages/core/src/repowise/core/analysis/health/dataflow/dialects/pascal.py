@@ -215,7 +215,9 @@ class PascalDefUseDialect(BaseDefUseDialect):
         t = node.type
         if t == _ASSIGN:
             lhs = node.child_by_field_name("lhs")
+            start = len(defs)
             self._targets(lhs, defs, uses)
+            self._written_through(defs, start, node)
             op = node.child_by_field_name("operator")
             if op is not None and op.type != _PLAIN_ASSIGN:  # ``X += 1`` reads X too
                 self.collect_reads(lhs, uses)

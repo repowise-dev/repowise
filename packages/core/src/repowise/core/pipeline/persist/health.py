@@ -50,6 +50,49 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
+async def leave_out_false_positives(session: Any, repo_id: str) -> None:
+    """Score each file with a marked false positive again, without that finding.
+
+    An analysis scores a file before its findings meet the marks people left on
+    them, so every writer of an analysis runs this over the rows it wrote. Files
+    without such a mark are not touched.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.analysis.health.history_refresh import replace_markers
+    from repowise.core.analysis.health.scoring import SCORE_FIELDS
+    from repowise.core.persistence.crud import (
+        get_detected_findings,
+        get_file_language_map,
+        get_health_metrics,
+    )
+    from repowise.core.persistence.models import HealthFinding
+
+    marked = select(HealthFinding.file_path).where(
+        HealthFinding.repository_id == repo_id, HealthFinding.status == "false_positive"
+    )
+    paths = sorted(set((await session.execute(marked)).scalars()))
+    if not paths:
+        return
+    by_path: dict[str, list[Any]] = {}
+    for finding in await get_detected_findings(session, repo_id, file_paths=paths):
+        if finding.biomarker_type not in GOVERNANCE_BIOMARKERS:
+            by_path.setdefault(finding.file_path, []).append(finding)
+    languages = await get_file_language_map(session, repo_id)
+    for metric in await get_health_metrics(session, repo_id, file_paths=paths):
+        rows = by_path.get(metric.file_path, [])
+        if not any(row.status == "false_positive" for row in rows):
+            continue
+        language = languages.get(metric.file_path, "")
+        rescored = replace_markers(metric, rows, frozenset(), [], language)
+        for name in SCORE_FIELDS:
+            setattr(metric, name, getattr(rescored, name))
+        for row, finding in zip(rows, rescored.findings, strict=True):
+            row.health_impact = finding.health_impact
+    await session.flush()
+
+
 async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
@@ -128,22 +171,9 @@ def _read_skipped_head(repo_path: Any, rel_path: str) -> bytes | None:
 
 def _read_skipped_manifest_paths(repo_path: Any) -> list[str]:
     """Read paths marked as 'generated' in .repowise/skipped_files.txt."""
-    if repo_path is None:
-        return []
-    skipped_file = Path(repo_path) / ".repowise" / "skipped_files.txt"
-    if not skipped_file.is_file():
-        return []
-    paths: list[str] = []
-    try:
-        for line in skipped_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[2].strip() == "generated":
-                paths.append(parts[0].strip())
-    except OSError as exc:
-        logger.warning("skipped_files_manifest_read_failed", error=str(exc))
-    return paths
+    from repowise.core.ingestion.skipped_files import read_skipped_files
+
+    return [row.path for row in read_skipped_files(repo_path) if row.reason == "generated"]
 
 
 def _collect_skipped_generated_paths(
@@ -226,6 +256,7 @@ async def persist_skipped_generated_placeholders(
         return []
     from sqlalchemy import delete, select
 
+    from repowise.core.persistence.crud.analysis.index_presence import untriaged
     from repowise.core.persistence.models import HealthFileMetric, HealthFinding
 
     metric_paths = [m.file_path for m in gen_metrics]
@@ -264,6 +295,7 @@ async def persist_skipped_generated_placeholders(
         delete(HealthFinding).where(
             HealthFinding.repository_id == repo_id,
             HealthFinding.file_path.in_(metric_paths),
+            untriaged(HealthFinding),
         )
     )
     await session.flush()
@@ -296,6 +328,7 @@ async def _persist_health_subsystems(
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
             repo_id,
@@ -341,6 +374,54 @@ async def _persist_health_subsystems(
             )
 
 
+def _scored_nothing(report: Any) -> bool:
+    """Whether *report* comes from a broken pass: one that scored nothing is that,
+    not a clean repository, and must not replace the stored rows."""
+    return not getattr(report, "metrics", None) and not getattr(report, "findings", None)
+
+
+async def _save_function_churn(session: Any, repo_id: str, report: Any) -> None:
+    """The bar function hotspots were judged by, and the changes it comes from.
+
+    An index run without blame has no changes: the older ones go, since its rows do
+    not follow from them, and the bar stays for the next update to score against.
+    """
+    from repowise.core.persistence.crud import set_repo_function_churn
+
+    await set_repo_function_churn(
+        session,
+        repo_id,
+        getattr(report, "function_churn", None),
+        getattr(report, "repo_function_mod_p80", None),
+    )
+
+
+async def save_scores_and_findings(
+    session: Any, repo_id: str, report: Any, *, analyzed_commit: str | None, repo_path: Any
+) -> bool:
+    """Replace the metrics and findings with *report*'s and add a snapshot, for a
+    caller that rescores every file without the read models of
+    :func:`save_full_health_report`. False when a broken pass left all as it was.
+    """
+    from repowise.core.persistence.crud import save_health_findings, save_health_metrics
+
+    if _scored_nothing(report):
+        return False
+    await save_health_metrics(
+        session, repo_id, list(report.metrics or []), analyzed_commit=analyzed_commit
+    )
+    await save_health_findings(session, repo_id, list(report.findings or []))
+    # A pass that could not read git says nothing about the index's own counts.
+    if getattr(report, "function_churn", None) is not None:
+        await _save_function_churn(session, repo_id, report)
+    await persist_skipped_generated_placeholders(
+        session, repo_id, repo_path=repo_path, analyzed_commit=analyzed_commit
+    )
+    await leave_out_false_positives(session, repo_id)
+    await snapshot_health_from_store(session, repo_id)
+    return True
+
+
 async def save_full_health_report(
     session: Any,
     repo_id: str,
@@ -377,15 +458,13 @@ async def save_full_health_report(
 
     hr = health_report
     metrics = list(getattr(hr, "metrics", None) or [])
-    findings = list(getattr(hr, "findings", None) or [])
     # Store origin for skipped generated files so origin_clause holds them out (#6303).
     skipped_paths = _collect_skipped_generated_paths(
         skipped_generated_files, traversal_stats, repo_path
     )
     existing_paths = {p for m in metrics if (p := _metric_file_path(m)) is not None}
     gen_metrics = _build_skipped_generated_metrics(skipped_paths, existing_paths, repo_path)
-    if not metrics and not findings:
-        # A pass that scored nothing is a broken pass, not a clean repository.
+    if _scored_nothing(hr):
         # Every write below replaces the repository's rows wholesale, so
         # honouring an empty report would delete every metric, resolve every
         # open plan a person has triaged, and empty both queues on the strength
@@ -401,6 +480,7 @@ async def save_full_health_report(
         metrics.extend(gen_metrics)
 
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)
+    await _save_function_churn(session, repo_id, hr)
     await _persist_health_subsystems(
         session,
         repo_id,
@@ -425,6 +505,30 @@ async def _refresh_governance_best_effort(session: Any, repo_id: str) -> None:
         logger.warning("governance_findings_skipped", error=str(exc))
 
 
+async def _governance_rows(session: Any, repo_id: str) -> list[tuple]:
+    """What the refactoring queue can read of the stored governance findings."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.persistence.models import HealthFinding as Finding
+
+    rows = await session.execute(
+        select(
+            Finding.public_id,
+            Finding.file_path,
+            Finding.severity,
+            Finding.health_impact,
+            Finding.line_start,
+            Finding.reason,
+            Finding.status,
+        ).where(
+            Finding.repository_id == repo_id,
+            Finding.biomarker_type.in_(list(GOVERNANCE_BIOMARKERS)),
+        )
+    )
+    return sorted(map(tuple, rows), key=repr)
+
+
 async def refresh_governance_findings(
     session: Any, repo_id: str, *, recompose_queue: bool = True
 ) -> int:
@@ -435,9 +539,9 @@ async def refresh_governance_findings(
     the full health re-score, whose findings replace deletes these rows along
     with every other open finding. Returns the number of findings written.
 
-    ``recompose_queue`` re-folds the refactoring queue when findings were
-    written, since it is composed over the stored findings and may have been
-    built before these rows existed. Only that queue: the performance
+    ``recompose_queue`` re-folds the refactoring queue when the stored rows
+    moved, a last one that went included: it is composed over the stored
+    findings and was built before this write. Only that queue: the performance
     finalizer reads ``performance`` findings, and every governance biomarker
     is ``organizational``. A caller that finalizes the queue next anyway
     passes ``False``.
@@ -470,8 +574,9 @@ async def refresh_governance_findings(
             decisions=decisions,
             scored_paths=await get_scored_file_paths(session, repo_id),
         )
+        before = await _governance_rows(session, repo_id) if recompose_queue else None
         await replace_governance_findings(session, repo_id, findings)
-        if findings and recompose_queue:
+        if recompose_queue and before != await _governance_rows(session, repo_id):
             await finalize_refactoring_opportunities(
                 session, repo_id, analyzed_commit=await _persist._analyzed_commit(session, repo_id)
             )

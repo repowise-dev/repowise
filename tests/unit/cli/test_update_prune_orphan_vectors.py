@@ -1,10 +1,10 @@
 """``repowise update`` prunes orphaned vectors whose SQL row is gone (#7324).
 
 Mirrors ``FullTextSearch.prune_orphans`` for the vector store: deletes leftover
-page and decision vectors with no live SQL row for this repository, while
-leaving another repository's entries in a shared store alone (#6748), sparing
+page and decision vectors with no live SQL row for this repository, sparing
 canonical and retained rekeyed decision vectors, never running during a pending
 decision rekey, never embedding anything, and never touching missing vectors.
+A page of the same id in another repository of the store keeps nothing here.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ BODY = (
 OWN = "file_page:own.py"
 MISSING_VEC = "file_page:missing_vec.py"
 TOMBSTONED = "file_page:removed.py"
-SHARED = "file_page:scripts/smoke.mjs"
+SHARED = "file_page:scripts/smoke.mjs"  # a page here and in the other repository
+OTHER_ONLY = "file_page:scripts/theirs.mjs"  # a page in the other repository alone
 ORPHAN_PAGE = "file_page:src/microdot/gone.py"
 DECISION_LIVE = "decision:canonical"
 DECISION_RETAINED = "decision:retained-source"
@@ -100,7 +101,9 @@ async def _seed_repo(tmp_path: Path, *, dim: int = 384) -> tuple[Path, str]:
             (OWN, alpha.id, "fresh"),
             (MISSING_VEC, alpha.id, "fresh"),
             (TOMBSTONED, alpha.id, "tombstone"),
+            (SHARED, alpha.id, "fresh"),
             (SHARED, beta.id, "fresh"),
+            (OTHER_ONLY, beta.id, "fresh"),
         ):
             path = page_id.split(":", 1)[1]
             await upsert_page(
@@ -151,6 +154,7 @@ async def _seed_repo(tmp_path: Path, *, dim: int = 384) -> tuple[Path, str]:
             (OWN, vec, {"title": OWN}),
             (TOMBSTONED, vec, {"title": TOMBSTONED}),
             (SHARED, vec, {"title": SHARED}),
+            (OTHER_ONLY, vec, {"title": OTHER_ONLY}),
             (ORPHAN_PAGE, vec, {"title": ORPHAN_PAGE}),
             (DECISION_LIVE, vec, {"title": "Keep"}),
             (DECISION_RETAINED, vec, {"title": "Keep"}),
@@ -208,7 +212,7 @@ def test_update_prunes_orphan_vectors_and_keeps_shared_and_decisions(
     assert ORPHAN_PAGE in asyncio.run(_vector_ids(repo_path))
 
     # Real update prunes orphans (page, decision, tombstone) without touching
-    # live pages, canonical/rekeyed decisions, other-repo entries, or missing vectors.
+    # live pages, canonical/rekeyed decisions, other-repo decisions, or missing vectors.
     outcome = _run_update(repo_path)
     assert outcome == UpdateOutcome.NOOP
 
