@@ -727,7 +727,7 @@ class CppReader:
             scope = self._names.entity(qualifier, self._at)
             if scope is not None and scope[0] == "x":
                 return self._note(site, OUTSIDE)
-            hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES).hits
+            hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES, written=qualifier).hits
             if not hits:
                 outside = scope is not None and scope[0] == "ns" and scope[1].partition("::")[0] == "std"
                 return self._note(site, OUTSIDE if outside else _UNKNOWN if scope is None or scope[0] != "ns" else _NOT_FOUND)
@@ -842,16 +842,15 @@ class CppReader:
         own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
         if value[2]:
             # The class made for these arguments has its own constructor, which is no node.
-            named = written and (not own or bool(self._at.params))
-            self._note(site, alias or (itself if named else _NO_SYMBOL))
+            self._note(site, alias or (itself if written else _NO_SYMBOL))
             return t
         if self._copied(value, own, args):
             # The compiler makes the copy, and no name says so where a variable is made.
-            self._note(site, itself if written else _NO_SYMBOL)
+            self._note(site, (alias or itself) if written else _NO_SYMBOL)
             return t
         if not own:
-            # The compiler makes it: the class itself stands for it.
-            self._note(site, itself)
+            # The compiler makes it: the name that is written stands for it.
+            self._note(site, alias or itself)
             return t
         count = args if self._counted(given) else None
         if braces and count is not None:

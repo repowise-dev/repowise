@@ -92,12 +92,13 @@ class TestAliasReceivers:
 
     @pytest.mark.parametrize(
         ("directive", "expected"),
-        [("", {"core/vec.h::Vec::Dot"}), ("using namespace shade;\n", set())],
+        [("", {"core/vec.h::Vec::Dot"}), ("using namespace shade;\n", {"core/vec.h::Vec::Dot"})],
     )
     def test_an_alias_in_a_header_with_no_includes_reads_the_namespace(
         self, tmp_path: Path, directive: str, expected: set[str]
     ) -> None:
-        """Nothing includes the header, so only the namespace tells the two ``Vec`` apart."""
+        """Nothing includes the header, so only the namespace tells the two ``Vec`` apart. What
+        ``using namespace`` opens is behind what the namespace itself has."""
         _math_repo(
             tmp_path,
             {

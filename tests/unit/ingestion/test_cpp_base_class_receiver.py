@@ -71,14 +71,13 @@ class TestCppBaseClassReceiver:
         targets = _call_targets(_build(tmp_path), "lib/parse.cc::parse_align")
         assert "lib/specs.h::basic_specs::set_align" in targets
 
-    def test_base_class_edge_is_stamped_as_a_global_typed_receiver(self, tmp_path: Path) -> None:
+    def test_base_class_edge_says_that_types_answered(self, tmp_path: Path) -> None:
         _repo(tmp_path)
         graph = _build(tmp_path)
         edge = graph.get_edge_data(
             "lib/parse.cc::parse_align", "lib/specs.h::basic_specs::set_align"
         )
-        assert edge["resolution_origin"] == "receiver_typed_global"
-        assert edge["confidence"] == 0.75
+        assert edge["resolution_origin"] == "type_engine"
 
     def test_reaches_a_grandparent(self, tmp_path: Path) -> None:
         _repo(tmp_path)
@@ -105,11 +104,11 @@ class TestCppBaseClassReceiver:
         targets = _call_targets(_build(tmp_path), "lib/tparse.cc::parse_t")
         assert "lib/specs.h::basic_specs::set_align" not in targets
 
-    def test_two_types_of_that_name_refuse(self, tmp_path: Path) -> None:
+    def test_a_type_of_that_name_the_file_does_not_include_is_no_rival(self, tmp_path: Path) -> None:
         other = "#pragma once\nstruct format_specs {\n  int width;\n};\n"
         _repo(tmp_path, extra={"other.h": other})
         targets = _call_targets(_build(tmp_path), "lib/parse.cc::parse_align")
-        assert "lib/specs.h::basic_specs::set_align" not in targets
+        assert "lib/specs.h::basic_specs::set_align" in targets
 
     def test_two_bases_declaring_the_method_refuse(self, tmp_path: Path) -> None:
         specs_h = _SPECS_H.replace(
@@ -192,13 +191,13 @@ def test_a_preprocessor_alias_keeps_its_fallback_class(tmp_path: Path, target: s
     assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::weekday::c_encoding"}
 
 
-def test_a_cpp_alias_chain_has_a_depth_limit(tmp_path: Path) -> None:
+def test_a_long_cpp_alias_chain_is_followed(tmp_path: Path) -> None:
     aliases = "".join(f"using A{i} = A{i + 1};\n" for i in range(20))
     (tmp_path / "a.cpp").write_text(
         "struct A20 {\n  void run() {}\n};\n" + aliases
         + "void f() {\n  A0 v;\n  v.run();\n}\n"
     )
-    assert _call_targets(_build(tmp_path), "a.cpp::f") == set()
+    assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::A20::run"}
 
 
 def test_two_headers_declaring_the_same_cpp_alias_refuse(tmp_path: Path) -> None:

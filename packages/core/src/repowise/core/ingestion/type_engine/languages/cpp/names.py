@@ -144,7 +144,9 @@ class Names:
 
     def is_space(self, space: str) -> bool:
         """Whether a namespace of that full name is opened anywhere."""
-        return space == GLOBAL or space == STD or bool(self.index.declared(space, 0))
+        return space in (GLOBAL, STD) or any(
+            info.kind == "namespace" for info in self.index.declared(space, 0)
+        )
 
     def macros(self, name: str, path: str) -> tuple[MemberInfo, ...]:
         return tuple(m for m in self.in_space(GLOBAL, name, path) if m.decl.kind == "macro")
@@ -204,11 +206,12 @@ class Names:
         return self.of_scope(scope, ref[1], at, kinds, depth + 1).hits
 
     def of_scope(
-        self, scope: Type, name: str, at: Place, kinds: frozenset[str], depth: int = 0
-    ) -> Found:
-        """What ``scope::name`` can mean."""
+        self, scope: Type, name: str, at: Place, kinds: frozenset[str], depth: int = 0,
+        written: TRef = None,
+    ) -> Found:  # fmt: skip
+        """What ``scope::name`` can mean. *written*: the scope as the code has it."""
         if scope is None:
-            return _UNSEEN
+            return Found(self._from_ending(written, name, at, kinds), True)
         if scope[0] != "ns":
             found = self.members(scope, name)
             return Found(tuple(h for h in found.hits if h.member.decl.kind in kinds), found.unseen)
@@ -223,6 +226,15 @@ class Names:
             held = [m for i in self._spaced(name).get(scope[1], ()) for m in self.index.own(i, name)]
             hits = tuple(Hit(m, {}, 0) for m in held if m.decl.kind in FUNCTIONS & kinds)
         return Found(hits)
+
+    def _from_ending(self, scope: TRef, name: str, at: Place, kinds: frozenset[str]) -> tuple[Hit, ...]:
+        """What *name* is in the one namespace in reach whose full name ends in *scope*: a
+        macro may have opened the ones around it."""
+        if scope is None or scope[0] != "n" or scope[3] is not None:
+            return ()
+        ending = f"::{scope[1]}"
+        spaces = [s for s in self._spaced(name) if s.endswith(ending) and self.in_space(s, name, at.path)]
+        return self._from_space(spaces[0], name, at, kinds) if len(spaces) == 1 else ()
 
     @staticmethod
     def outside(member: MemberInfo) -> Place:
@@ -288,7 +300,7 @@ class Names:
             for t in self.classes(at):
                 found = self.members(t, name)
                 hits = tuple(h for h in found.hits if h.member.decl.kind in kinds)
-                if hits:
+                if hits and not self._in_open_base(t, hits[0]):
                     return Found(hits)
                 unseen = unseen or found.unseen
             for space in self.spaces(at):
@@ -299,9 +311,19 @@ class Names:
 
         return self.index.answer_in(at.path, key, compute, _NOTHING)
 
+    def _in_open_base(self, t: Type, hit: Hit) -> bool:
+        """Whether *hit* is in a base of *t* that depends on a type parameter, where a name
+        written alone is not looked for."""
+        if not hit.depth:
+            return False
+        bases = self.index.ancestors(t).chain
+        return any(b.info is hit.member.owner and is_loose(b.type) for b in bases)
+
     def _astray(self, name: str, at: Place, kinds: frozenset[str]) -> tuple[Hit, ...]:
         """What the one namespace in reach that declares *name* holds: a macro may have
         opened it around *at*, too. A type may be declared where only its users look."""
+        if kinds is not TYPES and name in SPEC.builtin_calls:
+            return ()
         held = self._spaced(name)
         found: dict[str, tuple[Hit, ...]] = {}
         for space in held:
@@ -314,7 +336,11 @@ class Names:
             return ()
         if kinds is not TYPES:
             return self._by_header(name, at)
-        return self._anywhere([info for infos in held.values() for info in infos], name)
+        if self._space(name, at) is not None:
+            return ()
+        around_it = (self._anywhere(held.get(space, ()), name) for space in self.spaces(at))
+        everywhere = [info for infos in held.values() for info in infos]
+        return next(filter(None, around_it), ()) or self._anywhere(everywhere, name)
 
     def _by_header(self, name: str, at: Place) -> tuple[Hit, ...]:
         """The function *name* that a source file defines whose header *at* includes, where
@@ -336,12 +362,13 @@ class Names:
         A header counts on what its users include before it, and an include may lead
         nowhere as only the build knows its folder."""
         held = self._spaced(name)
-        if set(held) != {GLOBAL} or name in SPEC.builtin_calls:
+        if set(held) != {GLOBAL}:
             return ()
         found = [m for info in held[GLOBAL] for m in self.index.own(info, name)]
         alone = len({m.place.path for m in found}) == 1
         told = alone and all(
-            m.decl.kind == "macro" or (m.decl.kind == "function" and "static" not in m.decl.mods)
+            m.decl.kind == "macro"
+            or (m.decl.kind == "function" and ("static" not in m.decl.mods or _is_header(m.place.path)))
             for m in found
         )
         return tuple(Hit(m, {}, 0) for m in found) if told else ()
@@ -416,9 +443,9 @@ class Names:
             return self.read(ref, at)
         _, name, args, qualifier = ref
         if qualifier is None:
-            given = at.params.get(name)
-            if given is not None:
-                return given
+            if name in at.params:
+                # None for a name the body gives to a type nobody knows.
+                return at.params[name]
             t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
             t = t or self._only_special(self.spaces(at), name, args, at) or self._space(name, at)
             return t if t is not None or name not in _BUILT_IN else ("x", name, ())
@@ -472,6 +499,10 @@ class Names:
             return found.pop()
         if len({h.member.place.path for h in hits}) > 1:
             return None
+        ours = {t for t in found if t is not None and t[0] == "c" and not t[1].startswith(LIBRARY)}
+        if len(ours) == 1:
+            # The others are no class of the repo: a call on one leads out of it.
+            return ours.pop()
         plain = {bare(t) for t in found}
         if len(plain) == 1 and (t := plain.pop()) is not None:
             # By value here, by reference there: both take the same.
@@ -885,11 +916,17 @@ class Names:
             ]
         if len(same) > 1:
             same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
+            # ``template <> void A<int>::f()`` stands in for the body for one argument only.
+            same = [(m, f) for m, f in same if all(t and t[0] == "v" for t in f.values())] or same
         if owner.kind == "namespace":
             path = member.place.path
             seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
             same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
         return tuple(m for m, _ in same)
+
+
+def _is_header(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower().startswith((".h", ".i", ".t"))
 
 
 def _last(ref: TRef) -> TRef:

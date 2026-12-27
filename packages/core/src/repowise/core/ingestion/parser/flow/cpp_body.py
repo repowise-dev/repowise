@@ -66,11 +66,15 @@ class BodyReader(SyntaxReader):
         #: Where the names stand that have a site.
         self.read: set[int] = set()
 
-    def site(self, node: Any, args: int | None = None, how: str = "call") -> int | None:
-        """The number of the site at the name *node*; its call where no query found it."""
+    def site(
+        self, node: Any, args: int | None = None, how: str = "call", at: Any = None
+    ) -> int | None:
+        """The number of the site at the name *node*; its call where no query found it.
+        *at*: where it is placed, if not at the name."""
         if node is None or self.sites is None:
             return None
-        start, line = node.start_byte, int(node.start_point[0]) + 1
+        placed = at if at is not None else node
+        start, line = placed.start_byte, int(placed.start_point[0]) + 1
         if start not in self.ids.called and how != "name":
             made = CallSite(
                 text(node), None, self.ids.around(line), line, args,
@@ -200,9 +204,11 @@ class BodyReader(SyntaxReader):
         written, given = field("type"), field("arguments")
         before = self.values(field("placement"))
         args = self.values(given) if given is not None else None
-        site = self.site(self.last(written), len(args or ()), "make") if given is not None else None
-        made: Expr = ("new", self.type(written), args, field("declarator") is not None, site)
         length = field("declarator")
+        # The values of an array are one element each, for whatever constructor takes one.
+        one = given is not None and length is None
+        site = self.site(self.last(written), len(args or ()), "make") if one else None
+        made: Expr = ("new", self.type(written), args, length is not None, site)
         extra = [e for e in (*before, self.expression(length)) if not shows_nothing(e)]
         return ("last", (*extra, made)) if extra else made
 
@@ -311,14 +317,17 @@ class BodyReader(SyntaxReader):
             named = base[1] if base[0] == "const" else base
             if named is not None and named[0] == "local":
                 made.append(named)
-        for declarator in node.children_by_field_name("declarator"):
-            made.append(self._variable(base, declarator, node, written))
+        for i, declarator in enumerate(node.children_by_field_name("declarator")):
+            made.append(self._variable(base, declarator, node, written, i > 0))
         if not made:
             return None
         return _seq(made)
 
-    def _variable(self, base: TRef, node: Any, around: Any, written: Any = None) -> Expr:
-        """One variable of a declaration, None where a function is declared."""
+    def _variable(
+        self, base: TRef, node: Any, around: Any, written: Any = None, later: bool = False
+    ) -> Expr:
+        """One variable of a declaration, None where a function is declared. *later*: not
+        the first, so the place of the type is taken."""
         given = None
         if node is not None and node.type == "init_declarator":
             given = node.child_by_field_name("value")
@@ -344,7 +353,8 @@ class BodyReader(SyntaxReader):
         if init is not None and init[0] != "=" and written is not None and made.type is base:
             named = written.type not in ("primitive_type", "sized_type_specifier", *SPECIFIERS)
             if named and written.type not in ("placeholder_type_specifier", "decltype"):
-                site = self.site(self.last(written), len(init[1]), "make")
+                last = self.last(written)
+                site = self.site(last, len(init[1]), "make", made.node if later else None)
         return ("var", text(made.node), made.type, init, site)
 
     def _as_arguments(self, function: Any) -> tuple[Expr, ...] | None:
