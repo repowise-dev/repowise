@@ -76,19 +76,23 @@ def child_of(node: Any, *kinds: str) -> Any:
 
 def unscoped(node: Any) -> Any:
     """*node*, or the last name of it where the parser made up the ``::`` between two names."""
-    if node.type == "qualified_identifier" and any(c.type == "::" and c.is_missing for c in node.children):
-        return node.child_by_field_name("name") or node
+    part = node
+    while part is not None and part.type == "qualified_identifier":
+        name = part.child_by_field_name("name")
+        if any(c.type == "::" and c.is_missing for c in part.children):
+            return name or node
+        part = name
     return node
 
 
 def _made_up_scope(node: Any) -> Any:
-    """The scope in the name *node* declares where the parser made up the ``::`` behind it."""
+    """The name that *node* declares where the parser made up a ``::`` in it."""
     while node is not None and node.type != "qualified_identifier":
         inner = node.child_by_field_name("declarator")
         if inner is None and node.type == "reference_declarator":
             inner = final(node)
         node = inner
-    return node.child_by_field_name("scope") if node is not None and unscoped(node) is not node else None
+    return node if node is not None and unscoped(node) is not node else None
 
 
 def primitive(words: str) -> TRef:
@@ -242,7 +246,7 @@ class SyntaxReader:
         made_up = _made_up_scope(node)
         if made_up is not None:
             # ``static MACRO T f()``: the made up scope is the type.
-            scope = self.ref(made_up)
+            scope = self._scope_of(made_up, unscoped(made_up))
             base = ("const", scope) if base is not None and base[0] == "const" else scope
         read = base
         while node is not None:
@@ -274,6 +278,15 @@ class SyntaxReader:
             node = inner
         return Declared(None, read)
 
+    def _scope_of(self, node: Any, name: Any) -> TRef:
+        """What stands in front of *name* in the name *node*."""
+        scope: TRef = None
+        while node != name:
+            written = node.child_by_field_name("scope")
+            scope = self.ref(written, scope) if written is not None else ROOT
+            node = node.child_by_field_name("name")
+        return scope
+
     @staticmethod
     def _pointed(node: Any) -> Any:
         """What stands behind the ``*`` in ``(*name)``, None for the name of a function."""
@@ -302,7 +315,7 @@ class SyntaxReader:
             made_up = _made_up_scope(declarator)
             if made_up is not None:
                 # ``T a MACRO(, U b)``: the made up scope is the parameter.
-                read.append(Param(text(made_up), self.based(child)))
+                read.append(Param(text(made_up.child_by_field_name("scope")), self.based(child)))
                 continue
             made = self.wrapped(self.based(child), declarator)
             t, mode = made.type, None

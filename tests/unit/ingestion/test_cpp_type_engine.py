@@ -686,3 +686,55 @@ struct Hooks { int (*run)(int); };
 int itself(Hooks* h) { h->run = /*itself*/itself; h->run = /*field*/first; return 0; }
 """)
     assert found == {"table": "1", "row": "2", "macro": "3", "itself": "?name", "field": "1"}
+
+
+def test_a_parameter_that_defaults_to_braces(asked: Asked) -> None:
+    # The grammar takes these declarations for variables with arguments.
+    found = asked("""struct V {};
+void run(int s, V&& v = {});
+void run(int s, const char* text, V&& v = {}, int n = 3);
+bool one(V* v = {});
+void run(int s, V&& v) {}
+bool one(V* v) { return true; }
+void t() {
+  /*text*/run(1, "a");
+  /*value*/run(1, V{});
+  /*bare*/run(1);
+  /*none*/one();
+}
+int three = 3;
+V real(three), other({}, {});
+""")
+    assert found == {"text": "3", "value": "5", "bare": "5", "none": "6"}
+
+
+def test_a_macro_in_front_of_a_type_of_a_library(asked: Asked) -> None:
+    found = asked("""#include <vector>
+#define FAST constexpr
+[[nodiscard]] FAST std::vector<int> spans(std::vector<int> const& b) { return {}; }
+void t(std::vector<int> b) { /*made*/spans(b); }
+""")
+    assert found == {"made": "3"}
+
+
+def test_a_body_whose_braces_the_preprocessor_splits(asked: Asked) -> None:
+    after = "".join(f"int more{i}(int a, int b) {{ return more{i}(b, a); }}\n" for i in range(8))
+    found = asked("""class Page { void choose(Page* other); int filter(); };
+class Else { int filter(); };
+int Page::filter() { return 0; }
+void Page::choose(Page* other)
+{
+#ifndef MAC
+    if (field(1)) {
+        open(/*first*/filter());
+    } else {
+#endif
+        open(/*second*/filter());
+        other->/*parameter*/filter();
+#ifndef MAC
+    }
+#endif
+    /*after*/filter();
+}
+""" + after)
+    assert found == {"first": "3", "second": "3", "parameter": "3", "after": "3"}

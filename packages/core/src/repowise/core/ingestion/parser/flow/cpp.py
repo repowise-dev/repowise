@@ -48,7 +48,7 @@ from ...type_engine.facts import (
     TypeDecl,
 )
 from .cpp_body import BodyReader, shows_nothing
-from .cpp_syntax import AUTO, SPECIFIERS, Declared, child_of, final, first, text
+from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
 GLOBAL = "::"
@@ -136,6 +136,8 @@ class _File(BodyReader):
         self._hidden = False
         #: ``if X`` or ``if !X`` for each ``#ifdef X`` around, as a mod of a type.
         self._arms: tuple[str, ...] = ()
+        #: Name and parameters of a function whose body the parser lost, as `#if` splits a brace.
+        self._head: tuple[Any, tuple[Param, ...]] | None = None
         #: What :meth:`ahead` has noted.
         self._ahead: set[tuple[str, str]] = set()
 
@@ -449,7 +451,41 @@ class _File(BodyReader):
             value = value or node.child_by_field_name("default_value")
             if value is None:
                 value = child_of(node, "initializer_list", "argument_list")
+            params = self._misread_parameters(value) if made.node.type == "identifier" else None
+            if params is not None:
+                name = text(made.node)
+                symbol, line = self.ids.at(node, name), node.start_point[0] + 1
+                kind = "method" if at.number is not None else "function"
+                at.members.append(
+                    Member(name, kind, params, ret=made.type, mods=(*mods, "declared"), symbol_id=symbol, line=line)
+                )
+                continue
             self._value(node, made, at, mods, value, written)
+
+    def _misread_parameters(self, given: Any) -> tuple[Param, ...] | None:
+        """The parameters of ``void f(T&& a = {});``, which the grammar takes for a variable and
+        its arguments, None for real ones: ``{}`` is assigned to nothing there."""
+        parts: list[list[Any]] = [[]]
+        for child in given.children[1:-1] if given is not None and given.type == "argument_list" else ():
+            if child.type == ",":
+                parts.append([])
+            elif child.type != "comment":
+                parts[-1].append(child)
+        if not any(_defaults_to_braces(part[-1]) for part in parts if part):
+            return None
+        return tuple(self._misread_parameter(part) for part in parts if part)
+
+    def _misread_parameter(self, part: list[Any]) -> Param:
+        read = part[0]
+        named, default = read.child_by_field_name("right"), None
+        if named is not None and named.type == "assignment_expression":
+            named, default = named.child_by_field_name("left"), GIVEN
+        mark = read.child_by_field_name("operator")
+        if len(part) > 1 or read.type != "binary_expression" or text(mark) not in ("*", "&", "&&"):
+            return Param("", UNREAD, None, GIVEN if "=" in text(part[-1]) else None)
+        base = self.type(read.child_by_field_name("left"))
+        made: TRef = ("arr", base) if text(mark) == "*" else ("ref", base, text(mark))
+        return Param(text(named), made, None, default)
 
     def _typed(self, node: Any, written: Any, templates: tuple[Any, ...]) -> TRef:
         if written is not None and written.type == "placeholder_type_specifier":
@@ -521,6 +557,7 @@ class _File(BodyReader):
         return read
 
     def _definition(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
+        self._head = None
         keyword = misread_scope_keyword(node)
         body = node.child_by_field_name("body")
         if keyword is not None:
@@ -812,14 +849,34 @@ class _File(BodyReader):
                     m._replace(mods=(*m.mods, "friend")) for m in around.members[before:]
                 ]
 
-    def _loose(self, node: Any, at: _Scope, _templates: tuple[Any, ...]) -> None:
+    def _lost(self, node: Any, at: _Scope, _templates: tuple[Any, ...]) -> None:
+        """The head of a function in what the parser could not read: its statements follow."""
+        self._head = (node.child_by_field_name("declarator"), self._read_parameters(node, at))
+
+    def _statement(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
+        named, params = self._head if self._head is not None else (None, ())
+        if named is not None and named.type == "qualified_identifier":
+            ref = self.ref(named)
+            if ref is not None and ref[3] is not None and ref[3][0] == "n":
+                at = self._impl(ref[3], at, ((), ()))
+        self._loose(node, at, templates, params)
+
+    def _loose(
+        self, node: Any, at: _Scope, _templates: tuple[Any, ...], params: tuple[Param, ...] = ()
+    ) -> None:
         """An expression outside any function: a macro call, a default argument."""
         sites, self.sites = self.sites, []
         root = self.expression(node)
         if self.sites:
-            at.members.append(Member("", "init", body=len(self._bodies)))
+            at.members.append(Member("", "init", params, body=len(self._bodies)))
             self._bodies.append(Body(root, tuple(self.sites)))
         self.sites = sites
+
+
+def _defaults_to_braces(node: Any) -> bool:
+    while node is not None and node.type in ("binary_expression", "assignment_expression"):
+        node = node.child_by_field_name("right")
+    return node is not None and node.type == "initializer_list"
 
 
 def _is_auto(ref: TRef) -> bool:
@@ -856,7 +913,8 @@ _STATEMENTS = (
     "while_statement", "do_statement", "switch_statement", "return_statement",
 )  # fmt: skip
 _ITEMS: dict[str, Any] = {
-    **dict.fromkeys(_STATEMENTS, _File._loose),
+    **dict.fromkeys(_STATEMENTS, _File._statement),
+    "function_declarator": _File._lost,
     "template_declaration": _File._template,
     "namespace_definition": _File._namespace,
     "linkage_specification": _File._linkage,
