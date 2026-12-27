@@ -24,6 +24,7 @@ Pure string work over the indexed signatures. No source, no graph.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 #: Values for :attr:`SignatureEffect.effect`, loosest to strictest.
@@ -178,7 +179,7 @@ _JVM_ANNOTATION = re.compile(r"@(?!interface\b)[\w.:]+(?:\((?:[^()]|\([^()]*\))*
 #: A C# attribute (``[NotNull]``, ``[Range(0, 1)]``), which opens a signature or a parameter.
 _CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*\))?\]\s*)+")
 #: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
-_CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+) ?\?(?=[\s,>)\[\]]|$)")
+_CS_NULLABLE = re.compile(r"(?P<type>\b\w+|[>\]]) ?\?(?=[\s,>)\[\]]|$)")
 _CS_VALUE_TYPES = frozenset(
     [
         "bool",
@@ -218,7 +219,7 @@ _CS_ALIASES = {
     "Single": "float", "Double": "double", "Decimal": "decimal", "String": "string",
     "Object": "object",
 }  # fmt: skip
-_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?({'|'.join(_CS_ALIASES)})(?=[\[\]?,>)\s]|$)")
+_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?(?P<alias>{'|'.join(_CS_ALIASES)})(?=[\[\]?,>)\s]|$)")
 
 #: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
 _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
@@ -227,31 +228,46 @@ _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
 #: A space no token needs: one beside punctuation. Two words keep theirs
 #: (``unsigned int``), and so do two signs that would join into another
 #: operator (``a + ++b`` is not ``a++ + b``, ``a & &b`` is not ``a && b``).
-_LOOSE_SPACE = r"(?!(?<=\+) \+|(?<=-) -|(?<=&) &)(?:(?<![\w$]) | (?![\w$]))"
+_LOOSE_SPACE = re.compile(r"(?!(?<=(?P<sign>[+&-])) (?P=sign))(?:(?<![\w$]) | (?![\w$]))")
+#: Rust's ``& &T`` is ``&&T``, and its parameters have no default to hold an operator.
+_RUST_LOOSE_SPACE = re.compile(r"(?<![\w$]) | (?![\w$])")
+_SPACES = re.compile(r"\s+")
 
 
-def _sub_outside_strings(pattern: str, repl: str, text: str, lang: str | None) -> str:
+def _sub_outside_strings(
+    pattern: re.Pattern[str],
+    repl: str | Callable[[re.Match[str]], str],
+    text: str,
+    lang: str | None,
+) -> str:
     string = rf"(?P<quote>[{_quotes(lang)}])(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)"
-    return re.sub(
-        f"{string}|{pattern}", lambda m: m[0] if m["quote"] else repl, text, flags=re.DOTALL
-    )
+
+    def replaced(m: re.Match[str]) -> str:
+        if m["quote"]:
+            return m[0]
+        return repl if isinstance(repl, str) else repl(m)
+
+    return re.sub(f"{string}|{pattern.pattern}", replaced, text, flags=re.DOTALL)
 
 
 def _tight(text: str, lang: str | None) -> str:
     """Normalized *text* without the spacing a formatter decides, to compare by:
     ``(c:Pen)=>void`` and ``(c: Pen) => void`` read the same. Strings stay exact."""
-    return _sub_outside_strings(_LOOSE_SPACE, "", text, lang)
+    return _sub_outside_strings(
+        _RUST_LOOSE_SPACE if lang == "rust" else _LOOSE_SPACE, "", text, lang
+    )
 
 
 def _normalize(signature: str, lang: str | None) -> str:
-    text = _sub_outside_strings(r"\s+", " ", _strip_comments(signature or "", lang), lang).strip()
+    text = _sub_outside_strings(_SPACES, " ", _strip_comments(signature or "", lang), lang).strip()
     if lang == "go":
-        return _GO_EMPTY_INTERFACE.sub("any", text)
+        return _sub_outside_strings(_GO_EMPTY_INTERFACE, "any", text, lang)
     if lang in ("java", "kotlin"):
-        return _JVM_ANNOTATION.sub("", text)
+        return _sub_outside_strings(_JVM_ANNOTATION, "", text, lang)
     if lang == "csharp":
-        text = _CS_ALIAS.sub(lambda m: _CS_ALIASES[m[1]], _CS_ATTRIBUTE.sub("", text))
-        return _CS_NULLABLE.sub(_without_hint, text)
+        text = _sub_outside_strings(_CS_ATTRIBUTE, "", text, lang)
+        text = _sub_outside_strings(_CS_ALIAS, lambda m: _CS_ALIASES[m["alias"]], text, lang)
+        return _sub_outside_strings(_CS_NULLABLE, _without_hint, text, lang)
     return text
 
 
@@ -269,7 +285,9 @@ def _without_hint(m: re.Match[str]) -> str:
         while at and (depth or at == m.end("type")):
             at -= 1
             depth += {">": 1, "<": -1}.get(m.string[at], 0)
-        name = re.split(r"[^\w]", m.string[:at])[-1]
+        if depth:  # the split of ``KeyValuePair <K, V>? p`` left its name behind
+            return m.group()
+        name = re.split(r"[^\w]", m.string[:at].rstrip())[-1]
     return m.group() if name in _CS_VALUE_TYPES else m["type"]
 
 
