@@ -80,6 +80,13 @@ _KEEPS_VALUE = frozenset({"vec", "dbg"})
 _HANDED_FUNCTIONS = frozenset({"routes"})
 
 
+def _previous_statement(statement: Any) -> Any:
+    previous = statement.prev_named_sibling
+    while previous is not None and previous.type in {"line_comment", "block_comment"}:
+        previous = previous.prev_named_sibling
+    return previous
+
+
 class BodyReader(SyntaxReader):
     """Reads the expressions of one member. *declare* takes the block nodes that hold
     items and gives the name of their scope, which is open while the block is read."""
@@ -169,7 +176,7 @@ class BodyReader(SyntaxReader):
         statement = call.parent
         if function.type != "identifier" or statement.type != "expression_statement":
             return None
-        binding = statement.prev_named_sibling
+        binding = _previous_statement(statement)
         if binding is None or binding.type != "let_declaration":
             return None
         pattern = binding.child_by_field_name("pattern")

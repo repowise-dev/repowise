@@ -58,3 +58,22 @@ def test_rust_uncalled(tmp_path):
 
 def test_rust_shadowed(tmp_path):
     assert not rust(tmp_path, "let f = Worker::run; let f = |_: &Worker| {}; f(w);")
+
+
+def test_go_comment_between_statements(tmp_path):
+    assert targets(
+        tmp_path, "func Process(w Worker) { f := w.ExecuteJob // bind\n /* invoke */ f() }"
+    ) == {"sample.go::Worker::ExecuteJob"}
+
+
+def test_rust_comment_between_statements(tmp_path):
+    assert rust(tmp_path, "let f = Worker::run; // bind\n /* invoke */ f(w);") == {
+        "lib.rs::Worker::run"
+    }
+
+
+def test_go_nested_selector_is_not_a_bare_owner(tmp_path):
+    assert not targets(
+        tmp_path,
+        "type Service struct{ w struct{ ExecuteJob func() } }\nfunc Process(s Service) { f := s.w.ExecuteJob; f() }",
+    )

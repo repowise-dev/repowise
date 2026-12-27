@@ -473,6 +473,13 @@ def _method_value_names(
     return _adjacent_method(site, names[0], src) or names
 
 
+def _previous_go_statement(statement: Node) -> Node | None:
+    previous = statement.prev_named_sibling
+    while previous is not None and previous.type == "comment":
+        previous = previous.prev_named_sibling
+    return previous
+
+
 def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
     """Follow a local method value only into the immediately following call.
 
@@ -482,10 +489,8 @@ def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
     statement = site.parent
     if statement is None or statement.type != "expression_statement":
         return None
-    declaration = statement.prev_named_sibling
-    if declaration is None:
-        return None
-    if declaration.type != "short_var_declaration":
+    declaration = _previous_go_statement(statement)
+    if declaration is None or declaration.type != "short_var_declaration":
         return None
     left = declaration.child_by_field_name("left")
     right = declaration.child_by_field_name("right")
