@@ -91,6 +91,13 @@ class TestWhichFunction:
         }
         assert _links(tmp_path, files) == {("src/main.rs", "src/a.rs")}
 
+    def test_handler_named_in_another_alphabet(self, tmp_path: Path) -> None:
+        files = {
+            "src/main.rs": _app('.route("/é", get(a::café))', "mod a;\n"),
+            "src/a.rs": "pub async fn café() {}\n",
+        }
+        assert _links(tmp_path, files) == {("src/main.rs", "src/a.rs")}
+
     def test_router_inside_a_macro(self, tmp_path: Path) -> None:
         files = {
             "src/main.rs": f"{_AXUM}mod a;\nfn app() {{ tokio::join!(serve(Router::new()"

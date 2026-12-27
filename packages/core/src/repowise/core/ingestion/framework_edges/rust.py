@@ -92,11 +92,12 @@ def _add_rust_router_edges(
     sites: dict[str, set[int]] = {}
     for path, parsed in parsed_files.items():
         if parsed.file_info.language == "rust":
-            # One character per byte, so an offset is the one the engine keys by.
             source = source_bytes(path, parsed.file_info.abs_path, ctx.source_map)
-            offsets = _handler_offsets(source.decode("latin-1"))
+            text = source.decode("utf-8", "surrogateescape")
+            offsets = _handler_offsets(text)
             if offsets:
-                sites[path] = offsets
+                # The engine keys by byte.
+                sites[path] = {len(text[:at].encode("utf-8", "surrogateescape")) for at in offsets}
     if not sites:
         return 0
 
