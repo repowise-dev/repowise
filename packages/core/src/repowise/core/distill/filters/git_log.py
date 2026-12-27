@@ -148,7 +148,7 @@ def _parse_full_format(lines: list[str]) -> list[tuple[str, str, str, str]]:
 def _short_date(date: str) -> str:
     """'Thu Jun 5 10:12:01 2026 +0530' -> 'Jun 5 2026' (best effort)."""
     parts = date.split()
-    if len(parts) >= 5:
+    if len(parts) >= 5 and parts[4].isdigit():  # not ``--date=relative`` or ``--date=rfc``
         return f"{parts[1]} {parts[2]} {parts[4]}"
     return date
 
