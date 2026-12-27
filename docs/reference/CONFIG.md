@@ -1774,7 +1774,8 @@ OPENBLAS_NUM_THREADS=4 repowise init   # 4 BLAS threads instead of 1
 
 ### Cache integrity key
 
-repowise integrity-checks its on-disk caches with a machine-local key.
+repowise integrity-checks its on-disk caches with a machine-local key. Both
+variables are read from the process environment only, never from a `.env` file.
 
 | Variable | Description |
 |----------|-------------|
