@@ -109,8 +109,9 @@ class Arguments:
             return True
         if "w" in (g[0], w[0]):
             return _how(g) == _how(w) and self._same(g[1], w[1])
-        if not self._is_known(g) or not self._is_known(w):
-            return True
+        return not self._is_known(g) or not self._is_known(w) or self._same_type(g, w)
+
+    def _same_type(self, g: Any, w: Any) -> bool:
         if g[0] != w[0] or g[0] == "v" or g in BOX or w in BOX:
             # A type of a package may be written where this one was found.
             return {g[0], w[0]} == {"c", "x"} and _full_name(g) == _full_name(w)
