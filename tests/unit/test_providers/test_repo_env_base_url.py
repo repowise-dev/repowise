@@ -23,6 +23,7 @@ GATEWAY = "https://gateway.example.invalid/v1"
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch, tmp_path):
     """No provider variables, and whatever ``load_dotenv`` sets is gone afterwards."""
+    before = set(os.environ)
     kept = {
         k: v
         for k, v in os.environ.items()
@@ -36,8 +37,9 @@ def _clean(monkeypatch, tmp_path):
         monkeypatch.setattr(repo_env, name, {})
     monkeypatch.setattr(repo_env, "_warned_addresses", set())
     resolve.clear_cache()
-    before = set(os.environ)
     yield
+    # First, as undoing a setenv puts back what load_dotenv had set before it.
+    monkeypatch.undo()
     for name in set(os.environ) - before:
         os.environ.pop(name, None)
 
