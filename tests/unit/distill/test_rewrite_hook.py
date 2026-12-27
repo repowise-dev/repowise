@@ -1215,3 +1215,17 @@ class TestAutoApproval:
         assert not rewrite_hook.auto_approvable("cd link && cat id_rsa", str(repo), str(repo))
         assert not rewrite_hook.auto_approvable("grep -r key link", str(repo), str(repo))
         assert rewrite_hook.auto_approvable("grep -r key src", str(repo), str(repo))
+
+
+@pytest.mark.parametrize("command", ["grep -rn \u00e9 src", "git log --grep=\u4e2d\u6587"])
+def test_a_non_ascii_command_is_rewritten_as_written(monkeypatch, repo, command) -> None:
+    raw = json.dumps(_payload(command, str(repo)), ensure_ascii=False).encode()
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["repowise-rewrite"])
+    with pytest.raises(SystemExit):
+        rewrite_hook.main()
+    updated = json.loads(stdout.getvalue())["hookSpecificOutput"]["updatedInput"]
+    assert updated["command"] == f"repowise distill --source hook-bash {command}"

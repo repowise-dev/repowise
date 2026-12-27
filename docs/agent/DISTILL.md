@@ -159,7 +159,8 @@ Codex, only a rewrite that resolves to `allow` fires.
   first, unless you allow the original command.
 - Substitution, redirects to files, watch modes, PowerShell cmdlets and any
   shape the hook does not recognize are left alone.
-- Chains and pipes are rewritten on macOS and Linux only.
+- Chains and pipes are rewritten in Bash, Git Bash on Windows included, and not
+  in PowerShell.
 
 Full lists: [hooks reference](../reference/HOOKS_REFERENCE.md#what-the-rewrite-hook-changes).
 
