@@ -69,7 +69,7 @@ from .url_builders import settle_url_builders
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Iterator
 
     from repowise.core.workspace.contracts import Contract
 
@@ -589,12 +589,19 @@ _LOCAL_EXPORT_RE = re.compile(
 _LOCAL_EXPORT_LIST_RE = re.compile(r"(?<![\w$])export\s*\{(?P<names>[^{}]*)\}(?!\s*from\b)")
 
 
+def _barrel_code_matches(ctx: ScanContext, pattern: re.Pattern[str]) -> Iterator[re.Match[str]]:
+    """Read exports outside comments and strings, keeping literal module specifiers."""
+    for match in pattern.finditer(ctx.uncommented):
+        if not ctx.in_string(match.start()):
+            yield match
+
+
 def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
     """Record the instances this barrel re-exports by name or through ``export *``."""
     content = ctx.uncommented
     if "export" not in content or "from" not in content:
         return
-    for m in _REEXPORT_LIST_RE.finditer(content):
+    for m in _barrel_code_matches(ctx, _REEXPORT_LIST_RE):
         spec = m.group("spec")
         if _is_package(spec):
             continue
@@ -602,7 +609,7 @@ def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
         target_path = _pure_spec_path(ctx.rel_path, spec) or ""
         for imported, exported in _named(m.group("names")):
             out[_key(module, exported)] = f"{_REEXPORT_REF}{target}\n{target_path}\n{imported}"
-    for m in _STAR_EXPORT_RE.finditer(content):
+    for m in _barrel_code_matches(ctx, _STAR_EXPORT_RE):
         spec = m.group("spec")
         if _is_package(spec):
             continue
@@ -610,9 +617,9 @@ def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
         if target != module:
             target_path = _pure_spec_path(ctx.rel_path, spec) or ""
             out[f"{_MOUNT_STAR}{module}:{target}"] = f"{target}\n{target_path}"
-    for m in _LOCAL_EXPORT_RE.finditer(content):
+    for m in _barrel_code_matches(ctx, _LOCAL_EXPORT_RE):
         out[_key(module, m.group("name"))] = _MOUNT_BLOCKED
-    for m in _LOCAL_EXPORT_LIST_RE.finditer(content):
+    for m in _barrel_code_matches(ctx, _LOCAL_EXPORT_LIST_RE):
         for _name, alias in _named(m.group("names")):
             out[_key(module, alias)] = _MOUNT_BLOCKED
 
