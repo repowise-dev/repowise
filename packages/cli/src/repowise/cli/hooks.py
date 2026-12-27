@@ -99,10 +99,20 @@ _HOOK_SCRIPT = """\
 # Auto-syncs repowise wiki after each commit (background, non-blocking).
 # Installed by: repowise hook install
 (
-  ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+  NL='
+'
+  INFO=$(git rev-parse --show-toplevel HEAD 2>/dev/null) || :
+  ROOT="${INFO%%$NL*}"
+  [ -n "$ROOT" ] || exit 0
   [ -f "$ROOT/.repowise/state.json" ] || exit 0
-  HEAD=$(git rev-parse HEAD 2>/dev/null) || HEAD=""
-  TS=$(date +%s 2>/dev/null) || TS=""
+  HEAD="${INFO#*$NL}"
+  case "$HEAD" in
+    "$ROOT"|HEAD) HEAD="" ;;
+  esac
+  NOW=$(date '+%s%n%a %b %e %H:%M:%S %Z %Y' 2>/dev/null) || NOW=""
+  TS="${NOW%%$NL*}"
+  AT="${NOW#*$NL}"
+  [ "$AT" != "$NOW" ] || AT=""
   if [ -n "$TS" ]; then
     printf '{"target_commit":"%s","queued_at":%s}\\n' "$HEAD" "$TS" \\
       > "$ROOT/.repowise/.update.queued" 2>/dev/null || true
@@ -110,7 +120,7 @@ _HOOK_SCRIPT = """\
   LOG="$ROOT/.repowise/.update.log"
   {
     printf '\\n--- %s hook fired at %s for HEAD %s ---\\n' \\
-      "$(basename "$0" 2>/dev/null)" "$(date 2>/dev/null)" "$HEAD"
+      "$(basename "$0" 2>/dev/null)" "$AT" "$HEAD"
   } >> "$LOG" 2>/dev/null || true
   # Coalesce a burst of commits into one update (#5353). The directory is the
   # guard, and it is taken inside the backgrounded subshell so the trap that
