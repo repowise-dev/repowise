@@ -305,12 +305,7 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         session_id=session_id,
     )
     wrote = bool(result) and _emit_response(event, result, session_id)
-    # A twin of this hook that claimed the emission writes its own row. One that
-    # also had a notice to add is another emission of the same replacement.
-    if wrote and isinstance(result.replacement, dict):
-        mark = json.dumps(result.replacement, sort_keys=True)
-        wrote = _claim_emission("saving", f"{session_id}\x00{mark}")
-    if result.on_emitted is not None and (wrote or not result):
+    if result.on_emitted is not None and _owns_bookkeeping(result, wrote, session_id):
         # Post-response bookkeeping, for the same reason _count_run is below:
         # the agent must not wait on accounting.
         with contextlib.suppress(Exception):
@@ -354,6 +349,21 @@ def _count_run(cwd: str, session_id: str, event: str, tool: str, *, emitted: boo
             _record_hook_run(repo_path, session_id, event, tool, emitted=emitted)
     except Exception:
         return
+
+
+def _owns_bookkeeping(result: HookResult, wrote: bool, session_id: str) -> bool:
+    """Whether this process, not a twin of the same hook, writes the saving.
+
+    The twin that claimed the emission writes its own row. One that also had a
+    notice to add is another emission of the same replacement, so the
+    replacement is claimed by itself too.
+    """
+    if not result:
+        return True
+    if not wrote or not isinstance(result.replacement, dict):
+        return wrote
+    mark = json.dumps(result.replacement, sort_keys=True)
+    return _claim_emission("saving", f"{session_id}\x00{mark}")
 
 
 def _emit_response(
