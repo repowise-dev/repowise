@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ...lang_helpers.source_prep import SWIFT_SELF
 from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
 from ...type_engine.facts import UNREAD, Expr, TRef, plain
 from ...type_engine.limits import MAX_NESTING
@@ -1219,7 +1220,8 @@ def _closure_parameters(head: Any) -> list[tuple[str, TRef]]:
     for part in around.children if around is not None else ():
         if part.type == "lambda_parameter":
             names = [c for c in part.children if c.type == "simple_identifier"]
-            params.append((simple(names[-1]) if names else "_", type_ref(type_in(part))))
+            name = simple(names[-1]) if names else "_"
+            params.append(("self" if name == SWIFT_SELF else name, type_ref(type_in(part))))
     return params
 
 
