@@ -349,9 +349,10 @@ def test_stale_pages_row(env, monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path))
-    ok, detail = _by_name(_rows(repo))["Stale pages"]
-    assert ok is False
-    assert detail.startswith("2 stale")
+    _, rows = repo_checks._run_repo_checks(repo, repair=False, fmt="json")
+    row = next(r for r in rows if r.id == "stale-pages")
+    assert (row.ok, row.level) == (True, "warn")
+    assert row.detail.startswith("2 stale")
 
 
 def test_expired_and_cached_hosted_identity(env, monkeypatch, tmp_path) -> None:
@@ -470,11 +471,11 @@ def test_repair_reports_stale_after_store_repair(env, monkeypatch, tmp_path) -> 
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path, fts=(KEPT, GHOST)))
-    assert _repair(repo) is False
+    assert _repair(repo) is True
     out = _texts(env)
     assert out[-5] == "[bold green]Repaired 1 entries.[/bold green]"
     assert out[-4].startswith("[yellow]1 stale")
-    assert out[-3:] == ["", "<table>", FAILED]
+    assert out[-3:] == ["", "<table>", "[warn]2 warnings worth a look[/warn], nothing failed."]
 
 
 def test_fts_upgrade_failure_does_not_stop_repair(env, monkeypatch, tmp_path) -> None:

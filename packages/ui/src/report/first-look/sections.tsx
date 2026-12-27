@@ -2,14 +2,8 @@
 
 import type { ElementType, ReactNode } from "react";
 import {
-  Activity,
-  FileText,
-  FlaskConical,
   Layers,
-  Scale,
-  Shield,
   Trash2,
-  Users,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -28,6 +22,7 @@ import { PageSection } from "../../workspace/page-section";
 import { BODY, CONTROL, ItemPromptButton, MarkMenu, SectionPromptButton } from "./controls";
 import type { FirstLookCopy } from "./copy";
 import { factNumber, isClosed, sectionLayout, statusOf, type LivingSection } from "./living";
+import { VIEW_ICONS } from "../../view-icons";
 
 /** Injected link component (e.g. Next's Link); defaults to a plain anchor. */
 export type LinkLike = ElementType<{ href: string; className?: string; children: ReactNode }>;
@@ -39,15 +34,15 @@ export type FirstLookHrefFor = (
 ) => string | null;
 
 export const SECTION_ICON: Record<string, LucideIcon> = {
-  security: Shield,
+  security: VIEW_ICONS.security,
   performance: Zap,
-  health: Activity,
-  tests: FlaskConical,
+  health: VIEW_ICONS.codeHealth,
+  tests: VIEW_ICONS.tests,
   dead_code: Trash2,
-  docs: FileText,
-  decisions: Scale,
+  docs: VIEW_ICONS.docs,
+  decisions: VIEW_ICONS.decisions,
   hygiene: Layers,
-  ownership: Users,
+  ownership: VIEW_ICONS.ownership,
 };
 
 export const sectionIcon = (key: string): LucideIcon => SECTION_ICON[key] ?? Layers;

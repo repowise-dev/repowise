@@ -121,7 +121,7 @@ export const DEFAULT_PROVIDER_SETTINGS_LABELS: ProviderSettingsLabels = {
   regenerateNotice:
     "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
   unconfirmedUrl: (url) =>
-    `This repository's .repowise/config.yaml sends requests to ${url}, which has not been confirmed on this machine, so your API key is not sent there. Trust it only if you set it or know the host.`,
+    `This repository's .repowise settings send requests to ${url}, which has not been confirmed on this machine, so your API key is not sent there. Trust it only if you set it or know the host.`,
   trustUrl: "Trust this URL",
   active: "In use",
   noKeyRequired: "No key needed",

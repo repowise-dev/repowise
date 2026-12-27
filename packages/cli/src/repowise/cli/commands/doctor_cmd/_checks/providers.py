@@ -228,7 +228,10 @@ async def _read_stale_counts(repo_path: _DoctorPath) -> dict[str, int]:
 
 
 def _stale_pages_row(ctx: CheckContext) -> DoctorCheck:
-    """Sets ``ctx.stale_guidance`` for ``--repair``."""
+    """Sets ``ctx.stale_guidance`` for ``--repair``.
+
+    A warning: every update leaves the pages it does not rewrite marked stale.
+    """
     name, check_id = "Stale pages", "stale-pages"
     try:
         counts = run_async(_read_stale_counts(ctx.repo_path))
@@ -238,7 +241,7 @@ def _stale_pages_row(ctx: CheckContext) -> DoctorCheck:
             # Without a readable state.json `update --full` stops; the state.json row names the fix.
             remedy = stale_remedy(ctx.state, ctx.repo_path) if ctx.state_ok else None
             ctx.stale_guidance = _stale_page_guidance(counts, remedy)
-            return _check(name, False, ctx.stale_guidance, check_id=check_id)
+            return _check(name, True, ctx.stale_guidance, check_id=check_id, warn=True)
         return _check(name, True, "0 stale", check_id=check_id)
     except Exception:
         return _check(name, True, "Could not check", check_id=check_id, warn=True)

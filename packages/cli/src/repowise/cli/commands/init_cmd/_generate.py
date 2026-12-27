@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 from rich.table import Table
 
 from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.helpers import console, load_config, save_model_choice, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
 from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
@@ -414,7 +413,7 @@ def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
     run.cost_declined = True
     kept = run.go_on_without_model()
-    if not sys.stdin.isatty() or run.opts.progress == "json":
+    if _is_noninteractive_stream():
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
         # Declining new pages is no request to replace the written ones.
