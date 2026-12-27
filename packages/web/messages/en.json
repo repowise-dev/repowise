@@ -2222,7 +2222,7 @@
       "litNote": "{count, plural, one {The component that changed most is lit} other {The # components that changed most are lit}}, everything else is faint.",
       "notOnMap": "(not on the map)",
       "sectionTitle": "Since you looked: {name}",
-      "breakCapped": "The briefing lists the first 20 possible breaks across all components, so this list may be partial."
+      "breakCapped": "The briefing lists at most 20 possible breaks, shared across the components, so this list may be partial."
     }
   },
   "architecture": {
