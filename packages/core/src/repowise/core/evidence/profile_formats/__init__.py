@@ -62,6 +62,7 @@ from . import (
     pprof,
     pstats,
     pytest_benchmark,
+    samply,
     sentry,
     speedscope,
     vitest_bench,
@@ -130,6 +131,10 @@ profile_formats: SeamRegistry[ProfileFormat] = SeamRegistry("profile-format")
 profile_formats.register("speedscope", ProfileFormat(speedscope.sniff, speedscope.read))
 profile_formats.register("pprof", ProfileFormat(pprof.sniff, pprof.read))
 profile_formats.register("cpuprofile", ProfileFormat(cpuprofile.sniff, cpuprofile.read))
+profile_formats.register(
+    "samply",
+    ProfileFormat(samply.sniff, read=samply.read, max_sniff_bytes=MAX_SNIFF_BYTES),
+)
 profile_formats.register(
     "pytest-benchmark",
     ProfileFormat(
