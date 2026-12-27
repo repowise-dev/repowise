@@ -37,7 +37,8 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ### 0.66.0: upgrade every copy that shares an index
 
-- **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: on SQLite its `update` reports degraded steps, and on PostgreSQL it gives no warning and rebuilds few pages. The next 0.66 `update` of each repo completes them.
+- **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.
+- **Repositories that share a PostgreSQL database each rebuild their wiki once**, on their first 0.66 `update`. Pages built from code are free. For pages a model writes, `update` shows the price first and runs without asking up to 2 USD. Above that it asks, or without a terminal keeps the current pages until you run `repowise update --yes`.
 - If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
 
 ### 0.66.0: one refresh on update

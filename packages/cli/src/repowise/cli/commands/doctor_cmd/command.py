@@ -126,10 +126,12 @@ def doctor_command(
     Prints the CLI version and whether `repowise` is on PATH, then one row per
     check: the git repo and .repowise/, settings, the database and its sync
     with the vector and full-text stores, providers, the post-commit and agent
-    hooks, the Claude Code MCP server (started once, unless --quick), and each
+    hooks, the Claude Code MCP server (started once, unless --quick, and again
+    when --repair moved its entry), and each
     agent's MCP entry, including whether its command can be found. A failed
-    check exits 1; a warning does not. --repair fixes what it can, and exits 1
-    when the update of an index behind HEAD did not finish.
+    check exits 1; a warning does not. --repair fixes what it can,
+    checks again, and exits 1 when a check still fails or the update of an index
+    behind HEAD did not finish.
 
     Auto-detects workspace mode when invoked from a workspace root. In
     workspace mode, runs the full check battery against each indexed repo
