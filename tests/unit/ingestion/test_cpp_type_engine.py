@@ -555,3 +555,14 @@ def test_what_a_base_past_the_limit_has_is_not_taken_for_missing(asked: Asked) -
     bases = "".join(f"struct B{i + 1} : B{i} {{}};\n" for i in range(90))
     found = asked(f"struct B0 {{ void far(); }};\n{bases}void run(B90 d) {{ d./*far*/far(); }}\n")
     assert found == {"far": "?receiver"}
+
+
+def test_a_header_counts_on_the_header_beside_it(asked: Asked) -> None:
+    # The unit includes both through a file that only the build makes.
+    found = asked({
+        "lib/macros.h": "#define ALWAYS_INLINE(x) x\n",
+        "lib/bits.h": "inline int low(int a) { return /*beside*/ALWAYS_INLINE(a); }\n",
+        "other/far.h": "inline int far(int a) { return /*away*/ALWAYS_INLINE(a); }\n",
+        "lib/use.cpp": '#include "made_by_the_build.h"\n#include "bits.h"\nint u() { return low(1); }\n',
+    })  # fmt: skip
+    assert found == {"beside": "lib/macros.h:1", "away": "?name"}

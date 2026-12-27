@@ -362,10 +362,15 @@ class Names:
         return ()
 
     def _by_includer(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
-        """The macro or function *name* of the one file that has it and includes *at*, as
-        the user of a table of macro calls does."""
+        """The macro or function *name* of the one file that has it and includes *at*, as the
+        user of a table of macro calls does. A header counts on what is included before it:
+        there it may also be the one header beside it that has the name."""
         held = [m for s in spaces for i in self._spaced(name).get(s, ()) for m in self.index.own(i, name)]
-        found = [m for m in held if m.decl.kind in ("macro", "function") and self.sees(m.place.path, at.path)]
+        held = [m for m in held if m.decl.kind in ("macro", "function")]
+        found = [m for m in held if self.sees(m.place.path, at.path)]
+        if not found and _is_header(at.path) and len({m.place.path for m in held}) == 1:
+            beside = PurePosixPath(at.path).parent
+            found = [m for m in held if _is_header(m.place.path) and PurePosixPath(m.place.path).parent == beside]
         return tuple(Hit(m, {}, 0) for m in found) if len({m.place.path for m in found}) == 1 else ()
 
     def _shares_header(self, source: str, path: str) -> bool:
@@ -973,6 +978,10 @@ class Names:
             seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
             same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
         return tuple(m for m, _ in same)
+
+
+def _is_header(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower().startswith((".h", ".i", ".t"))
 
 
 def _last(ref: TRef) -> TRef:
