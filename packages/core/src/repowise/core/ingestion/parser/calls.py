@@ -142,6 +142,9 @@ def _java_field_owner(site_node: Node, src: str) -> str | None:
 
 def _java_declares(node: Node | None, name: str, src: str) -> bool:
     """Whether an enclosing scope binds *name* to a variable, so it is not a type."""
+    if node is None:
+        return False
+    site = node.start_byte
     while node is not None:
         bound = []
         if node.type == "enhanced_for_statement":
@@ -149,6 +152,9 @@ def _java_declares(node: Node | None, name: str, src: str) -> bool:
         elif node.type == "lambda_expression":
             bound.append(node.child_by_field_name("parameters"))
         for child in node.named_children:
+            # A local is only in scope after it is declared; a field anywhere.
+            if child.type == "local_variable_declaration" and child.start_byte > site:
+                continue
             if child.type in ("local_variable_declaration", "field_declaration"):
                 declarators = child.children_by_field_name("declarator")
                 bound += [d.child_by_field_name("name") for d in declarators]

@@ -294,3 +294,16 @@ class TestJavaCapitalizedBinding:
         assert [(u, v) for u, v, _ in edges] == [
             ("p/Use.java::Use::run", "p/TPWriter.java::TPWriter::printf")
         ]
+
+    def test_a_local_declared_after_the_call_does_not_keep_the_edge(self, tmp_path: Path) -> None:
+        files = {
+            "p/TPWriter.java": ("java", "package p;\nclass TPWriter {\n    void printf() {}\n}\n"),
+            "p/Holder.java": ("java", "package p;\nclass Holder {\n    TPWriter out;\n}\n"),
+            "p/Use.java": (
+                "java",
+                "package p;\nclass Use {\n    void run() {\n        System.out.printf();\n"
+                "        Holder System = new Holder();\n    }\n}\n",
+            ),
+        }
+        edges = _resolve_calls(_parse_all(tmp_path, files), tmp_path)
+        assert not any(v.endswith("::printf") for _, v, _ in edges)
