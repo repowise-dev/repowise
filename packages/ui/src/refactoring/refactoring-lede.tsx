@@ -142,9 +142,9 @@ export function RefactoringLede({
       unit={
         files
           ? `one per file, across ${plural(files, "file", "files")}` +
-            // The plans Fix first takes, the board's own count: "worth doing
-            // first" is Fix first's due items, a count of a different unit.
-            (counts ? `; ${formatNumber(counts.eligible)} in the Fix first queue` : "")
+            // The board's "Worth doing" scope. Not the Fix first queue, which
+            // lists only the items due now and keeps the rest in its backlog.
+            (counts ? `; ${formatNumber(counts.eligible)} worth doing` : "")
           : undefined
       }
       action={action}
