@@ -104,6 +104,29 @@ class TestExpressionFencing:
         prepared = prepare_source("svelte", src)
         assert b"item, i" not in prepared
 
+    @pytest.mark.parametrize(
+        ("expression", "clause"),
+        [
+            ("import('./Chart.svelte')", " then { default: Chart }"),
+            ("import('./Chart.svelte')", "\n  then\n  { default: Chart }"),
+            ("import('./Chart.svelte')", " then"),
+            ("promise", " catch error"),
+            ("promise", ""),
+            ("load().then(first)", " then value"),
+            ("load()\n  .then (first)", " then value"),
+            ("load(' then }', `it's`, { then: 1 })", " then value"),
+            ("load(/* it's then */ id)", " then value"),
+        ],
+    )
+    def test_await_head_keeps_the_expression_and_drops_the_binding(
+        self, expression: str, clause: str
+    ) -> None:
+        src = f"<p/>{{#await {expression}{clause}}}<p/>{{/await}}\n"
+        prepared = prepare_source("svelte", src.encode()).decode()
+        assert "".join(prepared.split()) == ";" + "".join(expression.split()) + ";"
+        assert prepared.index(expression) == src.index(expression)
+        assert len(prepared) == len(src)
+
     def test_if_block_head_is_kept(self) -> None:
         src = b"<script>let n=0;</script>\n{#if n > 0}<p/>{/if}\n"
         prepared = prepare_source("svelte", src)
