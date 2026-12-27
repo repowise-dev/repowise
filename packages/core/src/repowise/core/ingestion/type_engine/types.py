@@ -96,16 +96,22 @@ def bounded(t: Type) -> Type:
     """*t*, or None where it is too large to work with."""
     if t is None or _is_fixed(t):
         return t
-    pending, count = [t], 0
+    pending, count = [t], 1
     while pending:
-        count += 1
+        for part in parts(pending.pop()):
+            if part is not None:
+                count += 1
+                if not _is_fixed(part):
+                    pending.append(part)
         if count > MAX_PARTS:
             return None
-        pending += [part for part in parts(pending.pop()) if part is not None]
     return t
 
 
 def rebuilt(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
+    if t[0] == "c":
+        args = tuple([change(part) for part in t[2]])
+        return t if args == t[2] else ("c", t[1], args)
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
         if not many:
@@ -131,6 +137,9 @@ def _substituted(t: Type, bindings: Mapping[Any, Type]) -> Type:
         return t
     if t[0] == "v":
         return bindings.get(t, t)
+    if t[0] == "c":
+        args = tuple([_substituted(part, bindings) for part in t[2]])
+        return t if args == t[2] else ("c", t[1], args)
     return rebuilt(t, lambda part: _substituted(part, bindings))
 
 
@@ -140,7 +149,11 @@ def mentions(t: Type, owner: str) -> bool:
         return False
     if t[0] == "v":
         return bool(t[1] == owner)
-    return any(mentions(part, owner) for part in parts(t))
+    # A loop, and no generator for the most usual form: this is asked for every argument.
+    for part in t[2] if t[0] == "c" else parts(t):
+        if part is not None and mentions(part, owner):
+            return True
+    return False
 
 
 def parameters_in(t: Type) -> Iterator[tuple[Any, ...]]:
