@@ -1235,6 +1235,7 @@ class TestAbsolutePaths:
         (repo / "src").mkdir()
         (repo / "src" / "a.py").write_text("x", encoding="utf-8")
         (repo / "my docs").mkdir()
+        (repo / "src(x)").mkdir()
         return os.path.realpath(repo).replace(os.sep, "/")
 
     @pytest.fixture
@@ -1278,6 +1279,13 @@ class TestAbsolutePaths:
             "cd {root} && cat {outside}/secret.txt && git log",
             "cd {root}/src && ls ../../{other}",
             "ls //{root}",
+            "grep -R x {root}",
+            "find -L {root} -name x",
+            "rg --follow x {root}",
+            "tree -al {root}",
+            "cd {root} && grep -rnR x src",
+            "cd {root}/src/a.py; cat src/a.py; git log",
+            "git log -- {root}/src(x)",
             "ls /",
             "ls ~",
         ],
@@ -1307,6 +1315,17 @@ class TestAbsolutePaths:
     def test_a_tool_run_by_its_path_is_not_the_vetted_tool(self, repo, root) -> None:
         (repo / "git").write_text("x", encoding="utf-8")
         assert decide(f"{root}/git status", str(repo)).permission == "ask"
+
+    def test_a_worktree_on_a_borrowed_index_keeps_to_itself(self, repo, root, outside) -> None:
+        # The index is the main checkout's (*repo*), the agent works in *outside*.
+        assert rewrite_hook.auto_approvable(f"grep -rn x {outside}", outside, str(repo))
+        assert not rewrite_hook.auto_approvable(f"grep -rn x {root}/src", outside, str(repo))
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive letter is absolute there")
+    def test_a_drive_letter_is_a_relative_path_on_posix(self, repo, monkeypatch) -> None:
+        (repo / "C:").mkdir()
+        monkeypatch.chdir(repo)
+        assert not rewrite_hook.auto_approvable("grep -r x C:/", str(repo), str(repo))
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path spellings")
     def test_windows_spellings(self, repo, root) -> None:

@@ -94,7 +94,7 @@ These are never rewritten:
 - in PowerShell, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
 - any shape the hook does not recognize
 
-On macOS and Linux a chain (`&&`, `||`, `;`) or pipeline is rewritten as one
+In Bash, Git Bash on Windows included, a chain (`&&`, `||`, `;`) or pipeline is rewritten as one
 quoted command when every part is recognized, inert (`cd`, `echo`), a read-only
 `cat`/`sed`/`wc`/`sort`, or a stdin filter after a pipe. A chain runs without a
 prompt only when every part does, so `git status && pytest` asks unless you

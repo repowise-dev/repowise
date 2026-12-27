@@ -653,6 +653,9 @@ _PATH_SEP_RE = re.compile(r"[\\/]")
 # An absolute path the shell hands to the tool as it is spelled: no glob, brace,
 # escape or list character, and no quote except one pair around the whole word.
 _PLAIN_ABSOLUTE_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?![\\/])[\w .+@()\\/-]*")
+# Flags that make a listing or search follow links, so a path in the repo no
+# longer bounds what it reads: `grep -R`, `find -L`, `rg --follow`, `tree -l`.
+_FOLLOWS_LINKS_RE = re.compile(r"-[A-Za-z]*[RL]|--(?:dereference|follow)")
 _GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
@@ -696,8 +699,13 @@ def auto_approvable(
         return False
     boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
     base = cwd
+    follows_links = any(_follows_links(words) for words, _piped in segments)
     for words, piped in segments:
-        inside = [_real_path_inside(word, boundary, shell) for word in words]
+        inside = [
+            None if follows_links else _real_path_inside(word, boundary, shell) for word in words
+        ]
+        if words[:1] == ["cd"] and inside[-1] and not os.path.isdir(inside[-1]):
+            return False  # the `cd` fails, and later paths count from the old folder
         if not _segment_passes(words, piped, base, boundary, allowed, inside):
             return False
         if base and words and words[0] == "cd":
@@ -843,6 +851,13 @@ def _reaches_outside_repo(word: str) -> bool:
     return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
 
 
+def _follows_links(words: list[str]) -> bool:
+    """Whether a flag in *words* sends a search or listing through links."""
+    return any(_FOLLOWS_LINKS_RE.match(word.strip("\"'")) for word in words[1:]) or (
+        words[:1] == ["tree"] and any(re.match(r"-[A-Za-z]*l", word) for word in words[1:])
+    )
+
+
 def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
     """The real path of *word* when it is an absolute path inside *boundary*, else None.
 
@@ -858,6 +873,8 @@ def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
     value = word[1:-1] if quoted else word
     if not _PLAIN_ABSOLUTE_RE.fullmatch(value):
         return None
+    if not quoted and ("(" in value or ")" in value):
+        return None  # PowerShell runs what is inside
     if "\\" in value and (os.name != "nt" or not (quoted or shell == SHELL_POWERSHELL)):
         return None  # an escape in a POSIX shell, a file name character on POSIX
     # Windows drops trailing dots and spaces, so `.. ` climbs like `..` does.
@@ -868,11 +885,14 @@ def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
             value = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", value)
         if not os.path.splitdrive(value)[0]:
             return None
+    elif not value.startswith("/"):
+        return None  # `C:/x` is a relative path here
     try:
-        real = os.path.realpath(value, strict=True)
+        real, top = os.path.realpath(value, strict=True), os.path.realpath(boundary)
     except (OSError, ValueError):
         return None
-    return real if _is_within(real, boundary) else None
+    # Compared as the disk spells them: two folders may differ only in case.
+    return real if real == top or real.startswith(top.rstrip(os.sep) + os.sep) else None
 
 
 def _relative_word(real: str, boundary: str) -> str:
