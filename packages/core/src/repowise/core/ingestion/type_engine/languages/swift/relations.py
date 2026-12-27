@@ -131,6 +131,12 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
     if p == ANY_OBJECT:
         info = relations.index.info(a)
         return 5 if info is not None and info.kind in ("class", "actor") else None
+    if wanted.name == "RawRepresentable" and wanted.library and not held.unseen:
+        # An ``enum`` with a raw type is one, any other type says so.
+        info = relations.index.info(a)
+        bases = relations.index.bases(info) if info is not None and info.kind == "enum" else ()
+        raw = relations.index.info(bases[0]) if bases else None
+        return 1 if raw is not None and raw.kind != "protocol" else None
     if wanted.kind != "protocol":
         return FREE if held.unseen and wanted.library and not _is_library(a, relations) else None
     # What a type is without saying so (``Sendable``), or what the stubs leave out.

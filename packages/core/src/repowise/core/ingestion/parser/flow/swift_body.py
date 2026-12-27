@@ -1136,9 +1136,9 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
     if node.type in _STRINGS:
         return STRING_LITERAL_RECEIVER, None
     if node.type == "call_expression":
-        if (listed := child(child(node, "call_suffix"), "value_arguments")) is not None:
-            if listed.children[0].type == "[":
-                return None, None
+        listed = child(child(node, "call_suffix"), "value_arguments")
+        if listed is not None and listed.children[0].type == "[":
+            return None, None
         callee = node.children[0]
         at = _selected_name(callee) if callee.type == "navigation_expression" else callee
         if at is not None and at.type == "simple_identifier":

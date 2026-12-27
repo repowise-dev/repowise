@@ -573,10 +573,14 @@ class Program:
     def satisfied(self, owner: str, bounds: Any, fixed: Any, relations: Relations) -> bool:
         for name in {bound.param for bound in bounds}:
             path = name.removeprefix(EQUAL).split(".")
-            t = fixed.get(("v", owner, path[0])) or fixed.get(("v", owner, "Self"))
+            own: Type = ("v", owner, path[0])
+            if own not in fixed:
+                # A function may ask more of what the type around it is written with.
+                own = next((p for p in fixed if p is not None and p[2] == path[0]), None)
+            t = fixed.get(own) or fixed.get(("v", owner, "Self"))
             if t is None:
                 continue
-            for part in path if ("v", owner, path[0]) not in fixed else path[1:]:
+            for part in path if own is None else path[1:]:
                 t = self.associated(t, part) if part != "Self" else t
             t = self.reduced(t)
             for wanted in self.index.bounds(("v", owner, name)):

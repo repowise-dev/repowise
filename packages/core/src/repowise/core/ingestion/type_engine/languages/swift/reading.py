@@ -370,7 +370,7 @@ class SwiftReader(Caller):
         env: Any,
         wanted: Type,
     ) -> Type:
-        levels = [*self._levels(self.members(t, name))]
+        levels = [*self._levels(self.reached(t, name, isinstance(receiver, TypeName)))]
         if isinstance(receiver, TypeName):
             inner = self.program.inside(t, name, ()) if names_a_type(name) else None
             levels.append(Level(type=inner))

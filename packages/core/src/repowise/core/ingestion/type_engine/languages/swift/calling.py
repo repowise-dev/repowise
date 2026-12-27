@@ -79,6 +79,11 @@ class Caller(Walker):
             return self.members(t[2][0], name)
         return hits
 
+    def reached(self, t: Type, name: str, static: bool) -> list[Hit]:
+        """The members *name* of a value, or of the type *t* itself where *static*."""
+        hits = self.members(t, name)
+        return [h for h in hits if _is_static(h) == static] or hits
+
     def held(self, hit: Hit) -> Type:
         """What the property *hit* holds."""
         t = self.program.returned(hit.member)
@@ -207,8 +212,10 @@ class Caller(Walker):
                 yield Level(value.hits)
             else:
                 yield Level(values=(self.type_of(value),))
+        static = self.is_static()
         for t in self._around(env):
-            yield from self._levels(self.members(t, name))
+            yield from self._levels(self.reached(t, name, static))
+            static = True
         ranked = self.program.names.members(name, self.path, self.index)
         yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank <= FAR])
         yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank > FAR])
@@ -437,6 +444,10 @@ class Caller(Walker):
             return self.open_type(value, function)
         finally:
             self._recording = recording
+
+
+def _is_static(hit: Hit) -> bool:
+    return hit.member.decl.kind == "case" or "static" in hit.member.decl.mods
 
 
 def is_open_form(expr: Expr) -> bool:
