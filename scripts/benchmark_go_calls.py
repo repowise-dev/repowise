@@ -40,13 +40,17 @@ func Lookup(m map[string]Worker) {
 
 def graph(root, files):
     from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+    from repowise.core.ingestion.source_reader import read_source
 
     parser, builder = ASTParser(), GraphBuilder(repo_path=root)
     symbols = defaultdict(list)
     for file in FileTraverser(root).traverse():
         if file.path not in files:
             continue
-        parsed = parser.parse_file(file, Path(file.abs_path).read_bytes())
+        source = read_source(root, file.path)
+        if source is None:
+            raise ValueError(f"Cannot read {file.path}")
+        parsed = parser.parse_file(file, source)
         for sym in parsed.symbols:
             symbols[file.path, sym.start_line].append(sym.id)
         builder.add_file(parsed)
