@@ -640,7 +640,7 @@ def test_a_cached_function_called_with_a_new_argument_reads_again(tmp_path):
     }
 
 
-@pytest.mark.parametrize("decorator", ["app.cache", "retry", "lru_cache(maxsize=0)"])
+@pytest.mark.parametrize("decorator", ["app.cache", "retry", "lru_cache(maxsize=0)", "lru_cache(typed=True, maxsize=0)"])
 def test_another_librarys_decorator_does_not_prove_one_read(tmp_path, decorator):
     source = _CACHED.format(decorator=decorator, parameter="", path="'l.json'", argument="")
     assert "direct -> labels" in _crossfn_chains(tmp_path, {"a.py": source})

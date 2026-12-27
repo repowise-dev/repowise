@@ -613,6 +613,19 @@ def _is_block_loop_body_scope(
     return False
 
 
+def _in_comprehension(node: Node, loop: Node, comp_kinds: frozenset[str]) -> bool:
+    """A comprehension between *node* and *loop* runs *node* per item, so a
+    chunked *loop* does not batch it (``[run(row) for row in batch]``)."""
+    child, cur = node, node.parent
+    while cur is not None and cur != loop:
+        if cur.type in comp_kinds:
+            clause = next((c for c in cur.named_children if c.type == "for_in_clause"), None)
+            if child != clause:
+                return True
+        child, cur = cur, cur.parent
+    return False
+
+
 def _in_deferred_body(node: Node, dialect: BasePerfDialect, scope_kinds: frozenset[str]) -> bool:
     """Whether *node* sits in a body that runs when its result is iterated."""
     cur = node.parent
@@ -826,7 +839,7 @@ class _PerfWalk:
         chunked = (
             self.do_chunked
             and dialect.is_chunked_loop(loop)
-            and not self._in_comprehension(node, loop)
+            and not _in_comprehension(node, loop, self.comp_kinds)
         )
         sources = [self.source(lp) for lp in loops] if do_magnitude else []
         magnitude = combined_magnitude(sources) if do_magnitude else "unknown"
@@ -848,18 +861,6 @@ class _PerfWalk:
             not_batchable=dialect.not_batchable(node, loop, self.loop_kinds) if per_call else None,
         )
         return facts if facts != LoopFacts() else None
-
-    def _in_comprehension(self, node: Node, loop: Node) -> bool:
-        """A comprehension between *node* and *loop* runs *node* per item, so a
-        chunked *loop* does not batch it (``[run(row) for row in batch]``)."""
-        child, cur = node, node.parent
-        while cur is not None and cur != loop:
-            if cur.type in self.comp_kinds:
-                clause = next((c for c in cur.named_children if c.type == "for_in_clause"), None)
-                if child != clause:
-                    return True
-            child, cur = cur, cur.parent
-        return False
 
     def _acc(
         self, func_start: int, func_name: str | None
@@ -943,12 +944,9 @@ class _PerfWalk:
         func, start = self._scope_owner(node, t, cur, extra_unit=extra_unit)
         if body_scope or not entering_fn:
             return cur._replace(in_async=next_async, func=func, start=start)
-        on_event = self.do_on_event and self._runs_on_event(node, start, cur)
+        # A closure inside a handler runs with it.
+        on_event = (cur.on_event and start == cur.start) or dialect.runs_on_event(node)
         return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0, on_event=on_event)
-
-    def _runs_on_event(self, node: Node, start: int, cur: _Frame) -> bool:
-        """*node* is an event handler, or a closure inside one of the same function."""
-        return (cur.on_event and start == cur.start) or self.dialect.runs_on_event(node)
 
     def _scope_owner(
         self, node: Node, t: str, cur: _Frame, *, extra_unit: bool = False

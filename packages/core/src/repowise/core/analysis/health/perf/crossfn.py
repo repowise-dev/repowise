@@ -64,7 +64,7 @@ CROSSFN_KIND = "io_in_loop"
 
 _CACHES = frozenset({"lru_cache", "cache"})
 _NO_PARAMETERS = re.compile(r"def\s+\w+\s*\(\s*\)")
-_CACHES_NOTHING = re.compile(r"\(\s*(?:maxsize\s*=\s*)?0\b")
+_CACHES_NOTHING = re.compile(r"\(\s*0\b|\bmaxsize\s*=\s*0\b")
 
 
 def _functools_caches(parsed: Any) -> set[str]:
