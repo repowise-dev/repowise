@@ -131,8 +131,7 @@ log = structlog.get_logger(__name__)
 #
 # v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
 # at any depth, and a component's ``demo`` folder, as examples, and a Rust
-# ``*_tests.rs`` file as test. A performance cause in a Rust ``#[cfg(test)]``
-# module has the context ``test``.
+# ``*_tests.rs`` file as test.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
