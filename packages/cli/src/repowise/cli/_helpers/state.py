@@ -107,7 +107,9 @@ def save_state(
     an actual re-index clears it.
 
     A write that changes ``last_sync_commit`` moves the repository row's
-    ``head_commit`` to the same commit, so the two stamps never disagree.
+    ``head_commit`` to the same commit, so the two stamps never disagree. So
+    does every ``full_index`` write: that persist stamped the row with the HEAD
+    it found, which a commit made during the run had moved.
 
     ``read_every_file`` (default: ``full_index``) says this run read every file
     with the installed document extractors, so their set is recorded. A full
@@ -117,7 +119,7 @@ def save_state(
     from repowise.core.workspace.update import read_state_commit, restamp_changed_sync_commit
 
     ensure_repowise_dir(repo_path)
-    previous = read_state_commit(Path(repo_path))
+    previous = None if full_index else read_state_commit(Path(repo_path))
     try:
         from repowise.cli import __version__ as _pkg_version
         from repowise.core.index_scope import clean_legacy_degraded_state

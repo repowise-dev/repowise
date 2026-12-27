@@ -88,6 +88,34 @@ def test_workspace_init(tmp_path, monkeypatch) -> None:
     assert _indexed(tmp_path / "api") == (new, new, {"first", "late"})
 
 
+def test_a_second_workspace_init_at_the_indexed_commit(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands.init_cmd import workspace
+
+    old = _new_repo(tmp_path / "api")
+    _new_repo(tmp_path / "web")
+    init = ("init", str(tmp_path), "--all", "--yes", "--no-prose", "--no-editor-setup")
+    _run(*init)
+    _commit_before(monkeypatch, workspace, "_generate_repo_docs", tmp_path / "api")
+
+    _run(*init, "--force")
+    assert _git(tmp_path / "api", "rev-parse", "HEAD") != old
+    assert _indexed(tmp_path / "api") == (old, old, {"first"})
+
+
+def test_a_second_init_at_the_indexed_commit(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands.init_cmd import command
+
+    repo = tmp_path / "repo"
+    old = _new_repo(repo)
+    init = ("init", str(repo), "--yes", "--no-prose", "--no-editor-setup")
+    _run(*init)
+    _commit_before(monkeypatch, command, "persist_index", repo)
+
+    _run(*init, "--force")
+    assert _git(repo, "rev-parse", "HEAD") != old
+    assert _indexed(repo) == (old, old, {"first"})
+
+
 def test_workspace_add(tmp_path, monkeypatch) -> None:
     from repowise.cli.commands.workspace_cmd import _index
 
