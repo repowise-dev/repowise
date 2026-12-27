@@ -13,6 +13,7 @@ from repowise.core.analysis.signature_effect import (
     EFFECT_COMPATIBLE,
     EFFECT_NONE,
     EFFECT_UNKNOWN,
+    _close_paren,
     bound_names,
     classify_signature_change,
     parameter_names,
@@ -475,3 +476,64 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
 )
 def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, effect):
     assert _effect(before, after, "java").effect == effect
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("f(onPen: (c:Pen)=>void): void", "f(onPen: (c: Pen) => void): void", "typescript"),
+        ("f(xs: [number,string][])", "f(xs: [number, string][])", "typescript"),
+        ("f(xs: A): Map<string,number>", "f(xs: A): Map<string, number>", "typescript"),
+        ("f(xs: {[k:string]:A|B})", "f(xs: { [k: string]: A | B })", "typescript"),
+        ("f(xs: Array<A>=[])", "f(xs: Array<A> = [])", "typescript"),
+        ("func f(m M, g func(a,b int)) error", "func f(m M, g func(a, b int)) error", "go"),
+        ("func f(c chan <- int)", "func f(c chan<- int)", "go"),
+        ("func (r * T) f(a []*A)", "func (r *T) f(a [] *A)", "go"),
+        ("fn f(& self, x: Box<dyn A+'a>)", "fn f(&self, x: Box<dyn A + 'a>)", "rust"),
+        ("f(vector<vector<int> > a, char * * b)", "f(vector<vector<int>> a, char** b)", "cpp"),
+        ("f(Map<A,List<B>> a) -> int", "f(Map<A, List<B>> a) -> int", "java"),
+        ("F(Dictionary<A,int ?> a)", "F(Dictionary<A, int?> a)", "csharp"),
+        ("fun f(a: (Int)->Unit)", "fun f(a: (Int) -> Unit)", "kotlin"),
+        ("f({required int a,int b=1})", "f({ required int a, int b = 1 })", "dart"),
+        ("def f(a:dict[str,int]=1)->int", "def f(a: dict[str, int] = 1) -> int", "python"),
+    ],
+)
+def test_spacing_around_punctuation_is_no_change(before, after, lang):
+    assert _effect(before, after, lang).effect == EFFECT_NONE
+    # A trailing comma as well, so each parameter is compared on its own.
+    opened = after.index("(", after.index(")") if after.startswith("func (") else 0)
+    close = _close_paren(after, opened, lang)
+    assert _effect(before, f"{after[:close]},{after[close:]}", lang).effect == EFFECT_NONE
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("f(a: 'a b')", "f(a: 'ab')", "typescript"),
+        ("f(a: 'a  b')", "f(a: 'a b')", "typescript"),
+        ("f(a: 'a, b')", "f(a: 'a,b')", "typescript"),
+        ("f(a: `${A} , b`)", "f(a: `${A},b`)", "typescript"),
+        ("f(a: keyof T)", "f(a: keyofT)", "typescript"),
+        ("f(a: readonly string[])", "f(a: string[])", "typescript"),
+        ("func f(a <-chan int)", "func f(a chan<- int)", "go"),
+        ("func f(a chan (<-chan int))", "func f(a chan<- chan int)", "go"),
+        ("func f(a struct{A int `x, y`})", "func f(a struct{A int `x,y`})", "go"),
+        ("f(int & a)", "f(int && a)", "cpp"),
+        ("fn f(&self)", "fn f(& mut self)", "rust"),
+        ("F(int a)", "F(int ? a)", "csharp"),
+    ],
+)
+def test_strings_words_and_real_types_still_count(before, after, lang):
+    assert _effect(before, after, lang).effect == EFFECT_BREAKING
+
+
+def test_a_space_that_moves_an_increment_is_another_default():
+    effect = _effect("f(int a = x + ++y)", "f(int a = x++ + y)", "cpp")
+    assert effect.reason == "changed the default of `a`"
+
+
+def test_a_respaced_type_beside_a_real_change_is_not_named():
+    effect = _effect(
+        "f(a: Map<string,X>, b: {c:X})", "f(a: Map<string, X>, b: { c: X; d?: X })", "typescript"
+    )
+    assert (effect.effect, effect.reason) == (EFFECT_COMPATIBLE, "added optional member `d`")
