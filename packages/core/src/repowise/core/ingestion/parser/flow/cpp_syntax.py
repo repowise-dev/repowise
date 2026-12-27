@@ -64,6 +64,23 @@ def child_of(node: Any, *kinds: str) -> Any:
     return next((c for c in node.named_children if c.type in kinds), None)
 
 
+def unscoped(node: Any) -> Any:
+    """*node*, or the last name of it where the parser made up the ``::`` between two names."""
+    if node.type == "qualified_identifier" and any(c.type == "::" and c.is_missing for c in node.children):
+        return node.child_by_field_name("name") or node
+    return node
+
+
+def _made_up_scope(node: Any) -> Any:
+    """The scope in the name *node* declares where the parser made up the ``::`` behind it."""
+    while node is not None and node.type != "qualified_identifier":
+        inner = node.child_by_field_name("declarator")
+        if inner is None and node.type == "reference_declarator" and node.named_children:
+            inner = node.named_children[-1]
+        node = inner
+    return node.child_by_field_name("scope") if node is not None and unscoped(node) is not node else None
+
+
 def primitive(words: str) -> TRef:
     """A built-in type, whatever order its words are in."""
     held = words.split()
@@ -208,6 +225,11 @@ class SyntaxReader:
 
     def wrapped(self, base: TRef, node: Any) -> Declared:
         """What the declarator *node* makes of the type *base*, abstract ones too."""
+        made_up = _made_up_scope(node)
+        if made_up is not None:
+            # ``static MACRO T f()``: the made up scope is the type.
+            scope = self.ref(made_up)
+            base = ("const", scope) if base is not None and base[0] == "const" else scope
         read = base
         while node is not None:
             kind = node.type
@@ -215,7 +237,7 @@ class SyntaxReader:
                 inner = node.child_by_field_name("declarator")
                 pointed = self._pointed(inner)
                 if inner is not None and pointed is None:
-                    return Declared(inner, self._returned(node, read), node)
+                    return Declared(unscoped(inner), self._returned(node, read), node)
                 params = node.child_by_field_name("parameters")
                 read = ("fn", tuple(p.type for p in self.parameters(params)), self._returned(node, read))
                 node = pointed
@@ -230,7 +252,7 @@ class SyntaxReader:
             elif kind == "variadic_declarator":
                 read = ("pack", read)
             elif kind not in _WRAPPERS:
-                return Declared(node, read)
+                return Declared(unscoped(node), read)
             inner = node.child_by_field_name("declarator")
             if inner is None:
                 named = [c for c in node.named_children if c.type not in ("type_qualifier", "comment")]
@@ -265,7 +287,13 @@ class SyntaxReader:
                 read.append(Param("", None, ELLIPSIS))
             if not kind.endswith("parameter_declaration"):
                 continue
-            made = self.wrapped(self.based(child), child.child_by_field_name("declarator"))
+            declarator = child.child_by_field_name("declarator")
+            made_up = _made_up_scope(declarator)
+            if made_up is not None:
+                # ``T a MACRO(, U b)``: the made up scope is the parameter.
+                read.append(Param(text(made_up), self.based(child)))
+                continue
+            made = self.wrapped(self.based(child), declarator)
             t, mode = made.type, None
             if kind.startswith("variadic"):
                 t = _unpacked(t)

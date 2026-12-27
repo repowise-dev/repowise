@@ -27,7 +27,7 @@ from typing import Any
 from ...models import CallSite
 from ...type_engine.facts import Expr, TRef, plain
 from ..calls import _cpp_reads_as_comparison
-from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, text
+from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, text, unscoped
 from .symbols import SymbolIds
 
 #: A deeper expression is not read, so that the lowering stays inside Python's own limit.
@@ -249,9 +249,7 @@ class BodyReader(SyntaxReader):
         called, given = field("function"), field("arguments")
         if called is None:
             return _seq(self.each(node.named_children))
-        if called.type == "qualified_identifier" and any(c.type == "::" and c.is_missing for c in called.children):
-            # ``f(a MACRO(b))``: the parser made up the ``::`` between the two names.
-            called = called.child_by_field_name("name") or called
+        called = unscoped(called)
         kind = called.type
         listed = [c for c in given.named_children if c.type != "comment"] if given is not None else []
         if kind in ("primitive_type", "sized_type_specifier"):

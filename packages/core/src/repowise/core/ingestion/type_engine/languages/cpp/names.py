@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
+from ....languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS, SPEC
 from ...facts import TRef
 from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
@@ -33,6 +34,7 @@ _WIDTHS = {
     "int64_t": "long", "uint64_t": "unsigned long",
 }  # fmt: skip
 #: What the compiler supplies under a name of the C library.
+_HEADERS = frozenset({".h", ".hh", ".hpp", ".hxx"}) | INCLUDE_FRAGMENT_EXTENSIONS
 _BUILT_IN = frozenset({"va_list", "FILE"})
 _MAX_ANCESTORS = 60
 #: The base of a type that each ``#if`` arm says otherwise: ``("p", _EITHER, None, id)``.
@@ -93,6 +95,10 @@ def around(space: str) -> Iterator[str]:
         yield space
         space = space.rpartition("::")[0]
     yield GLOBAL
+
+
+def _is_header(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower() in _HEADERS
 
 
 class Names:
@@ -324,7 +330,18 @@ class Names:
                 files = {m.place.path for m in held}
                 told = len(files) == 1 and self._shares_header(files.pop(), at.path)
                 return tuple(Hit(m, {}, 0) for m in held) if told else ()
-        return ()
+        return self._before(name, at)
+
+    def _before(self, name: str, at: Place) -> tuple[Hit, ...]:
+        """The macro or global function *name* where nothing else in the repo has that name
+        and *at* is in a header: it counts on what its users include before it."""
+        held = self._spaced(name)
+        if set(held) != {GLOBAL} or not _is_header(at.path) or name in SPEC.builtin_calls:
+            return ()
+        found = [m for info in held[GLOBAL] for m in self.index.own(info, name)]
+        alone = len({m.place.path for m in found}) == 1
+        told = alone and all(m.decl.kind in ("macro", "function") for m in found)
+        return tuple(Hit(m, {}, 0) for m in found) if told else ()
 
     def _shares_header(self, source: str, path: str) -> bool:
         stem = PurePosixPath(source).stem
