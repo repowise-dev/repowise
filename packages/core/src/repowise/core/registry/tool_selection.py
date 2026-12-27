@@ -163,6 +163,7 @@ def checked_override(override: str | Sequence[str] | None) -> list[str] | None:
         match
         for token in unknown
         for match in get_close_matches(token.lstrip("+-").lower(), [*PROFILES, *tools], n=1)
+        if match != token.lower()  # a profile named after a tool
     ]
     hint = f" Did you mean {', '.join(dict.fromkeys(near))}?" if near else ""
     noun = "tool" if len(unknown) == 1 else "tools"

@@ -396,6 +396,13 @@ def test_a_right_value_passes_as_it_was_read(value):
     assert checked_override(value) == normalize_override(value)
 
 
+def test_a_profile_after_a_tool_is_not_suggested_as_itself():
+    with pytest.raises(ValueError, match="unknown tool standard") as refused:
+        checked_override("get_answer standard")
+    assert "Did you mean" not in str(refused.value)
+    assert "Profiles, named first" in str(refused.value)
+
+
 def test_a_plugin_tool_is_a_known_name(monkeypatch):
     from repowise.core.registry import mcp_tool_registry
 
