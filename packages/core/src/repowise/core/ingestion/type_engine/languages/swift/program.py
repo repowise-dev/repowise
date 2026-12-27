@@ -227,9 +227,7 @@ class Program:
                 return True, self._fixed(p) or p
         target = self.index.info(self.extended(owner)) if owner.kind == "impl" else owner
         if target is None:
-            around = [self.index.instance(one) for one in self.sharing(owner)] or [self.itself(owner)]
-            found = {t for one in around if (t := self.inside(one, name, targs)) is not None}
-            return bool(found), found.pop() if len(found) == 1 else None
+            return self._around_shared(owner, name, targs)
         if target.name == name and target.kind != "protocol":
             return True, self.applied(target, targs) if targs else self.itself(owner)
         own = self._nested(target, name)
@@ -239,6 +237,14 @@ class Program:
             return False, None
         held = self.inside(self.itself(owner), name, targs, own=False)
         return held is not None, held
+
+    def _around_shared(
+        self, owner: TypeInfo, name: str, targs: tuple[Type, ...]
+    ) -> tuple[bool, Type]:
+        """:meth:`_around` for an extension of a type that several files declare."""
+        around = [self.index.instance(one) for one in self.sharing(owner)] or [self.itself(owner)]
+        found = {t for one in around if (t := self.inside(one, name, targs)) is not None}
+        return bool(found), found.pop() if len(found) == 1 else None
 
     @cached_property
     def _inner_names(self) -> frozenset[str]:
