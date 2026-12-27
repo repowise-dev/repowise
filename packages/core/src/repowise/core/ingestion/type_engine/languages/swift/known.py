@@ -81,6 +81,8 @@ def _above(**listed: str) -> dict[str, str]:
 
 #: What the classes of Apple's frameworks derive from that others extend most.
 ABOVE = _above(
+    NSObject="UIResponder NSResponder NSAttributedString CALayer UIColor NSColor UIImage NSImage"
+    " UIFont UIBezierPath UIGestureRecognizer UIPresentationController NSManagedObject Operation",
     UIResponder="UIView UIViewController UIApplication UIWindowScene",
     UIView="UIControl UILabel UIImageView UIScrollView UIStackView UIWindow UITableViewCell"
     " UITableViewHeaderFooterView UICollectionReusableView UIToolbar UINavigationBar UITabBar"
@@ -105,12 +107,12 @@ ABOVE = _above(
     CALayer="CAShapeLayer CAGradientLayer CATextLayer CAMetalLayer",
 )
 #: The members of outside types that hold the one instance of the type.
-ONE_OF_ITSELF = frozenset({"default", "shared", "standard", "main", "current", "general"})
+ONE_OF_ITSELF = _words("default shared sharedInstance standard main current general")
 #: The methods of outside types that give another one of the type.
 LIKE_ITSELF = _words(
     "addingTimeInterval appendingPathComponent appendingPathExtension deletingLastPathComponent"
     " deletingPathExtension resizableImage resolvedColor withAlphaComponent withConfiguration"
-    " withRenderingMode withSize withTintColor"
+    " withRenderingMode withSize withTintColor resizable renderingMode interpolation antialiased"
 )
 #: Methods of Apple's frameworks that repos give a second form with a parameter that can
 #: be left out: without it their own runs.

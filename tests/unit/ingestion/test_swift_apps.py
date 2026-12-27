@@ -149,6 +149,44 @@ extension Manager { func swifty() { «extension»more(); last?.«inside»save() 
     }
 
 
+def test_a_header_says_what_swift_calls_it(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App-Bridging-Header.h": '#import "Player.h"\n',
+        "Player.h": """
+NS_ASSUME_NONNULL_BEGIN
+NS_SWIFT_NAME(Player)
+@interface XYPlayer : NSObject
+@property (nonatomic, nullable) XYPlayer *next API_UNAVAILABLE(watchos);
++ (XYPlayer *)sharedInstance;
+- (void)setPip:(BOOL)on
+    NS_SWIFT_NAME(picture(enabled:));
+@end
+@protocol XYDelegate
+- (void)prepareForPlayer:(XYPlayer *)player;
+@end
+""",
+        "Player.m": """
+#import "Player.h"
+@implementation XYPlayer
++ (XYPlayer *)sharedInstance { return nil; }
+- (void)setPip:(BOOL)on { }
+@end
+""",
+        "M.swift": """
+class Mini: XYDelegate { func prepare(for player: Player) {} }
+func run(m: Mini) {
+    let player = Player.«shared»sharedInstance()
+    player.«renamed»picture(enabled: true); player.next?.«property»picture(enabled: true)
+    m.«own_first»prepare(for: player)
+}
+""",
+    })
+    assert found == {
+        "shared": "XYPlayer.sharedInstance", "renamed": "XYPlayer.setPip:", "property": "XYPlayer.setPip:",
+        "own_first": "Mini.prepare",
+    }
+
+
 def test_class_func_is_called_on_the_type(one) -> None:
     assert one("""
 class Base {
@@ -169,6 +207,18 @@ class View {
     func add(_ s: Selector) {}
 }
 """) == {"labels": "View.tap#2", "on_type": "View.tap#2"}
+
+
+def test_calls_in_previews_and_attributes_are_read(one) -> None:
+    assert one("""
+struct Card { init(a: Int) {} }
+struct Source { init() {} ; static func all() -> [Int] { [] } }
+#Preview("one", traits: .fixed(«trait»Source())) { «preview»Card(a: 1) }
+struct Intent {
+    @Parameter(title: "x", from: «attribute»Source()) var name: String
+    @Test(arguments: Source.«static»all()) func check() {}
+}
+""") == {"trait": "Source", "preview": "Card", "attribute": "Source", "static": "Source.all"}
 
 
 # -- Extensions of outside types ---------------------------------------------
@@ -210,15 +260,17 @@ func run(d: Defaults) {
 
 def test_an_extension_of_a_class_of_apple_holds_for_its_subclasses(one) -> None:
     assert one("""
+extension NSObject { func note(_ a: NSInteger) {} }
 extension UIView { func pin() {} ; class func load() -> Int { 0 } }
 extension UIColor { func image(size: Int) {} ; func dark() { resolvedColor(with: 1).«same_type»image(size: 1) } }
-class Cell: UITableViewCell { func go() { «inherited»pin() } }
+class Cell: UITableViewCell { func go() { «inherited»pin(); «root»note(1) } }
 extension Index { func drop() {} }
 func run(l: UILabel, m: MKPlace) {
     l.«label»pin(); Cell.«on_type»load(); m.«no_view»pin(); Index.default().«one_of_itself»drop()
 }
 """) == {
-        "same_type": "UIColor.image", "inherited": "UIView.pin", "label": "UIView.pin", "on_type": "UIView.load",
+        "same_type": "UIColor.image", "inherited": "UIView.pin", "root": "NSObject.note",
+        "label": "UIView.pin", "on_type": "UIView.load",
         "no_view": "?member", "one_of_itself": "Index.drop",
     }
 

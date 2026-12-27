@@ -147,6 +147,7 @@ class SwiftFile:
         """What *node*, a file or the body of a type, declares. The rest is given back."""
         rest: list[Any] = []
         for part in node.children:
+            rest += _calls_in_attributes(part)
             if part.type in _FUNCTIONS:
                 self._function(part, held)
             elif part.type in _PROPERTIES:
@@ -402,7 +403,6 @@ _SKIPPED = frozenset(
         "simple_identifier",
         "type_identifier",
         "user_type",
-        "macro_invocation",
     }
 )
 
@@ -542,6 +542,21 @@ def _operator(node: Any) -> str:
 
 def _has_two_names(parameter: Any) -> bool:
     return sum(c.type == "simple_identifier" for c in parameter.children) > 1
+
+
+def _calls_in_attributes(node: Any) -> list[Any]:
+    """The values with calls that the attributes of the declaration *node* take:
+    ``@Parameter(from: Source())``."""
+    modifiers = node.children[0] if node.children else None
+    if modifiers is None or modifiers.type != "modifiers":
+        return []
+    return [
+        value
+        for attribute in modifiers.children
+        if attribute.type == "attribute"
+        for value in attribute.children
+        if value.is_named and value.type != "user_type" and "(" in text(value)
+    ]
 
 
 def _calls_alike(node: Any, member: Member) -> bool:

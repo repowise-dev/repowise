@@ -149,6 +149,8 @@ public struct Double: BinaryFloatingPoint, LosslessStringConvertible, Codable { 
 public struct Float: BinaryFloatingPoint, LosslessStringConvertible, Codable { public init(); public init?<S: StringProtocol>(_ text: S); public var description: String { get } }
 public struct CGFloat: BinaryFloatingPoint, Codable { public init() }
 public typealias TimeInterval = Double
+public typealias NSInteger = Int
+public typealias NSUInteger = UInt
 public protocol RandomNumberGenerator { mutating func next() -> UInt64 }
 public struct SystemRandomNumberGenerator: RandomNumberGenerator { public init() }
 
