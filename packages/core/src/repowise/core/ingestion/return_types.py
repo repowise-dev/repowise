@@ -19,7 +19,7 @@ def declared_return_type(signature: str) -> str | None:
     parameter (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
-    opened = signature.find("(")
+    opened = parameter_list_start(signature)
     arrow = signature.find(" -> ")
     if 0 <= opened < arrow:
         depth = 0

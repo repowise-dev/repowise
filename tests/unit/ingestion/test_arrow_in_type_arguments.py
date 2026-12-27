@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from repowise.core.ingestion.return_types import signature_parameters
+from repowise.core.ingestion.return_types import declared_return_type, signature_parameters
 from repowise.core.ingestion.type_names import bare_type_name, strip_type_arguments
 
 
@@ -32,3 +32,6 @@ def test_a_parenthesized_constraint_in_a_type_parameter_list_is_not_a_parameter_
     # PEP 695 allows a constrained type variable, and the constraint is a tuple.
     assert signature_parameters("def first[T: (int, str)](items: list[T]) -> T") == ["items: list[T]"]
     assert signature_parameters("class Box[T: (int, str)]") is None
+    # an arrow inside a parameter is not the return arrow
+    signature = 'def first[T: (int, str)](mark: str = " -> ") -> T'
+    assert declared_return_type(signature) == "T"
