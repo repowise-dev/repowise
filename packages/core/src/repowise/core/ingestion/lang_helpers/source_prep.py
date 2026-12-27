@@ -758,7 +758,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
 _SWIFT_UNREAD_RE = re.compile(
     rb'''"(?P<opener>/\*+!?|\*+/)"'''
     rb'''|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)'''
-    # The type of the parameter, to the grammar.
+    # To the grammar the word would be the type of the parameter.
     rb"|(?P<owned>\b__(?:owned|shared|consuming)\b(?=\s))"
     # The block behind ``if unsafe a.b {`` would be a closure that ``a.b`` is called with.
     rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
@@ -779,12 +779,68 @@ _SWIFT_UNREAD_WORDS = (
     b"@MainActor",
     b"func ..",
 )
+#: The words in front of the last name of a condition: ``if let a = await b {``. The block
+#: would be a closure that ``b`` is called with.
+_SWIFT_WAITING_RES = tuple(
+    re.compile(word + rb"(?:[ \t]+(?:await|try[?!]?))*[ \t]+(?=!?[\w.?!]+[ \t]*\{)")
+    for word in (rb"await", rb"try[?!]?")
+)
+_SWIFT_CONDITION_RE = re.compile(rb"(?<![\w#.`])(?:if|while|switch)\b")
+_SWIFT_NOT_CODE_RE = re.compile(rb'"(?:\\.|[^"\\\n])*"|//[^\n]*')
+#: The mark that joins two lines of a string, with blanks or a carriage return behind it. The
+#: grammar reads it at the very end of a line only, and loses the types around the string.
+_SWIFT_JOINED_LINES_RE = re.compile(rb"(?<!\\)\\(?=[ \t\r]+\n)")
+_SWIFT_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b[^\r\n]*", re.MULTILINE)
+#: What goes on with the value in front of an ``#if``, and what such a value ends with.
+_SWIFT_GOES_ON_RE = re.compile(rb"(?:\s|//[^\n]*\n|#if\b[^\n]*\n)*\.[A-Za-z_]")
+_SWIFT_VALUE_END_RE = re.compile(rb"(?:[)\]}\"?!>`]|\b(?!(?:in|return|else)\s*\Z)\w+)\s*\Z")
 #: The declared operators the grammar has no rule for, by one of as many bytes it reads.
 SWIFT_RANGES = {"\u2026": "...", "\u2025": "..<"}
 
 
+def _swift_waiting_spans(source: bytes) -> list[tuple[int, int]]:
+    """The words of :data:`_SWIFT_WAITING_RES` that stand in a condition: behind an ``if``
+    whose block is not open yet, and in no parentheses."""
+    spans: list[tuple[int, int]] = []
+    for pattern in _SWIFT_WAITING_RES:
+        for m in pattern.finditer(source):
+            start = max(source.rfind(mark, 0, m.start()) for mark in (b"{", b"}", b";")) + 1
+            before = _SWIFT_NOT_CODE_RE.sub(b"", source[start : m.start()])
+            keywords = [*_SWIFT_CONDITION_RE.finditer(before)]
+            if keywords and b"//" not in source[source.rfind(b"\n", 0, m.start()) + 1 : m.start()]:
+                inside = before[keywords[-1].end() :]
+                if inside.count(b"(") == inside.count(b")"):
+                    spans.append(m.span())
+    return spans
+
+
+def _swift_chained_arm_spans(source: bytes) -> list[tuple[int, int]]:
+    """The directives of each ``#if`` whose arms go on with the value in front of it:
+    ``Text(a)``, ``#if os(iOS)``, ``.bold()``, ``#endif``. The grammar ends the value there."""
+    if b"#if" not in source:
+        return []
+    spans: list[tuple[int, int]] = []
+    around: list[bool] = []
+    for m in _SWIFT_DIRECTIVE_RE.finditer(source):
+        if m[1] == b"if":
+            before = source[max(0, m.start() - 200) : m.start()]
+            around.append(
+                _SWIFT_GOES_ON_RE.match(source, m.end()) is not None
+                and _SWIFT_VALUE_END_RE.search(before) is not None
+            )
+        if around and around[-1]:
+            spans.append(m.span())
+        if m[1] == b"endif" and around:
+            around.pop()
+    return spans
+
+
 def prepare_swift_source(source: bytes) -> bytes:
-    """Blank the words of :data:`_SWIFT_UNREAD_RE` at the same offsets."""
+    """Blank what the grammar misreads, and the directives in the middle of a value, at the
+    same offsets."""
+    joined = [m.span() for m in _SWIFT_JOINED_LINES_RE.finditer(source)]
+    spans = [*joined, *_swift_waiting_spans(source), *_swift_chained_arm_spans(source)]
+    source = _blank_spans(source, spans)
     if not any(word in source for word in _SWIFT_UNREAD_WORDS):
         return source
     held = [m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None]

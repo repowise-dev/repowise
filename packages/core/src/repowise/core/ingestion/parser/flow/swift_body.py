@@ -285,8 +285,10 @@ class _Suffix:
 class SwiftBody:
     """The body of one member, its calls numbered in source order."""
 
-    def __init__(self, file: SwiftFile) -> None:
+    def __init__(self, file: SwiftFile, symbol_id: str | None = None) -> None:
         self.file = file
+        #: The symbol of the function that is read, None where it has none.
+        self._symbol_id = symbol_id
         self.sites: list[tuple[int, int]] = []
         #: The mark of the types it declares, None as long as it has none.
         self.scope: str | None = None
@@ -318,7 +320,7 @@ class SwiftBody:
             CallSite(
                 called,
                 written,
-                self.file.ids.around(line),
+                self._caller(line),
                 line,
                 count,
                 receiver_call=before,
@@ -327,6 +329,11 @@ class SwiftBody:
             )
         )
         return len(self.sites) - 1
+
+    def _caller(self, line: int) -> str | None:
+        """The symbol a call on *line* is of."""
+        ids = self.file.ids
+        return self._symbol_id if self._symbol_id is not None and line in ids.shared else ids.around(line)
 
     # -- Reading -----------------------------------------------------------
 
@@ -690,9 +697,15 @@ class SwiftBody:
         return ("seq", tuple(held)) if held else None
 
     def _selector_expression(self, node: Any) -> Expr:
-        """``#selector(tap(_:))`` runs the function later that it names by its labels."""
-        call = child(node, "call_expression")
-        if call is None:
+        """``#selector(tap(_:))`` runs the function later that it names by its labels, and
+        ``#selector(tap)`` the one of that name."""
+        inside = named(node)
+        call = inside[0] if inside and child(node, "getter:", "setter:") is None else None
+        if call is not None and call.type == "as_expression":
+            call = call.children[0]
+        if call is not None and call.type in ("simple_identifier", "navigation_expression"):
+            return self._named(call)
+        if call is None or call.type != "call_expression":
             return None
         read = self.read(call)
         if read is None or read[0] != "call":
@@ -706,6 +719,15 @@ class SwiftBody:
         ]
         given = tuple((None if label == "_" else label, None, None) for label in labels)
         return ("typed", (("call", read[1], given),), ("n", "Selector", (), None))
+
+    def _named(self, node: Any) -> Expr:
+        """The function *node* names without its labels."""
+        name = _selected_name(node) if node.type == "navigation_expression" else node
+        if name is None or name.type != "simple_identifier":
+            return None
+        held = node.children[0] if name is not node else None
+        read = self.read(node)
+        return ("named", read, self.site(name, simple(name), held, 0))
 
     # -- Operators ---------------------------------------------------------
 
@@ -934,7 +956,9 @@ class SwiftBody:
     def _function_declaration(self, node: Any) -> Expr:
         member = self.file.function(node)
         self._gives.append(False)
+        around, self._symbol_id = self._symbol_id, member.symbol_id or self._symbol_id
         read = self.function(node)
+        self._symbol_id = around
         self._gives.pop()
         return ("localfn", plain(member), read)
 

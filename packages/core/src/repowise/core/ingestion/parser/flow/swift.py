@@ -9,6 +9,7 @@ property whose type is not written holds the expression that says it as its ``va
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -47,8 +48,10 @@ LOCAL = "local"
 #: The mark of such a type in a block of the body: behind the block nobody sees it.
 IN_BLOCK = "in block"
 #: What the mark of a function of an extension that calls one of its own name starts with.
-#: The labels of that call follow: the type has such a one already.
+#: The labels of that call follow, then a :data:`BEHIND` for each closure behind its
+#: parentheses: the type has such a one already.
 TWICE = "twice "
+BEHIND = "{"
 #: The most different items of a literal that say what a property holds.
 _MAX_ITEMS = 256
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
@@ -82,6 +85,9 @@ def lower_swift(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
     finally:
         ids.calls = file.calls
     return file.facts()
+
+
+_DOTTED = re.compile(r"\w+(?:\.\w+)*")
 
 
 def _modifiers(node: Any) -> tuple[str, ...]:
@@ -133,7 +139,9 @@ class SwiftFile:
         file = self._open(TypeDecl(FILE, "package"))
         statements = self._declarations(root, file)
         if statements:
-            self._keep(file, Member("<script>", "script"), lambda r: _plain(r.statements(statements)))
+            self._keep(
+                file, Member("<script>", "script"), lambda r: _plain(r.statements(statements))
+            )
 
     def _open(self, decl: TypeDecl) -> _Open:
         held = _Open(decl, len(self.types))
@@ -193,7 +201,9 @@ class SwiftFile:
                 bounds=bounds,
                 bases=(target,) if kind == "typealias" else _bases(node),
                 outer=around.number if around.number else None,
-                mods=(*_modifiers(node), IN_BLOCK) if space and _in_block(node) else _modifiers(node),
+                mods=(*_modifiers(node), IN_BLOCK)
+                if space and _in_block(node)
+                else _modifiers(node),
                 symbol_id=self.ids.at(node, text(at)) if at is not None else None,
                 line=node.start_point[0] + 1,
                 target=target,
@@ -203,9 +213,7 @@ class SwiftFile:
             return
         statements = self._declarations(body, held)
         if statements:
-            self._keep(
-                held, Member("<body>", "script"), lambda r: _plain(r.statements(statements))
-            )
+            self._keep(held, Member("<body>", "script"), lambda r: _plain(r.statements(statements)))
         if kind == "struct" and not any(m.name == INIT for m in held.members):
             held.members.append(_memberwise(held.members))
 
@@ -263,7 +271,7 @@ class SwiftFile:
     def _keep(self, held: _Open, member: Member, read: Any) -> None:
         """Add *member* to *held* with the body that *read* reads. One that calls nothing
         has the empty body, so an edit of a body alone never changes what others see."""
-        reader = SwiftBody(self)
+        reader = SwiftBody(self, member.symbol_id)
         root = read(reader)
         if root is not None and reader.sites:
             self.bodies.append(Body(root, tuple(reader.sites)))
@@ -302,7 +310,9 @@ class SwiftFile:
                 q if _has_two_names(p) else q._replace(name="_")
                 for q, (p, _) in zip(params, parameters_of(node), strict=True)
             )
-            return Member(SUBSCRIPT, SUBSCRIPT, params, names, bounds, returned, mods, None, symbol, line)
+            return Member(
+                SUBSCRIPT, SUBSCRIPT, params, names, bounds, returned, mods, None, symbol, line
+            )
         at = child(node, "simple_identifier")
         if node.type == "protocol_function_declaration":
             mods = (*mods, "abstract")
@@ -322,7 +332,11 @@ class SwiftFile:
 
     def _function(self, node: Any, held: _Open) -> None:
         if node.type == "deinit_declaration":
-            self._keep(held, Member("deinit", "deinit"), lambda r: _plain(r.body(child(node, "function_body"))))
+            self._keep(
+                held,
+                Member("deinit", "deinit"),
+                lambda r: _plain(r.body(child(node, "function_body"))),
+            )
             return
         member = self.function(node)
         if held.decl.kind == "impl" and member.kind != SUBSCRIPT:
@@ -350,13 +364,16 @@ class SwiftFile:
             own = (*mods, "computed") if computes else mods
             reader = SwiftBody(self)
             read = reader.read(value)
+            handed = None
+            if written is None and read is None and not computes:
+                written, handed = _wrapped(node, reader)
             member = Member(
                 simple(at),
                 "property",
                 ret=written,
                 mods=(*own, "set") if value is not None else own,
                 line=node.start_point[0] + 1,
-                value=outline(read) if written is None else None,
+                value=(outline(read) or handed) if written is None else None,
             )
             parts = [("return", read)] if read is not None else []
             if block is not None:
@@ -368,7 +385,9 @@ class SwiftFile:
         """``let (a, b) = value`` outside a body."""
         reader = SwiftBody(self)
         read = reader.read(value)
-        names = [simple(c) for p in named(pattern) for c in p.children if c.type == "simple_identifier"]
+        names = [
+            simple(c) for p in named(pattern) for c in p.children if c.type == "simple_identifier"
+        ]
         for i, name in enumerate(names):
             part = ("member", outline(read), str(i), (), None)
             held.members.append(Member(name, "property", mods=mods, value=part))
@@ -382,7 +401,9 @@ class SwiftFile:
                 name = simple(part)
                 held.members.append(Member(name, "property", ret=SELF, mods=("static", "case")))
             elif part.type == "enum_type_parameters" and name:
-                held.members[-1] = Member(name, "case", _case_values(part), ret=SELF, mods=("static",))
+                held.members[-1] = Member(
+                    name, "case", _case_values(part), ret=SELF, mods=("static",)
+                )
 
 
 _SKIPPED = frozenset(
@@ -558,6 +579,31 @@ def _calls_in_attributes(node: Any) -> list[Any]:
     ]
 
 
+def _wrapped(node: Any, reader: SwiftBody) -> tuple[TRef, Expr]:
+    """The type, or the value, that the wrapper of the property *node* gives it:
+    ``@Environment(Theme.self)``, and ``@Environment(\\.theme)``, which is a member of
+    ``EnvironmentValues``. Other wrappers with a key path name their values the same way."""
+    modifiers = child(node, "modifiers")
+    for attribute in modifiers.children if modifiers is not None else ():
+        wrapper = simple(child(attribute, "user_type")) if attribute.type == "attribute" else ""
+        held = child(attribute, "navigation_expression") if wrapper else None
+        if held is None:
+            continue
+        of, _, last = text(held).rpartition(".")
+        if last == "self" and wrapper == "Environment" and _DOTTED.fullmatch(of):
+            made: TRef = None
+            for name in of.split("."):
+                made = ("n", name, (), made)
+            return made, None
+        path = reader.read(held)
+        if path is not None and path[0] == "keypath" and path[1] is None and all(path[2]):
+            value: Expr = ("as", None, ("n", f"{wrapper}Values", (), None), "")
+            for name in path[2]:
+                value = ("member", value, name, (), None)
+            return None, value
+    return None, None
+
+
 def _may_call_itself(body: str, call: str) -> bool:
     """Whether *call* stands in *body* on its own or behind ``self.``: most do not, and
     are not looked through."""
@@ -583,10 +629,17 @@ def _calls_alike(node: Any, name: str) -> tuple[str, ...]:
         at = pending.pop()
         pending += at.children
         if at.type == "call_expression" and text(at.children[0]) in (name, f"self.{name}"):
-            listed = child(child(at, "call_suffix"), "value_arguments")
-            parts = [c for c in listed.children if c.type == "value_argument"] if listed is not None else []
+            suffix = child(at, "call_suffix")
+            listed = child(suffix, "value_arguments")
+            parts = (
+                [c for c in listed.children if c.type == "value_argument"]
+                if listed is not None
+                else []
+            )
             written = (child(part, "value_argument_label") for part in parts)
-            marks[TWICE + labels_of(simple(w) if w is not None else None for w in written)] = None
+            labels = labels_of(simple(w) if w is not None else None for w in written)
+            closures = sum(c.type == "lambda_literal" for c in suffix.children)
+            marks[TWICE + labels + BEHIND * closures] = None
     return tuple(marks)
 
 
@@ -693,7 +746,24 @@ def _sites_out(expr: Any) -> Any:
         return ("member", _sites_out(expr[1]), *expr[2:4], None)
     if expr and expr[0] == "type" and len(expr) == 3:
         return expr[:2]
+    if expr and expr[0] == "named":
+        return ("named", _sites_out(expr[1]), None)
     return tuple(map(_sites_out, expr))
 
 
-__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "LOCAL", "SELF", "VARIADIC", "labels_of", "library_type", "lower_swift"]
+__all__ = [
+    "ASYNC",
+    "AUTOCLOSURE",
+    "EQUAL",
+    "FILE",
+    "INIT",
+    "INOUT",
+    "LEFT_OUT",
+    "LOCAL",
+    "SELF",
+    "TWICE",
+    "VARIADIC",
+    "labels_of",
+    "library_type",
+    "lower_swift",
+]
