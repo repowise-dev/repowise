@@ -31,7 +31,7 @@ _PROGRESS_RE = re.compile(
 )
 
 # Warnings are kept (deduped); is_error_line covers errors.
-_WARNING_RE = re.compile(r"(?i)\bwarn(ing)?\b")
+_WARNING_RE = re.compile(r"(?i)\bwarn(ing)?\b|^w: \S")  # kotlinc prints "w: file:..."
 
 # Asset/route table rows (bundler output): sizes, tree glyphs, pipes.
 _TABLE_RE = re.compile(r"(│|├|└|┌|\|\s*$|(?<!\d)\d+(\.\d+)?\s*(B|kB|KB|MB|kb)\b)")
