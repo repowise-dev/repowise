@@ -108,9 +108,10 @@ _ESLINT_DIRECTIVE_RE = re.compile(
 )
 
 
-def _is_on_event(name: str | None) -> bool:
-    """``onclick`` / ``onClick``."""
-    return name is not None and name[:2] == "on" and name[2:].lower() in _USER_EVENTS
+def _is_on_event(node: Node | None) -> bool:
+    """*node* names ``onclick`` / ``onClick``."""
+    name = node_text(node) or ""
+    return name[:2] == "on" and name[2:].lower() in _USER_EVENTS
 
 
 def _directive_rules(tail: bytes) -> set[str]:
@@ -692,21 +693,20 @@ class TsJsPerfDialect(TsJsMarkerHooks, IterableSources):
         if parent.type == "assignment_expression":
             left = parent.child_by_field_name("left")
             prop = left.child_by_field_name("property") if left is not None else None
-            return parent.child_by_field_name("right") == closure and _is_on_event(node_text(prop))
-        if parent.type == "jsx_expression" and parent.parent is not None:
+            return parent.child_by_field_name("right") == closure and _is_on_event(prop)
+        if parent.type == "jsx_expression":
             attribute = parent.parent
-            return attribute.type == "jsx_attribute" and _is_on_event(
-                node_text(first_named_child(attribute))
-            )
-        if parent.type != "arguments" or parent.parent.type != "call_expression":
+            return attribute.type == "jsx_attribute" and _is_on_event(first_named_child(attribute))
+        return parent.type == "arguments" and self._listens_for_event(parent)
+
+    def _listens_for_event(self, arguments: Node) -> bool:
+        """``addEventListener("click", ...)`` / ``.on("click.menu", ...)``."""
+        if self.callee_method_name(arguments.parent) not in ("addEventListener", "on"):
             return False
-        event = first_named_child(parent)
-        return (
-            self.callee_method_name(parent.parent) in ("addEventListener", "on")
-            and event is not None
-            and event.type == "string"
-            and (node_text(event) or "")[1:-1].split(".")[0] in _USER_EVENTS
-        )
+        event = first_named_child(arguments)
+        if event is None or event.type != "string":
+            return False
+        return (node_text(event) or "")[1:-1].split(".")[0] in _USER_EVENTS
 
     def is_awaited(self, node: Node) -> bool:
         # ``await limit(() => fetch(x))`` awaits what the closure's expression body returns.

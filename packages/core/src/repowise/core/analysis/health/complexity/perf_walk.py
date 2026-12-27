@@ -943,10 +943,12 @@ class _PerfWalk:
         func, start = self._scope_owner(node, t, cur, extra_unit=extra_unit)
         if body_scope or not entering_fn:
             return cur._replace(in_async=next_async, func=func, start=start)
-        on_event = (cur.on_event and start == cur.start) or (
-            self.do_on_event and dialect.runs_on_event(node)
-        )
+        on_event = self.do_on_event and self._runs_on_event(node, start, cur)
         return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0, on_event=on_event)
+
+    def _runs_on_event(self, node: Node, start: int, cur: _Frame) -> bool:
+        """*node* is an event handler, or a closure inside one of the same function."""
+        return (cur.on_event and start == cur.start) or self.dialect.runs_on_event(node)
 
     def _scope_owner(
         self, node: Node, t: str, cur: _Frame, *, extra_unit: bool = False
@@ -1020,11 +1022,6 @@ class _PerfWalk:
             has_db_import=self.has_db_import,
         )
         if kind is None:
-            if self.do_on_event and call.method:
-                made = self.event_calls if nxt.on_event else self.direct_calls
-                made.setdefault(nxt.start, set()).add((call.method, call.line))
-                if nxt.on_event:
-                    self._acc(nxt.start, nxt.func)
             self._on_helper_call(call, cur, nxt)
         else:
             chain = self._sink_chain(call)
@@ -1159,6 +1156,8 @@ class _PerfWalk:
 
     def _on_helper_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         """A non-sink call: a loop marker, or a reachability entry in a loop or under a lock."""
+        if self.do_on_event:
+            self._note_event_call(call, nxt)
         if cur.loop_depth >= 1:
             self._on_loop_helper_call(call, cur, nxt)
         elif cur.comp_line > 0 and call.method:
@@ -1167,6 +1166,13 @@ class _PerfWalk:
             lock_targets = self._acc(nxt.start, nxt.func)[1]
             if call.method not in lock_targets:
                 lock_targets[call.method] = call.line
+
+    def _note_event_call(self, call: _Call, nxt: _Frame) -> None:
+        """Whether an event handler makes *call*, or its function does."""
+        made = self.event_calls if nxt.on_event else self.direct_calls
+        made.setdefault(nxt.start, set()).add((call.method, call.line))
+        if nxt.on_event:
+            self._acc(nxt.start, nxt.func)
 
     def _on_loop_helper_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         marker = self._loop_call_marker(call, nxt)
