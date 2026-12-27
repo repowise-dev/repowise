@@ -708,6 +708,16 @@ def test_the_fan_out_leaves_out_pages_when_a_repo_has_symbols(monkeypatch, tmp_p
     assert (out["mode"], out["note"]) == ("symbol", "other symbols")
 
 
+def test_the_fan_out_keeps_an_ordinary_concept_reply_beside_symbols(monkeypatch, tmp_path, capsys):
+    """``class Article`` is a symbol search only where ``Article`` is indexed. Elsewhere it
+    is an ordinary concept search, which names no mode, and its pages stay in."""
+    symbols, _, _ = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": symbols, "b": {"results": [_hit("b.py", 9.0)]}}, fmt="json")
+
+    rows = json.loads(capsys.readouterr().out)["results"]
+    assert {r["repo"] for r in rows} == {"a", "b"}
+
+
 def test_the_fan_out_shows_pages_when_no_repo_has_symbols(monkeypatch, tmp_path, capsys):
     _, pages, nothing = _word_replies()
     _fan(monkeypatch, tmp_path, {"a": nothing, "b": pages}, fmt="json")
