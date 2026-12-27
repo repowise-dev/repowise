@@ -410,7 +410,7 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
     assert line == (
         "Judged for Rust: unreachable files, unused exports, zombie packages. "
         "Not judged: methods, fields, constants, type aliases, "
-        "items in files declared with `mod` and symbols in entry-point files; "
+        "items in files declared with `mod` and exports of entry-point files; "
         "other private symbols unless --include-internals (never Rust)."
     )
     # A surface that never lists private symbols offers no switch for them.
@@ -424,7 +424,7 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
     assert mixed is not None
     assert mixed.endswith(
         "Not judged: methods, fields, constants (Python), type aliases (TypeScript) "
-        "and symbols in entry-point files."
+        "and exports of entry-point files."
     )
     assert "private" not in mixed
     # C# methods have a pass of their own.
@@ -438,6 +438,7 @@ def test_coverage_line_names_type_aliases_where_the_parser_reads_them() -> None:
     from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
 
     read = {k for k, c in LANGUAGE_CONFIGS.items() if "type_alias" in c.symbol_node_types.values()}
+    read.add("pascal")  # Its aliases are told apart after the node type.
     assert read & serving._IMPORTED_CODE_LANGUAGES == serving._TYPE_ALIAS_LANGUAGES
     java = serving.coverage_line({"java": 2}, private_listed=True, private_opt_in=None)
     assert java is not None

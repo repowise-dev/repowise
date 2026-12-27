@@ -244,7 +244,7 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
 
 #: The judged languages whose parser reads ``type X = ...``, an alias no pass judges.
 _TYPE_ALIAS_LANGUAGES: frozenset[str] = frozenset(
-    {"typescript", "arkts", "go", "rust", "cpp", "kotlin", "dart", "fsharp", "luau"}
+    {"typescript", "arkts", "go", "rust", "cpp", "kotlin", "dart", "fsharp", "luau", "pascal"}
 )
 
 #: What the export pass skips in one language because a loader stands for a use
@@ -330,7 +330,7 @@ def _unjudged_members(judged: list[str]) -> list[str]:
     for lang, what in _UNJUDGED_FILES.items():
         groups += _group(what, [x for x in judged if x == lang], judged)
     # The export pass skips a file the graph reads as an entry point.
-    return [*groups, "symbols in entry-point files"]
+    return [*groups, "exports of entry-point files"]
 
 
 def _group(word: str, langs: list[str], judged: list[str]) -> list[str]:

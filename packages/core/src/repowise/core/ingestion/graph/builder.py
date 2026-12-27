@@ -41,7 +41,7 @@ from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.go_workspace import cached_go_index, go_package_files
 from ..resolvers.jvm_workspace import _INDEX_KEY as JVM_INDEX_KEY
 from ..resolvers.ruby_rails import get_or_build_rails_index
-from ..resolvers.typescript import detect_platform_files
+from ..resolvers.typescript import detect_platform_files, resolve_template_path
 from ..symbol_identity import (
     MODULE_SYMBOL_NAME,
     module_symbol_id,
@@ -66,15 +66,6 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
         imp.resolved_file = None
         for binding in imp.bindings:
             binding.source_file = None
-
-
-def _weak_hint(imp: Import) -> str | None:
-    """The hint for an import that proves no use of its target, until a real one shares the edge."""
-    if imp.is_module_declaration:
-        return MODULE_DECLARATION_HINT
-    if isinstance(imp, GlobImport) and imp.computed:
-        return TEMPLATE_PATH_HINT
-    return None
 
 
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
@@ -714,6 +705,33 @@ class GraphBuilder(
                 seconds={k: round(v, 2) for k, v in lang_import_time.items()},
             )
 
+    def _resolve_template_paths(self, ctx: ResolverContext, scope: frozenset[str] | None) -> None:
+        """Link a file to each file a template path of its ``import()`` may load.
+
+        A pair another edge joins keeps that edge and what it says of the load;
+        only the wildcard is added, which keeps the target's exports live.
+        """
+        for path, parsed in self._scoped_items(scope):
+            computed = [i for i in parsed.imports if isinstance(i, GlobImport) and i.computed]
+            for imp in computed:
+                targets = resolve_contained(
+                    self.resolve_failures, "template_paths", path, resolve_template_path, imp, path, ctx
+                )
+                for target in targets or ():
+                    edge = self._graph.get_edge_data(path, target)
+                    if edge is not None:
+                        names = edge.get("imported_names") or []
+                        edge["imported_names"] = list(dict.fromkeys([*names, *imp.imported_names]))
+                        continue
+                    self._graph.add_edge(
+                        path,
+                        target,
+                        edge_type="imports",
+                        imported_names=list(imp.imported_names),
+                        type_only=False,
+                        hint_source=TEMPLATE_PATH_HINT,
+                    )
+
     def _workspace_cpp_index(self, ctx: ResolverContext) -> Any | None:
         """The C/C++ workspace index import resolution used."""
         return getattr(ctx, CPP_INDEX_KEY, None)
@@ -809,7 +827,7 @@ class GraphBuilder(
             # the same import was stored differently on every run.
             merged = list(dict.fromkeys(existing + imp.imported_names))
             self._graph[path][target]["imported_names"] = merged
-            if _weak_hint(imp) is None:
+            if not imp.is_module_declaration:
                 withdraw_weak_hint(self._graph[path][target])
             _merge_load_kind(self._graph[path][target], imp)
             return
@@ -835,8 +853,8 @@ class GraphBuilder(
             and PurePosixPath(target).parent.as_posix() == own_dir
         ):
             edge_attrs["hint_source"] = SAME_PACKAGE_HINT
-        elif (hint := _weak_hint(imp)) is not None:
-            edge_attrs["hint_source"] = hint
+        elif imp.is_module_declaration:
+            edge_attrs["hint_source"] = MODULE_DECLARATION_HINT
         self._graph.add_edge(path, target, **edge_attrs)
 
     def _resolve_type_ref_edges(

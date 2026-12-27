@@ -471,7 +471,7 @@ The code decides. Read the named modules when a list here disagrees.
   `import:` option names the one export used. A template path
   (``import(`./langs/${code}.ts`)``) gets one too: each `${}` stands for one
   path segment or part of one, and a path with no written folder
-  (``import(`${name}`)``) matches nothing. Its edges carry the `template_path`
+  (``import(`${name}`)``) matches nothing. A `require` with one is not read. Its edges carry the `template_path`
   hint, so they keep files reachable but close no import cycle and add no
   dependents to code health. `new URL('./x',
   import.meta.url)` gets an edge to the file beside the caller.

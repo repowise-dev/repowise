@@ -113,9 +113,10 @@ COHESION_HINTS: frozenset[str] = frozenset(
 #: ``hint_source`` values on an edge that records no use of its target: the
 #: synthetic reverse of a header pair, fragments of one partial type, a name
 #: seen only in a comment, a name the source declares itself, a parent module
-#: declaring its child, and a computed path that may load it. The text-scan hints (JVM ``same_package``,
-#: ``same_namespace``, ``global_using``, ``same_module``) are left out: there the
-#: hinted edge is the only record of a real use.
+#: declaring its child, and a computed path that may load it. The text-scan
+#: hints (JVM ``same_package``, ``same_namespace``, ``global_using``,
+#: ``same_module``) are left out: there the hinted edge is the only record of a
+#: real use.
 NON_USE_HINTS: frozenset[str] = frozenset(
     {
         "header_source_pair",
@@ -160,9 +161,7 @@ def is_written_import(edge_type: str | None, hint: str | None) -> bool:
 
 
 #: Hints that hold only until a real reference shares the edge.
-_WEAK_HINTS: frozenset[str] = frozenset(
-    {MODULE_DECLARATION_HINT, INFERRED_NAME_HINT, TEMPLATE_PATH_HINT}
-)
+_WEAK_HINTS: frozenset[str] = frozenset({MODULE_DECLARATION_HINT, INFERRED_NAME_HINT})
 
 
 def withdraw_weak_hint(data: dict[str, Any]) -> None:

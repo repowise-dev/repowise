@@ -18,6 +18,8 @@ from .ts_workspace import _vitest_glob_to_regex, resolve_via_workspaces
 if TYPE_CHECKING:
     from tree_sitter import Node
 
+    from ..models import GlobImport
+
 # Metro (React Native) platform extensions, in sorted order so the candidates
 # generated from them are deterministic.
 PLATFORM_SEGMENTS: tuple[str, ...] = ("android", "ios", "native", "web")
@@ -233,16 +235,21 @@ def resolve_ts_js_glob(
     return tuple(sorted(matched))
 
 
-def template_path_globs(pattern: str) -> tuple[str, ...]:
-    """The globs a template path stands for, spelled the ways an import may spell a file:
-    as written, without its extension, and with the one the compiler emits."""
+def resolve_template_path(
+    imp: GlobImport, importer_path: str, ctx: ResolverContext
+) -> tuple[str, ...]:
+    """Every indexed file a template path may load, sorted.
+
+    The path is read each way an import may spell a file: as written, without
+    its extension, and with the one the compiler emits.
+    """
     exts = "{" + ",".join(_MODULE_EXTS + _SFC_EXTS) + "}"
-    return (
-        pattern,
-        f"{pattern}{exts}",
-        f"{pattern}/index{exts}",
-        *source_names_of_written(pattern),
-    )
+    globs: list[str] = []
+    for pattern in imp.glob_patterns:
+        globs += (pattern, f"{pattern}/index{exts}", *source_names_of_written(pattern))
+        if not pattern.endswith("*"):
+            globs.append(f"{pattern}{exts}")
+    return resolve_ts_js_glob(tuple(globs), importer_path, ctx)
 
 
 def _glob_files(
@@ -437,6 +444,10 @@ def _alias_glob_files(pattern: str, importer_path: str, ctx: ResolverContext) ->
     # one candidate split; with ``**`` every split is tried.
     fixed = None if "**" in tail else tail.count("/") + 1
     hits: set[str] = set()
+    # Folders the static directory does not name, by extension, as a package's
+    # ``exports`` can open one kind of file. A file that resolves nowhere rules
+    # out its like in the folder; one that resolves to a namesake does not.
+    unnamed: set[tuple[str, str]] = set()
     for path in ctx.path_set:
         parts = path.split("/")
         starts = range(1, len(parts)) if fixed is None else (len(parts) - fixed,)
@@ -444,9 +455,13 @@ def _alias_glob_files(pattern: str, importer_path: str, ctx: ResolverContext) ->
             if start < 1:
                 continue
             rest = "/".join(parts[start:])
-            if tail_regex.match(rest) and (
-                _resolve_in_repo(f"{static}/{rest}", importer_path, ctx) == path
-            ):
+            kind = ("/".join(parts[:start]), posixpath.splitext(rest)[1])
+            if kind in unnamed or not tail_regex.match(rest):
+                continue
+            found = _resolve_in_repo(f"{static}/{rest}", importer_path, ctx)
+            if found == path:
                 hits.add(path)
                 break
+            if found is None:
+                unnamed.add(kind)
     return hits

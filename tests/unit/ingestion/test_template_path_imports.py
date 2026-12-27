@@ -34,6 +34,7 @@ _ONE_LEVEL = {_SERIF, _MONO}
 @pytest.mark.parametrize(
     ("argument", "loaded"),
     [
+        ("`@/fonts/${name}`", {"src/fonts/index/index.ts"}),
         ("`../src/fonts/${name}/glyphs.ts`", _ONE_LEVEL),
         ("`../src/fonts/${name}/glyphs`", _ONE_LEVEL),
         ("`../src/fonts/${name}/glyphs.js`", _ONE_LEVEL),
@@ -88,8 +89,35 @@ def test_a_template_path_adds_no_dependent_and_no_cycle(tmp_path: Path) -> None:
     assert not file_dependency_neighbors(graph, "src/langs/en.ts", incoming=True, uses_only=True)
 
 
+def test_a_template_path_does_not_change_what_an_import_says(tmp_path: Path) -> None:
+    # A type import of the same file never runs, so the pair is still no cycle.
+    main = (
+        "import type { Hi } from './langs/en';\n"
+        "export const say: Hi = 1;\n"
+        "export const all = await import(`./langs/${say}.ts`);\n"
+    )
+    lang = "import { say } from '../main';\nexport type Hi = number;\nexport const hi = say;\n"
+    graph, report = _build(tmp_path, {"src/main.ts": main, "src/langs/en.ts": lang})
+    edge = graph["src/main.ts"]["src/langs/en.ts"]
+    assert edge["type_only"] and "hint_source" not in edge
+    assert set(edge["imported_names"]) == {"Hi", "*"}
+    assert file_cycles(graph) == []
+    assert not [f for f in report.findings if f.symbol_name == "hi"]
+
+
+def test_a_template_path_binds_no_name(tmp_path: Path) -> None:
+    files = {
+        "src/main.ts": "export const l = import(`./l/${x}.ts`);\nexport class Main extends Base {}\n",
+        "src/l/de.ts": "export class Base {}\n",
+        "src/other.ts": "export class Base {}\n",
+    }
+    graph, _ = _build(tmp_path, files)
+    assert graph.has_edge("src/main.ts", "src/l/de.ts")
+    assert not any(d["edge_type"] == "extends" for _, _, d in graph.edges(data=True))
+
+
 @pytest.mark.parametrize("template_first", [True, False])
-def test_an_import_of_the_same_file_is_a_dependency_again(
+def test_an_import_of_the_same_file_stays_a_dependency(
     template_first: bool, tmp_path: Path
 ) -> None:
     lines = ["const a = import(`./langs/${x}.ts`);\n", "import { hi } from './langs/en';\n"]

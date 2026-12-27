@@ -220,7 +220,7 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   [C# methods](#c-methods).
   Outside TypeScript and JavaScript the same holds for public constants.
 - Type aliases (TypeScript `export type X = ...`), Java, Kotlin and Scala
-  interfaces, the symbols of an entry-point file, and Rust items in a file
+  interfaces, the exports of an entry-point file, and Rust items in a file
   another file declares with `mod` are not judged either.
 - `get_dead_code` says what is not judged in `coverage`, and
   `repowise dead-code`, the assessment report and the REST summary give the
