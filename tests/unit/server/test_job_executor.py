@@ -407,9 +407,6 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
         git_meta_map={},
     )
 
-    # Stub git HEAD lookup to a sha != base so regen proceeds.
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
-
     # Detector reports one changed/affected file so generation runs.
     detector = MagicMock()
     detector.get_changed_files.return_value = [object()]
@@ -420,7 +417,6 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
     generator.generate_all = AsyncMock(return_value=[])
 
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch(
             "repowise.core.ingestion.ChangeDetector",
             return_value=detector,
@@ -441,8 +437,10 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            head="head-sha",
         )
 
+    detector.get_changed_files.assert_called_once_with("base-sha", "head-sha")
     generator.generate_all.assert_awaited_once()
     assert generator.generate_all.await_args.kwargs["repo_path"] == Path(repo_path)
     # The stored file still holds the graph of the run before.
@@ -469,6 +467,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
             llm_client=object(),
             job_config={"before": "base-sha"},
             progress=None,
+            head="head-sha",
             session_factory=session_factory,
             repo_id="repo-id",
         )
@@ -480,6 +479,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
         result,
         {"before": "base-sha"},
         stale_pages,
+        "head-sha",
     )
 
 
@@ -509,8 +509,6 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
         git_meta_map={},
     )
 
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
-
     detector = MagicMock()
     detector.get_changed_files.return_value = [object()]
     detector.get_affected_pages.return_value = SimpleNamespace(regenerate=["foo.py"])
@@ -521,7 +519,6 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
 
     # GenerationConfig is left unpatched so we inspect the real one.
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -538,6 +535,7 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            head="head-sha",
         )
 
     # PageGenerator(llm_client, assembler, generation_config, ...)
@@ -587,7 +585,6 @@ async def test_incremental_page_regen_renders_a_missing_infra_page(tmp_path):
     page_generator_cls = MagicMock(return_value=generator)
 
     with (
-        patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="head-sha\n")),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -599,7 +596,12 @@ async def test_incremental_page_regen_renders_a_missing_infra_page(tmp_path):
         patch("repowise.core.repo_config.load_repo_config", return_value={}),
     ):
         await _incremental_page_regen(
-            Path(repo_path), result, llm_client=object(), job_config={}, progress=None
+            Path(repo_path),
+            result,
+            llm_client=object(),
+            job_config={},
+            progress=None,
+            head="head-sha",
         )
 
     file_pass, structure_pass = generator.generate_all.await_args_list
@@ -1093,7 +1095,7 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
     with (
         patch("repowise.server.job_executor.run_pipeline", side_effect=pipeline),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
@@ -1279,7 +1281,7 @@ async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_f
     with (
         patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)

@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from repowise.server.job_state import _load_state, _read_head_sha
+from repowise.server.job_state import _load_state
 
 logger = structlog.get_logger(__name__)
 
@@ -21,6 +21,7 @@ async def _incremental_page_regen(
     progress: Any | None,
     repo_wiki_style: str = "comprehensive",
     *,
+    head: str | None,
     vector_store: Any | None = None,
     prior_pages: dict[str, Any] | None = None,
     session_factory: Any | None = None,
@@ -30,7 +31,8 @@ async def _incremental_page_regen(
 
     Uses the graph from the just-completed pipeline run + git diff to detect
     which pages need updating.  Returns a list of GeneratedPage objects (may
-    be empty if nothing changed or no base ref is available).
+    be empty if nothing changed or no base ref is available). *head* is the
+    commit the pipeline read, so the pages cover the commit the job records.
     """
     try:
         stale_pages = await _stale_page_ages(session_factory, repo_id)
@@ -41,6 +43,7 @@ async def _incremental_page_regen(
             result,
             job_config,
             stale_pages,
+            head,
         )
         if plan is None:
             return []
@@ -219,6 +222,7 @@ def _plan_incremental_page_regen(
     result: Any,
     job_config: dict,
     stale_pages: dict[str, float],
+    head: str | None,
 ) -> tuple[list[Any], dict[str, Any], int, int, int] | None:
     """Build an incremental regeneration plan without blocking the event loop.
 
@@ -231,7 +235,6 @@ def _plan_incremental_page_regen(
         logger.info("incremental_page_regen_skipped", reason="no_base_ref")
         return None
 
-    head = _read_head_sha(repo_path)
     if not head:
         return None
     if head == base_ref:
