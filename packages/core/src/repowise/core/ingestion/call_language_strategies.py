@@ -1067,10 +1067,18 @@ class LanguageStrategiesMixin:
         if self._language_of(file_path) != "cpp":
             return self._function_body(hit)
         linked, _ = self._at_linked_body(file_path, hit)
-        found = self._redirect_to_definition(linked) if linked is not None else None
+        # Two programs have a body each: the declaration is what both would call.
+        found = self._redirect_to_definition(linked) if linked is not None else hit
         if found is None or self._c_left_to_an_include(file_path, found.callee_id):
             return None
         return found
+
+    def _left_to_a_build(self, file_path: str, hits: tuple[ResolvedCall, ...]) -> Undecided | None:
+        """The bodies behind the one C++ declaration in *hits*, where only a build says which."""
+        if len(hits) != 1 or self._language_of(file_path) != "cpp":
+            return None
+        bodies = self._competing_definitions(file_path, hits[0].callee_id)
+        return Undecided("unresolved", bodies) if len(bodies) > 1 else None
 
     def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
         """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.
@@ -1080,7 +1088,7 @@ class LanguageStrategiesMixin:
         A test's stand-in is linked with that test alone, so other code never
         means it, which may leave one body.
         """
-        tested = self._is_test_code(file_path)
+        tested = not self._is_shipped_cpp(file_path)
         known = self._c_prototype_bodies.get((callee_id, tested))
         if known is not None:
             return known
@@ -1088,7 +1096,7 @@ class LanguageStrategiesMixin:
         if len(bodies) < 2:
             bodies = set()
         elif not tested:
-            shipped = {b for b in bodies if not self._is_test_code(self._symbol_paths_by_id[b])}
+            shipped = {b for b in bodies if not self._built_apart(file_path, self._symbol_paths_by_id[b])}
             bodies = shipped or bodies
         found = self._c_prototype_bodies[callee_id, tested] = tuple(sorted(bodies))
         return found

@@ -117,11 +117,15 @@ class Names:
     def __init__(
         self, index: Index, reach: Callable[[str], frozenset[str]],
         linked: Callable[[str], str | None], flag: Callable[[str], bool | None],
+        apart: Callable[[str, str], bool], together: Callable[[str, str], bool],
     ) -> None:  # fmt: skip
         self.index = index
         self._reached = reach
         #: Whether every known build defines a name from outside, None where none says so.
         self._flag = flag
+        #: Whether the second file is a test, a mock or the like that the first is not built with.
+        self._apart = apart
+        self._joined = together
         #: The body that a declaration in a header is paired with, by its symbol.
         self.linked = linked
         #: What evaluates an expression outside any body (``decltype``, ``auto x = ..``).
@@ -134,6 +138,16 @@ class Names:
 
     def sees(self, path: str, other: str) -> bool:
         return other == path or other.startswith(LIBRARY) or other in self._reach(path)
+
+    def strange(self, path: str, member: MemberInfo) -> bool:
+        """Whether *member* is of a test or a mock that the shipped file *path* does not include."""
+        other = member.place.path
+        return self._apart(path, other) and not self._together(path, other)
+
+    def _together(self, path: str, other: str) -> bool:
+        """Whether *path*, or a file that includes it, includes *other*."""
+        self.index.log.ask(("with", path))
+        return self._joined(path, other)
 
     # -- Namespaces --------------------------------------------------------------
 
@@ -371,7 +385,7 @@ class Names:
                 m
                 for info in self._spaced(name).get(space, ())
                 for m in self.index.own(info, name)
-                if m.decl.kind == "function" and "static" not in m.decl.mods
+                if m.decl.kind == "function" and "static" not in m.decl.mods and not self.strange(at.path, m)
             ]
             files = {m.place.path for m in held}
             if len(files) == 1 and self._shares_header(files.pop(), at.path):
@@ -381,13 +395,17 @@ class Names:
     def _by_includer(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
         """The macro or function *name* of the one file that has it and includes *at*, as the
         user of a table of macro calls does. A header counts on what is included before it:
-        there it may also be the one header beside it that has the name."""
+        there it may also be the header beside it, where a file includes both."""
         held = [m for s in spaces for i in self._spaced(name).get(s, ()) for m in self.index.own(i, name)]
-        held = [m for m in held if m.decl.kind in ("macro", "function")]
+        held = [m for m in held if m.decl.kind in ("macro", "function") and not self.strange(at.path, m)]
         found = [m for m in held if self.sees(m.place.path, at.path)]
         if not found and _is_header(at.path) and len({m.place.path for m in held}) == 1:
             beside = PurePosixPath(at.path).parent
-            found = [m for m in held if _is_header(m.place.path) and PurePosixPath(m.place.path).parent == beside]
+            found = [
+                m for m in held if _is_header(m.place.path) and PurePosixPath(m.place.path).parent == beside
+            ]
+        # That a file uses a type of another is no include.
+        found = [m for m in found if self._together(at.path, m.place.path)]
         return tuple(Hit(m, {}, 0) for m in found) if len({m.place.path for m in found}) == 1 else ()
 
     def _shares_header(self, source: str, path: str) -> bool:
@@ -429,6 +447,7 @@ class Names:
         """The one type *name* that *spaces* hold in any file."""
         infos = [i for space in spaces for i in self._spaced(name).get(space, ())]
         held = [m for i in infos for m in self.index.own(i, name) if m.decl.kind in ("type", "alias")]
+        held = [m for m in held if not self.strange(at.path, m)]
         if len(held) > 1 and at.owner is not None:
             # Two programs have one each: the one that the bodies of the class around see.
             users = {i.fragments[0].path for i in self.index.impls(at.owner.name)}
@@ -969,11 +988,15 @@ class Names:
 
     # -- Bodies ------------------------------------------------------------------------------
 
-    def body(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
-        """The definitions of a function that *member* only declares, itself where it is one."""
+    def body(self, member: MemberInfo, path: str) -> tuple[MemberInfo, ...]:
+        """The definitions of a function that *member* only declares, itself where it is one,
+        for a call in the file *path*. A mock stands in for the body in its own program only."""
         if "declared" not in member.decl.mods:
             return (member,)
-        return self.index.answer(("body", member.id), lambda: self._bodies(member), ())
+        bodies = self.index.answer(("body", member.id), lambda: self._bodies(member), ())
+        if self._apart(path, member.place.path):
+            return bodies
+        return tuple(m for m in bodies if not self._apart(path, m.place.path))
 
     def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
         owner = member.owner

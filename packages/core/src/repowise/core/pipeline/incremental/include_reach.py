@@ -40,6 +40,8 @@ classes that can be followed differently is refused, as for the file itself.
 The type engine of C++ also reads the reach of a file that declares what a call
 goes through, wherever it is. It logs that (``("reach", path)``), and the files
 whose answers rest on a reach that moved are named in :attr:`ReachVerdict.widen`.
+Where it asked what is included together with a file (``("with", path)``), any includer
+of that file whose reach moved counts.
 
 Every other reader (receiver typing, alias chains and free-function rivals
 from the caller, the import-merged name views) is keyed by the file being
@@ -58,7 +60,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
-from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
+from repowise.core.ingestion.type_engine.stored_reads import Rows, readers, unpack_rows
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -368,6 +370,25 @@ def _sharing_headers(
     }
 
 
+def _included_anew(rows: Rows, before: _Scan, after: _Scan) -> set[str]:
+    """The files that an answer asked the includers of, and that a file whose includes moved
+    leads to."""
+    asked = {key[1] for row in rows.values() for key in row if key[0] == "with"}
+    if not asked:
+        return set()
+    direct = {
+        source
+        for source in before.reach.keys() | after.reach.keys()
+        if before.reach.get(source, set()) != after.reach.get(source, set())
+    }
+    found: set[str] = set()
+    for scan in (before, after):
+        includers = _reversed(scan.reach)
+        units = direct.union(*(_reach(path, includers) for path in direct))
+        found |= units.union(*(_reach(path, scan.reach) for path in units))
+    return asked & found
+
+
 def include_reach_verdict(
     graph: Any,
     seed: Mapping[str, Any],
@@ -407,7 +428,9 @@ def include_reach_verdict(
     if verdict.refusal is not None:
         return verdict
     moved |= verdict.moved
-    if moved and engine_reads:
+    if engine_reads:
         rows = unpack_rows(engine_reads)
-        widen |= readers(rows, {("reach", path) for path in moved}) & parsed_files.keys()
+        asked = {("reach", path) for path in moved}
+        asked |= {("with", path) for path in _included_anew(rows, before, after)}
+        widen |= readers(rows, asked) & parsed_files.keys()
     return ReachVerdict(widen=frozenset((widen | verdict.widen) - set(scope)))

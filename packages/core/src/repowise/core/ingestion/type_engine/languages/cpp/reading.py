@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
@@ -728,7 +729,9 @@ class CppReader:
             self._answers[site] = answer
 
     def _undecided(self, left: tuple[MemberInfo, ...]) -> Answer:
-        found = {m.decl.symbol_id for one in left for m in (self._names.body(one) or (one,))}
+        path = self._at.path
+        left = tuple(one for one in left if not self._names.strange(path, one))
+        found = {m.decl.symbol_id for one in left for m in (self._names.body(one, path) or (one,))}
         if len(found) == 1 and None not in found:
             return Answer(tuple(s for s in found if s))
         return Answer(unknown="overload", candidates=tuple(sorted(s for s in found if s)), closed=True)
@@ -737,7 +740,9 @@ class CppReader:
         """The answer of a call that runs *member*."""
         if member.library:
             return OUTSIDE
-        bodies = self._names.body(member)
+        if self._names.strange(self._at.path, member):
+            return _NOT_FOUND
+        bodies = self._names.body(member, self._at.path)
         if len(bodies) > 1:
             here = tuple(b for b in bodies if b.place.path == self._at.path)
             bodies = here if len(here) == 1 else bodies
@@ -747,10 +752,16 @@ class CppReader:
         if symbols:
             # One for each platform or build, say.
             self._index.log.ask(PAIRED)
-            linked = self._names.linked(member.decl.symbol_id) if member.decl.symbol_id else None
-            if linked in symbols and len({b.place.path for b in bodies}) > 1:
-                return Answer((linked,))
-            return Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
+            declared = member.decl.symbol_id
+            linked = self._names.linked(declared) if declared else None
+            left = Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
+            if len({b.place.path for b in bodies}) == 1:
+                return left
+            home = PurePosixPath(member.place.path).stem
+            if any(b.decl.symbol_id == linked and PurePosixPath(b.place.path).stem == home for b in bodies):
+                return Answer((linked,)) if linked else left
+            # Two programs have one each: the declaration is what both would call.
+            return replace(left, symbols=(declared,)) if declared else left
         if member.decl.symbol_id is not None:
             return Answer((member.decl.symbol_id,))
         return _NO_SYMBOL

@@ -1110,6 +1110,8 @@ class CallResolver(
         while target not in visited:
             visited.add(target)
             next_target = self._decl_to_def.get(target)
+            if next_target is not None and self._stands_in(resolved.caller_id, target, next_target):
+                break
             if next_target is None:
                 next_target = self._alias_to_target.get(target)
             if next_target is None:
@@ -1134,6 +1136,16 @@ class CallResolver(
             resolved.confidence,
             resolved.line,
             resolved.origin,
+        )
+
+    def _stands_in(self, caller_id: str, declared: str, body: str) -> bool:
+        """Is *body* a mock of the C or C++ function that shipped *caller_id* calls?"""
+        path = self._symbol_paths_by_id.get(body, "")
+        if self._language_of(path) not in C_LINKAGE_LANGUAGES:
+            return False
+        caller = caller_id.partition("::")[0]
+        return self._built_apart(caller, path) and not self._built_apart(
+            caller, self._symbol_paths_by_id.get(declared, "")
         )
 
     def _function_body(self, resolved: ResolvedCall) -> ResolvedCall | None:
@@ -1277,14 +1289,16 @@ class CallResolver(
             library = False
             if engine is not None:
                 answered = engine.edges(file_path, call)
+                why = engine.undecided(file_path, call)
+                # A callee of an open answer is the declaration of several bodies, and stays.
                 hits = tuple(
                     hit
-                    for hit in (self._engine_callee(file_path, h) for h in answered)
+                    for hit in (h if why else self._engine_callee(file_path, h) for h in answered)
                     # One definition of a shared id may run the other: no recursion.
                     if hit is not None
                     and (hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids)
                 )
-                why = engine.undecided(file_path, call)
+                why = why or self._left_to_a_build(file_path, hits)
                 if answered and not hits:
                     why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:

@@ -32,6 +32,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("import", path, module)``       where that import of the file leads
 ``("imports", path)``              where any import of the file leads
 ``("reach", path)``                the files the includes of that file lead to
+``("with", path)``                 the files that include that one, and what else they lead to
 ``("file", path)``                 whether the repo has that file, or a folder (``a/b/``)
 ``("file", "*/" + tail)``          the files whose path ends so
 ``("loader", member id)``          how a function loads by name what it gives, an answer
@@ -54,7 +55,7 @@ Key = tuple[Any, ...]
 
 #: The kinds of key that are a declaration and no answer.
 _DECLARED = frozenset(
-    ["type", "scope", "impl", "derived", "ns", "project", "export", "exporting", "member", "names", "declaring", "callable", "ext", "import", "imports", "reach", "file"]
+    ["type", "scope", "impl", "derived", "ns", "project", "export", "exporting", "member", "names", "declaring", "callable", "ext", "import", "imports", "reach", "with", "file"]
 )
 
 #: A file's path, or the key of a cached answer.

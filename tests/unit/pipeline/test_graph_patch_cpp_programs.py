@@ -1,0 +1,51 @@
+"""A patched C++ graph asks the same about includers, mocks and programs as a fresh one."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.unit._graph_parity import PatchedRepo, parse_in_process
+
+_FILES = {
+    "app.h": "inline void run() { hook(); }\n",
+    "hooks.h": "inline void hook() {}\n",
+    "api.h": "#pragma once\nvoid start();\nclass Job { public: void go(); };\n",
+    "main.cpp": '#include "app.h"\n#include "api.h"\nint main() { start(); Job j; j.go(); }\n',
+    "other.cpp": '#include "app.h"\nvoid other() {}\n',
+    # With this one, no include that all users of a header share moves.
+    "third.cpp": '#include "hooks.h"\nvoid third() {}\n',
+    "tests/mock.cpp": '#include "../api.h"\nvoid start() {}\nvoid Job::go() {}\n',
+    "tests/test_api.cpp": '#include "../api.h"\nvoid checks() { start(); }\n',
+    **{f"fill/n{i}.cpp": f"void fill{i}() {{}}\nvoid use{i}() {{ fill{i}(); }}\n" for i in range(20)},
+}
+_BOTH = '#include "hooks.h"\n#include "app.h"\nvoid other() {}\n'
+_BODY = '#include "api.h"\nvoid start() {}\nvoid Job::go() {}\n'
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PatchedRepo:
+    parse_in_process(monkeypatch)
+    return PatchedRepo(tmp_path, _FILES)
+
+
+@pytest.mark.parametrize("path", ["other.cpp", "new.cpp"])
+def test_a_file_that_includes_two_headers_moves_the_calls_of_one(repo: PatchedRepo, path: str) -> None:
+    for files in ({**_FILES, path: _BOTH}, _FILES):
+        _, wrong, moved = repo.update(files)
+        assert not wrong, "\n".join(wrong)
+        assert "app.h" in moved
+
+
+def test_a_body_beside_a_mock_comes_and_goes(repo: PatchedRepo) -> None:
+    fake = _BODY.replace("api.h", "../api.h")
+    for added in (
+        {"api.cpp": _BODY},
+        {"api.cpp": _BODY, "two/api.cpp": fake},
+        {"two/api.cpp": fake},
+        {"mocks/api.cpp": fake},
+        {},
+    ):
+        _, wrong, _ = repo.update({**_FILES, **added})
+        assert not wrong, "\n".join(wrong)
