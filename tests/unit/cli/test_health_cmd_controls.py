@@ -127,6 +127,7 @@ def test_the_trend_without_an_index_says_so_and_creates_none(tmp_path: Path) -> 
     assert result.exit_code == 1
     assert "has no repowise index" in result.output
     assert "repowise init" in result.output
+    assert "--recompute" not in result.output
     assert not (tmp_path / ".repowise").exists()
 
 

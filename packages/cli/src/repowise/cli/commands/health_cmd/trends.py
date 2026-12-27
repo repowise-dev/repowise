@@ -42,7 +42,7 @@ def _render_trend(repo_path: object, *, fmt: str) -> None:
     from .persist import no_index_error
 
     if not has_db_store(repo_path):
-        raise no_index_error(repo_path)
+        raise no_index_error(repo_path, recomputes=False)
 
     async def _fetch() -> tuple[list[dict], object]:
         url = get_db_url_for_repo(repo_path)

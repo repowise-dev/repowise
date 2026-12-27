@@ -426,8 +426,8 @@ def _query_page_count(repo_path: Path) -> int:
 async def _query_pages(repo_path: Path) -> tuple[dict[str, int], int]:
     """Row counts per page type and total page tokens for *repo_path*.
 
-    Document sections are among them: they serve search and are no wiki pages,
-    so a page total leaves them out (:func:`live_page`).
+    Document sections are among the counts but not the tokens: they serve
+    search and are no wiki pages.
     """
     from repowise.core.persistence import (
         create_engine,
@@ -456,6 +456,10 @@ async def _query_pages(repo_path: Path) -> tuple[dict[str, int], int]:
             # different query. A wiki over the cap disagreed with itself.
             from sqlalchemy import func, select
 
+            from repowise.core.persistence.crud.tombstoned_pages import (
+                SEARCH_ONLY_PAGE_TYPE,
+                TOMBSTONE,
+            )
             from repowise.core.persistence.models import Page
 
             rows = await session.execute(
@@ -467,13 +471,14 @@ async def _query_pages(repo_path: Path) -> tuple[dict[str, int], int]:
                 )
                 .where(
                     Page.repository_id == repo.id,
-                    Page.freshness_status != "tombstone",
+                    Page.freshness_status != TOMBSTONE,
                 )
                 .group_by(Page.page_type)
             )
             for page_type, count, in_tokens, out_tokens in rows.all():
                 counts[page_type] = counts.get(page_type, 0) + count
-                total_tokens += int(in_tokens or 0) + int(out_tokens or 0)
+                if page_type != SEARCH_ONLY_PAGE_TYPE:
+                    total_tokens += int(in_tokens or 0) + int(out_tokens or 0)
     finally:
         await engine.dispose()
     return counts, total_tokens
@@ -1127,6 +1132,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
             page_query_error = exc
     from repowise.core.persistence.crud.tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
+    # Sections alone are still a store that was read: it holds no pages.
+    has_rows = bool(counts)
     section_count = counts.pop(SEARCH_ONLY_PAGE_TYPE, 0)
     git_history_is_stale = _refresh_git_history_coverage(
         scope,
@@ -1169,7 +1176,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                     "provider": state.get("provider"),
                     "model": state.get("model"),
                     # The live rows, as the table shows: only init stamps state's.
-                    "total_tokens": total_db_tokens if counts else state.get("total_tokens", 0),
+                    "total_tokens": total_db_tokens if has_rows else state.get("total_tokens", 0),
                     "storage_bytes": storage_bytes,
                 },
                 "database_found": has_db,
@@ -1212,8 +1219,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     # Totals from the live rows when the query worked. state.json counts
     # tombstoned pages too, and its token total is stamped only by init, so
     # beside the per-type table below it disagreed with it.
-    total_pages = sum(counts.values()) if counts else state.get("total_pages", 0)
-    total_tokens = total_db_tokens if counts else state.get("total_tokens", 0)
+    total_pages = sum(counts.values()) if has_rows else state.get("total_pages", 0)
+    total_tokens = total_db_tokens if has_rows else state.get("total_tokens", 0)
     state_table = Table(title="Sync State")
     state_table.add_column("Key", style="cyan")
     state_table.add_column("Value")

@@ -169,6 +169,32 @@ def test_page_totals_leave_out_document_sections(tmp_path: Path, monkeypatch) ->
     assert data["document_sections"] == 60
 
 
+def test_sections_alone_are_no_pages_whatever_state_recorded(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    (repowise_dir / "wiki.db").write_bytes(b"")
+    (repowise_dir / "state.json").write_text(json.dumps({"total_pages": 60, "total_tokens": 9}))
+
+    async def _pages(_path):
+        return {"document_section": 60}, 0
+
+    monkeypatch.setattr(status_cmd, "_query_pages", _pages)
+    monkeypatch.setattr(status_cmd, "_query_health_line", lambda _path: None)
+    monkeypatch.setattr(status_cmd, "_load_actions", lambda _path: None)
+
+    out = CliRunner().invoke(
+        status_cmd.status_command, [str(tmp_path), "--no-workspace"], terminal_width=200
+    ).output
+    rows = {c[1].strip(): c[2].strip() for line in out.splitlines() if len(c := line.split("│")) > 3}
+    assert rows["Total pages"] == "0"
+    assert rows["Total tokens"] == "0"
+    assert "60 document sections are kept for search and are not pages." in out
+
+
 def test_health_line_leads_performance_with_the_causes_worth_fixing_now(monkeypatch) -> None:
     causes = {"now": 4, "production": 415, "all": 926, "per_10k_loc": 9.03}
     monkeypatch.setattr(
