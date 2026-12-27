@@ -481,6 +481,12 @@ follows it for a receiver that is a package variable or a chain through one
 (`router.RouterGroupApp.System.InitBaseRouter()`), typed hop by hop by
 `languages/go_selector_types.py`.
 
+For Go [templ](https://templ.guide/) components, the parser projects a
+`.templ` file onto Go at the original byte offsets. It follows named component
+calls and Go helpers in expressions and control headers. Markup, script bodies
+and dynamic child components do not establish call targets. The projection
+does not reproduce the generated renderer or its control flow.
+
 Registered today:
 
 | Language | `free` | `member` | `member_fallback` |

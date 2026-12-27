@@ -1077,6 +1077,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
     file read, so threading it through here costs callers nothing and lets
     ``_LOCATORS``-style languages ignore it entirely.
     """
+    if language == "go" and path and path.endswith(".templ"):
+        from .lang_helpers.templ import prepare_templ_source
+
+        return prepare_templ_source(source)
     if language in _LOCATORS:
         if not source:
             return source

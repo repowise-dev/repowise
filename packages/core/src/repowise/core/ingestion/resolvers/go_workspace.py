@@ -231,7 +231,7 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
 
     files_by_dir: dict[str, list[str]] = {}
     for path in ctx.sorted_paths:
-        if not path.endswith(".go"):
+        if not path.endswith((".go", ".templ")):
             continue
         parent = PurePosixPath(path).parent.as_posix()
         if parent == ".":

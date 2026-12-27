@@ -301,7 +301,7 @@ def is_file_reachable(
             return True
 
     packages = rescues.package_files
-    if path.endswith(".go"):
+    if path.endswith((".go", ".templ")):
         return True if packages is None else is_go_file_reachable(path, graph, packages.go)
     if path.endswith(_JVM_SUFFIXES):
         return True if packages is None else is_jvm_file_reachable(path, graph, packages.jvm)
