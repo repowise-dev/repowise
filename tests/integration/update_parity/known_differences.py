@@ -84,10 +84,16 @@ BY_DESIGN = (
                 "backlinks",
                 "layer_role",
                 "related_pages",
-                "sources",
                 "wiki_links",
             ),
-            *_of("wiki_pages[module_page].", "content", "digest", "source_hash", "structural_key"),
+            *_of(
+                "wiki_pages[module_page].",
+                "content",
+                "digest",
+                "freshness_status",
+                "source_hash",
+                "structural_key",
+            ),
             *_of(
                 "wiki_pages[module_page].metadata_json/",
                 "file_paths",
