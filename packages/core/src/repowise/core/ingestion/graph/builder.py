@@ -23,6 +23,7 @@ from ..build_reads import paths_inside, recording_opens
 from ..cohesion import (
     MODULE_DECLARATION_HINT,
     SAME_PACKAGE_HINT,
+    TEMPLATE_PATH_HINT,
     UNIT_FANOUT_LANGUAGES,
     withdraw_weak_hint,
 )
@@ -31,7 +32,7 @@ from ..languages.apex_namespace import spell_apex_names
 from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds, share_names
+from ..models import GlobImport, Import, ParsedFile, combine_load_kinds, share_names
 from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
@@ -65,6 +66,15 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
         imp.resolved_file = None
         for binding in imp.bindings:
             binding.source_file = None
+
+
+def _weak_hint(imp: Import) -> str | None:
+    """The hint for an import that proves no use of its target, until a real one shares the edge."""
+    if imp.is_module_declaration:
+        return MODULE_DECLARATION_HINT
+    if isinstance(imp, GlobImport) and imp.computed:
+        return TEMPLATE_PATH_HINT
+    return None
 
 
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
@@ -799,7 +809,7 @@ class GraphBuilder(
             # the same import was stored differently on every run.
             merged = list(dict.fromkeys(existing + imp.imported_names))
             self._graph[path][target]["imported_names"] = merged
-            if not imp.is_module_declaration:
+            if _weak_hint(imp) is None:
                 withdraw_weak_hint(self._graph[path][target])
             _merge_load_kind(self._graph[path][target], imp)
             return
@@ -825,8 +835,8 @@ class GraphBuilder(
             and PurePosixPath(target).parent.as_posix() == own_dir
         ):
             edge_attrs["hint_source"] = SAME_PACKAGE_HINT
-        elif imp.is_module_declaration:
-            edge_attrs["hint_source"] = MODULE_DECLARATION_HINT
+        elif (hint := _weak_hint(imp)) is not None:
+            edge_attrs["hint_source"] = hint
         self._graph.add_edge(path, target, **edge_attrs)
 
     def _resolve_type_ref_edges(

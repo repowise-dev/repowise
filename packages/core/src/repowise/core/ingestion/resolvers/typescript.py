@@ -27,6 +27,14 @@ _PLATFORM_SUFFIXES: tuple[str, ...] = tuple(
 )
 
 
+_MODULE_EXTS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx")
+_SFC_EXTS: tuple[str, ...] = (".vue", ".svelte", ".astro")
+# What a specifier may leave out, in probe order: the extension (``./Foo`` is
+# ``Foo.vue``), then the directory index.
+_PROBED = (*_MODULE_EXTS, *(f"/index{ext}" for ext in _MODULE_EXTS))
+_PROBED_WITH_SFC = (*_PROBED, *_SFC_EXTS, *(f"/index{ext}" for ext in _SFC_EXTS))
+
+
 def detect_platform_files(paths: Iterable[str]) -> bool:
     """True when any path is a Metro platform file (``Button.ios.tsx``).
 
@@ -81,37 +89,7 @@ def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext
     base_posix = posixpath.normpath(posixpath.join(importer_dir.as_posix(), module_path))
     if base_posix in ctx.path_set:
         return base_posix
-    exts: tuple[str, ...] = (
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".cts",
-        ".js",
-        ".jsx",
-        "/index.ts",
-        "/index.tsx",
-        "/index.mts",
-        "/index.cts",
-        "/index.js",
-        "/index.jsx",
-    )
-    if ctx.has_sfc_files:
-        # Both the bare file (``./Foo`` -> ``Foo.vue``) and the directory
-        # index (``./components/TodoList`` -> ``.../TodoList/index.vue``).
-        # The index forms were missing here while ``/index.ts`` and
-        # ``/index.js`` were present, so a directory-index component
-        # resolved to nothing and read as unreachable — the same gap
-        # ``subpath_imports`` already handles via ``/index.svelte``.
-        exts = (
-            *exts,
-            ".vue",
-            ".svelte",
-            ".astro",
-            "/index.vue",
-            "/index.svelte",
-            "/index.astro",
-        )
-    for ext in exts:
+    for ext in _PROBED_WITH_SFC if ctx.has_sfc_files else _PROBED:
         candidate = base_posix + ext
         if candidate in ctx.path_set:
             return candidate
@@ -253,6 +231,18 @@ def resolve_ts_js_glob(
     matched -= removed
     matched.discard(importer_path)
     return tuple(sorted(matched))
+
+
+def template_path_globs(pattern: str) -> tuple[str, ...]:
+    """The globs a template path stands for, spelled the ways an import may spell a file:
+    as written, without its extension, and with the one the compiler emits."""
+    exts = "{" + ",".join(_MODULE_EXTS + _SFC_EXTS) + "}"
+    return (
+        pattern,
+        f"{pattern}{exts}",
+        f"{pattern}/index{exts}",
+        *source_names_of_written(pattern),
+    )
 
 
 def _glob_files(

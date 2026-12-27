@@ -57,6 +57,11 @@ OWN_TYPE_NAME_HINT = "own_type_name"
 #: ``path.rs`` in a loop. A reference the file does spell out withdraws it.
 INFERRED_NAME_HINT = "inferred_name"
 
+#: Hint stamped on an edge from a template path (``import(`./langs/${code}.ts`)``)
+#: to each file it matches. Any of them may load, so each stays reachable; none
+#: is a proven dependency.
+TEMPLATE_PATH_HINT = "template_path"
+
 #: Languages whose import statement names a *compilation unit* that is exactly a
 #: directory, so a fan-out landing in the importer's own directory landed on its
 #: siblings — and a unit cannot depend on itself.
@@ -100,14 +105,15 @@ COHESION_HINTS: frozenset[str] = frozenset(
         MODULE_DECLARATION_HINT,  # Rust parent module declaring its child
         OWN_TYPE_NAME_HINT,  # JVM / C# name the source file declares itself
         INFERRED_NAME_HINT,  # Rust, C/C++, TS: the target only shares the name
+        TEMPLATE_PATH_HINT,  # TS / JS: one of the files a computed path may load
     }
 )
 
 
 #: ``hint_source`` values on an edge that records no use of its target: the
 #: synthetic reverse of a header pair, fragments of one partial type, a name
-#: seen only in a comment, a name the source declares itself, and a parent
-#: module declaring its child. The text-scan hints (JVM ``same_package``,
+#: seen only in a comment, a name the source declares itself, a parent module
+#: declaring its child, and a computed path that may load it. The text-scan hints (JVM ``same_package``,
 #: ``same_namespace``, ``global_using``, ``same_module``) are left out: there the
 #: hinted edge is the only record of a real use.
 NON_USE_HINTS: frozenset[str] = frozenset(
@@ -117,6 +123,7 @@ NON_USE_HINTS: frozenset[str] = frozenset(
         DOC_COMMENT_HINT,
         OWN_TYPE_NAME_HINT,
         MODULE_DECLARATION_HINT,
+        TEMPLATE_PATH_HINT,
     }
 )
 
@@ -153,7 +160,9 @@ def is_written_import(edge_type: str | None, hint: str | None) -> bool:
 
 
 #: Hints that hold only until a real reference shares the edge.
-_WEAK_HINTS: frozenset[str] = frozenset({MODULE_DECLARATION_HINT, INFERRED_NAME_HINT})
+_WEAK_HINTS: frozenset[str] = frozenset(
+    {MODULE_DECLARATION_HINT, INFERRED_NAME_HINT, TEMPLATE_PATH_HINT}
+)
 
 
 def withdraw_weak_hint(data: dict[str, Any]) -> None:

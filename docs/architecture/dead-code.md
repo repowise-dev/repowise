@@ -468,7 +468,12 @@ The code decides. Read the named modules when a list here disagrees.
   import edge to every indexed file its patterns match (relative patterns,
   `**`, patterns rooted at an alias the repository's imports already use such
   as tsconfig `paths`, Nuxt `~/` or SvelteKit `$lib`, and `!` exclusions). Its
-  `import:` option names the one export used. `new URL('./x',
+  `import:` option names the one export used. A template path
+  (``import(`./langs/${code}.ts`)``) gets one too: each `${}` stands for one
+  path segment or part of one, and a path with no written folder
+  (``import(`${name}`)``) matches nothing. Its edges carry the `template_path`
+  hint, so they keep files reachable but close no import cycle and add no
+  dependents to code health. `new URL('./x',
   import.meta.url)` gets an edge to the file beside the caller.
 - **JS framework convention paths** (the `safe_to_delete` blocker). React
   Email `emails/`, Next.js `pages/`, App Router `page`, `layout`, `route` and

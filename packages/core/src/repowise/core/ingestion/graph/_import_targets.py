@@ -43,10 +43,11 @@ def resolve_import_targets(
 
         return tuple(resolve_python_import_all(imp, path, ctx))
     if isinstance(imp, GlobImport):
-        # Vite ``import.meta.glob``: one edge per file the patterns match.
-        from ..resolvers.typescript import resolve_ts_js_glob
+        # One edge per file the patterns match.
+        from ..resolvers.typescript import resolve_ts_js_glob, template_path_globs
 
-        return resolve_ts_js_glob(imp.glob_patterns, path, ctx)
+        patterns = template_path_globs(imp.module_path) if imp.computed else imp.glob_patterns
+        return resolve_ts_js_glob(patterns, path, ctx)
     if language in ("typescript", "javascript"):
         # React Native: ``./Button`` also means ``Button.ios.tsx`` /
         # ``Button.android.tsx`` (Metro platform extensions). A repo with no
