@@ -302,3 +302,97 @@ def test_directory_build_props_is_a_version_input_not_a_manifest():
         assert not is_manifest_path(name)
     assert not affects_packages("Directory.Build.targets")
     assert affects_packages("Directory.Packages.props")
+
+
+def test_cargo_workspace_inheritance_resolves_versions(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+members = ["app"]
+
+[workspace.dependencies]
+serde = "1.0.200"
+tokio = { version = "1.38", features = ["full"] }
+local-helper = { path = "crates/local-helper" }
+""",
+    )
+    member = _write(
+        tmp_path,
+        "app/Cargo.toml",
+        """
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+serde = { workspace = true }
+tokio.workspace = true
+local-helper = { workspace = true }
+anyhow = "1.0"
+own = { version = "9.9", workspace = true }
+""",
+    )
+    records = cargo.parse(member, tmp_path)
+    by_name = {r.name: r for r in records}
+    # A string and a table entry in [workspace.dependencies], inherited in
+    # both the inline-table and the dotted-key form, resolve to the root's
+    # version.
+    assert by_name["serde"].version == "1.0.200"
+    assert by_name["tokio"].version == "1.38"
+    # An inherited path dependency is treated as if the member declared it.
+    assert "local-helper" not in by_name
+    # A member that declares its own version keeps it, and a plain spec is
+    # untouched.
+    assert by_name["own"].version == "9.9"
+    assert by_name["anyhow"].version == "1.0"
+
+
+def test_cargo_workspace_inheritance_in_dev_build_and_target_tables(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+
+[workspace.dependencies]
+pretty_assertions = "1.2"
+cc = { version = "1.1" }
+""",
+    )
+    member = _write(
+        tmp_path,
+        "app/Cargo.toml",
+        """
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winapi = { workspace = true }
+""",
+    )
+    records = cargo.parse(member, tmp_path)
+    by_name = {r.name: r for r in records}
+    assert by_name["pretty_assertions"].version == "1.2"
+    assert by_name["pretty_assertions"].is_dev_dep is True
+    assert by_name["cc"].version == "1.1"
+    # No root entry for winapi: the record stays, with no version.
+    assert by_name["winapi"].version is None
+
+
+def test_cargo_member_without_a_workspace_root_keeps_no_version(tmp_path):
+    member = _write(
+        tmp_path,
+        "app/Cargo.toml",
+        """
+[dependencies]
+serde = { workspace = true }
+""",
+    )
+    records = cargo.parse(member, tmp_path)
+    assert [r.name for r in records] == ["serde"]
+    assert records[0].version is None

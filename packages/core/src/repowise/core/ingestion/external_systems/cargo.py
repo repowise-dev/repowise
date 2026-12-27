@@ -3,7 +3,9 @@
 Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``,
 both at the top level and under every ``[target.<cfg or triple>]`` table.
 Workspace members and path/git dependencies are skipped — those are
-first-party containers, not external systems.
+first-party containers, not external systems. A member dependency with
+``workspace = true`` inherits its spec from ``[workspace.dependencies]``
+in the workspace root's manifest.
 """
 
 from __future__ import annotations
@@ -44,6 +46,9 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
+    # ``[workspace.dependencies]`` of the workspace root, read once and only
+    # if a member actually inherits a spec (most manifests never do).
+    workspace_deps: dict[str, object] | None = None
 
     # Platform-specific tables (``[target.'cfg(windows)'.dependencies]``) hold the
     # same three sections. Sections stay the outer loop so a runtime declaration
@@ -58,6 +63,12 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
         if not isinstance(block, dict):
             continue
         for raw_name, spec in block.items():
+            if _is_workspace_spec(spec):
+                if workspace_deps is None:
+                    workspace_deps = _workspace_dependencies(manifest_path, repo_root)
+                inherited = workspace_deps.get(str(raw_name).strip())
+                if inherited is not None:
+                    spec = inherited
             if _is_path_or_git(spec):
                 continue
             name = str(raw_name).strip()
@@ -106,3 +117,34 @@ def _spec_version(spec: object) -> str | None:
 
 def _is_path_or_git(spec: object) -> bool:
     return isinstance(spec, dict) and ("path" in spec or "git" in spec)
+
+
+def _is_workspace_spec(spec: object) -> bool:
+    """``serde = { workspace = true }`` and ``serde.workspace = true`` alike."""
+    return isinstance(spec, dict) and spec.get("workspace") is True
+
+
+def _workspace_dependencies(manifest_path: Path, repo_root: Path) -> dict[str, object]:
+    """The ``[workspace.dependencies]`` table of the root above a member manifest.
+
+    The nearest ancestor ``Cargo.toml`` (up to ``repo_root``) that declares a
+    ``[workspace]`` table is the workspace root. A missing table or an
+    unreadable root gives ``{}``, so the member keeps its unresolved spec.
+    """
+    current = manifest_path.resolve().parent
+    top = repo_root.resolve()
+    while True:
+        manifest = current / "Cargo.toml"
+        if manifest != manifest_path and manifest.is_file():
+            try:
+                data = load_toml(manifest.read_text(encoding="utf-8"), manifest)
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                data = None
+            if isinstance(data, dict):
+                workspace = data.get("workspace")
+                if isinstance(workspace, dict):
+                    table = workspace.get("dependencies")
+                    return dict(table) if isinstance(table, dict) else {}
+        if current == top or current.parent == current:
+            return {}
+        current = current.parent
