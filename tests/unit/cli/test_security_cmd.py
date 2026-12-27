@@ -69,6 +69,7 @@ def test_security_scan_history_json_wires_secrets_only_default(
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".repowise").mkdir()
+    _git(repo, "init", "-q")
 
     target = SimpleNamespace(
         is_workspace=False,
@@ -141,6 +142,9 @@ def test_security_scan_history_all_patterns_disables_secrets_only(
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".repowise").mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "commit", "-qm", "i", "--allow-empty")
+    _git(repo, "tag", "v1.0.0")
 
     target = SimpleNamespace(
         is_workspace=False,
@@ -250,3 +254,31 @@ def test_security_scan_history_runs_in_a_repo_that_was_never_indexed(tmp_path: P
         ["scan", "--history", "--path", str(repo), "--format", "json"],
     )
     assert again.exit_code == 0, again.output
+
+
+@pytest.mark.parametrize("bound", ["--since", "--to"])
+def test_a_history_scan_of_an_unknown_revision_is_an_error(tmp_path: Path, bound: str) -> None:
+    repo = tmp_path / "c"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "m.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "i")
+    args = ["scan", "--history", bound, "v1.0-typo", "--path", str(repo)]
+
+    shown = CliRunner().invoke(security_command, args)
+    assert shown.exit_code == 2, shown.output
+    assert "unknown revision 'v1.0-typo'" in " ".join(shown.output.split())
+    assert "Findings stored" not in shown.output
+
+    document = CliRunner().invoke(security_command, [*args, "--format", "json"])
+    assert document.exit_code == 2, document.output
+    assert json.loads(document.output)["error"] == "change_unreadable"
+    assert not (repo / ".repowise").exists()
+
+
+def test_a_history_scan_outside_git_is_an_error(tmp_path: Path) -> None:
+    result = CliRunner().invoke(security_command, ["scan", "--history", "--path", str(tmp_path)])
+    assert result.exit_code == 2, result.output
+    assert "not a git repository" in " ".join(result.output.split())
+    assert not (tmp_path / ".repowise").exists()

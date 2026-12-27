@@ -757,7 +757,7 @@ repowise security scan --history --since v1.0.0 --to HEAD
 | `--all-patterns` | Also code smells (`eval`, `os.system`, weak hashes, …), besides leaked secrets. | off |
 | `--format` | `table` or `json`. Deprecated alias `--output` wins. | `table` |
 
-Findings land in the index (shown by the local server's security view). The command prints counts.
+Findings land in the index (shown by the local server's security view). The command prints counts. A revision git does not have, or a folder outside git, exits 2 and scans nothing.
 
 #### `repowise security check [REVSPEC]`
 
