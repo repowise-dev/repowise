@@ -2,8 +2,8 @@ package androidx.lifecycle;
 
 import android.app.Application;
 
-public interface LifecycleOwner { Lifecycle getLifecycle(); }
-public interface ViewModelStoreOwner { ViewModelStore getViewModelStore(); }
+public interface LifecycleOwner { androidx.lifecycle.Lifecycle getLifecycle(); }
+public interface ViewModelStoreOwner { androidx.lifecycle.ViewModelStore getViewModelStore(); }
 public abstract class ViewModel {}
 public class AndroidViewModel extends ViewModel { public AndroidViewModel(Application app) {} public <T extends Application> T getApplication(); }
 public class LifecycleService extends android.app.Service implements LifecycleOwner {}

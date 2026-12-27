@@ -254,6 +254,8 @@ class Names:
                     unread = True
                 else:
                     held.append(index.instance(info))
+                    # Not every member of a bundled type is known.
+                    unread = unread or info.library
         return held, unread
 
 

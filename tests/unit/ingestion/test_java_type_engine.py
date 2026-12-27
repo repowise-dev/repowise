@@ -409,11 +409,23 @@ class U { void to(Dto a) {} void to(String a) {} Dto dto(Object o) { return null
 
 
 def test_a_reference_given_to_a_mock_of_static_methods() -> None:
-    found = _one("""import org.mockito.MockedStatic;
-class Db { static Db get() { return null; } static Db get(boolean b) { return null; } }
-class Use { void t(MockedStatic<Db> db) { db.when(Db::«1»get).thenReturn(null); } }
+    found = _one("""import static org.mockito.Mockito.*; import org.mockito.MockedStatic;
+class Db { static Db get() { return null; } static Db get(boolean b) { return null; } void go(int a) {} }
+class Use { void t(MockedStatic<Db> db) { db.when(Db::«1»get).thenReturn(null); }
+    void u(Db d) { try (var db = mockStatic(Db.class)) { db.when(Db::«2»get).thenReturn(d); }
+        «3»verify(d).go(anyInt()); } }
 """)
-    assert found == {"1": "Db.get#0"}
+    assert found == {"1": "Db.get#0", "2": "Db.get#0", "3": "outside"}
+
+
+def test_a_class_overrides_the_method_of_a_bundled_listener() -> None:
+    found = _one("""import android.view.*;
+class Base implements View.OnCreateContextMenuListener {
+    public void onCreateContextMenu(ContextMenu m, View v, ContextMenu.ContextMenuInfo i) {} }
+class Sub extends Base { void go(Sub s) { s.«1»onCreateContextMenu(null, null, null); }
+    public void onCreateContextMenu(ContextMenu m, View v, ContextMenu.ContextMenuInfo i) { super.«2»onCreateContextMenu(m, v, i); } }
+""")
+    assert found == {"1": "Sub.onCreateContextMenu", "2": "Base.onCreateContextMenu"}
 
 
 def test_a_catch_sees_no_resource() -> None:
