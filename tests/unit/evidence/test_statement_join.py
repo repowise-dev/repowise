@@ -648,3 +648,47 @@ def test_a_postgres_function_drivers_call_themselves_is_no_statement(text: str) 
 def test_a_repo_function_of_its_own_is_still_a_call() -> None:
     shape = statement_shape("SELECT refresh_totals($1)")
     assert shape is not None and shape.name == "refresh_totals"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "SELECT `id` , `total` FROM `orders` WHERE `customer_id` = ?",
+            StatementShape(
+                "sql",
+                "select",
+                "orders",
+                None,
+                frozenset({"id", "total"}),
+                frozenset({"customer_id"}),
+                column_key="customer_id",
+            ),
+        ),
+        (
+            "UPDATE `orders` SET `status` = ?, `updated_at` = NOW() WHERE `id` = ?",
+            StatementShape(
+                "sql",
+                "update",
+                "orders",
+                None,
+                frozenset({"status", "updated_at"}),
+                frozenset({"id"}),
+            ),
+        ),
+        (
+            "INSERT INTO `events` (`event`, `user_id`) VALUES (?, ?)",
+            StatementShape("sql", "insert", "events", None, frozenset({"event", "user_id"})),
+        ),
+        (
+            "SELECT `id` FROM `slots` WHERE `end` > ? AND `a` IN (?, ?)",
+            StatementShape("sql", "select", "slots", None, frozenset({"id"}), frozenset({"end", "a"})),
+        ),
+    ],
+)
+def test_mysql_backticks_and_question_placeholders_parse_without_schema(
+    text: str, expected: StatementShape
+) -> None:
+    shape = statement_shape(text)
+    assert shape is not None
+    assert replace(shape, clauses=Clauses()) == expected

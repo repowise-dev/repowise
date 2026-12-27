@@ -367,6 +367,55 @@ def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
         profile_formats.get("pg-stat-statements").to_v1(b"name,calls\nfoo,1\n")
 
 
+# --- MySQL performance_schema digest TSV ----------------------------------------
+
+
+def test_a_mysql_digest_tsv_is_sniffed_converts_picoseconds_and_skips_null_digest() -> None:
+    digest64 = "a1b2c3d4" * 8
+    digest32 = "0123456789abcdef0123456789abcdef"
+    data = (
+        "captured_at\tSCHEMA_NAME\tDIGEST\tDIGEST_TEXT\tCOUNT_STAR\tSUM_TIMER_WAIT\t"
+        "SUM_ROWS_SENT\tFIRST_SEEN\n"
+        f"2026-11-26 09:00:00+00:00\tshop_db\t{digest64}\t"
+        "SELECT `id` , `total` FROM `orders` WHERE `customer_id` = ?\t10\t25000000000\t40\t"
+        "2026-11-25 09:00:00+00:00\n"
+        f"2026-11-26 09:00:00+00:00\tother_db\t{digest64}\t"
+        "SELECT `id` , `total` FROM `orders` WHERE `customer_id` = ?\t5\t5000000000\t20\t"
+        "2026-11-25 10:00:00+00:00\n"
+        f"2026-11-26 09:00:00+00:00\tshop_db\t{digest32}\t"
+        "UPDATE `orders` SET `status` = ? WHERE `id` = ?\t4\t2000000000\t0\t"
+        "2026-11-25 09:00:00\n"
+        "2026-11-26 09:00:00\tshop_db\tNULL\tNULL\t99\t99000000000\t0\t"
+        "2026-11-25 09:00:00\n"
+        "2026-11-26 09:00:00\tshop_db\tdeadbeef\tSELECT ?\tbad\t1000000000\t1\t"
+        "2026-11-25 09:00:00\n"
+    ).encode()
+    assert detect_profile_format(data[:4096]) == "mysql-digest"
+    v1 = profile_formats.get("mysql-digest").to_v1(data)
+    doc = parse_evidence(json.dumps(v1))
+    assert doc.kind == "statement_stats" and doc.tool_name == "mysql_digest"
+    by_fp = {e["statement_fp"]: e for e in doc.entries}
+    orders = by_fp[digest64[:32]]
+    assert (orders["calls"], orders["total_ms"], orders["rows"]) == (15, pytest.approx(30.0), 60)
+    assert orders["mean_ms"] == pytest.approx(2.0)
+    from repowise.core.evidence.statement_join import statement_shape
+
+    shape = statement_shape(orders["shape_text"])
+    assert shape is not None and shape.schema is None and shape.name == "orders"
+    assert (shape.columns, shape.filters) == (frozenset({"id", "total"}), frozenset({"customer_id"}))
+    upd = by_fp[digest32]
+    assert (upd["calls"], upd["total_ms"], upd["mean_ms"]) == (4, pytest.approx(2.0), pytest.approx(0.5))
+    assert doc.skipped == {"null_digest": 1, "unreadable_row": 1}
+    assert doc.window_start == datetime(2026, 11, 25, 9, tzinfo=UTC)
+    assert doc.window_end == datetime(2026, 11, 26, 9, tzinfo=UTC)
+
+
+def test_a_tsv_that_is_not_a_mysql_digest_is_refused() -> None:
+    assert detect_profile_format(b"name\tcalls\nfoo\t1\n") is None
+    with pytest.raises(EvidenceFormatError, match="mysql"):
+        profile_formats.get("mysql-digest").to_v1(b"name\tcalls\nfoo\t1\n")
+
+
 # --- the production class -----------------------------------------------------------
 
 

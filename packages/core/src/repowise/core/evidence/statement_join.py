@@ -54,7 +54,7 @@ VERBS = ("select", "insert", "update", "delete", "call")
 #: What a join says about a statement (``None``: unjoined).
 ISSUERS = ("function", "relationship", "ambiguous", "database_schedule")
 
-_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)'
+_NAME = r'(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_][\w$]*)'
 _QUALIFIED_RE = re.compile(rf"({_NAME})(?:\s*\.\s*({_NAME}))?(?:\s*\.\s*({_NAME}))?")
 _PGRST_RE = re.compile(r"^\s*WITH\s+pgrst_source\s+AS\s*\(", re.IGNORECASE)
 _LEAD_RE = re.compile(r"^\s*\(*\s*(select|insert|update|delete|with)\b", re.IGNORECASE)
@@ -88,7 +88,7 @@ _CAST_RE = re.compile(
 )
 #: What a part of a ``WHERE`` that holds only values is made of.
 _CONSTANT_TOKEN_RE = re.compile(
-    r"\$\d+|-?\b\d+(?:\.\d+)?\b|'(?:[^']|'')*'|\b(?:true|false|null|is|not|in|between|and)\b"
+    r"\$\d+|\?|-?\b\d+(?:\.\d+)?\b|'(?:[^']|'')*'|\b(?:true|false|null|is|not|in|between|and)\b"
     r"|[=<>!(),]",
     re.I,
 )
@@ -132,6 +132,8 @@ def _unquote(name: str) -> str:
     name = name.strip()
     if name.startswith('"') and name.endswith('"') and len(name) >= 2:
         return name[1:-1].replace('""', '"').lower()
+    if name.startswith("`") and name.endswith("`") and len(name) >= 2:
+        return name[1:-1].replace("``", "`").lower()
     return name.lower()
 
 
@@ -726,7 +728,7 @@ def _column(written: str) -> str | None:
     """The column a condition's leading name spells; None for a bare keyword
     (``CASE``, ``NOT``), never for a quoted or qualified one (``t."end"``)."""
     name = _split_qualified(written)[1]
-    bare = '"' not in written and "." not in written
+    bare = '"' not in written and "`" not in written and "." not in written
     return None if bare and name in _KEYWORDS else name
 
 
@@ -762,7 +764,7 @@ _LAZY_ORDER_RE = re.compile(
 _ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.I)
 
 #: A parameter, written first, as a lazy load's ``WHERE`` compares it.
-_PARAM = r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*"
+_PARAM = r"(?:\$\d+|\?)(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*"
 
 #: A one-to-many's own lazy load as a subquery-eager load wraps it: one table,
 #: its whole ``WHERE`` the parameter first (``FROM t WHERE $1 = t.col``), as
@@ -786,7 +788,7 @@ _LAZY_KEY_RE = re.compile(
 #: (``FROM "pings" WHERE "pings"."owner_id" = $1``).
 _COLUMN_KEY_RE = re.compile(
     rf"\bFROM\s+{_NAME}\s+WHERE\s+({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*=\s*"
-    r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*$",
+    r"(?:\$\d+|\?)(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*$",
     re.I,
 )
 
