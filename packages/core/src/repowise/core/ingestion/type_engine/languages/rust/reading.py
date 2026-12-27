@@ -786,10 +786,34 @@ class RustReader:
             self._each(args, env)
             return None
         picks = self._traits.in_scope(picks, scope)
+        if name == "into" and not args and self._form(value, env) == VALUE:
+            picks = self._via_from(picks, on, self._infer.known(wanted))
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
         self._ran[id(callee)] = picks[0].member
         return self._run(found, args, env, wanted, site)
+
+    def _via_from(self, picks: tuple[Pick, ...], source: Type, target: Type) -> tuple[Pick, ...]:
+        """The standard blanket Into delegates to the destination's From<Self>."""
+        if (
+            len(picks) != 1
+            or not picks[0].member.library
+            or not self._is_std(picks[0].trait, "Into")
+        ):
+            return picks
+        if source is None or target is None or source[0] != "c" or target[0] != "c":
+            return picks
+        if source[2] or target[2] or source == target or picks[0].on != source:
+            return picks
+        trait = self._std("From", source)
+        # of_trait can fall back to same-name candidates on a failed argument match.
+        found = self._traits.of_trait(target, trait, "from")
+        if len(found) != 1 or found[0].trait != trait or found[0].member.library:
+            return picks
+        params = found[0].member.decl.params
+        if len(params) != 1 or params[0].mode or _owner_form(found[0]) != VALUE:
+            return picks
+        return found
 
     def _run(self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None) -> Type:
         """Read the arguments of a call and give what it returns."""
