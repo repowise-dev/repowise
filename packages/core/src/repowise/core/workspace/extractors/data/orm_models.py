@@ -14,11 +14,13 @@ matches), not a false one.
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.origins import ContractOrigin
 
+from ....pyparse import parse_python
 from ..base import ScanContext, line_at
 from ..langs import JAVA, KOTLIN, PYTHON, RUBY
 from ..strings import call_arguments
@@ -38,7 +40,7 @@ class SqlAlchemyDjangoDialect:
     name = "python-orm"
     extensions = PYTHON
     # `__tablename__`, `db_table`, `op.create_table`, `op.execute` and `table=True` hold it.
-    requires = ("table", "op.execute")
+    requires = ("table", "Table", "op.execute")
 
     _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
     _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]", re.MULTILINE)
@@ -56,6 +58,47 @@ class SqlAlchemyDjangoDialect:
     _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
+
+    @staticmethod
+    def _is_call(node: ast.AST, name: str) -> bool:
+        match node:
+            case ast.Call(func=ast.Name(id=target) | ast.Attribute(attr=target)):
+                return target == name
+            case _:
+                return False
+
+    @staticmethod
+    def _literal_name(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return None
+
+    def _table_name(self, call: ast.Call) -> str | None:
+        """Only direct Column arguments establish ownership of a Table."""
+        if not call.args or not any(self._is_call(arg, "Column") for arg in call.args[1:]):
+            return None
+        table = self._literal_name(call.args[0])
+        if table is None:
+            return None
+        for keyword in call.keywords:
+            if keyword.arg == "schema":
+                schema = self._literal_name(keyword.value)
+                return normalize_table_name(f"{schema}.{table}") if schema is not None else None
+        return normalize_table_name(table)
+
+    def _declared_tables(self, content: str) -> list[_Found]:
+        try:
+            tree = parse_python(content)
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+
+        found: list[_Found] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and self._is_call(node, "Table"):
+                raw = self._table_name(node)
+                if raw is not None:
+                    found.append((raw, ContractOrigin.EXPLICIT_TABLE, node.lineno))
+        return found
 
     def _created_tables(self, content: str) -> list[_Found]:
         r"""The tables each ``op.create_table`` call declares, schema-qualified.
@@ -134,6 +177,8 @@ class SqlAlchemyDjangoDialect:
             ]
             out += dedup_emit(ctx, self.name, rows, schema=schema_kind, seen=seen)
         found: list[tuple[str, ContractOrigin, int]] = []
+        if "Table" in content and "Column" in content:
+            found += self._declared_tables(content)
         if ctx.has_any(("__tablename__",)):
             found += found_names(self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE)
         if ctx.has_any(("db_table",)):
