@@ -550,3 +550,14 @@ struct Log { void add(const Failure& f) { } void add(const std::string& s) { }
 void f(Log log) { log./*one*/add("text"); log./*open*/put("text"); }
 """)
     assert found == {"one": "5", "open": "?overload"}
+
+
+def test_a_deleted_function_is_never_the_one_called(asked: Asked) -> None:
+    found = asked("""struct Maker {
+  explicit Maker(int size) { }
+  Maker(Maker&&) = delete;
+  Maker(const Maker&) = delete;
+};
+void f(Unknown rows) { auto maker = /*made*/Maker{rows.front()}; }
+""")
+    assert found == {"made": "2"}

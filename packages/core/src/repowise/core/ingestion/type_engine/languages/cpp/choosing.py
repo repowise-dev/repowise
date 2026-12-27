@@ -120,6 +120,9 @@ class Chooser:
     ) -> Choice:
         fits = [f for f in (self._fit(h, args, targs, on) for h in hits) if f is not None]
         if len(fits) > 1:
+            # A call that means a deleted one does not compile.
+            fits = [f for f in fits if "deleted" not in f.hit.member.decl.mods] or fits
+        if len(fits) > 1:
             fits = self._distinct(fits)
             fits = [f for f in fits if self._exists(f, args)] or fits
         if len(fits) == 1:
