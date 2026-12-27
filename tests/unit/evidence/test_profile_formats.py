@@ -262,6 +262,17 @@ def test_stackprof_requires_exact_definitions_and_counts_recursion_once() -> Non
     assert not convert_profile(run, root="/app", symbols_by_file=symbols).document["symbols"]
 
 
+def test_stackprof_does_not_treat_a_singleton_scope_as_an_instance_method() -> None:
+    from repowise.core.frame_resolver import _ruby_definition_matches
+
+    lines = ["class Cart", "  class << self", "    def add(x)", "      x", "    end",
+             "  end", "end"]
+    rel = "lib/cart.rb"
+    symbol = replace(_sym(rel, "lib.cart.Cart.add", 3, 5), symbol_id=f"{rel}::Cart::add")
+    frame = ProfileFrame(rel, 3, "ruby", function="Cart#add", ruby_definition=True)
+    assert not _ruby_definition_matches(frame, symbol, lines)
+
+
 # Capture command and original root in tests/fixtures/evidence/stackprof/README.md.
 @pytest.mark.parametrize(("mode", "samples", "add", "total"), [("cpu", 42, 22, 9), ("wall", 82, 12, 44)])
 def test_stackprof_real_cart_stacks(mode, samples, add, total) -> None:

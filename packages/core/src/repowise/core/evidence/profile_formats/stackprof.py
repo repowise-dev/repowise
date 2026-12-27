@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from repowise.core.frame_resolver import ProfileFrame
@@ -14,7 +15,7 @@ from .model import ProfileRun, StackTally, frame_language
 # Require the profiler's counters at the top level. A large frame table
 # can push raw beyond the sniff window, even in an unmodified export.
 _COUNTERS = {"samples", "gc_samples", "missed_samples"}
-_MEMBER = re.compile(r'\s*"([^"]+)"\s*:\s*')
+_MEMBER = re.compile(r'\s*[{,]\s*"([^"]+)"\s*:\s*')
 _HINT = "export JSON.generate(StackProf.run(mode: :cpu, raw: true) { ... }) or use :wall"
 
 
@@ -25,7 +26,7 @@ def sniff(head: bytes) -> bool:
         return False
     decoder = json.JSONDecoder()
     header = {}
-    pos = 1
+    pos = 0
     while match := _MEMBER.match(text, pos):
         try:
             value, end = decoder.raw_decode(text, match.end())
@@ -37,11 +38,6 @@ def sniff(head: bytes) -> bool:
                 type(header[k]) is int for k in _COUNTERS
             )
         pos = end
-        while pos < len(text) and text[pos].isspace():
-            pos += 1
-        if text[pos : pos + 1] != ",":
-            break
-        pos += 1
     return False
 
 
@@ -63,11 +59,8 @@ def _frame(record: Any) -> ProfileFrame:
     )
 
 
-def _raw_stacks(
-    raw: list[Any], indices: dict[str, int], interval: int, skipped: dict[str, int]
-) -> StackTally:
-    tally = StackTally()
-    pos = samples = 0
+def _runs(raw: list[Any]) -> Iterator[tuple[list[Any], Any]]:
+    pos = 0
     while pos < len(raw):
         depth = raw[pos]
         if not _positive(depth) or depth > len(raw) - pos - 2:
@@ -75,8 +68,15 @@ def _raw_stacks(
             raise EvidenceFormatError("invalid depth or truncated StackProf stack", _HINT)
         start = pos + 1
         pos = start + depth + 1
-        count = raw[pos - 1]
-        ids = raw[start : pos - 1]
+        yield raw[start : pos - 1], raw[pos - 1]
+
+
+def _raw_stacks(
+    raw: list[Any], indices: dict[str, int], interval: int, skipped: dict[str, int]
+) -> StackTally:
+    tally = StackTally()
+    samples = 0
+    for ids, count in _runs(raw):
         if not _positive(count):
             skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
             continue

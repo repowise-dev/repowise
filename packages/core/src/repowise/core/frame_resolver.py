@@ -715,14 +715,33 @@ def _ruby_definition_matches(
     owner, _, name = local_symbol_id(symbol.symbol_id).rpartition("::")
     if not owner or name != symbol.name:
         return False
-    if frame.function == f"{owner}#{name}":
-        declaration = name
-    elif frame.function == f"{owner}.{name}":
-        declaration = "self." + name
-    else:
-        return False
-    pattern = r"\s*def\s+" + re.escape(declaration) + r"(?=[\s(;#]|$)"
-    return re.match(pattern, lines[frame.line - 1]) is not None
+    receiver = _ruby_receiver(lines, frame.line - 1, name)
+    return receiver is not None and frame.function == owner + receiver + name
+
+
+def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
+    """Distinguish def self.foo and def foo, refusing ambiguous singleton scopes."""
+    root = _source_tree("ruby", "\n".join(lines))
+    if root is None or root.has_error:
+        return None
+    col = len(lines[row]) - len(lines[row].lstrip(" \t"))
+    token = root.descendant_for_point_range((row, col), (row, col + 3))
+    if token is None or token.type != "def":
+        return None
+    method = token.parent
+    identifier = method.child_by_field_name("name")
+    if identifier is None or identifier.text != name.encode():
+        return None
+    # In a class << self body even a plain def declares a singleton method.
+    scope = method.parent
+    while scope is not None:
+        if scope.type == "singleton_class":
+            return None
+        scope = scope.parent
+    if method.type == "method":
+        return "#"
+    obj = method.child_by_field_name("object")
+    return "." if obj is not None and obj.type == "self" else None
 
 
 def _by_language(
@@ -2918,7 +2937,7 @@ def _js_own_position(
     text = lines()
     if symbol is None or text is None:
         return "ambiguous"
-    root = _js_tree(_js_grammar(symbol.file_path), "\n".join(text))
+    root = _source_tree(_js_grammar(symbol.file_path), "\n".join(text))
     if root is None or _js_has_error(root, symbol.start_line - 1, symbol.end_line - 1):
         return "ambiguous"
     own = _js_own_node(root, symbol, text)
@@ -3020,7 +3039,7 @@ def _js_grammar(path: str) -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _js_tree(grammar: str, source: str) -> Any:
+def _source_tree(grammar: str, source: str) -> Any:
     """*source*'s tree root under *grammar*, or None when it cannot be parsed."""
     try:
         from tree_sitter import Parser
