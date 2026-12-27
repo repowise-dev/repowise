@@ -198,13 +198,21 @@ def stale_pages_naming_gone_files(run: UpdateRun, file_diffs: list, opts: Update
     """Mark the pages that still name a file this change deleted or renamed away.
 
     The cascade follows the graph as it is now, where the old path has no edges, so
-    it misses the pages that list it as an import or a user. A file's own page is
-    rendered in this run when it can write pages; the others wait for ``--full``.
+    it misses the pages that list it as an import or a user. A file's own page, which
+    no model writes, is rendered in this run when it can write pages; the others wait
+    for ``--full``.
     """
+    from pathlib import PurePosixPath
+
     from repowise.cli.helpers import run_async
     from repowise.core.pipeline.persist import tombstone_candidates
 
-    gone = {path for path, _ in tombstone_candidates(file_diffs)}
+    # A root file without an extension, such as ``run``, reads like any other word.
+    gone = {
+        path
+        for path, _ in tombstone_candidates(file_diffs)
+        if "/" in path or PurePosixPath(path).suffix
+    }
     if not gone:
         return
     try:
@@ -239,20 +247,24 @@ async def _mark_pages_naming(run: UpdateRun, gone: set[str], *, dry_run: bool) -
             repo = await get_repository_by_path(session, str(run.repo_path))
             if repo is None:
                 return []
-            rows = await session.execute(
-                select(Page.id, Page.page_type, Page.target_path, Page.content).where(
+            rows = await session.stream(
+                select(Page.id, Page.page_type, Page.target_path, Page.content)
+                .where(
                     Page.repository_id == repo.id,
                     Page.freshness_status != "tombstone",
                     # The text of a document in the repository, which may name what it likes.
                     Page.page_type != "document_section",
                 )
+                .execution_options(yield_per=500)
             )
             naming = [
-                row for row in rows if row.target_path not in gone and names_gone(row.content or "")
+                (page_id, page_type, target)
+                async for page_id, page_type, target, text in rows
+                if target not in gone and names_gone(text or "")
             ]
             if not dry_run:
-                await mark_page_ids_stale(session, repo.id, [row.id for row in naming])
-            return [row.target_path for row in naming if row.page_type == "file_page"]
+                await mark_page_ids_stale(session, repo.id, [page_id for page_id, *_ in naming])
+            return [target for _, page_type, target in naming if page_type == "file_page"]
     finally:
         await engine.dispose()
 

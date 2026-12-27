@@ -15,6 +15,7 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.providers.llm.mock import MockProvider
 
 _BEFORE = {
     "README.md": "# Shop\n\nShop is a small service that lists the items of a store.\n",
@@ -137,3 +138,29 @@ def test_a_rename_leaves_no_fresh_page_naming_the_old_path(
             " WHERE freshness_status = 'fresh' AND content LIKE '%api/app.py%'"
         ).fetchall()
     assert naming == []
+
+
+def test_a_rename_calls_no_model_on_a_wiki_a_model_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _commit(repo, _BEFORE)
+    flags = "--no-workspace --provider mock --yes --no-editor-setup --embedder mock"
+    _run(repo, monkeypatch, "init", *flags.split())
+    calls: list[str] = []
+    generate = MockProvider.generate
+
+    async def counted(self: MockProvider, *args: Any, **kwargs: Any) -> Any:
+        calls.append("call")
+        return await generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", counted)
+    _git(repo, "mv", "api/app.py", "api/items.py")
+    _git(repo, "commit", "-qm", "rename")
+    _run(repo, monkeypatch, "update", "--no-workspace", "--provider", "mock")
+
+    assert calls == []
+    text, fresh = _file_pages(repo)["file_page:core/db.py"]
+    assert fresh == "fresh" and "api/items.py" in text and "api/app.py" not in text

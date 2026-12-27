@@ -280,3 +280,17 @@ def test_a_page_that_names_a_file_that_is_gone_is_not_fresh(run, monkeypatch, di
     }
     assert run.stale_db_paths == (["z.py", "used.py"] if renders else ["z.py"])
     assert run.degraded == []
+
+
+@pytest.mark.parametrize(("gone", "marked"), [("run", False), ("run.py", True), ("bin/run", True)])
+def test_only_what_is_certainly_a_path_marks_a_page(run, gone, marked):
+    asyncio.run(
+        _seed(run.repo_path, {"module_page:pkg": ("template", [])}, content=f"Calls `{gone}`.")
+    )
+    diff = SimpleNamespace(status="deleted", path=gone, old_path=None)
+
+    stale_targets.stale_pages_naming_gone_files(run, [diff], SimpleNamespace(dry_run=False))
+
+    stale = asyncio.run(_freshness(run.repo_path))["module_page:pkg"] == "stale"
+    assert stale is marked
+    assert run.degraded == []
