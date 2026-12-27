@@ -538,9 +538,10 @@ def test_go_and_javascript_frames_are_left_to_the_name_match():
         "    at async load (/srv/app/lib/app.js:10:5)",
         "    at async Store.load [as fetch] (/srv/app/lib/app.js:10:5)",
         "   3: app::store::load\n             at ./src/store.rs:10:5",
+        "   3: 0x5581 - app::store::load::h0123456789abcdef\n             at ./src/store.rs:10:5",
         "main.(*Store).load(0xc000012345)\n\t/srv/app/store.go:10 +0x1d",
     ],
-    ids=["js-async", "js-alias", "rust", "go"],
+    ids=["js-async", "js-alias", "rust", "rust-full", "go"],
 )
 def test_a_frame_matches_on_its_bare_function_name(frame):
     change = Candidate("a", "Edit", NOW, ("other.txt",), symbols=("load",))

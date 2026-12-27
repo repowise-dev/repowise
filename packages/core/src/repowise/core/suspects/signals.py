@@ -32,7 +32,8 @@ _SPLIT = re.compile(r"[/\\._\-\s]+")
 #: A path-like token with an extension; URLs and absolute paths keep their tail.
 _PATH_TOKEN = re.compile(r"[\w@~.\-/\\]*[\w\-]\.[A-Za-z][\w]{0,7}\b")
 #: ``load`` in ``async Store.load [as fetch]``, ``app::store::load`` and ``main.(*Store).load``.
-_BARE_NAME = re.compile(r"[\w$]+(?= \[as |$)")
+#: A full Rust backtrace ends the name with a hash, ``app::store::load::h0123456789abcdef``.
+_BARE_NAME = re.compile(r"[\w$]+(?= \[as |(?:::h[0-9a-f]{16})?$)")
 _MAX_EVIDENCE = 5
 #: Words that match nearly every change, so they say nothing as evidence.
 _EVIDENCE_STOPWORDS = frozenset(
