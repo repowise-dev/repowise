@@ -116,10 +116,15 @@ def _apply_default_verdict(
         console_obj, adapter, repo_paths, enabled=enabled, keep_recorded=enabled
     )
     if enabled:
+        turn_off = (
+            # Nobody was asked, so name the one flag that undoes all of it.
+            "Turn all of it off for this repo: re-run init with --no-distill-hook."
+            if yes
+            else "Turn off: `repowise hook rewrite uninstall` for commands, and `uninstall` under "
+            "`repowise hook read-skeleton`, `search-digest` and `read-reread` for the rest."
+        )
         console_obj.print(
-            "  [dim]Each short result says how to get the rest. Turn off: `repowise hook rewrite "
-            "uninstall` for commands, and `uninstall` under `repowise hook read-skeleton`, "
-            "`search-digest` and `read-reread` for the rest.[/dim]"
+            f"  [dim]Each short result says how to get the rest. {turn_off}[/dim]"
         )
     return written
 

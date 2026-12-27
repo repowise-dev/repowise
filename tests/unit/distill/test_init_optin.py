@@ -89,7 +89,7 @@ class TestOfferDistillRewriteHook:
         assert _distill_config(repo)["commands"]["enabled"] is True
         assert _hooks_config(repo) == dict.fromkeys(HOOK_REPLACEMENT_SURFACES, True)
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
-        assert "repowise hook rewrite uninstall" in printed and "read-skeleton" in printed
+        assert "--no-distill-hook" in printed
 
     def test_no_flag_and_no_terminal_installs_nothing_and_says_how(
         self, settings_path, repo, monkeypatch
