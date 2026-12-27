@@ -91,7 +91,7 @@ class Names:
         held: dict[str, list[TypeInfo]] | None = getattr(self, "_by_name", None)
         if held is None:
             held = self._by_name = {}
-            for (name, _), types in index.named.items():
+            for (name, _), types in index.named.each():
                 held.setdefault(name, []).extend(types)
         return held
 
@@ -105,7 +105,7 @@ class Names:
                 if info.kind != "package":
                     held.setdefault(info.name, []).append((info.space, info))
                     continue
-                for name, members in info.members.items():
+                for name, members in info.members.each():
                     held.setdefault(name, []).extend((info.space, m) for m in members)
             self._library_names = held
         return self._library_names
@@ -133,7 +133,7 @@ class Names:
         def compute() -> tuple[Level, ...]:
             return tuple(self._levels(name, at.path, at.space, index))
 
-        return index.answer(("kt scope", at.path, name), compute, ())
+        return index.answer_in(at.path, ("kt scope", at.path, name), compute, ())
 
     def _levels(self, name: str, path: str, space: str, index: Index) -> Iterator[Level]:
         imports = [m.decl.value[1] for m in index.exported(path, name) if m.decl.value]
@@ -234,7 +234,7 @@ class Names:
             held = self._seen(self.declared(name, index).get(space, ()), path, index, imported=True)
             return tuple(held or self._inside(space, name, path, index))
 
-        return list(index.answer(("kt named", path, full), compute, ()))
+        return list(index.answer_in(path, ("kt named", path, full), compute, ()))
 
     def _may_have(self, full: str, path: str, index: Index) -> bool:
         """Whether *full* is a type of the repo that may have more than was read of it."""

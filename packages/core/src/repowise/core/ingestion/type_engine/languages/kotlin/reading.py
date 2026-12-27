@@ -647,7 +647,7 @@ class KotlinReader(Caller):
                 around = replace(env.at, owner=info, receivers=receivers)
                 read.append((body, Env(around, env.function, env)))
                 continue
-            member = info.members[member_name][place]
+            member = info.members.of(member_name)[place]
             inner = self._entered(member, receivers, env)
             read.append((body, inner))
             if value is not None:

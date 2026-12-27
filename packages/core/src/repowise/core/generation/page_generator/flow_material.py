@@ -23,7 +23,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from repowise.core.entries.model import CLI, PROGRAM
+from repowise.core.entries.model import CLI, PROGRAM, ROUTE
 from repowise.core.entries.source import LineReader
 
 from ..flow_entries import DocSection
@@ -242,6 +242,8 @@ def _phrases(plan: FlowPlan) -> tuple[list[str], list[str]]:
         return [f"`{public}`", f"`{public} ", f"$ {public}", f"\n{public} "], ["commands"]
     if plan.kind in (PROGRAM, CLI):
         return [public, f"`{public}`"], [last]
+    if plan.kind == ROUTE:
+        return list(plan.names) or [public], [last]
     if "." in public:
         return [public, f".{last}("], [last]
     return [public], [last]

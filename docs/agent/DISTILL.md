@@ -106,8 +106,8 @@ A PreToolUse hook rewrites noisy agent commands: `pytest -x` becomes
 without a prompt. Tests, builds and installs follow your own Claude Code rules
 for the command as written (see [Permissions](#permissions)).
 
-`repowise init` installs the Claude Code hook. An interactive run asks (default
-yes). A run with no terminal (an agent or CI) installs it only with `--yes` or
+`repowise init` installs the Claude Code hook. An interactive run asks at its end
+(default yes). A run with no terminal (an agent or CI) installs it only with `--yes` or
 `--distill-hook`, since the hook is user-level. `--no-distill-hook` and
 `--no-editor-setup` leave it off, and a repo that opted out stays off. The
 Claude Code plugin ships the same hook. To manage it yourself:

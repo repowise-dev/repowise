@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.settings.model import flag
 
@@ -70,12 +73,12 @@ async def defer_renderer_pages(run: UpdateRun) -> None:
         await engine.dispose()
 
 
-def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
+def structure_ids_to_render(run: UpdateRun, prior_pages: Mapping[str, Any] | None) -> set[str]:
     """The whole-repo structure pages a rendering update renders by id.
 
-    The stale ones, plus the cycle, API-contract and infra pages the rebuilt
-    graph selects that the store (*existing_ids*) lacks or whose file changed,
-    plus the selected flow pages, and How It Works that lists them, where the
+    The stale ones, plus the selected API-contract and infra pages that the
+    store (*prior_pages*) lacks or whose file or routes changed, plus the selected flow
+    pages, and How It Works that lists them, where the
     store has no visible row. The flow term lives here, not in the shared
     selector: a flow page calls the model unless the template renderer writes
     it, and the server sync renders the shared ids with a model.
@@ -86,7 +89,7 @@ def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
     return (
         set(run.stale_deterministic_ids)
         | structure_ids_for_incremental_run(
-            run.parsed_files or [], run.graph_builder, existing_ids or (), rendered
+            run.parsed_files or [], prior_pages or {}, rendered, run.graph_builder
         )
         | _unwritten_flow_ids(run)
     )
@@ -158,7 +161,9 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
         await engine.dispose()
 
 
-def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
+def stale_flow_pages(
+    run: UpdateRun, file_diffs: list | None = None, *, dry_run: bool = False
+) -> int:
     """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
@@ -172,8 +177,9 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     page takes. How It Works lists the same operations and takes the same two
     paths. A dry run plans the same pages and marks none. Returns how many were touched.
     """
-    changed = {fd.path for fd in run.file_diffs} | {
-        fd.old_path for fd in run.file_diffs if getattr(fd, "old_path", None)
+    file_diffs = run.file_diffs if file_diffs is None else file_diffs
+    changed = {fd.path for fd in file_diffs} | {
+        fd.old_path for fd in file_diffs if getattr(fd, "old_path", None)
     }
     if not changed:
         return 0
@@ -188,7 +194,7 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     return touched
 
 
-def stale_front_pages(run: UpdateRun) -> None:
+def stale_front_pages(run: UpdateRun, file_diffs: list | None = None) -> None:
     """Mark the overview and Getting Started stale when a file they quote or count changed.
 
     So does a change of the entry points they list. Only their keyless
@@ -206,9 +212,10 @@ def stale_front_pages(run: UpdateRun) -> None:
     from repowise.core.generation.onboarding.stated_commands import may_state_commands
     from repowise.core.ingestion.external_systems import affects_packages
 
-    paths = {p for fd in run.file_diffs for p in (fd.path, fd.old_path) if p}
+    file_diffs = run.file_diffs if file_diffs is None else file_diffs
+    paths = {p for fd in file_diffs for p in (fd.path, fd.old_path) if p}
     packages = any(map(affects_packages, paths))
-    counts = any(fd.status != "modified" for fd in run.file_diffs)
+    counts = any(fd.status != "modified" for fd in file_diffs)
     overview = packages or counts or any(map(is_readme, paths))
     started = packages or any(is_source_doc(p) or may_state_commands(p) for p in paths)
     try:

@@ -51,6 +51,7 @@ async def _open_store(repo_path: Path):
     """
     from sqlalchemy.exc import DatabaseError
 
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.persistence import create_engine, create_session_factory, init_db
 
     engine = create_engine(get_db_url_for_repo(repo_path))
@@ -58,6 +59,11 @@ async def _open_store(repo_path: Path):
         await init_db(engine)
         yield create_session_factory(engine)
     except DatabaseError as exc:
+        if damage := damaged_index(exc):
+            # The same reason: a write that has another checkout's index goes on there.
+            raise reasoned_error(
+                damage[0], reason="decision_store_busy", next_step=damage[1]
+            ) from exc
         raise reasoned_error(
             f"Could not use the index at {repo_path}: {exc.orig}. "
             "If `repowise update` is running, retry once it finishes.",

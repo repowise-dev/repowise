@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 
-from repowise.core.analysis.test_impact import _stale_measured_tests
+from repowise.core.analysis.test_impact import _stale_measured_tests, without_missing_tests
 
 
 def _git(cwd, *args) -> str:
@@ -65,3 +65,22 @@ async def test_an_uncommitted_edit_counts_and_a_file_absent_from_git_does_not(tm
 async def test_without_a_checkout_nothing_is_flagged():
     assert await _stale_measured_tests(_rows("tests/test_x.py"), "a", None) == {}
 
+
+def test_only_tests_that_can_still_run_are_kept_and_counted():
+    def row(file: str, basis: str, reason: str | None = None) -> dict:
+        return {"test_id": f"{file}::t", "test_file": file, "basis": basis, "stale_reason": reason}
+
+    impact = {
+        "recommendations": [
+            row("tests/test_kept.py", "measured", "test_file_changed"),
+            row("tests/test_gone.py", "measured", "test_file_missing"),
+            row("tests/test_removed.py", "inferred"),
+        ],
+        "recommendations_total": 3,
+    }
+
+    kept = without_missing_tests(impact, {"tests/test_removed.py"})
+
+    assert [r["test_file"] for r in kept["recommendations"]] == ["tests/test_kept.py"]
+    assert kept["recommendations_total"] == 1
+    assert kept["recommendations_by_primary_basis"] == {"measured": 1, "inferred": 0}

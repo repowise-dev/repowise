@@ -21,7 +21,7 @@ from .reads import Key, ReadLog
 #: The languages rows are kept for: those with an engine whose changed declarations an
 #: update patches around. One that logs more kinds of keys (C#'s "ns" and
 #: "project") needs them in :func:`changed_keys` first.
-READS_KEPT = frozenset({"python", "typescript", "javascript"})
+READS_KEPT = frozenset({"python", "typescript", "javascript", "rust"})
 
 #: Per file, each key once. Tuples, as a set takes three times the memory of one, or more.
 Rows = Mapping[str, tuple[Key, ...]]

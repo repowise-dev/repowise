@@ -35,9 +35,10 @@ from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialec
 from repowise.core.ingestion.languages.python_modules import build_python_module_index
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.typescript import resolve_ts_js_import
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 
-from .mocks_java import replaced_java_files
+from .mock_facts import MockFacts, UnreadTestError
+from .mocks_java import java_mocks, resolve_java_mocks
 from .mocks_js import JS_SUFFIXES, replaced_specifiers
 
 
@@ -46,6 +47,7 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
 
     Every name is a candidate: whether it is a module is
     :func:`replaced_files`'s question, answered against the repository's files.
+    Text that does not parse raises :class:`~.mock_facts.UnreadTestError`.
     """
     dialect = mock_dialect("python")
     if dialect is None or not path.endswith(".py"):
@@ -56,17 +58,20 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
         return frozenset()
     try:
         tree = parse_python(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return frozenset()
+    except SyntaxError as exc:  # also what ``parse_python`` makes of a lack of memory
+        raise UnreadTestError(path) from exc
     # One walk feeds all three reads: on a repository with thousands of test
     # files, walking each tree once per read was most of a cold build.
     seen: dict[str, set[str | None]] = {}
     imported: set[str] = set()
     calls: list[ast.Call] = []
-    for node in ast.walk(tree):
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        todo += child_nodes(node)
         if isinstance(node, ast.Call):
             calls.append(node)
-        else:
+        elif isinstance(node, _BINDERS):
             _bind(node, seen, imported)
     aliases = _single_aliases(seen)
     found: set[str] = set()
@@ -80,7 +85,9 @@ MASKABLE_SUFFIXES = (".py", ".java", *JS_SUFFIXES)
 
 
 def replaced_files(
-    texts: Mapping[str, str | bytes], files: Collection[str]
+    texts: Mapping[str, str | bytes],
+    files: Collection[str],
+    facts: MockFacts | None = None,
 ) -> dict[str, frozenset[str]]:
     """``{test: the repository files it replaces outright}``, for the tests in *texts*.
 
@@ -88,23 +95,25 @@ def replaced_files(
     is exactly that file's dotted module name; a JavaScript or TypeScript
     specifier (:func:`~.mocks_js.replaced_specifiers`) only when it is relative
     and resolves to one of *files*; a Java test's mocks
-    (:func:`~.mocks_java.replaced_java_files`) when resolved to a repository Java
+    (:func:`~.mocks_java.java_mocks`) when resolved to a repository Java
     file. Ceiling: a bare or aliased specifier (``@/lib/x``, a workspace package)
     needs the repository's tsconfig and workspace map, so it abstains; resolving
     it with the indexer's full resolver context is the upgrade path. Tests
-    replacing none are absent.
+    replacing none are absent. *facts* keeps each file's own reading between runs.
     """
+    facts = facts or MockFacts()
     index = build_python_module_index({f for f in files if f.endswith(".py")})
     ctx = ResolverContext(path_set=set(files), stem_map={}, graph=None)
     java_files = {f for f in files if f.endswith(".java")}
     out: dict[str, frozenset[str]] = {}
     for test, text in texts.items():
         if test.endswith(".py"):
-            hits = {index[name] for name in replaced_modules(test, text) if name in index}
+            names = facts.read(test, text, replaced_modules) or ()
+            hits = {index[name] for name in names if name in index}
         elif test.endswith(".java"):
-            hits = set(replaced_java_files(test, text, java_files))
+            hits = resolve_java_mocks(facts.read(test, text, java_mocks), java_files)
         else:
-            specs = replaced_specifiers(test, text)
+            specs = facts.read(test, text, replaced_specifiers) or ()
             hits = {
                 hit
                 for spec in specs
@@ -115,6 +124,19 @@ def replaced_files(
         if hits:
             out[test] = frozenset(hits)
     return out
+
+
+#: The node kinds :func:`_bind` reads.
+_BINDERS = (
+    ast.Name,
+    ast.arg,
+    ast.Import,
+    ast.ImportFrom,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+)
 
 
 def _bind(node: ast.AST, seen: dict[str, set[str | None]], imported: set[str]) -> None:

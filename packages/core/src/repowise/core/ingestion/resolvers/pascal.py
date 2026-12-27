@@ -47,6 +47,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from repowise.core.config_text import load_xml
 from repowise.core.fs_walk import glob_via
 
 if TYPE_CHECKING:
@@ -288,8 +289,8 @@ def _package_element(path: str, ctx: ResolverContext) -> ET.Element | None:
     if raw is None:
         return None
     try:
-        return ET.fromstring(raw).find("Package")
-    except (ET.ParseError, ValueError, LookupError):
+        return load_xml(raw, path).find("Package")
+    except ET.ParseError:
         return None
 
 

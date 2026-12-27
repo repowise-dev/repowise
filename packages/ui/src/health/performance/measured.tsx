@@ -52,7 +52,6 @@ import type { StepAsks } from "./states";
 import {
   overviewRun,
   RunOverview,
-  SplitBar,
   WindowClaim,
   type LowSignalPromptBuilder,
 } from "./run-overview";
@@ -63,7 +62,6 @@ import {
   POSITION_TAG,
   runHistory,
   runSeconds,
-  runShares,
   secondsText,
   skippedText,
   truncatedCount,
@@ -72,6 +70,7 @@ import {
 import { ErrorsGroup, type ErrorsCopy } from "./errors";
 import { EvidenceWordTag } from "./tags";
 import { TestsGroup } from "./test-costs";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * What stored profile runs measured, on the Performance tab: the run's status
@@ -81,22 +80,6 @@ import { TestsGroup } from "./test-costs";
  */
 
 const sha7 = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
-
-/** Where the run spent its time: repo code, libraries, waits and the rest. Null without the split. */
-export function RunSplit({ run }: { run: MeasuredRun | null }) {
-  const shares = run ? runShares(run) : null;
-  if (!run || !shares) return null;
-  return (
-    <div className="max-w-xs">
-      <SplitBar shares={shares} legend label={`Where the ${run.workload_name} run spent its time`} />
-    </div>
-  );
-}
-
-/** The split for a lede's figure footer: null without a run that has one. */
-export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
-  return run?.repo_self_share != null ? <RunSplit run={run} /> : null;
-}
 
 /** The lede's sentence for the run: how much of it repo code can move. */
 export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
@@ -418,7 +401,7 @@ function RowsFooter({
     <p className="mt-2.5 pl-10 text-xs text-[var(--color-text-tertiary)]">
       {caption}{" "}
       {showAll ? (
-        <button type="button" onClick={showAll.onClick} className={QUIET_LINK_CLS}>
+        <button type="button" onClick={showAll.onClick} className={ACTION_LINK}>
           Show all {formatNumber(showAll.count)}
         </button>
       ) : null}

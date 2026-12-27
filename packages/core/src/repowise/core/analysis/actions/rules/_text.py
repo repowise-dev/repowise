@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import datetime
 
 
@@ -20,6 +21,13 @@ def code(text: str) -> str:
 
 def plural(n: int, noun: str) -> str:
     return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
+
+
+def few(paths: Sequence[str], shown: int = 3, total: int | None = None) -> str:
+    """The first *shown* of *paths* and how many more there are, of *total*."""
+    rest = (len(paths) if total is None else total) - min(shown, len(paths))
+    named = ", ".join(code(p) for p in paths[:shown])
+    return f"{named} and {rest:,} more" if rest > 0 else named
 
 
 def days_to(anchor: datetime | None, days: int) -> str:

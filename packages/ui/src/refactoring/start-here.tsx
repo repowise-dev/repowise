@@ -37,6 +37,7 @@ import {
   type StructuralMark,
 } from "./opportunity";
 import type { RefactoringOpportunity } from "@repowise-dev/types/refactoring";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface StartHereProps {
   /** Structural opportunities, already in rank order. */
@@ -98,7 +99,7 @@ export function StartHere({
           <button
             type="button"
             onClick={onSeeAll}
-            className="shrink-0 text-sm font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline"
+            className={`shrink-0 text-sm font-medium ${INLINE_LINK}`}
           >
             See all {formatNumber(opportunities.length)} structural
           </button>
@@ -138,7 +139,7 @@ export function StartHere({
                 {String(i + 1).padStart(2, "0")}
               </span>
               <span className="min-w-0">
-                <span className="block text-sm font-semibold text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                <span className="block text-sm font-semibold text-[var(--color-text-primary)] group-hover:underline underline-offset-2">
                   {meta.label} · {splitPath(item.file_path).name}
                 </span>
                 {/* One line under the title, which already names the file:

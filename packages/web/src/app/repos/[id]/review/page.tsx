@@ -17,7 +17,7 @@ export default async function ReviewPage({ params }: { params: Promise<{ id: str
   const { id } = await params;
   const t = await getTranslations("views.review");
   return (
-    <PageShell icon={<GitPullRequestArrow />} title={t("title")} description={t("description")}>
+    <PageShell icon={<GitPullRequestArrow />} title={t("title")}>
       <ImpactTab repoId={id} />
     </PageShell>
   );

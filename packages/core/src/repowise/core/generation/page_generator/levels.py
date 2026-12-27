@@ -21,7 +21,9 @@ from repowise.core.ingestion.package_roots import package_roots_from_paths
 
 from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
+from ..api_routes import served_routes
 from ..concept_tree.grouping import package_file_counts
+from ..concept_tree.naming import sibling_dirs
 from ..context_assembler import FilePageContext
 from ..models import compute_page_id
 from ..page_tree import is_module_head, nearest_head
@@ -49,10 +51,15 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         for p in run.parsed_files
         if p.file_info.is_api_contract and p.file_info.path in run.sel_api_paths
     ]
+    served = served_routes(run.graph_builder) or {}
     level0 = [
         (
             compute_page_id("api_contract", p.file_info.path),
-            gen.generate_api_contract(p, run.source_map.get(p.file_info.path, b"")),
+            gen.generate_api_contract(
+                p,
+                run.source_map.get(p.file_info.path, b""),
+                served.get(p.file_info.path, ()),
+            ),
         )
         for p in api_files
         if run._emit(compute_page_id("api_contract", p.file_info.path))
@@ -240,50 +247,6 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-def _scc_titles(scc_groups: list[Any], language: str | None = None) -> dict[str, str]:
-    """``scc id -> title``, unique across the run's cycles.
-
-    Names are computed here rather than per page because uniqueness is a
-    property of the set: several cycles through one subsystem all describe
-    themselves the same way — three of this repository's seventeen are
-    "Ingestion Resolvers" — and two identical rows in the tree are
-    indistinguishable to a reader.
-
-    Resolved over the whole set even when the run emits a subset, so a scoped
-    run gives a cycle the same name a full one does.
-    """
-    from ..concept_tree.naming import disambiguate_titles, scc_where
-    from ..structural_labels import resolve_structural_labels
-
-    kind = resolve_structural_labels(language)["circular_dependency"]
-    pairs: list[tuple[str, str]] = []
-    for scc_id, scc_files in scc_groups:
-        where = scc_where(sorted(scc_files))
-        pairs.append((f"{kind}: {where}" if where else kind, scc_id))
-    # Ties break on the cycle's own id, which is a hash of its members, so the
-    # discriminator is stable for an unchanged cycle.
-    titles = disambiguate_titles(pairs)
-    return {
-        scc_id: (title if title != kind else f"{kind}: {scc_id}")
-        for title, (_t, scc_id) in zip(titles, pairs, strict=True)
-    }
-
-
-def build_level3_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
-    """Level 3 (scc_page), allow-set filtered."""
-    gen = run.gen
-    coros: list[tuple[str, Any]] = []
-    titles = _scc_titles(list(run.sel_scc_groups), gen._language)
-    for scc_id, scc_files in run.sel_scc_groups:
-        fc_list = [run.file_page_contexts[f] for f in scc_files if f in run.file_page_contexts]
-        pid = compute_page_id("scc_page", scc_id)
-        if run._emit(pid):
-            coros.append(
-                (pid, gen.generate_scc_page(scc_id, scc_files, fc_list, title=titles.get(scc_id)))
-            )
-    return coros
-
-
 def _heads(groups: list[Any]) -> set[str]:
     """The groups other module pages nest under, by the rule the page tree uses."""
     return {
@@ -312,6 +275,9 @@ _MIN_PARTS = 4
 #: names other code imports from the part.
 _PART_SUMMARY_CHARS = 450
 _PART_NAMES = 3
+#: Folders listed for a part gathered from several beside each other: its path
+#: names only one of them.
+_PART_FOLDERS = 8
 
 
 def _part_pages(rollup: Any, groups: list[Any], heads: set[str]) -> list[Any]:
@@ -356,6 +322,11 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
+        folders = [folder or "(repository root)" for folder, _ in sibling_dirs(g.key, files)]
+        if folders:
+            row["folders"] = folders[:_PART_FOLDERS]
+        if len(folders) > _PART_FOLDERS:
+            row["more_folders"] = len(folders) - _PART_FOLDERS
         rows.append(
             {
                 **row,
@@ -934,7 +905,6 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         pagerank=run.pagerank,
         betweenness=run.betweenness,
         community=run.community,
-        sccs=tuple(run.sccs),
         git_meta_map=run.git_meta_map,
         dead_code_by_file=run.dead_code_by_file,
         decisions_all=tuple(run.decisions_all),

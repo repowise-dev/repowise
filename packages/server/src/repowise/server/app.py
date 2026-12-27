@@ -364,8 +364,9 @@ class _KeylessBrowserGuard:
                     status_code=403,
                     content={
                         "detail": "This server has no API key, so it answers only its own "
-                        "web UI and local tools. Set REPOWISE_API_KEY to call it from "
-                        "another page."
+                        "web UI and local tools. If this is the web UI, opened at localhost "
+                        "on another port, start the API with REPOWISE_UI_PORT set to that "
+                        "port. To call it from anywhere else, set REPOWISE_API_KEY."
                     },
                 )
                 await response(scope, receive, send)

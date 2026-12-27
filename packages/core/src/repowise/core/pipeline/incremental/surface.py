@@ -34,7 +34,11 @@ from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
+
+from .config_inputs import DATA_LANGUAGES
+from .moved_types import MovedTypes, moved_types
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -48,8 +52,9 @@ from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed
 # imports resolve against the path set, and the only steps that read its text
 # (LWC and Salesforce flow framework edges) draw edges out of the page itself,
 # which the patch clears and re-derives. Template dialects (``{% extends %}``)
-# are not parsed, so no file resolves through one.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html"})
+# are not parsed, so no file resolves through one. SQL gives other files its
+# declared names, and to dbt models its path, both through the shared resolvers.
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -65,8 +70,10 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # patch. Each is covered by the patch-parity fixtures; expand together. C/C++
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
-# (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
+# (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
+SURFACE_PATCH_LANGUAGES = frozenset(
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql"}
+)
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,13 @@ class PatchPlan:
     fields, which the saved field records name.
     ``value_members`` are the functions of objects and of other functions an edit added
     or removed: only a file without kept typed reads is reached by such a name.
+    ``languages`` are those of the files whose surface changed. A file in a language that
+    can call none of them is reached only by the names whose symbols the edit added, removed
+    or re-filed (``counted_names``, the types among them ``counted_types``).
+    ``moved_types`` are the types a base or a type reference of an unedited file finds
+    differently (:mod:`.moved_types`).
+    ``unindexed_moved`` says a file outside the index was added or removed: an
+    import of any language may resolve differently.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -111,6 +125,7 @@ class PatchPlan:
     reason: str | None = None
     removed: tuple[str, ...] = ()
     refresh: bool = False
+    unindexed_moved: bool = False
     names: frozenset[str] = frozenset()
     stems: frozenset[str] = frozenset()
     importers_of: tuple[str, ...] = ()
@@ -124,6 +139,10 @@ class PatchPlan:
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
     value_members: frozenset[str] = frozenset()
+    languages: frozenset[str] = frozenset()
+    counted_names: frozenset[str] = frozenset()
+    counted_types: frozenset[str] = frozenset()
+    moved_types: MovedTypes = field(default_factory=MovedTypes)
     widest_name: str | None = None
 
 
@@ -353,6 +372,14 @@ def _surface_patchable(parsed: Any) -> bool:
     )
 
 
+def _gives_its_path(parsed: Any) -> bool:
+    """Whether other files can only resolve to *parsed*, a data file, and read nothing in it.
+
+    One a step reads by name never gets here (:mod:`.config_inputs`).
+    """
+    return parsed.file_info.language in DATA_LANGUAGES and parse_is_empty(parsed)
+
+
 def _removal_plan(
     path: str, parse_cache: Any, traversed_paths: Collection[str]
 ) -> tuple[Any | None, str | None]:
@@ -360,7 +387,9 @@ def _removal_plan(
     if path in traversed_paths:
         return None, f"{path}: could not be parsed"
     before = parse_cache.previous_entry(path, exclude_hash="")
-    if before is None or not (is_inert(before) or _surface_patchable(before)):
+    if before is None or not (
+        is_inert(before) or _surface_patchable(before) or _gives_its_path(before)
+    ):
         return None, f"{path}: file removed"
     return before, None
 
@@ -438,7 +467,7 @@ def _classify_changes(
                 edits.surface[path] = (before, parsed)
         elif is_inert(parsed):
             edits.inert_added.append(path)
-        elif _surface_patchable(parsed):
+        elif _surface_patchable(parsed) or _gives_its_path(parsed):
             edits.surface[path] = (None, parsed)
         else:
             return f"{path}: file added"
@@ -456,7 +485,7 @@ def _changed_declarations(
             return None
         return unpack_header(parsed.flow)
 
-    changed: set[tuple[Any, ...]] = set()
+    changed: set[tuple[Any, ...]] = {PAIRED}
     for path, (before, after) in surface_edits.items():
         if (after or before).file_info.language in READS_KEPT:
             changed |= changed_keys(path, header(before), header(after))
@@ -516,9 +545,11 @@ def plan_patch(
     roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
         return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
-    from .surface_names import path_set_reason, surface_keys
+    from .surface_names import path_set_reason, rust_module_reason, surface_keys
 
-    reason = path_set_reason(previous_paths, parsed_files, surface_edits)
+    reason = path_set_reason(
+        previous_paths, parsed_files, surface_edits
+    ) or rust_module_reason(surface_edits)
     if reason is not None:
         return PatchPlan(False, reason=reason)
     keys = surface_keys(surface_edits, parsed_files)
@@ -538,6 +569,10 @@ def plan_patch(
         switched=keys.switched,
         retyped=keys.retyped,
         value_members=keys.value_members,
+        languages=keys.languages,
+        counted_names=keys.counted_names,
+        counted_types=keys.counted_types,
+        moved_types=moved_types(surface_edits, parsed_files),
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

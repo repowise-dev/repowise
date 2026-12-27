@@ -8,7 +8,7 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 
 | Job | Pull request | Push to `main` and nightly |
 |-----|--------------|----------------------------|
-| Python 3.12 tests (shard 1/3, shard 2/3, shard 3/3) | when Python-relevant files change | yes |
+| Python 3.12 tests (shard 1/5 to shard 5/5) | when Python-relevant files change | yes |
 | Python 3.11 tests, Python 3.13 tests (shard 1/2, shard 2/2 each) | no | yes |
 | Python tests (summary) | always | always |
 | tree-sitter floor, Footprint, Windows smoke test, Python lint (ruff), Documentation drift | when Python-relevant files change | yes |
@@ -17,10 +17,16 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 | Repowise gates | always | no |
 | Repowise coverage | when Python-relevant files change | no |
 | MCP response gate | when the MCP tools or retrieval change | no |
-| Integration tests | no | yes |
+| Integration tests | when Python-relevant files change | yes |
 | Structurizr DSL parses | when the C4 emitter changes | when the C4 emitter changes (push only) |
-| Test selection, Test selection compared (recorded only) | when Python-relevant files change | yes |
+| Test selection, Test selection compared (recorded only) | when Python-relevant files change | no |
 | Repowise index (main) | no | push to `main` only |
+
+Pushes to `main` run one at a time. The running one always finishes, and only
+the newest push waits behind it: a push that lands meanwhile replaces the one
+waiting, whose run shows as cancelled. A burst of merges therefore costs a few
+full runs instead of one each, and a failure on `main` can come from any commit
+since the last run that finished. The nightly run is never replaced.
 
 ## The check to require
 
@@ -35,7 +41,7 @@ version.
 
 ## Shards
 
-On a pull request, the Python 3.12 unit tests run in three shards with coverage.
+On a pull request, the Python 3.12 unit tests run in five shards with coverage.
 Pushes and the nightly run add Python 3.11 and 3.13 in two shards each, without
 coverage or test reports.
 `--shard K/N` (defined in `tests/conftest.py`) keeps whole test files together,
@@ -46,7 +52,7 @@ same way. `tests/providers/` runs in the first shard. Reproduce a shard locally
 with:
 
 ```bash
-uv run pytest tests/unit/ --shard 1/3 -n auto --dist loadfile
+uv run pytest tests/unit/ --shard 1/5 -n auto --dist loadfile
 ```
 
 When one shard runs much longer than the others, refresh the weights from the
@@ -79,13 +85,12 @@ A skipped job reports as skipped, which a branch rule counts as passing.
 ## Impacted-test shadow
 
 CI records which tests `repowise impacted-tests` would have picked for each
-pull request, push to `main` and nightly run, beside the full run, without
-skipping any.
+pull request, beside the full run, without skipping any.
 
 - `Repowise index (main)` builds the Repowise index on each push to `main`
   (`repowise update --index-only` on the previous one) and saves it twice.
   Right after the build it saves `repowise-index-<sha>-early`, which carries
-  the per-test map it restored. It then waits for the three Python 3.12
+  the per-test map it restored. It then waits for the five Python 3.12
   shards (not 3.11 or 3.13), combines their `.coverage` data, adds the
   per-test coverage map with `repowise coverage add` and saves
   `repowise-index-<sha>-full`, also published as the run's
@@ -103,10 +108,9 @@ skipping any.
   (`--cov-context=test`, on the C tracer, since sysmon drops contexts). Pull
   requests and the nightly run keep sysmon without contexts, so their wall
   time does not change.
-- `Test selection (recorded only)` starts once the tests have run. It waits up
-  to 25 minutes for the base's `repowise-index-full` artifact, stopping early
-  once the base's index job has ended, and uses it. Otherwise it restores the
-  base's cached index (its early one), else the full artifact of the nearest
+- `Test selection (recorded only)` runs beside the tests and never waits. It
+  uses the base's `repowise-index-full` artifact when that is published.
+  Otherwise it restores the base's cached index (its early one), else the full artifact of the nearest
   first-parent ancestor of the base (up to 10 back), else the newest cached
   index. It then runs
   `repowise impacted-tests <base>...HEAD --format json --runner pytest --prioritize`.

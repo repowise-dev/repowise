@@ -24,6 +24,7 @@ import posixpath
 import re
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.one_file import only_this_file
 from repowise.core.pyparse import parse_python
 
 from ...test_paths import is_test_path
@@ -456,13 +457,15 @@ def _add_path_string_edges(
         parsed = parsed_files[path]
         if not (path.endswith(_CODE_EXTS) and parsed.file_info.is_test):
             continue
-        candidates = scans.lookup(
-            "path_strings",
-            parsed,
-            lambda path=path, parsed=parsed: path_string_candidates(
-                path, source_bytes(path, parsed.file_info.abs_path, ctx.source_map)
-            ),
-        )
+        candidates: list[str] = []
+        with only_this_file("test path strings", path):
+            candidates = scans.lookup(
+                "path_strings",
+                parsed,
+                lambda path=path, parsed=parsed: path_string_candidates(
+                    path, source_bytes(path, parsed.file_info.abs_path, ctx.source_map)
+                ),
+            )
         for target in _indexed_helpers(path, candidates, path_set):
             if _add_edge_if_new(graph, path, target):
                 graph[path][target]["hint_source"] = PATH_STRING_HINT

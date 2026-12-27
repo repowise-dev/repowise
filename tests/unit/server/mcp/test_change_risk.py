@@ -359,7 +359,7 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     (repo / "tests").mkdir()
     for name in ("test_app", "test_other"):
         (repo / f"tests/{name}.py").write_text("x = 1\n", encoding="utf-8")
-    result = await module.get_change_risk("HEAD", baseline=0)
+    result = await module.get_change_risk("HEAD", baseline=0, include=["diagnostics"])
 
     it = result["impacted_tests"]
     assert it["basis"] == "measured"
@@ -380,6 +380,12 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     assert mt["no_coverage_data"] == ["src/new.py"]
     # app.py is covered but its test file is absent from the diff -> stale candidate.
     assert [s["source_file"] for s in mt["stale_test_candidates"]] == ["src/app.py"]
+
+    # The default response counts the files with no data; the list names nothing to act on.
+    default = (await module.get_change_risk("HEAD", baseline=0))["impacted_tests"]["line_coverage"]
+    assert default["no_coverage_data_total"] == 1
+    assert "no_coverage_data" not in default
+    assert default["untested_changes"] == mt["untested_changes"]
 
 
 @pytest.mark.asyncio

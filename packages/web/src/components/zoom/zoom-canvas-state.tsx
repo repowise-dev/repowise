@@ -13,7 +13,6 @@ import { useTranslations } from "next-intl";
 import { ScanSearch } from "lucide-react";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import { ZOOM_GLASS } from "./zoom-controls";
 
 /** The canvas frame; the ready canvas, the wait and the error share it so nothing jumps. */
 export const ZOOM_FRAME =
@@ -39,11 +38,11 @@ export function ZoomCanvasSkeleton() {
         className="absolute inset-x-[10%] top-1/2 grid -translate-y-1/2 grid-cols-3 gap-6 opacity-70 md:grid-cols-4"
       >
         {CARDS.map((h, i) => (
-          <Skeleton key={i} className="rounded-lg border border-[var(--color-border-default)]" style={{ height: h }} />
+          <Skeleton key={i} className="rounded-lg" style={{ height: h }} />
         ))}
       </div>
       <div aria-hidden className="absolute inset-0 flex items-center justify-center p-4">
-        <div className={`${ZOOM_GLASS} flex max-w-sm items-start gap-3 px-4 py-3`}>
+        <div className="flex max-w-sm items-start gap-3 rounded-lg bg-[var(--color-bg-root)] px-4 py-3">
           <ScanSearch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
           <div>
             <p className="text-sm font-medium text-[var(--color-text-primary)]">{t("loading")}</p>

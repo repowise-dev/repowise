@@ -35,6 +35,35 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.66.0: `init --yes` no longer uses a key it only finds
+
+A script that ran `repowise init --yes` and relied on an API key in the environment to write the documentation now gets documentation built from code. Add `--prose` to use the key, or `--provider <id>` to name the provider. A provider in the repository's `config.yaml`, the global default and `REPOWISE_PROVIDER` work as before. `repowise update --full` with `--yes` or no terminal follows the same rule and takes `--provider`. An ordinary `repowise update` of documentation a model wrote still uses such a key. Work in the background (change summaries, briefing texts, the server's sync jobs) uses such a key only when that provider already wrote the documentation.
+
+0.65 saved the provider it found in the repository's `.repowise/config.yaml`, and that counts as a choice. There `init --yes` keeps using it. To stop that, remove `provider` and `model` from the file: `init --yes` then leaves the written pages as they are. Or run `repowise init --yes --no-prose`, which replaces the written pages with ones built from code. The file keeps the provider, so pass `--no-prose` each time.
+
+### 0.66.0: upgrade every copy that shares an index
+
+- **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.
+- **Repositories that share a PostgreSQL database each rebuild their wiki once**, on their first 0.66 `update`. Pages built from code are free. For pages a model writes, `update` shows the price first and runs without asking up to 2 USD. Above that it asks, or without a terminal keeps the current pages until you run `repowise update --yes`.
+- If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
+
+### 0.66.0: one refresh on update
+
+- Run `repowise update` once. The first one takes longer than usual.
+- Health scores can move with no change in your code: files in folders named `examples`, `samples` or `demos` now count as examples, not production code, and a finding marked as a false positive no longer counts.
+- Some things wait for more than an `update`. Function hotspots are judged against the old bar until the next full index (`repowise init --force`, which writes every page again). A page keeps its old text and layout until its files change or `repowise update --full`, which can call the model.
+- If `update` had left pages out of semantic search, the first one embeds them. A page that changed only after its first 2,000 characters needs one `repowise reindex` (embedding calls).
+
+### 0.66.0: workspaces
+
+- **The first `repowise update --workspace` takes longer, once.** It rebuilds the graph of every repo, also of one with no new commit, and says so. In a test before the release, six public repos (10,373 files) took 11 minutes and the update after that 5 seconds. An update you stop goes on with the repos that are left.
+- **A service goes by its package name**, not its folder. A dependency rule in `.repowise-workspace.yaml` written with the folder name still applies. Run `repowise workspace check` to see the name to write. When an old name could mean two services, a rule with `allow` covers neither until you name one ([how rules follow a name](../scale/WORKSPACES.md#architecture-conformance)).
+- **A repo outside a workspace reads its own contracts by default**, without a model. A workspace already links those of its members. Set `contracts.in_repo: false` to turn them off ([CONFIG.md](CONFIG.md#the-contracts-block)).
+
+### 0.66.0: a new default OpenAI model
+
+- **`openai` defaults to `gpt-6-luna`.** A config that names a model keeps it. Without one, `repowise update --full` or a new `repowise init` writes the model-written pages again once. Set `model: gpt-5.6-luna` to stay.
+
 ### 0.65.0: one refresh on update
 
 - Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health, rescans security, re-walks git history, re-parses each file and re-extracts routes, and contracts where they are on.

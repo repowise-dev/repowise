@@ -538,7 +538,9 @@ def _call_from_match(
         start_byte=target_nodes[0].start_byte,
         argument_types=_written_types(language, site_node, arguments, src),
         argument_names=_argument_names(arguments, src, language) if arguments else None,
-        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
+        scope_name=(
+            _written_scope(scope_nodes[0], language, src) if scope_nodes else (perl_scope or qualifier)
+        ),
         namespace=tcl_namespace,
         argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
@@ -551,6 +553,19 @@ def _call_from_match(
         is_construction=site_node.type in config.construction_call_node_types,
     )
     return (site_node.start_byte, site_node.end_byte, target_name), call
+
+
+def _written_scope(scope: Node, language: str, src: str) -> str:
+    """The qualifier next to the called name, with ``std::`` kept where a C++ one starts there.
+
+    ``chrono`` alone, of ``std::chrono::duration_cast<T>(d)``, could be a repository's namespace.
+    """
+    text = _node_text(scope, src).strip()
+    outer = scope.parent.parent if language == "cpp" and scope.parent is not None else None
+    if outer is None or outer.type != "qualified_identifier":
+        return text
+    first = outer.child_by_field_name("scope")
+    return f"std::{text}" if first is not None and _node_text(first, src).strip() == "std" else text
 
 
 def _perl_call_names(
@@ -764,16 +779,38 @@ _OWN_METHODS = frozenset({"perl", "python", "typescript", "javascript"})
 _KEEPS_UNNAMED = frozenset({"typescript", "javascript"})
 
 
+#: The one-word types of C++, whose names nothing else can have.
+_CPP_TYPE_WORDS = frozenset(
+    b"bool char char8_t char16_t char32_t wchar_t int float double void".split()
+)
+
+
+def _cpp_built_in_type(argument: Node) -> bool:
+    """Is a template's *argument* a type the language itself has, and no value (``int(b)``)?"""
+    if argument.type != "type_descriptor":
+        return False
+    named = argument.child_by_field_name("type")
+    around = argument.child_by_field_name("declarator")
+    if named is None or (around is not None and around.type == "abstract_function_declarator"):
+        return False
+    return named.type == "sized_type_specifier" or named.text in _CPP_TYPE_WORDS
+
+
 def _cpp_reads_as_comparison(target_node: Node) -> bool:
     """Is ``f<..>(x)`` written ``a < b > (c)`` or ``a < b && c > (d)``?
 
-    The grammar has no names to tell the two apart. A template's ``<`` follows its name.
+    The grammar has no names to tell the two apart. A template's ``<`` follows its name,
+    and nothing is compared with a built-in type (``f <int>(x)``).
     """
     named = target_node.parent
     if named is None or named.type != "template_function":
         return False
     arguments = named.child_by_field_name("arguments")
-    if arguments is None or arguments.start_byte != target_node.end_byte:
+    if arguments is None:
+        return True
+    if any(map(_cpp_built_in_type, arguments.named_children)):
+        return False
+    if arguments.start_byte != target_node.end_byte:
         return True
     return any(
         child.type == "binary_expression"

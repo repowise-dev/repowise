@@ -216,6 +216,29 @@ async def _stale_measured_tests(
     }
 
 
+def without_missing_tests(impact: dict[str, Any], deleted: Collection[str] = ()) -> dict[str, Any]:
+    """*impact* with only the tests that can still run, its totals recounted.
+
+    Leaves out a row whose test file is gone since the measured run, and one in
+    *deleted* (files the change removes). The full population stays on
+    :func:`analyze_test_impact`, whose agent readers are told why a row is stale.
+    """
+    rows = [
+        r
+        for r in impact["recommendations"]
+        if r["stale_reason"] != "test_file_missing"
+        and (r["test_file"] or r["test_id"].split("::", 1)[0]) not in deleted
+    ]
+    return impact | {
+        "recommendations": rows,
+        "recommendations_total": len(rows),
+        "recommendations_emitted": len(rows),
+        "recommendations_by_primary_basis": {
+            basis: sum(r["basis"] == basis for r in rows) for basis in ("measured", "inferred")
+        },
+    }
+
+
 def _runnable_file(row: Mapping[str, Any]) -> str | None:
     """A measured row's test file: its own, or the path part of a ``path::name`` id."""
     if row.get("test_file"):

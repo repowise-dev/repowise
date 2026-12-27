@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
+import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
 import { CodeEvolutionChart } from "@repowise-dev/ui/commits/code-evolution-chart";
@@ -101,7 +102,11 @@ export async function CommitsView({
     : null;
   if (widened !== null) redirect(`${base}/commits?${widened}`);
 
-  if (!firstPage || (stats?.total_commits ?? recent?.total ?? firstPage.total) === 0) {
+  // A failed read is an error, never an empty index.
+  if (!firstPage) {
+    return <ApiError title={t("loadErrorTitle")} message={t("loadErrorBody")} />;
+  }
+  if ((stats?.total_commits ?? recent?.total ?? firstPage.total) === 0) {
     return (
       <EmptyState
         title={t("emptyTitle")}

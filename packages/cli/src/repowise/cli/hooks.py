@@ -685,6 +685,14 @@ def status(repo_path: Path) -> str:
     return f"{state} ({' and '.join(missing)} not set up; run 'repowise hook install')"
 
 
+def sync_hook_files(repo_path: Path) -> list[Path]:
+    """The git hook files that carry the repowise sync block."""
+    hooks_dir = _hooks_dir(repo_path)
+    if hooks_dir is None:
+        return []
+    return [hooks_dir / name for name in SYNC_HOOK_NAMES if _has_sync_block(hooks_dir / name)]
+
+
 def _has_sync_block(hook_path: Path) -> bool:
     try:
         return _HOOK_MARKER in hook_path.read_text(encoding="utf-8")

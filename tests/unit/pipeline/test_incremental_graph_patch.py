@@ -138,7 +138,6 @@ def _edges(graph_builder: Any) -> set[tuple]:
             bool(d.get("type_only", False)),
             bool(d.get("deferred", False)),
             bool(d.get("guarded", False)),
-            bool(d.get("module_form", False)),
         )
         for u, v, d in graph_builder.graph().edges(data=True)
     }
@@ -448,25 +447,6 @@ def test_a_handler_edit_that_unguards_an_import_matches_full_build(tmp_path: Pat
     assert patched.patch_plan.scope == ("a.py",)
     assert not patched.graph()["a.py"]["b.py"].get("guarded")
     _assert_equals_full(tree, patched, tmp_path / "guarded-oracle")
-
-
-def test_a_top_level_read_of_a_module_form_import_matches_full_build(tmp_path: Path) -> None:
-    """Adding ``X = b.B`` at the top level moves no import, yet the ``import b``
-    edge now reads ``b`` at load: the patched edge must lose ``module_form`` so
-    the cycle stops reading as static only."""
-    tree = tmp_path / "module-form"
-    files = {"a.py": "import b\nA = 1\n", "b.py": "import a\nB = 2\n"}
-    _write(tree, files)
-    original = build_repo_graph(tree, [], collect_sources=True)[2]
-    assert original.graph()["a.py"]["b.py"]["module_form"] is True
-
-    (tree / "a.py").write_text("import b\nA = b.B\n")
-
-    patched = _patched(tree, _seed_rows(original))
-
-    assert patched.patch_plan.eligible, patched.patch_plan.reason
-    assert not patched.graph()["a.py"]["b.py"].get("module_form")
-    _assert_equals_full(tree, patched, tmp_path / "module-form-oracle")
 
 
 def test_go_package_clause_change_reaches_its_importers(
@@ -1108,7 +1088,7 @@ def test_documentation_changes_are_patched_and_equal_a_full_rebuild(
             "json edits are not patched",
             id="tsconfig-edit",
         ),
-        pytest.param(_add("web/package.json", '{"name": "web"}\n'), "web/package.json: file added", id="manifest-added"),
+        pytest.param(_add("web/package.json", '{"name": "web"}\n'), "web/package.json: a graph step reads this json file as config", id="manifest-added"),
         # The TypeScript warmup reads .mdx imports from disk.
         pytest.param(
             _edit("docs/intro.mdx", "import { fmt } from '../web/view'\n\n# Intro\n"),
@@ -1379,6 +1359,11 @@ def _replace(rel: str, old: str, new: str) -> Any:
             _replace("src/plugin.cpp", "// PYBIND11_MODULE registers", "// Registers"),
             ("src/plugin.cpp",),
             id="registration-marker-removed",
+        ),
+        pytest.param(
+            _replace("src/plugin.cpp", "acme::helper(2)", "std::acme::helper(2)"),
+            ("src/plugin.cpp",),
+            id="call-moved-into-a-std-namespace",
         ),
         pytest.param(
             _both(
@@ -2256,29 +2241,27 @@ def test_an_lwc_template_edit_that_drops_a_tag_drops_its_edge(
 
 
 @pytest.mark.parametrize(
-    ("edit", "reason"),
+    "edit",
     [
         pytest.param(
             _html_replace("web/index.html", 'src="./main.js"', 'src="./greet.js"'),
-            "web/index.html: its dependency surface changed",
             id="script-src-changed",
         ),
         pytest.param(
-            _add("web/about.html", '<script src="./main.js"></script>\n'),
-            "web/about.html: file added",
-            id="page-added",
+            _add("web/about.html", '<script src="./main.js"></script>\n'), id="page-added"
         ),
     ],
 )
-def test_an_html_edit_other_files_can_see_still_rebuilds(
-    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+def test_an_html_edit_other_files_can_see_is_patched(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any
 ) -> None:
     tree, seed = html_indexed
     edit(tree)
 
     patched = _patched(tree, seed)
 
-    assert patched.patch_plan.reason == reason
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
     _assert_equals_full(tree, patched, tmp_path / "html-oracle")
 
 
@@ -2321,12 +2304,15 @@ _PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["w
             "src/main/resources/META-INF/services/com.acme.html: a graph step reads this html file as config",
             id="service-descriptor",
         ),
-        # A compile database can pass any file with ``@``.
+        # A compile database can pass any file with ``@``; this one does.
         pytest.param(
-            {"compile_commands.json": "[]\n"},
-            "web/index.html",
-            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
-            "web/index.html: a compile database may pass it as a response file",
+            {
+                "compile_commands.json": '[{"file": "a.c", "command": "cc @web/flags.html -c a.c"}]\n',
+                "web/flags.html": "-Iinc/a\n",
+            },
+            "web/flags.html",
+            "-Iinc/b\n",
+            "web/flags.html: a compile database reads this file",
             id="compile-database",
         ),
     ],
@@ -2350,8 +2336,7 @@ _ORDER_TREE = {
     "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
     "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
     "pkg/query.py": "class Query:\n    pass\n",
-    # An unresolved reference: a file added anywhere could become its target,
-    # so a refreshing patch re-resolves the page.
+    # Spells the edited name in its text only, and waits for a script.
     "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
 }
 
@@ -2371,9 +2356,9 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
     full = _full(tree, tmp_path / "order-oracle")
 
     assert patched.patch_plan.refresh, patched.patch_plan.reason
-    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    assert set(patched.patch_plan.scope) == {"pkg/__init__.py"}
     target = "pkg/query.py"
-    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    # The raw order differs: __init__.py was re-resolved, the others were seeded.
     assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
 
     def dependents(builder: Any) -> list[str]:
@@ -2383,6 +2368,25 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
         ).dependents
 
     assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_script_a_page_names_is_found_or_lost_by_a_patch(tmp_path: Path, present: bool) -> None:
+    tree = tmp_path / "page"
+    script = {"pkg/x.js": "export function strip() { return 1; }\n"}
+    files = {**_ORDER_TREE, "pkg/other.js": "export const other = 1;\n"}
+    _write(tree, {**files, **(script if present else {})})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    if present:
+        (tree / "pkg/x.js").unlink()
+    else:
+        _write(tree, script)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert (("tests/files/strip.html", "pkg/x.js") in patched.graph().edges) is not present
+    _assert_equals_full(tree, patched, tmp_path)
 
 
 _PACKAGE_CALLER = {
@@ -2576,6 +2580,11 @@ _TYPED_CALLS = {
     "http.ts": "import axios from 'axios';\nimport ky from 'ky';\nexport const api = axios.create();\n",
     "use.ts": "import { api } from './http';\nexport function g() {\n  return api.get('x');\n}\n",
     "util.py": "def h():\n    return 1\n",
+    "barrel.ts": "export * from 'pg';\n",
+    "behind.ts": (
+        "import { Pool } from './barrel';\nexport function run() {\n"
+        "  const pool = new Pool();\n  return pool.query('select 1');\n}\n"
+    ),
 }
 
 
@@ -2601,6 +2610,7 @@ _TYPED_CALLS = {
             id="another-factory",
         ),
         pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(_add("pg/README.md", "# p\n"), "behind.ts", set(), id="the-name-behind-an-export-star"),
         pytest.param(
             _add(
                 "sub.py",

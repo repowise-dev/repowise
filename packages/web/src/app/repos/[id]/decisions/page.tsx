@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { Lightbulb } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { CheckoutFactsDisclosure } from "@repowise-dev/ui/decisions";
 import {
@@ -118,6 +119,7 @@ export default async function DecisionsPage({ params }: Props) {
 
   return (
     <PageShell
+      icon={<Lightbulb />}
       title={t("title")}
       description={t("description")}
     >

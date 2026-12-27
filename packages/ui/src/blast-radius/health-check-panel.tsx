@@ -1,10 +1,12 @@
 "use client";
 
-import { Loader2, ShieldCheck } from "lucide-react";
 import type { ChangeHealthCheckResponse, HealthCheckFinding } from "@repowise-dev/types/blast-radius";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
-import { CopyPathButton, FilePath } from "../shared/file-path";
+import { CopyPathButton } from "../shared/file-path";
+import { cn } from "../lib/cn";
+import { FOCUS, H2, NameBreaks, SECTION } from "./review-parts";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export type HealthCheckState =
   | { status: "running" }
@@ -29,7 +31,12 @@ const GROUPS: { title: string; match: (f: HealthCheckFinding) => boolean }[] = [
 
 function FindingRow({ f, fileHref }: { f: HealthCheckFinding; fileHref: ((path: string) => string) | undefined }) {
   const href = f.file_path ? fileHref?.(f.file_path) : undefined;
-  const path = <FilePath path={f.file_path} line={f.line_number} accent={Boolean(href)} />;
+  const path = (
+    <span className="font-mono [overflow-wrap:anywhere]">
+      <NameBreaks text={f.file_path} />
+      {f.line_number != null && `:${f.line_number}`}
+    </span>
+  );
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
       {f.severity && SEVERITIES.includes(f.severity) ? (
@@ -39,7 +46,7 @@ function FindingRow({ f, fileHref }: { f: HealthCheckFinding; fileHref: ((path: 
       )}
       <span className="flex min-w-0 items-center">
         {href ? (
-          <a href={href} className="min-w-0 hover:underline">
+          <a href={href} className={cn("min-w-0", INLINE_LINK, FOCUS)}>
             {path}
           </a>
         ) : (
@@ -47,7 +54,7 @@ function FindingRow({ f, fileHref }: { f: HealthCheckFinding; fileHref: ((path: 
         )}
         <CopyPathButton text={f.file_path} label="Copy path" copiedLabel="Copied" />
       </span>
-      <span className="min-w-0 flex-1 truncate text-[var(--color-text-secondary)]" title={f.message}>
+      <span className="min-w-0 flex-[1_1_20rem] text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
         {f.source === "diff-risk" ? `${f.rule}: ${f.message}` : f.message}
       </span>
     </li>
@@ -121,39 +128,6 @@ function Result({ result, fileHref }: { result: ChangeHealthCheckResponse; fileH
   );
 }
 
-/** A secondary action: outlined, the height of Copy review prompt, never filled. */
-const ACTION =
-  "inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--color-border-hover)] bg-transparent px-2.5 text-xs font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60 max-sm:h-10";
-
-/**
- * The quiet action beside Copy review prompt that runs the health check: the
- * same check as `repowise health check`, on demand only.
- */
-export function HealthCheckButton({ state, onRun }: { state: HealthCheckState | undefined; onRun: () => void }) {
-  const running = state?.status === "running";
-  const verdict = state?.status === "done" ? VERDICT[state.result.gate.verdict] : null;
-  return (
-    <span className="inline-flex items-center gap-2">
-      <button
-        type="button"
-        onClick={onRun}
-        disabled={running}
-        className={ACTION}
-        title="Compares code health before and after this change, plus added suppressions, weakened tests and test-only branches, the way repowise health check does in CI."
-      >
-        {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <ShieldCheck className="h-3.5 w-3.5" aria-hidden />}
-        {running ? "Checking..." : verdict ? "Run again" : "Run health check"}
-      </button>
-      {verdict && (
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: verdict.color }}>
-          <span className="h-2 w-2 rounded-full" style={{ background: verdict.color }} aria-hidden />
-          Health check: {verdict.word}
-        </span>
-      )}
-    </span>
-  );
-}
-
 /**
  * The health check's result for the picked change, once it has run: the
  * verdict as the headline, the counts beside it, then the findings by what
@@ -169,8 +143,8 @@ export function HealthCheckPanel({
   if (!state) return null;
   const running = state.status === "running";
   return (
-    <section className="space-y-3 border-t border-[var(--color-border-default)] pt-5" aria-busy={running}>
-      <h3 className="text-[15px] font-medium text-[var(--color-text-primary)]">Health check</h3>
+    <section className={cn("space-y-3", SECTION)} aria-busy={running}>
+      <h2 className={H2}>Health check</h2>
       {/* Only the outcome is announced, not every finding row. */}
       <p role="status" className="sr-only">
         {state.status === "done" ? verdictSummary(state.result) : ""}

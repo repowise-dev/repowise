@@ -119,7 +119,7 @@ A 1 to 10 <a href="https://github.com/repowise-dev/repowise/blob/main/docs/layer
 <tr>
 <td width="50%" valign="top">
 <a id="past-one-repo"></a>
-<img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/feature-system-map.webp" alt="System map of a shop: the checkout service selected, with a line from the service that calls it and to the six it calls" width="100%" />
+<img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/feature-system-map.webp" alt="System map of a shop: the front end selected, with lines to the four services it calls" width="100%" />
 <h3>Work across repositories</h3>
 <a href="https://github.com/repowise-dev/repowise/blob/main/docs/scale/WORKSPACES.md">Workspaces</a> index your repos together. Change the checkout API and see which services call it, over HTTP, gRPC or events, and which tests to run in the other repos.
 </td>

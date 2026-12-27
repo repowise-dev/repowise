@@ -21,18 +21,22 @@ import type {
 import type {
   RunViewResponse,
   RunViewUnavailable,
+  WorkspaceBriefingResponse,
   WorkspaceFirstCallsResponse,
   WorkspaceSetupRepo,
   WorkspaceSetupResponse,
 } from "@repowise-dev/types/generated/http";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
+import type { BriefingWindowKind } from "./changes";
 
-export type { WorkspaceSetupRepo, WorkspaceSetupResponse };
+export type { WorkspaceBriefingResponse, WorkspaceSetupRepo, WorkspaceSetupResponse };
 
 export async function getWorkspace(
   fetchOptions?: RequestInit,
+  /** `week_ago`: also read each repository's `health_week_ago`, which opens every index. */
+  opts?: { week_ago?: boolean },
 ): Promise<WorkspaceResponse> {
-  return apiGet<WorkspaceResponse>("/api/workspace", undefined, fetchOptions);
+  return apiGet<WorkspaceResponse>("/api/workspace", opts, fetchOptions);
 }
 
 export async function getWorkspaceContracts(opts?: {
@@ -241,6 +245,17 @@ export async function getWorkspaceEstate(
   fetchOptions?: RequestInit,
 ): Promise<WorkspaceEstateResponse> {
   return apiGet<WorkspaceEstateResponse>("/api/workspace/estate", undefined, fetchOptions);
+}
+
+/**
+ * What the repositories are together and the work that spanned them. Poll while
+ * `prose_status` is `writing`; keep `window.cursor` and send it back as `after`
+ * with `window: "since"` for what is new since this visit.
+ */
+export async function getWorkspaceBriefing(
+  opts: { window: BriefingWindowKind; since?: string; after?: string },
+): Promise<WorkspaceBriefingResponse> {
+  return apiGet<WorkspaceBriefingResponse>("/api/workspace/briefing", { ...opts });
 }
 
 /**
