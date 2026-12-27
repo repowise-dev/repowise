@@ -700,7 +700,7 @@ class SwiftBody:
             case "conjunction_expression" | "disjunction_expression":
                 return ("compare", left, right, op or text(node.children[1]))
             case "range_expression":
-                return ("op", "..<", left, right)
+                return ("op", op or text(node.children[1]), left, right)
         if op in ("==", "!=", "<", ">", "<=", ">=", "===", "!==", "~="):
             return ("compare", left, right, op)
         return ("op", op or text(node.children[1]), left, right)
@@ -713,14 +713,18 @@ class SwiftBody:
 
     def _range_expression(self, node: Any) -> Expr:
         held = [self.read(c) for c in named(node)]
-        return ("op", text(node.child_by_field_name("op")) or "..<", held[0], held[-1])
+        return ("op", text(node.child_by_field_name("op")) or text(node.children[1]), held[0], held[-1])
+
+    def _first(self, node: Any) -> Expr:
+        held = named(node)
+        return self.read(held[0]) if held else None
 
     def _open_end_range_expression(self, node: Any) -> Expr:
-        return ("op", "...", self._all(named(node)[:1]), None)
+        return ("op", "...", self._first(node), None)
 
     def _open_start_range_expression(self, node: Any) -> Expr:
         op = "..<" if node.children[0].type == "..<" else "..."
-        return ("op", op, None, self._all(named(node)[:1]))
+        return ("op", op, None, self._first(node))
 
     def _ternary_expression(self, node: Any) -> Expr:
         held = [self.read(c) for c in named(node)]

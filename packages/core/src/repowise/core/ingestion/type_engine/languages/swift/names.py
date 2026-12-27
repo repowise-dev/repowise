@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from ....parser.flow.swift import LOCAL
+from ....parser.flow.swift import IN_BLOCK, LOCAL
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
 
@@ -104,19 +104,22 @@ class Names:
             index.log.ask(("type", name))
             return self._nearest(self._declared(index).get(name, ()), at.path)
 
-        near = self._local(name, at, index) if at.space.startswith(LOCAL) else ()
-        return near or index.answer(("sw type", at.path, name), compute, ())
+        near, hides = self._local(name, at, index) if at.space.startswith(LOCAL) else ((), False)
+        return near if hides else (*near, *index.answer(("sw type", at.path, name), compute, ()))
 
-    def _local(self, name: str, at: Place, index: Index) -> tuple[TypeInfo, ...]:
-        """The types *name* of the innermost body around *at* that declares any."""
+    def _local(self, name: str, at: Place, index: Index) -> tuple[tuple[TypeInfo, ...], bool]:
+        """The types *name* of the bodies around *at*, up to one that hides all others. One
+        in a block of its body does not: *at* may be behind the block."""
         self._declared(index)
         scope = at.space.partition("#")[0]
         held = self._locals.get((at.path, name), {}) if self._locals else {}
+        found: list[TypeInfo] = []
         while scope:
-            if scope in held:
-                return tuple(held[scope])
+            found += held.get(scope, ())
+            if any(IN_BLOCK not in t.mods for t in held.get(scope, ())):
+                return tuple(found), True
             scope = scope.rpartition("/")[0]
-        return ()
+        return tuple(found), False
 
     def _nearest(self, held: Iterable[TypeInfo], path: str) -> tuple[TypeInfo, ...]:
         if path.startswith(LIBRARY):

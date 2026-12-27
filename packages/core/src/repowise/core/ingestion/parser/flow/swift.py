@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from ...lang_helpers.source_prep import SWIFT_RANGES
 from ...lang_helpers.swift import arms_left_out, is_displaced
 from ...models import CallSite
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
@@ -43,6 +44,8 @@ LEFT_OUT = "left out"
 #: What the mark of a body that declares types starts with. It is a modifier of the member
 #: with the body, and the types have it in their space.
 LOCAL = "local"
+#: The mark of such a type in a block of the body: behind the block nobody sees it.
+IN_BLOCK = "in block"
 #: The most different items of a literal that say what a property holds.
 _MAX_ITEMS = 256
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
@@ -64,6 +67,7 @@ _FUNCTIONS = frozenset(
     }
 )
 _PROPERTIES = frozenset({"property_declaration", "protocol_property_declaration"})
+_WHOLE_BODY = frozenset({"statements", "function_body", "computed_property", "computed_getter"})
 _TYPES = frozenset({"class_declaration", "protocol_declaration", "typealias_declaration"})
 SELF: TRef = ("n", "Self", (), None)
 
@@ -184,7 +188,7 @@ class SwiftFile:
                 bounds=bounds,
                 bases=(target,) if kind == "typealias" else _bases(node),
                 outer=around.number if around.number else None,
-                mods=_modifiers(node),
+                mods=(*_modifiers(node), IN_BLOCK) if space and _in_block(node) else _modifiers(node),
                 symbol_id=self.ids.at(node, text(at)) if at is not None else None,
                 line=node.start_point[0] + 1,
                 target=target,
@@ -509,11 +513,24 @@ def _parameter(node: Any, default: Any) -> Param:
     return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
 
 
+def _in_block(node: Any) -> bool:
+    """Whether the type *node* stands in a ``do``, a closure, a local function or the like."""
+    around = node.parent
+    while around is not None and around.type in _WHOLE_BODY:
+        around = around.parent
+    if around is None or around.type not in _FUNCTIONS | _PROPERTIES:
+        return True
+    return around.parent is not None and around.parent.type == "statements"
+
+
 def _operator(node: Any) -> str:
     """What the function *node* is called where that is no word: ``==``."""
     held = node.children
     after = next((i for i, c in enumerate(held) if c.type == "func"), len(held)) + 1
-    return "" if after >= len(held) else NOT if held[after].type == "bang" else text(held[after])
+    if after >= len(held):
+        return ""
+    name = text(held[after])
+    return NOT if held[after].type == "bang" else SWIFT_RANGES.get(name, name)
 
 
 def _has_two_names(parameter: Any) -> bool:

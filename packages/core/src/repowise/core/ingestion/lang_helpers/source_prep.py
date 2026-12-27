@@ -764,6 +764,7 @@ _SWIFT_UNREAD_RE = re.compile(
     rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
     rb"|@_?lifetime(?P<lifetime>\([^()]*\))"
     # The parameters of the function type would be the arguments of the attribute.
+    rb"|(?<=\bfunc )[ \t]*(?P<range>\.\.[.<])(?=[ \t]*[(<])"
     rb"|(?P<attribute>@[A-Z]\w*(?=\s+(?:@escaping\s+)?\((?:[^()]|\([^()]*\))*\)\s*(?:async|throws|->)))"
 )
 _SWIFT_UNREAD_WORDS = (
@@ -776,15 +777,23 @@ _SWIFT_UNREAD_WORDS = (
     b'*/"',
     b"@Sendable",
     b"@MainActor",
+    b"func ..",
 )
+#: The declared operators the grammar has no rule for, by one of as many bytes it reads.
+SWIFT_RANGES = {"\u2026": "...", "\u2025": "..<"}
 
 
 def prepare_swift_source(source: bytes) -> bytes:
     """Blank the words of :data:`_SWIFT_UNREAD_RE` at the same offsets."""
     if not any(word in source for word in _SWIFT_UNREAD_WORDS):
         return source
-    held = (m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None)
-    return _blank_spans(source, [m.span(m.lastgroup or 0) for m in held])
+    held = [m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None]
+    made = bytearray(_blank_spans(source, [m.span(m.lastgroup or 0) for m in held]))
+    for m in held:
+        if m.lastgroup == "range":
+            read_as = next(r for r, op in SWIFT_RANGES.items() if op.encode() == m["range"])
+            made[m.start("range") : m.end("range")] = read_as.encode()
+    return bytes(made)
 
 
 def prepare_gdscript_source(source: bytes) -> bytes:
