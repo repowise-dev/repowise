@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import contextlib
-import sys
 from pathlib import Path
 from typing import Any
 
 import structlog
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
     refresh_repo_contracts,
 )
+from repowise.cli.cost_gate import _is_noninteractive_stream
 from repowise.cli.editor_setup import (
     is_editor_setup_disabled,
     register_editor_clients,
@@ -501,13 +502,6 @@ def _write_first_look(run: InitRun, steps: Any) -> Any:
         return None
 
 
-def _for_an_agent() -> bool:
-    """The ``--progress json`` stream is open, or nobody can answer at the terminal."""
-    from repowise.cli.agent_events import active
-
-    return active() is not None or not sys.stdin.isatty()
-
-
 async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
     from repowise.cli.helpers import repo_index_session
@@ -544,7 +538,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
         where,
         report.stamp.generator,
         report.stamp.cost,
-        agent=_for_an_agent(),
+        agent=_is_noninteractive_stream(),
         open_items=sum(s.status == "open" for s in statuses.values()),
     )
 
@@ -605,7 +599,7 @@ def complete_setup(run: InitRun) -> None:
 
     run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
         repo_path,
-        interactive=(sys.stdin.isatty() and not opts.yes),
+        interactive=(stdin_is_console() and not opts.yes),
         first_index=run.first_index,
         no_editor_setup=not opts.editor_setup,
         configs_before=run.agent_configs_before,

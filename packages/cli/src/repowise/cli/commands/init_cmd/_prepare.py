@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import click
+from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli._stdio import stdin_is_console
+from repowise.cli.cost_gate import _is_noninteractive_stream
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
     get_default_integration_overrides,
@@ -95,7 +97,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
     # --yes forces non-interactive even on a TTY (mirrors the workspace path),
     # so a scripted `init -y` never blocks on the mode-selection menu.
     is_interactive = _interactive_gate(
-        isatty=sys.stdin.isatty(),
+        isatty=stdin_is_console(),
         provider_name=opts.provider_name,
         index_only=opts.index_only,
         yes=opts.yes,
@@ -193,12 +195,8 @@ def _announce_kept_documentation(run: InitRun) -> None:
 def _confirm_wiki_overwrite(run: InitRun) -> bool:
     """Read the prior state; False when the user keeps a model-written wiki.
 
-    A template wiki overwrites a model-written one page for page: the upsert
-    replaces content and stamps provider_name="template", keeping the old text
-    only as a version snapshot. Fine when the user meant it, a bad surprise
-    when they were reaching for a re-index, so ask. Non-interactive runs refuse
-    instead of guessing. ``--yes`` and ``--force`` both mean "do not ask me";
-    ``--progress json`` alone does not, since it only turns the prompts off.
+    ``--yes`` and ``--force`` both mean "do not ask me", and ``--dry-run`` replaces
+    nothing; ``--progress json`` alone does not, since it only turns the prompts off.
     """
     prior_state = load_state(run.repo_path)
     # Whether this repo has ever been indexed, captured before the run writes
@@ -211,14 +209,27 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
         run.go_on_without_model()
         _announce_kept_documentation(run)
         return True
-    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.approve_spend:
+    unasked = opts.dry_run or opts.force or opts.approve_spend
+    if unasked or not opts.index_only or run.prior_docs_mode != "llm":
         return True
+    return confirm_written_docs_replaced(
+        "This repo already has documentation written by a model."
+    )
+
+
+def confirm_written_docs_replaced(found: str) -> bool:
+    """Ask before pages built from code replace the ones a model wrote; False to keep them.
+
+    The old text stays only as a version snapshot: fine when the user meant it, a
+    bad surprise when they were reaching for a re-index. A run nobody can answer
+    refuses instead of guessing. *found* says which repos have such pages.
+    """
     console.print(
-        f"\n[{WARN}]This repo already has documentation written by a model.[/] "
+        f"\n[{WARN}]{escape(found)}[/] "
         "Indexing without a model\nrebuilds every page from code; the "
         "written versions stay in page history."
     )
-    if not sys.stdin.isatty() or opts.progress == "json":
+    if _is_noninteractive_stream():
         raise reasoned_error(
             "Refusing to replace documentation written by a model with pages built "
             "from code. Re-run with --yes to confirm, or drop --no-prose.",
