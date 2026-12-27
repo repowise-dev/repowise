@@ -525,15 +525,24 @@ def _named_projects(script: str) -> tuple[str, ...]:
     return tuple(sorted({p for p in paths if p}))
 
 
-_FRAMEWORK_RE = re.compile(r"""\bbaseName\s*=\s*["'](\w+)["']|\bXCFramework\s*\(\s*["'](\w+)["']""")
+# What makes a framework for Apple of a multiplatform module.
+_MAKES_FRAMEWORK_RE = re.compile(
+    r"\bbinaries\s*(?:\.\s*|\{[^}]*?\b)framework\b|\bcocoapods\s*\{|\bXCFramework\s*\("
+)
+_FRAMEWORK_RE = re.compile(r"""\bbaseName\s*=?\s*["'](\w+)["']|\bXCFramework\s*\(\s*["'](\w+)["']""")
 
 
 def framework_names(module_dir: Path) -> list[str]:
     """What Swift imports the Kotlin module in *module_dir* as: the names its build script
-    gives its Apple frameworks, else its own. None for a folder without a script."""
+    gives its Apple frameworks, else its own. None where the script declares no framework
+    or gives it a name that cannot be read."""
     script = _read_build_script(module_dir)
+    if not _MAKES_FRAMEWORK_RE.search(script):
+        return []
     said = {one or other for one, other in _FRAMEWORK_RE.findall(script)}
-    return sorted(said) or ([module_dir.name] if script else [])
+    if said or re.search(r"\bbaseName\b", script):
+        return sorted(said)
+    return [re.sub(r"\W", "_", module_dir.name)]
 
 
 def build_script_facts(script_path: Path) -> list[Any]:

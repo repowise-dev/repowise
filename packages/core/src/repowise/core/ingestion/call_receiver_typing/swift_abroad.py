@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
@@ -16,6 +17,7 @@ from typing import NamedTuple
 
 from ..models import ParsedFile, Symbol
 from ..resolvers.jvm_gradle import framework_names
+from ..symbol_identity import file_of_symbol
 from ..type_engine.languages.swift.foreign import C_LANGUAGES, FOREIGN
 from ..type_names import strip_call_arguments
 from .swift_modules import Module, Packages, folders_above
@@ -34,7 +36,7 @@ _BRIDGING_SETTING = re.compile(
 )
 _PROJECT_DIR = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR)[)}]/+")
 #: The source sets of a Kotlin module that no Apple framework is made of.
-_NOT_FOR_APPLE = re.compile(r"/src/(?:main|test|android|jvm|js|wasm)\w*/")
+_NOT_FOR_APPLE = re.compile(r"/src/(?:(?:main|test|android|jvm|js|wasm)\w*|\w*Test)/")
 
 
 class Shown(NamedTuple):
@@ -65,11 +67,13 @@ class _Headers:
             self._by_name.setdefault(PurePosixPath(path).name, []).append(path)
         self._folders = {folder for path in self._headers for folder in folders_above(path)}
         self._made: dict[tuple[str, str], Shown] = {}
-        #: The symbols of C and Objective-C by the type around them and their name.
-        self._named: dict[tuple[str, str], list[Symbol]] = {}
+        #: What is written out behind the headers, by the type around it and its name.
+        self._written: defaultdict[tuple[str, str], list[Symbol]] = defaultdict(list)
         for path in sorted(files) if self._headers else ():
-            for symbol in files[path].symbols:
-                self._named.setdefault(_name(symbol), []).append(symbol)
+            for symbol in files[path].symbols if not path.endswith(_HEADERS) else ():
+                # A category itself is no type.
+                if not (symbol.is_declaration or symbol.visibility == "private" or "(" in symbol.name):
+                    self._written[_name(symbol)].append(symbol)
 
     def modules(self, packages: Packages) -> list[Shown]:
         if not self._headers:
@@ -204,9 +208,19 @@ class _Headers:
         return list(found)
 
     def _declared(self, headers: Iterable[str]) -> tuple[Symbol, ...]:
-        """What *headers* declare, with where it is written out."""
-        names = dict.fromkeys(_name(s) for h in headers for s in self._files[h].symbols)
-        return tuple(s for name in names for s in self._named[name])
+        """What *headers* declare, with where it is written out: of several places the
+        nearest to the header, as an unrelated one may use the name too."""
+        said: dict[tuple[str, str], dict[str, list[Symbol]]] = {}
+        for header in headers:
+            for symbol in self._files[header].symbols:
+                said.setdefault(_name(symbol), {}).setdefault(header, []).append(symbol)
+        found: list[Symbol] = []
+        for name, by_header in said.items():
+            found += [s for held in by_header.values() for s in held]
+            near = [(_shared(by_header, file_of_symbol(s.id)), s) for s in self._written[name]]
+            most = max((shared for shared, _ in near), default=0)
+            found += [s for shared, s in near if shared == most]
+        return tuple(found)
 
 
 def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[Shown]:
@@ -220,6 +234,12 @@ def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[Shown
         for name in framework_names(Path(str(root)) / folder) if root else ():
             around = folder.rpartition("/")[0]
             yield Shown(Module(name, f"{FOREIGN}/{name}/{folder}", around), tuple(symbols))
+
+
+def _shared(headers: Iterable[str], path: str) -> int:
+    """How many folders *path* has in common with the one of *headers* it is nearest to."""
+    folders = path.split("/")[:-1]
+    return max(len(os.path.commonprefix([h.split("/")[:-1], folders])) for h in headers)
 
 
 def _name(symbol: Symbol) -> tuple[str, str]:
