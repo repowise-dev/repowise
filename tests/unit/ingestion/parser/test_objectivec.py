@@ -613,3 +613,19 @@ class TestObjectiveCSignatures:
         assert shown["last"] == "@property (nonatomic, strong, nullable) Note *last;"
         assert shown["sharedManager"] == "+ (Manager *)sharedManager"
         assert shown["noteWithKey:"].startswith("- (nullable Note *)noteWithKey:")
+
+    def test_the_name_for_swift_is_shown(self, parser: ASTParser) -> None:
+        src = b"""\
+NS_SWIFT_NAME(Player)
+@interface XYPlayer : NSObject
+- (void)setPip:(BOOL)on NS_SWIFT_NAME(picture(enabled:));
+@end
+@interface Plain : NSObject
+@end
+"""
+        result = parser.parse_file(_objc("Player.h"), src)
+        assert {s.name: s.signature for s in result.symbols} == {
+            "XYPlayer": "XYPlayer NS_SWIFT_NAME(Player)",
+            "setPip:": "- (void)setPip: NS_SWIFT_NAME(picture(enabled:))",
+            "Plain": "Plain",
+        }

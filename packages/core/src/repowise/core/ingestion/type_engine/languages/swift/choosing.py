@@ -381,6 +381,8 @@ class Chooser:
         return kept
 
     def _better(self, a: Fit, b: Fit, args: Sequence[Given]) -> bool:
+        if _is_foreign(a) != _is_foreign(b):
+            return _is_foreign(b)
         won = False
         for i, arg in enumerate(args):
             way = self._nearer(a, b, i, arg)
@@ -442,6 +444,12 @@ class Chooser:
 
 def _is_plain(t: Any) -> bool:
     return bool(t[0] == "c" and not t[2])
+
+
+def _is_foreign(fit: Fit) -> bool:
+    """Whether another language declares it, so that nobody knows what it takes."""
+    params = fit.member.decl.params
+    return bool(params) and params[0].mode == REST
 
 
 def takes_names(function: Any, count: int) -> bool:

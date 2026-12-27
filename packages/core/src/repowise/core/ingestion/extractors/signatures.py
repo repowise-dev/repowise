@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from tree_sitter import Node
 
 from ..lang_helpers import swift
@@ -21,15 +23,38 @@ def _type_parameter_decl(def_node: Node, src: str) -> str:
     return ""
 
 
-def _objc_member(node_type: str, name: str, def_node: Node, src: str) -> str | None:
-    """A method or a property as Objective-C declares it, with its type."""
+#: The name a header gives a declaration for Swift. The grammar does not see it: the macros
+#: of Objective-C are blanked before it reads the file.
+_SWIFT_NAME_RE = re.compile(rb"\bNS_SWIFT_NAME\((?:[^()]|\([^()]*\))*\)")
+_SWIFT_NAME_OF_TYPE_RE = re.compile(_SWIFT_NAME_RE.pattern + rb"[^;@}]*@(?:interface|protocol)\s+$")
+#: How far in front of the name of a type its macros are looked for.
+_BEFORE_TYPE = 300
+
+
+def _objc_member(
+    node_type: str, name: str, def_node: Node, src: str, written: bytes
+) -> str | None:
+    """A method or a property as Objective-C declares it, with its type, and a type that
+    has another name in Swift with that."""
+    start, end = def_node.start_byte, def_node.end_byte
     if node_type == "property_declaration":
         return " ".join(node_text(def_node, src).split())
+    if node_type in ("class_interface", "protocol_declaration"):
+        at = next((c.start_byte for c in def_node.children if c.type == "identifier"), start)
+        renamed = _SWIFT_NAME_OF_TYPE_RE.search(written[max(0, at - _BEFORE_TYPE) : at])
+        return f"{name} {_swift_name(renamed)}" if renamed is not None else None
     if node_type not in ("method_declaration", "method_definition"):
         return None
     given = next((c for c in def_node.children if c.type == "method_type"), None)
     shown = " ".join(node_text(given, src).split()) if given is not None else ""
-    return f"{node_text(def_node.children[0], src)} {shown}{name}"
+    renamed = _SWIFT_NAME_RE.search(written[start:end]) if node_type == "method_declaration" else None
+    behind = f" {_swift_name(renamed)}" if renamed is not None else ""
+    return f"{node_text(def_node.children[0], src)} {shown}{name}{behind}"
+
+
+def _swift_name(found: re.Match[bytes]) -> str:
+    text = found[0].decode("utf-8", "replace")
+    return text[: text.rindex(")") + 1]
 
 
 def build_signature(
@@ -66,7 +91,7 @@ def build_signature(
     ):
         return member
 
-    if language == "objectivec" and (shown := _objc_member(node_type, name, def_node, src)) is not None:
+    if language == "objectivec" and (shown := _objc_member(node_type, name, def_node, src, written)) is not None:
         return shown
     if language == "swift" and node_type in swift.CALLABLE_NODES:
         keyword = "" if node_type == "subscript_declaration" else "function "

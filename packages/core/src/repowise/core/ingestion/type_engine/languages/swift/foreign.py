@@ -35,6 +35,9 @@ _QUALIFIERS = re.compile(
     r"\b(?:nullable|nonnull|null_unspecified|_Nullable|_Nonnull|_Null_unspecified|__kindof|const"
     r"|__strong|__weak|__autoreleasing|IBOutlet)\b|<[^<>]*(?:<[^<>]*>[^<>]*)*>"
 )
+#: What stands behind a declaration for the compiler, and the name it may have for Swift.
+_MACRO = re.compile(r"(?:\s*\b[A-Z][A-Z_]{3,}\b(?:\((?:[^()]|\([^()]*\))*\))?)+(?=\s*;?\s*$)")
+_SWIFT_NAME = re.compile(r"\bNS_SWIFT_NAME\((\w+)\b(?!\.)")
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9_]+|[^A-Za-z]")
 _PREPOSITIONS = frozenset(
     {"about", "after", "at", "before", "by", "for", "from", "in", "into", "of", "on", "onto"}
@@ -52,6 +55,7 @@ def foreign_header(
     """The types that are *declared*, each symbol with where it is written out, and the
     functions of a name in *called*. A category is an extension."""
     types: dict[str, list[Symbol]] = {}
+    aliases: dict[str, TRef] = {}
     members: dict[str, dict[tuple[str, str], Member]] = {}
     for symbol, written in declared:
         if not _is_seen(symbol):
@@ -67,7 +71,10 @@ def foreign_header(
                 types.setdefault(owner, [])
         elif symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in name:
             types.setdefault(name, []).extend(written or (symbol,))
+            if (renamed := _renamed(symbol)) is not None and renamed != name:
+                aliases[renamed] = ("n", name, (), None)
     made = [TypeDecl(FILE, "package", members=tuple(members.get(FILE, {}).values()))]
+    made += [TypeDecl(new, "typealias", bases=(old,), target=old) for new, old in aliases.items()]
     made += _types(types, bases, members)
     return Header(tuple(made))
 
@@ -112,10 +119,18 @@ def _in_header(symbol: Symbol) -> bool:
     return file_of_symbol(symbol.id).endswith(".h")
 
 
+def _renamed(symbol: Symbol) -> str | None:
+    """The name a header gives *symbol* for Swift."""
+    found = _SWIFT_NAME.search(symbol.signature or "")
+    return found[1] if found is not None else None
+
+
 def _swift_names(symbol: Symbol, name: str) -> list[str]:
     """What Swift may call the method *name* of Objective-C: it takes ``SimperiumKey`` of
     ``noteWithSimperiumKey:`` as a label, and leaves the ``Manager`` out of a
     ``sharedManager`` that gives an ``SPManager``."""
+    if (given_name := _renamed(symbol)) is not None:
+        return [given_name]
     if symbol.language != "objectivec" or symbol.kind != "method":
         return [name]
     words = _WORDS.findall(name)
@@ -152,7 +167,7 @@ def _result(symbol: Symbol) -> tuple[TRef, bool]:
     it, and whether the class itself has it."""
     if symbol.language != "objectivec":
         return None, False
-    found = _RESULT.match(symbol.signature or "")
+    found = _RESULT.match(_MACRO.sub("", symbol.signature or ""))
     if found is None:
         return None, False
     static = found["sign"] == "+" or "class" in re.findall(r"\w+", found["attributes"] or "")
