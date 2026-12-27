@@ -28,6 +28,7 @@ PARSE_INPUTS: tuple[str, ...] = (
     "ingestion/sfc_source.py",
     "ingestion/lang_helpers/arkts_source.py",
     "ingestion/lang_helpers/source_prep.py",
+    "ingestion/lang_helpers/templ.py",
     "ingestion/lang_helpers/preproc_arms.py",
     "ingestion/extractors/synthetic_symbols/cpp_macros.py",
     "ingestion/cobol/__init__.py",
