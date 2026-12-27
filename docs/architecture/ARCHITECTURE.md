@@ -509,7 +509,7 @@ repo-wide name match, which the source comments label as a guess.
 Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go and Swift.
+Go and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its

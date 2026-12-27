@@ -1,0 +1,397 @@
+"""Java calls answered from types. A case marks the calls it asks about as ``«n»name(...)``
+and says which definitions each one runs."""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion.call_resolver import CallResolver
+from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.parser import ASTParser
+
+_MARK = re.compile("«(\\w+)»")
+_LANGUAGES = {".java": "java", ".kt": "kotlin", ".scala": "scala"}
+
+
+def _parsed(files: dict[str, str], root: Path = Path(".")) -> dict[str, ParsedFile]:
+    parsed = {}
+    for path, text in files.items():
+        plain = _MARK.sub("", text).encode()
+        info = FileInfo(
+            path=path,
+            abs_path=str(root / path),
+            language=_LANGUAGES[Path(path).suffix],
+            size_bytes=len(plain),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        parsed[path] = ASTParser().parse_file(info, plain)
+    return parsed
+
+
+def _ask(files: dict[str, str], root: Path | None = None, *, whole: bool = False) -> dict[str, str]:
+    """What each marked call runs, as ``Class.method``, or *whole* symbol ids; ``?reason``
+    where nobody can say."""
+    parsed = _parsed(files, root or Path("."))
+    resolver = CallResolver(parsed, {path: set() for path in parsed}, repo_path=root)
+    found: dict[str, str] = {}
+    for path, text in files.items():
+        for mark in _MARK.finditer(text):
+            at = len(_MARK.sub("", text[: mark.start()]).encode())
+            answer = resolver._engine_for(path).answers(path)[at]
+            names = sorted(
+                s if whole else s.partition("::")[2].replace("::", ".") for s in answer.symbols
+            )
+            unknown = f"?{answer.unknown}" if answer.unknown else "outside"
+            found[mark[1]] = " ".join(names) or unknown
+    return found
+
+
+def _one(text: str) -> dict[str, str]:
+    return _ask({"app/M.java": "package app;\n" + text})
+
+
+def _in(members: str, body: str) -> dict[str, str]:
+    return _one(f"import java.util.*;\nimport java.util.function.*;\nclass T {{\n{members}\nvoid go() {{ {body} }}\n}}")
+
+
+# -- Overloads ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("members", "call", "expected"),
+    [
+        ("void f(long a) {} void f(Integer a) {} void f(int... a) {}", "«1»f(1);", "T.f#1(long)"),
+        ("void f(Object a) {} void f(int... a) {}", "«1»f(1);", "T.f#1(Object)"),
+        ("void f(Object a) {} void f(String a) {}", "«1»f(null);", "T.f#1(String)"),
+        ("void f(String a) {} void f(Integer a) {}", "«1»f(null);", "?overload"),
+        ("void f(char a) {} void f(int a) {}", "«1»f('a');", "T.f#1(char)"),
+        ("void f(char a) {} void f(int a) {}", "«1»f('a' + 1);", "T.f#1(int)"),
+        ("void f(Runnable a) {} void f(Supplier<T> a) {}", "«1»f(() -> { });", "T.f#1(Runnable)"),
+        ("void f(Runnable a) {} void f(Supplier<T> a) {}", "«1»f(() -> this);", "T.f#1(Supplier)"),
+        ("void f(Iterable<T> a) {} void f(List<T> a) {}", "«1»f(new ArrayList<>());", "T.f#1(List)"),
+        ("void f(String a) {} void f(T a) {}", "«1»f(lib.Outside.make());", "?overload"),
+    ],
+)
+def test_the_overload_the_language_picks(members: str, call: str, expected: str) -> None:
+    assert _in(members, call) == {"1": expected}
+
+
+def test_a_constructor_calls_another_and_that_of_its_superclass() -> None:
+    found = _one("""
+class A { A(int a) {} A(String a) {} }
+class B extends A {
+    B() { «1»this(1L); }
+    B(long a) { «2»super("a"); }
+    B(int[] a) { «3»super(a.length); }
+}
+""")
+    assert found == {"1": "B.B#1(long)", "2": "A.A#1(String)", "3": "A.A#1(int)"}
+
+
+# -- Types of chains, lambdas and references ---------------------------------
+
+_SHOP = """
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Item { int cost() { return 1; } Item part() { return this; } static Item of(String name) { return null; } }
+class Shelf<T extends Item> {
+    T first; List<T> all;
+    T get(int at) { return null; }
+    <R> R with(Function<T, R> use) { return null; }
+}
+class Book extends Item { int pages() { return 1; } }
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("s.get(0).«1»pages();", "Book.pages"),
+        ("s.first.«1»cost();", "Item.cost"),
+        ("for (var b : s.all) b.«1»pages();", "Book.pages"),
+        ("s.with(b -> b.«1»pages());", "Book.pages"),
+        ("s.with(b -> b.part()).«1»cost();", "Item.cost"),
+        ("s.with(Book::«1»pages);", "Book.pages"),
+        ("s.all.stream().map(Book::part).forEach(i -> i.«1»cost());", "Item.cost"),
+        ("Map<String, Book> m = null; m.values().iterator().next().«1»pages();", "Book.pages"),
+        ("Map<String, Book> m = null; m.forEach((k, v) -> v.«1»pages());", "Book.pages"),
+        ("s.all.stream().collect(Collectors.toList()).get(0).«1»pages();", "Book.pages"),
+        ("Object o = s; if (o instanceof Book b && b.«1»pages() > 0) {}", "Book.pages"),
+        ("(o.isEmpty() ? s.get(0) : new Item()).«1»cost();", "Item.cost"),
+        ("Stream.of(\"a\").map(Item::«1»of);", "Item.of"),
+        ("Shelf raw = s; raw.get(0).«1»cost();", "Item.cost"),
+        ("new Item() { void own() { «1»part(); } };", "Item.part"),
+        ("lib.Outside.make().«1»cost();", "?receiver"),
+    ],
+)
+def test_the_type_of_an_expression(body: str, expected: str) -> None:
+    found = _one(_SHOP + f"class Use {{ void go(Shelf<Book> s, List<String> o) {{ {body} }} }}")
+    assert found == {"1": expected}
+
+
+def test_a_method_is_the_nearest_one_and_an_interface_default_yields_to_a_class() -> None:
+    found = _one("""
+interface Named { default String name() { return ""; } String id(); }
+interface Loud extends Named { default String name() { return "!"; } }
+abstract class Base implements Named { public abstract String id(); }
+class Both extends Base implements Loud { public String id() { return ""; } }
+class Use {
+    void go(Both both, Base base, Named named, Loud loud) {
+        both.«1»name(); both.«2»id(); base.«3»id(); named.«4»name(); loud.«5»id();
+    }
+}
+""")
+    assert found == {
+        "1": "Loud.name", "2": "Both.id", "3": "Base.id", "4": "Named.name", "5": "Named.id"
+    }
+
+
+def test_the_members_a_record_an_enum_and_lombok_bring() -> None:
+    found = _one("""
+record Point(int x, Item at) {}
+enum Kind { A { void own() {} }, B; Kind next() { return this; } }
+@lombok.Data @lombok.Builder class Item { private String title; private Kind kind; }
+class Use {
+    void go(Point p, Item i) {
+        p.«1»at().«2»getKind().«3»next(); Kind.valueOf("A").«4»next(); Item.«5»builder().«6»title("a").«7»build();
+        for (Kind k : Kind.values()) k.«8»next();
+    }
+}
+""")
+    assert found == {
+        "1": "Point.at", "2": "Item.getKind", "3": "Kind.next", "4": "Kind.next",
+        "5": "Item.builder", "6": "ItemBuilder.title", "7": "ItemBuilder.build", "8": "Kind.next",
+    }  # fmt: skip
+
+
+def test_the_builders_of_a_class_and_its_superclass_are_one_chain() -> None:
+    found = _one("""
+import lombok.experimental.SuperBuilder;
+@SuperBuilder class Base { private String id; }
+@SuperBuilder class Child extends Base { private int size; int area() { return 1; } }
+class Use { void go() { Child.builder().«1»id("a").«2»size(1).«3»build().«4»area(); } }
+""")
+    assert found == {
+        "1": "BaseBuilder.id", "2": "ChildBuilder.size", "3": "ChildBuilder.build", "4": "Child.area"
+    }  # fmt: skip
+
+
+# -- What a name means -------------------------------------------------------
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_of_two_modules_with_one_class_a_file_means_its_own(flip: bool) -> None:
+    files = {
+        f"{module}/src/main/java/app/{name}.java": f"package app;\npublic class {name} {{ {body} }}"
+        for module in ("one", "two")
+        for name, body in (
+            ("Util", "public static void run() {}"),
+            ("Use", f"void go() {{ Util.«{module}»run(); }}"),
+        )
+    }
+    if flip:
+        files = dict(reversed(files.items()))
+    assert _ask(files, whole=True) == {
+        module: f"{module}/src/main/java/app/Util.java::Util::run" for module in ("one", "two")
+    }
+
+
+def test_a_class_inside_a_body_hides_nothing_outside_it() -> None:
+    found = _ask({
+        "app/Task.java": "package app;\npublic class Task { public void run() {} }",
+        "app/A.java": """package app;
+class A {
+    void one() { class Task { void run() {} } new Task().«1»run(); }
+    void two() { new Task().«2»run(); new Object() { void run() {} void go() { «3»run(); } }; }
+}""",
+        "app/B.java": "package app;\nclass B { void go(Task t) { t.«4»run(); } }",
+    }, whole=True)  # fmt: skip
+    # A method of a named class in a body has no symbol.
+    assert found["1"] == "?no_symbol"
+    assert found["3"] == "app/A.java::A::two::Object::run"
+    assert found["2"] == found["4"] == "app/Task.java::Task::run"
+
+
+def test_a_namesake_in_another_package_or_language_is_not_meant() -> None:
+    found = _ask({
+        "a/Client.java": "package a;\npublic class Client { public void send() {} }",
+        "b/Page.kt": "package b\nclass Page { fun open() {} }",
+        "c/Use.java": """package c;
+import lib.Client;
+class Use { void go(Client client, Page page) { client.«1»send(); page.«2»open(); lib.Client.of().«3»send(); } }""",
+    })  # fmt: skip
+    assert found == {"1": "outside", "2": "outside", "3": "?receiver"}
+
+
+def test_a_wildcard_import_brings_only_what_the_file_may_name() -> None:
+    found = _ask({
+        "a/Item.java": "package a;\nclass Item { public void run() {} }",
+        "b/Item.java": "package b;\npublic class Item { public void run() {} }",
+        "c/Use.java": "package c;\nimport a.*;\nimport b.*;\nclass Use { void go(Item i) { i.«1»run(); } }",
+    }, whole=True)  # fmt: skip
+    assert found == {"1": "b/Item.java::Item::run"}
+
+
+def test_a_wildcard_import_of_a_package_of_one_name() -> None:
+    found = _ask({
+        "shop/Cart.java": "package shop;\npublic class Cart { public void add() {} }",
+        "app/Use.java": "package app;\nimport shop.*;\nclass Use { void go() { new Cart().«1»add(); } }",
+    })  # fmt: skip
+    assert found == {"1": "Cart.add"}
+
+
+# -- Objects of types outside the repo ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        ("System.out", "outside"),
+        ("Logger.GLOBAL.sink", "?receiver"),
+        ("Holder.out", "Writer.printf"),
+        ("list[0]", "Writer.printf"),
+        ("System2.out", "Writer.printf"),
+        ("new BigDecimal(1).b()", "?receiver"),
+        ("((BigDecimal) o).b()", "?receiver"),
+        ("BigDecimal.ONE.b()", "?receiver"),
+    ],
+)
+def test_a_method_of_the_repo_is_not_linked_by_its_name(head: str, expected: str) -> None:
+    found = _ask({
+        "Writer.java": "public class Writer { public void printf(String s) {} native Writer b(); }",
+        "Holder.java": "public class Holder { static Writer out; }",
+        "Main.java": f"""import org.vendor.Logger;
+import java.math.BigDecimal;
+class Main {{ void run(Writer[] list, Object o, Holder System2) {{ {head}.«1»printf("hi"); }} }}""",
+    })  # fmt: skip
+    assert found == {"1": expected}
+
+
+_FAMILY = """
+class Base { void run() {} static void make() {} int size() { return 1; } }
+class Child extends Base {}
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("new Child().«1»run();", "Base.run"),
+        ("((Child) o).«1»run();", "Base.run"),
+        ("Child.«1»make();", "Base.make"),
+        ("java.util.function.Consumer<Child> c = Child::«1»run;", "Base.run"),
+        ("new Child() { int size() { return 2; } }.«1»run();", "Base.run"),
+        ("new Child() { void run() {} }.«1»run();", "Use.go.Child.run"),
+    ],
+)
+def test_an_inherited_method_on_a_type_written_at_the_call(body: str, expected: str) -> None:
+    assert _one(_FAMILY + f"class Use {{ void go(Object o) {{ {body} }} }}") == {"1": expected}
+
+
+def test_a_method_a_class_may_have_from_outside_is_not_linked_past_it() -> None:
+    found = _one("""
+class Base extends lib.Outside { void own() {} }
+class Child extends Base {
+    void go(lib.Outside o) { «1»own(); «2»helper(); this.«3»helper(); }
+}
+class Other { void helper() {} }
+""")
+    assert found == {"1": "Base.own", "2": "outside", "3": "outside"}
+
+
+# -- Kotlin and Scala --------------------------------------------------------
+
+
+def test_java_calls_kotlin_as_the_class_file_shows_it() -> None:
+    found = _ask({
+        "app/Shop.kt": """package app
+class Item(val name: String) {
+    fun cost(): Int = 1
+    companion object {
+        @JvmStatic fun of(): Item = Item("")
+    }
+}
+object Store {
+    fun open(): Item = Item("")
+}
+fun Item.label(): String = name
+@JvmOverloads fun total(a: Int, b: Int = 1): Item = Item("")
+""",
+        "app/Use.java": """package app;
+class Use { void go() {
+    new Item("a").«1»cost(); Item.«2»of().«3»cost(); Store.INSTANCE.«4»open().«5»cost();
+    ShopKt.«6»label(null); ShopKt.«7»total(1).«8»cost();
+} }""",
+    })  # fmt: skip
+    assert found == {
+        "1": "Item.cost", "2": "Item.of", "3": "Item.cost", "4": "Store.open", "5": "Item.cost",
+        "6": "label", "7": "total", "8": "Item.cost",
+    }  # fmt: skip
+
+
+def test_kotlin_calls_java_with_the_types_it_declares() -> None:
+    found = _ask({
+        "app/Item.java": """package app;
+import java.util.List;
+public class Item { public Item part() { return this; } public List<Item> parts() { return null; } public void run() {} }""",
+        "app/use.kt": """package app
+fun go(item: Item) { item.«1»part().«2»run(); item.parts().first().«3»run(); item.parts().forEach { it.«4»run() } }""",
+    })  # fmt: skip
+    assert found == {"1": "Item.part", "2": "Item.run", "3": "Item.run", "4": "Item.run"}
+
+
+def test_java_calls_a_class_of_scala(tmp_path: Path) -> None:
+    files = {
+        "app/Item.scala": "package app\nclass Item {\n  def run(): Item = this\n}\n",
+        "app/Use.java": "package app;\nclass Use { void go(Item i) { i.«1»run().«2»run(); } }",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(_MARK.sub("", text), encoding="utf-8")
+    assert _ask(files, tmp_path) == {"1": "Item.run", "2": "Item.run"}
+
+
+# -- Odd input ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Many overloads, each a class of its own.
+        "class T { " + "".join(f"static class K{i} {{}} void f(K{i} a) {{}}\n" for i in range(1500))
+        + "void g() { " + "".join(f"f(new K{i}());\n" for i in range(1500)) + "} }",
+        "class T { " + "".join(f"interface I{i} {{}} void f(I{i} a) {{}}\n" for i in range(600))
+        + "void g() { " + "f(null);\n" * 200 + "} }",
+        # A long chain, and calls in calls that each have two overloads.
+        "class T { T a(T b) { return this; } void g() { this" + ".a(null)" * 2000 + "; } }",
+        "class T { <X> X a(X b) { return b; } T a(T b) { return b; } void g() { "
+        + "a(" * 60 + "null" + ")" * 60 + "; } }",
+        "import java.util.function.*; class T { <X> X a(Supplier<X> b) { return null; }"
+        " void a(Runnable b) {} void g() { " + "a(() -> " * 40 + "null" + ")" * 40 + "; } }",
+        "class T { void a() {} void g() { " + "if (true) { a(); " * 1500 + "}" * 1500 + " } }",
+        "class C0 { void a() {} }" + "".join(
+            f"class C{i} extends C{i - 1} {{ void b{i}() {{ a(); }} }}\n" for i in range(1, 800)
+        ),
+        "".join(f"import p{i}.*;\n" for i in range(1500))
+        + "class T { void g() { " + "".join(f"new K{i}();" for i in range(1500)) + " } }",
+        "class A extends B {} class B extends A { void g() { x(); new A().y(); } }"
+        " class G<T extends G<T>> { void h(G g) { g.h(g); } }",
+    ],
+    ids=["overloads", "null", "chain", "nested", "lambdas", "blocks", "ancestors", "imports", "cycles"],
+)  # fmt: skip
+def test_odd_input_is_read_in_bounded_time(source: str) -> None:
+    parsed = _parsed({"T.java": source})
+    start = time.process_time()
+    CallResolver(parsed, {}).resolve_file("T.java", parsed["T.java"].calls)
+    assert time.process_time() - start < 10

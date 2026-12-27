@@ -311,13 +311,24 @@ class JavaReader(Walker):
         _, callee, written = expr
         _, *on, name, targs, site = callee
         if on:
-            hits, answer, known = self._on(self.read(on[0], env), name, len(written), env)
+            receiver = self.read(on[0], env)
+            receiver = self._written_body(on[0], name, env) or receiver
+            hits, answer, known = self._on(receiver, name, len(written), env)
         else:
             hits, answer = self._bare(name, env)
             known = None
         args = [self.argument(value, env) for _, _, value in written]
         given = self._targs(targs, env)
         return self._chosen(hits, args, given, site, answer, known)
+
+    def _written_body(self, on: Any, name: str, env: Env) -> Type:
+        """The class ``new T() {..}`` makes, if its body declares *name*."""
+        owner = env.at.owner
+        if owner is None or on is None or on[0] not in ("new", "inner") or on[-2] is None:
+            return None
+        info = nested(owner, on[-2][1])
+        declares = info is not None and self.index.own(info, name)
+        return self.index.instance(info) if info is not None and declares else None
 
     def _chosen(
         self,
