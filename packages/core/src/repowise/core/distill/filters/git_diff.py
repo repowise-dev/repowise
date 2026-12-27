@@ -25,10 +25,11 @@ _LOG_PATCH_RE = re.compile(r"^git(?:\.exe)? log\b.*\s(?:-p|--patch|-u)(?=\s|$)")
 # `git show <rev>:<path>` (or `:<path>`, the index) prints a file's contents, not a
 # diff. Only before ` -- `, where a Windows path like `C:/x.py` is a pathspec.
 _SHOW_BLOB_RE = re.compile(r"^git(?:\.exe)? show\b(?:(?! -- )[^|;&])*?\s(?:[^\s:-][^\s:]*)?:\S")
-_FILE_HEADER_RE = re.compile(r"^diff --git a/(?P<a>.+?) b/(?P<b>.+)$")
+# Git quotes a name with non-ASCII or special characters.
+_FILE_HEADER_RE = re.compile(r'^diff --git "?a/(?P<a>.+?)"? "?b/(?P<b>.+?)"?$')
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+\d+(?:,(?P<new>\d+))? @@")
 # File header lines the `diff --git` line already states.
-_REDUNDANT_HEADER_RE = re.compile(r"^(?:index [0-9a-f]+\.\.[0-9a-f]+|--- a/|\+\+\+ b/)")
+_REDUNDANT_HEADER_RE = re.compile(r'^(?:index [0-9a-f]+\.\.[0-9a-f]+|--- "?a/|\+\+\+ "?b/)')
 # Every line git prints between a file's `diff --git` line and its first hunk.
 _FILE_DETAIL_RE = re.compile(
     r"^(?:diff --git |index |--- |\+\+\+ |(?:old|new|new file|deleted file) mode |"
