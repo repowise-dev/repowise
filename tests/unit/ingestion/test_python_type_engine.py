@@ -1052,9 +1052,11 @@ def test_an_object_another_package_keeps_is_not_known(tmp_path: Path) -> None:
     assert _ask(tmp_path, files) == {"kept": "?receiver", "own": "outside"}
 
 
-_BEHIND = """from django.test import TestCase
+_BEHIND = """from django.forms import ModelForm
+from django.test import TestCase
 from django.views import View
 from django.views.generic import RedirectView
+from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 from shelf import Shelf, make_base
 
@@ -1067,6 +1069,8 @@ class Mixin:
     def assertTrue(self): ...
     def get(self): ...
     def perform_create(self): ...
+    def save(self): ...
+    def get_permissions(self): ...
     def __len__(self): ...
     @classmethod
     def build(cls): ...
@@ -1095,6 +1099,9 @@ class Unread(Shelf):
         pytest.param("View, Mixin", "self.«1»dispatch()", "?receiver", id="known to be a View's"),
         pytest.param("RedirectView, Mixin", "self.«1»get()", "?receiver", id="known to be a RedirectView's"),
         pytest.param("ModelViewSet, Mixin", "self.«1»perform_create()", "?receiver", id="a view set's"),
+        pytest.param("ModelForm, Mixin", "self.«1»save()", "?receiver", id="a model form's"),
+        pytest.param("View, Mixin", "self.«1»save()", "Mixin.save", id="the name is another class's"),
+        pytest.param("APIView, Mixin", "self.«1»get_permissions()", "?receiver", id="an API view's"),
         pytest.param("TestCase, Mixin", "self.«1»__len__()", "?receiver", id="dunder"),
         pytest.param("TestCase, Mixin", "self.«1»size()", "?receiver", id="a property is not what runs"),
         pytest.param("TestCase, Mixin", "self.«1»fixed()", "?receiver", id="a value is not what runs"),
