@@ -63,6 +63,8 @@ class BodyReader(SyntaxReader):
         self.ids = ids
         #: The sites of the body being read, None for an expression kept in the header.
         self.sites: list[tuple[int, int]] | None = None
+        #: The symbol of the function whose body is read, None outside of one.
+        self.caller: str | None = None
         self._depth = 0
         #: Where the names stand that have a site.
         self.read: set[int] = set()
@@ -76,13 +78,16 @@ class BodyReader(SyntaxReader):
             return None
         placed = at if at is not None else node
         start, line = placed.start_byte, int(placed.start_point[0]) + 1
-        if start not in self.ids.called and how != "name":
-            made = CallSite(
+        call = self.ids.called.get(start)
+        if call is None and how != "name":
+            call = self.ids.called[start] = CallSite(
                 text(node), None, self.ids.around(line), line, args,
                 start_byte=start, is_construction=how == "make",
             )  # fmt: skip
-            self.ids.called[start] = made
-            self.ids.calls.append(made)
+            self.ids.calls.append(call)
+        if call is not None and self.caller is not None:
+            # Two functions can share a line: only the body tells them apart.
+            call.caller_symbol_id = self.caller
         self.read.add(start)
         self.sites.append((start, line))
         return len(self.sites) - 1

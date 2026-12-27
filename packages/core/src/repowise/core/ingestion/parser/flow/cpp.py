@@ -657,7 +657,7 @@ class _File(BodyReader):
         if written is not None:
             ref = self.ref(named) if qualified and around == ((), ()) else None
             of = ref[3] if ref is not None else self._class_ref(at.number)
-            body = self._body(node, written, of)
+            body = self._body(node, written, of, symbol)
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
@@ -754,9 +754,10 @@ class _File(BodyReader):
             ref = ("n", name, None, ref)
         return ref
 
-    def _body(self, node: Any, written: Any, of: TRef) -> int | None:
-        """Read the statements of a function of the class *of*, None where they call nothing."""
+    def _body(self, node: Any, written: Any, of: TRef, symbol: str | None) -> int | None:
+        """Read the statements of the function *symbol* of the class *of*, None where they call nothing."""
         self._around, around = of, self._around
+        self.caller, caller = symbol or self.caller, self.caller
         self._functions += 1
         sites, inside, at = self.sites, self._inside, self._at
         self.sites, self._inside = [], True
@@ -770,7 +771,7 @@ class _File(BodyReader):
                 read.append(self._initializer(init))
         read.append(self.expression(written))
         found, self.sites = self.sites, sites
-        self._inside, self._at, self._around = inside, at, around
+        self._inside, self._at, self._around, self.caller = inside, at, around, caller
         if not found or all(map(shows_nothing, read)):
             return None
         self._bodies.append(Body(("block", tuple(read)), tuple(found)))
