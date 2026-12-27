@@ -23,6 +23,7 @@ from repowise.cli.commands._report_ingest import (
     refuse_partial,
     report_stored_partial,
     report_unmapped,
+    say_no_index,
 )
 from repowise.cli.commands.coverage_check_cmd import coverage_check
 from repowise.cli.commands.coverage_suggest_gates_cmd import coverage_suggest_gates
@@ -249,9 +250,7 @@ def coverage_add(
         # A configured database counts as existing (see has_db_store); only the
         # repo-local default must already be on disk, so none is created here.
         if not has_db_store(repo_path):
-            console.print(
-                "[yellow]No index yet. Run `repowise init` once before adding coverage.[/yellow]"
-            )
+            say_no_index("coverage")
             return "no_index", None
         url = get_db_url_for_repo(repo_path)
         # An index from an older repowise lacks newer columns; back-fill them.

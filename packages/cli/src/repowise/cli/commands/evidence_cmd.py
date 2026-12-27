@@ -26,12 +26,12 @@ from repowise.cli.commands._report_ingest import (
     open_ingest_target,
     refuse_partial,
     report_stored_partial,
+    say_no_index,
 )
 from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     get_db_url_for_repo,
     reconcile_schema_best_effort,
-    require_index,
     resolve_command_target,
     run_async,
 )
@@ -507,8 +507,11 @@ def _option_reason(option: str, *, missing: bool = False) -> str:
 async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
     """Open the index at *repo_path* and store the run (:func:`_store`)."""
     from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import has_db_store
 
-    require_index(repo_path)
+    if not has_db_store(repo_path):
+        say_no_index("evidence", ingest["notices"])
+        return {"stored": False, "reason": "no_index"}
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
     engine = create_engine(url)

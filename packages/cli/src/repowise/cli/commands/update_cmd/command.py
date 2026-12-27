@@ -976,6 +976,9 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if is_full_index(run.repo_path):
         return catch_up(opts, run.repo_path)
     if opts.dry_run:
+        run.state = load_state(run.repo_path)
+        if not run.state:
+            _raise_no_sync_base(run)
         _render_full_upgrade_dry_run(
             run.repo_path,
             provider_name=opts.provider_name,

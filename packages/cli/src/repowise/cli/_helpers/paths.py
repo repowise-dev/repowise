@@ -134,8 +134,8 @@ def refuse_user_config_root(repo_path: Path) -> None:
         )
 
 
-def require_index(repo_path: Path) -> None:
-    """Refuse where there is no index, for a command that only reads one.
+def require_index(repo_path: Path) -> Path:
+    """The indexed root *repo_path* is in, or a refusal, for a command that only reads.
 
     Instead of :func:`ensure_repowise_dir`: a folder made for a command that then
     finds nothing makes the repository look indexed to the next one.
@@ -143,8 +143,10 @@ def require_index(repo_path: Path) -> None:
     from repowise.cli.errors import no_index_error
     from repowise.core.persistence.database import has_db_store
 
-    if not has_db_store(repo_path):
+    root = find_repowise_repo_root(repo_path, within_checkout=True) or repo_path
+    if not has_db_store(root):
         raise no_index_error(repo_path)
+    return root
 
 
 def ensure_repowise_dir(repo_path: Path) -> Path:

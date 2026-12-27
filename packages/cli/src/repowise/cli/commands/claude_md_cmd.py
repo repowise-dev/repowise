@@ -99,9 +99,8 @@ def claude_md_command(
             click.echo(content, nl=False)
         return
 
-    repo_path = target.repo_path
-    assert repo_path is not None
-    require_index(repo_path)
+    assert target.repo_path is not None
+    repo_path = require_index(target.repo_path)
 
     try:
         content = run_async(_generate(repo_path, output_path, to_stdout))

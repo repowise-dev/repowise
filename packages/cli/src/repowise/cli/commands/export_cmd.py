@@ -144,8 +144,7 @@ def export_command(
     force: bool = False,
 ) -> None:
     """Export wiki pages, or the architecture model, to files."""
-    repo_path = resolve_repo_path(path)
-    require_index(repo_path)
+    repo_path = require_index(resolve_repo_path(path))
 
     if fmt == "structurizr":
         from repowise.cli.commands.export_structurizr import export_structurizr

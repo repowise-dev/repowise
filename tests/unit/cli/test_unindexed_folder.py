@@ -6,12 +6,14 @@ as indexed.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.helpers import require_index
 from repowise.cli.main import cli
 
 
@@ -33,6 +35,7 @@ def folder(tmp_path: Path, monkeypatch) -> Path:
         ["update"],
         ["update", "--index-only"],
         ["update", "--full"],
+        ["update", "--full", "--dry-run"],
         ["export"],
         ["export", "--format", "structurizr"],
         ["generate-claude-md"],
@@ -48,3 +51,23 @@ def test_a_command_without_an_index_fails_and_creates_nothing(folder: Path, args
     assert result.exit_code == 1, result.output
     assert "repowise init" in result.output
     assert not (folder / ".repowise").exists()
+
+
+def test_evidence_add_answers_with_json_without_an_index(folder: Path) -> None:
+    result = CliRunner(mix_stderr=False).invoke(
+        cli,
+        ["evidence", "add", "stacks.txt", "--workload", "w", "--class", "unit_test",
+         "--value-kind", "cpu", "--commit", "0" * 40, "--format", "json"],
+    )
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout) == {"stored": False, "reason": "no_index"}
+    assert not (folder / ".repowise").exists()
+
+
+def test_a_subfolder_reads_the_index_of_its_checkout(folder: Path) -> None:
+    (folder / ".repowise").mkdir()
+    (folder / ".repowise" / "wiki.db").touch()
+    sub = folder / "src"
+    sub.mkdir()
+
+    assert require_index(sub) == folder
