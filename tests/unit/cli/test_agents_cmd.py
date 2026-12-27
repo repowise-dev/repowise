@@ -131,6 +131,14 @@ def test_add_ends_with_the_restart_and_the_first_question(repo: Path) -> None:
     assert payload["first_prompt"].startswith("Call Repowise's get_overview")
 
 
+def test_add_asks_about_the_hotspot_init_asks_about(repo: Path, monkeypatch) -> None:
+    from repowise.cli.commands import agents_cmd
+
+    monkeypatch.setattr(agents_cmd, "_hotspot", lambda _repo: "src/core.py")
+    payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
+    assert payload["first_prompt"].startswith("Before I change src/core.py")
+
+
 def test_add_json_names_the_hosts_it_wrote(repo: Path) -> None:
     payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
     assert payload["restart_hosts"] == [{"id": "vscode", "name": payload["agents"][0]["display_name"]}]

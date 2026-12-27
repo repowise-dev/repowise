@@ -245,7 +245,7 @@ def _top_hotspot(result: Any) -> tuple[str, int] | None:
         for path, meta in (result.git_meta_map or {}).items()
         if meta.get("is_hotspot") and (origins.get(path) or path_origin(path)) == "production"
     ]
-    return max(hotspots, key=lambda hit: hit[1]) if hotspots else None
+    return min(hotspots, key=lambda hit: (-hit[1], hit[0])) if hotspots else None
 
 
 def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:

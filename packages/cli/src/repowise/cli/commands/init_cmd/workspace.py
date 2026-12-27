@@ -338,6 +338,8 @@ class _WorkspaceCtx:
     save_key: bool = True
     #: Asked-for work a repo did not get; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
+    #: Editor files, client config in the home folder and git hooks, for the JSON summary.
+    files_written: list[Path] = field(default_factory=list)
     #: The primary's agent config bytes before any repo's editor files were
     #: written, to name every host to restart, not only Claude Code.
     agent_configs_before: dict[str, Any] | None = None
@@ -471,7 +473,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # the Fix first queue writes each plan's and finding's judgement here, and
     # without it every surface that counts the queue reads "not judged".
     refresh_read_snapshots(repo.path)
-    write_editor_project_files(
+    ctx.files_written += write_editor_project_files(
         console,
         repo.path,
         options=ctx.editor_options,
@@ -1063,19 +1065,13 @@ def _workspace_init(
             editor_setup=editor_setup,
             yes=yes,
             global_consent=plan.global_consent if plan is not None else None,
+            files_written=ctx.files_written,
+        )
+        ctx.files_written += _offer_sync_hooks(
+            selected, totals.errors, hook=hook, yes=yes, editor_setup=editor_setup
         )
 
-    if not dry_run:
-        _offer_workspace_hooks(
-            selected,
-            totals.errors,
-            hook=hook,
-            distill_hook=distill_hook,
-            yes=yes,
-            editor_setup=editor_setup,
-        )
-
-    # Last, so Connected reads what the hook offers left behind.
+    # After registration and the sync hooks, so Connected reads what they left behind.
     setup = _workspace_setup(primary_repo.path, ctx, repointed=repointed)
     completion = show_workspace_completion(
         selected=selected,
@@ -1096,14 +1092,25 @@ def _workspace_init(
 
     if not dry_run:
         warn_truncated_embed_pages()
+        # After the panel, so the question never stands between a finished run and its result.
+        # Every selected repo, even a failed one: each already has `.repowise/`, and
+        # the hook treats a `.repowise/` with no recorded verdict as enabled.
+        repo_paths = [r.path for r in selected]
+        ctx.files_written += offer_distill_rewrite_hook(
+            console, repo_paths, distill_hook, yes=yes, no_editor_setup=not editor_setup
+        )
+        warn_unresolved_hooks(console, repo_paths, no_editor_setup=not editor_setup)
     gaps = _workspace_gaps(ctx, totals)
     from repowise.cli.agent_events import active
 
     events = active()
     if events is not None:
-        from ._agent_summary import workspace_summary
+        from ._agent_summary import _relative, workspace_summary
 
-        events.summary(workspace_summary(setup, completion.steps, completion.first_prompt, gaps))
+        files = _relative(root, ctx.files_written)
+        events.summary(
+            workspace_summary(setup, completion.steps, completion.first_prompt, gaps, files)
+        )
     exit_on_gaps(gaps)
 
 
@@ -1233,12 +1240,14 @@ def _save_workspace(
     editor_setup: bool,
     yes: bool,
     global_consent: bool | None = None,
+    files_written: list[Path],
 ) -> bool:
     """Save the indexed timestamps, run cross-repo analysis, register the primary.
 
     *global_consent* is the plan screen's answer for the global MCP entry;
     ``None`` when the screen did not ask. True when registering wrote a new or
-    moved global entry, which Claude Code loads only on a restart.
+    moved global entry, which Claude Code loads only on a restart. The config
+    files that registering writes are added to *files_written*.
     """
     ws_config.save(root)
     _run_cross_repo_analysis(ws_config, root, selected, errors)
@@ -1267,7 +1276,7 @@ def _save_workspace(
         from ._finish import _mcp_entry_moves
 
         repointed = _mcp_entry_moves(primary_path)
-        register_editor_clients(console, primary_path)
+        files_written += register_editor_clients(console, primary_path)
         # The repos' .mcp.json files were written before the user-scope entry
         # existed; drop each one that entry now serves, as single-repo init does.
         from repowise.cli.agent_targets.targets.claude_code import sync_project_mcp_config
@@ -1386,36 +1395,25 @@ def _index_workspace_repos(selected: list[Any], ctx: _WorkspaceCtx) -> _Workspac
     return totals
 
 
-def _offer_workspace_hooks(
+def _offer_sync_hooks(
     selected: list[Any],
     errors: list[tuple[str, str]],
     *,
     hook: bool | None,
-    distill_hook: bool | None,
     yes: bool,
     editor_setup: bool,
-) -> None:
-    """Post-commit hooks for the indexed repos, then the distill rewrite hook."""
-    indexed_repos = [repo for repo in selected if repo.alias not in [e[0] for e in errors]]
-    if indexed_repos:
-        offer_hook_install(
-            console,
-            [r.path for r in indexed_repos],
-            aliases=[r.alias for r in indexed_repos],
-            flag=hook,
-            yes=yes,
-            no_editor_setup=not editor_setup,
-        )
-    # Every selected repo, even a failed one: each already has `.repowise/`, and
-    # the hook treats a `.repowise/` with no recorded verdict as enabled.
-    offer_distill_rewrite_hook(
+) -> list[Path]:
+    """The git sync hooks for the repos that indexed; the files written."""
+    failed = {alias for alias, _ in errors}
+    indexed = [repo for repo in selected if repo.alias not in failed]
+    return offer_hook_install(
         console,
-        [r.path for r in selected],
-        distill_hook,
+        [r.path for r in indexed],
+        aliases=[r.alias for r in indexed],
+        flag=hook,
         yes=yes,
         no_editor_setup=not editor_setup,
     )
-    warn_unresolved_hooks(console, [r.path for r in selected], no_editor_setup=not editor_setup)
 
 
 def _workspace_gaps(ctx: _WorkspaceCtx, totals: _WorkspaceTotals) -> list[str]:

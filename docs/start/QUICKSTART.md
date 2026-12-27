@@ -51,8 +51,8 @@ no key and no model calls. `m` picks a model, `e` edits the plan (agents, the
 post-commit hook, keeping machine-specific files out of git), `s` connects
 only this repo when the global MCP entry would move, and `q` quits. A detected
 API key or logged-in agent CLI is used only after `m`. When Claude Code is
-installed, init also asks whether to turn on the hooks that compact what your
-agent reads (default Yes, `--no-distill-hook` leaves them off).
+installed, init ends by asking whether to turn on the hooks that compact what
+your agent reads (default Yes, `--no-distill-hook` leaves them off).
 
 `init` ends on one **Next** step, the first one not done yet, and
 `repowise next` opens on the same step.
@@ -123,8 +123,9 @@ responding, and `/mcp` in the agent should list `repowise`.
 ### 4. First questions
 
 `init` ends by printing a first question built from your repository (under
-**Next**, after the restart line). Paste that, it names the tool to call, or ask
-in plain language and the agent picks the tool.
+**Next**, after the restart line). Paste that, it names the tool to call: if the
+agent calls it, the connection works. Or ask in plain language and the agent
+picks the tool.
 
 | Ask | Tool it reaches for |
 |---|---|

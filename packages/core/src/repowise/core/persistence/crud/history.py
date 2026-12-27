@@ -22,6 +22,7 @@ from ..models import (
     GitCommitHealthDelta,
     GitCommitHealthFinding,
     GitMetadata,
+    HealthFileMetric,
     HealthSnapshot,
     RefactoringPayoff,
     RefactoringSuggestion,
@@ -315,6 +316,27 @@ async def get_hotspot_paths(session: AsyncSession, repository_id: str) -> set[st
         )
     )
     return set(rows.scalars())
+
+
+async def busiest_hotspot(session: AsyncSession, repository_id: str) -> str | None:
+    """The production file with the most commits among the hotspots; ``None`` without one."""
+    from ...code_origin import path_origin
+
+    rows = await session.execute(
+        select(GitMetadata.file_path, HealthFileMetric.code_origin)
+        .outerjoin(
+            HealthFileMetric,
+            and_(
+                HealthFileMetric.repository_id == GitMetadata.repository_id,
+                HealthFileMetric.file_path == GitMetadata.file_path,
+            ),
+        )
+        .where(GitMetadata.repository_id == repository_id, GitMetadata.is_hotspot.is_(True))
+        .order_by(GitMetadata.commit_count_total.desc(), GitMetadata.file_path)
+    )
+    return next(
+        (path for path, origin in rows if (origin or path_origin(path)) == "production"), None
+    )
 
 
 async def get_resolving_commits(

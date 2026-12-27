@@ -63,7 +63,8 @@ def _installed_commands(settings_path) -> list[str]:
 
 class TestOfferDistillRewriteHook:
     def test_explicit_optin_installs_and_enables(self, settings_path, repo) -> None:
-        offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        written = offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        assert written == [settings_path]
         assert settings_path.exists()
         data = json.loads(settings_path.read_text(encoding="utf-8"))
         commands = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
@@ -87,7 +88,7 @@ class TestOfferDistillRewriteHook:
         assert _distill_config(repo)["commands"]["enabled"] is True
         assert _hooks_config(repo) == dict.fromkeys(HOOK_REPLACEMENT_SURFACES, True)
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
-        assert "--no-distill-hook" in printed
+        assert "repowise hook rewrite uninstall" in printed and "read-skeleton" in printed
 
     def test_no_flag_and_no_terminal_installs_nothing_and_says_how(
         self, settings_path, repo, monkeypatch
@@ -272,7 +273,8 @@ def test_a_plugin_that_ships_the_rewrite_hook_is_not_doubled(settings_path, repo
     assert claude_config._settings_rewrite_matcher() is not None
     _enable_plugin(settings_path, shipped.read_text(encoding="utf-8"))
 
-    offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+    # The plugin's own file is not one init wrote.
+    assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []
 
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     assert not data.get("hooks", {}).get("PreToolUse")

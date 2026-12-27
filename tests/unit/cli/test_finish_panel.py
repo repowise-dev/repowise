@@ -12,7 +12,13 @@ from repowise.cli.commands.serve_cmd._web_assets import _NODE_MIN_MAJOR
 from repowise.cli.editor_setup import EditorSetupOutcome
 from repowise.cli.ui import build_contextual_next_steps
 from repowise.cli.ui.brand import THEME
-from repowise.cli.ui.finish_panel import FinishFacts, FirstLook, StoodOut, build_finish_panel
+from repowise.cli.ui.finish_panel import (
+    WORKS,
+    FinishFacts,
+    FirstLook,
+    StoodOut,
+    build_finish_panel,
+)
 from repowise.cli.ui.mode_names import completion_title, scope_line
 from repowise.cli.ui.result_panels import serve_step
 
@@ -182,7 +188,7 @@ def test_panel_asks_one_first_question_and_names_files_added():
     setup = EditorSetupOutcome(claude_code_connected=True, autosync_hook_installed=False)
     text = _render("built_from_code", setup, [Path("/r/.mcp.json")])
     flat = _flat(text)
-    assert f'Next Ask your agent "{_PROMPT}"' in flat
+    assert f'Next Ask your agent ({WORKS}) "{_PROMPT}"' in flat
     assert "Files added: .mcp.json" in text
     # Sync, the model, decisions and settings wait in `repowise next`.
     for gone in (
@@ -325,7 +331,7 @@ def test_next_is_the_first_layer_not_reached(mode, calls, expected):
 
 def test_a_wired_agent_is_asked_and_an_installed_one_gets_its_exact_command():
     wired = _staged("built_from_code", 0, EditorSetupOutcome(claude_code_connected=True))
-    assert f'Next Ask your agent "{_PROMPT}"' in wired
+    assert f'Next Ask your agent ({WORKS}) "{_PROMPT}"' in wired
     installed = _staged(
         "built_from_code", 0, EditorSetupOutcome(unconnected=({"id": "cursor", "name": "Cursor"},))
     )
