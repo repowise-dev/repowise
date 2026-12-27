@@ -1618,11 +1618,14 @@ def test_the_advanced_prompt_default_shows_the_embedder_flag(
     assert mode_selection._resolve_embedder_from_env("ollama", "gemini") == "gemini"
 
 
-def test_serve_seeds_the_embedder_endpoint_from_config_yaml(
+def test_serve_builds_its_embedder_on_the_config_yaml_endpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The HTTP server's process-wide embedder queries where the index was written."""
     from repowise.cli.commands import serve_cmd
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+    from repowise.core.providers.llm.resolve import trust_base_url
+    from repowise.server.app import _build_embedder
 
     (tmp_path / ".repowise").mkdir(exist_ok=True)
     (tmp_path / ".repowise" / "config.yaml").write_text(
@@ -1634,11 +1637,9 @@ def test_serve_seeds_the_embedder_endpoint_from_config_yaml(
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
     serve_cmd._load_local_provider_config()
-    # Not confirmed on this machine yet: the shell's endpoint stays.
-    assert os.environ["OLLAMA_BASE_URL"] == "http://localhost:11434"
-
-    from repowise.core.providers.llm.resolve import trust_base_url
+    # Not confirmed on this machine yet.
+    assert isinstance(_build_embedder(), KeylessEmbedder)
 
     trust_base_url(tmp_path, "http://gpu-box:11434")
-    serve_cmd._load_local_provider_config()
-    assert os.environ["OLLAMA_BASE_URL"] == "http://gpu-box:11434"
+    assert _build_embedder()._base_url == "http://gpu-box:11434"
+    assert os.environ["OLLAMA_BASE_URL"] == "http://localhost:11434"

@@ -12,6 +12,7 @@ import pickle
 import subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -662,3 +663,45 @@ def test_a_graph_read_back_from_the_store_holds_the_stored_routes(repo: Path, mo
     builder = held()
     assert builder.held_routes is None
     assert "no units" in builder.routes_not_held
+
+
+@pytest.mark.parametrize(
+    "path", ["full index", "test run", "update", "read back", "read back, failing"]
+)
+def test_a_run_without_routes_holds_the_last_entry_list(repo: Path, monkeypatch, path: str) -> None:
+    """A failed read clears the stamp of the routes and leaves the stored list, so a graph
+    read back after it (``generate --stale``) has no routes either."""
+    from repowise.core.entries.store import load_entries
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import build_units, stamp_routes_fingerprint
+
+    _index(repo)
+    stored = _with_store(repo, load_entries)
+    assert stored.entries
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("no read")
+
+    builder = GraphBuilder(repo_path=repo)
+    if path in ("full index", "test run"):
+        run = SimpleNamespace(
+            graph_builder=builder,
+            repo_path=repo,
+            skip_index=False,
+            test_run=path == "test run",
+        )
+        asyncio.run(held_routes.hold_routes_of_run(run))
+    elif path == "update":
+        monkeypatch.setattr(held_routes, "_stored_if_unmoved", broken)
+        asyncio.run(held_routes.hold_routes_of_update(repo, [], builder, [], {}))
+    else:
+        monkeypatch.setattr(build_units, "load_build_units", broken)
+
+        async def read_back(session: Any, repo_id: str) -> None:
+            if path == "read back":
+                await stamp_routes_fingerprint(session, repo_id, None)
+            await held_routes.hold_stored_routes(session, repo_id, builder)
+
+        _with_store(repo, read_back)
+    assert builder.held_routes is None
+    assert builder.stored_entries == stored

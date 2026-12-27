@@ -794,3 +794,33 @@ async def test_a_changed_composer_file_rereads_the_routes_as_an_index_does(tmp_p
         assert await list_http_routes(session, repo_id) == updated
     finally:
         await index.close()
+
+
+async def test_a_renamed_crate_rereads_the_routes_as_an_index_does(tmp_path: Path) -> None:
+    repo = tmp_path / "shop"
+    for rel, text in {
+        "Cargo.toml": '[workspace]\nmembers = ["app", "users"]\n',
+        "app/Cargo.toml": '[package]\nname = "app"\n',
+        "app/src/main.rs": 'fn app() -> Router { Router::new().nest("/api", users::router()) }\n',
+        "users/Cargo.toml": '[package]\nname = "user-routes"\n',
+        "users/src/lib.rs": 'pub fn router() -> Router { Router::new().route("/me", get(me)) }\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    (repo / ".repowise").mkdir()
+    index = await make_repo_index(repo, {})
+    session, repo_id = index.session, index.repo_id
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        # No crate is called `users`, so nothing is known to mount its router.
+        assert (await list_http_routes(session, repo_id))[0].path == "/me"
+
+        (repo / "users/Cargo.toml").write_text('[package]\nname = "users"\n')
+        changed = ["users/Cargo.toml"]
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=changed) == 1
+        updated = await list_http_routes(session, repo_id)
+        assert updated[0].path == "/api/me"
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await list_http_routes(session, repo_id) == updated
+    finally:
+        await index.close()

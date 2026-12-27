@@ -72,7 +72,7 @@ export function HotspotTable({
                     href={hrefFor(h.file_path)}
                     className="group block min-w-0 no-underline"
                   >
-                    <span className="block font-medium text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                    <span className="block font-medium text-[var(--color-text-primary)] group-hover:underline underline-offset-2">
                       {fileName(h.file_path)}
                     </span>
                     {dir && (

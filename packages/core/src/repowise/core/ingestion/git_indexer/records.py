@@ -71,7 +71,7 @@ _LOG_FORMAT = "%x00%H%x1f%aN%x1f%aE%x1f%cN%x1f%cE%x1f%ct%x1f%cI%x1f%P%x1f%s%x1f%
 # A git ``--numstat`` line: ``<added>\t<deleted>\t<path>`` where added/deleted
 # are decimal counts or ``-`` for binary files. Used to split the trailing
 # numstat block away from the (possibly multi-line) commit body.
-_NUMSTAT_RE = re.compile(r"^(?:\d+|-)\t(?:\d+|-)\t")
+_NUMSTAT_RE = re.compile(r"^(?:[0-9]+|-)\t(?:[0-9]+|-)\t")
 
 
 @dataclass
@@ -416,7 +416,7 @@ _CHURN_REANCHOR_STRIDE = 100
 _SHORTSTAT_RE = re.compile(r"(\d+) insertions?\(\+\)|(\d+) deletions?\(-\)")
 
 
-def _walk_churn(repo: Any, rev: str) -> tuple[int | None, int | None]:
+def _walk_churn(repo: Any, *rev: str) -> tuple[int | None, int | None]:
     """Sum ``git log --shortstat`` over *rev*, or ``(None, None)`` if git failed.
 
     *rev* is either a single commit (the whole history reachable from it) or a
@@ -424,7 +424,7 @@ def _walk_churn(repo: Any, rev: str) -> tuple[int | None, int | None]:
     shows no diff for them without ``-m`` — so the two forms compose exactly.
     """
     try:
-        out = repo.git.log("--shortstat", "--pretty=tformat:", rev)
+        out = repo.git.log("--shortstat", "--pretty=tformat:", *rev)
     except Exception:
         return None, None
     added = deleted = 0
@@ -433,6 +433,55 @@ def _walk_churn(repo: Any, rev: str) -> tuple[int | None, int | None]:
             added += int(ins)
         if dels:
             deleted += int(dels)
+    return added, deleted
+
+
+def _diff_rows(record: str) -> list[str]:
+    """The closing numstat rows of a raw record whose message holds no line like them."""
+    lines = record.rstrip("\n").split("\n")
+    start = len(lines)
+    while start and _NUMSTAT_RE.match(lines[start - 1]):
+        start -= 1
+    return lines[start:]
+
+
+def _record_churn(record: str) -> tuple[int, int]:
+    """Lines added and deleted by one raw ``--numstat`` record."""
+    added = deleted = 0
+    for row in _diff_rows(record):
+        new, old, _path = row.split("\t", 2)
+        added += 0 if new == "-" else int(new)
+        deleted += 0 if old == "-" else int(old)
+    return added, deleted
+
+
+def _cached_churn(
+    repo: Any, commit_count: int, head_sha: str, cache_dir: Path | None
+) -> tuple[int, int] | None:
+    """:func:`_walk_churn` over the whole history, from the records the commit walks kept.
+
+    Only the commits they lack are walked. ``None`` when that saves nothing, or
+    when this repository's plain diffs pair renames unlike those walks (``-M``).
+    """
+    from ..git_commit_index import split_history
+
+    try:
+        if repo.git.config("--default", "true", "--get", "diff.renames").lower() != "true":
+            return None
+        split = split_history(repo, cache_dir, head_sha, commit_count)
+    except Exception:
+        return None
+    if split is None:
+        return None
+    records, slices = split
+    parts: list[tuple[int | None, int | None]] = [_record_churn(record) for record in records]
+    for skip, count in slices:
+        parts.append(_walk_churn(repo, head_sha, "--no-merges", f"--skip={skip}", f"-{count}"))
+    added = deleted = 0
+    for new, old in parts:
+        if new is None or old is None:
+            return None
+        added, deleted = added + new, deleted + old
     return added, deleted
 
 
@@ -516,7 +565,12 @@ def _folded_churn(
 
 
 def _lifetime_churn(
-    repo: Any, commit_count: int | None, rev: str, head_sha: str | None, prior: RepoTotals | None
+    repo: Any,
+    commit_count: int | None,
+    rev: str,
+    head_sha: str | None,
+    prior: RepoTotals | None,
+    cache_dir: Path | None = None,
 ) -> tuple[int | None, int | None]:
     """Total lines ever added / deleted across the whole history.
 
@@ -528,7 +582,8 @@ def _lifetime_churn(
     stays the fallback for every case where the fold cannot be proven safe, for
     the first capture on a repo that has no anchor yet, and on a fixed commit
     stride so that a total which drifted for a reason no check can see is
-    corrected rather than compounded.
+    corrected rather than compounded. That one takes what the commit walks kept
+    under *cache_dir* and asks git for the rest (see :func:`_cached_churn`).
 
     *rev* is what a full walk covers (a resolved sha, or the bare name ``HEAD``
     when it would not resolve); *head_sha* is the resolved sha alone, and its
@@ -546,6 +601,10 @@ def _lifetime_churn(
     folded = _folded_churn(repo, commit_count, head_sha, prior)
     if folded is not None:
         return folded
+    if head_sha:
+        cached = _cached_churn(repo, commit_count, head_sha, cache_dir)
+        if cached is not None:
+            return cached
     return _walk_churn(repo, rev)
 
 
@@ -593,7 +652,10 @@ def count_people(repo: Any, rev: str) -> int:
 
 
 def capture_repo_totals(
-    repo: Any, prior: RepoTotals | None = None, people: IdentityResolver | None = None
+    repo: Any,
+    prior: RepoTotals | None = None,
+    people: IdentityResolver | None = None,
+    cache_dir: Path | None = None,
 ) -> RepoTotals:
     """Whole-history stats for *repo* via a handful of cheap git calls.
 
@@ -621,7 +683,8 @@ def capture_repo_totals(
       all-time count of people (see :func:`count_people`).
 
     *people* is a :func:`repo_people` resolver the caller already built over
-    the same history; passing it skips the author walk.
+    the same history; passing it skips the author walk. *cache_dir* is where the
+    commit walks keep their records, which spare the churn walk most commits.
 
     Lifetime churn is the one exception: it walks the history, so it is capped
     (see :func:`_lifetime_churn`).
@@ -673,7 +736,7 @@ def capture_repo_totals(
         )
 
     totals.total_lines_added, totals.total_lines_deleted = _lifetime_churn(
-        repo, totals.total_commit_count, rev, head_sha, prior
+        repo, totals.total_commit_count, rev, head_sha, prior, cache_dir
     )
     # Only a capture that produced churn gets to move the anchor. Storing one for
     # a skipped or failed walk would leave the next fold adding a range onto

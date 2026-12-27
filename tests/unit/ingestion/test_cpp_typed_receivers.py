@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.call_receiver_typing.cpp import _written_qualifiers
 
 
 def _build(repo: Path):
@@ -732,3 +733,32 @@ class TestDecoratedAliases:
         )
         assert "lib/peer.h::Peer::send" not in _callees(_build(tmp_path), "lib/use.cc::Run")
 
+
+
+@pytest.mark.parametrize(
+    ("text", "every", "qualified"),
+    [
+        ("Pool p;", [""], []),
+        ("db :: v2::Pool<int> *const p;", ["db::v2"], ["db::v2"]),
+        ("::Pool p; a::Pool& p;", ["", "a"], ["a"]),
+        ("MyPool p; Pool pp; a::Pool q;", [], []),
+        # A declaration ends with the receiver's name, and the next starts after it.
+        ("a::Pool p::Pool p;", ["a", ""], ["a"]),
+        # An unqualified one that spans a qualified one does not hide it.
+        ("Pool<b::Pool p> p;", [""], ["b"]),
+        (":: Pool p;", [""], []),
+    ],
+)
+def test_the_scopes_a_declaration_writes_on_its_type(text, every, qualified) -> None:
+    assert list(_written_qualifiers(text, "p", "Pool")) == every
+    assert list(_written_qualifiers(text, "p", "Pool", only_qualified=True)) == qualified
+
+
+def test_a_type_with_no_scope_name_costs_no_template_scan() -> None:
+    # Every ``<`` stays open: a scan from each would read to the end of the text.
+    text = "::Pool<" * 100_000
+    assert not list(_written_qualifiers(text, "p", "Pool", only_qualified=True))
+
+
+def test_the_search_for_an_empty_type_name_ends() -> None:
+    assert list(_written_qualifiers("x", "p", "")) == []

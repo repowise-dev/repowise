@@ -9,6 +9,8 @@ The engine owns the safety guarantees the filters rely on:
 
 - **fallback-to-raw**: any filter exception, storage failure, or
   non-improvement returns the original output untouched;
+- **only its own lines**: a filter renders the lines it claims
+  (``OutputFilter.own_runs``); every other line is printed as it is;
 - **reversibility**: the full raw output is persisted before a marker is
   emitted, so ``repowise expand <ref>`` always round-trips;
 - **net-positive only**: distilled text (marker included) must actually be
@@ -19,6 +21,7 @@ The engine owns the safety guarantees the filters rely on:
 from __future__ import annotations
 
 import contextlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,8 +29,9 @@ from pathlib import Path
 import structlog
 
 from repowise.core.distill.budget import estimate_tokens, savings_pct
+from repowise.core.distill.filters.base import OutputFilter, strip_ansi
 from repowise.core.distill.markers import render_marker
-from repowise.core.distill.router import select_filter
+from repowise.core.distill.router import runs_several_commands, select_filter
 from repowise.core.distill.store import OmissionStore
 
 __all__ = [
@@ -38,6 +42,9 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
+
+# Here the colours are the content: they mark which words changed.
+_COLOUR_IS_CONTENT_RE = re.compile(r"\s--(?:color-words|word-diff=color|color-moved)")
 
 #: Distillation must save at least this many tokens to be worth a marker.
 MIN_SAVED_TOKENS = 40
@@ -161,6 +168,30 @@ def _record_event(
         logger.debug("distill savings event failed", exc_info=True)
 
 
+def _render_own_lines(
+    chosen: OutputFilter, text: str, *, command: str, exit_code: int
+) -> str | None:
+    """*text* with the lines *chosen* claims rendered; None when nothing got smaller."""
+    lines = text.splitlines()
+    out: list[str] = []
+    shown = 0
+    alone = not runs_several_commands(command)
+    for start, end in chosen.own_runs(lines, command=command, alone=alone):
+        if end - start < chosen.min_lines:
+            continue
+        run = "\n".join(lines[start:end])
+        try:
+            kept = chosen.distill(run, command=command, exit_code=exit_code)
+        except Exception:
+            logger.debug("distill filter failed; falling back to raw", filter=chosen.name)
+            continue
+        if len(kept) >= len(run):
+            continue
+        out.extend([*lines[shown:start], kept])
+        shown = end
+    return "\n".join([*out, *lines[shown:]]) if shown else None
+
+
 def distill_output(
     output: str,
     *,
@@ -193,20 +224,23 @@ def distill_output(
     )
 
     try:
-        chosen = select_filter(command, output, disabled=disabled_filters)
+        # Filters read plain text; the store keeps the colours for `expand`.
+        text = output if _COLOUR_IS_CONTENT_RE.search(command) else strip_ansi(output)
+        chosen = select_filter(command, text, disabled=disabled_filters)
     except Exception:
         logger.debug("distill filter selection failed", exc_info=True)
         return raw
     if chosen is None:
         return raw
-    if len(output.splitlines()) < chosen.min_lines:
-        return raw
-
     try:
-        kept = chosen.distill(output, command=command, exit_code=exit_code)
+        kept = _render_own_lines(chosen, text, command=command, exit_code=exit_code)
     except Exception:
-        logger.debug("distill filter failed; falling back to raw", filter=chosen.name)
+        logger.debug("distill rendering failed; falling back to raw", filter=chosen.name)
         return raw
+    if kept is None:
+        if len(text) == len(output):
+            return raw
+        kept = text  # every line, only without its colours
 
     kept_tokens = estimate_tokens(kept)
     omitted_lines = max(0, len(output.splitlines()) - len(kept.splitlines()))

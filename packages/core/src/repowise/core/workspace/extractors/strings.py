@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from itertools import pairwise
@@ -236,9 +236,10 @@ _TEMPLATE_INTERP_RE = re.compile(r"\$\{([^{}]+)\}")
 # Dropped from an interpolated expression (``settings.base.rstrip('/')``) so a
 # base-token reader sees the attribute, not ``rstrip``.
 _TRAILING_CALL_RE = re.compile(r"\.\s*\w+\s*\([^()]*\)\s*$")
-# A dotted name converted to text by a no-argument method: `id.toString()`, `name.strip()`.
+# A dotted name converted to text: `id.toString()`, `name.strip()`, `encodeURIComponent(id)`.
 _CONVERSION_RE = re.compile(
     NAME_RE.pattern + r"\.\s*(?:toString|trim|toLowerCase|toUpperCase|strip|lower|upper)\s*\(\s*\)"
+    r"|encodeURIComponent\s*\(\s*" + NAME_RE.pattern + r"\s*\)"
 )
 
 
@@ -743,6 +744,13 @@ def string_constants(
 class _Constants(dict[str, str]):
     # How many entries are settings or conditions, counted once per file for `_literal_text`.
     settings = 0
+
+
+def visible_constants(constants: dict[str, str], hidden: Collection[str]) -> dict[str, str]:
+    """*constants* without the names of *hidden* and their members."""
+    out = _Constants((k, v) for k, v in constants.items() if k.partition(".")[0] not in hidden)
+    out.settings = sum(_setting_entry(text, JS_SYNTAX) for text in out.values())
+    return out
 
 
 def _setting_entry(rhs: str, syntax: StringSyntax, ends: bool = True) -> bool:
@@ -1797,4 +1805,5 @@ __all__ = [
     "syntax_for_suffix",
     "unescape_backslashes",
     "url_on_base",
+    "visible_constants",
 ]

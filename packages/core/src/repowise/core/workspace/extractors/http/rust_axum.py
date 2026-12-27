@@ -21,6 +21,7 @@ import re
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes import actix_routes, axum_routes
+from repowise.core.rust_test_code import rust_test_line_ranges
 
 from ..base import line_at
 from ..calls import code_matches, outside_comments
@@ -68,6 +69,7 @@ class RustAxumDialect:
         content = ctx.content
         out: list[Contract] = []
         routers = Routers(ctx)
+        left_out: list[int] = []  # located, under a prefix nobody can read
 
         # One call site yields a match per verb, so collapse repeats of a verb.
         seen: set[tuple[int, str]] = set()
@@ -82,6 +84,7 @@ class RustAxumDialect:
                 seen.add((route.offset, route.verb))
                 path = routers.served(route.offset, route.path)
                 if path is None:
+                    left_out.append(route.offset)
                     continue
                 c = build_provider_contract(
                     ctx,
@@ -100,6 +103,7 @@ class RustAxumDialect:
         for m in macros:
             path = routers.served_macro(m.start(), _ROCKET_PARAM_RE.sub(r"{\1}", m.group(2)))
             if path is None:
+                left_out.append(m.start())
                 continue
             c = build_provider_contract(
                 ctx,
@@ -111,4 +115,9 @@ class RustAxumDialect:
             if c is not None:
                 out.append(c)
 
+        tests = rust_test_line_ranges(content) if left_out else []
+        for offset in left_out:
+            line = line_at(content, offset)
+            if not any(first <= line <= last for first, last in tests):
+                ctx.note_unresolved(offset)
         return out

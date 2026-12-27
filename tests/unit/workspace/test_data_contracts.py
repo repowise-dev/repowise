@@ -7,6 +7,7 @@ provider/consumer extraction, then the cross-repo end-to-end match.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -1400,3 +1401,16 @@ class TestQualifiedTableConsumers:
         contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+
+def test_a_long_blank_after_an_open_entity_call_is_read_in_time(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Db.cs",
+        "class Db : DbContext { void OnModelCreating(ModelBuilder b) {\n"
+        'b.Entity<Post>().ToTable("Posts");\nb.Entity<Tag>(' + " " * 64_000 + "\n; } }\n",
+    )
+    started = time.perf_counter()
+    found = DataExtractor().extract(tmp_path, "app")
+    assert time.perf_counter() - started < 20  # 0.1 s; a minute when two blanks overlap
+    assert "posts" in {c.contract_id.rpartition("::")[2] for c in found}

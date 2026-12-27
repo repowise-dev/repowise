@@ -20,6 +20,9 @@ class RunViewNode(BaseModel):
     kind: Literal[
         "app", "worker", "job", "client", "gateway", "topic", "store", "outside", "unplaced"
     ]
+    #: One of ``repowise.core.workspace.part_kinds.PART_KINDS``, the words of a
+    #: system-graph node's ``kind``: what a store holds, or what a program is.
+    part_kind: str = "service"
     name: str
     #: The repository its code is in; None for topics, stores, outside systems and
     #: images that were not placed.
@@ -68,7 +71,11 @@ class RunViewEdge(BaseModel):
 
 
 class RunViewServicesFirst(BaseModel):
+    #: The view to open first.
     show: bool
+    #: Two parts of the code are connected, so there is something to see. True whenever
+    #: ``show`` is; absent on a view stored before it was worked out.
+    offer: bool = False
     why: str
     running: int
     connections: int

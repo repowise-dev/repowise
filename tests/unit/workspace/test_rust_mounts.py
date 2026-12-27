@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
+from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 from repowise.core.workspace.extractors import HttpExtractor
 
 
@@ -384,3 +386,61 @@ def test_a_variable_continued_many_times(tmp_path: Path) -> None:
         "/api/first",
         *(f"/api/r{i}" for i in range(400)),
     }
+
+
+@pytest.mark.parametrize(
+    ("main", "left_out"),
+    [
+        # One site, however many verbs it serves.
+        ('Router::new().nest(c::API, Router::new().route("/a", get(a).post(b)))', 1),
+        ('Router::new().nest("/api", Router::new().route("/a", get(a)))', 0),
+    ],
+)
+def test_a_route_left_out_is_counted(tmp_path: Path, main: str, left_out: int) -> None:
+    (tmp_path / "main.rs").write_text(
+        f"fn app() -> Router {{ {main} }}\n\n#[cfg(test)]\nmod tests {{\n"
+        '    fn app() -> Router { Router::new().nest(c::T, Router::new().route("/t", get(t))) }\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    stats: dict[str, int] = {}
+    HttpExtractor().extract(tmp_path, "app", stats=stats)
+    assert stats.get(ROUTES_UNRESOLVED_STAT, 0) == left_out
+
+
+def test_a_macro_route_left_out_is_counted(tmp_path: Path) -> None:
+    (tmp_path / "main.rs").write_text(
+        """#[get("/a")]
+fn a() {}
+fn rocket() -> Rocket { rocket::build().mount(c::API, routes![a]) }
+""",
+        encoding="utf-8",
+    )
+    stats: dict[str, int] = {}
+    assert HttpExtractor().extract(tmp_path, "app", stats=stats) == []
+    assert stats[ROUTES_UNRESOLVED_STAT] == 1
+
+
+def test_calls_nested_very_deep_leave_the_files_other_mounts(tmp_path: Path) -> None:
+    deep = "f(" * 3_000 + "x" + ")" * 3_000
+    assert _paths(
+        tmp_path,
+        {
+            "src/main.rs": "mod users;\nfn app() -> Router {\n"
+            f'    Router::new().nest("/api", users::router()).nest("/x", {deep})\n}}\n',
+            "src/users.rs": 'pub fn router() -> Router { Router::new().route("/me", get(me)) }\n',
+        },
+    ) == {"/api/me"}
+
+
+def test_a_very_long_path_is_read_in_time(tmp_path: Path) -> None:
+    routes = "a::" * 5_000 + "b"
+    started = time.perf_counter()
+    paths = _paths(
+        tmp_path,
+        {
+            "src/main.rs": f'fn app() {{ build().mount("/", routes![{routes}]).route("/ok", get(ok)); }}'
+        },
+    )
+    assert time.perf_counter() - started < 20  # 0.1 s; minutes when each prefix is built
+    assert paths == {"/ok"}

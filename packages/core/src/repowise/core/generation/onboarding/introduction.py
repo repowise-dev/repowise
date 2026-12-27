@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterator, Mapping
 
 from ..flow_entries import _RST_UNDERLINE, DocSection
-from ..prose import unwrap_markdown_links
+from ..prose import rest_document, unwrap_markdown_links
 from .docs import is_readme
 
 #: Headings that open the how-to part of a README.
@@ -74,7 +74,10 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
         said.append(_text(kept))
     if not said:
         return None
-    return DocSection(path, "", start, end, unwrap_markdown_links("\n\n".join(said)), ())
+    text = "\n\n".join(said)
+    if path.lower().endswith(".rst"):
+        text = rest_document(text)
+    return DocSection(path, "", start, end, unwrap_markdown_links(text), ())
 
 
 def _visible_lines(readme: str) -> list[str]:

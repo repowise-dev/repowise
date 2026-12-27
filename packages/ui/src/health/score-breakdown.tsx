@@ -5,7 +5,7 @@ import {
   type BiomarkerCategory,
 } from "./biomarker-glossary";
 import { SCORE_FLOOR } from "@repowise-dev/types/health";
-import { type Severity } from "./tokens";
+import { formatHealthImpact, type Severity } from "./tokens";
 import { ImpactFigure } from "./impact-figure";
 import { SeverityMark } from "./severity-mark";
 
@@ -57,11 +57,15 @@ export interface ScoreBreakdownProps {
 
 /** "10.0 − X = score", naming the floor when the deductions go past it. */
 function arithmetic(score: number, totalDeduction: number): string {
-  const head = `10.0 − ${totalDeduction.toFixed(2)} = `;
-  const raw = 10 - totalDeduction;
-  if (raw >= SCORE_FLOOR || score > SCORE_FLOOR) return head + score.toFixed(1);
-  const shown = raw.toFixed(2).replace(/^-(0\.00)$/, "$1").replace(/^-/, "−");
-  return `${head}${shown}, floored at ${SCORE_FLOOR.toFixed(1)}`;
+  // Above the floor the score leads and the deduction follows from it, so the
+  // sum adds up as printed and ends in the score the headline shows. The two
+  // are rounded apart upstream and can differ in the last place.
+  const floored = score <= SCORE_FLOOR;
+  const lost = (floored ? totalDeduction : 10 - score).toFixed(2);
+  const left = (10 - Number(lost)).toFixed(2).replace(/^-/, "−");
+  const sum = `10.0 − ${lost} = ${left}`;
+  if (!floored || Number(lost) <= 10 - SCORE_FLOOR) return sum;
+  return `${sum}, floored at ${SCORE_FLOOR.toFixed(1)}`;
 }
 
 export function ScoreBreakdown({
@@ -122,7 +126,7 @@ export function ScoreBreakdown({
                   className="cursor-help tabular-nums text-[var(--color-text-tertiary)]"
                   title="The cap is the most this category can subtract from the 10-point score. Code categories approach it gradually as findings add up; history stops at it."
                 >
-                  −{c.applied_deduction.toFixed(2)}
+                  {formatHealthImpact(c.applied_deduction) ?? "0"}
                   {cap != null ? <> / cap −{cap.toFixed(1)}</> : null}
                   {c.capped ? <span className="ml-1 text-[var(--color-warning)]" title="Raw deductions exceeded the cap; only the cap was subtracted.">(capped)</span> : null}
                 </span>
@@ -132,7 +136,7 @@ export function ScoreBreakdown({
                   className="h-full"
                   title={
                     cap == null
-                      ? "No defined cap for this category — bar scale is approximate."
+                      ? "No defined cap for this category, so the bar scale is approximate."
                       : undefined
                   }
                   style={{

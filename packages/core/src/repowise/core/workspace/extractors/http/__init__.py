@@ -25,7 +25,7 @@ from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 
 from ..base import ScanContext, select_files
-from ..dialect import ContractDialect, run_dialect, union_extensions
+from ..dialect import ContractDialect, read_or_skip, run_dialect, union_extensions
 from ..langs import JS_COMPONENTS, PYTHON
 from .aiohttp_web import AiohttpWebDialect
 from .apex_callouts import ApexCalloutsDialect
@@ -38,7 +38,7 @@ from .drf import DrfDialect
 from .express import ExpressDialect
 from .fastapi import FastApiDialect
 from .fastify import FastifyDialect
-from .file_reads import CallReads, FileReads, RouteReads, World
+from .file_reads import CallReads, FileReads, MountsOnly, RouteReads, World
 from .flask import FlaskDialect
 from .go import GoDialect
 from .go_clients import GoClientsDialect
@@ -163,14 +163,17 @@ def _file_mounts(dialects: tuple[ContractDialect, ...], ctx: ScanContext) -> lis
             continue
         # A collector may gate its repo-wide pass apart from extraction.
         if ctx.has_any(getattr(dialect, "mount_requires", dialect.requires)):
-            found = collect(ctx)
+            found = read_or_skip(dialect, collect, ctx)
             if found:
                 out.append(found)
     return out
 
 
 def _mounts_in(
-    ctx: ScanContext, world: World, dialects: tuple[ContractDialect, ...], reads: FileReads | None
+    ctx: ScanContext,
+    world: World,
+    dialects: tuple[ContractDialect, ...],
+    reads: FileReads | MountsOnly | None,
 ) -> list[dict[str, str]]:
     """*ctx*'s entries from *dialects*, out of *reads* while they stand."""
     collect = partial(_file_mounts, dialects)
@@ -205,8 +208,8 @@ class HttpExtractor:
         files: Sequence[SourceFile] | None = None,
         repo_index: RepoIndex | None = None,
         stats: dict[str, int] | None = None,
-        route_reads: RouteReads | None = None,
-        call_reads: CallReads | None = None,
+        route_reads: RouteReads | MountsOnly | None = None,
+        call_reads: CallReads | MountsOnly | None = None,
     ) -> list[Contract]:
         """Scan all source files in *repo_path* and return Contract instances.
 

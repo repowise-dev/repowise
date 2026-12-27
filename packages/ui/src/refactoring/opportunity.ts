@@ -48,7 +48,9 @@ export function addressesPrimaryShort(value: boolean | null | undefined): string
 }
 
 /** `3 steps - 2 mechanical`: the shape of the work, in the row's own words. */
-export function stepSummary(opportunity: RefactoringOpportunity): string {
+export function stepSummary(
+  opportunity: Pick<RefactoringOpportunity, "step_count" | "mechanical_steps" | "judgment_steps">,
+): string {
   const steps = `${opportunity.step_count} step${opportunity.step_count === 1 ? "" : "s"}`;
   if (opportunity.mechanical_steps === 0) return `${steps}, all judgment`;
   if (opportunity.judgment_steps === 0) return `${steps}, all mechanical`;
@@ -62,13 +64,13 @@ export function humanizeBiomarker(token: string): string {
   return /^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label;
 }
 
-/** One sentence naming what the opportunity is, for a row's second line. */
+/** What the opportunity is against, for a row that names its type beside it. */
 export function opportunityLede(opportunity: RefactoringOpportunity): string {
   const meta = typeMeta(opportunity.lead_refactoring_type || "");
   const cause = opportunity.lead_biomarker
     ? humanizeBiomarker(opportunity.lead_biomarker)
     : null;
-  return cause ? `${meta.label}, against ${cause}` : meta.label;
+  return cause ? `Against ${cause}` : meta.blurb;
 }
 
 /**

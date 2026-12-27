@@ -50,6 +50,17 @@ describe("CouplingGraph", () => {
     expect(onHover).toHaveBeenCalledWith(expect.any(String));
   });
 
+  it("makes room for a long file name instead of cutting it off", () => {
+    const width = (name: string) => {
+      const nodes = [node(`api/${name}`), node("core/b.py"), node("ui/c.py")];
+      const { container } = render(<CouplingGraph nodes={nodes} edges={[edge(`api/${name}`, "core/b.py")]} />);
+      const [, , w, h] = container.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number);
+      return w! * h!;
+    };
+    expect(width("a.py")).toBe(760 * 760);
+    expect(width("a_much_longer_file_name_than_the_margin_holds.py")).toBeGreaterThan(760 * 760);
+  });
+
   it("is decorative and names the table as its accessible equivalent", () => {
     const nodes = [node("api/a.py"), node("core/b.py")];
     const edges = [edge("api/a.py", "core/b.py")];

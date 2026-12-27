@@ -125,6 +125,13 @@ _STAR_TS = {
     "src/noise.ts": "export function noise() { return 0; }\n",
 }
 
+_TWO_GLOBS_RS = {
+    "src/lib.rs": "pub mod a;\npub mod b;\npub mod user;\npub use a::*;\npub use b::*;\n",
+    "src/a.rs": "pub struct First;\n",
+    "src/b.rs": "pub struct Second;\n",
+    "src/user.rs": "use crate::Late;\npub fn go(x: Late) {}\n",
+}
+
 _STAR_PY = {
     "pkg/__init__.py": "from .old import *\n",
     "pkg/old.py": "from .third import *\n",
@@ -134,7 +141,21 @@ _STAR_PY = {
     "noise.py": "def noise():\n    return 0\n",
 }
 
+_LIBRARY_NAME_PY = {
+    "app/__init__.py": "",
+    "app/plugins/__init__.py": "",
+    "app/plugins/redis/__init__.py": "class Plugin:\n    pass\n",
+    "app/plugins/redis/store.py": "import redis\n\ndef go():\n    return redis.Redis()\n",
+    "main.py": "def main():\n    return 0\n",
+}
+
 _CASES = [
+    # An import elsewhere shows ``app.plugins`` is a package, not an import root.
+    pytest.param(
+        _LIBRARY_NAME_PY,
+        _edit(main_DOT_py="from app.plugins import redis\n\ndef main():\n    return 0\n"),
+        id="py-package-imported-by-name",
+    ),
     # Python
     pytest.param(_PY, _edit(pkg__helpers_DOT_py="def slug(text):\n    return text\n"), id="py-add-competing-definer"),
     pytest.param(_PY, _edit(pkg__util_DOT_py=None), id="py-remove-imported-module"),
@@ -203,6 +224,12 @@ _CASES = [
         {"pkg/h.py": "def default():\n    return 1\n", "app/glob.py": "def run():\n    return default()\n", "app/x.py": "def x():\n    return 0\n"},
         _edit(pkg__more_DOT_py="def default():\n    return 2\n"),
         id="py-add-competing-default-function",
+    ),
+    # Of two globbed modules, the second now declares the name an import uses.
+    pytest.param(
+        _TWO_GLOBS_RS,
+        _edit(src__b_DOT_rs="pub struct Second;\npub struct Late;\n"),
+        id="rs-glob-gains-the-name",
     ),
 ]
 
@@ -366,6 +393,68 @@ def test_unreached_files_stay_out_of_the_scope(tmp_path: Path) -> None:
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_TWO_LANGUAGES = {
+    "api/store.py": "class Store:\n    def save(self):\n        return 1\n",
+    "api/main.py": "from api.store import Store\n\ndef main():\n    return Store().save()\n",
+    "java/Item.java": "package a;\npublic class Item { public int run() { return 1; } }\n",
+    "java/Holder.java": "package a;\npublic class Holder { public Item item = new Item(); }\n",
+    "java/Use.java": (
+        "package b;\nimport a.Holder;\n"
+        "public class Use { int go(Holder h) { return h.item.run(); } int two(Maker m) { return m.make(); } }\n"
+    ),
+    "other/Maker.java": "package c;\npublic class Maker { public int make() { return 2; } }\n",
+    "web/Widget.ts": "export interface Widget { id: number }\n",
+    "web/show.ts": "export function show(w: Widget) { return w.id; }\n",
+    **{f"web/page{i}.ts": f"// save on default\nexport const page{i} = {i};\nshow{i}();\n" for i in range(12)},
+}
+
+
+def test_a_name_only_spelled_in_another_language_is_not_reached(tmp_path: Path) -> None:
+    """Twelve TypeScript files spell ``on`` in a comment, more than a patch may re-resolve."""
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    _edit(api__store_DOT_py=_TWO_LANGUAGES["api/store.py"] + "\n    def on(self):\n        return 2\n")(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert not [p for p in patched.patch_plan.scope if p.endswith(".ts")]
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("added", "caller"),
+    [
+        pytest.param("class Maker:\n    def make(self):\n        return 1\n", "java/Use.java", id="type-and-method"),
+        pytest.param("class Maker:\n    pass\n", "java/Use.java", id="type"),
+        pytest.param("def make():\n    return 1\n", "java/Use.java", id="function"),
+        pytest.param("class Item:\n    pass\n", "java/Use.java", id="type-of-a-field"),
+    ],
+)
+def test_a_name_counted_over_the_repository_reaches_another_language(
+    tmp_path: Path, added: str, caller: str
+) -> None:
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    _edit(api__extra_DOT_py=added)(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert caller in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+def test_a_second_file_of_a_name_unties_a_type_found_by_file_name(tmp_path: Path) -> None:
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    assert ("web/show.ts", "web/Widget.ts") in {(u, v) for u, v, _ in seed["edges"]}
+    _edit(api__widget_DOT_py="SIZE = 1\n")(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert ("web/show.ts", "web/Widget.ts") not in patched.graph().edges
+    _assert_equals_full(tree, patched, tmp_path)
+
+
 def test_chained_patches_stay_equal_to_full_builds(tmp_path: Path) -> None:
     tree, seed = _index(tmp_path, _TS)
     edits = [
@@ -460,14 +549,15 @@ def test_languages_outside_the_set_still_fall_back(
 
 
 def test_a_reached_file_outside_the_patchable_languages_falls_back(tmp_path: Path) -> None:
-    files = {**_PY, "scripts/build.pl": "sub slug { return 1; }\nslug();\n"}
+    """Luau cannot call Python: only the number of ``slug`` in the repository reaches it."""
+    files = {**_PY, "scripts/build.luau": "local function slug()\n  return 1\nend\nslug()\n"}
     tree, seed = _index(tmp_path, files)
-    _edit(pkg__helpers_DOT_py="def slug(text):\n    return text\n")(tree)
+    _edit(pkg__more_DOT_py="def slug(text):\n    return text\n")(tree)
 
     patched = _patch(tree, seed)
 
     assert not patched.patch_plan.eligible
-    assert "scripts/build.pl: a perl file the edit affects is not patched" in (patched.patch_plan.reason or "")
+    assert "scripts/build.luau: a luau file the edit affects is not patched" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
 
 
@@ -704,26 +794,56 @@ def test_files_spelling_matches_whole_words_and_folds_stems() -> None:
     assert found == {"b.ts", "c.ts"}
 
 
-def test_too_large_a_reach_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("languages", "most"),
+    [
+        (("python",), 50),
+        (("typescript", "javascript", "go"), 50),
+        (("cpp",), 20),
+        (("rust",), 20),
+        # One file in a language with the low share is enough to keep it.
+        (("cpp", *["python"] * 19), 20),
+    ],
+)
+def test_too_large_a_reach_is_refused(languages: tuple[str, ...], most: int) -> None:
     from repowise.core.pipeline.incremental.affected import _scope_refusal
 
     files = {
-        f"f{i}.py": SimpleNamespace(
+        f"f{i}": SimpleNamespace(
             imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), celery_names=(), schema_refs=[],
-            file_info=SimpleNamespace(path=f"f{i}.py", language="python"), symbols=[],
+            file_info=SimpleNamespace(path=f"f{i}", language=languages[i % len(languages)]), symbols=[],
         )
         for i in range(100)
     }
 
-    assert _scope_refusal({f"f{i}.py" for i in range(20)}, files) is None
-    assert "reaches 21 of 100" in _scope_refusal({f"f{i}.py" for i in range(21)}, files)
-    assert _scope_refusal({f"f{i}.py" for i in range(8)}, dict(list(files.items())[:10])) is None
+    assert _scope_refusal({f"f{i}" for i in range(most)}, files) is None
+    assert f"reaches {most + 1} of 100" in _scope_refusal({f"f{i}" for i in range(most + 1)}, files)
+    assert _scope_refusal({f"f{i}" for i in range(8)}, dict(list(files.items())[:10])) is None
+
+
+@pytest.mark.parametrize(("edited", "patched"), [("app/clean.py", True), ("src/wipe.h", False)])
+def test_the_limit_in_a_mixed_repository_follows_the_files_to_redo(
+    tmp_path: Path, edited: str, patched: bool
+) -> None:
+    """Either edit reaches 13 of 39 files: C++ files beside Python do not lower its limit."""
+    files = {"app/clean.py": "def clean(raw):\n    return raw\n", "src/wipe.h": "int wipe(int raw);\n"}
+    for i in range(12):
+        files[f"app/m{i}.py"] = f"from app.clean import clean\n\ndef go{i}(raw):\n    return clean(raw)\n"
+        files[f"src/n{i}.cpp"] = f'#include "wipe.h"\nint run{i}(int raw) {{ return wipe(raw); }}\n'
+    files |= {f"app/apart{i}.py": f"def apart{i}():\n    return help{i}()\n" for i in range(15)}
+    repo = PatchedRepo(tmp_path, files)
+
+    plan, wrong, _ = repo.update({**files, edited: files[edited].replace("(", "_all(")})
+
+    assert not wrong, "\n".join(wrong)
+    assert plan.eligible is patched, plan.reason
+    assert (len(plan.scope) if patched else plan.reason) == (13 if patched else "the edit reaches 13 of 39 files")
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
-    files = {f"app/m{i}.py": f"def go{i}(raw):\n    return clean(raw)\n" for i in range(30)}
+    files = {f"app/m{i}.c": f"int go{i}(int raw) {{ return clean(raw); }}\n" for i in range(30)}
     # `slug` is an added name and an added file's stem: once a file, not twice.
-    files |= {f"app/n{i}.py": f"def other{i}(raw):\n    return slug(raw)\n" for i in range(20)}
+    files |= {f"app/n{i}.c": f"int other{i}(int raw) {{ return slug(raw); }}\n" for i in range(20)}
     files |= {"pkg/util.py": "def ping():\n    return 1\n"}
     tree, seed = _index(tmp_path, files)
     _edit(pkg__util_DOT_py="def clean(raw):\n    return raw\n\ndef slug(raw):\n    return raw\n")(tree)
@@ -887,3 +1007,24 @@ def test_a_patch_reads_the_import_targets_a_full_build_does(
     assert plan.eligible, plan.reason
     assert not wrong
     assert any("build" in target.lower() and source != target.partition("::")[0] for source, target in repo.full[1])
+
+
+def test_a_property_setter_is_no_function_of_its_name_in_another_language(tmp_path: Path) -> None:
+    """The name tiers leave a setter out, so making ``fmt`` one takes a ``fmt`` away."""
+    plain = (
+        "class C:\n    @property\n    def value(self):\n        return 1\n\n"
+        "    def fmt(self, v):\n        pass\n"
+    )
+    files = {
+        "sw/use.swift": "func go() { fmt() }\n",
+        "sw/def.swift": "func fmt() {}\n",
+        "api/p.py": plain,
+    }
+    tree, seed = _index(tmp_path, files)
+    _edit(api__p_DOT_py=plain.replace("    def fmt", "    @value.setter\n    def fmt"))(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "sw/use.swift" in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path)

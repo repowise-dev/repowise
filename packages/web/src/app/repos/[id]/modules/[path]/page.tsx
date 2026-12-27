@@ -5,10 +5,8 @@ import { useTranslations } from "next-intl";
 import useSWR from "swr";
 import Link from "next/link";
 import { Folder } from "lucide-react";
-import {
-  ModuleHealthDetailView,
-  ModuleDetailShell,
-} from "@repowise-dev/ui/modules";
+import { ModuleHealthDetailView } from "@repowise-dev/ui/modules";
+import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
@@ -28,16 +26,15 @@ export default function ModuleHealthPage() {
   );
 
   return (
-    <ModuleDetailShell
-      backHref={`/repos/${id}/code-health`}
-      LinkComponent={Link}
-    >
+    <PageFrame>
       {isLoading && (
         <div className="space-y-4">
-          <Skeleton className="h-40 w-full" />
-          <div className="grid gap-3 lg:grid-cols-3">
-            <Skeleton className="lg:col-span-2 h-64" />
-            <Skeleton className="h-64" />
+          <Skeleton className="h-8 w-64 max-w-full" />
+          <Skeleton className="h-28 w-full" />
+          <Skeleton className="h-20 w-full" />
+          <div className="grid gap-x-12 gap-y-6 lg:grid-cols-2">
+            <Skeleton className="h-56" />
+            <Skeleton className="h-56" />
           </div>
         </div>
       )}
@@ -53,12 +50,6 @@ export default function ModuleHealthPage() {
       {data && (
         <ModuleHealthDetailView
           module={data}
-          breadcrumb={[
-            // There is no Modules tab any more — it folded into the map's hub
-            // layer on the overview. Name where the link actually goes.
-            { label: t("breadcrumb"), href: `/repos/${id}/code-health` },
-            { label: modulePath.split("/").pop() || modulePath },
-          ]}
           LinkComponent={Link}
           onSelectOwner={(o) => {
             const key = o.email ?? `name:${o.name}`;
@@ -70,6 +61,6 @@ export default function ModuleHealthPage() {
           }
         />
       )}
-    </ModuleDetailShell>
+    </PageFrame>
   );
 }

@@ -115,7 +115,6 @@ export interface ChatInterfaceProps {
   /** Optional controlled draft shared with another chat surface. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  onContextRemove?: () => void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;
   /** Copy for figures the numeric check flagged; English by default. */
   unverifiedFigureCopy?: UnverifiedFigureCopy;
@@ -158,7 +157,6 @@ export function ChatInterface({
   variant = "page",
   draft,
   onDraftChange,
-  onContextRemove,
   composerRef,
   autoFocus = false,
   onRetry,
@@ -332,50 +330,55 @@ export function ChatInterface({
   // One column for the transcript, the empty state and the composer.
   const column = cn("mx-auto w-full", dock ? "max-w-full px-4" : "max-w-[720px] px-[var(--page-pad)]");
 
+  const artifactsButton = (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-hidden={totalArtifactCount === 0 || undefined}
+      tabIndex={totalArtifactCount === 0 ? -1 : undefined}
+      className={cn(
+        "h-8 shrink-0 gap-1.5 text-xs tabular-nums",
+        totalArtifactCount === 0 && "invisible",
+        artifactPulse && "text-[var(--color-text-primary)]",
+      )}
+      onClick={() => setArtifactPanelOpen(true)}
+    >
+      {artifactPulse ? (
+        <ActivityDot className="h-1.5 w-1.5 bg-[var(--color-text-tertiary)]" />
+      ) : null}
+      <PanelRight className="h-4 w-4" />
+      <span className="sr-only sm:not-sr-only">Artifacts</span>
+      {totalArtifactCount}
+    </Button>
+  );
+
   return (
     // Printed, the transcript is the document: chrome and composer drop out
     // and the scroll region unclips so the answer flows across pages.
     <div className="flex h-full min-h-0 flex-col print:block print:h-auto" data-chat-variant={variant}>
       {/* Header controls. Always mounted at a fixed height so the transcript
-          never shifts when the first artifact arrives. */}
-      <div className={cn("flex h-11 shrink-0 items-center justify-between gap-2 print:hidden", dock ? "px-3" : "px-[var(--page-pad)]")}>
-        <div className="flex min-w-0 items-center gap-2">{historySlot}</div>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-hidden={totalArtifactCount === 0 || undefined}
-          tabIndex={totalArtifactCount === 0 ? -1 : undefined}
-          className={cn(
-            "h-8 shrink-0 gap-1.5 text-xs tabular-nums",
-            totalArtifactCount === 0 && "invisible",
-            artifactPulse && "text-[var(--color-text-primary)]",
-          )}
-          onClick={() => setArtifactPanelOpen(true)}
-        >
-          {artifactPulse ? (
-            <ActivityDot className="h-1.5 w-1.5 bg-[var(--color-text-tertiary)]" />
-          ) : null}
-          <PanelRight className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Artifacts</span>
-          {totalArtifactCount}
-        </Button>
-      </div>
+          never shifts when the first artifact arrives. The dock has its own
+          header and keeps this button beside the model. */}
+      {!dock && (
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-[var(--page-pad)] print:hidden">
+          <div className="flex min-w-0 items-center gap-2">{historySlot}</div>
+          {artifactsButton}
+        </div>
+      )}
 
       {/* Message list or empty state */}
       <div className="flex-1 min-h-0 relative">
-        {isEmpty ? (
+        {isEmpty && dock ? null : isEmpty ? (
           // Top-anchored rather than centred: vertical centring would need a
           // height Radix's `display:table` viewport wrapper does not pass down.
           <ScrollArea className="h-full" viewportRef={viewportRef}>
-            <div ref={contentRef} className={cn(column, "flex flex-col", dock ? "gap-5 py-6" : "gap-8 pb-8 pt-[12vh]")}>
+            <div ref={contentRef} className={cn(column, "flex flex-col gap-8 pb-8 pt-[12vh]")}>
               <div className="space-y-2">
-                <h2 className={cn("font-semibold text-[var(--color-text-primary)]", dock ? "text-lg" : "text-[22px]")}>
-                  {dock ? "Ask from this view" : `Ask anything about ${repoName ?? "this codebase"}`}
+                <h2 className="text-[22px] font-semibold text-[var(--color-text-primary)]">
+                  Ask anything about {repoName ?? "this codebase"}
                 </h2>
-                <p className={cn("text-[var(--color-text-secondary)] leading-relaxed", dock ? "text-sm" : "text-base")}>
-                  {dock
-                    ? "Answers use the active repository context."
-                    : "Architecture, risk, code health, decisions. Every answer cites the pages it read."}
+                <p className="text-base leading-relaxed text-[var(--color-text-secondary)]">
+                  Architecture, risk, code health, decisions. Every answer cites the pages it read.
                 </p>
                 {statusSlot && (
                   <p className="font-mono text-xs text-[var(--color-text-tertiary)] tabular-nums">
@@ -477,6 +480,16 @@ export function ChatInterface({
           dock ? "pb-3 pt-1" : "pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2",
         )}
       >
+        {dock && isEmpty && input.length === 0 && (
+          // Beside the input they fill, not at the far end of an empty panel.
+          <ChatSuggestions
+            suggestions={visibleSuggestions.slice(0, 4)}
+            onSelect={handleSuggestion}
+            layout="plain"
+            ariaLabel="Suggested questions"
+            className="pb-2"
+          />
+        )}
         <div className={cn(column, dock && "px-3")}>
           <ChatComposer
             value={input}
@@ -490,15 +503,14 @@ export function ChatInterface({
             compact={dock}
             autoFocus={autoFocus}
             textareaRef={textareaRef}
-            {...(modelSelectorSlot ? { footer: modelSelectorSlot } : {})}
+            footer={<>{modelSelectorSlot}{dock && totalArtifactCount > 0 && artifactsButton}</>}
             {...(composerNote ? { note: composerNote } : {})}
-            {...(showContext && context
+            {...(showContext && context && !dock
               ? {
                   header: (
                     <ChatContextIndicator
                       context={context}
                       className="px-0 pb-1"
-                      {...(onContextRemove ? { onRemove: onContextRemove } : {})}
                     />
                   ),
                 }

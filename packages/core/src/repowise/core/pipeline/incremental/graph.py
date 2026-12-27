@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import gc
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
+from .loaders import rank_fresh_git_rows
 
 
 def _with_macro_reparsed(
@@ -208,7 +210,7 @@ def _add_synthetic_edges(
         graph_builder.synthetic_edges_complete = False
         logger.warning("dynamic_hints_extraction_failed", error=str(exc))
         log(
-            f"[yellow]Dynamic hint extraction failed: {exc}. Dynamic edges"
+            f"[yellow]Dynamic hint extraction failed: {exc}. Dynamic edges "
             "will be missing from this update.[/yellow]"
         )
 
@@ -230,6 +232,8 @@ def _plan_graph_patch(
     current_inputs: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, tuple] | None]:
     """Return the safe patch plan and restored-import cache, if eligible."""
+    from dataclasses import replace
+
     from .resolution_cache import load_cache
     from .surface import PatchPlan, plan_patch
 
@@ -257,9 +261,8 @@ def _plan_graph_patch(
     # Whether the walk indexes other files than the last build did, beyond
     # the ones the diff added, deleted or renamed.
     indexed = {pf.file_info.path for pf in parsed_files}
-    index_moved = presence_changed is None or bool(
-        (indexed ^ parse_cache.known_paths()) - presence_changed
-    )
+    moved = indexed ^ parse_cache.known_paths()
+    index_moved = presence_changed is None or bool(moved - presence_changed)
     refusal, cleared = _checked_non_source(
         repo_path,
         graph_builder,
@@ -268,7 +271,8 @@ def _plan_graph_patch(
         parse_cache,
         presence_changed,
         current_inputs=current_inputs,
-        record=saved.config_inputs,
+        saved=saved,
+        moved=moved,
         index_moved=index_moved,
     )
     if refusal is not None:
@@ -286,7 +290,12 @@ def _plan_graph_patch(
     if not patch_plan.eligible:
         return patch_plan, None
 
+    # An import may land on a file added or removed outside the index, so the
+    # plan refreshes before it resolves the unchanged files' imports again.
+    if unparsed.intersection(presence_changed or ()):
+        patch_plan = replace(patch_plan, refresh=True, unindexed_moved=True)
     patch_plan, kept = _plan_with_resolutions(
+        repo_path,
         graph_builder,
         patch_plan,
         saved,
@@ -389,24 +398,38 @@ def _plan_non_source(
     presence_changed: set[str] | None,
     *,
     current_inputs: dict[str, Any] | None,
-    record: dict[str, Any] | None,
+    saved: Any,
+    moved: set[str],
     index_moved: bool = True,
 ) -> tuple[str | None, frozenset[str]]:
-    """Check the update's config, data and unindexed files (:mod:`.config_inputs`)."""
-    from .config_inputs import html_config_refusal, plan_non_source_changes
+    """Check the update's config, data and unindexed files (:mod:`.config_inputs`).
+
+    *moved* are the paths indexed now or by the last build, but not both; *saved* is
+    what that build left (:class:`~.resolution_cache.SavedBuild`).
+    """
+    from repowise.core.ingestion.cpp_active_arms import database_reads
+
+    from .config_inputs import config_like_refusal, decides_from_folders, plan_non_source_changes
 
     root = Path(repo_path)
+    if read := database_reads(root, {*unparsed, *changed, *(presence_changed or ())}):
+        return f"{min(read)}: a compile database reads this file", frozenset()
     resolver = getattr(graph_builder, "_tsconfig_resolver", None)
-    config_reads = set()
+    config_reads = set(saved.build_reads)
     for path in getattr(resolver, "read_paths", ()):
         try:
             config_reads.add(Path(path).resolve().relative_to(root.resolve()).as_posix())
         except ValueError:
             continue
-    refusal = html_config_refusal(changed, config_reads, root)
-    if refusal is not None:
-        return refusal, frozenset()
-    return plan_non_source_changes(
+    # A reader may spell a path in another case than git does, where the disk allows it.
+    folded = {path.casefold() for path in config_reads}
+    config_reads.update(
+        p for p in {*unparsed, *changed, *(presence_changed or ())} if p.casefold() in folded
+    )
+    folders_decide = decides_from_folders(
+        pf.file_info.language for pf in graph_builder._parsed_files.values()
+    )
+    refusal, cleared = plan_non_source_changes(
         unparsed=unparsed,
         changed=changed,
         previous_parse=lambda path, parsed: parse_cache.previous_entry(
@@ -415,10 +438,22 @@ def _plan_non_source(
         presence_changed=presence_changed,
         config_reads=config_reads,
         current=current_inputs,
-        record=record,
+        record=saved.config_inputs,
         index_moved=index_moved,
         root=root,
+        folders_decide=folders_decide,
     )
+    if refusal is None:
+        removed = {p: parse_cache.previous_entry(p, exclude_hash="") for p in moved - set(changed)}
+        refusal = config_like_refusal(
+            {p: parsed.file_info.language for p, parsed in {**removed, **changed}.items() if parsed},
+            moved,
+            config_reads,
+            presence_changed,
+            root,
+            folders_decide,
+        )
+    return refusal, (frozenset() if refusal else cleared)
 
 
 def _with_field_changes(graph_builder: Any, patch_plan: Any, resolutions: dict) -> Any:
@@ -488,6 +523,7 @@ def _refined_plan(
 
 
 def _plan_with_resolutions(
+    repo_path: Any,
     graph_builder: Any,
     patch_plan: Any,
     saved: Any,
@@ -499,14 +535,19 @@ def _plan_with_resolutions(
 
     A refreshing plan is then widened to every file its edit reaches.
     """
+    from repowise.core.ingestion.build_reads import paths_inside, recording_opens
+
     from .resolution_cache import covers
     from .surface import PatchPlan
 
     resolutions = saved.resolutions
     if covers(resolutions, parsed_files, patch_plan.scope):
-        patch_plan = _refined_plan(
-            graph_builder, patch_plan, seed_edges, resolutions, saved.engine_reads
-        )
+        # The resolvers keep what they read here, so the build may not open it again.
+        with recording_opens() as opened:
+            patch_plan = _refined_plan(
+                graph_builder, patch_plan, seed_edges, resolutions, saved.engine_reads
+            )
+        graph_builder.build_reads |= paths_inside(repo_path, opened)
         return patch_plan, (resolutions if patch_plan.eligible else None)
     if resolutions is None:
         return PatchPlan(False, reason="no import resolution cache from this parser version"), None
@@ -586,6 +627,24 @@ def _build_graph_with_plan(
         graph_builder.build()
 
 
+def _opened_verdict(graph_builder: Any, presence_changed: Collection[str] | None) -> Any:
+    """A refusal when the patch opened an added or removed file that is not source.
+
+    The last build could not have recorded it: a step found it some other way
+    than by trying to open it, and may owe the unchanged files a new answer.
+    """
+    from .config_inputs import is_config_like
+    from .include_reach import ReachVerdict
+
+    parsed_files = graph_builder._parsed_files
+    folded = {path.casefold() for path in graph_builder.build_reads}
+    for path in sorted(p for p in presence_changed or () if p.casefold() in folded):
+        parsed = parsed_files.get(path)
+        if parsed is None or is_config_like(parsed.file_info.language):
+            return ReachVerdict(f"{path}: the graph build opens this file, which was added or removed")
+    return None
+
+
 def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> Any:
     """What a patched graph needs to equal a full build (:mod:`.include_reach`).
 
@@ -628,12 +687,11 @@ def _traverse_repo(
     include_nested_repos: bool,
     timings: PhaseTimings | None,
 ) -> tuple[Any, list[Any], Any, list[str]]:
-    """Walk once, build file metadata in parallel, and derive repo structure.
+    """Walk once, build file metadata, and derive repo structure.
 
     Also returns every walked path, indexed or not, relative to the repo.
     """
     import os
-    from concurrent.futures import ThreadPoolExecutor
 
     from repowise.core.ingestion import FileTraverser
 
@@ -645,10 +703,7 @@ def _traverse_repo(
     )
     with timed(timings, "rebuild.traverse"):
         all_paths = list(traverser._walk())
-        workers = min(32, max(4, (os.cpu_count() or 4) * 2))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            maybe_infos = list(pool.map(traverser._build_file_info, all_paths))
-        file_infos = [file_info for file_info in maybe_infos if file_info is not None]
+        file_infos = [info for info in traverser.describe(all_paths) if info is not None]
         repo_structure = traverser.get_repo_structure(file_infos)
     # ``_walk`` joins every path onto the root, so slicing the root off is
     # ``relative_to`` without building a Path per walked file.
@@ -828,7 +883,8 @@ def _build_update_graph(
             log=log,
         )
         verdict = (
-            _include_reach_verdict(graph_builder, seed_edges, patch_plan.scope)
+            _opened_verdict(graph_builder, presence_changed)
+            or _include_reach_verdict(graph_builder, seed_edges, patch_plan.scope)
             if patch_plan.eligible
             else None
         )
@@ -933,6 +989,8 @@ pass reads the sources.
     )
     changed_paths = _with_macro_reparsed(changed_paths, macro_reparsed)
     refusal, widen = None, frozenset()
+    # Over every attempt: a reader with a cache opens a file in the first one alone.
+    build_reads: set[str] = set()
     while True:
         # Built after the read, which can still drop a document from file_infos.
         graph_builder = _new_update_graph_builder(
@@ -965,6 +1023,7 @@ pass reads the sources.
             refusal=refusal,
             widen=widen,
         )
+        build_reads |= graph_builder.build_reads
         retry = _next_graph_attempt(verdict, widen, log)
         if retry is None:
             break
@@ -982,6 +1041,7 @@ pass reads the sources.
             source_map,
             config_inputs=current_inputs,
             engine_reads=graph_builder.engine_reads,
+            build_reads=build_reads,
         )
     if parse_cache is not None:
         with timed(timings, "rebuild.cache_save"):
@@ -1102,6 +1162,16 @@ async def _index_changed_git_files(
         timings=timings,
     )
     git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
+    with timed(timings, "rebuild.git.ranks"):
+        try:
+            await rank_fresh_git_rows(
+                git_indexer.repo_path,
+                git_meta_map,
+                {} if idle_decay_sink is None else idle_decay_sink,
+                file_diffs,
+            )
+        except Exception as exc:  # the rows are good without a rank, and persist ranks them
+            log(f"[yellow]Changed files scored without their hotspot rank: {exc}[/yellow]")
     label_co_change_structure(graph_builder, git_meta_map)
     if idle_decay_sink:
         # Idle rows carry the same column and are persisted on their own path.

@@ -89,6 +89,8 @@ export interface SymbolCallEntry {
   confidence: number;
   /** Absent on an index built before origins were stamped. */
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 /**
@@ -167,6 +169,8 @@ export interface SymbolBodyCall {
   edge_type: string;
   confidence?: number | null;
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 /** Graph-intelligence block for the unified body (optional — degrades when absent). */
@@ -229,6 +233,7 @@ export interface SymbolDetailData {
     file_path: string;
     start_line: number;
     parent_name?: string | null;
+    is_entry_point?: boolean | null;
     file_is_hotspot?: boolean | null;
   };
   signature?: string | null;

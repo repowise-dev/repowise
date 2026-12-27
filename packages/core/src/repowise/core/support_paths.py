@@ -241,6 +241,8 @@ def is_support_path(path: str) -> bool:
 
     Support files never seed or anchor a tour and never surface as entry
     points: a reader orienting in the repo must land in the system itself,
-    not in its documentation or sample harnesses.
+    not in its documentation or sample harnesses. A JVM package named
+    ``samples`` is the system itself; one named ``docs`` holds the snippets of a
+    manual (``spring-boot-docs/src/main/java/org/springframework/boot/docs/``).
     """
-    return is_example_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)
+    return is_example_project_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)

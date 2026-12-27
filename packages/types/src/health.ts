@@ -1428,10 +1428,16 @@ export type CoverageBasis = "measured" | "inferred" | "none" | "unavailable";
  * Which tier of the graph found a test. `call-graph` means a test's calls reach
  * the file, the stronger claim; `import-graph` means it only imports it;
  * `indirect-import` means it imports a file that imports it: a test-only
- * helper, a package entry file, or a longer import chain; `mocked-only` means
- * every test that reaches it replaces it with a double.
+ * helper or a package entry file; `name-match` means a test is named for it and
+ * nothing connects the two; `mocked-only` means every test that reaches it
+ * replaces it with a double.
  */
-export type ReachedVia = "call-graph" | "import-graph" | "indirect-import" | "mocked-only";
+export type ReachedVia =
+  | "call-graph"
+  | "import-graph"
+  | "indirect-import"
+  | "name-match"
+  | "mocked-only";
 
 /**
  * One file on the inferred basis. `reached` is the whole of what this basis
@@ -1450,6 +1456,11 @@ export interface ReachedFileRow {
    * test is owed, so it is never listed as unreached. Absent means owed.
    */
   not_applicable?: boolean;
+  /**
+   * Only a longer chain of imports leads from a test to the file, so it may or
+   * may not be tested: never listed as unreached. Absent means the graph answered.
+   */
+  cannot_tell?: boolean;
   health_score?: number | null;
   nloc?: number;
 }
@@ -1468,7 +1479,9 @@ export interface InferredTestMap {
   files_total: number;
   files_reached: number;
   files_not_reached: number;
-  /** Files that owe no test (see `ReachedFileRow.not_applicable`); counted in neither of the two above. */
+  /** Files the graph cannot answer for (see `ReachedFileRow.cannot_tell`); counted in neither of the two above. */
+  files_cannot_tell?: number;
+  /** Files that owe no test (see `ReachedFileRow.not_applicable`); counted in neither either. */
   files_not_applicable?: number;
   test_file_count: number;
   /**
@@ -1497,6 +1510,8 @@ export interface TestsReachingFile {
   total?: number;
   /** Whether `tests` is a trimmed slice of `total`. */
   truncated?: boolean;
+  /** See `ReachedFileRow.cannot_tell`. */
+  cannot_tell?: boolean;
 }
 
 export interface HealthCoverageResponse {

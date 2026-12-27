@@ -335,7 +335,9 @@ def test_headers_read_together_share_their_parts_and_change_none() -> None:
     )
     known: dict[Any, Any] = {}
     a, b = unpack_header(first, known), unpack_header(second, known)
-    assert (repr(a), repr(b)) == (repr(unpack_header(first)), repr(unpack_header(second)))
+    # A held member is a record of its own kind, with the same parts.
+    held = [repr(header).replace("_HeldMember(", "Member(") for header in (a, b)]
+    assert held == [repr(unpack_header(first)), repr(unpack_header(second))]
     assert a.members[0].params[0].type is b.members[0].params[0].type
 
 

@@ -138,6 +138,7 @@ async def _generate_count(root: Path) -> int:
         yes=True,
         dry_run=True,
         gate_cost=gate_cost,
+        check_provider=lambda: None,
     )
     return seen["calls"]
 

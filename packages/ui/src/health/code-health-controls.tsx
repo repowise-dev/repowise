@@ -1,5 +1,6 @@
 "use client";
 
+import { formatScore } from "@repowise-dev/types/health";
 import * as React from "react";
 import { cn } from "../lib/cn";
 import { scoreBadgeClass } from "./tokens";
@@ -123,7 +124,7 @@ export function FileSpotlight({
               scoreBadgeClass(file.score),
             )}
           >
-            {file.score.toFixed(1)}
+            {formatScore(file.score)}
           </span>
         )}
         <span
