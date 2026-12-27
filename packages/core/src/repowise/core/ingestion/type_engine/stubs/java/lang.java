@@ -1,6 +1,11 @@
 package java.lang;
 
 import java.io.Serializable;
+import java.lang.reflect.GenericDeclaration;
+import java.lang.reflect.Type;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Iterator;
 import java.util.function.Consumer;
 
@@ -34,7 +39,18 @@ public class Enum<E extends Enum<E>> implements Comparable<E>, Serializable {
 }
 public class Record {}
 
-public final class Class<T> implements Serializable {
+public final class Class<T> implements Serializable, GenericDeclaration, Type {
+  public static Class<?> forName(String name);
+  public Constructor<T> getDeclaredConstructor(Class<?>... params);
+  public Constructor<T> getConstructor(Class<?>... params);
+  public Method getMethod(String name, Class<?>... params);
+  public Method getDeclaredMethod(String name, Class<?>... params);
+  public Method[] getMethods();
+  public Method[] getDeclaredMethods();
+  public Field getField(String name);
+  public Field getDeclaredField(String name);
+  public Field[] getDeclaredFields();
+  public Type getGenericSuperclass();
   public String getName();
   public String getSimpleName();
   public T cast(Object o);

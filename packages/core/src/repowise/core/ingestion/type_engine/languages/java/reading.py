@@ -44,6 +44,8 @@ class Selected:
     made: Type = None
     #: What the call gives when no method of it is known.
     known: Type = None
+    #: The class body written behind it, and where.
+    local: tuple[Any, Env] | None = None
 
 
 @dataclass(slots=True)
@@ -425,6 +427,8 @@ class JavaReader(Walker):
 
     def _finish(self, call: Selected, wanted: Type) -> Type:
         """The type of *call* where a *wanted* is asked for, its open arguments read."""
+        if call.local is not None:
+            self.read(*call.local)
         if len(call.candidates) == 1:
             given = self._inferred(call, call.candidates[0], wanted)
             return given if call.made is not None or call.known is None else call.known
@@ -680,6 +684,7 @@ class JavaReader(Walker):
         diamond = ref is not None and ref[0] == "n" and ref[2] == (("infer",),)
         call = self._constructed(t, args, env, site, diamond=diamond)
         call.known = t
+        call.local = (expr[-2], env) if expr[-2] is not None else None
         return call
 
     def _instance_in(self, around: Type, inner: TypeInfo, ref: Any, env: Env) -> Type:
@@ -714,7 +719,6 @@ class JavaReader(Walker):
     def _read_new(self, expr: Any, env: Env, wanted: Type) -> Value:
         call = self._make(expr, env)
         given = self._finish(call, wanted)
-        self.read(expr[-2], env)
         return given if call.made is not None else call.known
 
     _read_inner = _read_new

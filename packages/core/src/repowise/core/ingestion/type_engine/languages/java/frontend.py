@@ -331,8 +331,6 @@ class Java:
 
     @staticmethod
     def _from_class(a: Any, p: Any, index: Index) -> int | None:
-        if a[1] in FINAL and p[0] == "x":
-            return None
         chain, unseen, unknown, _ = index.ancestors(a)
         name = p[1].partition("|")[2] if p[0] == "c" else ""
         for found, _, depth in chain:
@@ -345,7 +343,7 @@ class Java:
                 return depth
         if unknown:
             return FREE
-        if not unseen or p[0] == "a":
+        if not unseen or p[0] == "a" or a[1] in FINAL:
             return None
         wanted = index.info(p)
         # What an unread base derives from is a type of a library, never the repo's.
