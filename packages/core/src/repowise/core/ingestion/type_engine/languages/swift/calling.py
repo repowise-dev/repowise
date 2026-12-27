@@ -7,10 +7,10 @@ The first level with a function that takes the arguments answers it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from ....parser.flow.swift import INIT, LOCAL, SELF
 from ...evaluate import OUTSIDE, Answer
@@ -19,7 +19,7 @@ from ...index import Index, MemberInfo, TypeInfo
 from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
-from .choosing import MANY, Chooser, Fit, Given
+from .choosing import MANY, Chooser, Fit, Given, Overloads
 from .known import is_optional, optional, stripped
 from .names import FAR, names_a_type
 from .program import Program
@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from .choosing import Param
 
 __all__ = ["Caller", "Level", "Param"]
+
+T = TypeVar("T")
 
 #: The kinds of a member that a call runs.
 _RUN = frozenset({"function", "case", "constructor"})
@@ -79,22 +81,38 @@ class Caller(Walker):
         if t is None:
             return []
         held = self.index.members(t, name).hits
-        if len(held) > MANY:
-            # Every call of the name in the file asks the same.
-            hits = [*self.index.answer_in(self.path, ("sw seen", self.path, t, name), lambda: self._seen(held), ())]
-        else:
-            hits = self._seen(held)
+        hits = self._once(len(held), ("sw seen", t, name), lambda: self._seen(held))
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
 
+    def _once(self, count: int, key: tuple[Any, ...], make: Callable[[], list[T]]) -> list[T]:
+        """What *make* gives. Of *count* overloads, if they are many, it is made once for all
+        calls in the file."""
+        if count <= MANY:
+            return make()
+        return self.index.answer_in(self.path, (*key, self.path), make, [])
+
+    def of_kind(self, t: Type, name: str, kind: str) -> list[Hit]:
+        """The members *name* of a *t* that are declared as a *kind*."""
+        hits = self.members(t, name)
+        return self._once(
+            len(hits),
+            ("sw kind", t, name, kind),
+            lambda: Overloads(h for h in hits if h.member.decl.kind == kind),
+        )
+
     def _seen(self, hits: Iterable[Hit]) -> list[Hit]:
         return [h for h in hits if self.is_visible(h.member)]
 
-    def reached(self, t: Type, name: str, static: bool) -> list[Hit]:
+    def reached(self, t: Type, name: str, static: bool) -> list[Level]:
         """The members *name* of a value, or of the type *t* itself where *static*."""
         hits = self.members(t, name)
-        return [h for h in hits if _is_static(h) == static] or hits
+
+        def made() -> list[Level]:
+            return [*self._levels([h for h in hits if _is_static(h) == static] or hits)]
+
+        return self._once(len(hits), ("sw reached", t, name, static), made)
 
     def held(self, hit: Hit) -> Type:
         """What the property *hit* holds."""
@@ -230,11 +248,16 @@ class Caller(Walker):
                 yield Level(values=(self.type_of(value),))
         static = self.is_static()
         for t in self._around(env):
-            yield from self._levels(self.reached(t, name, static))
+            yield from self.reached(t, name, static)
             static = True
         ranked = self.program.names.members(name, self.path, self.index)
-        yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank <= FAR])
-        yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank > FAR])
+
+        def free() -> list[Level]:
+            hits = [Hit(m, {}, rank) for rank, m in ranked]
+            near = [h for h in hits if h.depth <= FAR]
+            return [self._level(near), self._level(hits[len(near) :])]
+
+        yield from self._once(len(ranked), ("sw reached", None, name, True), free)
         made = self.index.resolve(("n", name, (), None), env.at)
         if made is not None and (made[0] != "x" or names_a_type(name)):
             yield Level(type=made)
@@ -252,7 +275,8 @@ class Caller(Walker):
     def _level(self, hits: Iterable[Hit]) -> Level:
         hits = list(hits)
         values = tuple(self.held(h) for h in hits if h.member.is_value)[:1]
-        return Level([h for h in hits if h.member.decl.kind in _RUN], values)
+        run = [h for h in hits if h.member.decl.kind in _RUN]
+        return Level(Overloads(run) if len(run) > MANY else run, values)
 
     # -- Calls -------------------------------------------------------------
 
@@ -424,7 +448,7 @@ class Caller(Walker):
             self.answer(site, Answer(unknown="name"))
             return None
         info = self.index.info(t)
-        hits = [h for h in self.members(self._generic(t, info), INIT) if h.member.decl.kind == "constructor"]
+        hits = self.of_kind(self._generic(t, info), INIT, "constructor")
         fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
         best = self._best(fits, args) if fits else []
         made = [fit.member for fit in best] or [h.member for h in hits]

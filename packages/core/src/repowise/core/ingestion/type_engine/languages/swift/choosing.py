@@ -7,7 +7,7 @@ and the call is refused.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .reading import SwiftReader
 
 
-#: With more overloads than this, those that cannot be meant are sorted out first.
+#: With more overloads than this, a call does not look at each of them.
 MANY = 32
 
 
@@ -62,6 +62,22 @@ class Fit:
         return self.hit.member
 
 
+class Overloads(list[Hit]):
+    """More than :data:`MANY` functions of one name. Who keeps it for all calls of the name
+    has them sorted once."""
+
+    def __init__(self, hits: Iterable[Hit]) -> None:
+        super().__init__(hits)
+        self.built = _built(self)
+        #: By the type of the repo that the first argument has to be, None for no such one.
+        self.groups: dict[str | None, list[tuple[int, Hit]]] | None = None
+
+
+def _built(hits: Sequence[Hit]) -> Sequence[Hit]:
+    """*hits* without those a usual build leaves out, if others are left."""
+    return [h for h in hits if LEFT_OUT not in h.member.decl.mods] or hits
+
+
 class Chooser:
     def __init__(self, relations: SwiftRelations, program: Program, reader: SwiftReader) -> None:
         self._relate = relations
@@ -82,31 +98,28 @@ class Chooser:
     ) -> list[Fit]:
         """Those of *hits* that take *args*. *made*: the key of the type a constructor
         makes, whose type parameters the call fixes too."""
-        built = [h for h in hits if LEFT_OUT not in h.member.decl.mods] or hits
-        return [
-            fit
-            for hit in (self._likely(built, args[0].type) if args and len(built) > MANY else built)
-            if (fit := self._fit(hit, args, targs, wanted, made)) is not None
-        ]
+        if len(hits) > MANY:
+            tried = self._likely(hits if isinstance(hits, Overloads) else Overloads(hits), args)
+        else:
+            tried = _built(hits)
+        return [fit for hit in tried if (fit := self._fit(hit, args, targs, wanted, made)) is not None]
 
-    def _likely(self, hits: Sequence[Hit], first: Type) -> Sequence[Hit]:
-        """*hits* without those whose first parameter is a type of the repo that a *first*
-        plainly is not, so that a call does not try each of a thousand overloads."""
-        if first is None or not _is_plain(first):
-            return hits
-        line = self._index.ancestors(first)
-        if line.unknown:
-            return hits
-        above = {t[1] for t, _, _ in line.chain if t is not None}
-        known = self._program.first_types
-        kept: list[Hit] = []
-        for hit in hits:
-            id_ = hit.member.id
-            if id_ not in known:
-                known[id_] = self._first_type(hit.member)
-            if known[id_] is None or known[id_] in above:
-                kept.append(hit)
-        return kept
+    def _likely(self, hits: Overloads, args: Sequence[Given]) -> Sequence[Hit]:
+        """*hits* without those whose first parameter is a type of the repo that the first
+        of *args* plainly is not."""
+        if hits.groups is None:
+            hits.groups = {}
+            for i, hit in enumerate(hits.built):
+                hits.groups.setdefault(self._first_type(hit.member), []).append((i, hit))
+        above: set[str] = set()
+        if args:
+            first = args[0].type
+            line = self._index.ancestors(first) if first is not None and _is_plain(first) else None
+            if line is None or line.unknown:
+                return hits.built
+            above = {t[1] for t, _, _ in line.chain if t is not None}
+        kept = [held for key in (None, *above) for held in hits.groups.get(key, ())]
+        return [hit for _, hit in sorted(kept, key=lambda held: held[0])]
 
     def _first_type(self, member: MemberInfo) -> str | None:
         """The key of the class of the repo that the first argument has to be."""
@@ -541,4 +554,4 @@ def _may_be_left_out(param: Param) -> bool:
     return param.default is not None or param.mode == VARIADIC
 
 
-__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "is_optional", "place"]
+__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "Overloads", "is_optional", "place"]

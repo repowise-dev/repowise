@@ -46,8 +46,6 @@ class Program:
         self._steps = 0
         #: Per pair of types without arguments, whether the first never goes as the second.
         self.plain_misfits: dict[tuple[Type, Type], bool] = {}
-        #: Per function of a large set, what its first argument has to be a kind of.
-        self.first_types: dict[str, str | None] = {}
 
     # -- Extensions --------------------------------------------------------
 

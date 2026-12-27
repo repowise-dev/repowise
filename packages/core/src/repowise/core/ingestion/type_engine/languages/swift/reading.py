@@ -212,7 +212,7 @@ class SwiftReader(Caller):
     def _read_index(self, expr: Any, env: Any, wanted: Type) -> Value:
         t = self.type_of(self.read(expr[1], env))
         args = self.arguments_of(expr[2], env)
-        hits = [h for h in self.members(t, "subscript") if h.member.decl.kind == "subscript"]
+        hits = self.of_kind(t, "subscript", "subscript")
         fits = self.chooser.fitting(hits, args, (), wanted) if hits else []
         if not fits:
             self.settle(args)
@@ -307,7 +307,9 @@ class SwiftReader(Caller):
     def _read_op(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, op, left, right = expr
         if op in _OPEN and (left is None or right is None):
-            return self._open_range(op, left, right, env)
+            t = self.plain(self.read(left if left is not None else right, env))
+            found, given = self._run_operator(op, [t])
+            return given if found else ("c", _OPEN[op] if left is None else FROM, (t,))
         if left is None:
             b = self.type_of(self.read(right, env, wanted))
             found, t = self._run_operator(op, [b])
@@ -330,10 +332,6 @@ class SwiftReader(Caller):
         if held is None and a is not None and op == "+" and self.program.element(a) is not None:
             return self.program.reduced(a)
         return held if op in _ARITHMETIC else None
-
-    def _open_range(self, op: str, left: Any, right: Any, env: Any) -> Type:
-        t = self.plain(self.read(left if left is not None else right, env))
-        return ("c", _OPEN[op] if right is not None else FROM, (t,))
 
     def _read_as(self, expr: Any, env: Any, _wanted: Type) -> Value:
         _, value, written, mode = expr
@@ -427,7 +425,7 @@ class SwiftReader(Caller):
         env: Any,
         wanted: Type,
     ) -> Type:
-        levels = [*self._levels(self.reached(t, name, isinstance(receiver, TypeName)))]
+        levels = [*self.reached(t, name, isinstance(receiver, TypeName))]
         if isinstance(receiver, TypeName):
             inner = self.program.inside(t, name, ()) if names_a_type(name) else None
             levels.append(Level(type=inner))
@@ -593,7 +591,7 @@ class SwiftReader(Caller):
         if is_optional(t) and name == "some" and t is not None:
             values: tuple[Type, ...] = (t[2][0],)
         else:
-            hits = [h for h in self.members(stripped(t), name) if h.member.decl.kind == "case"]
+            hits = self.of_kind(stripped(t), name, "case")
             values = self.function_value(hits[0])[1] if hits else ()  # type: ignore[index]
         if len(parts) == 1 and len(values) > 1:
             values = (("t", values, tuple(p.name for p in hits[0].member.decl.params)),)

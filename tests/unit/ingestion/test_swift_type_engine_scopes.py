@@ -3,12 +3,14 @@ what other languages hand to it."""
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
 import pytest
 
 from repowise.core.ingestion.lang_helpers.source_prep import prepare_swift_source
+from repowise.core.ingestion.type_engine.values import Hit
 from tests.unit.ingestion.test_swift_type_engine import _ask, _parsed, _resolver
 
 _API = "@interface Api : NSObject\n- (void)fetch:(int)x then:(int)y;\n- (void)go;\n@end\n"
@@ -66,6 +68,22 @@ func run() {
     }
 
 
+def test_a_function_of_c_is_that_of_the_imported_target(tmp_path: Path) -> None:
+    files = {
+        "Package.swift": 'let package = Package(name: "P", targets: [.target(name: "Kit"), .target(name: "App")])\n',
+        "Sources/App/Use.swift": "import Kit\nfunc run() { «own»ping(); «two»pong(); «elsewhere»far() }\n",
+        "Sources/Kit/include/Kit.h": "int ping(void);\nint pong(void);\nint far(void);\n",
+        "Sources/Kit/a.c": "int ping(void) { return 1; }\nint pong(void) { return 1; }\n",
+        "Sources/Kit/b.c": "int pong(void) { return 2; }\n",
+        "Other/Other.h": "int ping(void);\n",
+        "Other/b.c": "int ping(void) { return 2; }\nint pong(void) { return 3; }\nint far(void) { return 3; }\n",
+    }
+    assert _ask(tmp_path, files) == {"own": "ping", "two": "?overload", "elsewhere": "far"}
+    ids = _resolver(tmp_path, _parsed(tmp_path, {p: re.sub("«.*?»", "", t) for p, t in files.items()}))
+    held = {s for a in ids._engine_for("Sources/App/Use.swift").answers("Sources/App/Use.swift").values() for s in a.symbols}
+    assert held == {"Sources/Kit/a.c::ping", "Other/b.c::far"}
+
+
 def test_a_module_map_names_the_headers_of_a_module(tmp_path: Path) -> None:
     _write(tmp_path, "lib/module.modulemap", """
 // module Wrong { header "zip.h" }
@@ -115,7 +133,7 @@ def test_a_framework_shows_what_its_own_header_lists(tmp_path: Path) -> None:
 
 
 def test_a_kotlin_framework_is_seen_where_it_is_imported(tmp_path: Path) -> None:
-    _write(tmp_path, "shared/build.gradle", 'framework { baseName = "Shared" }\n')
+    _write(tmp_path, "shared/build.gradle", 'kotlin { ios { binaries.framework { baseName = "Shared" } } }\n')
     clock = "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n\nfun now(): Int = 1\n"
     found = _ask(tmp_path, {
         "ios/Use.swift": "import Shared\nfunc run() { let c = Clock(); c.«kotlin»tick(); ClockKt.«of_file»now(); «bare»now() }\n",
@@ -125,6 +143,28 @@ def test_a_kotlin_framework_is_seen_where_it_is_imported(tmp_path: Path) -> None
     assert found["kotlin"].endswith("tick")
     assert found["of_file"] == "now"
     assert {found["bare"], found["not_imported"]} <= {"outside", "?name"}
+
+
+@pytest.mark.parametrize(
+    ("script", "seen"),
+    [
+        ('plugins { id "java" }', False),
+        ('jar { baseName = "Shared" }', False),
+        ("kotlin { iosArm64 { binaries { framework { } } } }", True),
+        ("kotlin { cocoapods { summary = 'x' } }", True),
+        ("kotlin { iosArm64 { binaries.framework { baseName = nameOf(project) } } }", False),
+    ],
+)
+def test_only_a_declared_framework_shows_its_kotlin(tmp_path: Path, script: str, seen: bool) -> None:
+    _write(tmp_path, "Shared/build.gradle", f"{script}\n")
+    found = _ask(tmp_path, {
+        "ios/Use.swift": "import Shared\nfunc run() { «main»Clock(); «test»Fake() }\n",
+        "Shared/src/commonMain/kotlin/Clock.kt": "class Clock {\n}\n",
+        "Shared/src/commonTest/kotlin/Fake.kt": "class Fake {\n}\n",
+        "Shared/src/iosTest/kotlin/Fake.kt": "class Fake {\n}\n",
+    })
+    assert (found["main"] == "Clock") is seen
+    assert found["test"] == "outside"
 
 
 # -- Modules -----------------------------------------------------------------
@@ -243,6 +283,44 @@ func go(start: Time, n: Int, who: Unknown) {
     }
 
 
+def test_a_range_operator_of_the_repo_gives_what_it_declares(one) -> None:
+    assert one("""
+struct B { func f() {} }
+struct C { func f() {} }
+struct T {
+    static func ... (a: T, b: T) -> B { B() }
+    static func ..<(a: T, b: T) -> C { C() }
+    static prefix func ...(a: T) -> C { C() }
+}
+// func ... (
+func go(t: T, a: [B]) {
+    (t ... t).«closed»f(); (t ..< t).«open»f(); (...t).«prefix»f()
+    for x in 0 ..< 3 { x.«library»f() }
+    a[1...].first?.«from»f(); let s = "func ... ("; s.«text»f()
+}
+""") == {
+        "closed": "B.f", "open": "C.f", "prefix": "C.f", "library": "outside", "from": "B.f", "text": "outside",
+    }
+
+
+def test_a_type_of_a_block_hides_nothing_behind_it(one) -> None:
+    found = one("""
+struct A { func f() {} }
+struct Z { func f() {} }
+func go() {
+    do { struct A { }; struct Own { func f() {} }; Own().«own»f() }
+    A().«behind»f()
+    struct Z { func g() {} }
+    if true { Z().«hidden»f() }
+}
+func other() { A().«elsewhere»f() }
+""")
+    assert found["elsewhere"] == "A.f"
+    assert found["behind"].startswith("?")
+    assert found["own"] == "?no_symbol"
+    assert found["hidden"] in ("outside", "?member")
+
+
 def test_a_default_runs_where_a_type_has_no_own(tmp_path: Path) -> None:
     found = _ask(tmp_path, {
         "P.swift": "protocol P { func r(); func q() }\n",
@@ -308,21 +386,28 @@ func go() { few[0].«mixed»f(); alike[0].«alike»f() }
 # -- Size --------------------------------------------------------------------
 
 
-def test_a_large_overload_set_is_not_tried_for_every_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("one", "around"),
+    [
+        (" func put(_ a: T{i}) {{ put(a) }}\n", "struct S {{\n{all}}}\n"),
+        (" static func put(_ a: T{i}) {{ S.put(a) }}\n", "struct S {{\n{all}}}\n"),
+        (" init(_ a: T{i}) {{ S(a) }}\n", "struct S {{\n{all}}}\n"),
+        ("func put(_ a: T{i}) {{ put(a) }}\n", "{all}"),
+    ],
+    ids=["method", "static", "init", "free"],
+)
+def test_a_large_overload_set_is_not_looked_through_for_every_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one: str, around: str
 ) -> None:
-    from repowise.core.ingestion.type_engine.languages.swift import choosing
-
-    size = 60
-    tried = []
-    place = choosing.place
-    monkeypatch.setattr(choosing, "place", lambda p, a: tried.append(1) or place(p, a))
+    size = 200
+    seen = []
+    monkeypatch.setattr(Hit, "member", property(lambda hit: seen.append(1) or hit[0]))
     types = "".join(f"struct T{i} {{}}\n" for i in range(size))
-    functions = "".join(f" func put(_ a: T{i}) {{ put(a) }}\n" for i in range(size))
-    parsed = _parsed(tmp_path, {"M.swift": f"{types}struct S {{\n{functions}}}\n"})
+    functions = around.format(all="".join(one.format(i=i) for i in range(size)))
+    parsed = _parsed(tmp_path, {"M.swift": f"{types}{functions}"})
     answers = _resolver(tmp_path, parsed)._engine_for("M.swift").answers("M.swift")
     assert sum(len(a.symbols) == 1 for a in answers.values()) == size
-    assert len(tried) <= 3 * size
+    assert len(seen) <= 40 * size
 
 
 def test_many_extensions_of_one_type_are_not_walked_for_every_name(
