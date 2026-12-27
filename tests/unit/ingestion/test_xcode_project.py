@@ -52,6 +52,16 @@ def test_a_bridging_header_is_written_with_the_settings_of_its_target() -> None:
     assert kit.bridging_headers == ("ios/Kit/Kit-Bridge.h",)
 
 
+def test_the_settings_file_of_a_target_may_be_in_a_folder_taken_in_as_it_is() -> None:
+    inside = "baseConfigurationReferenceAnchor = S; baseConfigurationReferenceRelativePath = Set/K.xcconfig;"
+    held = {
+        "ios/App.xcodeproj/project.pbxproj": _PROJECT.replace("baseConfigurationReference = X;", inside),
+        "ios/Synced/Set/K.xcconfig": "PRODUCT_NAME = Tools\n",
+    }
+    _, kit = read_targets("ios/App.xcodeproj", lambda path: held.get(path, ""))
+    assert kit.modules == ("Tools",)
+
+
 def test_a_target_is_a_module_with_the_name_of_its_product() -> None:
     app, kit = read_targets("ios/App.xcodeproj", _read)
     assert (app.modules, kit.modules) == (("App",), ("Kit",))

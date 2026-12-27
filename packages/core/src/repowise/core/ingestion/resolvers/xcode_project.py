@@ -205,13 +205,22 @@ class _Project:
         made: dict[str, dict[str, str]] = {}
         listed = self._objects.get(str(held.get("buildConfigurationList")), {})
         for _, config in self._listed(listed, "buildConfigurations"):
-            base = self._paths.get(str(config.get("baseConfigurationReference")))
+            base = self._base(config)
             found = read_xcconfig(base, self._read) if base is not None else {}
             for key, value in (config.get("buildSettings") or {}).items():
                 if isinstance(value, str):
                     found[key.partition("[")[0]] = value
             made[str(config.get("name"))] = found
         return made
+
+    def _base(self, config: Mapping[str, Any]) -> str | None:
+        """The ``.xcconfig`` file behind *config*: a file of the project, or one in a folder
+        that the project takes in as it is."""
+        inside = config.get("baseConfigurationReferenceRelativePath")
+        folder = self._paths.get(str(config.get("baseConfigurationReferenceAnchor")))
+        if folder is not None and isinstance(inside, str):
+            return joined(folder, inside)
+        return self._paths.get(str(config.get("baseConfigurationReference")))
 
     def _built_with(
         self, target: Mapping[str, Any], shared: Mapping[str, dict[str, str]], name: str
