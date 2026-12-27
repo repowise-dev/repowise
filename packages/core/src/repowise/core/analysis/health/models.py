@@ -68,6 +68,7 @@ def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
     first by the shared rule (:func:`worth.low_priority`, at the break-up bar).
     A surface that tells someone to simplify the lead asks the second."""
     from .biomarkers.registry import continuous_biomarkers
+    from .governance import GOVERNANCE_BIOMARKERS
     from .rows import field as row_field
     from .scoring import HISTORY_CATEGORY, biomarker_category, finding_is_advisory
 
@@ -81,10 +82,13 @@ def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
         return None, False
     # A history marker is measured from git, so it names a file's context, not
     # something an edit changes: a code-shape finding that cost points leads it.
+    # Governance markers share the category but are work, so one stored with a
+    # cost stays eligible.
     shaped = [
         item
         for item in candidates
         if biomarker_category(row_field(item, "biomarker_type")) != HISTORY_CATEGORY
+        or row_field(item, "biomarker_type") in GOVERNANCE_BIOMARKERS
     ]
     candidates = shaped or candidates
     continuous = continuous_biomarkers()
