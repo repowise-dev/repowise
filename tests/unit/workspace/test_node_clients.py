@@ -231,6 +231,45 @@ class TestInstances:
         )
         assert _calls(repo) == {("axios", "GET", "/d/users", "")}
 
+    def test_an_instance_re_exported_by_a_barrel_is_followed(self, tmp_path: Path) -> None:
+        client = "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/v2' });\n"
+        files = {
+            "web/client.ts": client,
+            "web/index.ts": "export { api } from './client';\n",
+            "web/aliased.ts": "export { api as client } from './client';\n",
+            "web/star.ts": "export * from './client';\n",
+            "web/direct.ts": "import { api } from './client';\napi.get('/direct');\n",
+            "web/use-named.ts": "import { api } from './index';\napi.get('/named');\n",
+            "web/use-alias.ts": "import { client } from './aliased';\nclient.get('/aliased');\n",
+            "web/use-star.ts": "import { api } from './star';\napi.get('/star');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/v2/direct", ""),
+            ("axios", "GET", "/v2/named", ""),
+            ("axios", "GET", "/v2/aliased", ""),
+            ("axios", "GET", "/v2/star", ""),
+        }
+
+    def test_a_package_index_barrel_reaches_the_instance_with_the_bare_spec(self, tmp_path: Path) -> None:
+        files = {
+            "src/api/client.ts": (
+                "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/api' });\n"
+            ),
+            "src/api/index.ts": "export { api as client } from './client';\n",
+            "src/pages/use.ts": "import { client } from '@/api';\nclient.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/users", "")}
+
+    def test_star_reexports_of_one_name_from_two_modules_are_ambiguous(self, tmp_path: Path) -> None:
+        make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
+        files = {
+            "a/client.ts": make.format("/a"),
+            "b/client.ts": make.format("/b"),
+            "index.ts": "export * from './a/client';\nexport * from './b/client';\n",
+            "use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == set()
+
     def test_a_relative_path_without_a_base_and_non_calls_are_skipped(self, tmp_path: Path) -> None:
         text = (
             "import axios from 'axios';\nconst api = axios.create({ timeout: 5 });\n"

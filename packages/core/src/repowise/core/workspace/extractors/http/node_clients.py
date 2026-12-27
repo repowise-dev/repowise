@@ -30,6 +30,7 @@ class fields set once (``private base = `${environment.apiUrl}/users```), so
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -149,6 +150,12 @@ _MOUNT_DEFAULT = "http-client-default:"
 _MOUNT_ANY = "http-client-exports"
 _MOUNT_SETTING = "http-client-setting:"
 _SETTING_ANY = "http-client-settings"
+# A barrel's re-export: the key names an export of the barrel module and the
+# value the module and export it forwards to. A reference is followed at the
+# importing file, where the target module's mount is known.
+_REEXPORT_REF = "http-client-reexport-ref:"
+# ``export * from '<module>'`` entries: ``http-client-star:<barrel>:<target>``.
+_MOUNT_STAR = "http-client-star:"
 
 
 @dataclass(frozen=True)
@@ -291,6 +298,19 @@ def _module_name(path: str) -> str:
     return parts[-1]
 
 
+def _spec_module(rel_path: str, spec: str) -> str:
+    """The module name an import specifier in *rel_path* names.
+
+    A relative specifier is resolved against the importing file so that
+    ``./index`` names the importing directory's module rather than ``index``.
+    """
+    if spec.startswith("."):
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(rel_path), spec))
+        if not joined.startswith(".."):
+            return _module_name(joined)
+    return _module_name(spec)
+
+
 def _key(module: str, export: str) -> str:
     return _MOUNT_DEFAULT + module if export == "default" else f"{_MOUNT_NAMED}{module}:{export}"
 
@@ -366,6 +386,42 @@ class _FileClients:
     exported: dict[str, _Client]  # what it exports, by exported name (`default` too)
 
 
+def _mounted_client(ctx: ScanContext, module: str, imported: str) -> _Client | None:
+    """The instance *module* exports as *imported*, following barrel re-exports.
+
+    ``None`` when no mount names it, or when it is ambiguous: the star
+    re-exports reach two different instances, or a mount value collides in the
+    merged map. Walked with a visited set so cyclic barrels stay linear.
+    """
+    stars: dict[str, list[str]] = {}
+    for key in ctx.mounts:
+        if key.startswith(_MOUNT_STAR):
+            barrel, _, target = key[len(_MOUNT_STAR) :].partition(":")
+            stars.setdefault(barrel, []).append(target)
+    pending = [(module, imported)]
+    seen: set[tuple[str, str]] = set()
+    found: _Client | None = None
+    while pending:
+        module, imported = pair = pending.pop()
+        if pair in seen:
+            continue
+        seen.add(pair)
+        value = ctx.mounts.get(_key(module, imported))
+        if value is not None:
+            if value.startswith(_REEXPORT_REF):
+                target, _, name = value[len(_REEXPORT_REF) :].partition("\n")
+                pending.append((target, name or imported))
+            else:
+                client = _decode(value)
+                if found is not None and client != found:
+                    return None
+                found = client
+            continue
+        if imported != "default":  # `export *` never re-exports a default
+            pending.extend((target, imported) for target in stars.get(module, ()))
+    return found
+
+
 def _imported_and_global_clients(
     ctx: ScanContext, imports: list[tuple[str, str, str]]
 ) -> dict[str, _Client]:
@@ -380,9 +436,10 @@ def _imported_and_global_clients(
             for name in receivers:
                 clients[name] = _Client(library, "", direct=True)
         elif not _is_package(spec):
-            value = ctx.mounts.get(_key(_module_name(spec), imported))
-            if value is not None:
-                clients[local] = _settled(ctx, _decode(value), spec, imported)
+            module = _spec_module(ctx.rel_path, spec)
+            client = _mounted_client(ctx, module, imported)
+            if client is not None:
+                clients[local] = _settled(ctx, client, spec, imported)
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
@@ -489,27 +546,61 @@ def _file_clients(
     return _FileClients(clients, exported)
 
 
+# ``export { api } from './client'`` and ``export * from './client'``.
+_REEXPORT_LIST_RE = re.compile(
+    r"(?<![\w$])export\s*\{(?P<names>[^{}]*)\}\s*from\s*['\"](?P<spec>[^'\"]+)['\"]"
+)
+_STAR_EXPORT_RE = re.compile(
+    r"(?<![\w$])export\s*\*\s*from\s*['\"](?P<spec>[^'\"]+)['\"]"
+)
+
+
+def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
+    """Record the instances this barrel re-exports by name or through ``export *``."""
+    content = ctx.content
+    if "export" not in content or "from" not in content:
+        return
+    for m in _REEXPORT_LIST_RE.finditer(content):
+        spec = m.group("spec")
+        if _is_package(spec):
+            continue
+        target = _spec_module(ctx.rel_path, spec)
+        for imported, exported in _named(m.group("names")):
+            out[_key(module, exported)] = f"{_REEXPORT_REF}{target}\n{imported}"
+    for m in _STAR_EXPORT_RE.finditer(content):
+        spec = m.group("spec")
+        if _is_package(spec):
+            continue
+        target = _spec_module(ctx.rel_path, spec)
+        if target != module:
+            out[f"{_MOUNT_STAR}{module}:{target}"] = target
+
+
 def client_mounts(ctx: ScanContext) -> dict[str, str]:
     """The client instances *ctx* exports, as mount entries."""
     content = ctx.content
-    if ".create" not in content and ".extend" not in content:
-        return {}
-    if not any(s in content for s in _SPECIFIERS) and "axios.create" not in content:
-        return {}  # no library here, so no instance of one (imported ones are not re-read)
-    strings = file_strings(ctx)
-    exported = _file_clients(ctx, _imports(content), strings).exported
     module = _module_name(ctx.rel_path)
-    out = {_key(module, name): _encode(client) for name, client in exported.items()}
+    out: dict[str, str] = {}
+    _barrel_mounts(ctx, module, out)
+    if (".create" in content or ".extend" in content) and (
+        any(s in content for s in _SPECIFIERS) or "axios.create" in content
+    ):
+        strings = file_strings(ctx)
+        exported = _file_clients(ctx, _imports(content), strings).exported
+        out.update({_key(module, name): _encode(client) for name, client in exported.items()})
+        path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
+        for name, client in exported.items():
+            if (found := client.fallback) is None:
+                continue
+            # A setting of the file itself is its text; one it imports is the key of its constant.
+            key = setting_of(found.key, strings.constants) or dict(_import_keys(ctx)).get(found.key)
+            if key:
+                out |= {
+                    f"{_MOUNT_SETTING}{path}:{name}": f"{key}\n{found.tail}",
+                    _SETTING_ANY: "",
+                }
     if out:
         out[_MOUNT_ANY] = ""
-    path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
-    for name, client in exported.items():
-        if (found := client.fallback) is None:
-            continue
-        # A setting of the file itself is its text; one it imports is the key of its constant.
-        key = setting_of(found.key, strings.constants) or dict(_import_keys(ctx)).get(found.key)
-        if key:
-            out |= {f"{_MOUNT_SETTING}{path}:{name}": f"{key}\n{found.tail}", _SETTING_ANY: ""}
     return out
 
 
