@@ -68,6 +68,34 @@ _SPECIFYING = frozenset(
 _NO_BODY = frozenset({"delete_method_clause", "default_method_clause", "pure_virtual_clause"})
 
 
+def _arms(node: Any, around: tuple[str, ...]) -> tuple[str, ...]:
+    """What has to be defined for the code in *node*, where one name says it."""
+    if node.type == "preproc_else":
+        above = node.parent
+        tested = _tested(above) if above is not None else None
+        # What is around already says that the arm above is read.
+        return (*around[:-1], _turned(tested)) if tested is not None else around
+    tested = _tested(node)
+    return (*around, tested) if tested is not None else around
+
+
+def _tested(node: Any) -> str | None:
+    if node.type == "preproc_ifdef":
+        word = "!" if any(c.type == "#ifndef" for c in node.children) else ""
+        return f"if {word}{text(node.child_by_field_name('name'))}"
+    tested = node.child_by_field_name("condition") if node.type == "preproc_if" else None
+    word = ""
+    if tested is not None and tested.type == "unary_expression" and text(tested).startswith("!"):
+        word, tested = "!", tested.child_by_field_name("argument")
+    if tested is None or tested.type != "preproc_defined":
+        return None
+    return f"if {word}{text(first(tested))}"
+
+
+def _turned(tested: str) -> str:
+    return f"if {tested[4:]}" if tested.startswith("if !") else f"if !{tested[3:]}"
+
+
 def lower_cpp(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
     file = _File(ids)
     file.items(root.named_children, file.scope(GLOBAL))
@@ -102,8 +130,12 @@ class _File(BodyReader):
         #: The scopes of functions around, innermost last: a type in a body has none.
         self._functions = 0
         self._inside = False
+        #: The class whose member the body around belongs to.
+        self._around: TRef = None
         #: In a namespace without a name: nothing there is seen by another file.
         self._hidden = False
+        #: ``if X`` or ``if !X`` for each ``#ifdef X`` around, as a mod of a type.
+        self._arms: tuple[str, ...] = ()
 
     def scope(self, space: str) -> _Scope:
         return self._namespaces.setdefault(space, _Scope(space))
@@ -155,7 +187,9 @@ class _File(BodyReader):
                 tested = node.child_by_field_name("condition")
                 if tested is not None:
                     self._loose(tested, at, ())
+                arms, self._arms = self._arms, _arms(node, self._arms)
                 self.items(node.named_children, at)
+                self._arms = arms
         finally:
             self._at = before
 
@@ -249,13 +283,19 @@ class _File(BodyReader):
             # ``struct A::B { }``
             self._at = at = self._impl(qualifier, at, ((), ()))
             local = False
+        outer = at.number
+        if local and outer is None and self._around is not None:
+            # What the class of the function around has is seen here, too.
+            outer = len(self._types)
+            self._types.append(TypeDecl(f"impl#{outer}", "impl", space, target=self._around))
+            self._classes[outer] = _Scope(at.space, outer)
         number = len(self._types)
         bases = child_of(node, "base_class_clause") if kind != "enum" else None
         made = TypeDecl(
             name, kind, space, tparams,
             bounds=bounds,
             bases=self._bases(bases) if bases is not None else (),
-            outer=at.number,
+            outer=outer,
             mods=(*mods, "local") if local else mods,
             symbol_id=symbol,
             line=node.start_point[0] + 1,
@@ -264,7 +304,7 @@ class _File(BodyReader):
         self._types.append(made)
         if at.number is not None or not local:
             kind_here = "special" if "special" in mods else "type"
-            at.members.append(Member(plain, kind_here, value=(name, len(tparams))))
+            at.members.append(Member(plain, kind_here, mods=self._arms, value=(name, len(tparams))))
         inner = self._classes[number] = _Scope(at.space, number, plain)
         base: TRef = ("n", name, None, None)
         if kind == "enum":
@@ -278,7 +318,8 @@ class _File(BodyReader):
             # What an unnamed one holds belongs to the scope around it.
             at.members.extend(m for m in inner.members if m.kind == "field")
         if local and at.number is None:
-            return ("local", name, space, len(tparams))
+            inside = space if outer is None else f"{space}.impl#{outer}"
+            return ("local", name, inside, len(tparams))
         return base
 
     @staticmethod
@@ -505,7 +546,7 @@ class _File(BodyReader):
             TypeDecl(name, kind, at.space, tparams, bounds=bounds, bases=bases, outer=at.number,
                      symbol_id=symbol, line=line)
         )  # fmt: skip
-        at.members.append(Member(name, "type", value=(name, len(tparams))))
+        at.members.append(Member(name, "type", mods=self._arms, value=(name, len(tparams))))
         inner = self._classes[number] = _Scope(at.space, number, name)
         self.items(body.named_children, inner)
 
@@ -572,7 +613,12 @@ class _File(BodyReader):
             value = self._gives(written)
         nodes = (node, declarator, function, *templates)
         symbol = self._symbol(shown if name != ".ctor" else text(last), *nodes)
-        body = self._body(node, written) if written is not None else None
+        body = None
+        if written is not None:
+            ref = self.ref(named) if qualified and around == ((), ()) else None
+            self._around, kept = ref[3] if ref is not None else self._class_ref(at.number), self._around
+            body = self._body(node, written)
+            self._around = kept
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
@@ -624,6 +670,20 @@ class _File(BodyReader):
         given = first(found[0]) if len(found) == 1 else None
         return self._apart(given) if given is not None else None
 
+    def _class_ref(self, number: int | None) -> TRef:
+        """The class *number* as its namespace writes it, None where that takes more than names."""
+        names: list[str] = []
+        while number is not None:
+            made = self._types[number]
+            if made is None or made.tparams or made.target is not None or "local" in made.mods:
+                return None
+            names.append(made.name)
+            number = made.outer
+        ref: TRef = None
+        for name in reversed(names):
+            ref = ("n", name, None, ref)
+        return ref
+
     def _body(self, node: Any, written: Any) -> int | None:
         """Read the statements of a function, None where they call nothing."""
         self._functions += 1
@@ -660,7 +720,7 @@ class _File(BodyReader):
         read = self.type(node.child_by_field_name("type"))
         symbol = self._symbol(name, *templates, node)
         at.members.append(
-            Member(name, "alias", (), tparams, bounds, read, symbol_id=symbol, line=node.start_point[0] + 1)
+            Member(name, "alias", (), tparams, bounds, read, self._arms, symbol_id=symbol, line=node.start_point[0] + 1)
         )
 
     def _typedefs(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
@@ -689,7 +749,7 @@ class _File(BodyReader):
                 continue
             symbol = self._symbol(name, node, made.node)
             at.members.append(
-                Member(name, "alias", ret=read, symbol_id=symbol, line=node.start_point[0] + 1)
+                Member(name, "alias", ret=read, mods=self._arms, symbol_id=symbol, line=node.start_point[0] + 1)
             )
 
     def _brought(self, node: Any, at: _Scope, _templates: tuple[Any, ...]) -> None:

@@ -296,12 +296,7 @@ class TestLanguageDispatch:
                 "class Main {\n    void run() {\n        elsewhere();\n    }\n}\n",
                 ["_resolve_java_same_package_unique"],
             ),
-            (
-                "main.cc",
-                "cpp",
-                "void run() {\n  elsewhere();\n}\n",
-                ["_resolve_cpp_same_target"],
-            ),
+            ("main.cc", "cpp", "void run() {\n  elsewhere();\n}\n", []),
             ("main.py", "python", "def run():\n    elsewhere()\n", []),
             ("main.rs", "rust", "fn run() {\n    elsewhere();\n}\n", []),
         ],

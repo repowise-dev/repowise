@@ -693,7 +693,7 @@ class TestCppOverloads:
 
     def test_a_header_declared_set_resolves_to_its_out_of_line_definitions(self, tmp_path: Path) -> None:
         header = (
-            "class Pen {\n public:\n  void shift(int x);\n  void shift(int x, int y = 0, int z = 0);\n"
+            "class Pen {\n public:\n  void shift(int x);\n  void shift(int x, int y, int z = 0);\n"
             "  void lift();\n};\n"
         )
         source = (

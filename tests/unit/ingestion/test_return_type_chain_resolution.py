@@ -94,7 +94,7 @@ def test_return_type_chain_retargets_to_declared_type(
     after = treatment.resolve_file(path, [call])
 
     # An engine types every chain itself.
-    typed = language in ("csharp", "typescript")
+    typed = language in ("cpp", "csharp", "typescript")
     origin = "type_engine" if typed else "return_type_"
     assert typed or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
@@ -149,7 +149,7 @@ def test_java_ambiguous_overload_return_gets_no_edge(tmp_path: Path) -> None:
     assert before == after == []
 
 
-def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
+def test_cpp_future_get_has_no_bare_name_fallback(tmp_path: Path) -> None:
     source = (
         "template<typename T> struct future {}; struct Wrong { int get() {} }; "
         "future<int> make() { return {}; } void use() { make().get(); }"
@@ -161,15 +161,7 @@ def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
         if c.target_name == "get" and getattr(c, "receiver_call", None)
     )
 
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "example.cpp", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"cpp"})).resolve_file(
-        "example.cpp", [call]
-    )
-
-    assert len(before) == 1
-    assert after == []
+    assert CallResolver(parsed, {}).resolve_file("example.cpp", [call]) == []
 
 
 @pytest.mark.parametrize(
@@ -1535,13 +1527,13 @@ def test_cpp_chain_binds_the_method_its_return_type_declares(tmp_path: Path) -> 
     assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
 
 
-def test_cpp_chain_keeps_a_name_one_class_declares(tmp_path: Path) -> None:
+def test_cpp_chain_on_an_unknown_type_skips_a_name_one_class_declares(tmp_path: Path) -> None:
     source = (
         "struct Rule { const char* name() const { return 0; } };\n"
         "Ext make() { return {}; }\nvoid use() { make().name(); }\n"
     )
 
-    assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
+    assert _cpp_chain_edges(tmp_path, source, "name") == []
 
 
 def test_cpp_chain_counts_same_named_classes_in_two_namespaces(tmp_path: Path) -> None:
@@ -1684,7 +1676,7 @@ def test_cpp_chain_types_the_value_its_head_yields(tmp_path: Path, body: str, ou
     assert edges == ["use.cpp::Vec3::LengthSq"]
 
 
-def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) -> None:
+def test_cpp_chain_on_a_template_parameter_return_takes_the_argument(tmp_path: Path) -> None:
     body = (
         "template <class Vec3> class Holder {\npublic:\n  Vec3 Get() const { return v; }\n  Vec3 v;\n};\n"
         "void use(const Holder<Quat>& holder)\n{\n  holder.Get().LengthSq();\n}\n"
@@ -1694,7 +1686,7 @@ def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) 
         tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
     )
 
-    assert edges == []
+    assert edges == ["use.cpp::Quat::LengthSq"]
 
 
 def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path) -> None:

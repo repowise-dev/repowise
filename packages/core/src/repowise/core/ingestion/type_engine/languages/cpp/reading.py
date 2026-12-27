@@ -261,6 +261,11 @@ class CppReader:
             return BOOL
         if a is None or b is None:
             return None
+        if a[0] in ("v", "p"):
+            # Not known before the template is used, as the operand is not.
+            return a
+        if b[0] in ("v", "p"):
+            return b
         if a[0] == "a":
             return ("x", "long", ()) if b[0] == "a" else a
         if b[0] == "a":
@@ -746,8 +751,19 @@ class CppReader:
                 return self._call_value(self._names.held((hit,)), args)
         t = self._names.entity(ref, self._at)
         if t is None or t[0] == "ns":
+            if name.isupper() and self._member is not None:
+                # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
+                self._not_called(given, self._member.decl.symbol_id)
             return self._note(site, _NOT_FOUND)
         return self._constructed(ref, t, args, given, site, False, True)
+
+    def _not_called(self, given: Sequence[Expr], symbol: str | None = None) -> None:
+        """Take back what the free calls written as arguments run, or only that of *symbol*."""
+        for arg in given:
+            if arg is not None and arg[0] == "call" and arg[1][0] == "name" and arg[1][1][3] is None:
+                site = arg[1][2]
+                if symbol is None or self._answers.get(site, _NOT_FOUND).symbols == (symbol,):
+                    self._note(site, _NOT_FOUND)
 
     def _macro(self, ref: TRef, site: int | None) -> bool:
         """Answer *site* where the *ref* that reads as something else is a macro."""
@@ -769,9 +785,7 @@ class CppReader:
     ) -> Type:
         if any("renames" in m.decl.mods for m in macros):
             # ``::arg`` or ``x##arg`` in the macro: the name written here is not the one called.
-            for arg in given:
-                if arg is not None and arg[0] == "call" and arg[1][0] == "name" and arg[1][1][3] is None:
-                    self._note(arg[1][2], _NOT_FOUND)
+            self._not_called(given)
         symbols = {m.decl.symbol_id for m in macros if m.decl.symbol_id}
         if len(symbols) == 1:
             return self._note(site, Answer((next(iter(symbols)),)))
@@ -887,8 +901,11 @@ class CppReader:
         return Answer((alias.symbol_id,)) if alias.symbol_id and not alias.tparams else _NO_SYMBOL
 
     def _copied(self, t: Type, own: tuple[Hit, ...], args: list[Argument]) -> bool:
-        """Whether *args* is one *t*, and no constructor of *own* is written for that."""
+        """Whether *args* is one *t* and no constructor of *own* runs for it."""
         given = bare(args[0].type) if len(args) == 1 else None
+        if given == t and args[0].type is not None and args[0].type[0] != "r":
+            # A value without a name is not copied, it is the object.
+            return True
         if given is None or all(a.type != t for a in self._index.ancestors(given).chain):
             return False
         firsts = [self._names.signature(h.member)[0][:1] for h in own]

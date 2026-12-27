@@ -261,7 +261,11 @@ def _seed_rows(builder: Any) -> dict[str, list]:
     index_dir = Path(builder._repo_path) / ".repowise"
     index_dir.mkdir(exist_ok=True)
     save_resolutions(
-        index_dir, builder._parsed_files.values(), builder.import_resolutions, builder._source_map
+        index_dir,
+        builder._parsed_files.values(),
+        builder.import_resolutions,
+        builder._source_map,
+        engine_reads=builder.engine_reads,
     )
     graph = builder.graph()
     return {

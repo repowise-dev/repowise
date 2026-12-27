@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -402,3 +403,59 @@ def test_a_prototype_with_two_bodies_stays_open(asked: Asked) -> None:
         "main.cpp": '#include "nap.h"\nvoid f() { /*open*/nap(1); }\n',
     })  # fmt: skip
     assert found == {"open": "?unresolved"}
+
+
+def test_a_type_in_a_body_sees_the_class_of_the_function(asked: Asked) -> None:
+    found = asked("""class Shape {
+ public:
+  struct Walker { void step(); int left; };
+  void inside() {
+    struct Local : Walker { void go() { /*a*/step(); /*b*/count(); } };
+    Local x;
+    x./*c*/step();
+  }
+  void outside();
+  static int count();
+};
+class Box : public Shape { void both(); };
+void Box::both() {
+  struct Local : Walker { void go() { /*d*/step(); /*e*/count(); } };
+  Local x;
+  x./*f*/go();
+}
+void step();
+""")
+    assert found == {"a": "3", "b": "10", "c": "3", "d": "3", "e": "10", "f": "14"}
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer"),
+    [([], "real.h:7"), (["-DPRECISE"], "real.h:3"), (None, "?receiver")],
+    ids=["without", "with", "no-database"],
+)
+def test_the_build_says_which_arm_names_a_type(
+    asked: Asked, flags: list[str] | None, answer: str
+) -> None:
+    files = {
+        "real.h": """#pragma once
+struct Precise {
+  float size() const { return 1; }
+  static Precise zero();
+};
+struct Plain {
+  float size() const { return 1; }
+};
+#ifdef PRECISE
+using Real = Precise;
+#else
+using Real = Plain;
+#endif
+""",
+        "main.cpp": """#include "real.h"
+float ask(Real value) { return value./*a*/size(); }
+""",
+    }
+    if flags is not None:
+        entry = {"directory": ".", "arguments": ["c++", *flags, "-c", "main.cpp"], "file": "main.cpp"}
+        files["compile_commands.json"] = json.dumps([entry])
+    assert asked(files) == {"a": answer}

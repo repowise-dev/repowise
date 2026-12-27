@@ -98,10 +98,13 @@ def around(space: str) -> Iterator[str]:
 
 class Names:
     def __init__(
-        self, index: Index, reach: Callable[[str], frozenset[str]], linked: Callable[[str], str | None]
-    ) -> None:
+        self, index: Index, reach: Callable[[str], frozenset[str]],
+        linked: Callable[[str], str | None], flag: Callable[[str], bool | None],
+    ) -> None:  # fmt: skip
         self.index = index
         self._reached = reach
+        #: Whether every known build defines a name from outside, None where none says so.
+        self._flag = flag
         #: The body that a declaration in a header is paired with, by its symbol.
         self.linked = linked
         #: What evaluates an expression outside any body (``decltype``, ``auto x = ..``).
@@ -495,6 +498,8 @@ class Names:
             hits = tuple(own) or hits
         # Each ``#if`` arm may name another one: only a build tells which.
         found = {self.typed(hit, args, at) for hit in hits}
+        if len(found) > 1 and (read := tuple(filter(self._is_read, hits))):
+            hits, found = read, {self.typed(hit, args, at) for hit in read}
         if len(found) == 1:
             return found.pop()
         if len({h.member.place.path for h in hits}) > 1:
@@ -509,6 +514,20 @@ class Names:
             return ("r", ("k", t), "&")
         # One and the same type wherever it is written, and not known more than that.
         return ("p", _EITHER, None, hits[0].member.id) if hits else None
+
+    def _is_read(self, hit: Hit) -> bool:
+        """Whether a build can read the ``#if`` arm that *hit* is in."""
+        for mod in hit.member.decl.mods:
+            if mod.startswith("if "):
+                name = mod[3:].lstrip("!")
+                given = self._flag(name)
+                if given is False and any(
+                    m.decl.kind == "macro" for i in self.index.declaring(name) for m in self.index.own(i, name)
+                ):
+                    given = None
+                if given is not None and given is mod.startswith("if !"):
+                    return False
+        return True
 
     def typed(self, hit: Hit, args: Any, at: Place) -> Type:
         """The type a member of a scope names, with the written template arguments *args*."""

@@ -26,15 +26,17 @@ class _Program(NamedTuple):
 
 class Cpp:
     def __init__(
-        self, reach: Callable[[str], frozenset[str]], linked: Callable[[str], str | None]
-    ) -> None:
+        self, reach: Callable[[str], frozenset[str]], linked: Callable[[str], str | None],
+        flag: Callable[[str], bool | None],
+    ) -> None:  # fmt: skip
         self._reach = reach
+        self._flag = flag
         self._linked = linked
         self._held: _Program | None = None
 
     def _program(self, index: Index) -> _Program:
         if self._held is None:
-            names = Names(index, self._reach, self._linked)
+            names = Names(index, self._reach, self._linked, self._flag)
             chooser = Chooser(names)
 
             def evaluate(expr: Any, at: Place, variables: Mapping[str, Type]) -> Type:
@@ -69,11 +71,13 @@ def cpp_engine(
     files: Iterable[tuple[str, bytes]],
     reach: Callable[[str], frozenset[str]],
     linked: Callable[[str], str | None] = lambda _: None,
+    flag: Callable[[str], bool | None] = lambda _: None,
 ) -> TypeEngine:
     """The engine of the C++ files of a repo, the headers of a C one too. *reach* is every
-    file that the includes of one lead to, *linked* the body paired with a declaration."""
+    file that the includes of one lead to, *linked* the body paired with a declaration,
+    *flag* whether the builds on record define a name, None where that is open."""
     return TypeEngine(
-        Cpp(reach, linked),  # type: ignore[arg-type]
+        Cpp(reach, linked, flag),  # type: ignore[arg-type]
         library,
         files,
         lambda path: path,
