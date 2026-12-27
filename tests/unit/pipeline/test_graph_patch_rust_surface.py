@@ -165,6 +165,24 @@ def test_an_edit_and_its_undoing_patch_to_the_full_graph(tmp_path: Path) -> None
     assert not problems, "\n".join(problems)
 
 
+def test_a_route_follows_the_function_its_handler_names(tmp_path: Path) -> None:
+    router = "use axum::{Router, routing::get};\npub fn app() -> Router {\n"
+    router += '    Router::new().route("/", get(crate::names::build))\n}\n'
+    lib = _REPO["src/lib.rs"] + "pub mod web;\n"
+    before = {**_REPO, "src/web.rs": router, "src/lib.rs": lib}
+    after = {**before, **{p: _edited(_CASES["re-export of another function"])[p] for p in _REPO}}
+    after["src/lib.rs"] = lib
+    repo = PatchedRepo(tmp_path, before)
+
+    def linked() -> set[str]:
+        return {v for (u, v), e in repo.full[1].items() if u == "src/web.rs" and "framework" in str(e)}
+
+    for files, target in ((after, "src/more.rs"), (before, "src/make.rs")):
+        plan, wrong, _moved = repo.update(files)
+        assert plan.eligible and not wrong
+        assert linked() == {target}
+
+
 _MODULES = {
     "module declared": ("src/more.rs", "pub mod late;\n"),
     "inline module": ("src/more.rs", "pub mod late { pub fn on() {} }\n"),
