@@ -1,22 +1,28 @@
+// @vitest-environment jsdom
 /**
  * The file page's `?line=N` deep link: which tab's source carries the mark.
  * The panels themselves are tested in `@repowise-dev/ui`; this checks the
  * host decides from the tab the page actually opens on.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
 
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 
 const mocks = vi.hoisted(() => ({
   getFileDetail: vi.fn(),
   getFileContent: vi.fn(),
+  usePages: vi.fn(() => ({ pages: [], error: undefined, isLoading: false, mutate: vi.fn() })),
   panelArgs: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@/lib/api/files", () => ({
   getFileDetail: mocks.getFileDetail,
   getFileContent: mocks.getFileContent,
+}));
+vi.mock("@/lib/hooks/use-pages", () => ({
+  usePages: mocks.usePages,
 }));
 vi.mock("@repowise-dev/ui/files", async (importActual) => {
   const actual = await importActual<typeof import("@repowise-dev/ui/files")>();
@@ -208,5 +214,73 @@ describe("file page Markdown", () => {
     const page = await renderPage(undefined, undefined, path);
     expect(page.initialTab).toBe("overview");
     expect(page.docSlot.props.role).toBe("alert");
+  });
+});
+
+describe("file page generated doc links", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.usePages.mockReturnValue({
+      pages: [
+        { id: "file_page:src/utils.py", target_path: "src/utils.py" },
+        { id: "module_page:src/utils", target_path: "src/utils" },
+      ],
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+  });
+
+  it("links a backticked file path to its file page", async () => {
+    mocks.getFileDetail.mockResolvedValue(
+      makeDetail({
+        wiki_page: {
+          id: "file_page:src/app.py",
+          title: "app.py",
+          summary: "",
+          content: "Uses `src/utils.py` directly.",
+          freshness_status: "fresh",
+          confidence: 1,
+          human_notes: null,
+          pinned: false,
+          updated_at: null,
+        },
+      }),
+    );
+    const page = await renderPage("doc");
+    render(page.docSlot);
+
+    expect(mocks.usePages).toHaveBeenCalledWith("repo-1");
+    const link = screen.getByRole("link", { name: "src/utils.py" });
+    expect(link.getAttribute("href")).toBe("/repos/repo-1/files/src/utils.py");
+  });
+
+  it("links a backticked directory ref to its module page instead of the file route", async () => {
+    mocks.getFileDetail.mockResolvedValue(
+      makeDetail({
+        wiki_page: {
+          id: "file_page:src/app.py",
+          title: "app.py",
+          summary: "",
+          content: "Lives next to `src/utils`.",
+          freshness_status: "fresh",
+          confidence: 1,
+          human_notes: null,
+          pinned: false,
+          updated_at: null,
+        },
+      }),
+    );
+    const page = await renderPage("doc");
+    render(page.docSlot);
+
+    const link = screen.getByRole("link", { name: "src/utils" });
+    expect(link.getAttribute("href")).toBe(
+      `/repos/repo-1/docs?page=${encodeURIComponent("module_page:src/utils")}`,
+    );
   });
 });
