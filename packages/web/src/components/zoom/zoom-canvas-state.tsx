@@ -10,9 +10,9 @@
  */
 
 import { useTranslations } from "next-intl";
-import { ScanSearch } from "lucide-react";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 /** The canvas frame; the ready canvas, the wait and the error share it so nothing jumps. */
 export const ZOOM_FRAME =
@@ -43,7 +43,7 @@ export function ZoomCanvasSkeleton() {
       </div>
       <div aria-hidden className="absolute inset-0 flex items-center justify-center p-4">
         <div className="flex max-w-sm items-start gap-3 rounded-lg bg-[var(--color-bg-root)] px-4 py-3">
-          <ScanSearch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
+          <VIEW_ICONS.knowledgeGraph className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
           <div>
             <p className="text-sm font-medium text-[var(--color-text-primary)]">{t("loading")}</p>
             <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">{t("loadingHint")}</p>
