@@ -236,16 +236,15 @@ def _unsynced(repo_path: Path) -> tuple[str, ...]:
 def _top_hotspot(result: Any) -> tuple[str, int] | None:
     """The most-committed production file git analysis calls a hotspot, and its commit
     count, for the findings and the first question; None when there is none."""
-    from repowise.core.code_origin import path_origin
+    from repowise.core.persistence.crud.history import pick_hotspot
 
     metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
     origins = {m.file_path: m.code_origin for m in metrics}
-    hotspots = [
-        (path, int(meta.get("commit_count_total") or 0))
+    return pick_hotspot(
+        (path, meta.get("commit_count_total"), origins.get(path))
         for path, meta in (result.git_meta_map or {}).items()
-        if meta.get("is_hotspot") and (origins.get(path) or path_origin(path)) == "production"
-    ]
-    return min(hotspots, key=lambda hit: (-hit[1], hit[0])) if hotspots else None
+        if meta.get("is_hotspot")
+    )
 
 
 def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:

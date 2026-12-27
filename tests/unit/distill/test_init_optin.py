@@ -65,6 +65,7 @@ class TestOfferDistillRewriteHook:
     def test_explicit_optin_installs_and_enables(self, settings_path, repo) -> None:
         written = offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
         assert written == [settings_path]
+        assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []  # already there
         assert settings_path.exists()
         data = json.loads(settings_path.read_text(encoding="utf-8"))
         commands = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]

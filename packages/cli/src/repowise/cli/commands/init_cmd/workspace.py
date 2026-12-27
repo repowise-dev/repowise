@@ -1107,7 +1107,8 @@ def _workspace_init(
     if events is not None:
         from ._agent_summary import _relative, workspace_summary
 
-        files = _relative(root, ctx.files_written)
+        # Registering drops a member's .mcp.json again once the user-level entry serves it.
+        files = _relative(root, [path for path in ctx.files_written if path.exists()])
         events.summary(
             workspace_summary(setup, completion.steps, completion.first_prompt, gaps, files)
         )

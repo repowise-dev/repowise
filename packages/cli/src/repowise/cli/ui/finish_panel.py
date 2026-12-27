@@ -429,7 +429,9 @@ def _agent_wired(setup: Any) -> bool:
 def _connect_action(setup: Any, prompt: str) -> str:
     """Connect-stage wording: ask a wired agent, or connect one and then ask it."""
     if _agent_wired(setup):
-        return f"Ask your agent [dim]({WORKS})[/dim]" if prompt else "Use your agent with the repowise tools"
+        if prompt:
+            return f"Ask your agent [dim]({WORKS})[/dim]"
+        return "Use your agent with the repowise tools"
     command = f"[bold]{escape(_connect_command(setup))}[/bold]"
     return f"{command} connects your coding agent" + ("; then ask it" if prompt else "")
 

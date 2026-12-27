@@ -149,6 +149,9 @@ def _patch_distill_offer(monkeypatch: Any) -> tuple[list[str], list[bool]]:
         def detect(self) -> bool:
             return True
 
+        def rewrite_hook_installed(self) -> bool:
+            return bool(installs)
+
         def install_rewrite_hook(self) -> str:
             installs.append("installed")
             return "settings.json"

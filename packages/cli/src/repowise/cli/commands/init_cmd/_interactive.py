@@ -148,12 +148,12 @@ def _apply_verdict(
     keep_recorded: bool = False,
 ) -> list[Path]:
     """Install (or skip) the user-level hook, then record the verdict per repo."""
-    from repowise.cli.editor_integrations.claude_config import claude_code_plugin_ships_rewrite_hook
-
-    path = None
+    written: list[Path] = []
     if enabled:
+        already = adapter.rewrite_hook_installed()  # here, or shipped by the plugin
         path = adapter.install_rewrite_hook()
         if path:
+            written = [] if already else [path]
             console_obj.print(f"  [{OK}]{glyph('ok')}[/] Rewrite hook installed ({path})")
         else:
             console_obj.print(f"  [{WARN}]Rewrite hook install failed.[/]")
@@ -162,8 +162,7 @@ def _apply_verdict(
             "  [dim]Skipped. Run 'repowise hook rewrite install' later to set up.[/dim]"
         )
     _record_distill_verdict(console_obj, repo_paths, enabled=enabled, keep_recorded=keep_recorded)
-    # The path is the plugin's own file when the plugin ships the hook: nothing was written.
-    return [path] if path and not claude_code_plugin_ships_rewrite_hook() else []
+    return written
 
 
 def _distill_opted_out(repo_path: Path) -> bool:
