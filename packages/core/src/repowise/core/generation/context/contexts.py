@@ -226,6 +226,9 @@ class RepoOverviewContext:
     # table they feed reads the same on every render. Empty when the repository
     # has no packages to tabulate.
     package_stats: list[dict] = field(default_factory=list)
+    # Manifest description, else README opening paragraph (capped to 1-2 sentences).
+    # Used by the deterministic (no-LLM) overview before the structural sentence.
+    description: str = ""
 
 
 @dataclass

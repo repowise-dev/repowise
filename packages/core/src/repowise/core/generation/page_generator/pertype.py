@@ -525,6 +525,7 @@ class PerTypeGenerationMixin:
         introduction: Any = None,
         structural_only: bool = False,
         page_titles: Collection[str] = (),
+        repo_path: Any = None,
     ) -> GeneratedPage:
         """Write the front page; *structural_only* renders the keyless page this run.
 
@@ -541,6 +542,7 @@ class PerTypeGenerationMixin:
             decision_records=decision_records,
             parsed_files=parsed_files,
             material=material,
+            repo_root=repo_path,
         )
         repo_git_summary = _git_summary(git_meta_map)
         if not repo_name:

@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -852,6 +852,8 @@ class ContextAssembler:
         decision_records: list[dict] | None = None,
         parsed_files: list[ParsedFile] | None = None,
         material: Any = None,
+        repo_root: Path | str | None = None,
+        description: str | None = None,
     ) -> RepoOverviewContext:
         """Assemble context for the repo_overview template."""
         # Top files sorted by PageRank descending, path breaking ties. Leaf
@@ -894,6 +896,12 @@ class ContextAssembler:
                     error_type=type(exc).__name__,
                 )
 
+        resolved_description = (
+            _cap_sentences(description)
+            if description is not None
+            else _resolve_repo_description(repo_root)
+        )
+
         return RepoOverviewContext(
             # RepoStructure carries no name, so the old getattr fallback made
             # every overview call the project "repo". The caller knows it.
@@ -918,6 +926,7 @@ class ContextAssembler:
             decision_records=decision_records or [],
             package_stats=package_stats,
             material=material,
+            description=resolved_description,
         )
 
     # ------------------------------------------------------------------
@@ -1142,3 +1151,28 @@ def _code_language_share(distribution: dict[str, float]) -> dict[str, float]:
     """
     code = _LANGUAGES.code_languages()
     return {k: v for k, v in distribution.items() if k in code} or distribution
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+def _cap_sentences(text: str, max_sentences: int = 2) -> str:
+    """Normalize whitespace and keep at most *max_sentences* sentences."""
+    normalized = " ".join(text.split())
+    if not normalized:
+        return ""
+    sentences = _SENTENCE_SPLIT.split(normalized)
+    return " ".join(sentences[:max_sentences]).strip()
+
+
+def _resolve_repo_description(repo_root: Path | str | None) -> str:
+    """The root manifest's description, else the README's first prose paragraph."""
+    if not repo_root:
+        return ""
+    from repowise.core.ingestion.workspace_members import root_description
+
+    from .readme_digest import readme_opening
+
+    root = Path(repo_root)
+    text = root_description(root) or readme_opening(root)
+    return _cap_sentences(text)
