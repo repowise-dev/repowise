@@ -203,22 +203,22 @@ def test_bare_include_keeps_the_stem_rules(tmp_path):
 
 def test_compile_commands_include_dir_wins_over_the_suffix_match(tmp_path, monkeypatch):
     # ``a/storage/x.h`` is nearer, but the compile database puts ``b/`` on the path.
-    paths = ["a/storage/x.h", "b/storage/x.h", "a/user.cpp"]
+    paths = ["a/storage/x.h", "b/storage/x.h", "a/src/user.cpp"]
     ctx = _stem_ctx(tmp_path, paths)
     monkeypatch.setattr(ctx, "extract_include_dirs", lambda _imp: [str(tmp_path / "b")])
-    assert resolve_cpp_import("storage/x.h", "a/user.cpp", ctx) == "b/storage/x.h"
+    assert resolve_cpp_import("storage/x.h", "a/src/user.cpp", ctx) == "b/storage/x.h"
 
 
 def test_target_include_dir_wins_over_the_suffix_match(tmp_path):
     _write(tmp_path, "CMakeLists.txt", """
-        add_library(app STATIC a/user.cpp)
+        add_library(app STATIC a/src/user.cpp)
         target_include_directories(app PUBLIC b)
     """)
-    paths = ["a/storage/x.h", "b/storage/x.h", "a/user.cpp", "CMakeLists.txt"]
+    paths = ["a/storage/x.h", "b/storage/x.h", "a/src/user.cpp", "CMakeLists.txt"]
     for rel in paths[:3]:
         _write(tmp_path, rel, "")
     ctx = _stem_ctx(tmp_path, paths)
-    assert resolve_cpp_import("storage/x.h", "a/user.cpp", ctx) == "b/storage/x.h"
+    assert resolve_cpp_import("storage/x.h", "a/src/user.cpp", ctx) == "b/storage/x.h"
 
 
 def test_project_export_macro_discovery(tmp_path):
@@ -429,7 +429,7 @@ def _build_cpp_import_edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[
 
 
 def test_quoted_stdlib_named_header_beside_includer_resolves(tmp_path: Path) -> None:
-    """``#include "threads.h"`` resolves to a sibling header even though ``threads.h`` is stdlib (#8188)."""
+    """``#include "threads.h"`` resolves to a sibling header even though ``threads.h`` is stdlib."""
     edges = _build_cpp_import_edges(
         tmp_path,
         {
@@ -447,7 +447,7 @@ def test_quoted_stdlib_named_header_beside_includer_resolves(tmp_path: Path) -> 
 
 
 def test_angle_stdlib_named_header_beside_includer_still_dropped(tmp_path: Path) -> None:
-    """``#include <threads.h>`` does not bind to a sibling ``threads.h`` (#8188)."""
+    """``#include <threads.h>`` does not bind to a sibling ``threads.h``."""
     edges = _build_cpp_import_edges(
         tmp_path,
         {
@@ -459,7 +459,7 @@ def test_angle_stdlib_named_header_beside_includer_still_dropped(tmp_path: Path)
 
 
 def test_quoted_stdlib_header_absent_beside_includer_does_not_guess_elsewhere(tmp_path: Path) -> None:
-    """``#include "stdio.h"`` with no sibling ``stdio.h`` stays dropped even if another dir has one (#8188)."""
+    """``#include "stdio.h"`` with no sibling ``stdio.h`` stays dropped even if another dir has one."""
     edges = _build_cpp_import_edges(
         tmp_path,
         {
@@ -469,3 +469,24 @@ def test_quoted_stdlib_header_absent_beside_includer_does_not_guess_elsewhere(tm
     )
     assert ("src/main.c", "vendor/stdio.h") not in edges
     assert edges == set()
+
+
+def test_quoted_include_prefers_the_sibling_to_a_public_header(tmp_path: Path) -> None:
+    """The includer's directory comes before the include dirs of its target."""
+    files = {
+        "CMakeLists.txt": (
+            "add_library(app src/main.c)\n"
+            "target_sources(app PUBLIC include/threads.h include/pool.h)\n"
+            "target_include_directories(app PUBLIC include)\n"
+        ),
+        "src/main.c": '#include "threads.h"\n#include "pool.h"\n#include <pool.h>\n',
+        "src/threads.h": "int own(void);\n",
+        "src/pool.h": "int own_pool(void);\n",
+        "include/threads.h": "int shared(void);\n",
+        "include/pool.h": "int shared_pool(void);\n",
+    }
+    assert _build_cpp_import_edges(tmp_path, files) == {
+        ("src/main.c", "src/threads.h"),
+        ("src/main.c", "src/pool.h"),
+        ("src/main.c", "include/pool.h"),
+    }

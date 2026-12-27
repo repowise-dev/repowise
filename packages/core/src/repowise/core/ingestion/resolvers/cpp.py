@@ -1,7 +1,8 @@
 """C / C++ import resolution.
 
 Resolves a ``#include "x/y.h"`` or ``#include <x/y.h>`` directive to a
-repo-relative file path. Order, highest-fidelity first:
+repo-relative file path. The quoted form names the file beside the includer when
+there is one. After that, highest-fidelity first:
 
 1. **compile_commands.json include dirs** for the *importer* TU.
 2. **Stdlib filter** — angle-bracket system includes like ``<vector>``
@@ -82,6 +83,14 @@ def _normalise_importer(importer_path: str, ctx: ResolverContext) -> tuple[str, 
     return importer_rel, importer_dir
 
 
+def _beside_includer(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
+    """The repo file *module_path* names from the includer's own directory."""
+    importer_rel, importer_dir = _normalise_importer(importer_path, ctx)
+    beside = posixpath.normpath(posixpath.join(importer_dir, module_path))
+    # An adapter named after the header it wraps (``adapters/ae.h`` with ``<ae.h>``) is not it.
+    return beside if beside in ctx.path_set and beside != importer_rel else None
+
+
 def _resolve_single(
     module_path: str,
     importer_path: str,
@@ -137,10 +146,8 @@ def _resolve_single(
                     return joined
 
     # 5. Importer-directory relative
-    candidate_rel = posixpath.normpath(posixpath.join(importer_dir, module_path))
-    # An adapter named after the header it wraps (``adapters/ae.h`` with ``<ae.h>``) is not it.
-    if candidate_rel in ctx.path_set and candidate_rel != importer_rel:
-        return candidate_rel
+    if beside := _beside_includer(module_path, importer_path, ctx):
+        return beside
 
     # 6. Stem fallback
     return _stem_fallback(module_path, importer_rel, importer_dir, ctx)
@@ -219,26 +226,14 @@ def _stem_fallback(
 
 def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
     """Resolve a C/C++ ``#include`` to a repo-relative file path."""
-    # An angle include arrives with its brackets on (``<assert.h>``); every
-    # step below reads the bare path. Any path that lacks an absolute prefix is
-    # a quoted include, which the importer-relative join catches. The
-    # stdlib filter is conservative — bare names like ``vector`` resolve
-    # to None which is what we want.
-    angle_form = module_path.startswith("<") and module_path.endswith(">")
+    # An angle include arrives with its brackets on (``<assert.h>``), a quoted one
+    # bare. Only the quoted form looks beside the includer, ahead of every include dir.
+    quoted = not module_path.startswith("<")
     module_path = module_path.strip("<>")
-    # Treat stdlib-named includes as system headers unless a quoted include
-    # matches a sibling file beside the includer (C/C++ `#include "threads.h"`
-    # searches the includer's directory before system paths).
-    system_form = False
-    if module_path:
-        from .cpp_workspace import is_stdlib_include
+    if quoted and (beside := _beside_includer(module_path, importer_path, ctx)):
+        return beside
 
-        if is_stdlib_include(module_path):
-            if angle_form:
-                system_form = True
-            else:
-                importer_rel, importer_dir = _normalise_importer(importer_path, ctx)
-                candidate_rel = posixpath.normpath(posixpath.join(importer_dir, module_path))
-                if candidate_rel not in ctx.path_set or candidate_rel == importer_rel:
-                    system_form = True
+    from .cpp_workspace import is_stdlib_include
+
+    system_form = is_stdlib_include(module_path)
     return _resolve_single(module_path, importer_path, ctx, system_form=system_form)
