@@ -9,7 +9,8 @@ Tests and samples name only their own contexts.
 
 Ceiling: an entity is known by its class name alone. A replaced name counts for the one
 context that holds a class of that name, or for the nearest of several in the directory
-tree, and for none when two directories are as near. A set of a type parameter is not
+tree, and for none when two directories are as near. Of several contexts in one file, a
+``ToTable`` counts for the one it is in, and for all when it is in none of them. A set of a type parameter is not
 read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a
 variable with a ``{`` in it counts for the entity named last, and a second name for a
 variable (``var x = order;``) is not followed. A default schema counts where its context
@@ -115,24 +116,26 @@ class _Table(NamedTuple):
         return _Table((f"{schema}.{name}", origin, line), bare=False)
 
 
-@dataclass
-class _File:
-    """What one file says of tables."""
-
-    ctx: ScanContext
-    #: Each table named, and the entity its statement or class is about.
-    named: list[tuple[str | None, _Table]] = field(default_factory=list)
-    #: The entities that go by those names, each with its names.
-    entities: dict[str, list[_Table]] = field(default_factory=lambda: defaultdict(list))
-    #: Each ``DbSet`` property, by the entity it holds, and its context's default schema.
-    sets: list[tuple[str, _Table, str | None]] = field(default_factory=list)
-
-
 class _Type(NamedTuple):
     """A type declaration: where it is, and its keyword."""
 
     at: int
     keyword: str
+
+
+@dataclass
+class _File:
+    """What one file says of tables."""
+
+    ctx: ScanContext
+    #: Each table named, the entity its statement or class is about, and the type ``ToTable`` is in.
+    named: list[tuple[str | None, _Table, _Type | None]] = field(default_factory=list)
+    #: The entities that go by those names, each with its names and the types they are in.
+    entities: dict[str, list[tuple[_Table, _Type | None]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    #: Each ``DbSet`` property, by the entity it holds, its context and that one's default schema.
+    sets: list[tuple[str, _Table, _Type | None, str | None]] = field(default_factory=list)
 
 
 class _Types:
@@ -145,7 +148,7 @@ class _Types:
         self._read_bodies(ctx)
         schemas: dict[_Type | None, set[str | None]] = defaultdict(set)
         for m in code_matches(ctx, _DEFAULT_SCHEMA_RE):
-            schemas[self._holder(m.start())].add(m["schema"])
+            schemas[self.holder(m.start())].add(m["schema"])
         # One that depends on a condition is not known.
         self._schemas = {t: next(iter(s)) for t, s in schemas.items() if len(s) == 1}
 
@@ -169,15 +172,15 @@ class _Types:
             self._braces.append(m.start())
             self._holders.append(opened[-1])
 
-    def _holder(self, at: int) -> _Type | None:
+    def holder(self, at: int) -> _Type | None:
         return self._holders[bisect(self._braces, at)]
 
     def in_interface(self, at: int) -> bool:
-        holder = self._holder(at)
+        holder = self.holder(at)
         return holder is not None and holder.keyword == "interface"
 
     def default_schema(self, at: int) -> str | None:
-        return self._schemas.get(self._holder(at))
+        return self._schemas.get(self.holder(at))
 
 
 def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
@@ -223,10 +226,10 @@ def _read_attributes(ctx: ScanContext, out: _File) -> None:
     for m in code_matches(ctx, _ATTRIBUTE_RE):
         if m["table"]:
             attribute = _named(ctx, m)
-            out.named.append((None, attribute))
+            out.named.append((None, attribute, None))
         elif attribute:
-            out.named[-1] = (m["declared"], attribute)
-            out.entities[m["declared"]].append(attribute)
+            out.named[-1] = (m["declared"], attribute, None)
+            out.entities[m["declared"]].append((attribute, None))
             attribute = None
 
 
@@ -292,9 +295,10 @@ def _read_fluent(ctx: ScanContext, out: _File, types: _Types) -> None:
             table = _named(ctx, m).under(types.default_schema(m.start()))
             entity = _entity_at(ctx, m.start(), variables, last)
             # A part is in its owner's context.
-            out.named.append((last[0] if in_part else entity, table))
+            within = types.holder(m.start())
+            out.named.append((last[0] if in_part else entity, table, within))
             if entity and not in_part:
-                out.entities[entity].append(table)
+                out.entities[entity].append((table, within))
         else:
             last = (_configured(ctx, m, variables), m.start())
             if last[0]:  # also after a part whose end was not found
@@ -310,7 +314,8 @@ def _read_sets(ctx: ScanContext, out: _File, types: _Types) -> None:
             continue
         line = line_at(ctx.content, m.start("name"))
         table = _Table((m["name"], ContractOrigin.NAME_CONVENTION, line))
-        out.sets.append((_last(m["entity"]), table, types.default_schema(m.start())))
+        context, schema = types.holder(m.start()), types.default_schema(m.start())
+        out.sets.append((_last(m["entity"]), table, context, schema))
 
 
 def _shared_parents(a: str, b: str) -> int:
@@ -337,10 +342,21 @@ def _is_production(path: str) -> bool:
     return is_migration_path(path) or path_origin(path) not in NON_SERVING_ORIGINS
 
 
-#: By context file and entity, the tables the entity goes by instead of the property.
-_Renamed = dict[tuple[str, str], list[_Table]]
-#: By file and entity it names a table for, the default schemas of the contexts holding it.
-_Schemas = dict[tuple[str, str | None], set[str | None]]
+#: By file, the contexts in it that hold an entity, each with its default schema.
+_Contexts = dict[str, dict[_Type | None, str | None]]
+#: By context file, context and entity, the tables the entity goes by instead of the property.
+_Renamed = dict[tuple[str, _Type | None, str], list[_Table]]
+#: By file, entity it names a table for and type it does so in, the default schemas of the
+#: contexts that name counts for.
+_Schemas = dict[tuple[str, str | None, _Type | None], set[str | None]]
+
+
+def _counts_for(holders: _Contexts, path: str, within: _Type | None) -> _Contexts:
+    """The contexts a name written in *path*, in the type *within*, counts for."""
+    own = holders.get(path, {})
+    if within is not None and within in own:
+        return {path: {within: own[within]}}
+    return {holder: holders[holder] for holder in _nearest(set(holders), path)}
 
 
 class _ModelPass:
@@ -354,23 +370,29 @@ class _ModelPass:
             self._files.append(_read(ctx))
 
     def _settle(self) -> tuple[_Renamed, _Schemas]:
-        """What the entities of each context file go by, and the schemas of each file's."""
+        """What the entities of each context go by, and the schemas of the names in each file."""
         sides: dict[bool, list[_File]] = defaultdict(list)
         for file in self._files:
             sides[_is_production(file.ctx.rel_path)].append(file)
         renamed: _Renamed = defaultdict(list)
         schemas: _Schemas = defaultdict(set)
         for files in sides.values():
-            holders: dict[str, dict[str, set[str | None]]] = defaultdict(lambda: defaultdict(set))
+            holders: dict[str, _Contexts] = defaultdict(lambda: defaultdict(dict))
             for file in files:
-                for entity, _table, schema in file.sets:
-                    holders[entity][file.ctx.rel_path].add(schema)
+                for entity, _table, context, schema in file.sets:
+                    holders[entity][file.ctx.rel_path][context] = schema
             for file in files:
                 path = file.ctx.rel_path
-                for entity in {e for e, _table in file.named if e in holders}:
-                    for holder in _nearest(set(holders[entity]), path):
-                        renamed[holder, entity] += file.entities.get(entity, ())
-                        schemas[path, entity] |= holders[entity][holder]
+                for entity, within in {(e, w) for e, _table, w in file.named if e in holders}:
+                    for contexts in _counts_for(holders[entity], path, within).values():
+                        schemas[path, entity, within].update(contexts.values())
+                for entity, tables in file.entities.items():
+                    if entity not in holders:
+                        continue
+                    for table, within in tables:
+                        for holder, contexts in _counts_for(holders[entity], path, within).items():
+                            for context in contexts:
+                                renamed[holder, context, entity].append(table)
         return renamed, schemas
 
     def finish(self) -> list[Contract]:
@@ -379,13 +401,13 @@ class _ModelPass:
         for file in self._files:
             path = file.ctx.rel_path
             found: list[_Found] = []
-            for entity, table in file.named:
+            for entity, table, within in file.named:
                 # In each context that holds the entity, or as written.
-                defaults = schemas.get((path, entity)) or {None}
+                defaults = schemas.get((path, entity, within)) or {None}
                 found += [table.under(s).found for s in sorted(defaults, key=lambda s: s or "")]
-            for entity, table, schema in file.sets:
+            for entity, table, context, schema in file.sets:
                 # The context's service has the table, whichever project names it.
-                for held in renamed.get((path, entity)) or [table]:
+                for held in renamed.get((path, context, entity)) or [table]:
                     name, origin, _ = held.under(schema).found
                     found.append((name, origin, table.found[2]))
             out += dedup_emit(file.ctx, "efcore", found)

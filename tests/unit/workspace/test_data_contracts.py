@@ -633,6 +633,35 @@ class TestOrmProviders:
             ("User.cs", "people"),
         }
 
+    @pytest.mark.parametrize("sales_first", [True, False])
+    def test_efcore_name_in_one_of_two_contexts_side_by_side(
+        self, tmp_path: Path, sales_first: bool
+    ) -> None:
+        sales = (
+            "class Sales : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("sales");\n'
+            '    b.Entity<Order>().ToTable("purchases"); } }\n'
+        )
+        inventory = (
+            "class Inventory : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("inventory"); } }\n'
+        )
+        both = sales + inventory if sales_first else inventory + sales
+        assert self._efcore_models(tmp_path / "own", All=both) == {
+            ("All.cs", "sales.purchases"),
+            ("All.cs", "inventory.orders"),
+        }
+        # Written in neither, a name counts for both.
+        shared = (
+            "class OrderConfiguration : IEntityTypeConfiguration<Order> {\n"
+            '  void Configure(EntityTypeBuilder<Order> b) { b.ToTable("bought"); } }\n'
+        )
+        plain = both.replace('b.Entity<Order>().ToTable("purchases");', "")
+        assert self._efcore_models(tmp_path / "shared", All=plain + shared) == {
+            ("All.cs", "sales.bought"),
+            ("All.cs", "inventory.bought"),
+        }
+
     @pytest.mark.parametrize(
         "nested",
         [
