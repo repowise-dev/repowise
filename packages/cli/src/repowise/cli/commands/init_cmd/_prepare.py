@@ -67,12 +67,15 @@ def already_indexed(repo_path: Path) -> bool:
     Not after a damaged store was moved away, nor in a folder without git that
     has no content baseline: ``update`` sends both back to ``init``.
     """
-    from repowise.core.ingestion.content_baseline import load_baseline
+    from repowise.core.ingestion.content_baseline import load_baseline, syncs_by_content
     from repowise.core.persistence.database import has_db_store
 
     if not has_db_store(repo_path):
         return False
-    return bool(load_state(repo_path).get("last_sync_commit")) or load_baseline(repo_path) is not None
+    state = load_state(repo_path)
+    if syncs_by_content(state):
+        return load_baseline(repo_path) is not None
+    return bool(state.get("last_sync_commit"))
 
 
 def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:

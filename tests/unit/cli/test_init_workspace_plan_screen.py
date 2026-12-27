@@ -240,11 +240,12 @@ def screen(monkeypatch: Any):
     )
     scan = SimpleNamespace(root=_ROOT, repos=[_repo(i).repo for i in (1, 2, 3)])
 
-    def drive(*keys: str, hook: bool | None = None) -> Any:
+    def drive(*keys: str, hook: bool | None = None, **kwargs: Any) -> Any:
         it = iter(keys)
         monkeypatch.setattr(module, "read_plan_key", lambda *_a, **_k: next(it))
         return module.run_workspace_plan_screen(
-            scan, _answers(), editor_options=None, editor_setup=True, save_key=False, hook=hook
+            scan, _answers(), editor_options=None, editor_setup=True, save_key=False, hook=hook,
+            **kwargs,
         )
 
     return SimpleNamespace(module=module, drive=drive)
@@ -270,6 +271,24 @@ def test_the_screen_checks_the_picked_repos_for_a_finished_index(
     )
     screen.drive(START)
     assert seen == [["service-1", "service-2", "service-3"]]
+    screen.drive(START, say_indexed=False)  # --force, --resume
+    assert len(seen) == 1
+
+
+def test_a_state_without_a_sync_commit_is_not_an_index_update_accepts(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from repowise.cli.commands.init_cmd._prepare import already_indexed
+    from repowise.core.ingestion.content_baseline import save_baseline
+
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "wiki.db").touch()
+    save_baseline(tmp_path, {"a.py": "1"})
+    assert not already_indexed(tmp_path)  # no state.json: update refuses it
+    (tmp_path / ".repowise" / "state.json").write_text('{"last_sync_commit": null}')
+    assert already_indexed(tmp_path)
 
 
 def test_r_then_enter_runs_the_chosen_repos(screen: Any, monkeypatch: Any) -> None:

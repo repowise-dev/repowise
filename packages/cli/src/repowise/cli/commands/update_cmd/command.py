@@ -61,6 +61,7 @@ from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
+from repowise.core.ingestion.content_baseline import syncs_by_content
 from repowise.core.ingestion.extractor_claims import (
     EXTRACTOR_CLAIMS_KEY,
     ClaimChanges,
@@ -1087,8 +1088,7 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
         run.docs_base_lost = True
         base_ref = synced
 
-    # A present but null pointer: the index was built where there was no commit.
-    if base_ref is None and "last_sync_commit" in state:
+    if base_ref is None and syncs_by_content(state):
         _load_content_baseline(run)
         return
     if base_ref is None:

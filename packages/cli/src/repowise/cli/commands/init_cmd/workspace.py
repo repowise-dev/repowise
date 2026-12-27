@@ -978,6 +978,7 @@ def _workspace_init(
         editor_setup=editor_setup,
         save_key=save_key,
         hook=hook,
+        say_indexed=not (force or resume),
     )
     if picked is None:
         return
@@ -1193,6 +1194,7 @@ def _settle_repos(
     editor_setup: bool,
     save_key: bool,
     hook: bool | None,
+    say_indexed: bool,
 ) -> tuple[WorkspacePick, WorkspacePlan | None] | None:
     """The picked repos and primary, and the plan screen's answers; None to stop.
 
@@ -1215,6 +1217,7 @@ def _settle_repos(
             editor_setup=editor_setup,
             save_key=save_key,
             hook=hook,
+            say_indexed=say_indexed,
         )
         if plan is not None:
             primary_repo = next(r for r in plan.selected if r.alias == plan.primary_alias)
