@@ -13,11 +13,15 @@ from ...parser_helpers import _find_enclosing_symbol
 class SymbolIds:
     """Which symbol a declaration node became, and which nodes became none on purpose."""
 
-    def __init__(self, symbols: Iterable[Symbol], dropped: Iterable[Symbol]) -> None:
+    def __init__(
+        self, symbols: Iterable[Symbol], dropped: Iterable[Symbol], called: Iterable[CallSite] = ()
+    ) -> None:
         self._ids: dict[tuple[int, str], list[str]] = {}
         self._symbols = list(symbols)
         #: The calls of the file, from a lowering that reads them too.
         self.calls: list[CallSite] = []
+        #: The calls that a query found, by the place of the name.
+        self.called = {call.start_byte: call for call in called}
         for symbol in self._symbols:
             self._ids.setdefault((symbol.start_line, symbol.name), []).append(symbol.id)
         self._dropped = [(s.start_line, s.end_line) for s in dropped]
@@ -29,6 +33,10 @@ class SymbolIds:
         if not ids:
             return None
         return ids.pop(0) if len(ids) > 1 else ids[0]
+
+    def synthesized(self) -> list[Symbol]:
+        """The symbols no source declares: those of an annotation processor or compiler."""
+        return [symbol for symbol in self._symbols if symbol.is_synthesized]
 
     @cached_property
     def _spans(self) -> list[tuple[int, int, str]]:
