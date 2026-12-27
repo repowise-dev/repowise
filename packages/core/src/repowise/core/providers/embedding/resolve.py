@@ -32,12 +32,14 @@ from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, DEFAU
 from repowise.core.providers.llm.registry import EnvLookup
 from repowise.core.providers.llm.resolve import (
     Step,
+    address_repo,
     cached_read,
+    env_base_url,
+    first_env,
     first_found,
     found,
     guard_base_url,
     read_repo_config,
-    read_repo_env,
     repo_getenv,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
@@ -50,7 +52,7 @@ logger = logging.getLogger(__name__)
 EMBEDDER_KEY_ENVS: dict[str, tuple[str, ...]] = {
     name: PROVIDER_SPECS[name].api_key_envs
     for name in _BUILTIN_EMBEDDERS
-    # litellm's gateway key is optional; _litellm_kwargs passes it when set.
+    # litellm's gateway key is optional; embedder_kwargs passes it when set.
     if name in PROVIDER_SPECS
     and PROVIDER_SPECS[name].api_key_envs
     and not PROVIDER_SPECS[name].keyless
@@ -187,39 +189,25 @@ class KeyLookup(NamedTuple):
     searched: tuple[str, ...]
 
 
-def resolve_embedder_key(name: str, repo_path: Path | str | None = None) -> KeyLookup:
-    """Find *name*'s API key: process env > repo ``.env`` > global config."""
+def resolve_embedder_key(
+    name: str,
+    repo_path: Path | str | None = None,
+    *,
+    base_url_source: str | None = None,
+) -> KeyLookup:
+    """Find *name*'s API key, in the order of ``resolve_api_key``, then the global config."""
     env_vars = EMBEDDER_KEY_ENVS.get(name, ())
     if not env_vars:
         return KeyLookup(None, ())
 
-    places: list[tuple[str, Callable[[], str | None]]] = [
-        (" or ".join(env_vars) + " in the environment", lambda: _first_var(os.environ, env_vars))
-    ]
+    searched = [" or ".join(env_vars) + " in the environment"]
     if repo_path is not None:
-        places.append(
-            (
-                str(Path(repo_path) / ".repowise" / ".env"),
-                lambda: _first_var(read_repo_env(repo_path), env_vars),
-            )
-        )
-    places.append((f"embedder_api_key in {global_config_path()}", lambda: _global_key(name)))
-
-    searched: list[str] = []
-    for place, lookup in places:
-        searched.append(place)
-        key = lookup()
-        if key:
-            return KeyLookup(key, tuple(searched))
-    return KeyLookup(None, tuple(searched))
-
-
-def _first_var(source: Mapping[str, str], env_vars: tuple[str, ...]) -> str | None:
-    for var in env_vars:
-        value = (source.get(var) or "").strip()
-        if value:
-            return value
-    return None
+        searched.append(str(Path(repo_path) / ".repowise" / ".env"))
+    hit = first_env(env_vars, address_repo(base_url_source, repo_path), repo_path)
+    if hit:
+        return KeyLookup(hit.value, tuple(searched[: 1 if hit.live else 2]))
+    searched.append(f"embedder_api_key in {global_config_path()}")
+    return KeyLookup(_global_key(name), tuple(searched))
 
 
 def _global_key(name: str) -> str | None:
@@ -355,44 +343,29 @@ def _width_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     return kwargs
 
 
-def _litellm_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
-    kwargs = _width_kwargs(repo_path)
-    if api_key := repo_getenv(repo_path)("LITELLM_API_KEY"):
-        kwargs["api_key"] = api_key
-    return kwargs
-
-
 #: Constructor arguments only some embedders take.
 _EXTRA_KWARGS: dict[str, Callable[[Path | str | None], dict[str, Any]]] = {
     "ollama": _ollama_kwargs,
     "gemini": _gemini_kwargs,
     "openrouter": _width_kwargs,
-    "litellm": _litellm_kwargs,
+    "litellm": _width_kwargs,
 }
 
 
 #: Embedders that take an endpoint. Each reads the ``<name>: {base_url: ...}``
 #: block of ``config.yaml`` that the LLM provider of the same name reads, then
-#: these variables. litellm's gateway comes from its variables only.
-_BASE_URL_EMBEDDERS: dict[str, tuple[str, ...]] = {
-    "openai": ("OPENAI_BASE_URL",),
-    "ollama": ("OLLAMA_BASE_URL",),
-    "edenai": ("EDENAI_BASE_URL",),
-    "litellm": ("LITELLM_API_BASE", "LITELLM_BASE_URL"),
-}
+#: that provider's variables. litellm's gateway comes from its variables only.
+_BASE_URL_EMBEDDERS = frozenset({"openai", "ollama", "edenai", "litellm"})
 
 
 def _base_url(name: str, repo_path: Path | str | None) -> tuple[str | None, str | None]:
     """``(url, source)`` for *name*, labelled as the LLM resolver labels them."""
-    env_vars = _BASE_URL_EMBEDDERS.get(name, ())
-    section = read_repo_config(repo_path).get(name) if env_vars and name != "litellm" else None
+    if name not in _BASE_URL_EMBEDDERS:
+        return None, None
+    section = read_repo_config(repo_path).get(name) if name != "litellm" else None
     repo_url = section.get("base_url") if isinstance(section, Mapping) else None
-    getenv = repo_getenv(repo_path)
     return first_found(
-        [
-            lambda: found(repo_url, "config.yaml"),
-            *(lambda var=var: found(getenv(var), f"env:{var}") for var in env_vars),
-        ]
+        [lambda: found(repo_url, "config.yaml"), lambda: env_base_url(name, repo_path)]
     )
 
 
@@ -410,15 +383,18 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     extra = _EXTRA_KWARGS.get(name)
     if extra is not None:
         kwargs.update(extra(repo_path))
-    # Passed explicitly so a key in the repo's .env or the global config
-    # reaches the embedder, not only an exported one.
-    lookup = resolve_embedder_key(name, repo_path)
-    if lookup.key:
-        kwargs["api_key"] = lookup.key
     # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
     url, source = _base_url(name, repo_path)
+    # Passed explicitly so a key in the repo's .env or the global config
+    # reaches the embedder, not only an exported one.
+    key = resolve_embedder_key(name, repo_path, base_url_source=source).key
+    if name == "litellm":  # an optional key, so not in the lookup above
+        hit = first_env(("LITELLM_API_KEY",), address_repo(source, repo_path), repo_path)
+        key = hit.value if hit else None
+    if key:
+        kwargs["api_key"] = key
     if url:
-        guard_base_url(name, url, source, repo_path, kwargs.get("api_key"))
+        guard_base_url(name, url, source, repo_path, key)
         kwargs["base_url"] = url
     return kwargs
 

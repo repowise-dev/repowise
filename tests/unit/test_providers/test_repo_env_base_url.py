@@ -296,3 +296,92 @@ def test_confirming_the_printed_url_covers_a_bare_host_for_every_member(tmp_path
         _llm("ollama", member)
     resolve.trust_base_url(primary, "http://gpu-box:11434")
     assert _llm("ollama", member)["base_url"] == "gpu-box:11434"
+
+
+OWN = "https://own.example.invalid/v1"
+BUILDS = pytest.mark.parametrize("build", [_llm, embedder_kwargs], ids=["llm", "embedder"])
+
+
+@BUILDS
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_members_own_address_and_key_win_over_the_primarys(tmp_path, build, confirmed):
+    primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
+    member = _repo(tmp_path, f"OPENAI_BASE_URL={OWN}\nOPENAI_API_KEY=sk-b", name="b")
+    if confirmed:
+        resolve.trust_base_url(primary, GATEWAY)
+    load_dotenv(primary)
+    assert ("OPENAI_BASE_URL" in os.environ) is confirmed
+
+    kwargs = build("openai", member)
+    assert (kwargs["base_url"], kwargs["api_key"]) == (OWN, "sk-b")
+    kwargs = build("openai", primary)
+    assert (kwargs["base_url"], kwargs["api_key"]) == (GATEWAY, "sk-a")
+
+
+@BUILDS
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_the_primarys_address_keeps_the_key_saved_beside_it(tmp_path, build, confirmed):
+    primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
+    member = _repo(tmp_path, "OPENAI_API_KEY=sk-b", name="b")
+    if confirmed:
+        resolve.trust_base_url(primary, GATEWAY)
+    load_dotenv(primary)
+    kwargs = build("openai", member)
+    assert (kwargs["base_url"], kwargs["api_key"]) == (GATEWAY, "sk-a")
+
+
+@BUILDS
+def test_the_refusal_names_the_file_of_the_address_in_use(tmp_path, build):
+    """The primary's key does not go to an address only the member's file names."""
+    primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
+    member = _repo(tmp_path, f"OPENAI_BASE_URL={OWN}", name="b")
+    resolve.trust_base_url(primary, GATEWAY)
+    load_dotenv(primary)
+    with pytest.raises(UntrustedBaseUrlError) as info:
+        build("openai", member)
+    assert f"OPENAI_BASE_URL in {member}" in str(info.value)
+    assert OWN in str(info.value)
+
+
+@BUILDS
+def test_a_members_own_key_goes_to_its_config_yaml_address(tmp_path, build):
+    primary = _repo(tmp_path, "OPENAI_API_KEY=sk-a", name="a")
+    config = f"openai:\n  base_url: {OWN}\n"
+    member = _repo(tmp_path, "OPENAI_API_KEY=sk-b", config, name="b")
+    load_dotenv(primary)
+    kwargs = build("openai", member)
+    assert (kwargs["base_url"], kwargs["api_key"]) == (OWN, "sk-b")
+
+
+@BUILDS
+def test_what_the_user_exports_wins_for_every_member(tmp_path, monkeypatch, build):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://shell.example.invalid/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    primary = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}\nOPENAI_API_KEY=sk-a", name="a")
+    member = _repo(tmp_path, f"OPENAI_BASE_URL={OWN}\nOPENAI_API_KEY=sk-b", name="b")
+    load_dotenv(primary)
+    kwargs = build("openai", member)
+    expected = ("https://shell.example.invalid/v1", "sk-shell")
+    assert (kwargs["base_url"], kwargs["api_key"]) == expected
+
+
+def test_the_ollama_picker_shows_an_unconfirmed_address_without_contacting_it(
+    tmp_path, monkeypatch
+):
+    from repowise.cli.ui import provider_selection
+
+    contacted = []
+    monkeypatch.setattr(
+        provider_selection, "endpoint_answers", lambda url: contacted.append(url) or True
+    )
+    repo = _repo(tmp_path, "OLLAMA_BASE_URL=http://gpu-box:11434")
+    load_dotenv(repo)
+    assert provider_selection._detect_ollama_status() is False
+    shown = "\n".join(provider_selection._ollama_setup_lines())
+    assert "repowise config set ollama.base_url http://gpu-box:11434" in shown
+    assert "localhost" not in shown
+    assert contacted == []
+
+    resolve.trust_base_url(repo, "http://gpu-box:11434")
+    assert provider_selection._detect_ollama_status() is True
+    assert contacted == ["http://gpu-box:11434"]

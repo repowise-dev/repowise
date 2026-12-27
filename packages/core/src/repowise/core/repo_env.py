@@ -14,6 +14,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 _warned_plugin_keys = False
 _warned_process_only: set[Path] = set()
@@ -136,9 +137,24 @@ def _provider_of(key: str) -> str:
     return next((p for p, envs in PROVIDER_BASE_URL_ENVS.items() if key.upper() in envs), "")
 
 
-def withheld_address(key: str) -> tuple[str, Path] | None:
-    """``(value, .env file)`` for a provider address :func:`load_dotenv` kept back."""
-    return _withheld.get(_env_key(key))
+class Supplied(NamedTuple):
+    """A value :func:`load_dotenv` took from a repository's ``.env``."""
+
+    value: str
+    env_file: Path
+    #: A provider address nobody confirmed, so it is not in ``os.environ``.
+    withheld: bool
+
+
+def supplied_by_dotenv(key: str) -> Supplied | None:
+    """What a loaded ``.env`` gives for *key*, ``None`` when the user exported it or no file did."""
+    name = _env_key(key)
+    live = os.environ.get(name, "")
+    loaded = _set_by_dotenv.get(name)
+    if live.strip():
+        return Supplied(*loaded, False) if loaded and loaded[0] == live else None
+    kept_back = _withheld.get(name)
+    return Supplied(*kept_back, True) if kept_back else None
 
 
 def _env_key(key: str) -> str:
@@ -161,7 +177,7 @@ def load_dotenv(repo_path: Path) -> None:
     process variables (:func:`is_process_only_var`): a cloned repo's file must
     never route the user's keys through its own proxy or decide what child
     processes run. One line names the ones skipped. A provider address nobody
-    confirmed is kept back too (:func:`withheld_address`).
+    confirmed is kept back too (:func:`supplied_by_dotenv`).
     """
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
@@ -386,5 +402,5 @@ __all__ = [
     "is_process_only_var",
     "load_dotenv",
     "repo_environ",
-    "withheld_address",
+    "supplied_by_dotenv",
 ]

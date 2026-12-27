@@ -1355,6 +1355,10 @@ model and base URL the same way; first match wins:
   file links to another one, so a gateway and its key both saved there work.
   A base URL from your shell or the web UI's
   global default is yours already and needs none.
+- An exported variable wins over the repo's `.repowise/.env`. In a workspace
+  command the primary repo's file comes last: a member with no address of its
+  own uses the primary's gateway, with the key saved beside it, and once you
+  confirmed that address a stored key may go there too.
 - LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
   their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
   From `.repowise/.env` only a local or confirmed one reaches them, and repowise
@@ -1453,7 +1457,8 @@ repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+`VERTEXAI_LOCATION`. `LITELLM_BASE_URL` is another name for `LITELLM_API_BASE`
+and wins when both are set in the same place. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
 a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
 Cohere models get `search_query` or `search_document` as their input type.
 

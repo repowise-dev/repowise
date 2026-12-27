@@ -30,12 +30,11 @@ import json
 import logging
 import os
 import re
-import shlex
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from repowise.core.fsutils import replace_with_retry
@@ -237,23 +236,57 @@ def read_repo_env(repo_path: Path | str | None) -> Mapping[str, str]:
     return cached_read(Path(repo_path) / ".repowise" / ".env", _parse_repo_env)
 
 
-def repo_getenv(repo_path: Path | str | None) -> EnvLookup:
-    """Process env first, then *repo_path*'s ``.repowise/.env``; blanks are unset.
+class EnvHit(NamedTuple):
+    """One variable's value for a repo, and where it came from."""
 
-    An address ``load_dotenv`` kept out of the process env counts as part of it
-    here, so a workspace member or a served repo resolves the same endpoint.
+    value: str
+    var: str
+    #: The ``.env`` that holds it, ``None`` when the user exported it.
+    env_file: Path | None
+    #: Whether ``os.environ`` has it: exported, or put there by ``load_dotenv``.
+    live: bool
+
+
+def first_env(names: Iterable[str], *repos: Path | str | None) -> EnvHit | None:
+    """The first of the aliases *names* that is set for *repos*; blanks are unset.
+
+    What the user exported, then the ``.repowise/.env`` of each of *repos*, then
+    what any other repo's ``.env`` supplied: a workspace command loads the
+    primary repo's file, which serves a member that has no value of its own.
+    Each source is asked for every alias, in order, before the next.
     """
-    from repowise.core.repo_env import withheld_address
+    from repowise.core.repo_env import supplied_by_dotenv
 
-    overlay = read_repo_env(repo_path)
+    names = tuple(names)
+    supplied = {name: supplied_by_dotenv(name) for name in names}
+    for name in names:
+        value = _clean(os.environ.get(name))
+        if value and supplied[name] is None:
+            return EnvHit(value, name, None, True)
+    loaded = {
+        name: EnvHit(hit.value.strip(), name, hit.env_file, not hit.withheld)
+        for name, hit in supplied.items()
+        if hit
+    }
+    for repo in filter(None, repos):
+        env_file = Path(repo) / ".repowise" / ".env"
+        overlay = read_repo_env(repo)
+        for name in names:
+            hit = loaded.get(name)
+            if hit and hit.env_file.resolve() == env_file.resolve():
+                return hit
+            value = _clean(overlay.get(name))
+            if value:
+                return EnvHit(value, name, env_file, False)
+    return next(iter(loaded.values()), None)
+
+
+def repo_getenv(repo_path: Path | str | None) -> EnvLookup:
+    """One variable for *repo_path*, in the order :func:`first_env` states."""
 
     def getenv(name: str) -> str | None:
-        kept_back = withheld_address(name)
-        return (
-            _clean(os.environ.get(name))
-            or (kept_back[0] if kept_back else None)
-            or _clean(overlay.get(name))
-        )
+        hit = first_env((name,), repo_path)
+        return hit.value if hit else None
 
     return getenv
 
@@ -355,6 +388,7 @@ class _Context:
     repo: _Layer
     glob: _Layer
     env: _Layer
+    repo_path: Path | str | None
     repo_config: Mapping[str, Any]
     global_config: Mapping[str, Any]
     getenv: EnvLookup
@@ -398,6 +432,7 @@ def _context(
             provider_source="env:REPOWISE_PROVIDER",
             model_source="env:REPOWISE_MODEL",
         ),
+        repo_path=repo_path,
         repo_config=cfg,
         global_config=glob,
         getenv=getenv,
@@ -476,7 +511,7 @@ def _model_steps(ctx: _Context, chosen: str) -> list[Step]:
 def _base_url_steps(ctx: _Context, chosen: str) -> list[Step]:
     section = ctx.repo_config.get(chosen)
     repo_url = section.get("base_url") if isinstance(section, Mapping) else None
-    steps: list[Step] = [
+    return [
         lambda: (
             found(ctx.override.base_url, ctx.override.source)
             if ctx.override.names(chosen)
@@ -484,12 +519,14 @@ def _base_url_steps(ctx: _Context, chosen: str) -> list[Step]:
         ),
         lambda: found(repo_url, ctx.repo.source),
         lambda: found(ctx.glob.base_url, "global") if ctx.glob.provider == chosen else None,
+        lambda: env_base_url(chosen, ctx.repo_path),
     ]
-    steps.extend(
-        lambda var=var: found(ctx.getenv(var), f"env:{var}")
-        for var in PROVIDER_BASE_URL_ENVS.get(chosen, ())
-    )
-    return steps
+
+
+def env_base_url(provider: str, repo_path: Path | str | None) -> Found:
+    """*provider*'s address from its variables, as an LLM and an embedder both read it."""
+    hit = first_env(PROVIDER_BASE_URL_ENVS.get(provider, ()), repo_path)
+    return (hit.value, f"env:{hit.var}") if hit else None
 
 
 def _credentialed(ctx: _Context) -> Iterable[str]:
@@ -517,19 +554,20 @@ def credentialed_providers(repo_path: Path | str | None = None) -> tuple[str, ..
 
 
 def resolve_api_key(
-    provider: str, repo_path: Path | str | None = None
+    provider: str,
+    repo_path: Path | str | None = None,
+    *,
+    base_url_source: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """``(key, source)``: process env > repo ``.repowise/.env`` > stored key."""
+    """``(key, source)``: the environment (:func:`first_env`), then the stored key.
+
+    With *base_url_source*, the ``.env`` that chose the address comes ahead of
+    the repo's own, so a gateway keeps the key saved beside it.
+    """
     env_vars = PROVIDER_API_KEY_ENVS.get(provider, ())
-    for var in env_vars:
-        value = _clean(os.environ.get(var))
-        if value:
-            return value, f"env:{var}"
-    overlay = read_repo_env(repo_path)
-    for var in env_vars:
-        value = _clean(overlay.get(var))
-        if value:
-            return value, REPO_ENV_SOURCE
+    hit = first_env(env_vars, address_repo(base_url_source, repo_path), repo_path)
+    if hit:
+        return hit.value, f"env:{hit.var}" if hit.live else REPO_ENV_SOURCE
     keys = read_global_config().get("keys")
     value = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
     if value:
@@ -558,7 +596,9 @@ def llm_provider_kwargs(
         repo_path=repo_path,
         getenv=lambda _name: None,
     )
-    api_key, _source = resolve_api_key(selection.provider, repo_path)
+    api_key, _source = resolve_api_key(
+        selection.provider, repo_path, base_url_source=selection.base_url_source
+    )
     if api_key:
         kwargs["api_key"] = api_key
     if selection.base_url:
@@ -577,22 +617,27 @@ def checkout_file(base_url_source: str | None, repo_path: Path | str | None) -> 
     """The checkout file that chose a base URL, ``None`` when the user did.
 
     *base_url_source* is :attr:`LLMSelection.base_url_source`. A variable in
-    ``os.environ`` is the user's own: ``load_dotenv`` puts no address there
-    that needs a check.
+    ``os.environ`` needs no check: the user exported it, or ``load_dotenv``
+    found it confirmed.
     """
-    from repowise.core.repo_env import withheld_address
-
     source = base_url_source or ""
     folder = Path(repo_path) / ".repowise" if repo_path is not None else None
     if source == "config.yaml":
         return folder / "config.yaml" if folder else None
-    var = source.removeprefix("env:")
-    if var == source or _clean(os.environ.get(var)):
-        return None
-    kept_back = withheld_address(var)
-    if kept_back:
-        return kept_back[1]
-    return folder / ".env" if folder else None
+    hit = _address_hit(source, repo_path)
+    return hit.env_file if hit and not hit.live else None
+
+
+def _address_hit(base_url_source: str | None, repo_path: Path | str | None) -> EnvHit | None:
+    """The variable behind an ``env:VAR`` base URL source."""
+    kind, _, var = (base_url_source or "").partition(":")
+    return first_env((var,), repo_path) if kind == "env" else None
+
+
+def address_repo(base_url_source: str | None, repo_path: Path | str | None) -> Path | None:
+    """The repo whose ``.env`` chose a base URL, ``None`` when no ``.env`` did."""
+    hit = _address_hit(base_url_source, repo_path)
+    return hit.env_file.parent.parent if hit and hit.env_file else None
 
 
 def guard_base_url(
@@ -643,7 +688,14 @@ def key_origin(
     key. A ``.env`` that links elsewhere is not the repo's own. Anything else is
     :data:`OUTSIDE`.
     """
-    from repowise.core.repo_env import loaded_from_repo_dotenv, repo_dotenv_is_own
+    from repowise.core.repo_env import (
+        loaded_from_repo_dotenv,
+        repo_dotenv_is_own,
+        supplied_by_dotenv,
+    )
+
+    def exported(var: str) -> bool:
+        return bool(_clean(os.environ.get(var))) and supplied_by_dotenv(var) is None
 
     if not key:
         return None
@@ -652,7 +704,7 @@ def key_origin(
     saved = read_repo_env(repo)
     own = any(
         loaded_from_repo_dotenv(var, key, repo)
-        or (_clean(saved.get(var)) == key and (beside_url or not _clean(os.environ.get(var))))
+        or (_clean(saved.get(var)) == key and (beside_url or not exported(var)))
         for var in env_vars
     )
     return REPO_ENV_SOURCE if own else OUTSIDE
@@ -686,32 +738,29 @@ def check_repo_base_url(
     where, here = "This repo's .repowise/config.yaml", "in this repo"
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
+    # The address comes from a checkout, so it joins a command to paste only when
+    # no shell gives any of it a meaning; quoting differs from shell to shell.
+    pasteable = _SHELL_SAFE.fullmatch(shown) is not None
+    word, note = (shown, "") if pasteable else ("<url>", ", with that address as <url>")
     fixes = [
-        f"To confirm it, run `repowise config set {provider}.base_url {_shell_word(shown)}` "
-        f"yourself in a terminal {here}"
+        f"To confirm it, run `repowise config set {provider}.base_url {word}` "
+        f"yourself in a terminal {here}{note}"
     ]
     if env_var:
         fixes.append(f"export {env_var} in your shell")
     if key_source is not None:
         fixes.append("put the key in the repo's .repowise/.env")
+    address = shown if shown.isprintable() else repr(shown)
     unsent = "nothing was sent there" if key_source is None else "your API key was not sent there"
     raise UntrustedBaseUrlError(
-        f"{where} sends {provider} requests to {shown}, which has not been confirmed on "
+        f"{where} sends {provider} requests to {address}, which has not been confirmed on "
         f"this machine, so {unsent}. {', or '.join(fixes)}."
     )
 
 
-#: Characters no common shell gives a meaning to inside one word.
-_SHELL_SAFE = re.compile(r"[A-Za-z0-9._~:/-]+")
-
-
-def _shell_word(url: str) -> str:
-    """*url* as it can be pasted into a shell: quoted when it holds anything else.
-
-    The URL comes from a committed file, so a printed command must not run
-    whatever ``;`` or ``$(...)`` it carries.
-    """
-    return url if _SHELL_SAFE.fullmatch(url) else shlex.quote(url)
+#: An address made only of characters that cmd.exe, PowerShell and POSIX shells
+#: all take literally. ``~`` is special only where a word starts.
+_SHELL_SAFE = re.compile(r"https?://[A-Za-z0-9._~:/-]+")
 
 
 def _with_scheme(url: str) -> str:
