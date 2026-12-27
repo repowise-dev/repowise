@@ -23,7 +23,7 @@ parsed files) and the route table (over the stored index) share one walk.
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
@@ -235,26 +235,41 @@ class Binding:
         return self.line <= line and self.scope[0] <= line <= self.scope[1]
 
 
-#: ``(first line, last line, {name: [each binding]})`` of one top-level function.
+#: ``(first line, last line, {name: [each binding]})`` of one outermost function.
 FunctionBindings = tuple[int, int, dict[str, list[Binding]]]
 
 
 def function_bindings(text: str | bytes) -> tuple[FunctionBindings, ...]:
-    """Every name each top-level function of *text* binds, with each binding's spec.
+    """The bindings of each outermost function, including nested literals.
 
-    Parameters, results and receivers (of the function and of any function
-    literal in it), ``:=``, ``var``, ``const``, ``range``, ``select`` and
-    type-switch bindings all count, in any block: a name bound anywhere in a
-    body is treated as maybe the one a selector in it names.
+    Each binding carries its scope, so a local type, a type parameter or a
+    variable hides a package name only where that binding is visible.
     """
     root = _source_tree(text)
     if root is None:
         return ()
     return tuple(
         (n.start_point[0] + 1, n.end_point[0] + 1, _bindings_in(n))
-        for n in root.children
-        if n.type in ("function_declaration", "method_declaration")
+        for n in _outer_functions(root)
     )
+
+
+def _outer_functions(root: Node) -> Iterator[Node]:
+    """Named functions and the outermost literals in package variable initializers."""
+    for node in root.named_children:
+        if node.type in ("function_declaration", "method_declaration"):
+            yield node
+            continue
+        # Skip large data initializers that cannot contain a function.
+        if node.type != "var_declaration" or b"func" not in (node.text or b""):
+            continue
+        stack = [node]
+        while stack:
+            part = stack.pop()
+            if part.type == "func_literal":
+                yield part  # _bindings_in handles any literals nested in it.
+            else:
+                stack.extend(reversed(part.named_children))
 
 
 def _type_parameters(function: Node) -> set[str]:
@@ -271,7 +286,7 @@ def _type_parameters(function: Node) -> set[str]:
         if node is None:
             continue
         if node.type == "type_arguments":
-            found.update(_text(node).strip("[]").replace(" ", "").split(","))
+            found.update(_text(arg) for arg in node.named_children if arg.type != "comment")
         stack.extend(node.named_children)
     return found
 
@@ -295,6 +310,11 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
             Binding(spec, node.start_point[0] + 1, span, declared, byte_span)
         )
 
+    # Function and receiver type parameters are in scope after the function name.
+    if parameters and (name_node := function.child_by_field_name("name")) is not None:
+        for name in parameters:
+            add(name, None, name_node)
+
     stack = [function]
     while stack:
         node = stack.pop()
@@ -305,6 +325,10 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
         if kind in ("var_spec", "short_var_declaration"):
             for i, (name, spec) in enumerate(var_spec_values(node)):
                 add(name, spec, node, _called(node) if spec is None and i == 0 else None)
+        elif kind in ("type_spec", "type_alias"):
+            # A local type starts at its name, so T(x) is a conversion.
+            for name_node in node.children_by_field_name("name"):
+                add(_text(name_node), None, name_node)
         elif kind in ("parameter_declaration", "variadic_parameter_declaration", "const_spec"):
             type_node = node.child_by_field_name("type")
             written = (
@@ -587,8 +611,13 @@ class GoSelectorTypes(Generic[T]):
 
     def is_local(self, path: str, line: int, name: str, *, byte: int = 0) -> bool:
         """Whether a binding of *name* in the function holding *line* is visible there."""
-        bindings = (self._function_at(path, line) or {}).get(name, ())
-        return any(b.reaches(line, byte) for b in bindings)
+        # Two sibling literals can share a line. Only a binding whose byte
+        # range contains this call can shadow it.
+        return any(
+            binding.reaches(line, byte)
+            for bindings in self._functions_at(path, line)
+            for binding in bindings.get(name, ())
+        )
 
     def _local(self, path: str, line: int, name: str) -> VarSpec | None:
         """The spec of the one binding of *name* visible on *line*, or None."""
@@ -597,6 +626,9 @@ class GoSelectorTypes(Generic[T]):
         return visible[0].spec if len(visible) == 1 else None
 
     def _function_at(self, path: str, line: int) -> dict[str, list[Binding]] | None:
+        return next(self._functions_at(path, line), None)
+
+    def _functions_at(self, path: str, line: int) -> Iterator[dict[str, list[Binding]]]:
         functions = self._functions.get(path)
         if functions is None:
             if len(self._functions) >= _MAX_BINDING_FILES:
@@ -604,9 +636,10 @@ class GoSelectorTypes(Generic[T]):
             functions = function_bindings(self._read(path))
             self._functions[path] = functions
         for first, last, bindings in functions:
-            if first <= line <= last:
-                return bindings
-        return None
+            if first > line:
+                break
+            if line <= last:
+                yield bindings
 
     def chain_type(self, path: str, chain: Sequence[str], budget: int = _MAX_HOPS) -> GoType | None:
         """The type ``a.b.c`` written in *path* holds, with ``a`` a package variable

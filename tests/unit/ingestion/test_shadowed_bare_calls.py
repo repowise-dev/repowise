@@ -70,12 +70,65 @@ class TestGo:
             "func run() { add := func(int) {}; add(3) }",
             "func run() { var add = func(int) {}; add(3) }",
             "func run(add func(int)) { add(3) }",
+            "var run = func(add func(int)) { add(3) }",
             "func run() (add func(int)) { add = func(int) {}; add(3); return }",
         ],
     )
     def test_local_hides_a_package_function(self, tmp_path: Path, caller: str) -> None:
         files = {"api.go": "package p\n" + caller, "util.go": "package p\nfunc add(int) {}\n"}
         assert _callees(tmp_path, files, "go", "run") == set()
+
+    @pytest.mark.parametrize(
+        ("declaration", "caller"),
+        [
+            ("func run() { type add int; _ = add(3) }", "run"),
+            ("func run() { type add = int; _ = add(3) }", "run"),
+            ("func run[add ~int]() { _ = add(3) }", "run"),
+            (
+                "type Box[T ~int] struct{}\nfunc (b Box[/* local */ add]) run() { _ = add(3) }",
+                "Box::run",
+            ),
+        ],
+    )
+    def test_type_conversion_is_not_a_package_call(
+        self, tmp_path: Path, declaration: str, caller: str
+    ) -> None:
+        files = {
+            "api.go": "package p\n" + declaration + "\n",
+            "util.go": "package p\nfunc add(i int) int { return i }\n",
+        }
+        assert _callees(tmp_path, files, "go", caller) == set()
+
+    def test_local_type_stops_at_the_end_of_its_block(self, tmp_path: Path) -> None:
+        files = {
+            "api.go": (
+                "package p\nfunc run() {\n"
+                "    { type add int; _ = add(3) }\n"
+                "    add(4)\n}\n"
+            ),
+            "util.go": "package p\nfunc add(i int) int { return i }\n",
+        }
+        parsed = _parse_all(tmp_path, files, "go")
+        resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+        hits = resolver.resolve_file("api.go", parsed["api.go"].calls)
+        assert [(h.line, h.callee_id) for h in hits] == [(4, "util.go::add")]
+
+    def test_sibling_literals_in_a_package_initializer_have_separate_scopes(
+        self, tmp_path: Path
+    ) -> None:
+        files = {
+            "api.go": (
+                "package p\nvar runs = []func(func(int)){\n"
+                "    func(f func(int)) { add(1) }, func(add func(int)) { add(2) },\n"
+                "    func(add func(int)) { add(3) }, func(f func(int)) { add(4) },\n"
+                "}\n"
+            ),
+            "util.go": "package p\nfunc add(int) {}\n",
+        }
+        parsed = _parse_all(tmp_path, files, "go")
+        resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+        hits = resolver.resolve_file("api.go", parsed["api.go"].calls)
+        assert [(h.line, h.callee_id) for h in hits] == [(3, "util.go::add"), (4, "util.go::add")]
 
     @pytest.mark.parametrize("path", ["calc/c.go", "helpers.go"])
     @pytest.mark.parametrize("local", ["", "add := func(int) {}; "])
