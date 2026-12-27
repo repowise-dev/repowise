@@ -3,10 +3,10 @@
 Every language dialect was the same loop over a provider regex and a consumer
 regex, differing only in the pattern, the display wording and the origin.
 The real per-language facts are declared instead of coded: C# has two
-provider shapes, TypeScript has no consumer shape and one shape that names a
-method, and a shape other libraries share (a bare ``new XxxClient(...)``, an
-``addService(...)``, a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the
-file must carry before that shape means anything.
+provider shapes, TypeScript has one shape that names a method, and a shape
+other libraries share (a bare ``new XxxClient(...)``, an ``addService(...)``,
+a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the file must carry
+before that shape means anything.
 
 ``.proto`` is not here — it is an IDL with a real grammar, not a stub shape.
 """
@@ -58,6 +58,13 @@ _GO_GRPC_GATE = re.compile(
 #: The client class gRPC-dotnet generates, nested in its service's class:
 #: `Basket.BasketClient`, namespace-qualified or not. Group 1 is the service.
 _CSHARP_CLIENT_TYPE = r"(?:global::)?(?:[\w.]+\.)?(\w+)\.\1Client"
+#: A JS or TS file that names grpc-js or the legacy `grpc` package in a string.
+_JS_GRPC_GATE = re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")
+#: The same package in an import or require, for a shape weaker than `addService`.
+_JS_GRPC_IMPORT_GATE = re.compile(
+    r"""(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*['"](?:@grpc/grpc-js|grpc)['"]"""
+)
+
 
 @dataclass(frozen=True)
 class _Rule:
@@ -146,9 +153,18 @@ LANGUAGES: tuple[_Language, ...] = (
             _Rule("provider",
                   re.compile(r"\.addService\s*\(\s*(?:[\w$]+\.)*?([A-Z]\w*)\.service\b"),
                   "js:addService({service}.service)", "js_add_service", _ROUTE_REGISTRATION,
-                  gate=re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")),
+                  gate=_JS_GRPC_GATE),
+            # new UserServiceClient(addr, creds), new pb.UserServiceClient(...): a
+            # grpc-js stub. Any class may be named so, hence the import gate; mocks
+            # (`MockXClient`, `FakeXClient`) and `HttpClient` are named out, not by a
+            # prefix that would also drop `TestRunnerService` or `HttpGatewayService`.
+            _Rule("consumer",
+                  re.compile(r"\bnew\s+(?:[\w$]+\.)*(?!(?:Mock|Fake)[A-Z]|Https?Client\b)"
+                             r"(\w+)Client\s*\("),
+                  "js:new {service}Client", "js_client", _NAME_HEURISTIC,
+                  gate=_JS_GRPC_IMPORT_GATE),
         ),
-        requires=("@GrpcMethod", "addService"),
+        requires=("@GrpcMethod", "addService", "Client"),
     ),
     _Language(
         name="csharp",

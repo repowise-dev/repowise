@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar
@@ -66,6 +66,7 @@ class ModelUse:
     #: The class method the chain starts with, and whether the library has it.
     first: str | None = None
     known: bool = True
+    joined: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ class ModelGrammar:
     #: ``comments`` is a comment.
     literals: re.Pattern[str]
     comments: tuple[str, ...]
+    joins: Mapping[str, re.Pattern[str]] = field(default_factory=dict)
 
 
 def blanked(text: str, grammar: ModelGrammar, *, strings: bool = True) -> str:
@@ -143,6 +145,13 @@ class Chain:
     known: bool = True
     #: It went on to another table.
     left: bool = False
+    joins: tuple[tuple[str, int], ...] = ()
+
+    def joined(self, text: str, grammar: ModelGrammar) -> Iterator[tuple[str, int]]:
+        """Each table it joins by name, and where. *text* is the file with its strings."""
+        for name, at in self.joins:
+            if m := grammar.joins[name].match(text, at):
+                yield m.group("table"), at
 
 
 def read_chain(
@@ -150,13 +159,18 @@ def read_chain(
 ) -> Chain:
     """The chain at *pos* on a value that holds *held*, or on the class itself (``None``)."""
     verbs: list[str] = []
+    joins: list[tuple[str, int]] = []
     first, known = None, True
     while held is not Held.OTHER and (link := grammar.link.match(text, pos)):
         name = link.group("name")
         if name in grammar.leaves and text.startswith("(", link.end()):
-            return Chain(tuple(verbs), Held.OTHER, link.end(), first, known, left=True)
+            return Chain(
+                tuple(verbs), Held.OTHER, link.end(), first, known, left=True, joins=tuple(joins)
+            )
         if held is None:
             first, known, held = name, _known(name, grammar), Held.QUERY
+        if held is Held.QUERY and name in grammar.joins:
+            joins.append((name, link.end()))
         if known or name != first:
             if held is Held.EITHER and name in grammar.stores:
                 verbs.append("insert")
@@ -164,7 +178,7 @@ def read_chain(
             if verb:
                 verbs.append(verb)
         pos = after_arguments(text, link.end(), closes)
-    return Chain(tuple(verbs), held or Held.OTHER, pos, first, known)
+    return Chain(tuple(verbs), held or Held.OTHER, pos, first, known, joins=tuple(joins))
 
 
 def after_arguments(text: str, pos: int, closes: Mapping[int, int]) -> int:
@@ -235,6 +249,7 @@ class Uses:
 
     #: The file with its comments and strings blanked.
     code: str
+    text: str
     grammar: ModelGrammar
     variables: dict[str, Variable] = field(default_factory=dict)
     closes: dict[int, int] = field(init=False)
@@ -269,7 +284,7 @@ class Uses:
         return value, chain.end
 
     def _record(self, value: Variable, chain: Chain, at: int) -> None:
-        line = bisect_left(self._lines, at) + 1
+        line = self._line(at)
         uses = [
             ModelUse(value.models, verb, at, line, value.first, value.known)
             for verb in chain.verbs or ("select",)
@@ -279,6 +294,13 @@ class Uses:
         elif chain.held is Held.QUERY and value.pending is None:
             value.pending = len(self._found)
             self._found.append(uses[0])
+        self._found.extend(
+            ModelUse(value.models, "join", at, self._line(at), value.first, value.known, table)
+            for table, at in chain.joined(self.text, self.grammar)
+        )
+
+    def _line(self, at: int) -> int:
+        return bisect_left(self._lines, at) + 1
 
 
 @dataclass
@@ -457,7 +479,8 @@ class ModelPass:
         model = next((m for m in use.models if m in tables), None)
         if model is None or not self._is_query(model, use):
             return None
-        return tables[model]
+        table = tables[model]
+        return use.joined if table and use.joined else table
 
     def _is_query(self, model: str, use: ModelUse) -> bool:
         """Whether the class method *use* starts with gives a query, not a value of its own."""

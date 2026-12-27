@@ -49,7 +49,8 @@ LANGUAGE_SUFFIXES: dict[str, tuple[str, ...]] = {
 TEST_CODE_SUFFIXES = frozenset(
     {".py", ".go", ".java", ".kt", ".kts", ".scala", ".groovy", ".rb", ".cs", ".fs"}
     | set(JS_SUFFIXES)
-    | {".rs", ".php", ".swift", ".ex", ".exs", ".dart", ".c", ".cc", ".cpp", ".cls"}
+    | {".rs", ".php", ".swift", ".ex", ".exs", ".dart", ".cls"}
+    | {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
     | {".t", ".pl", ".pm", ".test", ".tcl"}
 )
 
