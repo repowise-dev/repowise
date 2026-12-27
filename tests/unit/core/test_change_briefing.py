@@ -825,18 +825,22 @@ def test_what_might_break_is_counted_by_component_over_every_row():
         {"ui": {"title": "UI kit", "root": "ui"}},
         {},
         Coverage(1, 0, 0),
+        interface=Interface(rows),
+    )
+    built = br.build_briefing(br.Window("7d", when, anchor=when), facts, [], "plain")
+    assert len(built["might_break"]) == br.FACT_ROWS and built["might_break_total"] == 33
     assert Counter(r["component"] for r in built["might_break"]) == {
         "ui": 17,
         "(outside components)": 2,
         "web": 1,
     }
-        interface=Interface(rows),
-    )
-    built = br.build_briefing(br.Window("7d", when, anchor=when), facts, [], "plain")
-    assert len(built["might_break"]) == br.FACT_ROWS and built["might_break_total"] == 33
     assert built["might_break_groups"] == [
         {"component": "ui", "title": "UI kit", "count": 30},
         {"component": "(outside components)", "title": None, "count": 2},
+        {"component": "web", "title": None, "count": 1},
+    ]
+
+
 def _break(component: str, change_id: str, n: int, certainty: str = "measured") -> list[dict]:
     return [
         {
@@ -877,10 +881,6 @@ def test_rows_that_all_fit_are_all_listed_in_their_order():
 def test_measured_rows_take_a_components_places_first():
     rows = [*_break("api", "pr-1", 3), *_break("api", "pr-2", 30, "uncertain")]
     assert br.listed_breaks(rows, 4) == rows[:4]
-
-
-        {"component": "web", "title": None, "count": 1},
-    ]
 
 
 def test_the_briefing_carries_its_stories_with_every_change_counted():
