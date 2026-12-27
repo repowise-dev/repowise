@@ -736,6 +736,22 @@ def test_html_is_self_contained_and_escaped():
     assert "@media print" in page
 
 
+def test_html_supports_dark_color_scheme():
+    from repowise.core.report.render import render_html
+
+    page = render_html(_doc())
+    assert "color-scheme: light dark" in page
+    assert "@media (prefers-color-scheme: dark)" in page
+    assert "background: var(--bg)" in page
+    assert "background: #fff" not in page
+    dark = page.split("@media (prefers-color-scheme: dark)", 1)[1]
+    for var in (
+        "--bg:", "--ink:", "--muted:", "--line:", "--band:",
+        "--measured:", "--inferred:", "--declared:", "--unresolved:", "--gated:",
+    ):
+        assert var in dark
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------

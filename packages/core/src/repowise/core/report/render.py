@@ -107,11 +107,16 @@ def render_markdown(document: dict[str, Any]) -> str:
 
 
 _CSS = """
-:root { color-scheme: light; --ink: #1d232a; --muted: #5b6672; --line: #d7dde3;
+:root { color-scheme: light dark; --bg: #fff; --ink: #1d232a; --muted: #5b6672; --line: #d7dde3;
   --band: #f3f5f7; --measured: #1f6f43; --inferred: #6a4d00; --declared: #23527c;
   --unresolved: #6b6b6b; --gated: #8a2f2f; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e0e0f; --ink: #f2f2f3; --muted: #b4b4b9; --line: rgba(255, 255, 255, 0.07);
+    --band: #141416; --measured: #5cc98b; --inferred: #e8b339; --declared: #7cb3e0;
+    --unresolved: #87878d; --gated: #e06a5a; }
+}
 body { margin: 0 auto; max-width: 64rem; padding: 2rem 1rem; color: var(--ink);
-  background: #fff; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  background: var(--bg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
 h2 { font-size: 1.15rem; margin: 2rem 0 .25rem; border-bottom: 1px solid var(--line); }
 p.muted, .method { color: var(--muted); }
