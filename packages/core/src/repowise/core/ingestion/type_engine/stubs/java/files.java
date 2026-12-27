@@ -24,14 +24,18 @@ public interface Path extends Comparable<Path>, Iterable<Path> {
 public final class Paths { public static Path get(String first, String... more); }
 public interface CopyOption {}
 public interface OpenOption {}
+public enum LinkOption implements OpenOption, CopyOption { NOFOLLOW_LINKS }
+public enum FileVisitOption { FOLLOW_LINKS }
 public final class Files {
-  public static boolean exists(Path p);
-  public static boolean isDirectory(Path p);
+  public static boolean exists(Path p, LinkOption... how);
+  public static boolean isDirectory(Path p, LinkOption... how);
+  public static boolean isRegularFile(Path p, LinkOption... how);
   public static InputStream newInputStream(Path p, OpenOption... how);
   public static OutputStream newOutputStream(Path p, OpenOption... how);
   public static byte[] readAllBytes(Path p);
   public static String readString(Path p);
-  public static Stream<Path> walk(Path p);
+  public static Stream<Path> walk(Path p, FileVisitOption... how);
+  public static Stream<Path> walk(Path p, int depth, FileVisitOption... how);
   public static Stream<Path> list(Path p);
   public static Stream<String> lines(Path p);
   public static Path createDirectories(Path p);

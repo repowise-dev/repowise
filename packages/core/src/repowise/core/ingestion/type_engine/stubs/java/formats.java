@@ -8,5 +8,5 @@ public class SimpleDateFormat extends DateFormat {}
 public abstract class NumberFormat extends Format { public static NumberFormat getInstance(); public final String format(double v); public final String format(long v); }
 public class DecimalFormat extends NumberFormat {}
 public class MessageFormat extends Format { public static String format(String p, Object... args); }
-public class ParsePosition { public ParsePosition(int at); public int getIndex(); }
+public class ParsePosition { public ParsePosition(int at) {} public int getIndex(); }
 public class ParseException extends Exception {}

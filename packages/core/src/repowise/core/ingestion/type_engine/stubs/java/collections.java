@@ -76,36 +76,36 @@ public abstract class AbstractSet<E> extends AbstractCollection<E> implements Se
 public abstract class AbstractQueue<E> extends AbstractCollection<E> implements Queue<E> {}
 public interface RandomAccess {}
 public class ArrayList<E> extends AbstractList<E> implements RandomAccess, Cloneable, Serializable {
-  public ArrayList();
-  public ArrayList(int size);
-  public ArrayList(Collection<? extends E> all);
+  public ArrayList() {}
+  public ArrayList(int size) {}
+  public ArrayList(Collection<? extends E> all) {}
 }
 public class LinkedList<E> extends AbstractSequentialList<E> implements Deque<E>, Cloneable, Serializable {
-  public LinkedList();
-  public LinkedList(Collection<? extends E> all);
+  public LinkedList() {}
+  public LinkedList(Collection<? extends E> all) {}
 }
 public class Vector<E> extends AbstractList<E> implements RandomAccess, Cloneable, Serializable {}
 public class Stack<E> extends Vector<E> { public E push(E e); public E pop(); public E peek(); public boolean empty(); }
 public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cloneable, Serializable {
-  public ArrayDeque();
-  public ArrayDeque(int size);
-  public ArrayDeque(Collection<? extends E> all);
+  public ArrayDeque() {}
+  public ArrayDeque(int size) {}
+  public ArrayDeque(Collection<? extends E> all) {}
 }
 public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {}
 public class HashSet<E> extends AbstractSet<E> implements Cloneable, Serializable {
-  public HashSet();
-  public HashSet(int size);
-  public HashSet(Collection<? extends E> all);
+  public HashSet() {}
+  public HashSet(int size) {}
+  public HashSet(Collection<? extends E> all) {}
 }
 public class LinkedHashSet<E> extends HashSet<E> {
-  public LinkedHashSet();
-  public LinkedHashSet(int size);
-  public LinkedHashSet(Collection<? extends E> all);
+  public LinkedHashSet() {}
+  public LinkedHashSet(int size) {}
+  public LinkedHashSet(Collection<? extends E> all) {}
 }
 public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Cloneable, Serializable {
-  public TreeSet();
-  public TreeSet(Collection<? extends E> all);
-  public TreeSet(Comparator<? super E> by);
+  public TreeSet() {}
+  public TreeSet(Collection<? extends E> all) {}
+  public TreeSet(Comparator<? super E> by) {}
 }
 public abstract class EnumSet<E extends Enum<E>> extends AbstractSet<E> implements Cloneable, Serializable {
   public static <E extends Enum<E>> EnumSet<E> noneOf(Class<E> c);
@@ -166,20 +166,20 @@ public abstract class AbstractMap<K, V> implements Map<K, V> {
   public static class SimpleImmutableEntry<K, V> implements Map.Entry<K, V>, Serializable {}
 }
 public class HashMap<K, V> extends AbstractMap<K, V> implements Cloneable, Serializable {
-  public HashMap();
-  public HashMap(int size);
-  public HashMap(Map<? extends K, ? extends V> m);
+  public HashMap() {}
+  public HashMap(int size) {}
+  public HashMap(Map<? extends K, ? extends V> m) {}
 }
 public class LinkedHashMap<K, V> extends HashMap<K, V> {
-  public LinkedHashMap();
-  public LinkedHashMap(int size);
-  public LinkedHashMap(int size, float load, boolean byUse);
-  public LinkedHashMap(Map<? extends K, ? extends V> m);
+  public LinkedHashMap() {}
+  public LinkedHashMap(int size) {}
+  public LinkedHashMap(int size, float load, boolean byUse) {}
+  public LinkedHashMap(Map<? extends K, ? extends V> m) {}
 }
 public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, V>, Cloneable, Serializable {
-  public TreeMap();
-  public TreeMap(Comparator<? super K> by);
-  public TreeMap(Map<? extends K, ? extends V> m);
+  public TreeMap() {}
+  public TreeMap(Comparator<? super K> by) {}
+  public TreeMap(Map<? extends K, ? extends V> m) {}
 }
 public class EnumMap<K extends Enum<K>, V> extends AbstractMap<K, V> implements Cloneable, Serializable {}
 public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Cloneable, Serializable {}

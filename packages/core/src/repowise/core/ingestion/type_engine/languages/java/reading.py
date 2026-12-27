@@ -21,7 +21,7 @@ from ...values import Deferred, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker, _Function
 from .choosing import Candidate, Chooser, Shape
 from .known import BOOLEAN, BOX, CLASS, OBJECT, STRING, UNBOX, VOID, WIDER, boxed, library
-from .names import nested, outermost, resource
+from .names import nested, outermost, resource, view_binding
 
 if TYPE_CHECKING:
     from .frontend import Java
@@ -282,6 +282,7 @@ class JavaReader(Walker):
         return _wider(t, _INT) if t in WIDER else None
 
     def _read_update(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        self.read(expr[2], env)
         return self.value(expr[1], env)
 
     def _read_array(self, expr: Any, env: Env, wanted: Type) -> Value:
@@ -353,10 +354,24 @@ class JavaReader(Walker):
         if on:
             receiver = self.read(on[0], env)
             receiver = self._written_body(on[0], name, env) or receiver
-            hits, answer, known = self._on(receiver, name, len(written), env)
-        else:
-            hits, answer = self._bare(name, env)
-            known = None
+            return self._link(receiver, (name, targs, site, written), env)
+        return self._called(self._bare(name, len(written), env), (name, targs, site, written), env)
+
+    def _read_chain(self, expr: Any, env: Env, _wanted: Type) -> Value:
+        value = self.read(expr[1], env)
+        for link in expr[2]:
+            self.spend(1)
+            value = self._finish(self._link(value, link, env), None)
+        return value
+
+    def _link(self, receiver: Value, link: Any, env: Env) -> Selected:
+        return self._called(self._on(receiver, link[0], len(link[3]), env), link, env)
+
+    def _called(
+        self, found: tuple[Sequence[Hit], Answer, Type], link: Any, env: Env
+    ) -> Selected:
+        hits, answer, known = found
+        _, targs, site, written = link
         args = [self.argument(value, env) for _, _, value in written]
         given = self._targs(targs, env)
         return self._chosen(hits, args, given, site, answer, known)
@@ -405,7 +420,7 @@ class JavaReader(Walker):
         if t is None:
             return (), OUTSIDE if universal else Answer(unknown="receiver"), gives
         if t[0] == "x" or t in BOX:
-            return (), OUTSIDE, gives
+            return (), OUTSIDE, gives or view_binding(t, name)
         if t[0] == "a":
             return (), OUTSIDE, t if name == "clone" else gives
         hits, unseen = self._methods(t, name, env)
@@ -443,14 +458,16 @@ class JavaReader(Walker):
         # What an annotation processor adds says nothing of who may call it.
         return "protected" in mods or "made" in mods or owner.space == at.space
 
-    def _bare(self, name: str, env: Env) -> tuple[Sequence[Hit], Answer]:
+    def _bare(
+        self, name: str, count: int, env: Env
+    ) -> tuple[Sequence[Hit], Answer, Type]:
         """The methods a plain ``name(..)`` can mean: those of the innermost type around
         that has any, then those a static import gives."""
         owner, unread = env.at.owner, False
         while owner is not None:
             hits, unseen = self._methods(self.index.instance(owner), name, env)
             if hits:
-                return hits, OUTSIDE if unseen else Answer(unknown="overload")
+                return hits, OUTSIDE if unseen else Answer(unknown="overload"), None
             unread = unread or unseen
             owner = owner.outer
         held, outside = self.lang.names.static_members(name, env.at, self.index)
@@ -460,8 +477,13 @@ class JavaReader(Walker):
             for h in self.index.members(t, name).hits
             if h.member.is_function and h.member.static is not False
         ]
+        gives = None
+        if not hits and env.at.owner is not None and self.lang.is_universal(name, count):
+            gives = _GIVEN.get(name)
+            if name == "getClass":
+                gives = ("c", CLASS, (self.index.instance(env.at.owner),))
         outside = outside or unread or self.lang.is_universal(name)
-        return hits, OUTSIDE if outside else Answer(unknown="name")
+        return hits, OUTSIDE if outside else Answer(unknown="name"), gives
 
     # -- Arguments -----------------------------------------------------------
 
@@ -490,6 +512,11 @@ class JavaReader(Walker):
         if call.made is not None or call.known is not None:
             return call.made is not None
         return any(self._owners(call, c) for c in call.candidates)
+
+    def is_fixed(self, t: Any, by: MemberInfo) -> bool:
+        """Whether *t* is a type parameter around this code, which stands for one type that
+        nobody here knows. One of the called method *by* itself is still open."""
+        return t[0] == "v" and t[1] != by.id and self.member.place.params.get(t[2]) == t
 
     def least(self, arg: Any) -> Type:
         """What an argument surely is that gives a type parameter nothing settles yet."""
@@ -579,7 +606,8 @@ class JavaReader(Walker):
         return substitute(ret, dict(zip(c.member.params, call.targs, strict=False)))
 
     def _returned(self, call: Selected, c: Candidate, bound: Bindings) -> Type:
-        t = substitute(self._written_return(call, c), bound)
+        t = call.made if call.made is not None else self._written_return(call, c)
+        t = substitute(t, bound)
         for owner in self._owners(call, c):
             t = erase(t, owner)
         return t
@@ -855,7 +883,9 @@ class JavaReader(Walker):
             # The one the compiler adds: the type stands for it.
             self._answer_type(site, info)
             return Selected([], args, made=made, known=t)
-        call = self._chosen(hits, args, (), site, Answer(unknown="overload"))
+        # Of a library type not every constructor is known.
+        none = OUTSIDE if info.library else Answer(unknown="overload")
+        call = self._chosen(hits, args, (), site, none)
         call.made = made
         return call
 

@@ -9,10 +9,13 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+import tree_sitter_java
+from tree_sitter import Language, Parser
 
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
+from repowise.core.ingestion.parser.flow import _STUBS
 
 _MARK = re.compile("«(\\w+)»")
 _LANGUAGES = {".java": "java", ".kt": "kotlin", ".scala": "scala"}
@@ -594,6 +597,143 @@ def test_shipped_code_does_not_mean_a_class_that_only_tests_declare(folder: str)
         f"{folder}/app/B.java": "package app;\nclass B { void go() { lib.Clock.«2»now(); } }",
     }
     assert _ask(files) == {"1": "outside", "2": "Clock.now"}
+
+
+@pytest.mark.parametrize("path", sorted((_STUBS / "java").iterdir()), ids=lambda p: p.name)
+def test_a_bundled_signature_file_is_whole(path: Path) -> None:
+    tree = Parser(Language(tree_sitter_java.language())).parse(path.read_bytes())
+    assert not tree.root_node.has_error
+
+
+_DTO = (
+    "import java.util.*; import java.util.stream.*;\n"
+    "class A { void z() {} }\nclass Dto { Dto(String s) {} Dto self() { return this; } }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("new ArrayList<>(la).get(0).«1»z();", "A.z"),
+        ("var c = new ArrayList<>(la); c.get(0).«1»z();", "A.z"),
+        ('new HashMap<>(m).get("x").«1»z();', "A.z"),
+        ("ls.stream().map(Dto::new).forEach(p -> p.«1»self());", "Dto.self"),
+        ("ls.stream().map(Dto::new).toList().get(0).«1»self();", "Dto.self"),
+        ("«1»y(o.map(Dto::new).orElse(null));", "U.y#1(Dto)"),
+        ("«1»log(getClass());", "U.log#1(Class)"),
+        ("«1»log(toString());", "U.log#1(String)"),
+    ],
+)
+def test_a_constructor_and_a_bare_method_of_object_give_a_type(call: str, expected: str) -> None:
+    head = "void a(List<A> la, Map<String, A> m, List<String> ls, Optional<String> o)"
+    more = "void y(Dto d) {} void y(String s) {} void log(Class<?> c) {} void log(String s) {}"
+    assert _one(f"{_DTO}class U {{ {head} {{ {call} }} {more} }}") == {"1": expected}
+
+
+def test_a_type_parameter_of_the_class_is_one_type_nobody_knows() -> None:
+    text = (
+        "class M<T extends Number> { void e(T t) {} void e(Object t) {}\n"
+        "<X> void f(X t) {} void f(String t) {}\n"
+        "void g(T t) { «1»e(1); «2»e(t); «3»f(1); this.«4»e(null); }\n"
+        "static void s(M<Integer> m) { m.«5»e(1); } }"
+    )
+    assert _one(text) == {
+        "1": "M.e#1(Object)", "2": "M.e#1(T)", "3": "M.f#1(X)", "4": "M.e#1(T)", "5": "M.e#1(T)",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["it", "integration", "jmh", "functional", "testFixtures"])
+def test_a_source_set_of_another_name_may_use_the_test_helpers(name: str) -> None:
+    files = {
+        "src/test/java/p/Helper.java": "package p; public class Helper { public void h() {} }",
+        f"src/{name}/java/p/B.java": "package p; class B { void t() { new Helper().«1»h(); } }",
+    }
+    assert _ask(files) == {"1": "Helper.h"}
+
+
+@pytest.mark.parametrize(
+    ("needs", "expected"),
+    [("<type>test-jar</type>", "BaseTest.util"), ("<classifier>tests</classifier>", "BaseTest.util"),
+     ("", "outside")],
+)  # fmt: skip
+def test_a_module_that_depends_on_a_test_jar_sees_its_tests(
+    tmp_path: Path, needs: str, expected: str
+) -> None:
+    dependency = f"<dependency><artifactId>core</artifactId>{needs}</dependency>"
+    poms = {"core": "", "kit": f"<dependencies>{dependency}</dependencies>"}
+    files = {
+        "core/src/test/java/p/BaseTest.java": "package p; public class BaseTest { public static void util() {} }",
+        "kit/src/main/java/k/Kit.java": "package k; class Kit { void go() { p.BaseTest.«1»util(); } }",
+    }
+    _write(tmp_path, files, poms)
+    assert _ask(files, tmp_path) == {"1": expected}
+
+
+def _write(root: Path, files: dict[str, str], poms: dict[str, str]) -> None:
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(_MARK.sub("", text), encoding="utf-8")
+    for module, inside in poms.items():
+        text = f"<project><artifactId>{module}</artifactId>{inside}</project>"
+        (root / module).mkdir(exist_ok=True)
+        (root / module / "pom.xml").write_text(text, encoding="utf-8")
+
+
+def test_of_two_modules_with_one_class_the_one_a_pom_depends_on_is_meant(tmp_path: Path) -> None:
+    api = "package p; public class Api { public static void go() {} }"
+    files = {f"{module}/src/main/java/p/Api.java": api for module in ("v1", "v2")}
+    files["app/src/main/java/a/App.java"] = "package a; class App { void t() { p.Api.«1»go(); } }"
+    needs = "<dependencies><dependency><artifactId>v2</artifactId></dependency></dependencies>"
+    _write(tmp_path, files, {"v1": "", "v2": "", "app": needs})
+    assert _ask(files, tmp_path, whole=True) == {"1": "v2/src/main/java/p/Api.java::Api::go"}
+
+
+def test_depth_costs_a_chain_or_a_ladder_nothing() -> None:
+    chain = "new B()" + "".join(f".a({i})" for i in range(3000)) + ".«1»x()"
+    ladder = "".join(f"if (k == {i}) {{ }} else " for i in range(3000)) + "{ «2»x(); }"
+    text = f"class B {{ B a(int i) {{ return this; }} void x() {{}} void g(int k) {{ {chain}; {ladder} }} }}"
+    assert _one(text) == {"1": "B.x", "2": "B.x"}
+
+
+@pytest.mark.parametrize(
+    ("loop", "expected"),
+    [
+        ("for (;;) { }", "T.f#1(Supplier)"),
+        ("do { } while (true);", "T.f#1(Supplier)"),
+        ("while (true) { if (b) break; }", "T.f#1(Runnable)"),
+        ("while (true) { for (;;) { break; } }", "T.f#1(Supplier)"),
+        ("out: while (true) { for (;;) { break out; } }", "T.f#1(Runnable)"),
+    ],
+)
+def test_a_loop_without_an_end_gives_no_value_and_does_not_end(loop: str, expected: str) -> None:
+    more = "return 1;" if "Supplier" in expected else ""
+    members = "boolean b; void f(Runnable a) {} void f(Supplier<Integer> a) {}"
+    body = f"«1»f(() -> {{ if (b) {{ {more} }} {loop} }});"
+    assert _in(members, body) == {"1": expected}
+
+
+def test_a_compound_assignment_has_the_type_of_its_target() -> None:
+    members = "String s; long n; void f(String a) {} void f(int a) {} void f(long a) {}"
+    assert _in(members, "«1»f(s += 1); «2»f(n += 1);") == {"1": "T.f#1(String)", "2": "T.f#1(long)"}
+
+
+def test_a_view_binding_and_a_lambda_of_rxjava_have_types() -> None:
+    text = (
+        "import io.reactivex.rxjava3.core.*; import lib.app.databinding.HomeBinding;\n"
+        "import android.view.*;\n"
+        "class Media { void open() {} }\n"
+        "class Screen { void show(View v) {} void show(int id) {} Media load() { return null; }\n"
+        "void go(LayoutInflater in) {\n"
+        "«1»show(HomeBinding.inflate(in).getRoot()); HomeBinding b = HomeBinding.inflate(in);\n"
+        "«2»show(b.getRoot()); «3»show(View.inflate(null, 1, null));\n"
+        "Maybe.fromCallable(() -> load()).subscribe(m -> m.«4»open(), e -> {});\n"
+        "Maybe.<Media>create(to -> to.onSuccess(load())).subscribeOn(null).subscribe(m -> m.«5»open());\n"
+        "} }"
+    )
+    assert _one(text) == {
+        "1": "Screen.show#1(View)", "2": "Screen.show#1(View)", "3": "Screen.show#1(View)",
+        "4": "Media.open", "5": "Media.open",
+    }  # fmt: skip
 
 
 # -- Odd input ---------------------------------------------------------------

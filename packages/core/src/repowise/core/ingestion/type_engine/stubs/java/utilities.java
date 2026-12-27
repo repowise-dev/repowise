@@ -95,6 +95,24 @@ public class Arrays {
   public static char[] copyOfRange(char[] all, int from, int to);
   public static int[] copyOfRange(int[] all, int from, int to);
   public static <T> void sort(T[] all, Comparator<? super T> by);
+  public static String toString(boolean[] all);
+  public static int hashCode(boolean[] all);
+  public static String toString(byte[] all);
+  public static int hashCode(byte[] all);
+  public static String toString(char[] all);
+  public static int hashCode(char[] all);
+  public static String toString(short[] all);
+  public static int hashCode(short[] all);
+  public static String toString(int[] all);
+  public static int hashCode(int[] all);
+  public static String toString(long[] all);
+  public static int hashCode(long[] all);
+  public static String toString(float[] all);
+  public static int hashCode(float[] all);
+  public static String toString(double[] all);
+  public static int hashCode(double[] all);
+  public static String toString(Object[] all);
+  public static int hashCode(Object[] all);
 }
 public final class Objects {
   public static <T> T requireNonNull(T v);
@@ -102,7 +120,13 @@ public final class Objects {
   public static <T> T requireNonNull(T v, Supplier<String> message);
   public static <T> T requireNonNullElse(T v, T other);
   public static <T> T requireNonNullElseGet(T v, Supplier<? extends T> other);
+  public static String toString(Object o);
   public static String toString(Object o, String other);
+  public static int hash(Object... all);
+  public static int hashCode(Object o);
+  public static boolean equals(Object a, Object b);
+  public static boolean isNull(Object o);
+  public static boolean nonNull(Object o);
 }
 public class NoSuchElementException extends RuntimeException {}
 public class ConcurrentModificationException extends RuntimeException {}
@@ -113,7 +137,7 @@ public final class Locale implements Cloneable, Serializable {
   public String getLanguage();
   public String getCountry();
 }
-public class Date implements Comparable<Date>, Cloneable, Serializable { public Date(); public Date(long at); public long getTime(); public java.time.Instant toInstant(); public int getYear(); public int getMonth(); public int getDate(); public int getHours(); public int getMinutes(); public int getSeconds(); }
+public class Date implements Comparable<Date>, Cloneable, Serializable { public Date() {} public Date(long at) {} public long getTime(); public java.time.Instant toInstant(); public int getYear(); public int getMonth(); public int getDate(); public int getHours(); public int getMinutes(); public int getSeconds(); }
 public abstract class Calendar implements Comparable<Calendar>, Cloneable, Serializable {
   public static Calendar getInstance();
   public int get(int field);
@@ -128,7 +152,7 @@ public class Random implements Serializable { public int nextInt(); public int n
 public class BitSet implements Cloneable, Serializable { public boolean get(int at); public int nextSetBit(int from); public int length(); public int cardinality(); }
 public class StringTokenizer implements Enumeration<Object> { public String nextToken(); public boolean hasMoreTokens(); }
 public final class StringJoiner { public StringJoiner add(CharSequence s); }
-public final class Scanner implements Iterator<String>, java.io.Closeable { public String nextLine(); public boolean hasNextLine(); }
+public final class Scanner implements Iterator<String>, java.io.Closeable { public String nextLine(); public boolean hasNextLine(); public String next(); public boolean hasNext(); public int nextInt(); public boolean hasNextInt(); public long nextLong(); public double nextDouble(); public boolean nextBoolean(); }
 public final class ServiceLoader<S> implements Iterable<S> { public static <S> ServiceLoader<S> load(Class<S> c); }
 public abstract class ResourceBundle { public static ResourceBundle getBundle(String n); public static ResourceBundle getBundle(String n, Locale l); public final String getString(String k); }
 public final class Currency implements Serializable { public String getCurrencyCode(); }

@@ -294,6 +294,17 @@ def resource(outside: str, name: str) -> Value:
     return ("a", number) if last == "styleable" and "_" not in name else number
 
 
+def view_binding(t: Any, name: str) -> Type:
+    """What the method *name* of a view binding gives, a class that an Android build writes
+    for each layout."""
+    around, _, last = t[1].rpartition(".")
+    if t[0] != "x" or not last.endswith("Binding") or not around.endswith(".databinding"):
+        return None
+    if name == "getRoot":
+        return ("c", f"{LIBRARY}|android.view.View", ())
+    return t if name in ("bind", "inflate") else None
+
+
 def path_of(found: MemberInfo | TypeInfo) -> str:
     return found.fragments[0].path if isinstance(found, TypeInfo) else found.place.path
 

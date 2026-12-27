@@ -26,7 +26,7 @@ public interface RejectedExecutionHandler { void rejectedExecution(Runnable r, T
 public class ThreadPoolExecutor extends AbstractExecutorService { public int getActiveCount(); public int getCorePoolSize(); public int getMaximumPoolSize(); public int getLargestPoolSize(); public int getPoolSize(); public long getTaskCount(); public long getCompletedTaskCount(); public long getKeepAliveTime(TimeUnit u); public boolean allowsCoreThreadTimeOut(); public BlockingQueue<Runnable> getQueue(); public ThreadFactory getThreadFactory(); public RejectedExecutionHandler getRejectedExecutionHandler(); public static class AbortPolicy implements RejectedExecutionHandler {} public static class CallerRunsPolicy implements RejectedExecutionHandler {} public static class DiscardPolicy implements RejectedExecutionHandler {} public static class DiscardOldestPolicy implements RejectedExecutionHandler {} }
 public class ScheduledThreadPoolExecutor extends ThreadPoolExecutor implements ScheduledExecutorService {}
 public interface RunnableFuture<V> extends Runnable, Future<V> {}
-public class FutureTask<V> implements RunnableFuture<V> { public FutureTask(Callable<V> c); public FutureTask(Runnable r, V v); }
+public class FutureTask<V> implements RunnableFuture<V> { public FutureTask(Callable<V> c) {} public FutureTask(Runnable r, V v) {} }
 public class Semaphore implements java.io.Serializable { public boolean tryAcquire(); public int availablePermits(); }
 public class RejectedExecutionException extends RuntimeException {}
 public class CancellationException extends IllegalStateException {}
@@ -44,9 +44,9 @@ public class CompletableFuture<T> implements Future<T>, CompletionStage<T> {
 }
 public interface ConcurrentMap<K, V> extends Map<K, V> {}
 public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V>, java.io.Serializable {
-  public ConcurrentHashMap();
-  public ConcurrentHashMap(int size);
-  public ConcurrentHashMap(Map<? extends K, ? extends V> m);
+  public ConcurrentHashMap() {}
+  public ConcurrentHashMap(int size) {}
+  public ConcurrentHashMap(Map<? extends K, ? extends V> m) {}
 }
 public class ConcurrentSkipListMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V>, NavigableMap<K, V>, Cloneable, java.io.Serializable {}
 public class ConcurrentLinkedQueue<E> extends AbstractQueue<E> implements java.io.Serializable {}

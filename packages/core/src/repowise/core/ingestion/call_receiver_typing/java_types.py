@@ -8,7 +8,6 @@ from repowise.core.code_origin import path_origin
 
 from ..models import ParsedFile
 from ..parser.flow import library_modules
-from ..resolvers.jvm_gradle import only_tests_see
 from ..return_types import declared_return_type
 from ..type_engine.engine import TypeEngine
 from ..type_engine.facts import Header, Member, unpack_header
@@ -70,11 +69,10 @@ class JavaTypes:
         """How far the file *candidate* is from the code of *importer*, for a type that
         several files declare: its own build and module first, tests last for production.
         None where the build of *importer* leaves it out."""
-        if only_tests_see(importer, candidate):
+        graph = self._get_source_set_graph()  # type: ignore[attr-defined]
+        if graph.leaves_out(importer, candidate):
             return None
-        far = self._get_source_set_graph().module_distance(  # type: ignore[attr-defined]
-            importer, candidate
-        )
+        far = graph.module_distance(importer, candidate)
         if not self._in_reach_of_build(importer, candidate):  # type: ignore[attr-defined]
             far += 4
         if path_origin(candidate) != "production" and path_origin(importer) == "production":

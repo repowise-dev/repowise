@@ -82,5 +82,6 @@ public final class System {
   public static String getProperty(String name);
   public static String getProperty(String name, String other);
   public static String getenv(String name);
+  public static Map<String, String> getenv();
   public static String lineSeparator();
 }

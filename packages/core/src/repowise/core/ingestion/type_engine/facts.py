@@ -22,6 +22,7 @@ it needs::
     ("this",)  ("base",)                        ("type", TRef)
     ("call", callee, args)                      ("index", expr, args)
     ("new", TRef or None, args, init, site)     ("construct", "this" or "base", args, site)
+    ("chain", call, ((name, targs, site, args), ...)): each called on what the last one gave
     ("await", expr)                             ("choice", test, exprs)
     ("seq", exprs)                              ("typed", exprs, TRef): the value is a TRef
     ("assign", target, value)                   ("binary", op, left, right)

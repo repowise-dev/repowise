@@ -3,10 +3,10 @@ package java.lang;
 import java.io.Serializable;
 
 public class Throwable implements Serializable {
-  public Throwable();
-  public Throwable(String message);
-  public Throwable(String message, Throwable cause);
-  public Throwable(Throwable cause);
+  public Throwable() {}
+  public Throwable(String message) {}
+  public Throwable(String message, Throwable cause) {}
+  public Throwable(Throwable cause) {}
   public String getMessage();
   public String getLocalizedMessage();
   public Throwable getCause();
@@ -45,5 +45,5 @@ public class VirtualMachineError extends Error {}
 public class OutOfMemoryError extends VirtualMachineError {}
 public class StackOverflowError extends VirtualMachineError {}
 public class LinkageError extends Error {}
-public class ExceptionInInitializerError extends LinkageError { public ExceptionInInitializerError(); public ExceptionInInitializerError(String message); public ExceptionInInitializerError(Throwable cause); }
+public class ExceptionInInitializerError extends LinkageError { public ExceptionInInitializerError() {} public ExceptionInInitializerError(String message) {} public ExceptionInInitializerError(Throwable cause) {} }
 public class NoClassDefFoundError extends LinkageError {}

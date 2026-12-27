@@ -52,6 +52,7 @@ _TYPE_NODES = frozenset(
 _LOCAL_TYPES = frozenset(
     {"class_declaration", "interface_declaration", "enum_declaration", "record_declaration"}
 )
+_LOOPS = frozenset({"while_statement", "do_statement", "for_statement"})
 #: What a ``return`` or a ``throw`` in it does not leave the code around.
 _OWN_ENDS = frozenset({"lambda_expression", "class_body", *_LOCAL_TYPES})
 
@@ -274,19 +275,32 @@ class BodyReader(SyntaxReader):
         return ("member", self.read(around), self.text(field), (), None)
 
     def _call(self, node: Any) -> Expr:
+        # A chain has as many levels as calls, so it is read in a loop, its start first.
+        spine = [node]
+        while (on := spine[-1].child_by_field_name("object")) is not None:
+            if on.type != "method_invocation" or _names_super(spine[-1]):
+                break
+            spine.append(on)
+        first = spine.pop()
+        before = None
+        if on is not None:
+            before = ("base", self._as_type(on)) if _names_super(first) else self.read(on)
+        name, targs, at, args = self._link(first)
+        callee = ("name", name, targs, at) if on is None else ("member", before, name, targs, at)
+        start: Expr = ("call", callee, args)
+        if not spine:
+            return start
+        *links, (name, targs, at, args) = [self._link(one) for one in reversed(spine)]
+        before = ("chain", start, tuple(links)) if links else start
+        return ("call", ("member", before, name, targs, at), args)
+
+    def _link(self, node: Any) -> tuple[str, tuple[TRef, ...], int, tuple[Any, ...]]:
+        """The name, type arguments, site and arguments of one call."""
         field = node.child_by_field_name
-        name, on = field("name"), field("object")
-        written = self.text(name)
-        targs = self.type_arguments(field("type_arguments"))
-        # A chain has as many levels as calls, so its start is read first.
-        qualified = on is not None and any(c.type == "super" for c in node.children[1:])
-        before = ("base", self._as_type(on)) if qualified else self.read(on)
-        count = sum(not _is_empty(c) for c in field("arguments").named_children)
-        at = self.site(name, written, count)
-        args = self.arguments(field("arguments"))
-        if on is None:
-            return ("call", ("name", written, targs, at), args)
-        return ("call", ("member", before, written, targs, at), args)
+        name, given = field("name"), field("arguments")
+        written, targs = self.text(name), self.type_arguments(field("type_arguments"))
+        at = self.site(name, written, sum(not _is_empty(c) for c in given.named_children))
+        return written, targs, at, self.arguments(given)
 
     def _new(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -383,14 +397,14 @@ class BodyReader(SyntaxReader):
         return ("unary", operator, self.read(node.child_by_field_name("operand")))
 
     def _update(self, node: Any) -> Expr:
-        return ("update", self.read(next(c for c in node.named_children if not _is_empty(c))))
+        return ("update", self.read(next(c for c in node.named_children if not _is_empty(c))), None)
 
     def _assign(self, node: Any) -> Expr:
         field = node.child_by_field_name
         target, value = self.read(field("left")), self.read(field("right"))
         if self.text(field("operator")) != "=":
             # What it stores is not what its right side has to be.
-            return ("seq", (value, target)) if value is not None else target
+            return ("update", target, value)
         return ("assign", target, value)
 
     def _index(self, node: Any) -> Expr:
@@ -471,7 +485,13 @@ class BodyReader(SyntaxReader):
         return ("block", read) if read else None
 
     def _if(self, node: Any) -> Expr:
-        read = self.each(node.named_children)
+        # A ladder of ``else if`` is read in a loop. What a test names is seen further down.
+        steps: list[Any] = []
+        step = node
+        while step is not None and step.type == "if_statement":
+            steps += [step.child_by_field_name(f) for f in ("condition", "consequence")]
+            step = step.child_by_field_name("alternative")
+        read = self.each([*steps, step])
         if not read:
             return None
         # ``if (!(o instanceof A a)) return;`` leaves ``a`` to what comes after it.
@@ -579,20 +599,20 @@ def _last_name(node: Any) -> Any:
 
 def _leaves(node: Any) -> bool:
     """Whether the statement *node* never goes on to the one behind it."""
-    while node is not None and node.type == "block":
+    while node is not None and node.type in ("block", "if_statement"):
+        if node.type == "if_statement":
+            if not _leaves(node.child_by_field_name("consequence")):
+                return False
+            node = node.child_by_field_name("alternative")
+            continue
         inside = [c for c in node.named_children if not _is_empty(c)]
         node = inside[-1] if inside else None
     if node is None:
         return False
-    if node.type == "while_statement":
-        return bool(node.child_by_field_name("condition").text.strip(b"() ") == b"true")
-    if node.type == "if_statement":
-        other = node.child_by_field_name("alternative")
-        return (
-            other is not None
-            and _leaves(other)
-            and _leaves(node.child_by_field_name("consequence"))
-        )
+    if node.type in _LOOPS:
+        test = node.child_by_field_name("condition")
+        endless = node.type == "for_statement" if test is None else test.text.strip(b"() ") == b"true"
+        return endless and not _breaks(node.child_by_field_name("body"))
     if node.type == "try_statement":
         blocks = [node.child_by_field_name("body")]
         blocks += [c.child_by_field_name("body") for c in node.children if c.type == "catch_clause"]
@@ -601,6 +621,25 @@ def _leaves(node: Any) -> bool:
         *("return_statement", "throw_statement", "break_statement", "continue_statement"),
         "yield_statement",
     )
+
+
+def _breaks(body: Any) -> bool:
+    """Whether a ``break`` in the *body* of a loop may leave it."""
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type == "break_statement":
+            return True
+        # One with a label may leave from further inside.
+        inner = node.type in _LOOPS or node.type in ("enhanced_for_statement", "switch_expression")
+        if node.type not in _OWN_ENDS and not (inner and b"break " not in node.text):
+            pending += node.named_children
+    return False
+
+
+def _names_super(call: Any) -> bool:
+    """Whether the call is one of ``Type.super.name(..)``."""
+    return any(c.type == "super" for c in call.children[1:])
 
 
 def _ends(body: Any) -> str | None:

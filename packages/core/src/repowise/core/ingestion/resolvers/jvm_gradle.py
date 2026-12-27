@@ -18,11 +18,13 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from xml.etree.ElementTree import ParseError
 
 import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.xml_lines import parse_with_lines
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -467,6 +469,9 @@ class SourceSetGraph:
     modules: dict[str, SourceSetModule] = field(default_factory=dict)
     # The modules each module's build script names (``project(":a:b")``), as ``a/b``.
     projects: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # The modules each module's ``pom.xml`` depends on, and those whose tests it does.
+    poms: dict[str, frozenset[str]] = field(default_factory=dict)
+    test_jars: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def module_distance(self, importer: str, candidate: str) -> int:
         """0 for a file of the *importer*'s own module, 1 for one of a module its build
@@ -474,8 +479,17 @@ class SourceSetGraph:
         located, other = _locate_source_set(importer), _locate_source_set(candidate)
         if located is None or other is None or located[0] == other[0]:
             return 0
+        if other[0] in self.poms.get(located[0], ()):
+            return 1
         named = self.projects.get(located[0], ())
         return 1 if any(_is_project(other[0], name, located[0]) for name in named) else 2
+
+    def leaves_out(self, importer: str, candidate: str) -> bool:
+        """Whether *candidate* is test code and *importer* shipped code built without it."""
+        located, other = _locate_source_set(importer), _locate_source_set(candidate)
+        if located is None or other is None or not _OF_TESTS.search(other[1]):
+            return False
+        return _is_shipped(located[1]) and other[0] not in self.test_jars.get(located[0], ())
 
     def scope(self, importer: str, candidate: str) -> tuple[SourceSetModule, str, str] | None:
         """``(module, importer's set, candidate's set)`` when both sit in one multiplatform module."""
@@ -506,13 +520,39 @@ def _locate_source_set(path: str) -> tuple[str, str] | None:
 _OF_TESTS = re.compile(r"^test(?!Fixtures)|Test")
 
 
-def only_tests_see(importer: str, candidate: str) -> bool:
-    """Whether *candidate* stands in a source set of tests and *importer* in one of the
-    code they test, which is built without them."""
-    located, other = _locate_source_set(importer), _locate_source_set(candidate)
-    if located is None or other is None:
-        return False
-    return bool(_OF_TESTS.search(other[1])) and not _OF_TESTS.search(located[1])
+def _is_shipped(name: str) -> bool:
+    """Whether the source set *name* is known to be no test code. A set of any other name
+    (``it``, ``jmh``) may well use the tests' helpers."""
+    return name in ("main", "debug", "release") or name.endswith("Main")
+
+
+def _pom_dependencies(root: Path) -> tuple[str, dict[str, bool]]:
+    """The artifact that the ``pom.xml`` in *root* makes, and those it depends on, each with
+    whether that is on its tests."""
+    try:
+        project, _ = parse_with_lines(root / "pom.xml")
+    except (ParseError, OSError):
+        return "", {}
+    needs: dict[str, bool] = {}
+    for dependency in project.iterfind("{*}dependencies/{*}dependency"):
+        name = (dependency.findtext("{*}artifactId") or "").strip()
+        kind = (dependency.findtext("{*}type") or "").strip()
+        tests = kind == "test-jar" or (dependency.findtext("{*}classifier") or "").strip() == "tests"
+        needs[name] = needs.get(name, False) or tests
+    return (project.findtext("{*}artifactId") or "").strip(), needs
+
+
+def _link_poms(graph: SourceSetGraph, roots: Iterable[str], repo_path: Path) -> None:
+    read = {root: _pom_dependencies(repo_path / root) for root in roots}
+    makers: dict[str, set[str]] = {}
+    for root, (name, _) in read.items():
+        if name:
+            makers.setdefault(name, set()).add(root)
+    for root, (_, needs) in read.items():
+        for linked, wanted in ((graph.poms, needs), (graph.test_jars, {n for n in needs if needs[n]})):
+            found = {maker for name in wanted for maker in makers.get(name, ())}
+            if found:
+                linked[root] = frozenset(found)
 
 
 def _read_build_script(module_dir: Path) -> str:
@@ -574,6 +614,8 @@ def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> Sour
             names_by_module.setdefault(located[0], set()).add(located[1])
 
     graph = SourceSetGraph()
+    if repo_path is not None:
+        _link_poms(graph, names_by_module, repo_path)
     for root, names in names_by_module.items():
         script = _read_build_script(repo_path / root) if repo_path is not None else ""
         if projects := _named_projects(script):

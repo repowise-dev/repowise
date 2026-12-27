@@ -14,7 +14,7 @@ public interface ObjectInput extends DataInput, AutoCloseable {}
 public interface ObjectOutput extends DataOutput, AutoCloseable {}
 
 public abstract class InputStream implements Closeable { public int read(); public int read(byte[] into); public int read(byte[] into, int from, int n); public byte[] readAllBytes(); public int available(); }
-public class ByteArrayInputStream extends InputStream { public ByteArrayInputStream(byte[] b); public ByteArrayInputStream(byte[] b, int from, int n); }
+public class ByteArrayInputStream extends InputStream { public ByteArrayInputStream(byte[] b) {} public ByteArrayInputStream(byte[] b, int from, int n) {} }
 public class InterruptedIOException extends IOException {}
 public class FileInputStream extends InputStream {}
 public class ObjectInputStream extends InputStream implements ObjectInput { public Object readObject(); }
@@ -33,7 +33,7 @@ public class PrintStream extends FilterOutputStream implements Appendable { publ
 public abstract class Reader implements Readable, Closeable { public int read(); public int read(char[] into); public int read(char[] into, int from, int n); }
 public class InputStreamReader extends Reader {}
 public class FileReader extends InputStreamReader {}
-public class StringReader extends Reader { public StringReader(String s); }
+public class StringReader extends Reader { public StringReader(String s) {} }
 public class CharArrayReader extends Reader {}
 public class BufferedReader extends Reader { public String readLine(); public Stream<String> lines(); }
 public abstract class Writer implements Appendable, Closeable, Flushable {
@@ -53,9 +53,9 @@ public class PrintWriter extends Writer { public PrintWriter printf(String form,
 
 public class File implements Serializable, Comparable<File> {
   public static final String separator;
-  public File(String path);
-  public File(String around, String name);
-  public File(File around, String name);
+  public File(String path) {}
+  public File(String around, String name) {}
+  public File(File around, String name) {}
   public String getName();
   public String getPath();
   public String getAbsolutePath();

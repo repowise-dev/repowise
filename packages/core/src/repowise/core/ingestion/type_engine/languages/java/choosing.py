@@ -84,12 +84,17 @@ class Chooser:
         return []
 
     def _clashes(self, c: Candidate, args: Sequence[Any]) -> bool:
-        """Whether a type argument keeps one of *args* from its parameter."""
+        """Whether a type argument keeps one of *args* from its parameter, or that this
+        is a type parameter of the code around, which only a value of that type is."""
         for i, (arg, formal) in enumerate(zip(args, c.formals, strict=True)):
             if formal is None or isinstance(arg, Deferred) or not (formal[0] == "a" or formal[2:3]):
                 continue
-            ref, before = self._declared(c, i)
             t, inferred = self._reader.shallow(arg), self._reader.is_inferred(arg)
+            if self._reader.is_fixed(formal, c.member):
+                if not inferred and t is not None and t[0] in ("c", "a"):
+                    return True
+                continue
+            ref, before = self._declared(c, i)
             if self._arguments.clash(t, formal, ref, before, inferred=inferred):
                 return True
         return False

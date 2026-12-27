@@ -5,7 +5,7 @@ import java.io.FilterOutputStream;
 import java.io.InputStream;
 import java.util.Enumeration;
 
-public class ZipEntry implements ZipConstants, Cloneable { public ZipEntry(String name); public ZipEntry(ZipEntry other); public String getName(); public long getSize(); public long getTime(); public boolean isDirectory(); }
+public class ZipEntry implements ZipConstants, Cloneable { public ZipEntry(String name) {} public ZipEntry(ZipEntry other) {} public String getName(); public long getSize(); public long getTime(); public boolean isDirectory(); }
 interface ZipConstants {}
 public class ZipFile implements ZipConstants, java.io.Closeable { public ZipEntry getEntry(String name); public InputStream getInputStream(ZipEntry e); public Enumeration<? extends ZipEntry> entries(); public String getName(); public int size(); }
 public class InflaterInputStream extends FilterInputStream {}
