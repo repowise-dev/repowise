@@ -30,7 +30,12 @@ from repowise.core.persistence.crud import construction_edges, get_graph_nodes_b
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import cap_collection
-from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
+from repowise.server.mcp_server._edit_sites import (
+    CALL_LINE_FIELDS,
+    attach_call_text,
+    call_line_fields,
+    drop_call_line,
+)
 from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     fetch_allowed_edges,
@@ -318,7 +323,7 @@ def caller_row(
     line: int | None,
     target: str,
     edge_type: str,
-    call_line: int | None = None,
+    called_at: dict[str, int] | None = None,
     *,
     guess: bool = False,
 ) -> dict:
@@ -326,8 +331,7 @@ def caller_row(
     # A module-level caller sits at line 0, which names no line to open.
     if line:
         row["line"] = line
-    if call_line:
-        row["call_line"] = call_line
+    row |= called_at or {}
     row["target"] = target
     row["edge_type"] = edge_type
     if guess:
@@ -428,7 +432,7 @@ def _construction_rows(
             src.start_line if src else None,
             e.target_node_id,
             "calls",
-            first_call_line(e.call_lines_json),
+            call_line_fields(e.call_lines_json),
             guess=is_guess(e.resolution_origin, e.source_node_id),
         )
         row["via"] = constructs_label(e.target_node_id)
@@ -527,7 +531,7 @@ async def caller_evidence(
                     src.start_line if src else None,
                     target.node_id,
                     e.edge_type,
-                    first_call_line(e.call_lines_json),
+                    call_line_fields(e.call_lines_json),
                     guess=is_guess(e.resolution_origin, e.source_node_id),
                 )
             )
@@ -550,7 +554,7 @@ async def caller_evidence(
                 h.get("line"),
                 target.node_id,
                 h.get("edge_type") or "imports",
-                h.get("call_line"),
+                {key: h[key] for key in CALL_LINE_FIELDS if key in h},
                 guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
@@ -578,7 +582,7 @@ async def caller_evidence(
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
-        row.pop("call_line", None)
+        drop_call_line(row)
     unresolved = ("", 0)
     if written_in is not None:
         name = targets[0].name
@@ -759,14 +763,38 @@ def short_id(symbol_id: str) -> str:
     return symbol_id.split("::")[-1] if "::" in symbol_id else symbol_id
 
 
-def _phrase(row: dict) -> str:
-    return _statement(row) + guess_note(row)
+def _target_names(rows: list[dict]) -> dict[str, str]:
+    """What to call each target the rows hold beside another of its name.
+
+    Its class and name where that tells it apart (``Client.send``), else its name and file.
+    """
+    named: dict[str, set[str]] = {}
+    for row in rows:
+        named.setdefault(short_id(row["target"]), set()).add(row["target"])
+    out: dict[str, str] = {}
+    for name, targets in named.items():
+        if len(targets) < 2:
+            continue
+        owned = {t: ".".join(t.split("::")[1:]) for t in targets}
+        files = {t: t.split("::")[0] for t in targets}
+        stems = Counter(PurePosixPath(f).name for f in files.values())
+        for t in targets:
+            base = PurePosixPath(files[t]).name
+            alone = "." in owned[t] and list(owned.values()).count(owned[t]) == 1
+            out[t] = owned[t] if alone else f"{name} in {base if stems[base] == 1 else files[t]}"
+    return out
 
 
-def _statement(row: dict) -> str:
+def _phrase(row: dict, names: dict[str, str]) -> str:
+    return _statement(row, names) + guess_note(row)
+
+
+def _statement(row: dict, names: dict[str, str]) -> str:
     line = row.get("call_line") or row.get("line")
     where = f"{row['file']}:{line}" if line is not None else row["file"]
-    target = short_id(row["target"])
+    if more := row.get("call_lines_total", 1) - 1:
+        where += f" and {more} more line{'s' if more > 1 else ''}"
+    target = names.get(row["target"]) or short_id(row["target"])
     wrapper = row.get("via_wrapper")
     # A same-named caller or wrapper would read "X calls X"; the file tells them apart.
     if target in (short_id(row["caller"]), short_id(wrapper or "")):
@@ -791,25 +819,40 @@ def _statement(row: dict) -> str:
         )
     if row.get("via"):
         # A construction row: ``constructs Foo``.
-        return f"{short_id(row['caller'])} ({where}) {row['via']}"
+        built = f"constructs {names[row['target']]}" if row["target"] in names else row["via"]
+        return f"{short_id(row['caller'])} ({where}) {built}"
     return f"{short_id(row['caller'])} ({where}) calls {target}"
 
 
 def caller_lines(rows: list[dict]) -> list[str]:
     """One plain sentence per caller row, production rows first as served."""
-    return [_phrase(r) + (" [test]" if r.get("test") else "") for r in rows[:_MAX_ROWS]]
+    names = _target_names(rows)
+    return [_phrase(r, names) + (" [test]" if r.get("test") else "") for r in rows[:_MAX_ROWS]]
 
 
 def caller_sentence(rows: list[dict]) -> str | None:
-    """The keyless ``answer`` lead: production rows, then the counts of test rows."""
+    """The keyless ``answer`` lead: production rows, then the counts of the rest and of test rows."""
     production = [r for r in rows if not r.get("test")]
+    names = _target_names(rows)
     tests = Counter(
-        kind for _, kind in {(r["caller"], r["edge_type"]) for r in rows if r.get("test")}
+        (kind, name)
+        for _, kind, name in {
+            (r["caller"], r["edge_type"], names.get(r["target"], "")) for r in rows if r.get("test")
+        }
     )
-    parts = [_phrase(r) for r in production[:_MAX_ROWS]]
-    if calls := tests["calls"]:
-        parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
-    if starts := tests["starts_job"]:
+    parts = [_phrase(r, names) for r in production[:_MAX_ROWS]]
+    if (more := len(production) - _MAX_ROWS) > 0:
+        # Each target's callers are read up to a cap.
+        floor = "at least " if len(rows) >= _MAX_DIRECT else ""
+        parts.append(f"{floor}{more} more not listed")
+    for (kind, name), calls in sorted(tests.items()):
+        if kind == "calls":
+            of = f" of {name}" if name else ""
+            parts.append(f"{calls} test caller{'s' if calls != 1 else ''}{of}")
+    # Counted once however many of the jobs a test queues.
+    if starts := len(
+        {r["caller"] for r in rows if r.get("test") and r["edge_type"] == "starts_job"}
+    ):
         parts.append(f"{starts} test{'s that queue' if starts != 1 else ' that queues'} the job")
     if not parts:
         return None
