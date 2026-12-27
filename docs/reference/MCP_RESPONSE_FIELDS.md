@@ -642,7 +642,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | metric row | One file's scores and deductions |
 
 - **`kpis`:** hotspot health, `average_health` (NLOC-weighted), `average_health_unweighted`, `average_health_weighting`, pillar averages, `production_average`, `worst_performer_path`, `worst_test_path`, `performance_causes` (`now`, `production`, `all`, `per_10k_loc`, see [PERFORMANCE.md](../layers/PERFORMANCE.md#the-default-queue)).
-- **Metric row:** `score` (defect, headline), `maintainability_score`, `performance_score`, `weighted_deficit` = (8 - score) x NLOC, `is_test`, `has_test_file`, `primary_biomarker`, `total_deduction`, `structure_deduction`, `history_deduction`, `withheld_deduction`, `history: "short"` (under 5 commits).
+- **Metric row:** `score` (defect, headline), `maintainability_score`, `performance_score`, `weighted_deficit` = (8 - score) x NLOC, `is_test`, `has_test_file`, `primary_biomarker`, `total_deduction`, `structure_deduction`, `history_deduction`, `withheld_deduction`, `history: "short"` (under 5 commits). The primary marker is the main reason for the lost points. It can be a held-back finding that `findings` does not list, and is null when no finding cost points or only a withheld type did.
 - Score = 10 minus structure and history deductions, floored at 1.0. History is 0.0 under `counts="code_shape"`.
 - `details.actions` (agent prompt, silencing rule) appear only with `finding_id=...`.
 - Each finding has a `dimension`. `advisory` findings never deduct and need `include=["advisory"]`.
@@ -656,7 +656,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 - **Vendored and generated files:** findings held back, counted in `_meta.gated.health` under `vendored` and `generated`. Scores still count them.
 - **History markers** (ownership, churn, co-change and other git kinds): held from finding lists, though they order hotspots and Fix first and `get_risk` lists them.
 - **`findings`** (targeted mode): the five highest-impact open findings unless `limit` is passed. `findings_total` and `recovery.findings` name the rest.
-- **`findings_hidden`** (targeted mode): one line counting findings held off a file, by hold, and the points they still deduct.
+- **`findings_hidden`** (targeted mode): one line counting what `findings` leaves out: held-back findings, by hold, with the points they still deduct, and findings that cost no points, by dimension, with the `include` that lists them.
 
 ### Opt-in blocks
 
