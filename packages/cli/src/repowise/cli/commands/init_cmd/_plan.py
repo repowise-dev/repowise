@@ -141,6 +141,7 @@ def _base_state(run: InitRun, scan: Any, prefer: tuple[str, ...]) -> PlanState:
     return PlanState(
         repo_name=run.repo_path.name or str(run.repo_path),
         scan=scan,
+        already_indexed=run.already_indexed,
         offer=offer,
         editor_setup=editor_setup,
         outside=outside_lines(run.repo_path) if editor_setup else (),
@@ -292,6 +293,7 @@ def run_plan_screen(run: InitRun, scan: Any) -> None:
     except EOFError:
         run.opts, run.generate_docs, run.editor_options = before
         run.is_interactive = False
+        run.already_indexed = False  # the screen said it
         telemetry.add_command_outcome(interactive=False)
         say_no_answer()
         return

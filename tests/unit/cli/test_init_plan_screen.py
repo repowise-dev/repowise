@@ -64,6 +64,12 @@ def test_keyless_plan_is_the_free_run_with_a_visible_model_opt_in() -> None:
     assert "\N{EM DASH}" not in out
 
 
+def test_a_finished_index_is_named_with_the_command_that_refreshes_it() -> None:
+    line = "Already indexed. repowise update brings it up to date."
+    assert line in _render(_state(already_indexed=True))
+    assert line not in _render(_state())
+
+
 def test_a_detected_key_is_named_with_cost_and_time_and_never_used_unasked() -> None:
     offer = build_offer({"openai": "OPENAI_API_KEY"}, (), RunShape(_SCAN))
     out = _render(_state(offer=offer, model_embedder="openai"))

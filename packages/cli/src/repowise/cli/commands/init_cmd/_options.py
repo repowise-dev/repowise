@@ -121,6 +121,8 @@ class InitRun:
     embedder_was_requested: bool = False
     prior_docs_mode: str | None = None
     first_index: bool = False
+    #: A finished index was here before the run, and nobody asked to redo it.
+    already_indexed: bool = False
     provider: Any = None
     # Set when a full run found no provider at all and fell back to the
     # template renderer. Treated exactly like ``--index-only`` from the

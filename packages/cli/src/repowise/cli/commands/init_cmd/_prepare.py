@@ -61,6 +61,23 @@ def _interactive_gate(
     return isatty and provider_name is None and not index_only and not yes and not resume
 
 
+def already_indexed(repo_path: Path) -> bool:
+    """Whether a plain ``update`` has a finished index here to bring up to date.
+
+    Not after a damaged store was moved away, nor in a folder without git that
+    has no content baseline: ``update`` sends both back to ``init``.
+    """
+    from repowise.core.ingestion.content_baseline import load_baseline, syncs_by_content
+    from repowise.core.persistence.database import has_db_store
+
+    if not has_db_store(repo_path):
+        return False
+    state = load_state(repo_path)
+    if syncs_by_content(state):
+        return load_baseline(repo_path) is not None
+    return bool(state.get("last_sync_commit"))
+
+
 def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
     """Prepare ``.repowise/``, logging and the resume mode, then open the run."""
     ensure_repowise_dir(repo_path)
@@ -97,6 +114,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
         start=start,
         is_interactive=is_interactive,
         generate_docs=not opts.index_only,
+        already_indexed=not (opts.force or opts.resume) and already_indexed(repo_path),
     )
 
 
