@@ -416,7 +416,7 @@ class JavaReader(Walker):
         what it gives where the language says that."""
         universal = self.lang.is_universal(name, count)
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
-        gives = _GIVEN.get(name) if universal else None
+        gives = self._of_object(name, count, t)
         if t is None:
             return (), OUTSIDE if universal else Answer(unknown="receiver"), gives
         if t[0] == "x" or t in BOX:
@@ -424,13 +424,16 @@ class JavaReader(Walker):
         if t[0] == "a":
             return (), OUTSIDE, t if name == "clone" else gives
         hits, unseen = self._methods(t, name, env)
-        if not hits and name == "getClass":
-            return (), OUTSIDE, ("c", CLASS, (t,))
-        return (
-            hits,
-            OUTSIDE if unseen or universal else Answer(unknown="member"),
-            (gives if not hits else None),
-        )
+        none = OUTSIDE if unseen or universal else Answer(unknown="member")
+        return hits, none, gives if not hits else None
+
+    def _of_object(self, name: str, count: int, on: Type) -> Type:
+        """What the method *name* of every object gives on a value of the type *on*."""
+        if not self.lang.is_universal(name, count):
+            return None
+        if name == "getClass":
+            return ("c", CLASS, (on,) if on is not None else ())
+        return _GIVEN.get(name)
 
     def _methods(self, t: Type, name: str, env: Env) -> tuple[Sequence[Hit], bool]:
         """The methods *name* of *t* that code at *env* may call, and whether it may
@@ -477,11 +480,8 @@ class JavaReader(Walker):
             for h in self.index.members(t, name).hits
             if h.member.is_function and h.member.static is not False
         ]
-        gives = None
-        if not hits and env.at.owner is not None and self.lang.is_universal(name, count):
-            gives = _GIVEN.get(name)
-            if name == "getClass":
-                gives = ("c", CLASS, (self.index.instance(env.at.owner),))
+        inside = None if env.at.owner is None else self.index.instance(env.at.owner)
+        gives = None if hits else self._of_object(name, count, inside)
         outside = outside or unread or self.lang.is_universal(name)
         return hits, OUTSIDE if outside else Answer(unknown="name"), gives
 
