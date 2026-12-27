@@ -277,8 +277,20 @@ def test_a_history_scan_of_an_unknown_revision_is_an_error(tmp_path: Path, bound
     assert not (repo / ".repowise").exists()
 
 
+def test_a_history_scan_takes_the_ranges_git_takes(tmp_path: Path) -> None:
+    from repowise.core.analysis.history_scan import check_range
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-qm", "i", "--allow-empty")
+    _git(tmp_path, "tag", "v1.0.0")
+    for to in ("HEAD", "v1.0.0..HEAD", "v1.0.0...HEAD", "v1.0.0.."):
+        check_range(tmp_path, None, to)
+    with pytest.raises(ValueError, match="unknown revision 'v9'"):
+        check_range(tmp_path, None, "v9..HEAD")
+
+
 def test_a_history_scan_outside_git_is_an_error(tmp_path: Path) -> None:
     result = CliRunner().invoke(security_command, ["scan", "--history", "--path", str(tmp_path)])
     assert result.exit_code == 2, result.output
-    assert "not a git repository" in " ".join(result.output.split())
+    assert "git cannot read" in " ".join(result.output.split())
     assert not (tmp_path / ".repowise").exists()

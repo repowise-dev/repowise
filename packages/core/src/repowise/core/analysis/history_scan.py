@@ -34,6 +34,7 @@ without a real repository.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -75,12 +76,14 @@ def check_range(repo_path: Path, since: str | None, to: str | None) -> None:
     revision scans nothing and looks like a clean history.
     """
     if not _run_git(repo_path, ["rev-parse", "--git-dir"]):
-        raise ValueError(f"{repo_path} is not a git repository, so it has no history to scan")
+        raise ValueError(f"git cannot read {repo_path} as a repository")
     # Without an upper bound, a lower one reads up to HEAD.
-    for ref in (since, to or (since and "HEAD")):
-        spec = ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"]
-        if ref and not _run_git(repo_path, spec):
-            raise ValueError(f"unknown revision {ref!r} in {repo_path}")
+    for bound in (since, to or (since and "HEAD")):
+        # git also takes a range here; an end left out is HEAD.
+        for ref in filter(None, re.split(r"\.{2,3}", bound or "")):
+            spec = ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"]
+            if not _run_git(repo_path, spec):
+                raise ValueError(f"unknown revision {ref!r} in {repo_path}")
 
 
 def _parse_author_date(iso: str) -> datetime | None:
