@@ -625,8 +625,23 @@ class SwiftBody:
             return ("unwrap", held[0])
         return ("seq", tuple(held)) if held else None
 
-    def _selector_expression(self, _node: Any) -> Expr:
-        return None
+    def _selector_expression(self, node: Any) -> Expr:
+        """``#selector(tap(_:))`` runs the function later that it names by its labels."""
+        call = child(node, "call_expression")
+        if call is None:
+            return None
+        read = self.read(call)
+        if read is None or read[0] != "call":
+            return None
+        listed = child(child(call, "call_suffix"), "value_arguments")
+        labels = [
+            simple(at)
+            for part in (listed.children if listed is not None else ())
+            for at in part.children
+            if at.type == "value_argument_label"
+        ]
+        given = tuple((None if label == "_" else label, None, None) for label in labels)
+        return ("typed", (("call", read[1], given),), ("n", "Selector", (), None))
 
     # -- Operators ---------------------------------------------------------
 

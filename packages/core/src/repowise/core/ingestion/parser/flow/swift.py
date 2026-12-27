@@ -90,7 +90,7 @@ def _modifiers(node: Any) -> tuple[str, ...]:
         for p in parts
         if p.type != "attribute" and p.is_named and not text(p).endswith("(set)")
     ]
-    if "class" in made:
+    if "class" in made or (node.type in _FUNCTIONS and child(node, "class") is not None):
         made.append("static")
     if child(node, "async") is not None:
         made.append("async")

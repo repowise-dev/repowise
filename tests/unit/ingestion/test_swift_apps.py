@@ -147,3 +147,25 @@ extension Manager { func swifty() { «extension»more(); last?.«inside»save() 
         "shared": "Manager.sharedManager", "property": "Note.save", "returned": "Note.save",
         "category": "Manager(More).more", "extension": "Manager(More).more", "inside": "Note.save",
     }
+
+
+def test_class_func_is_called_on_the_type(one) -> None:
+    assert one("""
+class Base {
+    class func make(_ a: Int) -> Base { Base() }
+    func make(_ a: Int) {}
+    func go() {}
+}
+func run() { Base.make(1).«made»go(); Base.«on_type»make(1); Base().«on_value»make(1) }
+""") == {"made": "Base.go", "on_type": "Base.make#1", "on_value": "Base.make#1~2"}
+
+
+def test_a_selector_names_a_function_by_its_labels(one) -> None:
+    assert one("""
+class View {
+    func tap() {}
+    func tap(_ a: Int, with b: Int) {}
+    func wire() { add(#selector(«labels»tap(_:with:))); add(#selector(View.«on_type»tap(_:with:))) }
+    func add(_ s: Selector) {}
+}
+""") == {"labels": "View.tap#2", "on_type": "View.tap#2"}
