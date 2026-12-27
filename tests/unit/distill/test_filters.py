@@ -621,7 +621,7 @@ def test_git_log_subject_and_author(load_fixture) -> None:
         ("git log -n 30", 30),
         ("git log -n30", 30),
         ("git log --max-count=25", 25),
-        ("git log --max-count 25 --stat", 25),
+        ("git log --max-count 25 --no-merges", 25),
         ("git log -35", 35),
         ("git log -n 5 -n 33", 33),
     ],
