@@ -717,13 +717,15 @@ class TestSelfBoundedReturn:
     def test_a_type_parameter_bounded_by_another_type_is_not_the_receiver(
         self, tmp_path: Path
     ) -> None:
-        """``T extends Other<T>`` is not ``Base``'s self type, so the chain stops."""
+        """``T extends Other<T>`` is not ``Base``'s self type, so the chain goes on
+        with the type it is given."""
         outer = (
             "package p;\npublic class Outer {\n"
             "    public static class Other<T> {}\n"
+            "    public static class Thing extends Other<Thing> {}\n"
             "    public abstract static class Base<B extends Other<B>> {\n"
             "        public B name(String n) { return null; }\n    }\n"
-            "    public static class Sub extends Base<Sub> {\n"
+            "    public static class Sub extends Base<Thing> {\n"
             "        public Sub extra(int x) { return this; }\n    }\n"
             "    public static Sub sub() { return new Sub(); }\n}\n"
         )
