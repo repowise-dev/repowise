@@ -168,3 +168,49 @@ class TestIsolatedCrateOutsideTheWorkspaceWalk:
     ) -> None:
         graph = _build(tmp_path, self._SOURCES)
         assert graph.nodes["fuzz/fuzz_targets/fuzz_glob.rs"].get("is_entry_point") is True
+
+
+class TestConventionBinTargets:
+    """Cargo discovers ``src/bin/*.rs``, ``src/bin/*/main.rs``, and pathless
+    ``[[bin]]`` targets by naming rule; all must be stamped as entry points.
+    """
+
+    _SOURCES: ClassVar[dict[str, str]] = {
+        "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+        "crates/app/Cargo.toml": (
+            '[package]\nname = "app"\nversion = "0.1.0"\n\n'
+            '[[bin]]\nname = "named"\n'
+        ),
+        "crates/app/src/lib.rs": "pub fn run() {}\n",
+        "crates/app/src/bin/tool.rs": "fn main() {}\n",
+        "crates/app/src/bin/sub/main.rs": "fn main() {}\n",
+        "crates/app/src/bin/named.rs": "fn main() {}\n",
+    }
+
+    def test_src_bin_file_is_stamped_an_entry_point(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        assert graph.nodes["crates/app/src/bin/tool.rs"].get("is_entry_point") is True
+
+    def test_src_bin_subdir_main_is_stamped_an_entry_point(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        assert graph.nodes["crates/app/src/bin/sub/main.rs"].get("is_entry_point") is True
+
+    def test_pathless_bin_target_is_stamped_an_entry_point(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        assert graph.nodes["crates/app/src/bin/named.rs"].get("is_entry_point") is True
+
+    def test_autobins_false_skips_unlisted_src_bin_but_keeps_declared_pathless_bin(
+        self, tmp_path: Path
+    ) -> None:
+        sources = {
+            "Cargo.toml": (
+                '[package]\nname = "app"\nversion = "0.1.0"\nautobins = false\n\n'
+                '[[bin]]\nname = "declared"\n'
+            ),
+            "src/lib.rs": "pub fn run() {}\n",
+            "src/bin/declared.rs": "fn main() {}\n",
+            "src/bin/unlisted.rs": "fn main() {}\n",
+        }
+        graph = _build(tmp_path, sources)
+        assert graph.nodes["src/bin/declared.rs"].get("is_entry_point") is True
+        assert not graph.nodes["src/bin/unlisted.rs"].get("is_entry_point")
