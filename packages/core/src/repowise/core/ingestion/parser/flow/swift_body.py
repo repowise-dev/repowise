@@ -262,6 +262,9 @@ class SwiftBody:
         self._awaits: list[bool] = []
         #: The operators whose last operand a chain is read on, see :meth:`_on_last`.
         self._opened: set[int] = set()
+        #: Per link of a chain read so far, what the chain starts with and whether it has a ``?``.
+        self._starts: dict[int, Any] = {}
+        self._optional: dict[int, bool] = {}
         #: The variable the next ``.name`` is written on, where the grammar takes its name
         #: for a word of the language.
         self._before_dot: str | None = None
@@ -433,9 +436,13 @@ class SwiftBody:
         the chain is read as what stands behind its last operand already."""
         if node.type not in _LINKS:
             return None
-        while node.type in _LINKS:
+        behind: list[int] = []
+        while node.type in _LINKS and node.id not in self._starts:
+            behind.append(node.id)
             node = node.children[0]
-        return node if _is_operator(node) and node.id not in self._opened else None
+        start = self._starts.get(node.id, node)
+        self._starts.update(dict.fromkeys(behind, start))
+        return start if _is_operator(start) and start.id not in self._opened else None
 
     def _receiver(self, node: Any) -> Expr:
         """What stands in front of a dot, which may be a type."""
@@ -477,9 +484,23 @@ class SwiftBody:
         """*made*, read of *node*, marked as optional where a ``?`` in it may end it."""
         if made is not None and made[0] == "await":
             return ("await", self._chained(node, made[1]))
-        if made is None or made[0] not in ("member", "call", "index") or not _is_optional(node):
+        if made is None or made[0] not in ("member", "call", "index"):
             return made
-        return ("chain", made)
+        return ("chain", made) if self._is_optional(node) else made
+
+    def _is_optional(self, node: Any) -> bool:
+        """Whether the chain *node* has a ``?`` in it. Each link keeps its answer for the
+        next one."""
+        behind: list[int] = []
+        while node.type in _LINKS and node.id not in self._optional:
+            if child(node, "?", "optional_chain_marker") is not None:
+                self._optional[node.id] = True
+                break
+            behind.append(node.id)
+            node = node.children[0]
+        answer = self._optional.get(node.id, False)
+        self._optional.update(dict.fromkeys(behind, answer))
+        return answer
 
     def _key_path_expression(self, node: Any) -> Expr:
         return ("keypath", type_ref(child(node, *TYPE_NODES, "type_identifier")), ())
@@ -1074,17 +1095,8 @@ def _gives(node: Any) -> bool:
     return False
 
 
-def _is_optional(node: Any) -> bool:
-    """Whether the chain *node* has a ``?`` in it."""
-    while node.type in ("call_expression", "navigation_expression", "postfix_expression"):
-        if child(node, "?", "optional_chain_marker") is not None:
-            return True
-        node = node.children[0]
-    return False
-
-
 def _starts_with_dot(node: Any) -> bool:
-    while node.type in ("call_expression", "navigation_expression", "postfix_expression"):
+    while node.type in _LINKS:
         node = node.children[0]
     return bool(node.type == "prefix_expression" and node.children[0].type == ".")
 

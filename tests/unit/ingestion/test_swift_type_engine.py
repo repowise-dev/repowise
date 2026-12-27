@@ -13,6 +13,7 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
+from repowise.core.ingestion.parser.flow import swift_body
 
 _MARK = re.compile("«(\\w+)»")
 _LANGUAGES = {
@@ -643,3 +644,74 @@ struct A {
         "function run(_ a: @escaping @Sendable (Int) -> Void, b: __owned String) -> Int"
     )
     assert run.decorators == ["@_lifetime(borrow a)"]
+
+
+@pytest.mark.parametrize(
+    ("value", "other"),
+    [
+        ("d.values", "[Int]"),
+        ("d.keys", "Set<String>"),
+        ("aa.joined()", "[Int]"),
+        ("sq.dropFirst()", "[Int]"),
+        ("sq.prefix(2)", "[Int]"),
+        ("u.utf16", "[UInt16]"),
+        ("sub.utf16", "String.UTF16View"),
+        ("stride(from: 0, through: 3, by: 1)", "StrideTo<Int>"),
+        ("s.indices", "[String.Index]"),
+    ],
+)
+def test_a_view_is_a_type_of_its_own(one, value: str, other: str) -> None:
+    found = one(f"""
+struct Log {{
+    func record(_ x: {other}) {{}}
+    func record(_ x: Any) {{}}
+    func run(_ d: [String: Int], _ aa: [[Int]], _ sq: AnySequence<Int>, _ u: Unicode.Scalar,
+             _ s: String, _ sub: Substring, _ same: {other}) {{
+        «view»record({value})
+        «same»record(same)
+    }}
+}}
+""")
+    assert found["view"].endswith("(_:Any)")
+    assert not found["same"].endswith("(_:Any)")
+
+
+def test_a_chain_goes_on_through_a_view(one) -> None:
+    found = one("""
+struct Item: Hashable { func size() -> Int { 0 } }
+func run(_ d: [Item: Item], _ nested: [[Item]], _ sq: AnySequence<Item>, _ s: String) {
+    d.values.first!.«value»size()
+    d.keys.first!.«key»size()
+    d.values.filter { $0.«inside»size() > 1 }.first!.«filtered»size()
+    Array(d.keys)[0].«listed»size()
+    for item in nested.joined() { item.«joined»size() }
+    for item in sq.dropFirst() { item.«dropped»size() }
+    d.mapValues { [$0] }.values.first![0].«mapped»size()
+    for item in Set(d.keys).union(d.values) { item.«united»size() }
+}
+""")
+    assert set(found.values()) == {"Item.size"}, found
+
+
+def test_each_link_of_a_chain_is_looked_at_a_few_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Counted(frozenset):
+        asked = 0
+
+        def __contains__(self, kind: object) -> bool:
+            Counted.asked += 1
+            return super().__contains__(kind)
+
+    monkeypatch.setattr(swift_body, "_LINKS", Counted(swift_body._LINKS))
+
+    def asked(calls: int) -> int:
+        text = "func run(_ b: B) { _ = b" + ".step()" * calls + " }\n"
+        info = FileInfo(
+            path="a.swift", abs_path="a.swift", language="swift", size_bytes=len(text), git_hash="",
+            last_modified=datetime.now(), is_test=False, is_config=False, is_api_contract=False,
+            is_entry_point=False,
+        )
+        Counted.asked = 0
+        ASTParser().parse_file(info, text.encode())
+        return Counted.asked
+
+    assert 0 < asked(160) < 5 * asked(40)

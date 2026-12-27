@@ -186,27 +186,28 @@ extension Sequence {
   public func max() -> Element? {}
   public func min(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element? {}
   public func max(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element? {}
-  public func joined() -> [Element.Element] {}
+  public func joined() -> FlattenSequence<Self> {}
+  public func joined<S: Sequence>(separator: S) -> JoinedSequence<Self> {}
   public func joined(separator: String = "") -> String {}
   public func elementsEqual<S: Sequence>(_ other: S) -> Bool {}
   public func elementsEqual<S: Sequence>(_ other: S, by areEquivalent: (Element, S.Element) throws -> Bool) -> Bool {}
   public func starts<S: Sequence>(with possiblePrefix: S) -> Bool {}
   public func lexicographicallyPrecedes<S: Sequence>(_ other: S) -> Bool {}
-  public func dropFirst(_ k: Int = 1) -> [Element] {}
+  public func dropFirst(_ k: Int = 1) -> DropFirstSequence<Self> {}
   public func dropLast(_ k: Int = 1) -> [Element] {}
-  public func prefix(_ maxLength: Int) -> [Element] {}
+  public func prefix(_ maxLength: Int) -> PrefixSequence<Self> {}
   public func suffix(_ maxLength: Int) -> [Element] {}
   public func prefix(while predicate: (Element) throws -> Bool) -> [Element] {}
-  public func drop(while predicate: (Element) throws -> Bool) -> [Element] {}
-  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [[Element]] {}
-  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [[Element]] {}
+  public func drop(while predicate: (Element) throws -> Bool) -> DropWhileSequence<Self> {}
+  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [ArraySlice<Element>] {}
+  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [ArraySlice<Element>] {}
   public var lazy: LazySequence<Self> { get }
 }
 
 public protocol Collection<Element>: Sequence {
   associatedtype Index: Comparable
   associatedtype SubSequence: Collection
-  associatedtype Indices: Collection
+  associatedtype Indices: Collection = DefaultIndices<Self>
   var startIndex: Index { get }
   var endIndex: Index { get }
   var indices: Indices { get }
@@ -274,7 +275,7 @@ extension MutableCollection {
 public protocol RangeReplaceableCollection<Element>: Collection {
   init()
   init(repeating repeatedValue: Element, count: Int)
-  init<S: Sequence>(_ elements: S)
+  init<S: Sequence>(_ elements: S) where S.Element == Element
   mutating func replaceSubrange<C: Collection>(_ subrange: Range<Index>, with newElements: C)
   mutating func reserveCapacity(_ n: Int)
   mutating func append(_ newElement: Element)
@@ -289,14 +290,34 @@ public protocol RangeReplaceableCollection<Element>: Collection {
 }
 
 public struct IndexingIterator<Elements: Collection>: IteratorProtocol { public typealias Element = Elements.Element }
-public struct AnyIterator<Element>: IteratorProtocol, Sequence { public typealias Iterator = AnyIterator<Element>; public init(_ body: @escaping () -> Element?); public init<I: IteratorProtocol>(_ base: I) }
-public struct AnySequence<Element>: Sequence { public typealias Iterator = AnyIterator<Element>; public init<S: Sequence>(_ base: S); public init<I: IteratorProtocol>(_ makeUnderlyingIterator: @escaping () -> I) }
-public struct AnyCollection<Element>: Collection { public typealias Index = AnyIndex; public typealias SubSequence = AnyCollection<Element>; public typealias Iterator = AnyIterator<Element>; public init<C: Collection>(_ base: C) }
+public struct AnyIterator<Element>: IteratorProtocol, Sequence { public typealias Iterator = AnyIterator<Element>; public init(_ body: @escaping () -> Element?); public init<I: IteratorProtocol>(_ base: I) where I.Element == Element }
+public struct AnySequence<Element>: Sequence { public typealias Iterator = AnyIterator<Element>; public init<S: Sequence>(_ base: S) where S.Element == Element; public init<I: IteratorProtocol>(_ makeUnderlyingIterator: @escaping () -> I) }
+public struct AnyCollection<Element>: Collection { public typealias Index = AnyIndex; public typealias SubSequence = AnyCollection<Element>; public typealias Iterator = AnyIterator<Element>; public init<C: Collection>(_ base: C) where C.Element == Element }
 public struct AnyIndex: Comparable {}
 public struct EnumeratedSequence<Base: Sequence>: Sequence { public typealias Element = (offset: Int, element: Base.Element); public typealias Iterator = AnyIterator<Element> }
+public struct FlattenSequence<Base: Sequence>: Collection {
+  public typealias Element = Base.Element.Element
+  public struct Index: Comparable {}
+  public typealias SubSequence = Slice<FlattenSequence<Base>>
+  public typealias Iterator = AnyIterator<Base.Element.Element>
+}
+public struct JoinedSequence<Base: Sequence>: Sequence { public typealias Element = Base.Element.Element; public typealias Iterator = AnyIterator<Base.Element.Element> }
+public struct DropFirstSequence<Base: Sequence>: Sequence { public typealias Element = Base.Element; public typealias Iterator = Base.Iterator }
+public struct DropWhileSequence<Base: Sequence>: Sequence { public typealias Element = Base.Element; public typealias Iterator = AnyIterator<Base.Element> }
+public struct PrefixSequence<Base: Sequence>: Sequence { public typealias Element = Base.Element; public typealias Iterator = AnyIterator<Base.Element> }
+public struct UnfoldSequence<Element, State>: Sequence, IteratorProtocol { public typealias Iterator = UnfoldSequence<Element, State> }
+public typealias UnfoldFirstSequence<T> = UnfoldSequence<T, (T?, Bool)>
+public struct DefaultIndices<Elements: Collection>: BidirectionalCollection {
+  public typealias Element = Elements.Index
+  public typealias Index = Elements.Index
+  public typealias Indices = DefaultIndices<Elements>
+  public typealias SubSequence = DefaultIndices<Elements>
+  public typealias Iterator = IndexingIterator<DefaultIndices<Elements>>
+}
 public struct LazySequence<Base: Sequence>: Collection {
   public typealias Element = Base.Element
   public typealias Index = Base.Index
+  public typealias Indices = Base.Indices
   public typealias SubSequence = LazySequence<Base.SubSequence>
   public func map<U>(_ transform: @escaping (Element) -> U) -> LazySequence<[U]> {}
   public func filter(_ isIncluded: @escaping (Element) -> Bool) -> LazySequence<Base> {}
@@ -311,9 +332,9 @@ public struct ReversedCollection<Base: BidirectionalCollection>: BidirectionalCo
   public func reversed() -> Base {}
 }
 public struct Zip2Sequence<Sequence1: Sequence, Sequence2: Sequence>: Sequence { public typealias Element = (Sequence1.Element, Sequence2.Element); public typealias Iterator = AnyIterator<Element> }
-public struct Repeated<Element>: RandomAccessCollection { public typealias Index = Int; public typealias SubSequence = ArraySlice<Element>; public let repeatedValue: Element }
-public struct CollectionOfOne<Element>: RandomAccessCollection { public typealias Index = Int; public typealias SubSequence = ArraySlice<Element>; public init(_ element: Element) }
-public struct EmptyCollection<Element>: RandomAccessCollection { public typealias Index = Int; public typealias SubSequence = EmptyCollection<Element>; public init() }
+public struct Repeated<Element>: RandomAccessCollection { public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = Slice<Repeated<Element>>; public let repeatedValue: Element }
+public struct CollectionOfOne<Element>: RandomAccessCollection { public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = Slice<CollectionOfOne<Element>>; public init(_ element: Element) }
+public struct EmptyCollection<Element>: RandomAccessCollection { public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = EmptyCollection<Element>; public init() }
 
 public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral, CustomStringConvertible {
   public typealias Index = Int
@@ -322,7 +343,7 @@ public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeRe
   public typealias Iterator = IndexingIterator<[Element]>
   public typealias ArrayLiteralElement = Element
   public init()
-  public init<S: Sequence>(_ s: S)
+  public init<S: Sequence>(_ s: S) where S.Element == Element
   public init(repeating repeatedValue: Element, count: Int)
   public init(unsafeUninitializedCapacity: Int, initializingWith initializer: (inout UnsafeMutableBufferPointer<Element>, inout Int) throws -> Void)
   public var capacity: Int { get }
@@ -351,6 +372,7 @@ public struct ContiguousArray<Element>: RandomAccessCollection, MutableCollectio
 public struct Slice<Base: Collection>: Collection {
   public typealias Element = Base.Element
   public typealias Index = Base.Index
+  public typealias Indices = Base.Indices
   public typealias SubSequence = Slice<Base>
   public typealias Iterator = IndexingIterator<Slice<Base>>
   public init(base: Base, bounds: Range<Base.Index>)
@@ -385,7 +407,7 @@ public struct Set<Element>: Collection, Hashable, ExpressibleByArrayLiteral {
   public typealias Iterator = IndexingIterator<Set<Element>>
   public typealias ArrayLiteralElement = Element
   public init()
-  public init<S: Sequence>(_ sequence: S)
+  public init<S: Sequence>(_ sequence: S) where S.Element == Element
   public init(minimumCapacity: Int)
   public var capacity: Int { get }
   public mutating func reserveCapacity(_ minimumCapacity: Int) {}
@@ -412,16 +434,26 @@ public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral
   public struct Index: Comparable {}
   public typealias SubSequence = Slice<Dictionary<Key, Value>>
   public typealias Iterator = IndexingIterator<Dictionary<Key, Value>>
-  public typealias Keys = Set<Key>
-  public typealias Values = [Value]
+  public struct Keys: Collection, Equatable, CustomStringConvertible {
+    public typealias Element = Key
+    public typealias Index = Dictionary<Key, Value>.Index
+    public typealias SubSequence = Slice<Dictionary<Key, Value>.Keys>
+    public typealias Iterator = IndexingIterator<Dictionary<Key, Value>.Keys>
+  }
+  public struct Values: MutableCollection, CustomStringConvertible {
+    public typealias Element = Value
+    public typealias Index = Dictionary<Key, Value>.Index
+    public typealias SubSequence = Slice<Dictionary<Key, Value>.Values>
+    public typealias Iterator = IndexingIterator<Dictionary<Key, Value>.Values>
+  }
   public init()
   public init(minimumCapacity: Int)
   public init<S: Sequence>(uniqueKeysWithValues keysAndValues: S) where S.Element == (Key, Value)
   public init<S: Sequence>(_ keysAndValues: S, uniquingKeysWith combine: (Value, Value) throws -> Value) where S.Element == (Key, Value)
   public init<S: Sequence>(grouping values: S, by keyForValue: (S.Element) throws -> Key) where Value == [S.Element]
   public var capacity: Int { get }
-  public var keys: Set<Key> { get }
-  public var values: [Value] { get }
+  public var keys: Dictionary<Key, Value>.Keys { get }
+  public var values: Dictionary<Key, Value>.Values { get }
   public subscript(key: Key) -> Value? { get }
   public subscript(key: Key, default defaultValue: @autoclosure () -> Value) -> Value { get }
   public func index(forKey key: Key) -> Index? {}
@@ -443,6 +475,7 @@ public protocol RangeExpression<Bound> { associatedtype Bound: Comparable; func 
 public struct Range<Bound>: RandomAccessCollection, RangeExpression {
   public typealias Element = Bound
   public typealias Index = Bound
+  public typealias Indices = Range<Bound>
   public typealias SubSequence = Range<Bound>
   public typealias Iterator = IndexingIterator<Range<Bound>>
   public let lowerBound: Bound
@@ -472,11 +505,12 @@ public struct PartialRangeFrom<Bound>: RangeExpression, Sequence { public typeal
 public struct PartialRangeUpTo<Bound>: RangeExpression { public let upperBound: Bound }
 public struct PartialRangeThrough<Bound>: RangeExpression { public let upperBound: Bound }
 public struct StrideTo<Element>: Sequence { public typealias Iterator = AnyIterator<Element> }
+public struct StrideThrough<Element>: Sequence { public typealias Iterator = AnyIterator<Element> }
 
 // -- Text ------------------------------------------------------------------------------
 
 public enum Unicode {
-  public struct Scalar: Hashable, Comparable, CustomStringConvertible { public var value: UInt32 { get }; public var isASCII: Bool { get }; public var properties: Properties { get }; public var utf8: [UInt8] { get }; public var utf16: [UInt16] { get }; public init?(_ v: UInt32); public init(_ v: UInt8) }
+  public struct Scalar: Hashable, Comparable, CustomStringConvertible { public var value: UInt32 { get }; public var isASCII: Bool { get }; public var properties: Properties { get }; public var utf8: Unicode.Scalar.UTF8View { get }; public var utf16: Unicode.Scalar.UTF16View { get }; public struct UTF8View: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = Slice<Unicode.Scalar.UTF8View>; public typealias Iterator = IndexingIterator<Unicode.Scalar.UTF8View> }; public struct UTF16View: RandomAccessCollection { public typealias Element = UInt16; public typealias Index = Int; public typealias Indices = Range<Int>; public typealias SubSequence = Slice<Unicode.Scalar.UTF16View>; public typealias Iterator = IndexingIterator<Unicode.Scalar.UTF16View> }; public init?(_ v: UInt32); public init(_ v: UInt8) }
   public struct Properties { public var isAlphabetic: Bool { get }; public var isWhitespace: Bool { get }; public var isEmoji: Bool { get }; public var name: String? { get } }
   public enum UTF8 {}
   public enum UTF16 {}
@@ -525,8 +559,8 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public typealias Iterator = IndexingIterator<String>
   public struct Index: Comparable { public func utf16Offset<S: StringProtocol>(in s: S) -> Int {}; public init(utf16Offset offset: Int, in s: String); public func samePosition(in other: String.UTF8View) -> String.Index? {} }
   public struct UTF8View: BidirectionalCollection { public typealias Element = UInt8; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF8View; public typealias Iterator = IndexingIterator<String.UTF8View> }
-  public struct UTF16View: BidirectionalCollection { public typealias Element = UInt16; public typealias Index = String.Index; public typealias SubSequence = Slice<String.UTF16View>; public typealias Iterator = IndexingIterator<String.UTF16View> }
-  public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Slice<String.UnicodeScalarView>; public typealias Iterator = IndexingIterator<String.UnicodeScalarView> }
+  public struct UTF16View: BidirectionalCollection { public typealias Element = UInt16; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF16View; public typealias Iterator = IndexingIterator<String.UTF16View> }
+  public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Substring.UnicodeScalarView; public typealias Iterator = IndexingIterator<String.UnicodeScalarView> }
   public init()
   public init(_ c: Character)
   public init(_ c: Unicode.Scalar)
@@ -563,6 +597,11 @@ public struct Substring: StringProtocol, RangeReplaceableCollection {
   public typealias SubSequence = Substring
   public typealias Iterator = IndexingIterator<Substring>
   public struct UTF8View: BidirectionalCollection { public typealias Element = UInt8; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF8View; public typealias Iterator = IndexingIterator<Substring.UTF8View> }
+  public struct UTF16View: BidirectionalCollection { public typealias Element = UInt16; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF16View; public typealias Iterator = IndexingIterator<Substring.UTF16View> }
+  public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Substring.UnicodeScalarView; public typealias Iterator = IndexingIterator<Substring.UnicodeScalarView> }
+  public var utf8: Substring.UTF8View { get }
+  public var utf16: Substring.UTF16View { get }
+  public var unicodeScalars: Substring.UnicodeScalarView { get }
   public init()
   public init<S: Sequence>(_ elements: S)
   public var base: String { get }
@@ -740,12 +779,15 @@ public struct Task<Success, Failure> {
 public protocol AsyncIteratorProtocol<Element> { associatedtype Element; mutating func next() async throws -> Element? }
 public protocol AsyncSequence<Element> { associatedtype Element; associatedtype AsyncIterator: AsyncIteratorProtocol; func makeAsyncIterator() -> AsyncIterator }
 extension AsyncSequence {
-  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> AsyncStream<T> {}
-  public func filter(_ isIncluded: @escaping (Element) async -> Bool) -> AsyncStream<Element> {}
-  public func compactMap<T>(_ transform: @escaping (Element) async throws -> T?) -> AsyncStream<T> {}
+  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> AsyncMapSequence<Self, T> {}
+  public func filter(_ isIncluded: @escaping (Element) async -> Bool) -> AsyncFilterSequence<Self> {}
+  public func compactMap<T>(_ transform: @escaping (Element) async throws -> T?) -> AsyncCompactMapSequence<Self, T> {}
   public func reduce<R>(_ initialResult: R, _ nextPartialResult: (R, Element) async throws -> R) async throws -> R {}
   public func first(where predicate: (Element) async throws -> Bool) async throws -> Element? {}
 }
+public struct AsyncMapSequence<Base: AsyncSequence, Transformed>: AsyncSequence { public typealias Element = Transformed }
+public struct AsyncCompactMapSequence<Base: AsyncSequence, ElementOfResult>: AsyncSequence { public typealias Element = ElementOfResult }
+public struct AsyncFilterSequence<Base: AsyncSequence>: AsyncSequence { public typealias Element = Base.Element }
 public struct AsyncStream<Element>: AsyncSequence {
   public struct Continuation { public func yield(_ value: Element) {}; public func finish() {}; public func finish(throwing error: (any Error)?) {} }
   public init(_ elementType: Element.Type = Element.self, bufferingPolicy limit: Any = 0, _ build: (AsyncStream<Element>.Continuation) -> Void)
@@ -769,10 +811,10 @@ public func numericCast<T: BinaryInteger, U: BinaryInteger>(_ x: T) -> U {}
 public func swap<T>(_ a: inout T, _ b: inout T) {}
 public func zip<A: Sequence, B: Sequence>(_ sequence1: A, _ sequence2: B) -> Zip2Sequence<A, B> {}
 public func stride<T: Strideable>(from start: T, to end: T, by stride: Int) -> StrideTo<T> {}
-public func stride<T: Strideable>(from start: T, through end: T, by stride: Int) -> StrideTo<T> {}
+public func stride<T: Strideable>(from start: T, through end: T, by stride: Int) -> StrideThrough<T> {}
 public func repeatElement<T>(_ element: T, count n: Int) -> Repeated<T> {}
-public func sequence<T>(first: T, next: @escaping (T) -> T?) -> AnySequence<T> {}
-public func sequence<T, State>(state: State, next: @escaping (inout State) -> T?) -> AnySequence<T> {}
+public func sequence<T>(first: T, next: @escaping (T) -> T?) -> UnfoldFirstSequence<T> {}
+public func sequence<T, State>(state: State, next: @escaping (inout State) -> T?) -> UnfoldSequence<T, State> {}
 public func print(_ items: Any..., separator: String = " ", terminator: String = "\n") {}
 public func print<Target: TextOutputStream>(_ items: Any..., separator: String = " ", terminator: String = "\n", to output: inout Target) {}
 public func debugPrint(_ items: Any..., separator: String = " ", terminator: String = "\n") {}
