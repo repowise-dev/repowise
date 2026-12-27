@@ -217,7 +217,15 @@ class TestStdSubNamespaces:
         )
         return _callees(root, "src/use.cc::Free")
 
-    @pytest.mark.parametrize("call", ["std::chrono::convert<int>(x)", "std::chrono::start(x)"])
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "std::chrono::convert<int>(x)",
+            "std::chrono::start(x)",
+            "std::experimental::chrono::convert<int>(x)",
+            "std::experimental::chrono::start(x)",
+        ],
+    )
     def test_a_std_call_links_to_no_repo_function(self, tmp_path: Path, call: str) -> None:
         assert not self._use(tmp_path, call)
 
