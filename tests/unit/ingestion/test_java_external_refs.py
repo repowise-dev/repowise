@@ -559,3 +559,19 @@ class A {
         (14, "call", "org.lib.Widget", "run", "explicit"),
     }
     assert not {r for r in rows if r[2].endswith(".T")}
+
+
+def test_single_segment_java_wildcard_import_is_parsed_and_recorded(tmp_path: Path) -> None:
+    src = (
+        "package app;\n"
+        "import shop.*;\n"
+        "import shop.cart.*;\n"
+        "import static util.Text.*;\n"
+        "class M {}\n"
+    )
+    rows = _rows(_build(tmp_path, {"src/app/M.java": src}), "src/app/M.java")
+    assert {
+        (2, "import", "shop", "", "wildcard"),
+        (3, "import", "shop.cart", "", "wildcard"),
+        (4, "import", "util.Text", "", "wildcard"),
+    } <= rows
