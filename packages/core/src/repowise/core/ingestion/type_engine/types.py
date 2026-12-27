@@ -22,6 +22,8 @@
 ``("s", key, receiver)``                *receiver* as the classes above *key* see it
 ``("l", type, values)``                 one of the *values* of *type* that are written out
 ``("i", parts)``                        an intersection: a value that is each of *parts*
+``("k", type)``                         a constant *type* (C++)
+``("r", type, how)``                    a reference to a *type* (C++), ``&`` or ``&&``
 ``("m", path)``                         a module
 ``("n",)``                              null
 ``("x", name, args)``                   a type outside the repo, by its full name if known
@@ -60,6 +62,8 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
     "s": ((2, False),),
     "l": ((1, False),),
     "i": ((1, True),),
+    "k": ((1, False),),
+    "r": ((1, False),),
 }
 
 

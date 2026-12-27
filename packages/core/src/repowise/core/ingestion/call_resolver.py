@@ -1284,7 +1284,7 @@ class CallResolver(
                 answered = engine.edges(file_path, call)
                 hits = tuple(
                     hit
-                    for hit in map(self._function_body, answered)
+                    for hit in (self._engine_callee(file_path, h) for h in answered)
                     # One definition of a shared id may run the other: no recursion.
                     if hit is not None
                     and (hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids)

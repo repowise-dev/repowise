@@ -74,6 +74,7 @@ from ._shared import (
 )
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
+from .cpp_types import CppTypes
 from .csharp import CSharpTypeVisibility
 from .gdscript import GDScriptTypes
 from .go import GoReturnTypes
@@ -263,6 +264,7 @@ class ReceiverTypingMixin(
     RangeVariableTypes,
     CallbackParameterTypes,
     CppFieldOwners,
+    CppTypes,
 ):
     """Typed-receiver and extension strategies, with the source caches they read."""
 

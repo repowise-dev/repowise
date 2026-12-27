@@ -1,0 +1,865 @@
+"""What a C++ name means at a place, and what a class has.
+
+A scope (namespace or class) is a table of members, see :mod:`....parser.flow.cpp`. A name
+is looked for from the innermost scope outwards, and the first scope that has it hides the
+others. What a file does not include it does not see: *reach* says which files it does.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import replace
+from typing import Any, NamedTuple
+
+from ...facts import TRef
+from ...frontend import LIBRARY, Place
+from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
+from ...types import Type, bounded, parameters_in, parts, rebuilt, substitute
+from ...values import Hit
+
+GLOBAL = "::"
+STD = "std"
+FUNCTIONS = frozenset({"function", "method", "constructor"})
+#: The kinds of member that name a type or a scope.
+TYPES = frozenset({"type", "alias", "using", "inline"})
+VALUES = FUNCTIONS | {"variable", "field", "enumerator", "macro", "using"}
+
+_WIDTHS = {
+    "size_t": "unsigned long", "ssize_t": "long", "ptrdiff_t": "long",
+    "intptr_t": "long", "uintptr_t": "unsigned long",
+    "int8_t": "signed char", "uint8_t": "unsigned char", "int16_t": "short",
+    "uint16_t": "unsigned short", "int32_t": "int", "uint32_t": "unsigned int",
+    "int64_t": "long", "uint64_t": "unsigned long",
+}  # fmt: skip
+#: What the compiler supplies under a name of the C library.
+_BUILT_IN = frozenset({"va_list", "FILE"})
+_MAX_ANCESTORS = 60
+#: How deep an alias or a base may lead before it is given up.
+_MAX_USING = 8
+
+
+class Shape(NamedTuple):
+    """The declaration a class type is made from, and what it fixes the parameters to."""
+
+    info: TypeInfo
+    bindings: Mapping[Any, Type]
+
+
+class Found(NamedTuple):
+    hits: tuple[Hit, ...]
+    #: Whether a scope that was passed may have the name in a base nobody read.
+    unseen: bool = False
+
+
+_NOTHING = Found(())
+_UNSEEN = Found((), True)
+
+
+def primitive(name: str) -> Type:
+    return ("x", _WIDTHS.get(name, name), ())
+
+
+def bare(t: Type) -> Type:
+    """*t* without a reference and without ``const`` on the value itself."""
+    while t is not None and t[0] in ("r", "k"):
+        t = t[1]
+    return t
+
+
+def is_const(t: Type) -> bool:
+    while t is not None and t[0] == "r":
+        t = t[1]
+    return t is not None and t[0] == "k"
+
+
+def pointed(t: Type) -> Type:
+    """What a pointer or an array *t* holds, None for anything else."""
+    t = bare(t)
+    return t[1] if t is not None and t[0] == "a" else None
+
+
+def lvalue(t: Type) -> Type:
+    """*t* as a name of it gives it."""
+    return t if t is None or t[0] == "r" else ("r", t, "&")
+
+
+def around(space: str) -> Iterator[str]:
+    """*space* and the namespaces it is in, the global one last."""
+    space = space.partition("@")[0]
+    while space and space != GLOBAL:
+        yield space
+        space = space.rpartition("::")[0]
+    yield GLOBAL
+
+
+class Names:
+    def __init__(self, index: Index, reach: Callable[[str], frozenset[str]]) -> None:
+        self.index = index
+        self._reach = reach
+        #: What evaluates an expression outside any body (``decltype``, ``auto x = ..``).
+        self.evaluate: Callable[[Any, Place, Mapping[str, Type]], Type] = lambda _e, _p, _v: None
+
+    def sees(self, path: str, other: str) -> bool:
+        return other == path or other.startswith(LIBRARY) or other in self._reach(path)
+
+    # -- Namespaces --------------------------------------------------------------
+
+    def _spaced(self, name: str) -> dict[str, tuple[TypeInfo, ...]]:
+        """The namespaces that declare *name*, by their full name."""
+
+        def compute() -> dict[str, tuple[TypeInfo, ...]]:
+            found: dict[str, list[TypeInfo]] = {}
+            for info in self.index.declaring(name):
+                if info.kind == "namespace":
+                    found.setdefault(info.name, []).append(info)
+            return {space: tuple(infos) for space, infos in found.items()}
+
+        return self.index.answer(("spaced", name), compute, {})
+
+    def in_space(self, space: str, name: str, path: str) -> tuple[MemberInfo, ...]:
+        """What the namespace *space* holds as *name*, seen from the file *path*."""
+
+        def compute() -> tuple[MemberInfo, ...]:
+            library = self.index.types.get(f"{LIBRARY}|{space}")
+            infos = self._spaced(name).get(space, ())
+            reach = self._reach(path) if infos else frozenset()
+            seen = [i for i in infos if i.fragments[0].path in reach or i.fragments[0].path == path]
+            seen += [library] if library is not None else []
+            return tuple(m for info in seen for m in self.index.own(info, name))
+
+        return self.index.answer_in(path, ("in", path, space, name), compute, ())
+
+    def is_space(self, space: str) -> bool:
+        """Whether a namespace of that full name is opened anywhere."""
+        return space == GLOBAL or space == STD or bool(self.index.declared(space, 0))
+
+    def macros(self, name: str, path: str) -> tuple[MemberInfo, ...]:
+        return tuple(m for m in self.in_space(GLOBAL, name, path) if m.decl.kind == "macro")
+
+    def _from_space(
+        self, space: str, name: str, at: Place, kinds: frozenset[str], depth: int = 0
+    ) -> tuple[Hit, ...]:
+        """What *name* means in *space*, names it brings in included."""
+        held = [m for m in self.in_space(space, name, at.path) if m.decl.kind in kinds]
+        found: list[Hit] = []
+        for member in held:
+            if member.decl.kind == "using":
+                found += self._brought(member, kinds, depth)
+            else:
+                found.append(Hit(member, {}, 0))
+        if found or depth > _MAX_USING:
+            return tuple(found)
+        for opened in self._opened(space, at.path):
+            found += self._from_space(opened, name, at, kinds, depth + 1)
+        return _once(found)
+
+    def _opened(self, space: str, path: str) -> tuple[str, ...]:
+        """The namespaces that ``using namespace`` opens in *space* for the file *path*."""
+
+        def compute() -> tuple[str, ...]:
+            found: dict[str, None] = {}
+            for member in self.in_space(space, "*", path):
+                opened = self._written_space(member.decl.ret, space)
+                if opened is not None and opened != space:
+                    found[opened] = None
+            return tuple(found)
+
+        return self.index.answer_in(path, ("opened", path, space), compute, ())
+
+    def _written_space(self, ref: TRef, space: str) -> str | None:
+        """The namespace *ref* names in *space*. Not looked for in what is opened there."""
+        names: list[str] = []
+        while ref is not None and ref[0] == "n":
+            names.append(ref[1])
+            ref = ref[3]
+        path = "::".join(reversed(names))
+        for outer in around(space):
+            inner = path if outer == GLOBAL else f"{outer}::{path}"
+            if self.is_space(inner):
+                return inner
+        return path if path.startswith("std::") else None
+
+    def _brought(self, member: MemberInfo, kinds: frozenset[str], depth: int) -> tuple[Hit, ...]:
+        """What ``using a::b;`` brings in."""
+        ref = member.decl.ret
+        if ref is None or ref[0] != "n" or depth > _MAX_USING:
+            return ()
+        at = self.outside(member)
+        if member.owner is not None and member.owner.kind != "namespace":
+            at = member.place
+        scope = self.entity(ref[3], at) if ref[3] is not None else ("ns", GLOBAL)
+        return self.of_scope(scope, ref[1], at, kinds, depth + 1).hits
+
+    def of_scope(
+        self, scope: Type, name: str, at: Place, kinds: frozenset[str], depth: int = 0
+    ) -> Found:
+        """What ``scope::name`` can mean."""
+        if scope is None:
+            return _UNSEEN
+        if scope[0] != "ns":
+            found = self.members(scope, name)
+            return Found(tuple(h for h in found.hits if h.member.decl.kind in kinds), found.unseen)
+        hits = self._from_space(scope[1], name, at, kinds, depth)
+        if not hits and scope[1] not in (STD, GLOBAL) and not scope[1].startswith("std::"):
+            # A namespace that a macro opens is no node: what is in it reads as global.
+            hits = self._from_space(GLOBAL, name, at, kinds, depth)
+        if not hits and kinds is TYPES:
+            hits = self._anywhere(self._spaced(name).get(scope[1], ()), name)
+        return Found(hits)
+
+    @staticmethod
+    def outside(member: MemberInfo) -> Place:
+        """The place of *member* of a namespace."""
+        info = member.owner
+        if info is None or info.kind != "namespace":
+            return member.place
+        return replace(member.place, owner=None, space=info.name)
+
+    # -- Names ---------------------------------------------------------------------
+
+    def classes(self, at: Place) -> Iterator[Type]:
+        """The classes around *at* as their members see them, innermost first."""
+        info = at.owner
+        while info is not None and info.kind != "namespace":
+            t = self.target(info) if info.kind == "impl" else self.index.instance(info)
+            if info.kind == "impl":
+                info = self.index.info(t) if t is not None and t[0] == "c" else None
+                if info is not None:
+                    yield t
+                    info = info.outer
+                continue
+            yield t
+            info = info.outer
+
+    def spaces(self, at: Place) -> Iterator[str]:
+        """The namespaces around *at*, innermost first."""
+        seen: set[str] = set()
+        info = at.owner
+        if info is not None and info.kind == "namespace":
+            starts = [info.name]
+        elif info is not None and info.kind == "impl":
+            t = self.target(info)
+            held = self.index.info(t) if t is not None and t[0] == "c" else None
+            starts = [held.space if held is not None else t[1] if t is not None and t[0] == "ns" else GLOBAL]
+            starts.append(info.space)
+        else:
+            starts = [at.space]
+        for start in starts:
+            for space in around(start):
+                if space not in seen and space != GLOBAL:
+                    seen.add(space)
+                    yield space
+        yield GLOBAL
+
+    def target(self, info: TypeInfo) -> Type:
+        """The class or namespace an ``impl`` belongs to."""
+
+        def compute() -> Type:
+            path, line, decl = info.fragments[0]
+            params = {p[2]: p for p in info.all_params if p is not None}
+            return self.entity(decl.target, Place(path, line, decl.space, None, params))
+
+        return self.index.answer(("target", info.key), compute, None)
+
+    def lookup(self, name: str, at: Place, kinds: frozenset[str]) -> Found:
+        """What the free *name* means at *at*."""
+        owner = at.owner.key if at.owner is not None else None
+        key = ("lookup", at.path, owner, at.space, name, kinds is TYPES)
+
+        def compute() -> Found:
+            unseen = False
+            for t in self.classes(at):
+                found = self.members(t, name)
+                hits = tuple(h for h in found.hits if h.member.decl.kind in kinds)
+                if hits:
+                    return Found(hits)
+                unseen = unseen or found.unseen
+            for space in self.spaces(at):
+                hits = self._from_space(space, name, at, kinds)
+                if hits:
+                    return Found(hits, unseen)
+            return Found(self._astray(name, at, kinds), unseen)
+
+        return self.index.answer_in(at.path, key, compute, _NOTHING)
+
+    def _astray(self, name: str, at: Place, kinds: frozenset[str]) -> tuple[Hit, ...]:
+        """What the one namespace in reach that declares *name* holds: a macro may have
+        opened it around *at*, too. A type may be declared where only its users look."""
+        held = self._spaced(name)
+        found: dict[str, tuple[Hit, ...]] = {}
+        for space in held:
+            hits = [m for m in self.in_space(space, name, at.path) if m.decl.kind in kinds]
+            if hits:
+                found[space] = tuple(Hit(m, {}, 0) for m in hits if m.decl.kind != "using")
+        if len(found) == 1:
+            return next(iter(found.values()))
+        if found or kinds is not TYPES:
+            return ()
+        return self._anywhere([info for infos in held.values() for info in infos], name)
+
+    def _anywhere(self, infos: Iterable[TypeInfo], name: str) -> tuple[Hit, ...]:
+        """The one type *name* that the namespaces *infos* hold: a file that only declares
+        a class ahead does not include its definition."""
+        held = [m for i in infos for m in self.index.own(i, name) if m.decl.kind in ("type", "alias")]
+        return (Hit(held[0], {}, 0),) if len(held) == 1 else ()
+
+    # -- Types ---------------------------------------------------------------------
+
+    def read(self, ref: TRef, at: Place) -> Type:
+        """The type *ref* writes, read at *at*."""
+        if ref is None:
+            return None
+        kind = ref[0]
+        if kind == "n":
+            t = self.entity(ref, at)
+            return None if t is not None and t[0] == "ns" else t
+        if kind == "prim":
+            return primitive(ref[1])
+        if kind == "arr":
+            return ("a", self.read(ref[1], at))
+        if kind == "const":
+            t = self.read(ref[1], at)
+            return t if t is None or t[0] in ("k", "r") else ("k", t)
+        if kind == "ref":
+            t = self.read(ref[1], at)
+            return t if t is None else ("r", t[1], "&") if t[0] == "r" else ("r", t, ref[2])
+        if kind == "fn":
+            return ("f", tuple(self.read(p, at) for p in ref[1]), self.read(ref[2], at), False, None)
+        if kind == "val":
+            return ("x", f"#{ref[1]}", ())
+        if kind == "local":
+            return self._instance(f"{at.path}|{ref[2]}.{ref[1]}" + (f"`{ref[3]}" if ref[3] else ""), None, at)
+        if kind == "decltype":
+            return self.evaluate(ref[1], at, {})
+        if kind == "pack":
+            return self.read(ref[1], at)
+        return None
+
+    def entity(self, ref: TRef, at: Place) -> Type:
+        """The type a name writes, or ``("ns", path)`` for a namespace."""
+        if ref is None:
+            return None
+        if ref[0] == "root":
+            return ("ns", GLOBAL)
+        if ref[0] != "n":
+            return self.read(ref, at)
+        _, name, args, qualifier = ref
+        if qualifier is None:
+            given = at.params.get(name)
+            if given is not None:
+                return given
+            t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
+            t = t or self._space(name, at)
+            return t if t is not None or name not in _BUILT_IN else ("x", name, ())
+        scope = self.entity(qualifier, at)
+        if scope is None:
+            return None
+        if scope[0] in ("v", "p"):
+            return ("p", scope, None, name)
+        if scope[0] == "x":
+            return ("x", f"{scope[1]}::{name}", self._arguments(args, at))
+        if scope[0] != "ns":
+            t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
+            return ("p", scope, None, name) if t is None and is_loose(scope) else t
+        t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
+        if t is not None:
+            return t
+        inner = name if scope[1] == GLOBAL else f"{scope[1]}::{name}"
+        if any(m.decl.kind == "inline" for m in self.in_space(scope[1], name, at.path)):
+            return scope
+        if self.is_space(inner):
+            return ("ns", inner)
+        if inner.startswith("std::"):
+            # Known by its name alone.
+            return ("x", inner, self._arguments(args, at))
+        return None
+
+    def _space(self, name: str, at: Place) -> Type:
+        """The namespace the free *name* means."""
+        for space in self.spaces(at):
+            if any(m.decl.kind == "inline" for m in self.in_space(space, name, at.path)):
+                return ("ns", space)
+            inner = name if space == GLOBAL else f"{space}::{name}"
+            if self.is_space(inner):
+                return ("ns", inner)
+        return None
+
+    def _arguments(self, args: Any, at: Place) -> tuple[Type, ...]:
+        return tuple(self.read(a, at) for a in args or ())
+
+    def _meant(self, hits: tuple[Hit, ...], name: str, args: Any, at: Place) -> Type:
+        """The one type among *hits*."""
+        if len(hits) > 1:
+            own = [h for h in hits if h.member.place.path == at.path]
+            hits = tuple(own) or hits
+            files = {h.member.place.path for h in hits}
+            if len(files) > 1:
+                return None
+        for hit in hits:
+            return self.typed(hit, args, at)
+        return None
+
+    def typed(self, hit: Hit, args: Any, at: Place) -> Type:
+        """The type a member of a scope names, with the written template arguments *args*."""
+        member = hit.member
+        decl = member.decl
+        if decl.kind == "type":
+            assert member.owner is not None and decl.value is not None
+            inner, arity = decl.value
+            key = f"{member.owner.key}.{inner}" + (f"`{arity}" if arity else "")
+            t = self._instance(key, args, at)
+            info = self.index.types.get(key)
+            outer = info.outer if info is not None else None
+            if t is not None and outer is not None and outer.all_params and hit.bindings:
+                count = len(outer.all_params)
+                fixed = tuple(substitute(p, hit.bindings) for p in outer.all_params)
+                t = ("c", key, fixed + t[2][count:])
+            return t
+        if decl.kind == "inline":
+            return None
+        if decl.kind != "alias":
+            return None
+        t = self._aliased(member)
+        if t is None or t[0] == "ns":
+            return t
+        t = self.applied(t, hit.bindings)
+        if decl.tparams:
+            given = self._filled(member.params, decl.bounds, self._arguments(args, at), args, member.place)
+            t = self.applied(t, given)
+        return t
+
+    def _aliased(self, member: MemberInfo) -> Type:
+        def compute() -> Type:
+            at = member.place
+            if member.owner is not None and member.owner.kind == "namespace":
+                at = self.outside(member)
+            ref = member.decl.ret
+            return bounded(self.entity(ref, at) if ref is not None and ref[0] == "n" else self.read(ref, at))
+
+        return self.index.answer(("aliased", member.id), compute, None)
+
+    def _instance(self, key: str, args: Any, at: Place) -> Type:
+        """The class *key* with the written arguments *args*, None where none are."""
+        info = self.index.types.get(key)
+        if info is None:
+            return None
+        self.index.log.ask(info.asked)
+        if not info.all_params:
+            return ("c", key, ())
+        outer = info.all_params[: len(info.all_params) - len(info.params)]
+        if args is None:
+            for t in self.classes(at):
+                if t is not None and t[1] == key:
+                    return t
+            if not info.params:
+                return ("c", key, outer)
+        decl = info.fragments[0].decl
+        place = self.index._inside(info, *info.fragments[0][:2])
+        given = self._filled(
+            info.params, decl.bounds, self._arguments(args, at), args, place, known=args is not None
+        )
+        return ("c", key, outer + tuple(given.get(p) for p in info.params))
+
+    def _filled(
+        self, params: tuple[Type, ...], bounds: Any, args: tuple[Type, ...], written: Any,
+        place: Place, known: bool = True,
+    ) -> dict[Any, Type]:  # fmt: skip
+        """What the template arguments *args* fix *params* to, defaults included."""
+        packs = {b.param[3:] for b in bounds if b.param.startswith("...")}
+        defaults = {b.param[1:]: b.type for b in bounds if b.param.startswith("=")}
+        open_ended = any(a is not None and a[0] == "pack" for a in written or ())
+        given: dict[Any, Type] = {}
+        for i, param in enumerate(params):
+            assert param is not None
+            if param[2] in packs:
+                rest = args[i:]
+                whole = len(rest) == 1 and open_ended
+                given[param] = rest[0] if whole else None if open_ended else ("t", rest, ())
+                break
+            if i < len(args) and not (open_ended and i == len(args) - 1):
+                given[param] = args[i]
+            elif known and param[2] in defaults and not open_ended:
+                given[param] = self.applied(self.read(defaults[param[2]], place), given)
+            else:
+                given[param] = None
+        return given
+
+    # -- Substitution ----------------------------------------------------------------
+
+    def applied(self, t: Type, bindings: Mapping[Any, Type]) -> Type:
+        """*t* with *bindings* put in, and the members of what they are looked up."""
+        if t is None or not bindings:
+            return t
+        return self._settled(substitute(t, bindings))
+
+    def _settled(self, t: Type) -> Type:
+        if t is None or not _depends(t):
+            return t
+        if t[0] == "p":
+            base = bare(self._settled(t[1]))
+            if base is None or base[0] in ("v", "p"):
+                return None if base is None else ("p", base, None, t[3])
+            if base[0] == "x":
+                return ("x", f"{base[1]}::{t[3]}", ())
+            if base[0] != "c":
+                return None
+            if is_loose(base) and self.shape(base) is None:
+                return ("p", base, None, t[3])
+            info = self.index.types.get(base[1])
+            assert info is not None
+            path, line, _ = info.fragments[0]
+            hits = self.of_scope(base, t[3], self.index._inside(info, path, line), TYPES).hits
+            return self._meant(hits, t[3], None, Place(path, line, info.space))
+        made = rebuilt(t, self._settled)
+        if made is not None and made[0] == "r" and made[1] is not None and made[1][0] == "r":
+            both = made[2] == "&&" and made[1][2] == "&&"
+            return ("r", made[1][1], "&&" if both else "&")
+        if made is not None and made[0] == "k" and made[1] is not None and made[1][0] in ("r", "k"):
+            return made[1]
+        return made
+
+    # -- Classes -----------------------------------------------------------------------
+
+    def shape(self, t: Type) -> Shape | None:
+        """What a class type is made from: the template or the specialisation that fits.
+        None where that depends on an argument nobody knows."""
+        if t is None or t[0] != "c":
+            return None
+        info = self.index.info(t)
+        if info is None:
+            return None
+        if not t[2]:
+            return Shape(info, {})
+        special = self._specials(info)
+        if special and t[2] != info.all_params and not _outside_its_class(t[2]):
+            found = self.index.answer(("fitting", t), lambda: self._fitting(t, special), None)
+            if found is not None:
+                return found if found[0] is not None else None
+        return Shape(info, dict(zip(info.all_params, t[2], strict=False)))
+
+    def _specials(self, info: TypeInfo) -> tuple[TypeInfo, ...]:
+        """The specialisations of the class template *info*."""
+
+        def compute() -> tuple[TypeInfo, ...]:
+            found = []
+            plain = info.name
+            holders = [info.outer] if info.outer is not None else []
+            if info.outer is None:
+                library = self.index.types.get(f"{LIBRARY}|{info.space}")
+                holders += self._spaced(plain).get(info.space, ())
+                holders += [library] if library is not None else []
+            for holder in holders:
+                for member in self.index.own(holder, plain):
+                    if member.decl.kind == "special" and member.decl.value is not None:
+                        name, arity = member.decl.value
+                        made = self.index.types.get(f"{holder.key}.{name}" + (f"`{arity}" if arity else ""))
+                        found += [made] if made is not None else []
+            return tuple(found)
+
+        return self.index.answer(("specials", info.key), compute, ()) if info.params else ()
+
+    def _fitting(self, t: tuple[Any, ...], special: tuple[TypeInfo, ...]) -> Any:
+        best: tuple[int, Shape] | None = None
+        info = self.index.types[t[1]]
+        given = t[2][len(info.all_params) - len(info.params) :]
+        for one in special:
+            path, line, decl = one.fragments[0]
+            at = self.index._inside(one, path, line)
+            assert decl.target is not None
+            wanted = self._filled(
+                info.params, info.fragments[0].decl.bounds, self._arguments(decl.target[2], at),
+                decl.target[2], at,
+            )  # fmt: skip
+            bindings: dict[Any, Type] = {}
+            fits: bool | None = True
+            weight = 0
+            for param, arg in zip(info.params, given, strict=False):
+                pattern = wanted.get(param)
+                same = self.unify(pattern, arg, bindings, one.key, exact=True)
+                if same is False:
+                    fits = False
+                    break
+                fits = fits if same else None
+                weight += _weight(pattern, one.key)
+            if fits is False:
+                continue
+            if fits is None:
+                return (None,)
+            if best is None or weight > best[0]:
+                best = weight, Shape(one, bindings)
+        return best[1] if best is not None else None
+
+    def unify(
+        self, wanted: Type, t: Type, bindings: dict[Any, Type], owner: str, exact: bool = False
+    ) -> bool | None:
+        """Whether *t* is a *wanted*, fixing the parameters of *owner* in *bindings*. None
+        where that is not known."""
+        if wanted is None:
+            return None
+        if wanted[0] == "v" and wanted[1] == owner:
+            if wanted in bindings and bindings[wanted] is not None:
+                return None if t is None else bindings[wanted] == t
+            bindings[wanted] = t
+            return None if t is None else True
+        if t is None:
+            return None
+        if wanted == t:
+            return True
+        if wanted[0] == "k" and not exact:
+            return self.unify(wanted[1], t[1] if t[0] == "k" else t, bindings, owner)
+        if wanted[0] == "p" or t[0] in ("v", "p"):
+            return None
+        if t[0] == "k" and not exact:
+            return self.unify(wanted, t[1], bindings, owner)
+        if wanted[0] != t[0] or (wanted[0] in ("c", "x") and wanted[1] != t[1]):
+            return False
+        if wanted[0] == "r" and wanted[2] != t[2]:
+            return False
+        if wanted[0] == "f" and (wanted[1] is None or t[1] is None):
+            return None
+        mine, theirs = tuple(parts(wanted)), tuple(parts(t))
+        if len(mine) != len(theirs):
+            return False
+        result: bool | None = True
+        for a, b in zip(mine, theirs, strict=True):
+            one = self.unify(a, b, bindings, owner, exact)
+            if one is False:
+                return False
+            result = result if one else None
+        return result
+
+    def ancestors(self, t: Type) -> Ancestors:
+        """*t* and its bases, level by level."""
+        chain: list[Ancestor] = []
+        seen: set[Any] = set()
+        level: list[Type] = [t]
+        depth, unseen = 0, False
+        while level and len(chain) < _MAX_ANCESTORS:
+            above: list[Type] = []
+            for one in level:
+                if one in seen:
+                    continue
+                seen.add(one)
+                shape = self.shape(one)
+                if shape is None:
+                    unseen = True
+                    continue
+                chain.append(Ancestor(one, shape.info, depth))
+                above += [self.applied(b, shape.bindings) for b in self._bases(shape.info)]
+            level = above
+            depth += 1
+        return Ancestors(tuple(chain), unseen)
+
+    def _bases(self, info: TypeInfo) -> tuple[Type, ...]:
+        def compute() -> tuple[Type, ...]:
+            path, line, decl = info.fragments[0]
+            at = replace(self.index._inside(info, path, line), owner=info.outer)
+            return tuple(None if b is not None and b[0] == "pack" else bare(self.read(b, at)) for b in decl.bases)
+
+        if not info.fragments[0].decl.bases:
+            return ()
+        return self.index.answer(("bases", info.key), compute, (None,))
+
+    def members(self, t: Type, name: str) -> Found:
+        """What the class *t* has as *name*: the first of itself and its bases hides the rest."""
+        if t is None or t[0] != "c":
+            return _UNSEEN if t is None or t[0] in ("v", "p", "x") else _NOTHING
+
+        def compute() -> Found:
+            chain = self.index.ancestors(t)
+            hits: list[Hit] = []
+            level = -1
+            for found, info, depth in chain.chain:
+                if hits and depth > level:
+                    break
+                assert info is not None
+                held = self.index.own(info, name)
+                if not held:
+                    continue
+                shape = self.shape(found)
+                assert shape is not None
+                for member in held:
+                    if member.decl.kind == "using":
+                        hits += self._inherited(member, shape, name)
+                    elif member.decl.kind == "forward":
+                        hits += self._defined_outside(info, name)
+                    elif member.decl.kind != "special":
+                        hits.append(Hit(member, shape.bindings, depth))
+                level = depth
+            return Found(_once(hits), chain.unseen or any(i is not None and i.library for _, i, _ in chain.chain))
+
+        return self.index.answer(("members", t, name), compute, _UNSEEN)
+
+    def _defined_outside(self, owner: TypeInfo, name: str) -> tuple[Hit, ...]:
+        """The nested type ``struct A::B { };`` that *owner* only declares."""
+        found = []
+        for info in self.index.impls(owner.name):
+            t = self.target(info)
+            if t is not None and t[1] == owner.key:
+                found += [Hit(m, {}, 0) for m in self.index.own(info, name) if m.decl.kind == "type"]
+        return tuple(found) if len(found) == 1 else ()
+
+    def _inherited(self, member: MemberInfo, shape: Shape, name: str) -> tuple[Hit, ...]:
+        ref = member.decl.ret
+        if ref is None or ref[3] is None:
+            return ()
+        base = self.applied(self.entity(ref[3], member.place), shape.bindings)
+        return self.members(bare(base), name).hits
+
+    # -- Values and signatures --------------------------------------------------------------
+
+    def signature(self, member: MemberInfo) -> tuple[tuple[Type, ...], Type]:
+        """The parameter types and the return type of *member*."""
+
+        def compute() -> tuple[tuple[Type, ...], Type]:
+            decl = member.decl
+            at = self.outside(member)
+            params = tuple(self.read(p.type, at) for p in decl.params)
+            ret = self.read(decl.ret, at)
+            if decl.value is not None and decl.kind in FUNCTIONS:
+                named = {p.name: t for p, t in zip(decl.params, params, strict=True) if p.name}
+                ret = deduced(decl.ret, self.evaluate(decl.value, at, named))
+            return params, ret
+
+        unknown = ((None,) * len(member.decl.params), None)
+        return self.index.answer(("sig", member.id), compute, unknown)
+
+    def held(self, hit: Hit) -> Type:
+        """The type of a variable, a field or an enumerator."""
+        member = hit.member
+
+        def compute() -> Type:
+            at = self.outside(member)
+            if member.decl.value is not None:
+                return deduced(member.decl.ret, self.evaluate(member.decl.value, at, {}))
+            return bounded(self.read(member.decl.ret, at))
+
+        t = self.index.answer(("held", member.id), compute, None)
+        return self.applied(t, hit.bindings)
+
+    # -- Bodies ------------------------------------------------------------------------------
+
+    def body(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
+        """The definitions of a function that *member* only declares, itself where it is one."""
+        if "declared" not in member.decl.mods:
+            return (member,)
+        return self.index.answer(("body", member.id), lambda: self._bodies(member), ())
+
+    def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
+        owner = member.owner
+        assert owner is not None
+        name = member.name
+        found: list[tuple[MemberInfo, Mapping[Any, Type]]] = []
+        if owner.kind == "namespace":
+            for info in self._spaced(name).get(owner.name, ()):
+                found += [(m, {}) for m in self.index.own(info, name)]
+            for info in self.index.impls(owner.name.rpartition("::")[2]):
+                if self.target(info) == ("ns", owner.name):
+                    found += [(m, {}) for m in self.index.own(info, name)]
+        else:
+            plain = owner.fragments[0].decl
+            head = plain.target[1] if plain.target is not None and "special" in owner.mods else owner.name
+            for info in self.index.impls(head):
+                t = self.target(info)
+                shape = self.shape(t)
+                held = self.index.info(t) if shape is None else shape.info
+                if held is owner and t is not None:
+                    fixed = shape.bindings if shape is not None else {}
+                    found += [(m, fixed) for m in self.index.own(info, name)]
+        const = "const" in member.decl.mods
+        same = [
+            (m, fixed)
+            for m, fixed in found
+            if m.decl.kind in ("function", member.decl.kind)
+            and "declared" not in m.decl.mods
+            and len(m.decl.params) == len(member.decl.params)
+            and ("const" in m.decl.mods) == const
+        ]
+        if len(same) > 1 or (same and owner.kind == "namespace"):
+            params, _ = self.signature(member)
+            same = [
+                (m, fixed)
+                for m, fixed in same
+                if all(
+                    agrees_apart(substitute(p, fixed), q)
+                    for p, q in zip(params, self.signature(m)[0], strict=True)
+                )
+            ]
+        if owner.kind == "namespace":
+            path = member.place.path
+            seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
+            same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
+        return tuple(m for m, _ in same)
+
+
+def deduced(written: TRef, value: Type) -> Type:
+    """What a type written with ``auto`` is for a *value*."""
+    if written is None or written[0] == "auto":
+        return bare(value)
+    if written[0] == "const":
+        t = deduced(written[1], value)
+        return t if t is None or t[0] == "k" else ("k", t)
+    if written[0] == "ref":
+        if value is None:
+            return None
+        inner = value[1] if value[0] == "r" else value
+        if written[1] is not None and written[1][0] == "const" and inner is not None and inner[0] != "k":
+            inner = ("k", inner)
+        return ("r", inner, "&")
+    if written[0] == "arr":
+        return bare(value)
+    return None
+
+
+def _outside_its_class(args: tuple[Type, ...]) -> bool:
+    """Whether *args* are the parameters that a member defined outside the class gives it."""
+    return all(a is not None and a[0] == "v" and ".impl#" in a[1] for a in args)
+
+
+def _once(hits: Iterable[Hit]) -> tuple[Hit, ...]:
+    """*hits* with each member once."""
+    found: dict[str, Hit] = {}
+    for hit in hits:
+        found.setdefault(hit.member.id, hit)
+    return tuple(found.values())
+
+
+def _depends(t: Type) -> bool:
+    """Whether *t* has a part that :meth:`Names._settled` changes."""
+    if t is None:
+        return False
+    if t[0] == "p":
+        return True
+    if t[0] in ("r", "k") and t[1] is not None and t[1][0] in ("r", "k"):
+        return True
+    return any(map(_depends, parts(t)))
+
+
+def is_loose(t: Type) -> bool:
+    """Whether *t* has a part that depends on a type parameter."""
+    return any(True for _ in parameters_in(t))
+
+
+def _weight(t: Type, owner: str) -> int:
+    """How special a pattern is: how many of its parts are written out."""
+    if t is None or (t[0] == "v" and t[1] == owner):
+        return 0
+    return 1 + sum(_weight(part, owner) for part in parts(t))
+
+
+def agrees_apart(a: Type, b: Type) -> bool:
+    """Whether the parameters *a* and *b* can be the same, whatever their own parameters
+    are called."""
+    if a is not None and a[0] == "k":
+        a = a[1]
+    if b is not None and b[0] == "k":
+        b = b[1]
+    if a is None or b is None or a == b:
+        return True
+    if a[0] in ("v", "p") or b[0] in ("v", "p"):
+        return a[0] in ("v", "p") and b[0] in ("v", "p")
+    if a[0] != b[0] or (a[0] in ("c", "x") and a[1] != b[1]) or (a[0] == "r" and a[2] != b[2]):
+        return False
+    left, right = tuple(parts(a)), tuple(parts(b))
+    return len(left) == len(right) and all(map(agrees_apart, left, right))
+

@@ -13,11 +13,15 @@ from ...parser_helpers import _find_enclosing_symbol
 class SymbolIds:
     """Which symbol a declaration node became, and which nodes became none on purpose."""
 
-    def __init__(self, symbols: Iterable[Symbol], dropped: Iterable[Symbol]) -> None:
+    def __init__(
+        self, symbols: Iterable[Symbol], dropped: Iterable[Symbol], called: Iterable[int] = ()
+    ) -> None:
         self._ids: dict[tuple[int, str], list[str]] = {}
         self._symbols = list(symbols)
         #: The calls of the file, from a lowering that reads them too.
         self.calls: list[CallSite] = []
+        #: Where the names stand whose calls a query found.
+        self.called = set(called)
         for symbol in self._symbols:
             self._ids.setdefault((symbol.start_line, symbol.name), []).append(symbol.id)
         self._dropped = [(s.start_line, s.end_line) for s in dropped]

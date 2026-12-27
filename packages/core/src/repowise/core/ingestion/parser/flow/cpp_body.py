@@ -1,0 +1,482 @@
+"""C++ statements and expressions as type-engine facts.
+
+A name is the ``("n", ...)`` reference it writes (:mod:`.cpp_syntax`), as only the types
+in reach tell a function from a type::
+
+    ("name", TRef, site)            ("member", expr, arrow, TRef, site)
+    ("call", callee, args)          ("make", TRef, args, braces, site)
+    ("lit", word)  ("zero",)        ("str", word)  ("null",)  ("this",)
+    ("cast", TRef, expr)            ("new", TRef, args or None, is array, site)
+    ("var", name, TRef, init, site) init: None, or (how, args), *how* one of ``( { =``
+    ("bindings", names, TRef, expr) ("range", variable, expr, body)
+    ("un", op, expr)                ("bin", first, ((op, expr), ...))
+    ("assign", op, target, value)   ("cond", test, then, other)
+    ("item", expr, args)            ("list", exprs)  ("pack", expr)
+    ("block", exprs)  ("seq", exprs)  ("last", exprs)   the last one's value
+    ("lambda", params, ret, captures, body)             ("return", expr)
+    ("local", name, space)          a type declared in the body
+    ("alias", name, tparams, TRef)  ("using", TRef)     ("usens", TRef)
+    ("init", TRef, args, braces, site)                  a base or field of a constructor
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+from ...models import CallSite
+from ...type_engine.facts import Expr, TRef, plain
+from ..calls import _cpp_reads_as_comparison
+from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, text
+from .symbols import SymbolIds
+
+#: A deeper expression is not read, so that the lowering stays inside Python's own limit.
+_MAX_DEPTH = 90
+_CASTS = frozenset({"static_cast", "reinterpret_cast", "const_cast", "dynamic_cast"})
+_NAMES = frozenset(
+    {"identifier", "qualified_identifier", "template_function", "field_identifier", "operator_name"}
+    | {"type_identifier", "template_type", "dependent_name", "namespace_identifier"}
+)
+_CHARS = {"L": "wchar_t", "u": "char16_t", "U": "char32_t", "u8": "char8_t"}
+_SKIPPED = frozenset(
+    {"comment", "break_statement", "continue_statement", "goto_statement", "attribute_declaration"}
+    | {"attribute_specifier", "access_specifier", "statement_identifier", "preproc_include"}
+    | {"preproc_def", "preproc_function_def", "preproc_call", "preproc_directive"}
+    | {"gnu_asm_expression", "literal_suffix", "string_content"}
+)
+#: Forms no name is called in.
+_PLAIN = frozenset({"lit", "zero", "str", "null", "this", "local"})
+
+
+def shows_nothing(expr: Expr) -> bool:
+    """Whether *expr* can hold no call."""
+    return expr is None or expr[0] in _PLAIN
+
+
+class BodyReader(SyntaxReader):
+    def __init__(self, ids: SymbolIds) -> None:
+        self.ids = ids
+        #: The sites of the body being read, None for an expression kept in the header.
+        self.sites: list[tuple[int, int]] | None = None
+        self._depth = 0
+
+    def site(self, node: Any, args: int | None = None, how: str = "call") -> int | None:
+        """The number of the site at the name *node*; its call where no query found it."""
+        if node is None or self.sites is None:
+            return None
+        start, line = node.start_byte, int(node.start_point[0]) + 1
+        if start not in self.ids.called and how != "name":
+            self.ids.called.add(start)
+            self.ids.calls.append(
+                CallSite(
+                    text(node), None, self.ids.around(line), line, args,
+                    start_byte=start, is_construction=how == "make",
+                )
+            )  # fmt: skip
+        self.sites.append((start, line))
+        return len(self.sites) - 1
+
+    # -- Reading ---------------------------------------------------------------
+
+    def expression(self, node: Any) -> Expr:
+        if node is None or node.type in _SKIPPED:
+            return None
+        if self._depth > _MAX_DEPTH:
+            return None
+        self._depth += 1
+        try:
+            read = _READERS.get(node.type)
+            if read is not None:
+                made: Expr = read(self, node)
+                return made
+            return _seq(self.each(node.named_children))
+        finally:
+            self._depth -= 1
+
+    def each(self, nodes: Iterable[Any]) -> list[Expr]:
+        return [e for e in map(self.expression, nodes) if e is not None]
+
+    def values(self, node: Any) -> tuple[Expr, ...]:
+        """The arguments in the parentheses or braces *node*. One of unknown value is None."""
+        if node is None:
+            return ()
+        return tuple([self.expression(c) for c in node.named_children if c.type != "comment"])
+
+    # -- Values ----------------------------------------------------------------
+
+    def _name(self, node: Any) -> Expr:
+        return ("name", self.ref(node), None)
+
+    def _reference(self, node: Any) -> Expr:
+        """A bare name in a place where a function may be handed over."""
+        if node is not None and node.type == "identifier":
+            return ("name", self.ref(node), self.site(node, how="name"))
+        return self.expression(node)
+
+    def _number(self, node: Any) -> Expr:
+        written = text(node).lower().replace("'", "")
+        if written == "0":
+            return ("zero",)
+        if not written.startswith("0x") and any(c in written for c in ".e"):
+            return ("lit", "float" if written.endswith("f") else "double")
+        digits = written.rstrip("ulz")
+        word = "long" if "l" in written[len(digits) :] else "int"
+        word = "long" if "z" in written[len(digits) :] else word
+        if "u" in written[len(digits) :]:
+            word = "unsigned int" if word == "int" else "unsigned long"
+        return ("lit", word)
+
+    def _char(self, node: Any) -> Expr:
+        return ("lit", _CHARS.get(text(node).partition("'")[0], "char"))
+
+    def _string(self, node: Any) -> Expr:
+        if node.type == "concatenated_string":
+            node = child_of(node, "string_literal", "raw_string_literal") or node
+        return ("str", _CHARS.get(text(node).partition('"')[0].rstrip("R"), "char"))
+
+    def _parenthesized(self, node: Any) -> Expr:
+        return self.expression(next((c for c in node.named_children if c.type != "comment"), None))
+
+    def _binary(self, node: Any) -> Expr:
+        rest: list[tuple[str, Expr]] = []
+        while node.type == "binary_expression":
+            op = node.child_by_field_name("operator")
+            rest.append((text(op), self.expression(node.child_by_field_name("right"))))
+            node = node.child_by_field_name("left")
+        # Sites are numbered in any order: only the walk needs the order of the operands.
+        first = self.expression(node)
+        return ("bin", first, tuple(reversed(rest)))
+
+    def _unary(self, node: Any) -> Expr:
+        op = node.child_by_field_name("operator")
+        return ("un", text(op), self.expression(node.child_by_field_name("argument")))
+
+    def _assignment(self, node: Any) -> Expr:
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        given = self._reference if left is not None and left.type == "field_expression" else self.expression
+        op = text(node.child_by_field_name("operator"))
+        return ("assign", op, self.expression(left), given(right))
+
+    def _conditional(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        test = self.expression(field("condition"))
+        return ("cond", test, self.expression(field("consequence")), self.expression(field("alternative")))
+
+    def _comma(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("last", (self.expression(field("left")), self.expression(field("right"))))
+
+    def _item(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("item", self.expression(field("argument")), self.values(field("indices")))
+
+    def _list(self, node: Any) -> Expr:
+        return ("list", tuple([self._reference(c) for c in node.named_children if c.type != "comment"]))
+
+    def _pair(self, node: Any) -> Expr:
+        return self._reference(node.child_by_field_name("value"))
+
+    def _pack(self, node: Any) -> Expr:
+        return ("pack", self.expression(node.named_children[0] if node.named_children else None))
+
+    def _sizeof(self, node: Any) -> Expr:
+        value = node.child_by_field_name("value")
+        inner = self.expression(value) if value is not None else None
+        size = ("lit", "unsigned long")
+        return size if shows_nothing(inner) else ("last", (inner, size))
+
+    def _cast(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("cast", self.descriptor(field("type")), self.expression(field("value")))
+
+    def _new(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        written, given = field("type"), field("arguments")
+        before = self.values(field("placement"))
+        args = self.values(given) if given is not None else None
+        site = self.site(self.last(written), len(args or ()), "make") if given is not None else None
+        made: Expr = ("new", self.type(written), args, field("declarator") is not None, site)
+        length = field("declarator")
+        extra = [e for e in (*before, self.expression(length)) if not shows_nothing(e)]
+        return ("last", (*extra, made)) if extra else made
+
+    def _literal(self, node: Any) -> Expr:
+        """``T{..}``."""
+        field = node.child_by_field_name
+        written = field("type")
+        args = self.values(field("value"))
+        site = None
+        if written is not None and written.type not in ("primitive_type", "sized_type_specifier"):
+            site = self.site(self.last(written), len(args), "make")
+        return ("make", self.type(written), args, True, site)
+
+    def _lambda(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        captured = tuple(
+            (text(c.child_by_field_name("left")).lstrip("&"), self.expression(c.child_by_field_name("right")))
+            for c in (field("captures").named_children if field("captures") is not None else ())
+            if c.type == "lambda_capture_initializer"
+        )
+        declarator = field("declarator")
+        params: Any = ()
+        ret = None
+        if declarator is not None:
+            params = plain(self.parameters(declarator.child_by_field_name("parameters")))
+            ret = self._returned(declarator, None)
+        return ("lambda", params, ret, captured, self.expression(field("body")))
+
+    # -- Calls -----------------------------------------------------------------
+
+    def _member(self, node: Any, args: int | None = None) -> Expr:
+        field = node.child_by_field_name
+        named = field("field")
+        on = self.expression(field("argument"))
+        if named is None or named.type == "destructor_name":
+            return ("last", (on, None))
+        arrow = any(c.type == "->" for c in node.children)
+        site = self.site(self.last(named), args) if args is not None else None
+        return ("member", on, arrow, self.ref(named), site)
+
+    def _call(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        called, given = field("function"), field("arguments")
+        if called is None:
+            return _seq(self.each(node.named_children))
+        kind = called.type
+        listed = [c for c in given.named_children if c.type != "comment"] if given is not None else []
+        if kind in ("primitive_type", "sized_type_specifier"):
+            return ("cast", self.type(called), _seq(list(map(self.expression, listed))))
+        if kind == "template_function":
+            name = field("function").child_by_field_name("name")
+            if text(name) in _CASTS:
+                wanted = self.arguments(called.child_by_field_name("arguments"))
+                value = self.expression(listed[0]) if listed else None
+                return ("cast", wanted[0] if wanted else None, value)
+        if kind == "field_expression":
+            callee = self._member(called, len(listed))
+            return ("call", callee, tuple(map(self.expression, listed)))
+        if kind in _NAMES:
+            registers = kind == "identifier" and text(called).isupper()
+            read = self._reference if registers else self.expression
+            site = None if _compares(called) else self.site(self.last(called), len(listed))
+            return ("call", ("name", self.ref(called), site), tuple(map(read, listed)))
+        return ("call", self.expression(called), tuple(map(self.expression, listed)))
+
+    # -- Statements ------------------------------------------------------------
+
+    def _block(self, node: Any) -> Expr:
+        read = self.each(node.named_children)
+        return ("block", tuple(read)) if read else None
+
+    def _return(self, node: Any) -> Expr:
+        return ("return", self.expression(next(iter(node.named_children), None)))
+
+    def _condition(self, node: Any) -> Expr:
+        return _seq(self.each(node.named_children))
+
+    def _range(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        first = self.expression(field("initializer"))
+        over = self.expression(field("right"))
+        variable = self._variable(self.based(node), field("declarator"), None)
+        loop: Expr = ("range", variable, over, self.expression(field("body")))
+        return ("block", (first, loop)) if first is not None else loop
+
+    def _catch(self, node: Any) -> Expr:
+        params = self.parameters(node.child_by_field_name("parameters"))
+        caught = [("var", p.name, p.type, None, None) for p in params if p.name]
+        body = self.expression(node.child_by_field_name("body"))
+        return ("block", (*caught, body)) if body is not None else None
+
+    def _statement(self, node: Any) -> Expr:
+        """A statement with variables of its own."""
+        read = self.each(node.named_children)
+        return ("block", tuple(read)) if read else None
+
+    # -- Declarations ----------------------------------------------------------
+
+    def declaration(self, node: Any) -> Expr:
+        base = self.based(node)
+        made: list[Expr] = []
+        written = node.child_by_field_name("type")
+        if written is not None and written.type in SPECIFIERS and base is not None:
+            named = base[1] if base[0] == "const" else base
+            if named is not None and named[0] == "local":
+                made.append(named)
+        for declarator in node.children_by_field_name("declarator"):
+            made.append(self._variable(base, declarator, node, written))
+        if not made:
+            return None
+        return _seq(made)
+
+    def _variable(self, base: TRef, node: Any, around: Any, written: Any = None) -> Expr:
+        """One variable of a declaration, None where a function is declared."""
+        given = None
+        if node is not None and node.type == "init_declarator":
+            given = node.child_by_field_name("value")
+        elif around is not None and node is not None:
+            # ``if (T t = f())`` has the value beside the declarator.
+            given = around.child_by_field_name("value") or around.child_by_field_name("default_value")
+        made = self.wrapped(base, node)
+        init: Any = None
+        if made.function is not None:
+            args = self._as_arguments(made.function)
+            if args is None or made.node.type != "identifier":
+                return None
+            init = ("(", args)
+        elif given is not None:
+            how = {"argument_list": "(", "initializer_list": "{"}.get(given.type)
+            init = (how, self.values(given)) if how else ("=", (self.expression(given),))
+        if made.node is None:
+            return None
+        if made.node.type == "structured_binding_declarator":
+            names = tuple(text(c) for c in made.node.named_children)
+            return ("bindings", names, made.type, init[1][0] if init and init[1] else None)
+        site = None
+        if init is not None and init[0] != "=" and written is not None and made.type is base:
+            named = written.type not in ("primitive_type", "sized_type_specifier", *SPECIFIERS)
+            if named and written.type not in ("placeholder_type_specifier", "decltype"):
+                site = self.site(self.last(written), len(init[1]), "make")
+        return ("var", text(made.node), made.type, init, site)
+
+    def _as_arguments(self, function: Any) -> tuple[Expr, ...] | None:
+        """``T v(a, b)`` reads as a function that takes an *a* and a *b*. The arguments,
+        None where it can only be a function."""
+        listed = function.child_by_field_name("parameters")
+        params = [c for c in listed.named_children if c.type != "comment"] if listed is not None else []
+        if not params or child_of(function, "trailing_return_type") is not None:
+            return None
+        args: list[Expr] = []
+        for param in params:
+            written = param.child_by_field_name("type")
+            if param.type != "parameter_declaration" or written is None or child_of(param, "type_qualifier"):
+                return None
+            declarator = param.child_by_field_name("declarator")
+            if written.type not in _NAMES or (
+                declarator is not None and declarator.type != "abstract_function_declarator"
+            ):
+                return None
+            named: Expr = ("name", self.ref(written), None)
+            if declarator is not None:
+                inner = self._as_arguments(declarator)
+                empty = declarator.child_by_field_name("parameters")
+                if inner is None and empty is not None and empty.named_children:
+                    return None
+                count = len(inner or ())
+                named = ("call", ("name", self.ref(written), self.site(self.last(written), count)), inner or ())
+            args.append(named)
+        return tuple(args)
+
+    def _alias(self, node: Any) -> Expr:
+        return ("alias", text(node.child_by_field_name("name")), (), self.type(node.child_by_field_name("type")))
+
+    def _typedef(self, node: Any) -> Expr:
+        base = self.based(node)
+        made: list[Expr] = [base] if base is not None and base[0] == "local" else []
+        for declarator in node.children_by_field_name("declarator"):
+            one = self.wrapped(base, declarator)
+            if one.node is not None:
+                made.append(("alias", text(one.node), (), one.type))
+        return _seq(made)
+
+    def _using(self, node: Any) -> Expr:
+        named = next((c for c in node.named_children if c.type != "comment"), None)
+        whole = any(c.type == "namespace" for c in node.children)
+        return ("usens" if whole else "using", self.ref(named))
+
+    def _namespace_alias(self, node: Any) -> Expr:
+        target = node.named_children[-1] if node.named_children else None
+        return ("alias", text(node.child_by_field_name("name")), (), self.ref(target))
+
+    def _type_alone(self, node: Any) -> Expr:
+        """``struct S { };`` in a body."""
+        made = self.type(node)
+        return made if made is not None and made[0] == "local" else None
+
+    def _macro_loop(self, node: Any) -> Expr:
+        """``for_each(x, list) { .. }``: a call with a block, which reads as a function."""
+        declarator = node.child_by_field_name("declarator")
+        body = self.expression(node.child_by_field_name("body"))
+        if node.child_by_field_name("type") is not None or declarator is None:
+            return body
+        named = declarator.child_by_field_name("declarator")
+        if named is None or named.type != "identifier":
+            return body
+        listed = declarator.child_by_field_name("parameters")
+        count = len(listed.named_children) if listed is not None else 0
+        called: Expr = ("call", ("name", self.ref(named), self.site(named, count)), ())
+        return ("seq", (called, body)) if body is not None else called
+
+    def _template(self, node: Any) -> Expr:
+        """A template of a body: only an alias is one, or the parser lost its way."""
+        return self.expression(node.named_children[-1] if node.named_children else None)
+
+
+def _seq(read: list[Expr]) -> Expr:
+    if not read:
+        return None
+    return read[0] if len(read) == 1 else ("seq", tuple(read))
+
+
+def _compares(called: Any) -> bool:
+    """Whether ``f<..>(x)`` is ``a < b > (c)``."""
+    return called.type == "template_function" and _cpp_reads_as_comparison(called.named_children[0])
+
+
+_READERS: dict[str, Any] = {
+    "identifier": BodyReader._name,
+    "field_identifier": BodyReader._name,
+    "type_identifier": BodyReader._name,
+    "qualified_identifier": BodyReader._name,
+    "template_function": BodyReader._name,
+    "template_type": BodyReader._name,
+    "dependent_name": BodyReader._name,
+    "this": lambda _self, _node: ("this",),
+    "true": lambda _self, _node: ("lit", "bool"),
+    "false": lambda _self, _node: ("lit", "bool"),
+    "null": lambda _self, _node: ("null",),
+    "nullptr": lambda _self, _node: ("null",),
+    "number_literal": BodyReader._number,
+    "char_literal": BodyReader._char,
+    "string_literal": BodyReader._string,
+    "raw_string_literal": BodyReader._string,
+    "concatenated_string": BodyReader._string,
+    "user_defined_literal": lambda _self, _node: ("seq", ()),
+    "parenthesized_expression": BodyReader._parenthesized,
+    "binary_expression": BodyReader._binary,
+    "unary_expression": BodyReader._unary,
+    "pointer_expression": BodyReader._unary,
+    "update_expression": BodyReader._unary,
+    "assignment_expression": BodyReader._assignment,
+    "conditional_expression": BodyReader._conditional,
+    "comma_expression": BodyReader._comma,
+    "subscript_expression": BodyReader._item,
+    "initializer_list": BodyReader._list,
+    "initializer_pair": BodyReader._pair,
+    "parameter_pack_expansion": BodyReader._pack,
+    "sizeof_expression": BodyReader._sizeof,
+    "alignof_expression": lambda _self, _node: ("lit", "unsigned long"),
+    "cast_expression": BodyReader._cast,
+    "new_expression": BodyReader._new,
+    "compound_literal_expression": BodyReader._literal,
+    "lambda_expression": BodyReader._lambda,
+    "field_expression": BodyReader._member,
+    "call_expression": BodyReader._call,
+    "compound_statement": BodyReader._block,
+    "return_statement": BodyReader._return,
+    "co_return_statement": BodyReader._return,
+    "if_statement": BodyReader._statement,
+    "while_statement": BodyReader._statement,
+    "for_statement": BodyReader._statement,
+    "switch_statement": BodyReader._statement,
+    "for_range_loop": BodyReader._range,
+    "catch_clause": BodyReader._catch,
+    "declaration": BodyReader.declaration,
+    "alias_declaration": BodyReader._alias,
+    "type_definition": BodyReader._typedef,
+    "using_declaration": BodyReader._using,
+    "namespace_alias_definition": BodyReader._namespace_alias,
+    "function_definition": BodyReader._macro_loop,
+    "template_declaration": BodyReader._template,
+    **dict.fromkeys(SPECIFIERS, BodyReader._type_alone),
+}

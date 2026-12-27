@@ -324,7 +324,10 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "javascript": _LanguageCallStrategies(engine="_typescript_engine"),
     # The type engine answers every Rust call: paths, methods and chains.
     "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
-    "cpp": _CPP_STRATEGIES,
+    # The type engine answers every C++ call, those of a C repo's headers too.
+    "cpp": _LanguageCallStrategies(
+        engine="_cpp_engine", follows_barrels=False, inherited_fields=True
+    ),
     "c": _CPP_STRATEGIES,
     # Pascal types a field, parameter or local (``FToast: TToast``); a typed
     # receiver whose class lacks the method answers with the ancestor that
@@ -1273,6 +1276,16 @@ class LanguageStrategiesMixin:
         if len(bodies) > 1:
             return None, Undecided("unresolved", bodies)
         return replace(settled, callee_id=bodies[0]) if bodies else settled, None
+
+    def _engine_callee(self, file_path: str, hit: ResolvedCall) -> ResolvedCall | None:
+        """An engine's *hit* at the body that runs, None where only a build says which."""
+        if self._language_of(file_path) != "cpp":
+            return self._function_body(hit)
+        linked, _ = self._at_linked_body(file_path, hit)
+        found = self._redirect_to_definition(linked) if linked is not None else None
+        if found is None or self._c_left_to_an_include(file_path, found.callee_id):
+            return None
+        return found
 
     def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
         """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.
