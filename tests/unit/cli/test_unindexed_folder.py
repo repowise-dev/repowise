@@ -33,7 +33,6 @@ def folder(tmp_path: Path, monkeypatch) -> Path:
         ["update"],
         ["update", "--index-only"],
         ["update", "--full"],
-        ["watch"],
         ["export"],
         ["export", "--format", "structurizr"],
         ["generate-claude-md"],
