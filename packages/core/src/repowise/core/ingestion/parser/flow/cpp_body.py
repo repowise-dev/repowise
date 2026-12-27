@@ -23,11 +23,11 @@ in reach tell a function from a type::
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from ...models import CallSite
-from ...type_engine.facts import Expr, TRef, plain
+from ...type_engine.facts import Bound, Expr, TRef, plain
 from ..calls import _cpp_reads_as_comparison
 from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, final, first, text, unscoped
 from .symbols import SymbolIds
@@ -58,6 +58,19 @@ _PLAIN = frozenset({"lit", "zero", "str", "null", "this", "local"})
 
 
 _NUMBER_RE = re.compile(r"[-+]?(?!0$)(\d[\w.']*)")
+_TEXT_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+_BRACES_RE = re.compile(r"\{[^{}]*\}")
+_VARIABLE_RE = re.compile(
+    r"(?:static\s+)?(const\s+)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)(?:\s+|(?=[*&]))([*&\s]*)([A-Za-z_]\w*)\s*(?:=.*|\(.*\))?",
+    re.DOTALL,
+)
+_PRIMITIVES = frozenset({"bool", "char", "double", "float", "int", "long", "short"})
+#: Words that stand ahead of a name and are no type, or a type nobody can tell from the text.
+_NO_TYPES = frozenset(
+    {"auto", "break", "case", "class", "continue", "delete", "do", "else", "enum", "extern", "goto", "if"}
+    | {"namespace", "new", "return", "signed", "struct", "template", "throw", "typedef", "typename"}
+    | {"union", "unsigned", "using", "void"}
+)
 _MADE_RE = re.compile(r"(?:::)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\{.*\}", re.DOTALL)
 
 
@@ -85,6 +98,33 @@ def macro_value(value: str) -> TRef:
     for name in made[1].split("::") if made is not None else ():
         ref = ("n", name, None, ref)
     return ref
+
+
+def macro_variables(value: str, params: Collection[str]) -> tuple[Bound, ...]:
+    """The variables that a macro with the text *value* declares where it stands as a
+    statement, and without a name the macros that stand so in it. *params*: its own."""
+    if ";" not in value and "=" not in value:
+        return ()
+    found = []
+    # What is in braces stays in there, and a text has no name.
+    value, inner = _TEXT_RE.sub('""', value.replace("\\\n", " ").replace("\\\r\n", " ")), 1
+    while inner:
+        value, inner = _BRACES_RE.subn(";", value)
+    for part in value.split(";"):
+        if made := _VARIABLE_RE.fullmatch(part.strip()):
+            fixed, path, marks, name = made.groups()
+            if name in params or path in params or path.split("::")[0] in _NO_TYPES:
+                continue
+            ref: TRef = None
+            for word in path.split("::"):
+                ref = ("prim", word) if path in _PRIMITIVES else ("n", word, None, ref)
+            ref = ("const", ref) if fixed else ref
+            for mark in marks.replace(" ", ""):
+                ref = ("arr", ref) if mark == "*" else ("ref", ref, "&")
+            found.append(Bound(name, ref))
+        elif part.strip().isidentifier() and part.strip() not in _NO_TYPES | set(params):
+            found.append(Bound("", ("n", part.strip(), None, None)))
+    return tuple(found)
 
 
 def shows_nothing(expr: Expr) -> bool:

@@ -522,3 +522,31 @@ def test_a_copy_in_a_variable_names_no_class(asked: Asked) -> None:
 struct Holder { Path mPath; void f() const { /*var*/Path path(mPath); g(/*made*/Path(mPath)); } };
 """)
     assert found == {"var": "?no_symbol", "made": "1"}
+
+
+def test_a_macro_declares_the_variables_in_its_text(asked: Asked) -> None:
+    found = asked("""struct Env { int size(); };
+struct Lock { void hold(); };
+#define NEEDS_LOCK Lock lock;
+#define GET_ENV            \\
+  NEEDS_LOCK;              \\
+  Env *env = find("a;b");  \\
+  if (!env) { Env other; return 0; }
+#define NAMED(T, name) T name; Env mine;
+int f() { GET_ENV; NAMED(int, x); lock./*nested*/hold(); mine./*beside*/size(); other./*inner*/size();
+  return env->/*named*/size(); }
+int g() { return env->/*away*/size(); }
+""")
+    assert found == {"nested": "2", "beside": "1", "inner": "?receiver", "named": "1", "away": "?receiver"}
+
+
+def test_a_class_is_not_made_in_two_steps(asked: Asked) -> None:
+    found = asked("""#include <string>
+#include <exception>
+struct Failure : std::exception { Failure(const std::string& s); };
+struct Other : Unknown { using Unknown::Unknown; };
+struct Log { void add(const Failure& f) { } void add(const std::string& s) { }
+  void put(const Other& o) { } void put(const std::string& s) { } };
+void f(Log log) { log./*one*/add("text"); log./*open*/put("text"); }
+""")
+    assert found == {"one": "5", "open": "?overload"}

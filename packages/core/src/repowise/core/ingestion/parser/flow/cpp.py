@@ -51,7 +51,7 @@ from ...type_engine.facts import (
     TypeDecl,
 )
 from ..grammars import _get_language
-from .cpp_body import BodyReader, bodied, macro_value, shows_nothing
+from .cpp_body import BodyReader, bodied, macro_value, macro_variables, shows_nothing
 from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
@@ -262,7 +262,16 @@ class _File(BodyReader):
             mods = ("renames", *renamed)
         symbol = self.ids.at(node, name)
         self.scope(GLOBAL).members.append(
-            Member(name, "macro", made, ret=held, mods=mods, symbol_id=symbol, line=node.start_point[0] + 1)
+            Member(
+                name,
+                "macro",
+                made,
+                bounds=macro_variables(value, {p.name for p in made}),
+                ret=held,
+                mods=mods,
+                symbol_id=symbol,
+                line=node.start_point[0] + 1,
+            )
         )
 
     def _directive(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:

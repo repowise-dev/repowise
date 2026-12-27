@@ -544,6 +544,9 @@ class Chooser:
             known = info.library and info.name in _WHOLE_CLASSES
             # A type known by its name alone may be the class itself.
             known = known and a is not None and (a[0] != "x" or is_number(a))
+            # Constructors are not inherited: only a class could still be one by its bases.
+            told = a is not None and (a[0] == "a" or is_number(a)) and not info.library
+            known = known or (told and all(m.decl.kind != "using" for m in self._index.own(info, ".ctor")))
             if best is None and not known and (found.unseen or info.library):
                 return _OPEN
             return best

@@ -580,6 +580,7 @@ class CppReader:
         kind = first.member.decl.kind
         if kind == "macro":
             macros = self._names.macros(first.member.name, self._at.path)
+            self._declare(macros)
             types = {self._type(m.decl.ret) for m in macros}
             return types.pop() if len(types) == 1 else None
         if kind in ("variable", "field", "enumerator"):
@@ -953,10 +954,28 @@ class CppReader:
         # ``::arg`` or ``x##arg`` in the macro: the name written here is not the one called.
         renamed = {i for m in macros if "renames" in m.decl.mods for i in m.decl.mods[1:]}
         self._not_called([arg for i, arg in enumerate(given) if str(i) in renamed])
+        self._declare(macros)
         symbols = {m.decl.symbol_id for m in macros if m.decl.symbol_id}
         if len(symbols) == 1:
             return self._note(site, Answer((next(iter(symbols)),)))
         return self._note(site, Answer(unknown="unresolved", candidates=tuple(sorted(symbols))))
+
+    def _declare(self, macros: Iterable[MemberInfo]) -> None:
+        """Bind the variables that *macros* declare, and those that the macros in them do."""
+        found: dict[str, set[Type]] = {}
+        pending, seen = list(macros), set()
+        while pending:
+            macro = pending.pop()
+            if macro.id in seen:
+                continue
+            seen.add(macro.id)
+            for name, ref, _ in macro.decl.bounds:
+                if name:
+                    found.setdefault(name, set()).add(self._type(ref))
+                elif ref is not None:
+                    pending += self._names.macros(ref[1], self._at.path)
+        for name, types in found.items():
+            self._bind(name, lvalue(types.pop()) if len(types) == 1 else None)
 
     def _beside(self, name: str, args: Sequence[Argument], known: tuple[Hit, ...]) -> tuple[Hit, ...]:
         """The functions *name* in the namespaces of what is given."""
