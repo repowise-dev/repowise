@@ -92,11 +92,13 @@ class SwiftReader(Caller):
     # -- Types of values ---------------------------------------------------
 
     def type_of(self, value: Value) -> Type:
+        if value is None or isinstance(value, tuple):
+            return value
         if isinstance(value, TypeName):
             return ("y", value.type) if value.type is not None else None
         if isinstance(value, Group):
             return self.function_value(value.hits[0]) if len(value.hits) == 1 else None
-        return value if isinstance(value, tuple) else None
+        return None
 
     def plain(self, value: Value) -> Type:
         """The type a variable gets from *value*."""
@@ -442,7 +444,7 @@ class SwiftReader(Caller):
             levels.append(Level(values=(self._element(t, name),)))
         elif is_optional(t):
             # A function of the value itself, where the grammar lost its ``?``.
-            levels += self._levels(self.members(stripped(t), name))
+            levels += self._levels(self._parted(self.members(stripped(t), name)))
         if t[0] == "x" and not isinstance(receiver, TypeName):
             levels.append(Level(self.of_protocol_around(name, env)))
         gives = self.run(levels, name, site, args, env, wanted, on=t)

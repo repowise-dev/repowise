@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 
 #: What a value of an outside protocol nobody read of the type may still go as.
 _LIKELY = 8
+#: Kept for two types of which one never goes as the other.
+_NEVER = -1
 
 
 def converts(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
@@ -136,7 +138,7 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
         return UNDECIDED
     held = relations.index.ancestors(a)
     for found, _, depth in held.chain:
-        if found is not None and found[:2] == p[:2]:
+        if found is not None and found[1] == p[1] and found[0] == p[0]:
             pairs = zip(found[2][1:], p[2][1:], strict=False) if wanted.kind == "protocol" else ()
             fits = [_same(program.reduced(x), y, relations, program) for x, y in pairs if y is not None]
             return None if None in fits else depth + 1
@@ -195,6 +197,21 @@ class SwiftRelations(Relations):
     """The relations inside one member, with what Swift's own types bind."""
 
     program: Program
+
+    def converts(self, a: Type, p: Type) -> int | None:
+        if a is None or p is None:
+            return FREE
+        if a == p:
+            return SAME
+        if a[0] != "c" or p[0] != "c" or a[2] or p[2]:
+            return super().converts(a, p)
+        # The same in every body, as no type parameter is in either.
+        score = self.index.answer(("sw goes", a, p), lambda: self._goes(a, p), FREE)
+        return None if score == _NEVER else score
+
+    def _goes(self, a: Type, p: Type) -> int:
+        score = super().converts(a, p)
+        return _NEVER if score is None else score
 
     def unify(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
         if p is None or a is None:

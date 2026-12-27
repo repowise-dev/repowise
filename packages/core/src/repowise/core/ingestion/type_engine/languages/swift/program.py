@@ -35,9 +35,12 @@ _MAX_VALUES = 32
 
 def is_part(t: Type) -> bool:
     """Whether *t* holds an associated type or a literal."""
-    if t is None or (t[0] == "c" and not t[2]):
+    if t is None:
         return False
-    return t[0] in ("p", "l") or any(map(is_part, parts(t)))
+    if t[0] in ("p", "l"):
+        return True
+    held = t[2] if t[0] == "c" else parts(t)
+    return any(part is not None and is_part(part) for part in held) if held else False
 
 
 class Program:
@@ -49,8 +52,6 @@ class Program:
         self._reader = reader
         self._steps = 0
         self._values = 0
-        #: Per pair of types without arguments, whether the first never goes as the second.
-        self.plain_misfits: dict[tuple[Type, Type], bool] = {}
 
     # -- Extensions --------------------------------------------------------
 
@@ -437,16 +438,27 @@ class Program:
         unseen = False
         for t, info, _ in parts:
             assert info is not None
-            fixed = self.index.bindings(info, t) if t is not None else {}
-            bases = self.index.bases(info)
-            for base in [b for t in bases for b in (t[1] if t is not None and t[0] == "i" else (t,))]:
-                if self._is_protocol(base):
+            bases = self._bases(info)
+            fixed = self.index.bindings(info, t) if bases and t is not None else {}
+            for base, is_protocol in bases:
+                if is_protocol:
                     protocols.append((substitute(base, fixed), depth))
                 elif info.kind != "enum":
                     level.append((substitute(base, fixed), depth))
                 else:
                     unseen = unseen or base is None or base[0] == "x"
         return unseen
+
+    def _bases(self, info: TypeInfo) -> tuple[tuple[Type, bool], ...]:
+        """What *info* is written to derive from, one by one, and whether that is a
+        protocol."""
+
+        def compute() -> tuple[tuple[Type, bool], ...]:
+            held = self.index.bases(info)
+            each = [b for t in held for b in (t[1] if t is not None and t[0] == "i" else (t,))]
+            return tuple([(base, self._is_protocol(base)) for base in each])
+
+        return self.index.answer(("sw bases", info.key), compute, ((None, False),))
 
     def _is_protocol(self, t: Type) -> bool:
         info = self.index.types.get(t[1]) if t is not None and t[0] == "c" else None

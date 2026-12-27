@@ -85,6 +85,8 @@ class Swift:
     # -- What a type declares ----------------------------------------------
 
     def type_parameters(self, info: TypeInfo, index: Index) -> tuple[Type, ...]:
+        if info.outer is None and info.kind != "impl":
+            return info.params
         return index.answer(
             ("sw parameters", info.key), lambda: self.program(index).parameters(info), ()
         )

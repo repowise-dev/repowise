@@ -21,7 +21,7 @@ from ...relate import FREE
 from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
-from .choosing import MANY, Chooser, Fit, Given, Overloads
+from .choosing import Chooser, Fit, Given, Overloads
 from .known import ONE_OF_ITSELF, TWICE_NAMED, is_optional, optional, stripped
 from .names import FAR, names_a_type
 from .program import Program
@@ -36,6 +36,8 @@ T = TypeVar("T")
 
 #: The kinds of a member that a call runs.
 _RUN = frozenset({"function", "case", "constructor"})
+#: The functions of a scope, and the first variable or property.
+_Part = tuple[Sequence[Hit], Hit | None]
 
 
 class Level(NamedTuple):
@@ -65,7 +67,7 @@ class Caller(Walker):
         while owner is not None:
             rigid.add(owner.key)
             owner = owner.outer
-        made = SwiftRelations(self.index, rigid)
+        made = SwiftRelations(self.index, frozenset(rigid))
         made.program = self.program
         return made
 
@@ -82,39 +84,39 @@ class Caller(Walker):
         """The members *name* a *t* has, those of its value where it may be missing."""
         if t is None:
             return []
-        held = self.index.members(t, name).hits
-        hits = self._once(len(held), ("sw seen", t, name), lambda: self._seen(held))
+        hits = self._once(("sw seen", t, name), lambda: self._seen(self.index.members(t, name).hits))
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
 
-    def _once(self, count: int, key: tuple[Any, ...], make: Callable[[], list[T]]) -> list[T]:
-        """What *make* gives. Of *count* overloads, if they are many, it is made once for all
-        calls in the file."""
-        if count <= MANY:
-            return make()
+    def _once(self, key: tuple[Any, ...], make: Callable[[], list[T]]) -> list[T]:
+        """What *make* gives, made once for all calls in the file: most names are called
+        several times on the same type."""
         return self.index.answer_in(self.path, (*key, self.path), make, [])
 
     def of_kind(self, t: Type, name: str, kind: str) -> list[Hit]:
         """The members *name* of a *t* that are declared as a *kind*."""
-        hits = self.members(t, name)
-        return self._once(
-            len(hits),
-            ("sw kind", t, name, kind),
-            lambda: Overloads(h for h in hits if h.member.decl.kind == kind),
-        )
+        key = ("sw kind", t, name, kind)
+
+        def made() -> list[Hit]:
+            held = [h for h in self.members(t, name) if h.member.decl.kind == kind]
+            return Overloads(held, (*key, self.path))
+
+        return self._once(key, made)
 
     def _seen(self, hits: Iterable[Hit]) -> list[Hit]:
         return [h for h in hits if self.is_visible(h.member)]
 
     def reached(self, t: Type, name: str, static: bool) -> list[Level]:
         """The members *name* of a value, or of the type *t* itself where *static*."""
-        hits = self.members(t, name)
+        key = ("sw reached", t, name, static)
 
-        def made() -> list[Level]:
-            return [*self._levels([h for h in hits if _is_static(h) == static] or hits)]
+        def made() -> list[_Part]:
+            hits = self.members(t, name)
+            held = [h for h in hits if _is_static(h) == static] or hits
+            return self._parted(held, (*key, self.path))
 
-        return self._once(len(hits), ("sw reached", t, name, static), made)
+        return self._levels(self._once(key, made))
 
     def held(self, hit: Hit) -> Type:
         """What the property *hit* holds."""
@@ -256,31 +258,32 @@ class Caller(Walker):
             static = True
         ranked = self.program.names.members(name, self.path, self.index)
 
-        def free() -> list[Level]:
+        def free() -> list[_Part]:
             hits = [Hit(m, {}, rank) for rank, m in ranked]
             near = [h for h in hits if h.depth <= FAR]
-            return [self._level(near), self._level(hits[len(near) :])]
+            return [_part(near, (*key, self.path, 0)), _part(hits[len(near) :], (*key, self.path, 1))]
 
-        yield from self._once(len(ranked), ("sw reached", None, name, True), free)
+        if ranked:
+            key = ("sw reached", None, name, True)
+            yield from self._levels(self._once(key, free))
         made = self.index.resolve(("n", name, (), None), env.at)
         if made is not None and (made[0] != "x" or names_a_type(name)):
             yield Level(type=made)
 
-    def _levels(self, hits: Sequence[Hit]) -> Iterator[Level]:
-        """The members *hits*, those of modules nobody imports behind the others."""
+    def _parted(self, hits: Sequence[Hit], key: tuple[Any, ...] = ()) -> list[_Part]:
+        """The members *hits*, those of modules nobody imports behind the others. *key*:
+        what they are kept under, if they are."""
         if len(hits) < 2:
-            yield self._level(hits)
-            return
+            return [_part(hits, (*key, 0) if key else key)] if hits else []
         far = [h for h in hits if self.program.names.is_far(self.path, h.member)]
-        yield self._level([h for h in hits if h not in far] if far else hits)
-        if far:
-            yield self._level(far)
+        if not far:
+            return [_part(hits, (*key, 0) if key else key)]
+        near = [h for h in hits if h not in far]
+        return [_part(near, (*key, 0) if key else key), _part(far, (*key, 1) if key else key)]
 
-    def _level(self, hits: Iterable[Hit]) -> Level:
-        hits = list(hits)
-        values = tuple(self.held(h) for h in hits if h.member.is_value)[:1]
-        run = [h for h in hits if h.member.decl.kind in _RUN]
-        return Level(Overloads(run) if len(run) > MANY else run, values)
+    def _levels(self, parts: Iterable[_Part]) -> list[Level]:
+        """*parts* with what their values hold, which may be asked while that is worked out."""
+        return [Level(run, () if at is None else (self.held(at),)) for run, at in parts]
 
     # -- Calls -------------------------------------------------------------
 
@@ -346,6 +349,8 @@ class Caller(Walker):
         """Whether *best* are of an extension of an outside type that may have one of its own
         for just these arguments, which would run instead: *best* leave out a parameter, or
         nobody knows what an argument is. None of others takes a type of the repo."""
+        if (first := best[0].member.owner) is None or first.kind != "impl":
+            return False
         unread = {i for i, a in enumerate(args) if a.type is None and a.open is None and not a.functions}
         return all(
             (owner := fit.member.owner) is not None
@@ -503,10 +508,12 @@ class Caller(Walker):
     def settled(self, best: list[Fit], site: int | None, args: list[Given]) -> Type:
         first, *others = best
         self._answer_members(site, (fit.member for fit in best))
-        agreed = [
-            t if all(other.wanted[i] == t for other in others) else None
-            for i, t in enumerate(first.wanted)
-        ]
+        agreed = first.wanted
+        if others:
+            agreed = [
+                t if all(other.wanted[i] == t for other in others) else None
+                for i, t in enumerate(first.wanted)
+            ]
         self.settle(args, agreed)
         return first.ret if all(other.ret == first.ret for other in others) else None
 
@@ -514,6 +521,8 @@ class Caller(Walker):
         self, site: int | None, members: Iterable[MemberInfo], closed: bool = True
     ) -> None:
         """A case of an ``enum`` runs no function, so it is as good as outside."""
+        if site is None or not self._recording:
+            return
         found = tuple(m for m in members if m.decl.kind != "case")
         super()._answer_members(site, found, closed)
 
@@ -593,6 +602,12 @@ class Caller(Walker):
             return self.open_type(value, function)
         finally:
             self._recording = recording
+
+
+def _part(hits: Sequence[Hit], key: tuple[Any, ...]) -> _Part:
+    run = [h for h in hits if h.member.decl.kind in _RUN]
+    value = next((h for h in hits if h.member.is_value), None)
+    return Overloads(run, key), value
 
 
 def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
