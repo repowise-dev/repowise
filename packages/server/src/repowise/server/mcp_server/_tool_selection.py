@@ -522,7 +522,6 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
     override = _read_config_override(repo_path)
     tokens = normalize_override(override)
     named, rest = split_profile(tokens)
-    exact = bool(rest) and named is None and not is_delta(rest)
     names = resolve_enabled_tools(
         mcp_tool_registry.entries(),
         is_workspace=_is_workspace(repo_path),
@@ -530,6 +529,8 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
         facts=_availability_facts(repo_path),
         client=client,
     )
+    # A list of unknown names is not in force: the client's default is.
+    exact = named is None and not is_delta(rest) and set(names) <= set(rest)
     return {
         "profile": None if exact else named or default_profile(client),
         "tools": sorted(names),
