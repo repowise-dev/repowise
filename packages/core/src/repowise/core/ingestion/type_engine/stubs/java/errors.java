@@ -14,7 +14,7 @@ public class Throwable implements Serializable {
   public Throwable[] getSuppressed();
   public StackTraceElement[] getStackTrace();
 }
-public final class StackTraceElement {
+public final class StackTraceElement implements Serializable {
   public String getClassName();
   public String getMethodName();
 }
@@ -45,4 +45,5 @@ public class VirtualMachineError extends Error {}
 public class OutOfMemoryError extends VirtualMachineError {}
 public class StackOverflowError extends VirtualMachineError {}
 public class LinkageError extends Error {}
+public class ExceptionInInitializerError extends LinkageError { public ExceptionInInitializerError(); public ExceptionInInitializerError(String message); public ExceptionInInitializerError(Throwable cause); }
 public class NoClassDefFoundError extends LinkageError {}

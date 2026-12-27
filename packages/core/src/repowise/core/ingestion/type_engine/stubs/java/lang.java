@@ -63,6 +63,7 @@ public final class Class<T> implements Serializable, GenericDeclaration, Type {
   public boolean isInstance(Object o);
 }
 public class ClassLoader { public Class<?> loadClass(String name); }
+public interface Readable {}
 public class Thread implements Runnable {
   public static Thread currentThread();
   public void run();

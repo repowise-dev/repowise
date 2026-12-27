@@ -7,4 +7,4 @@ public abstract class ByteBuffer extends Buffer implements Comparable<ByteBuffer
   public byte get();
   public byte[] array();
 }
-public abstract class CharBuffer extends Buffer implements Comparable<CharBuffer>, Appendable, CharSequence {}
+public abstract class CharBuffer extends Buffer implements Comparable<CharBuffer>, Appendable, CharSequence, Readable {}

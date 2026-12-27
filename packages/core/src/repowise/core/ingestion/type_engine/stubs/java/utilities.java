@@ -128,7 +128,7 @@ public class Random implements Serializable { public int nextInt(); public int n
 public class BitSet implements Cloneable, Serializable { public boolean get(int at); public int nextSetBit(int from); public int length(); public int cardinality(); }
 public class StringTokenizer implements Enumeration<Object> { public String nextToken(); public boolean hasMoreTokens(); }
 public final class StringJoiner { public StringJoiner add(CharSequence s); }
-public final class Scanner implements Iterator<String> { public String nextLine(); public boolean hasNextLine(); }
+public final class Scanner implements Iterator<String>, java.io.Closeable { public String nextLine(); public boolean hasNextLine(); }
 public final class ServiceLoader<S> implements Iterable<S> { public static <S> ServiceLoader<S> load(Class<S> c); }
 public abstract class ResourceBundle { public static ResourceBundle getBundle(String n); public static ResourceBundle getBundle(String n, Locale l); public final String getString(String k); }
 public final class Currency implements Serializable { public String getCurrencyCode(); }

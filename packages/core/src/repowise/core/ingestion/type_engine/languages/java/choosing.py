@@ -219,7 +219,9 @@ class Chooser:
             return FREE
         count = len(function[1])
         if not found.takes(count, self):
-            return None
+            # Of a library type not every member and constructor is known.
+            info = self._index.info(found.on)
+            return FREE if info is not None and info.library else None
         shape = self.shape(arg, function)
         if shape.exact and shape.has_value is False and function[2] != VOID:
             return None

@@ -86,6 +86,21 @@ def _in(members: str, body: str) -> dict[str, str]:
             "T.f#1(List)",
         ),
         ("void f(String a) {} void f(T a) {}", "«1»f(lib.Outside.make());", "?overload"),
+        (
+            "void f(java.util.concurrent.ThreadFactory a, int b) {}",
+            "«1»f(Thread::new, 1);",
+            "T.f",
+        ),
+        (
+            "void f(Object a, Throwable b) {} void f(Object a, CharSequence b) {}",
+            "try { } catch (lib.OutsideException e) { «1»f(this, e); }",
+            "T.f#2(Object,Throwable)",
+        ),
+        (
+            "void f(Function<T, T> a, AutoCloseable... b) {} void f(AutoCloseable... b) {}",
+            "Scanner s = null; java.io.Reader r = null; «1»f(s, r);",
+            "T.f#1",
+        ),
     ],
 )
 def test_the_overload_the_language_picks(members: str, call: str, expected: str) -> None:

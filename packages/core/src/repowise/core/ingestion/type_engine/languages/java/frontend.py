@@ -12,7 +12,19 @@ from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import FREE, SAME, TO_ROOT, Relations
 from ...types import NO_IMPORT, NULL, Type, substitute
 from ...values import TypeName, Value
-from .known import BOOLEAN, BOX, BOXING, FINAL, ITERABLE, OBJECT, OF_ARRAYS, UNBOX, VOID, WIDER
+from .known import (
+    BOOLEAN,
+    BOX,
+    BOXING,
+    EXCEPTION,
+    FINAL,
+    ITERABLE,
+    OBJECT,
+    OF_ARRAYS,
+    UNBOX,
+    VOID,
+    WIDER,
+)
 from .names import Names, Rank, applied, is_library
 from .reading import JavaReader
 
@@ -337,7 +349,15 @@ class Java:
         if p[0] == "x":
             return SAME if _same_outside(a[1], p[1]) else FREE
         info = index.info(p)
-        return FREE if info is not None and info.library and p[1] not in FINAL else None
+        if info is None or not info.library or p[1] in FINAL:
+            return None
+        if a[1].endswith("Exception"):
+            # By its name one of them, as every class of the kind is called.
+            above = index.as_ancestor(EXCEPTION, p[1])
+            if above is not None:
+                return above[1] + 1
+            return FREE if index.as_ancestor(p, EXCEPTION[1]) is not None else None
+        return FREE
 
     def _from_class(self, a: Any, p: Any, index: Index) -> int | None:
         chain, unseen, unknown, _ = index.ancestors(a)

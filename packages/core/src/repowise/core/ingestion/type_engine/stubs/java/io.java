@@ -15,6 +15,7 @@ public interface ObjectOutput extends DataOutput, AutoCloseable {}
 
 public abstract class InputStream implements Closeable { public int read(); public int read(byte[] into); public int read(byte[] into, int from, int n); public byte[] readAllBytes(); public int available(); }
 public class ByteArrayInputStream extends InputStream { public ByteArrayInputStream(byte[] b); public ByteArrayInputStream(byte[] b, int from, int n); }
+public class InterruptedIOException extends IOException {}
 public class FileInputStream extends InputStream {}
 public class ObjectInputStream extends InputStream implements ObjectInput { public Object readObject(); }
 public class FilterInputStream extends InputStream {}
@@ -29,7 +30,7 @@ public class BufferedOutputStream extends FilterOutputStream {}
 public class DataOutputStream extends FilterOutputStream implements DataOutput {}
 public class PrintStream extends FilterOutputStream implements Appendable { public PrintStream append(CharSequence s); public PrintStream printf(String form, Object... args); }
 
-public abstract class Reader implements Closeable { public int read(); public int read(char[] into); public int read(char[] into, int from, int n); }
+public abstract class Reader implements Readable, Closeable { public int read(); public int read(char[] into); public int read(char[] into, int from, int n); }
 public class InputStreamReader extends Reader {}
 public class FileReader extends InputStreamReader {}
 public class StringReader extends Reader { public StringReader(String s); }

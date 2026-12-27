@@ -25,5 +25,5 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
   public BigInteger toBigInteger();
   public String toPlainString();
 }
-public final class MathContext {}
+public final class MathContext implements java.io.Serializable {}
 public enum RoundingMode { UP, DOWN, CEILING, FLOOR, HALF_UP, HALF_DOWN, HALF_EVEN }

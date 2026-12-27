@@ -184,5 +184,6 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 public class EnumMap<K extends Enum<K>, V> extends AbstractMap<K, V> implements Cloneable, Serializable {}
 public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Cloneable, Serializable {}
 public class WeakHashMap<K, V> extends AbstractMap<K, V> {}
-public class Hashtable<K, V> implements Map<K, V>, Cloneable, Serializable {}
+public abstract class Dictionary<K, V> {}
+public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Cloneable, Serializable {}
 public class Properties extends Hashtable<Object, Object> { public String getProperty(String k); public String getProperty(String k, String other); }

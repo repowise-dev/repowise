@@ -16,6 +16,7 @@ def library(name: str, *args: Type) -> tuple[Any, ...]:
 
 OBJECT, STRING = library("java.lang.Object"), library("java.lang.String")
 VOID, BOOLEAN = library("void"), library("boolean")
+EXCEPTION = library("java.lang.Exception")
 CLASS = f"{_STUBS}java.lang.Class`1"
 ITERABLE = f"{_STUBS}java.lang.Iterable`1"
 #: The numeric primitives, and those a value of each widens to, nearest first.

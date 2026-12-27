@@ -54,7 +54,7 @@ public final class String implements CharSequence, Comparable<String>, Serializa
   public IntStream chars();
   public Stream<String> lines();
 }
-public final class StringBuilder implements CharSequence, Appendable, Serializable {
+public final class StringBuilder implements CharSequence, Appendable, Serializable, Comparable<StringBuilder> {
   public StringBuilder append(Object o);
   public StringBuilder insert(int at, Object o);
   public StringBuilder reverse();
@@ -67,7 +67,7 @@ public final class StringBuilder implements CharSequence, Appendable, Serializab
   public int length();
   public char charAt(int at);
 }
-public final class StringBuffer implements CharSequence, Appendable, Serializable {
+public final class StringBuffer implements CharSequence, Appendable, Serializable, Comparable<StringBuffer> {
   public StringBuffer append(Object o);
   public StringBuffer insert(int at, Object o);
   public String substring(int from, int to);
