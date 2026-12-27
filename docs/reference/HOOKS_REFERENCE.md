@@ -77,10 +77,12 @@ cannot show that prompt, so there only commands that run without one are rewritt
 command asks too when it does any of these:
 
 - names a path outside the repo
+- changes folder with a pattern, a flag or a plain name while `CDPATH` is set
+- holds a variable, or a glob or braces that could reach outside the repo or add a flag
 - runs through an environment prefix, a path or a wrapper (`FOO=1 git log`, `npx tsc`)
 - redirects to a file
 - carries a flag that writes or runs a program (`git diff --ext-diff`, `rg --pre`,
-  `find -fprint`)
+  `find -fprint`), or follows links (`grep -R`, `find -L`, `rg -L`, `tree -l`)
 
 These are never rewritten:
 

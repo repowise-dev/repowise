@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { Lightbulb } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { CheckoutFactsDisclosure } from "@repowise-dev/ui/decisions";
 import {
@@ -14,6 +13,7 @@ import { DecisionAgentPanel } from "@/components/decisions/add-decision-button";
 import { DecisionsBoard } from "@/components/decisions/decision-review-wrapper";
 import { DecisionsLede } from "@/components/decisions/decisions-lede";
 import { getTranslations } from "next-intl/server";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export const revalidate = 30;
 export const metadata: Metadata = { title: "Decisions" };
@@ -119,7 +119,7 @@ export default async function DecisionsPage({ params }: Props) {
 
   return (
     <PageShell
-      icon={<Lightbulb />}
+      icon={<VIEW_ICONS.decisions />}
       title={t("title")}
       description={t("description")}
     >
