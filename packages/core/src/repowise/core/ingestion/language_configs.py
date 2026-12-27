@@ -453,6 +453,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         parent_class_types=frozenset(
             {"class_declaration", "interface_declaration", "enum_declaration"}
         ),
+        construction_call_node_types=frozenset({"object_creation_expression"}),
     ),
     "swift": LanguageConfig(
         import_extractor=SWIFT_IMPORTS,
