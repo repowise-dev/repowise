@@ -1,7 +1,7 @@
 """Overload sets mixed into ``CallResolver``: indexing them and choosing a member.
 
 Every tier answers with a set's representative; ``_narrow_overload`` picks the
-member by argument count, then by the typed arguments (Java's most-specific rule).
+member by argument count, then by the typed arguments.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from functools import cache
-from types import MappingProxyType
 
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
 from .language_data import get_builtin_types
@@ -29,7 +28,6 @@ from .symbol_identity import (
     pair_overloads,
     split_symbol_id,
 )
-from .type_names import bare_type_name
 
 # Languages whose prototypes and bodies pair member by member, and whose
 # ``static`` (or anonymous-namespace) symbols no other translation unit sees.
@@ -59,295 +57,6 @@ def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> in
 
 
 _ArgumentTypes = tuple[str | None, ...] | None
-
-
-# The Java primitives a value of each type widens to, nearest first.
-_JAVA_WIDENING: dict[str, tuple[str, ...]] = {
-    "boolean": ("boolean",),
-    "byte": ("byte", "short", "int", "long", "float", "double"),
-    "short": ("short", "int", "long", "float", "double"),
-    "char": ("char", "int", "long", "float", "double"),
-    "int": ("int", "long", "float", "double"),
-    "long": ("long", "float", "double"),
-    "float": ("float", "double"),
-    "double": ("double",),
-}
-
-
-_JAVA_BOXES = {
-    "boolean": "Boolean", "byte": "Byte", "short": "Short", "char": "Character",
-    "int": "Integer", "long": "Long", "float": "Float", "double": "Double",
-}
-
-
-_JAVA_UNBOXED = {box: primitive for primitive, box in _JAVA_BOXES.items()}
-
-
-_JAVA_PRIMITIVES = frozenset(_JAVA_WIDENING)
-
-
-# Parameter types a literal is judged against; any other (``Object``, a type
-# variable, a class) takes a literal by boxing, or as a ``String``'s supertype.
-_JAVA_JUDGED_PARAMETERS = _JAVA_PRIMITIVES | frozenset(
-    {*_JAVA_BOXES.values(), "String", "CharSequence"}
-)
-
-
-# Final classes: a parameter of one takes no other class.
-_JAVA_FINAL_PARAMETERS = frozenset({*_JAVA_BOXES.values(), "String"})
-
-
-# {literal: {judged parameter: how it is reached}}: 0 exactly, 1 widened, 2 boxed.
-_JAVA_LITERAL_LEVELS: dict[str, dict[str, int]] = {
-    **{
-        literal: {p: int(p != literal) for p in widened} | {_JAVA_BOXES[literal]: 2}
-        for literal, widened in _JAVA_WIDENING.items()
-    },
-    "String": {"String": 0, "CharSequence": 1},
-    "null": dict.fromkeys(_JAVA_JUDGED_PARAMETERS - _JAVA_PRIMITIVES, 1),
-}
-
-
-_UNJUDGED_LEVEL = {**dict.fromkeys(_JAVA_WIDENING, 2), "String": 1, "null": 1}
-
-
-_NO_REPO_TYPES: Mapping[str, bool] = MappingProxyType({})
-
-
-def _argument_fit(
-    parameter: str,
-    argument: str,
-    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
-    type_parameters: frozenset[str] = frozenset(),
-) -> int | None:
-    """How near a Java argument reaches *parameter*: 0 exactly, 1 widened, 2 boxed; None never.
-
-    *argument* is a literal's type or a named argument's declared one; a
-    named ``String`` or primitive takes the literal path. A coarse form of the
-    most-specific rule: a call ``f(true)`` takes ``f(boolean)`` over
-    ``f(Object)``, and ``f('c')`` takes ``f(int)`` over it. *repo_types*
-    says which repository type names are interfaces, for a lambda.
-    """
-    if argument.startswith("->"):
-        return _lambda_fit(parameter, argument, repo_types)
-    levels = _JAVA_LITERAL_LEVELS.get(argument)
-    if levels is None:
-        return _reference_fit(parameter, argument, repo_types, type_parameters)
-    if parameter.endswith("[]"):
-        return 1 if argument == "null" else None
-    if parameter not in _JAVA_JUDGED_PARAMETERS:
-        return _unjudged_literal_fit(parameter, argument, repo_types, type_parameters)
-    return levels.get(parameter)
-
-
-def _unjudged_literal_fit(
-    parameter: str,
-    argument: str,
-    repo_types: Mapping[str, bool],
-    type_parameters: frozenset[str] = frozenset(),
-) -> int | None:
-    """A literal reaching a class parameter: by boxing, or as a String; None where its class cannot."""
-    boxed = _JAVA_BOXES.get(argument, argument)
-    if argument != "null" and not _final_may_reach(parameter, boxed, repo_types, type_parameters):
-        return None
-    return _UNJUDGED_LEVEL[argument]
-
-
-# JDK functional interfaces: (parameter count, whether the function returns a value).
-_JAVA_FUNCTIONAL_SHAPES = {
-    "Runnable": (0, False), "Callable": (0, True), "Supplier": (0, True),
-    "Consumer": (1, False), "Function": (1, True), "Predicate": (1, True),
-    "UnaryOperator": (1, True), "BiConsumer": (2, False), "BiFunction": (2, True),
-    "BiPredicate": (2, True), "BinaryOperator": (2, True), "Comparator": (2, True),
-}
-
-
-def _lambda_fit(parameter: str, argument: str, repo_types: Mapping[str, bool]) -> int | None:
-    """How a lambda of shape ``->N:value|void|either`` reaches *parameter*.
-
-    0 for a JDK functional interface of that shape, None for one of another
-    shape or a type no lambda targets, 1 for any other interface, which may
-    be a repository functional interface of the right shape. A body that
-    suits both reaches a void interface at 1, so the value-returning one
-    wins, as the most-specific rule has it.
-    """
-    count, _, result = argument[2:].partition(":")
-    shape = _JAVA_FUNCTIONAL_SHAPES.get(parameter)
-    if shape is not None:
-        takes, returns = shape
-        if takes != int(count):
-            return None
-        if result == "either":
-            return 0 if returns else 1
-        return 0 if returns == (result == "value") else None
-    return 1 if _may_take_lambda(parameter, repo_types) else None
-
-
-def _may_take_lambda(parameter: str, repo_types: Mapping[str, bool]) -> bool:
-    """Whether *parameter* may be a functional interface: a lambda converts to no class.
-
-    A repository name answers by its kind (*repo_types*); any other name
-    may be a library interface unless it is a known JDK class.
-    """
-    if parameter in repo_types:
-        return repo_types[parameter]
-    return parameter not in _NO_LAMBDA_TARGETS and not parameter.endswith("[]")
-
-
-# Parameter types no lambda converts to: primitives and the JDK classes a
-# parameter commonly names.
-_NO_LAMBDA_TARGETS = _JAVA_PRIMITIVES | _JAVA_FINAL_PARAMETERS | frozenset(
-    {"Object", "", "Class", "Enum", "Record", "Number", "Void", "Thread", "Throwable",
-     "Exception", "RuntimeException", "Error", "StringBuilder", "StringBuffer", "Optional",
-     "ArrayList", "LinkedList", "HashMap", "LinkedHashMap", "TreeMap", "HashSet",
-     "LinkedHashSet", "TreeSet", "ArrayDeque", "CompletableFuture"}
-)
-
-
-# The supertypes every String and box shares, and the one each adds.
-_JAVA_FINAL_SUPERTYPES = frozenset({"Object", "Comparable", "Serializable", "Constable"})
-_JAVA_OWN_SUPERTYPE = {
-    "String": "CharSequence",
-    **{box: "Number" for box in _JAVA_UNBOXED if box not in ("Boolean", "Character")},
-}
-
-
-# JDK types a parameter commonly names; a String or a box reaches only its supertypes among them.
-_JAVA_KNOWN_TYPES = _NO_LAMBDA_TARGETS | frozenset(
-    {"CharSequence", "Collection", "List", "Set", "Map", "Iterable", "Iterator", "Queue",
-     "Deque", "Stream", "SortedSet", "SortedMap", "NavigableSet", "NavigableMap",
-     *_JAVA_FUNCTIONAL_SHAPES}
-)
-
-
-def _reference_fit(
-    parameter: str,
-    argument: str,
-    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
-    type_parameters: frozenset[str] = frozenset(),
-) -> int | None:
-    """How a value of class or array type *argument* reaches *parameter*.
-
-    0 as itself; 2 unboxed, 3 unboxed and widened; None where it never can
-    (a primitive, another final class, an array it is not, or a known type
-    that is no supertype of a String or a box). An array reaches a covariant
-    array at 1 and anything else (``Object``) at 2. Any other parameter may
-    be a supertype or a type variable: 1, which an exact match beats and
-    nothing else tells apart.
-    """
-    if parameter == argument:
-        return 0
-    if parameter in _JAVA_PRIMITIVES:
-        return _unboxed_fit(parameter, argument)
-    if argument.endswith("[]"):
-        return _array_fit(parameter, argument, repo_types, type_parameters)
-    if parameter in _JAVA_FINAL_PARAMETERS or parameter.endswith("[]"):
-        return None
-    if argument in _JAVA_FINAL_PARAMETERS and not _final_may_reach(
-        parameter, argument, repo_types, type_parameters
-    ):
-        return None
-    return 1
-
-
-def _final_may_reach(
-    parameter: str,
-    argument: str,
-    repo_types: Mapping[str, bool],
-    type_parameters: frozenset[str] = frozenset(),
-) -> bool:
-    """Whether a String or box *argument* may reach *parameter*: a supertype or a type variable."""
-    if parameter in _JAVA_FINAL_SUPERTYPES or parameter == _JAVA_OWN_SUPERTYPE.get(argument):
-        return True
-    if parameter in type_parameters:
-        return True
-    return parameter not in _JAVA_KNOWN_TYPES and parameter not in repo_types
-
-
-def _unboxed_fit(parameter: str, argument: str) -> int | None:
-    """A box reaching primitive *parameter*: 2 unboxed, 3 unboxed and widened; None never."""
-    unboxed = _JAVA_UNBOXED.get(argument)
-    if unboxed is None or parameter not in _JAVA_WIDENING[unboxed]:
-        return None
-    return 2 if parameter == unboxed else 3
-
-
-# The supertypes of every array type.
-_JAVA_ARRAY_SUPERTYPES = frozenset({"Object", "Cloneable", "Serializable"})
-
-
-def _array_fit(
-    parameter: str,
-    argument: str,
-    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
-    type_parameters: frozenset[str] = frozenset(),
-) -> int | None:
-    """``String[]`` reaches ``Object[]`` (1, covariance) and ``Object`` (2).
-
-    A primitive array reaches no other array, and no known type but an
-    array's supertypes; an unknown name may be a type variable.
-    """
-    if not parameter.endswith("[]"):
-        if not parameter or parameter in _JAVA_ARRAY_SUPERTYPES:
-            return 2
-        if parameter in type_parameters:
-            return 2
-        return None if parameter in _JAVA_KNOWN_TYPES or parameter in repo_types else 2
-    element, takes = argument.removesuffix("[]"), parameter.removesuffix("[]")
-    if element in _JAVA_PRIMITIVES or takes in _JAVA_PRIMITIVES:
-        return None
-    return None if _argument_fit(takes, element, repo_types, type_parameters) is None else 1
-
-
-def _needs_java_type_parameters(
-    language: str,
-    typed: list[tuple[str, list[str]]],
-    repo_types: Mapping[str, bool],
-) -> bool:
-    """Whether any candidate Java member parameter might collide with known or repo types."""
-    if language != "java":
-        return False
-    return any(
-        p in repo_types or p in _JAVA_KNOWN_TYPES
-        for _, params in typed
-        for p in params
-    )
-
-
-def _closest_fit(
-    members: list[tuple[str, list[str]]],
-    argument_types: tuple[str | None, ...],
-    expanded: bool,
-    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
-    type_parameters: Mapping[str, frozenset[str]] | None = None,
-) -> str | None:
-    """The one member the typed arguments fit most closely, or None on a tie.
-
-    Only where the members agree on every untyped argument's parameter:
-    there the typed ones are all that tells them apart. *expanded* says the
-    members take the call through their varargs.
-    """
-    if not _untyped_agree(members, argument_types, expanded):
-        return None
-    ranked: dict[int, list[str]] = defaultdict(list)
-    for member, parameters in members:
-        member_type_params = (
-            type_parameters.get(member, frozenset()) if type_parameters else frozenset()
-        )
-        fits = [
-            _argument_fit(
-                _parameter_taking(parameters, argument_types, index, expanded),
-                argument,
-                repo_types,
-                member_type_params,
-            )
-            for index, argument in enumerate(argument_types)
-            if argument is not None
-        ]
-        if all(fit is not None for fit in fits):
-            ranked[max(fits, default=0)].append(member)
-    best = ranked[min(ranked)] if ranked else []
-    return best[0] if len(best) == 1 else None
 
 
 # What an Apex argument of each builtin type converts to without a cast.
@@ -403,30 +112,6 @@ def _exact_apex_fit(
     return None if any(takes(parameters, may_take) for parameters in others) else exact[0]
 
 
-def _exact_kotlin_fit(
-    members: list[tuple[str, list[str]]], argument_types: tuple[str | None, ...]
-) -> str | None:
-    """The one Kotlin member whose parameters are exactly the typed arguments' types.
-
-    Kotlin converts no argument implicitly, and of the members an argument
-    could reach through a supertype the exact one is the most specific, so
-    an exact match decides. Only where the members agree on every untyped
-    argument, which may be one the exact member cannot take. An ``Any``
-    argument is left out: a smart cast may have narrowed it.
-    """
-    if not _untyped_agree(members, argument_types, False):
-        return None
-    typed = [(index, argument.rstrip("?")) for index, argument in enumerate(argument_types) if argument]
-    if any(argument == "Any" for _, argument in typed):
-        return None
-    exact = [
-        member
-        for member, parameters in members
-        if all(index < len(parameters) and parameters[index].rstrip("?") == argument for index, argument in typed)
-    ]
-    return exact[0] if len(exact) == 1 else None
-
-
 def _apex_may_take(parameter: str, argument: str, repo_types: frozenset[str]) -> bool:
     """Could an Apex parameter of type *parameter* take an argument of type *argument*?
 
@@ -460,21 +145,6 @@ def _untyped_agree(
     )
 
 
-def _parameter_taking(
-    parameters: list[str], argument_types: tuple[str | None, ...], index: int, expanded: bool
-) -> str:
-    """The parameter type typed argument *index* is judged against.
-
-    An array that alone fills the varargs position is passed as the array
-    itself (``addChildren(index, children)``), not expanded into it.
-    """
-    argument = argument_types[index] or ""
-    alone = index == len(parameters) - 1 == len(argument_types) - 1
-    if expanded and alone and argument.endswith("[]"):
-        return parameters[-1]
-    return _parameter_at(parameters, index, expanded) or ""
-
-
 def _parameter_at(parameters: list[str], index: int, expanded: bool) -> str | None:
     """The parameter type that takes argument *index*.
 
@@ -486,24 +156,18 @@ def _parameter_at(parameters: list[str], index: int, expanded: bool) -> str | No
     return parameters[index] if index < len(parameters) else None
 
 
-def _java_method_refusing(symbol: Symbol | None, argument_count: int | None) -> bool:
-    """Whether *symbol* is a Java method whose parameters cannot take *argument_count*."""
-    if symbol is None or argument_count is None:
-        return False
-    return symbol.language == "java" and symbol.kind == "method" and not _takes(symbol, argument_count)
+def _jvm_member_refusing(symbol: Symbol | None, argument_count: int | None) -> bool:
+    """Whether *symbol* is a Java or Kotlin function that cannot take *argument_count*.
 
-
-def _kotlin_function_refusing(symbol: Symbol | None, argument_count: int | None) -> bool:
-    """Whether *symbol* is a Kotlin function whose parameters cannot take *argument_count*.
-
-    An ``override`` inherits defaults its own list does not write, but never a
-    parameter, so only more arguments than it lists refuse it.
+    Asked for a caller in a language with no type engine (Scala, Groovy). A
+    Kotlin ``override`` inherits defaults its own list does not write, but never
+    a parameter, so only more arguments than it lists refuse it.
     """
-    if symbol is None or argument_count is None or symbol.language != "kotlin":
+    if symbol is None or argument_count is None or symbol.language not in ("java", "kotlin"):
         return False
     if symbol.kind not in _FUNCTION_KINDS:
         return False
-    if "override" in symbol.modifiers:
+    if symbol.language == "kotlin" and "override" in symbol.modifiers:
         admitted = signature_parameter_range(symbol.signature or "", "kotlin")
         return admitted is not None and admitted[1] is not None and argument_count > admitted[1]
     return not _takes(symbol, argument_count)
@@ -512,14 +176,12 @@ def _kotlin_function_refusing(symbol: Symbol | None, argument_count: int | None)
 def _could_recurse(symbol: Symbol | None, argument_count: int | None) -> bool:
     """Whether a call of *argument_count* arguments to *symbol*'s own name may be *symbol*.
 
-    Not where arity binds (Java, C++, Kotlin) and *symbol* cannot take the
-    count: the call means another overload of the name, an inherited one.
+    Not where arity binds (C++) and *symbol* cannot take the count: the call
+    means another overload of the name, an inherited one.
     """
     if symbol is None or argument_count is None:
         return True
-    if symbol.language == "kotlin":
-        return not _kotlin_function_refusing(symbol, argument_count)
-    return symbol.language not in ("java", "cpp") or _takes(symbol, argument_count)
+    return symbol.language != "cpp" or _takes(symbol, argument_count)
 
 
 def _takes(symbol: Symbol, argument_count: int) -> bool:
@@ -791,7 +453,8 @@ class OverloadSelectionMixin:
             return replace(resolved, callee_id=partial)
         rep = self._overload_rep.get(resolved.callee_id)
         if rep is None:
-            return self._inherited_overload(resolved, call)
+            callee = self._symbols_by_id.get(resolved.callee_id)
+            return None if _jvm_member_refusing(callee, call.argument_count) else resolved
         target = self._overload_target(rep, call.argument_count, call.argument_types)
         target = self._const_twin_target(target, resolved.caller_id, call)
         if target != resolved.callee_id and not self._cpp_runnable_constructors(
@@ -833,58 +496,6 @@ class OverloadSelectionMixin:
         if self._refuses_recursion(caller_id, caller_id, call):
             return False
         return self._site_shows_recursion(call)
-
-    def _inherited_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
-        """A Java callee that cannot take the call's arguments yields to an inherited overload.
-
-        ``getField(i)`` in a class that overrides only ``getField(int, Chronology)``
-        calls the one-parameter ``getField`` a superclass declares. With no
-        ancestor overload that takes the count, the edge goes: its callee
-        cannot be what the call means, and a constructor inherits none. Java
-        only, where arity is binding. Kotlin binds arity too: a function that
-        cannot take the count (``item(key) { }`` against ``item(a, b, onClick)``)
-        names a library one, so the edge goes.
-        """
-        callee = self._symbols_by_id.get(resolved.callee_id)
-        if _kotlin_function_refusing(callee, call.argument_count):
-            return None
-        if not _java_method_refusing(callee, call.argument_count):
-            return resolved
-        assert callee is not None
-        target = None if callee.name == callee.parent_name else self._inherited_taker(resolved, call)
-        return None if target in (None, resolved.caller_id) else replace(resolved, callee_id=target)
-
-    def _inherited_taker(self, resolved: ResolvedCall, call: CallSite) -> str | None:
-        """The ancestor overload of the callee's name that takes *call*, or None.
-
-        Java looks the name up through the whole hierarchy, so a nearer
-        declaration that cannot take the count does not hide a farther one
-        that can. The superclass chain answers nearest first; past it, one
-        other ancestor (an interface default) must be the only taker.
-        """
-        class_id = self._caller_class_id(resolved.callee_id)
-        name = self._symbols_by_id[resolved.callee_id].name
-        chain = tuple(self._superclass_chain(class_id))
-        for ancestor in chain:
-            target = self._taker_in(ancestor, name, call)
-            if target is not None:
-                return target
-        takers = {
-            self._taker_in(ancestor, name, call)
-            for ancestor in self._ancestors_of(class_id)
-            if ancestor not in chain
-        } - {None}
-        return takers.pop() if len(takers) == 1 else None
-
-    def _taker_in(self, type_id: str, name: str, call: CallSite) -> str | None:
-        """The member of *type_id*'s own *name* overloads that takes *call*, or None."""
-        declared = self._declares(type_id, name)
-        if declared is None or self._symbols_by_id[declared].kind != "method":
-            return None
-        count = call.argument_count or 0
-        rep = self._overload_rep.get(declared)
-        target = declared if rep is None else self._overload_target(rep, count, call.argument_types)
-        return target if _takes(self._symbols_by_id[target], count) else None
 
     def _pick_overload(
         self, rep: str, argument_count: int | None, argument_types: _ArgumentTypes = None
@@ -966,53 +577,12 @@ class OverloadSelectionMixin:
         """*found* narrowed to the one member its typed arguments fit closest, if one does."""
         if len(found) < 2 or not argument_types:
             return found
-        if self._symbols_by_id[found[0]].language in ("cpp", "csharp"):
-            # A caller in another language: its types are not spelled as these are.
+        if self._symbols_by_id[found[0]].language != "apex":
+            # A caller in another language: its types are not spelled as the callee's.
             return found
         typed = [(m, erased_parameter_types(self._symbols_by_id[m])) for m in found]
-        language = self._symbols_by_id[found[0]].language
-        if language == "apex":
-            closest = _exact_apex_fit(typed, argument_types, self._folded_type_names())
-        elif language == "kotlin":
-            closest = _exact_kotlin_fit(typed, argument_types)
-        else:
-            repo_types = self._jvm_lambda_type_map()
-            type_params = (
-                self._member_type_parameters(found)
-                if _needs_java_type_parameters(language, typed, repo_types)
-                else None
-            )
-            closest = _closest_fit(
-                typed, argument_types, expanded, repo_types, type_params
-            )
+        closest = _exact_apex_fit(typed, argument_types, self._folded_type_names())
         return found if closest is None else [closest]
-
-    def _member_type_parameters(self, members: list[str]) -> dict[str, frozenset[str]]:
-        """The type parameter names each Java member and its enclosing types declare."""
-        if not hasattr(self, "_java_type_parameters"):
-            return {}
-        cache = getattr(self, "_java_member_type_params_cache", None)
-        if cache is None:
-            cache = {}
-            self._java_member_type_params_cache = cache
-        result: dict[str, frozenset[str]] = {}
-        for m in members:
-            cached = cache.get(m)
-            if cached is None:
-                cached = frozenset(self._java_type_parameters(file_of_symbol(m), m))
-                cache[m] = cached
-            result[m] = cached
-        return result
-
-    def _jvm_lambda_type_map(self) -> dict[str, bool]:
-        """{repository JVM type name: whether a type of that name is an interface}, built once."""
-        if self._jvm_lambda_types is None:
-            kinds: dict[str, bool] = {}
-            for symbol in self._symbols_by_id.values():
-                if symbol.language in ("java", "kotlin") and symbol.kind in _TYPE_KINDS:
-                    kinds[symbol.name] = kinds.get(symbol.name, False) or symbol.kind == "interface"
-            self._jvm_lambda_types = kinds
-        return self._jvm_lambda_types
 
     def _folded_type_names(self) -> frozenset[str]:
         """The repository's Apex type names, lowercased, built once."""
@@ -1027,8 +597,8 @@ class OverloadSelectionMixin:
     def _typed_arguments(self, file_path: str, call: CallSite) -> CallSite:
         """*call* with each named argument's declared type beside its literals' types.
 
-        So ``f(start, n)`` is judged as ``f(1L, 2)`` is. Asked only of a call
-        to a name an overload set carries.
+        So ``f(start, n)`` is judged as ``f(1L, 2)`` is, in Apex and C++. Asked
+        only of a call to a name an overload set carries.
         """
         if call.target_name not in self._overloaded_names:
             return call
@@ -1039,52 +609,11 @@ class OverloadSelectionMixin:
         literals = call.argument_types or (None,) * len(names)
         types = tuple(
             literal
-            or (self._argument_expr_type(file_path, caller_id, call.line, name) if name else None)
+            or (self._argument_type(file_path, caller_id, name) if name else None)
             for literal, name in zip(literals, names, strict=True)
         )
         return replace(call, argument_types=types if any(types) else None)
 
-    def _argument_expr_type(
-        self, file_path: str, caller_id: str, line: int, name: str
-    ) -> str | None:
-        """The declared type of an argument expression: bare name, this.field, or call."""
-        if name.startswith("call:"):
-            call_head, target, count_s = name.rsplit(":", 2)
-            receiver = call_head.removeprefix("call:")
-            probe = CallSite(
-                target_name=target,
-                receiver_name=receiver or None,
-                caller_symbol_id=caller_id,
-                line=line,
-                argument_count=int(count_s),
-            )
-            probe = self._typed_arguments(file_path, probe)
-            resolved = self._resolve_one(file_path, probe)
-            if resolved is None or "global" in resolved.origin:
-                return None
-            narrowed = self._narrow_overload(self._redirect_to_definition(resolved), probe)
-            callee_id = narrowed.callee_id if narrowed else resolved.callee_id
-            type_id = self._returned_type_id(
-                callee_id, awaited=False, argument_count=probe.argument_count
-            )
-            if type_id is None:
-                return None
-            return erased_type(bare_type_name(type_id))
-        if name.startswith("this."):
-            field_name = name[5:]
-            language = self._language_of(file_path) or ""
-            found = self._field_type(
-                file_path, caller_id, language, field_name, builtin_local=False
-            )
-            if found is None or found[0] is None:
-                return None
-            type_name = found[0]
-            if "::" in type_name:
-                if language == "java":
-                    return erased_type(bare_type_name(type_name))
-                return None
-            return erased_type(external_type_name(type_name) or type_name)
-        return self._argument_type(file_path, caller_id, name)
 
     def _argument_type(self, file_path: str, caller_id: str, name: str) -> str | None:
         """Argument *name*'s declared type, spelled as an overload id spells a parameter.
@@ -1104,11 +633,7 @@ class OverloadSelectionMixin:
             )
             if scope == "field" and self._declares_name(file_path, caller_id, name):
                 return None
-        if type_name is None:
-            return None
-        if "::" in type_name:
-            if language == "java":
-                return erased_type(bare_type_name(type_name))
+        if type_name is None or "::" in type_name:
             return None
         return erased_type(external_type_name(type_name) or type_name)
 

@@ -34,6 +34,10 @@ class SymbolIds:
             return None
         return ids.pop(0) if len(ids) > 1 else ids[0]
 
+    def synthesized(self) -> list[Symbol]:
+        """The symbols no source declares: those of an annotation processor or compiler."""
+        return [symbol for symbol in self._symbols if symbol.is_synthesized]
+
     @cached_property
     def _spans(self) -> list[tuple[int, int, str]]:
         spans = [(s.start_line, s.end_line, s.id) for s in self._symbols]

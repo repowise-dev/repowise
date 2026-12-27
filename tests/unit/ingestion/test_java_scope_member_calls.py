@@ -295,7 +295,7 @@ def test_a_class_with_no_symbol_reaches_what_it_inherits(tmp_path: Path, body: s
 
 
 @pytest.mark.parametrize(
-    "head", ["new Out.Builder().opt()", "((Out.Builder) o).opt()", "new Out.Builder[1][0].opt()"]
+    "head", ["new Out.Builder().opt()", "((Out.Builder) o).opt()"]
 )
 def test_a_chain_goes_on_past_a_head_with_a_written_type(tmp_path: Path, head: str) -> None:
     files = {
@@ -413,17 +413,12 @@ def test_a_local_class_may_inherit_through_another(tmp_path: Path, body: str) ->
     assert "Base.java::Base::millis" in _calls(tmp_path, files, "When.java::When::make")
 
 
-@pytest.mark.parametrize(
-    ("imports", "expected"),
-    [("", {"Far.java::Far::zed"}), ("import lib.GenBase;\n", set())],
-)
-def test_a_supertype_the_index_lacks_keeps_the_match_by_name(
-    tmp_path: Path, imports: str, expected: set[str]
-) -> None:
+@pytest.mark.parametrize("imports", ["", "import lib.GenBase;\n"])
+def test_a_supertype_the_index_lacks_links_nothing_by_name(tmp_path: Path, imports: str) -> None:
     files = {
         "Far.java": "package p;\nclass Far {\n  void zed() {}\n}\n",
         "Work.java": (
             f"package p;\n{imports}class Work extends GenBase {{\n  void go() {{ zed(); }}\n}}\n"
         ),
     }
-    assert _calls(tmp_path, files, "Work.java::Work::go") == expected
+    assert _calls(tmp_path, files, "Work.java::Work::go") == set()

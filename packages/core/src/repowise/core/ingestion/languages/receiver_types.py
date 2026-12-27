@@ -1055,14 +1055,10 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-_JAVA_CALL_ASSIGNMENT = re.compile(
-    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
-)
 
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
-    "java": _JAVA_CALL_ASSIGNMENT,
     "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
@@ -1071,12 +1067,11 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
-# Dart and Java end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart ends a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
     "dart": frozenset(";"),
-    "java": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"dart", "java"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"dart"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.

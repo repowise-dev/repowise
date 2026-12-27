@@ -21,6 +21,7 @@ from ..grammars import _get_language
 from .cpp import lower_cpp
 from .csharp import lower_csharp
 from .gdscript import lower_gdscript
+from .java import lower_java
 from .kotlin import lower_kotlin
 from .php import lower_php
 from .python import lower_python
@@ -36,6 +37,7 @@ LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "cpp": lower_cpp,
     "csharp": lower_csharp,
     "gdscript": lower_gdscript,
+    "java": lower_java,
     "kotlin": lower_kotlin,
     "php": lower_php,
     "python": lower_python,
