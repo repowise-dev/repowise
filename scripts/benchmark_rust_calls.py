@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -95,8 +96,11 @@ class _Server:
         stream.flush()
 
     def event(self) -> dict[str, Any]:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("rust-analyzer exceeded the benchmark deadline")
         try:
-            msg = self.inbox.get(timeout=max(0, self.deadline - time.monotonic()))
+            msg = self.inbox.get(timeout=remaining)
         except queue.Empty as err:
             raise TimeoutError("rust-analyzer did not respond in time") from err
         if msg is None:
@@ -178,12 +182,15 @@ def graph(root: Path) -> tuple[dict[int, str], set[tuple[str, str]]]:
     from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
     builder = GraphBuilder(repo_path=root)
-    symbols = {}
-    for file in FileTraverser(root).traverse():
-        if file.language == "rust":
-            parsed = ASTParser().parse_file(file, Path(file.abs_path).read_bytes())
-            symbols.update((s.start_line - 1, s.id) for s in parsed.symbols)
-            builder.add_file(parsed)
+    # LSP locations refer only to this fixture file. A line with multiple
+    # declarations cannot identify a unique graph target.
+    file = next(f for f in FileTraverser(root).traverse() if f.path == "src/lib.rs")
+    parsed = ASTParser().parse_file(file, Path(file.abs_path).read_bytes())
+    by_line: dict[int, list[str]] = defaultdict(list)
+    for symbol in parsed.symbols:
+        by_line[symbol.start_line - 1].append(symbol.id)
+    symbols = {line: ids[0] for line, ids in by_line.items() if len(ids) == 1}
+    builder.add_file(parsed)
     edges = builder.build().edges(data=True)
     return symbols, {(a, b) for a, b, d in edges if d["edge_type"] == "calls"}
 

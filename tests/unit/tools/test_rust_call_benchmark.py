@@ -44,3 +44,23 @@ def test_fixture_maps_every_probe_to_a_distinct_caller(tmp_path):
     (tmp_path / "src/lib.rs").write_text(SOURCE)
     names, _ = graph(tmp_path)
     assert len({names[line] for line in probes(SOURCE)}) == 8
+
+
+def test_expired_deadline_stops_even_with_queued_notifications():
+    import queue
+
+    from scripts.benchmark_rust_calls import _Server
+
+    server = object.__new__(_Server)
+    server.deadline = 0
+    server.inbox = queue.Queue()
+    server.inbox.put({"method": "window/logMessage"})
+    with pytest.raises(TimeoutError):
+        server.event()
+
+
+def test_shared_declaration_lines_cannot_be_used_as_unique_targets(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.rs").write_text("pub fn first() {} pub fn second() {}\n")
+    names, _ = graph(tmp_path)
+    assert 0 not in names
