@@ -354,6 +354,9 @@ class _GoDistiller:
             return
         elif self.current_test is not None:
             self.buffers[self.current_test].append(line)
+        elif line.startswith("# "):  # a package that does not build: its errors follow
+            self.in_fail_block = True
+            self.out.append(line)
         elif self.in_fail_block or is_error_line(line):
             self.out.append(line)
 
