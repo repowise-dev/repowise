@@ -72,10 +72,8 @@ async def _run_restyle(
     DB instead of re-blaming, and skips the health recompute — a style change
     affects prose only, never the graph, git signals, or health scores.
     """
-    from repowise.cli.commands.upgrade_flow import _reparse
+    from repowise.cli.commands.upgrade_flow import _reparse, _upgrade_cost_tracker
     from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.cli.providers import build_cost_tracker, cost_tracking_disabled
-    from repowise.core.generation.cost_tracker import CostTracker
     from repowise.core.persistence import (
         FullTextSearch,
         create_engine,
@@ -108,7 +106,7 @@ async def _run_restyle(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files (graph + git reused from index)."
     )
 
-    cost_tracker = CostTracker() if cost_tracking_disabled() else build_cost_tracker(sf, repo_id)
+    cost_tracker = _upgrade_cost_tracker(sf, repo_id)
     provider._cost_tracker = cost_tracker
 
     # No prior_pages are passed: the style change would invalidate them all anyway,
