@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol
 
 FrameLanguage = Literal[
-    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp"
+    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp", "php"
 ]
 
 #: JVM frames: no file of their own, placed by class name (:func:`place_jvm_frames`).
@@ -654,6 +654,7 @@ def _resolve(
         "pascal",
         "c",
         "cpp",
+        "php",
         *_BY_NAME,
     ):
         if jinja[0] and _is_jinja_frame(frame):
@@ -661,10 +662,11 @@ def _resolve(
         return "unsupported_language"
     # A JVM or .NET frame without a line still has its type, method and parameters;
     # a Rust one its demangled path (:func:`_rust_by_name`); a C or C++ one
-    # (DWARF line 0 on optimised code) its function's declaration line.
+    # (DWARF line 0 on optimised code) its function's declaration line; a PHP
+    # XHProf frame carries no line and matches by qualified name.
     if (
         frame.line < 1
-        and frame.language not in (*_BY_NAME, "rust")
+        and frame.language not in (*_BY_NAME, "rust", "php")
         and not (frame.language in ("c", "cpp") and frame.start_line)
     ):
         return "bad_line"
@@ -716,6 +718,8 @@ def _by_language(
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
         outcome = _cpp(frame, symbols, lines)
+    elif frame.language == "php":
+        outcome = _php(frame, rel, symbols)
     else:
         outcome = _python(frame, symbols, lines)
     return outcome
@@ -3334,6 +3338,156 @@ class _PathMap:
         return self._key(posixpath.normpath(rel.replace("\\", "/"))) in self._dirty
 
 
+_PHP_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_php_frame(function: str) -> tuple[tuple[str, ...], str] | None:
+    """Parse a PHP callable name into ``(namespace_and_class_parts, leaf_name)``."""
+    cleaned = function.strip().lstrip("\\")
+    if not cleaned or cleaned == "main()" or cleaned.startswith(("load::", "run_init::")):
+        return None
+    if "::" in cleaned:
+        parts = cleaned.split("::")
+        if len(parts) != 2:
+            return None
+        cls_parts = tuple(parts[0].split("\\"))
+        method = parts[1]
+        if not cls_parts or not all(_PHP_IDENT_RE.match(p) for p in cls_parts):
+            return None
+        if not _PHP_IDENT_RE.match(method):
+            return None
+        return cls_parts, method
+    fn_parts = tuple(cleaned.split("\\"))
+    if not fn_parts or not all(_PHP_IDENT_RE.match(p) for p in fn_parts):
+        return None
+    return fn_parts[:-1], fn_parts[-1]
+
+
+def _php_symbol_matches(
+    rel: str,
+    sym: IndexedSymbol,
+    scope: tuple[str, ...],
+    leaf: str,
+    is_method: bool,
+) -> bool:
+    if sym.name != leaf:
+        return False
+    qparts = sym.qualified_name.split(".")
+    if is_method:
+        if sym.kind not in _CALLABLE_KINDS:
+            return False
+        need = len(scope) + 1
+        if len(qparts) >= need and tuple(qparts[-need:]) == (*scope, leaf):
+            return True
+        if len(qparts) >= 2 and qparts[-2] == scope[-1]:
+            path_parts = posixpath.splitext(rel.replace("\\", "/"))[0].split("/")
+            if len(path_parts) >= len(scope) and tuple(path_parts[-len(scope) :]) == scope:
+                return True
+        return False
+    if sym.kind != "function":
+        return False
+    if not scope:
+        return True
+    need = len(scope) + 1
+    return len(qparts) >= need and tuple(qparts[-need:]) == (*scope, leaf)
+
+
+def _php_unique_match(
+    function: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+) -> tuple[str, IndexedSymbol] | None:
+    parsed = _parse_php_frame(function)
+    if parsed is None:
+        return None
+    scope, leaf = parsed
+    is_method = "::" in function
+    hits: list[tuple[str, IndexedSymbol]] = []
+    for rel, symbols in symbols_by_file.items():
+        if not rel.endswith(".php") or path_origin(rel) in ("vendored", "generated"):
+            continue
+        for sym in symbols:
+            if _php_symbol_matches(rel, sym, scope, leaf, is_method):
+                hits.append((rel, sym))
+    return hits[0] if len(hits) == 1 else None
+
+
+def place_php_frames(
+    frames: Sequence[ProfileFrame],
+    *,
+    root: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+) -> tuple[ProfileFrame, ...]:
+    """Place each pathless PHP frame onto its unique indexed ``.php`` symbol, else leave unplaced."""
+    base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        if frame.language != "php" or frame.path:
+            out.append(frame)
+            continue
+        hit = _php_unique_match(frame.function, symbols_by_file)
+        if hit is None:
+            out.append(frame)
+            continue
+        rel, sym = hit
+        out.append(replace(frame, path=f"{base}/{rel}", line=sym.start_line))
+    return tuple(out)
+
+
+def _php(frame: ProfileFrame, rel: str, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """Resolve a PHP frame placed on *rel* against *symbols* by exact qualified name."""
+    parsed = _parse_php_frame(frame.function)
+    if parsed is None:
+        return "no_second_signal"
+    scope, leaf = parsed
+    is_method = "::" in frame.function
+    hits = [s for s in symbols if _php_symbol_matches(rel, s, scope, leaf, is_method)]
+    if len(hits) == 1:
+        return (hits[0], False)
+    if len(hits) > 1:
+        return "ambiguous"
+    return "second_signal_mismatch"
+
+
+async def load_php_symbols(session: Any, repository_id: str) -> dict[str, list[IndexedSymbol]]:
+    """The indexed ``.php`` files' callables, for :func:`place_php_frames`."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    rows = await session.execute(
+        select(
+            WikiSymbol.symbol_id,
+            WikiSymbol.name,
+            WikiSymbol.qualified_name,
+            WikiSymbol.kind,
+            WikiSymbol.file_path,
+            WikiSymbol.start_line,
+            WikiSymbol.end_line,
+        ).where(
+            WikiSymbol.repository_id == repository_id,
+            WikiSymbol.file_path.like("%.php"),
+            WikiSymbol.kind.in_(sorted(_CALLABLE_KINDS)),
+        )
+    )
+    symbols: dict[str, list[IndexedSymbol]] = {}
+    for r in rows:
+        symbols.setdefault(r.file_path, []).append(
+            IndexedSymbol(
+                symbol_id=r.symbol_id,
+                name=r.name,
+                qualified_name=r.qualified_name,
+                kind=r.kind,
+                signature="",
+                file_path=r.file_path,
+                start_line=r.start_line,
+                end_line=r.end_line,
+                visibility="",
+            )
+        )
+    return symbols
+
+
 __all__ = [
     "JVM_SOURCE_SUFFIXES",
     "ClrFrameName",
@@ -3354,11 +3508,13 @@ __all__ = [
     "load_cpp_symbols",
     "load_frame_symbols",
     "load_jvm_source_paths",
+    "load_php_symbols",
     "parse_clr_frame",
     "parse_jvm_frame",
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "place_php_frames",
     "python_runtime_path",
     "relative_frame_paths",
     "resolve_frames",

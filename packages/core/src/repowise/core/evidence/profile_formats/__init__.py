@@ -65,6 +65,7 @@ from . import (
     sentry,
     speedscope,
     vitest_bench,
+    xhprof,
 )
 from .error_run import ErrorRun
 from .model import (
@@ -192,6 +193,7 @@ profile_formats.register(
     ProfileFormat(benchmarkdotnet.sniff, to_v1=benchmarkdotnet.to_v1, needs_checkout=True),
 )
 profile_formats.register("pstats", ProfileFormat(pstats.sniff, pstats.read))
+profile_formats.register("xhprof", ProfileFormat(xhprof.sniff, xhprof.read))
 # The exports before the event: each of their issues carries a sample event.
 profile_formats.register(
     "errors-export", ProfileFormat(errors_export.sniff, read_errors=errors_export.read)

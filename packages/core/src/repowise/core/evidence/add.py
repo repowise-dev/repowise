@@ -2006,9 +2006,11 @@ async def _convert(
         load_cpp_symbols,
         load_frame_symbols,
         load_jvm_source_paths,
+        load_php_symbols,
         place_clr_frames,
         place_cpp_frames,
         place_jvm_frames,
+        place_php_frames,
     )
 
     from .profile_convert import convert_profile
@@ -2038,6 +2040,10 @@ async def _convert(
                 run.frames, root=seen, symbols_by_file=cpp_symbols, read_lines=reader
             ),
         )
+    if any(f.language == "php" and not f.path for f in run.frames):
+        # An XHProf profile names classes/functions, not files: place only exact unique matches.
+        php_symbols = await load_php_symbols(session, repo_id)
+        run = replace(run, frames=place_php_frames(run.frames, root=seen, symbols_by_file=php_symbols))
     symbols, origins = await load_frame_symbols(
         session,
         repo_id,
