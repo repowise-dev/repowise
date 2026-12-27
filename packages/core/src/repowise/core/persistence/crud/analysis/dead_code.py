@@ -16,6 +16,7 @@ from repowise.core.analysis.dead_code.serving import (
     PRODUCTION_ORIGIN,
     CrossRepoLookup,
     ServedFinding,
+    coverage_line,
     finding_origins_from,
     is_safe,
     judged_split,
@@ -451,6 +452,7 @@ async def get_dead_code_summary(
     ``judged_languages`` lists the production languages the passes judge and
     ``not_judged`` counts the production files of those no pass judges, so a
     zero over code never looked at reads as unresolved rather than clean.
+    ``coverage`` says which kinds were judged there and what no pass judges.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
@@ -482,7 +484,8 @@ async def get_dead_code_summary(
     # Totals sum the known counts; an unknown (NULL) count adds nothing.
     deletable = [f for f in findings if is_safe(f)]
     deletable_lines = sum(f.lines or 0 for f in deletable)
-    judged, not_judged = judged_split(await production_languages(session, repository_id))
+    languages = await production_languages(session, repository_id)
+    judged, not_judged = judged_split(languages)
 
     extra = {"top_files": top_files(findings, top)} if top else {}
     return {
@@ -497,4 +500,5 @@ async def get_dead_code_summary(
         "outside_production": outside_production,
         "judged_languages": judged,
         "not_judged": not_judged,
+        "coverage": coverage_line(languages, private_listed=False, private_opt_in=None),
     }

@@ -421,7 +421,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 | `directory` | string | none | Path-prefix filter |
 | `owner` | string | none | Primary-owner filter |
 | `group_by` | string | none | `directory` or `owner` rollup |
-| `include_internals` | bool | `false` | Also scan private symbols (more false positives) |
+| `include_internals` | bool | `false` | Private symbols. Withheld for low precision, so they stay unlisted; `repowise dead-code --include-internals` lists them |
 | `include_zombie_packages` | bool | `true` | Monorepo package findings |
 | `no_unreachable` | bool | `false` | Skip unreachable-file findings |
 | `no_unused_exports` | bool | `false` | Skip unused-export findings |

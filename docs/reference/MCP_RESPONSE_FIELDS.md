@@ -746,7 +746,7 @@ Counts of different windows are listed side by side, never summed. No message, u
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
 | `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
-| `summary.withheld_types` | Provisional types. Ask with `kind=` to see them, marked unverified |
+| `summary.withheld_types` | Finding types held back, with their count. `kind=` shows a provisional one, marked unverified; a hidden one (`unused_internal`) stays out |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |
 | `summary.not_judged` | Production files per language no pass judges (`dead_code_exempt`, such as COBOL), when there are any. Their zero is no clean bill |
 | `summary.call_resolution_basis` | Resolved call edges and guessed share per language where the share is 0.1 or more |
