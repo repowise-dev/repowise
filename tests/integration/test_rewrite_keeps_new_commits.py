@@ -74,3 +74,24 @@ def test_a_full_upgrade_indexes_new_commits_first(repo) -> None:
 
     _run("update", str(repo), "--full", "--provider", "mock", "--yes")
     assert _indexed(repo) == (new, new, {"first", "added"})
+
+
+def test_a_commit_made_during_the_upgrade_waits_for_the_next_update(repo, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import catch_up
+
+    _commit(repo, "def first():\n    return 1\n")
+    _run("init", str(repo), "--mode", "fast", "--yes", "--no-editor-setup")
+    old = _commit(repo, "def first():\n    return 1\n\n\ndef added():\n    return first()\n")
+    bring, late = catch_up.bring_commits_in, []
+
+    def bring_then_commit(opts, path):
+        outcome = bring(opts, path)
+        late.append(_commit(repo, "def first():\n    return 1\n\n\ndef late():\n    return first()\n"))
+        return outcome
+
+    monkeypatch.setattr(catch_up, "bring_commits_in", bring_then_commit)
+    _run("update", str(repo), "--full", "--provider", "mock", "--yes")
+    assert _indexed(repo) == (old, old, {"first", "added"})
+
+    _run("update", str(repo), "--provider", "mock")
+    assert _indexed(repo) == (late[0], late[0], {"first", "late"})

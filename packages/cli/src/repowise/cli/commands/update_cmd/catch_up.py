@@ -94,8 +94,16 @@ def bring_commits_in(opts: UpdateOptions, repo_path: Path) -> Any:
     state, head = load_state(repo_path), get_head_commit(repo_path)
     if head is None or state.get("last_sync_commit", head) == head:
         return None
-    # The run around this one owns the JSON event stream; this pass prints to stderr then.
-    outcome = _update_pass(opts, repo_path, since=None, index_only=True, progress="rich")
+    # The run around this one owns the JSON event stream: this pass prints to stderr
+    # then, and debug logs, which go to stdout, stay off.
+    outcome = _update_pass(
+        opts,
+        repo_path,
+        since=None,
+        index_only=True,
+        progress="rich",
+        verbose=opts.verbose and opts.progress != "json",
+    )
     release_own_update_lock(repo_path)
     return outcome
 

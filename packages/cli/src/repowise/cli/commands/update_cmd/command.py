@@ -988,9 +988,9 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     from repowise.cli.commands.upgrade_flow import upgrade_to_full
 
     with _errors_reported(run):
-        outcome = bring_commits_in(opts, run.repo_path)
-        if outcome in (UpdateOutcome.DEFERRED, UpdateOutcome.PRUNE_REFUSED):
-            return _emit_done(run, outcome)
+        # A pass another update deferred goes on: the upgrade meets that lock and says so.
+        if bring_commits_in(opts, run.repo_path) == UpdateOutcome.PRUNE_REFUSED:
+            return _emit_done(run, UpdateOutcome.PRUNE_REFUSED)
         _stage(run, "full_upgrade")
         upgrade_to_full(
             run.repo_path,

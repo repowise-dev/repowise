@@ -303,6 +303,7 @@ def test_upgrade_completion_records_consumed_inputs(
         config_fingerprint=config_fingerprint(repo),
         config_dependency_fingerprints=config_dependency_fingerprints(repo),
         renderer_fingerprint=_current_renderer_fingerprint(repo),
+        last_docs_commit="older",
     )
     save_state(repo, prior)
     save_config_partial(repo, language="zh", embedder=pinned_embedder)
@@ -346,7 +347,8 @@ def test_upgrade_completion_records_consumed_inputs(
         assert state["config_dependency_fingerprints"] == prior["config_dependency_fingerprints"]
     else:
         assert not changes.generation_changed
-    assert state["last_docs_commit"] == "current-head"
+    # The pages were written over the graph indexed at "old", wherever HEAD is now.
+    assert state["last_sync_commit"] == state["last_docs_commit"] == "old"
     assert state["renderer_fingerprint"] == _current_renderer_fingerprint(repo)
     assert state["full_upgrade"]["status"] == "complete"
     if pinned_embedder:

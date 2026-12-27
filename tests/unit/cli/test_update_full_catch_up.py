@@ -140,7 +140,7 @@ def test_a_held_lock_defers_the_whole_catch_up(monkeypatch, tmp_path) -> None:
 def test_an_upgrade_first_indexes_the_commits_it_is_behind(
     monkeypatch, tmp_path, state, passes
 ) -> None:
-    rec = _Recorder(monkeypatch, {}, update_cmd.UpdateOutcome.DEFERRED)
+    rec = _Recorder(monkeypatch, {}, update_cmd.UpdateOutcome.PRUNE_REFUSED)
     monkeypatch.setattr(catch_up_mod, "get_head_commit", lambda _p: "head")
     upgraded: list[Any] = []
     monkeypatch.setattr(
@@ -154,7 +154,7 @@ def test_an_upgrade_first_indexes_the_commits_it_is_behind(
     assert len(rec.events) == passes
     if passes:
         assert rec.events[0][1]["index_only"] is True
-    # A deferred pass left the commits out, so the upgrade waits as well.
+    # A pass whose prune was refused left the commits out, so the upgrade waits as well.
     assert len(upgraded) == 1 - passes
 
 

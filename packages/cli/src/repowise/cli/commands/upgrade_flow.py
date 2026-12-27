@@ -508,9 +508,8 @@ async def _open_repository(repo_path: Path) -> tuple[Any, Any, Any]:
     await init_db(engine)
     sf = create_session_factory(engine)
     async with get_session(sf) as session:
-        repo = await upsert_repository(
-            session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-        )
+        # Not a sync: the graph is reused, so the row keeps its indexed commit.
+        repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
         repo_id = repo.id
     return engine, sf, repo_id
 
@@ -888,7 +887,6 @@ def upgrade_to_full(
         _finish_upgrade_state(
             state,
             cfg,
-            head=head,
             config=config,
             commit_limit=commit_limit,
             total_pages=total_pages,
@@ -906,7 +904,7 @@ def upgrade_to_full(
             # passing `embedder` alone does not.
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
-        _stamp_upgrade_inputs(repo_path, state, head=head)
+        _stamp_upgrade_inputs(repo_path, state)
         # The graph is rehydrated, not re-read: an extractor change stays owed.
         save_state(repo_path, state, full_index=True, read_every_file=False)
 
