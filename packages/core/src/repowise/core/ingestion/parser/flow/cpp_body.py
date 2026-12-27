@@ -94,9 +94,24 @@ def macro_value(value: str) -> TRef:
     if value.startswith('"') and value.endswith('"'):
         return ("arr", ("const", ("prim", "char")))
     made = _MADE_RE.fullmatch(value)
+    return _named(made[1]) if made is not None else None
+
+
+def _named(path: str) -> TRef:
+    """``A::B`` as a reference."""
+    if path in _PRIMITIVES:
+        return ("prim", path)
     ref: TRef = None
-    for name in made[1].split("::") if made is not None else ():
-        ref = ("n", name, None, ref)
+    for word in path.split("::"):
+        ref = ("n", word, None, ref)
+    return ref
+
+
+def _marked(ref: TRef, fixed: bool, marks: str) -> TRef:
+    """*ref* with the ``const`` ahead of it and the ``*`` and ``&`` behind."""
+    ref = ("const", ref) if fixed else ref
+    for mark in "".join(marks.split()):
+        ref = ("arr", ref) if mark == "*" else ("ref", ref, "&")
     return ref
 
 
@@ -115,13 +130,7 @@ def macro_variables(value: str, params: Collection[str]) -> tuple[Bound, ...]:
             fixed, path, marks, name = made.groups()
             if name in params or path in params or path.split("::")[0] in _NO_TYPES:
                 continue
-            ref: TRef = None
-            for word in path.split("::"):
-                ref = ("prim", word) if path in _PRIMITIVES else ("n", word, None, ref)
-            ref = ("const", ref) if fixed else ref
-            for mark in marks.replace(" ", ""):
-                ref = ("arr", ref) if mark == "*" else ("ref", ref, "&")
-            found.append(Bound(name, ref))
+            found.append(Bound(name, _marked(_named(path), bool(fixed), marks)))
         elif part.strip().isidentifier() and part.strip() not in _NO_TYPES | set(params):
             found.append(Bound("", ("n", part.strip(), None, None)))
     return tuple(found)

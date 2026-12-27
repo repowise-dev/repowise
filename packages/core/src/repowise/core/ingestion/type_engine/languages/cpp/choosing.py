@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from ...facts import REST, Member
-from ...index import MemberInfo
+from ...index import MemberInfo, TypeInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
 from .conditions import conditions_of, exists, kind_of
@@ -541,19 +541,24 @@ class Chooser:
                 if sure:
                     return rank
                 best = best or rank
-            known = info.library and info.name in _WHOLE_CLASSES
-            # A type known by its name alone may be the class itself.
-            known = known and a is not None and (a[0] != "x" or is_number(a))
-            # Constructors are not inherited: only a class could still be one by its bases.
-            told = a is not None and (a[0] == "a" or is_number(a)) and not info.library
-            known = known or (told and all(m.decl.kind != "using" for m in self._index.own(info, ".ctor")))
-            if best is None and not known and (found.unseen or info.library):
+            if best is None and (found.unseen or info.library) and not self._is_told(a, info):
                 return _OPEN
             return best
 
         # ``False`` stands for no: an answer of None would be worked out again.
         made = self._index.answer(("made", a, p), lambda: compute() or False, False)
         return made or None
+
+    def _is_told(self, a: Type, info: TypeInfo) -> bool:
+        """Whether the constructors that are known say all of how an *a* makes *info*."""
+        if a is None:
+            return False
+        if info.library:
+            # A type known by its name alone may be the class itself.
+            return info.name in _WHOLE_CLASSES and (a[0] != "x" or is_number(a))
+        # Constructors are not inherited: only a class could still be one by its bases.
+        plain = a[0] == "a" or is_number(a)
+        return plain and all(m.decl.kind != "using" for m in self._index.own(info, ".ctor"))
 
     def _through(self, hit: Hit, a: Type, p: tuple[Any, ...]) -> tuple[Rank | None, bool]:
         """How the constructor *hit* of *p* takes an *a*, and whether that settles it."""

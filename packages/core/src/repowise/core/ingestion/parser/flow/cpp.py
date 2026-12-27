@@ -31,7 +31,7 @@ of its parameter ``T``, ``...T`` marks a pack and ``#N`` a value.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from tree_sitter import Parser, Range
@@ -253,12 +253,7 @@ class _File(BodyReader):
         mods, held = ((), None) if params is not None else (("object",), macro_value(value))
         if params is None and _is_list(value):
             mods = ("object", "many")
-        renamed = [
-            str(i)
-            for i, p in enumerate(made)
-            if p.name.isidentifier() and re.search(rf"(::|##)\s*{p.name}\b|\b{p.name}\s*##", value)
-        ]
-        if renamed:
+        if renamed := _renamed_at(made, value):
             mods = ("renames", *renamed)
         symbol = self.ids.at(node, name)
         self.scope(GLOBAL).members.append(
@@ -983,6 +978,15 @@ def _is_qualified(node: Any) -> bool:
     while declarator is not None and declarator.type != "qualified_identifier":
         declarator = declarator.child_by_field_name("declarator")
     return declarator is not None
+
+
+def _renamed_at(params: Sequence[Param], value: str) -> list[str]:
+    """Which of *params* a macro with the text *value* puts behind ``::`` or beside ``##``."""
+    return [
+        str(i)
+        for i, p in enumerate(params)
+        if p.name.isidentifier() and re.search(rf"(::|##)\s*{p.name}\b|\b{p.name}\s*##", value)
+    ]
 
 
 _TEXTS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
