@@ -402,16 +402,21 @@ class Program:
             behind = 0
             if self._is_protocol(t):
                 t, behind = self.conforming(t, on), 1
-            own = Ancestor(t, info, depth)
-            parts = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
-            if behind and concrete:
-                # What a protocol gives a type runs, never what it only requires.
-                own, parts = own._replace(depth=depth + 1), [p._replace(depth=depth) for p in parts]
-                chain += [*parts, own]
-            else:
-                chain += [own, *parts]
-            unseen |= self._climb((own, *parts), depth + 1 + behind, level, protocols)
+            found = self._parts(t, info, depth, behind, concrete)
+            chain += found
+            unseen |= self._climb(found, depth + 1 + behind, level, protocols)
         return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
+
+    def _parts(
+        self, t: Type, info: TypeInfo, depth: int, behind: int, concrete: bool
+    ) -> list[Ancestor]:
+        """The type *t* and its extensions. *behind*: 1 for a protocol."""
+        if behind and concrete:
+            # What a protocol gives a type runs, never what it only requires.
+            given = [Ancestor(t, e, depth) for e in self.extensions(info)]
+            return [*given, Ancestor(t, info, depth + 1)]
+        given = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
+        return [Ancestor(t, info, depth), *given]
 
     def _line_outside(
         self, t: Any, depth: int, level: list[Any], protocols: list[Any]

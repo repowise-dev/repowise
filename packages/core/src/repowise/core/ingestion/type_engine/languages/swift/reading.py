@@ -400,7 +400,8 @@ class SwiftReader(Caller):
         receiver: Value
         if callee[0] == "dot":
             name, site = callee[1], callee[3]
-            t = stripped(wanted)
+            args = self.arguments_of(written, env)
+            t = stripped(wanted) or self.implied(name, args)
             receiver = TypeName(t) if t is not None else None
         else:
             asked = wanted if starts_with_dot(callee) else None
@@ -409,9 +410,7 @@ class SwiftReader(Caller):
             waits, self.waits = self.waits, False
             receiver = self.read(callee[1], env, asked)
             self.waits = waits
-        args = self.arguments_of(written, env)
-        if callee[0] == "dot" and receiver is None and (t := self.implied(name, args)) is not None:
-            receiver = TypeName(t)
+            args = self.arguments_of(written, env)
         if isinstance(receiver, Namespace):
             return self.run(self._of_module(name, env), name, site, args, env, wanted)
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)

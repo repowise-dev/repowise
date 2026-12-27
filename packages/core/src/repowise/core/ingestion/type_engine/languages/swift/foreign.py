@@ -9,7 +9,7 @@ declaration does. Which file sees which header is for who builds the engine to s
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import PurePosixPath
 
 from ....models import Symbol
@@ -37,8 +37,8 @@ _QUALIFIERS = re.compile(
 )
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9_]+|[^A-Za-z]")
 _PREPOSITIONS = frozenset(
-    ("about", "after", "at", "before", "by", "for", "from", "in", "into", "of", "on", "onto")
-    + ("over", "to", "toward", "under", "using", "via", "with")
+    {"about", "after", "at", "before", "by", "for", "from", "in", "into", "of", "on", "onto"}
+    | {"over", "to", "toward", "under", "using", "via", "with"}
 )
 _POINTER = re.compile(r"(\w+)\s*\*")
 _BRIDGED = {"BOOL": "Bool", "bool": "Bool", "NSInteger": "Int", "NSString *": "String", "NSString*": "String"}
@@ -60,27 +60,33 @@ def foreign_header(
         # ``fetch:then:`` is ``fetch(_:then:)`` in Swift.
         name = symbol.name.partition(":")[0]
         if owner is not None:
-            if symbol.kind in _MEMBERS and (owner != FILE or name in called):
+            if owner != FILE or name in called:
                 held = members.setdefault(owner, {})
-                for one in written or (symbol,):
-                    for shown in _swift_names(symbol, name):
-                        held.setdefault((shown, one.id), _member(shown, symbol, one.id))
+                held |= {k: m for k, m in _members(symbol, name, written) if k not in held}
             if symbol.parent_name is None and owner != FILE:
                 types.setdefault(owner, [])
         elif symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in name:
             types.setdefault(name, []).extend(written or (symbol,))
     made = [TypeDecl(FILE, "package", members=tuple(members.get(FILE, {}).values()))]
+    made += _types(types, bases, members)
+    return Header(tuple(made))
+
+
+def _types(
+    types: Mapping[str, list[Symbol]],
+    bases: Mapping[str, tuple[str, ...]],
+    members: Mapping[str, dict[tuple[str, str], Member]],
+) -> Iterator[TypeDecl]:
     for name, found in types.items():
         above = tuple(("n", base, (), None) for base in bases.get(name, ()))
         own = tuple(members.get(name, {}).values())
         id_ = found[0].id if found else None
-        made.append(TypeDecl(name, "class", bases=above, members=own, symbol_id=id_))
+        yield TypeDecl(name, "class", bases=above, members=own, symbol_id=id_)
     for owner, held in members.items():
         extended, category, _ = owner.partition("(")
         if category:
             target = ("n", extended, (), None)
-            made.append(TypeDecl(f"<{owner}>", "impl", members=tuple(held.values()), target=target))
-    return Header(tuple(made))
+            yield TypeDecl(f"<{owner}>", "impl", members=tuple(held.values()), target=target)
 
 
 def _is_seen(symbol: Symbol) -> bool:
@@ -122,6 +128,16 @@ def _swift_names(symbol: Symbol, name: str) -> list[str]:
     while same < min(len(words) - 1, len(of_type)) and words[-1 - same] == of_type[-1 - same]:
         same += 1
     return [name, "".join(words[:-same])] if same else [name]
+
+
+def _members(
+    symbol: Symbol, name: str, written: tuple[Symbol, ...]
+) -> Iterator[tuple[tuple[str, str], Member]]:
+    """What *symbol* is as a member: by each name Swift has for it, at each place."""
+    if symbol.kind in _MEMBERS:
+        for one in written or (symbol,):
+            for shown in _swift_names(symbol, name):
+                yield (shown, one.id), _member(shown, symbol, one.id)
 
 
 def _member(name: str, symbol: Symbol, id_: str) -> Member:
