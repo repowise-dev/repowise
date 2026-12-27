@@ -589,3 +589,31 @@ async def test_a_med_security_finding_is_medium_and_ranks_above_low(
         ("tls_verify_false", "medium"),
         ("weak_hash", "low"),
     ]
+
+
+@pytest.mark.anyio
+async def test_a_health_row_is_named_by_what_cost_the_points(
+    client: AsyncClient, session_factory
+) -> None:
+    """The row states the points deducted, so a finding that cost none does
+    not name it while another did."""
+    repo_id = (await create_test_repo(client))["id"]
+
+    def row(path: str, marker: str, impact: float) -> dict:
+        return {"file_path": path, "biomarker_type": marker, "severity": "medium",
+                "health_impact": impact, "dimension": "performance" if not impact else "defect"}
+
+    async with get_session(session_factory) as session:
+        await crud.save_health_findings(
+            session,
+            repo_id,
+            [
+                row("src/a.py", "io_in_loop", 0.0),
+                row("src/a.py", "change_entropy", 1.0),
+                row("src/b.py", "io_in_loop", 0.0),
+            ],
+        )
+    async with get_session(session_factory) as session:
+        result = await build_attention(session, repo_id, decision_health={}, knowledge_silos=[])
+    named = {i["target_id"]: i["subtype"] for i in result["items"] if i["type"] == "health_finding"}
+    assert named == {"src/a.py": "change_entropy", "src/b.py": "io_in_loop"}

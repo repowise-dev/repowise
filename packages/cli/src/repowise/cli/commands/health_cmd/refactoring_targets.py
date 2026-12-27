@@ -22,7 +22,8 @@ from rich.table import Table
 
 from repowise.cli.helpers import console
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
-from repowise.core.analysis.health.models import primary_finding
+from repowise.core.analysis.health.models import work_lead
+from repowise.core.analysis.health.scoring import finding_is_advisory
 
 
 def _suggestion_to_dict(s: object) -> dict[str, Any]:
@@ -281,9 +282,8 @@ def _build_targets(
         m = metric_by_path.get(path)
         nloc = m.nloc if m is not None else 0
         score = m.score if m is not None else 10.0
-        primary = primary_finding(fs)
-        # None means every finding here is advisory, which deducts nothing and
-        # so names no work for a table ranked by impact over effort.
+        # Advisory names no work for a table ranked by impact over effort.
+        primary = work_lead([f for f in fs if not finding_is_advisory(f)])
         if primary is None:
             continue
         total_impact = round(sum(x.health_impact for x in fs), 3)

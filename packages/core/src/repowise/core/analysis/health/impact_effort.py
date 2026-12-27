@@ -25,7 +25,7 @@ from typing import Any, Literal
 from repowise.core.analysis.health.biomarker_names import canonical_biomarker
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
 from repowise.core.analysis.health.fix_first.model import FIX_TIERS
-from repowise.core.analysis.health.models import primary_finding, split_by_origin
+from repowise.core.analysis.health.models import split_by_origin, work_lead
 from repowise.core.analysis.health.queue.eligibility import MIN_WORTH
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
@@ -214,19 +214,8 @@ def _finding_filter(
     return keep
 
 
-def _lead_finding(fs: list[Any]) -> Any:
-    primary = primary_finding(fs)
-    if primary is not None:
-        return primary
-    # Every finding here is advisory, so no cause accuses this file and the
-    # general queue never reaches this: advisory is excluded from it. A caller
-    # who filtered to an advisory marker did reach it, and the marker they
-    # asked for is the honest lead for the row.
-    return max(fs, key=lambda x: (_SEVERITY_ORDER.get(x.severity, 0), -(x.line_start or 0)))
-
-
 def _target_row(file_path: str, fs: list[Any], m: Any, bucket: str) -> dict:
-    primary = _lead_finding(fs)
+    primary = work_lead(fs)
     # Impact, and therefore the ranking, counts only findings still open:
     # ``score`` on this row was computed from open findings, and a file
     # whose findings were all dismissed is not work to rank near the top.
