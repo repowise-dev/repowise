@@ -119,6 +119,9 @@ def test_hunk_symbols_reads_function_context():
         ("pub(crate) fn parse(input: &str) -> Ast {", ("parse",)),
         ("pub(crate) struct Parser {", ("Parser",)),
         ("exports.handle = function (req, res) {", ()),
+        ("def func(self, x):", ("func",)),
+        ("def function(self):", ("function",)),
+        ("def pub(message):", ("pub",)),
     ],
 )
 def test_hunk_symbols_skips_keywords_before_a_parenthesis(context, symbols):
