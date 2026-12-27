@@ -194,6 +194,20 @@ def test_go_passing_test_preserves_error_lines() -> None:
     assert "(1 passing tests omitted)" in distilled
 
 
+def test_go_failed_test_is_not_counted_as_passing() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestOnly",
+            "    only_test.go:9: boom",
+            "--- FAIL: TestOnly (0.00s)",
+            "FAIL",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestOnly" in distilled
+    assert "passing" not in distilled
+
+
 def test_go_crash_diagnostics_survive_exit_status() -> None:
     raw = "\n".join(
         [

@@ -365,8 +365,8 @@ class _GoDistiller:
 
         if not self.out and self.passes == 0 and self.runs == 0:
             raise ValueError("not go test output")
-        if self.passes or self.runs:
-            self.out.insert(0, f"({self.passes or self.runs} passing tests omitted)")
+        if self.passes:
+            self.out.insert(0, f"({self.passes} passing tests omitted)")
         return "\n".join(self.out)
 
 
