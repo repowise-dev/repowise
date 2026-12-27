@@ -58,12 +58,12 @@ class FileListingFilter(OutputFilter):
         return pathish / len(lines) > 0.8
 
     def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
-        # A word on its own looks like a file name, so in a chain only a run
-        # that keeps every name is claimed.
-        runs = spans(bool(_LS_LONG_RE.match(ln)) for ln in lines) or spans(
-            bool(_PATH_LINE_RE.match(ln.strip())) for ln in lines
-        )
-        return [(a, b) for a, b in runs if alone or b - a <= _LOSSLESS_ENTRIES]
+        long = spans(bool(_LS_LONG_RE.match(ln)) for ln in lines)
+        if alone:
+            return long or spans(bool(_PATH_LINE_RE.match(ln.strip())) for ln in lines)
+        # In a chain any word looks like a file name, and grouping by folder
+        # would merge two listings; `ls -l` rows keep their order.
+        return [(a, b) for a, b in long if b - a <= _LOSSLESS_ENTRIES]
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         lines = [ln for ln in output.splitlines() if ln.strip()]

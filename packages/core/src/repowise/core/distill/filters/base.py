@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import ClassVar
 
 # Colours and cursor moves (CSI), and hyperlinks and titles (OSC).
@@ -27,7 +27,8 @@ _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)
 ERROR_LINE_RE = re.compile(
     r"(?i)("
     r"\b(error|errors|failed|failure|failures|fatal|panic|panicked|exception|"
-    r"traceback|assert|assertion|assertionerror|denied|refused|unreachable)\b"
+    r"traceback|assert|assertion|assertionerror|denied|refused|unreachable|"
+    r"undefined reference|unresolved external|multiple definition)\b"
     r"|error\[E\d+\]"
     r"|--- FAIL"
     r"|\bFAIL\b"
@@ -64,6 +65,42 @@ def is_failure_line(line: str) -> bool:
     on every finding, so there it would keep everything.
     """
     return is_error_line(line) or bool(_LOCATION_RE.match(line))
+
+
+# A line that explains the one above it: indented detail, or the source line
+# numbered in a compiler's gutter (`12 | let x = 1;`).
+_DETAIL_RE = re.compile(r"^(?:\s+\S|\d+\s+\|)")
+_WARNING_RE = re.compile(r"(?i)\bwarn(ing)?\b")
+_MAX_DETAIL = 20
+
+
+def explains_failure(lines: Iterable[str]) -> Iterator[bool]:
+    """Whether each line is detail right under a failure line, up to a cap.
+
+    Only an unindented line starts a count: a traceback names an error or a
+    location on every other line of its own detail.
+    """
+    left = 0
+    for line in lines:
+        detail = left > 0 and bool(_DETAIL_RE.match(line))
+        yield detail
+        if detail:
+            left -= 1
+        else:
+            starts = not line[:1].isspace() and (
+                is_error_line(line)
+                or (_LOCATION_RE.match(line) and not _WARNING_RE.search(line))
+            )
+            left = _MAX_DETAIL if starts else 0
+
+
+def may_be_cut(command: str) -> bool:
+    """Whether a pipe (`| head`) may have cut a part of *command* short.
+
+    A report cut in the middle has no end a filter could look for, so in a
+    chain the next command's lines would read as the rest of it.
+    """
+    return "|" in command.replace("||", "")
 
 
 def spans(owned: Iterable[bool]) -> list[tuple[int, int]]:

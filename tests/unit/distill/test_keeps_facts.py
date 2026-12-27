@@ -28,6 +28,11 @@ from repowise.core.distill.router import runs_several_commands
         ('bash -c "git status && ls"', True),
         ("ssh host 'git log; ls'", True),
         ("(cd web && npm test) && ls", True),
+        ("git log -60 HEAD^; cat notes.txt", True),
+        ("git log HEAD^\ncat notes.txt", True),
+        ('dir "C:\\a\\" & type "b.txt"', True),
+        ("npm run build # don't\n./deploy # it's done", True),
+        ('fish -c "a; b"', True),
         ("git log -5", False),
         ("cd web && npm test", False),
         ('cd "my dir"; export CI=1; FOO=2; npm test', False),
@@ -66,6 +71,13 @@ _STATUS = (
     + "".join(f"\tmodified:   src/m{i}.py\n" for i in range(20))
     + '\nno changes added to commit (use "git add" and/or "git commit -a")'
 )
+_DIFF = "\n".join(
+    f"diff --git a/src/m{i}.py b/src/m{i}.py\nindex 1111111..2222222 100644\n"
+    f"--- a/src/m{i}.py\n+++ b/src/m{i}.py\n@@ -1,21 +1,21 @@\n"
+    + "".join(f"     context line {j}\n" for j in range(20))
+    + f"-old {i}\n+new {i}"
+    for i in range(15)
+)
 _STAT = (
     "\n".join(f" src/pkg/stat_{i}.py | {i + 1} {'+' * (i % 9 + 1)}" for i in range(90))
     + "\n 90 files changed, 4095 insertions(+)"
@@ -84,6 +96,7 @@ _PYTEST = (
 _OWN = {
     "git status": _STATUS,
     "git log": _log(18),
+    "git diff": _DIFF,
     "git diff --stat HEAD~9": _STAT,
     "ls -la": _LS,
     "grep -rn call packages": _GREP,
@@ -144,6 +157,27 @@ def test_a_chain_still_folds_the_part_that_is_certain(store, own: str) -> None:
             "\n".join(f"src/a{i % 40}.py:{i}:a" for i in range(1, 400)),
             "src/last.py:7:b",
         ),
+        (
+            "(cd a && find .); (cd b && find .)",
+            "\n".join(f"./src/a{i}.py" for i in range(60)),
+            "\n".join(f"./src/b{i}.py" for i in range(60)),
+        ),
+        # A report cut short by `head`: what follows would read as its rest.
+        (
+            "git diff | head -300; sed -n 1,9p app.py",
+            _DIFF.rsplit("\n", 9)[0],
+            "    self.fact = 1\n- item\n",
+        ),
+        (
+            "git log -30 | head -200; sed -n 1,9p app.py",
+            _log(15) + "\ncommit abcdef1\nAuthor: Ann <a@b.c>\n",
+            "    return SECRET_FACT",
+        ),
+        (
+            "timeout 9 pytest a; cat notes; pytest b",
+            _PYTEST.rsplit("\n", 1)[0],
+            "NOTE port=8841\n1 passed in 0.1s",
+        ),
         ("npm run build && ./deploy", "Compiling a\n" * 80, "deployed as release-77"),
         ("pip install x; python run.py", "Requirement already satisfied: a\n" * 80, "result 42"),
         ("tail -99 a.log; ./report", "2026-12-27 10:00:00 INFO tick 1\n" * 99, "report line"),
@@ -155,6 +189,27 @@ def test_a_chain_that_cannot_be_told_apart_stays_raw(
     raw = first + "\n" + second
     result = distill_output(raw, command=command, store=store)
     assert result.text == raw
+
+
+def test_a_killed_pytest_run_does_not_swallow_what_follows(store) -> None:
+    killed = _PYTEST.rsplit("\n", 1)[0]
+    raw = f"{killed}\nNOTE port=8841\n{_PYTEST}"
+    result = distill_output(raw, command="pytest a; cat notes; pytest b", store=store)
+    assert result.distilled
+    assert "NOTE port=8841" in result.text
+
+
+def test_two_searches_naming_the_same_file_stay_apart(store) -> None:
+    a, b = (
+        "\n".join(f"src/some/long/path/config.py:{i}:{repo}_{i}" for i in range(1, 30))
+        for repo in ("first", "second")
+    )
+    command = "git -C a grep -n _; git -C b grep -n _"
+    result = distill_output(f"{a}\n{b}", command=command, store=store)
+    assert result.distilled
+    first, second = result.text.split("  src/some/long/path/config.py\n")[1:]
+    assert "first_29" in first and "second_" not in first
+    assert "second_1" in second
 
 
 def test_a_state_git_status_does_not_render_is_printed(store) -> None:
@@ -286,6 +341,47 @@ def test_a_rust_error_keeps_its_location_and_explanation(store) -> None:
     assert result.text.count("expected `u8`, found `i32`") == 6
 
 
+def test_errors_of_other_compilers_keep_their_detail(store) -> None:
+    noise = "   Compiling dep v1.0\n" * 60
+    rust = "".join(
+        f"error[E0308]: mismatched types\n --> src/l.rs:{i}:9\n  |\n{i} | let y: u8 = 1i32;\n"
+        f"  |             ^^^^ expected `u8`, found `i32` #{i}\n\n"
+        for i in range(10, 20)
+    )
+    cargo = distill_output(noise + rust, command="cargo test", exit_code=101, store=store)
+    go = "".join(
+        f"./m{i}.go:12:9: not enough arguments in call\n\thave (int{i})\n\twant (int{i}, bool)\n"
+        for i in range(12)
+    )
+    built = distill_output(noise + go, command="make", exit_code=1, store=store)
+    link = "".join(f"m{i}.c:(.text+0x10): undefined reference to 'foo{i}'\n" for i in range(20))
+    linked = distill_output(noise + link + "x\n" * 13, command="make", exit_code=2, store=store)
+    assert cargo.distilled and built.distilled and linked.distilled
+    assert all(f"found `i32` #{i}\n" in cargo.text for i in range(10, 20))
+    assert all(f"want (int{i}, bool)" in built.text for i in range(12))
+    assert all(f"'foo{i}'" in linked.text for i in range(20))
+
+
+def test_a_vitest_suite_without_tests_says_so(store) -> None:
+    raw = "\n".join(f" ✓ src/m{i}.test.ts (12 tests) 9ms" for i in range(60)) + (
+        "\n FAIL  src/a.test.ts\nError: cannot import x\n\n"
+        " Test Files  1 failed (1)\n      Tests  no tests\n"
+    )
+    result = distill_output(raw, command="npx vitest run", exit_code=1, store=store)
+    assert result.distilled
+    assert "Tests  no tests" in result.text
+
+
+def test_a_go_test_says_how_many_lines_it_left_out() -> None:
+    raw = (
+        "=== RUN   TestA\n"
+        + "\n".join(f"    a_test.go:{i}: case {i}: got 1, want 2" for i in range(50))
+        + "\n--- FAIL: TestA (0.00s)\nFAIL\nexit status 1"
+    )
+    out = filter_registry.get("test_output").distill(raw, command="go test -v")
+    assert "... (30 lines elided) ..." in out
+
+
 def test_a_varied_log_keeps_the_exception_in_the_middle(store) -> None:
     words = [f"{a}{b}" for a in "abcdefghijklmno" for b in "pqrstuvwxyz"]
     lines = [f"2026-12-27 10:00:00 INFO {w} step finished" for w in words]
@@ -332,7 +428,7 @@ def test_a_diff_that_marks_words_by_colour_is_left_alone(store) -> None:
 
 def test_every_match_is_shown_up_to_the_limit(store) -> None:
     raw = "\n".join(
-        f"packages/core/src/a/rather/long/path/m{i % 9}.py:{i}:    call_{i}(x)"
+        f"packages/core/src/a/rather/long/path/m{i // 23}.py:{i}:    call_{i}(x)"
         for i in range(1, 201)
     )
     result = distill_output(raw, command="git grep -n call_", store=store)

@@ -17,9 +17,10 @@ repowise saved                    # tokens and dollars saved so far
 - **Failures keep their reason.** In test, build, lint, install and plan output,
   every line that reads as an error is shown: `error`, `failed`, `panic`, names
   such as `KeyError` or `NullPointerException`, and pytest's `E` lines. Test and
-  build output also keeps where it happened (`file:line`, `--> file:line`). Two
-  limits: a Go test shows at most 20 error lines from its middle, and a log
-  collapses repeats of one message to a count.
+  build output also keeps where it happened (`file:line`, `--> file:line`) and the
+  indented lines that explain it. Two limits: a failing `go test -v` test shows
+  its first and last 10 lines and 20 error lines between them, and a log collapses
+  repeats of one message to a count.
 - **Other commands' lines survive.** A filter shortens only the lines it knows are
   its own command's. In a chain (`&&`, `;`, `||`, a new line) everything else is
   printed as it is, and when the parts cannot be told apart the output stays raw.

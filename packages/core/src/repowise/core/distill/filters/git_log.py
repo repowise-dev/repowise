@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterator
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, spans
+from repowise.core.distill.filters.base import OutputFilter, may_be_cut, spans
 from repowise.core.distill.registry import filter_registry
 from repowise.core.git_sha import SHA_PREFIX_PATTERN
 
@@ -63,6 +63,8 @@ class GitLogFilter(OutputFilter):
         runs = full or spans(bool(_ONELINE_RE.match(ln)) for ln in lines)
         if alone:
             return runs
+        if may_be_cut(command):
+            return []
         # In a chain, indented lines after the last subject can be another
         # command's, and so can commits past the cap (a second log).
         limit = _limit(command, MAX_COMMITS if full else MAX_ONELINE)

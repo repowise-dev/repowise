@@ -80,8 +80,9 @@ class SearchResultsFilter(OutputFilter):
         groups = group_search_matches(output)
         if groups is None:
             raise ValueError("not recognizable search output")
-        if sum(len(matches) for matches in groups.values()) <= _ALL_MATCHES:
-            return _render_all_matches(groups)
+        matches, _ = _parse_matches(output)
+        if len(matches) <= _ALL_MATCHES:
+            return _render_all_matches(matches, files=len(groups))
         return render_search_digest(groups)
 
 
@@ -108,15 +109,21 @@ def _is_heading(line: str) -> bool:
     return bool(_BARE_PATH_RE.match(stripped)) and any(ch in stripped for ch in "/\\.")
 
 
-def _render_all_matches(groups: OrderedDict[str, list[tuple[int, str]]]) -> str:
-    """Every match, with each path printed once."""
-    out = [f"{sum(map(len, groups.values()))} matches in {len(groups)} files:"]
-    for path, matches in groups.items():
-        out.append(f"  {path}  ({len(matches)} matches)")
-        for line_no, text in matches:
-            hidden = len(text) - _MAX_FULL_TEXT_CHARS
-            cut = f" ... ({hidden} more characters)" if hidden > 0 else ""
-            out.append(f"    L{line_no}: {text[:_MAX_FULL_TEXT_CHARS].rstrip()}{cut}")
+def _render_all_matches(matches: list[tuple[str, int, str]], *, files: int) -> str:
+    """Every match in its order, with the path above each run of one file's lines.
+
+    The path is printed again when the line numbers start over: a second search
+    in another folder can name the same file.
+    """
+    out = [f"{len(matches)} matches in {files} files:"]
+    last_path, last_line = "", 0
+    for path, line_no, text in matches:
+        if path != last_path or line_no <= last_line:
+            out.append(f"  {path}")
+        last_path, last_line = path, line_no
+        hidden = len(text) - _MAX_FULL_TEXT_CHARS
+        cut = f" ... ({hidden} more characters)" if hidden > 0 else ""
+        out.append(f"    L{line_no}: {text[:_MAX_FULL_TEXT_CHARS].rstrip()}{cut}")
     return "\n".join(out)
 
 
@@ -128,27 +135,31 @@ def group_search_matches(output: str) -> OrderedDict[str, list[tuple[int, str]]]
     ``line:content`` rows). Returns None when fewer than 70% of non-empty
     lines parse as matches — the caller should fall back to raw output.
     """
-    groups: OrderedDict[str, list[tuple[int, str]]] = OrderedDict()
-    lines = [ln for ln in output.splitlines() if ln.strip()]
-    if not lines:
+    matches, understood = _parse_matches(output)
+    if not matches or not understood:
         return None
+    groups: OrderedDict[str, list[tuple[int, str]]] = OrderedDict()
+    for path, line_no, text in matches:
+        groups.setdefault(path, []).append((line_no, text))
+    return groups
 
+
+def _parse_matches(output: str) -> tuple[list[tuple[str, int, str]], bool]:
+    """``(path, line, text)`` in order, and whether over 70% of the lines parsed."""
+    matches: list[tuple[str, int, str]] = []
+    lines = [ln for ln in output.splitlines() if ln.strip()]
     current_head: str | None = None
     parsed = 0
     for ln in lines:
         flat = _MATCH_LINE_RE.match(ln)
         if flat:
             current_head = None
-            groups.setdefault(flat.group("path"), []).append(
-                (int(flat.group("line")), flat.group("text"))
-            )
+            matches.append((flat.group("path"), int(flat.group("line")), flat.group("text")))
             parsed += 1
             continue
         headed = _HEADED_MATCH_RE.match(ln)
         if headed and current_head is not None:
-            groups.setdefault(current_head, []).append(
-                (int(headed.group("line")), headed.group("text"))
-            )
+            matches.append((current_head, int(headed.group("line")), headed.group("text")))
             parsed += 1
             continue
         if _is_heading(ln):
@@ -157,9 +168,7 @@ def group_search_matches(output: str) -> OrderedDict[str, list[tuple[int, str]]]
             continue
         current_head = None
 
-    if not groups or parsed / len(lines) <= 0.7:
-        return None
-    return groups
+    return matches, bool(lines) and parsed / len(lines) > 0.7
 
 
 def render_search_digest(

@@ -16,7 +16,7 @@ import fnmatch
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, is_error_line, spans
+from repowise.core.distill.filters.base import OutputFilter, is_error_line, may_be_cut, spans
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(r"^git(?:\.exe)? (?:diff|show)\b")
@@ -93,8 +93,9 @@ class GitDiffFilter(OutputFilter):
         return any(_FILE_HEADER_RE.match(ln) for ln in head)
 
     def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
-        # The rendering itself keeps every line outside a file's hunks.
-        return [(0, len(lines))]
+        # The rendering keeps every line outside a file's hunks, and the counts
+        # in a whole hunk's header say where it ends.
+        return [(0, len(lines))] if alone or not may_be_cut(command) else []
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         if len(output) < MIN_OUTPUT_CHARS:

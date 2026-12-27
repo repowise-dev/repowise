@@ -16,8 +16,10 @@ from typing import ClassVar
 from repowise.core.distill.filters.base import (
     OutputFilter,
     cap_block,
+    explains_failure,
     is_error_line,
     is_failure_line,
+    may_be_cut,
 )
 from repowise.core.distill.registry import filter_registry
 from repowise.core.test_commands import DISTILL_TEST_RE
@@ -28,10 +30,11 @@ _PYTEST_SUBSEP_RE = re.compile(r"^_+ .+ _+$")
 _PYTEST_FINAL_RE = re.compile(r"^=+ .*\b(passed|failed|error|errors|skipped|no tests ran)\b.* =+$")
 # A passing test's own line, whose name may say "error".
 _PYTEST_PASSED_RE = re.compile(r"\sPASSED(?:\s+\[\s*\d+%\])?\s*$")
-# The first line and the last line only pytest prints (`-q` has no banner).
-_PYTEST_START_RE = re.compile(r"^=+ (?:test session starts|FAILURES|ERRORS) =+$")
+# The first line and the last line only pytest prints. `-q` has no banner, and
+# no `=` rule around its last line.
+_PYTEST_START_RE = re.compile(r"^=+ (?:(?P<banner>test session starts)|FAILURES|ERRORS) =+$")
 _PYTEST_END_RE = re.compile(
-    r"^(?:=+ )?(?:no tests ran|\d+ (?:passed|failed|errors?|skipped|deselected|x?passed|xfailed|"
+    r"^(?P<ruled>=+ )?(?:no tests ran|\d+ (?:passed|failed|errors?|skipped|deselected|x?passed|xfailed|"
     r"warnings?)\b.*) in [\d.]+s\b"
 )
 _PYTEST_PROGRESS_FAIL_RE = re.compile(r"\b(FAILED|ERROR)\b")
@@ -58,9 +61,9 @@ _JEST_OUTPUT_RE = re.compile(
     re.MULTILINE,
 )
 _JEST_PASS_SUITE_RE = re.compile(r"^\s*(PASS|√|✓)\s")
-# With its number, so "Test timed out" in an error message is not a summary.
+# With its count, so "Test timed out" in an error message is not a summary.
 _JEST_SUMMARY_RE = re.compile(
-    r"^\s*(?:(?:Test Suites|Tests|Test Files|Snapshots|Time|Duration)(?::\s*|\s{2,})\d|Ran all\b)"
+    r"^\s*(?:(?:Test Suites|Tests|Test Files|Snapshots|Time|Duration)(?::\s*|\s{2,})(?:\d|no tests)|Ran all\b)"
 )
 # The first line of one failure: jest's bullet, vitest's rule or FAIL line.
 _JEST_FAILURE_START_RE = re.compile(r"^\s*(?:●|⎯|FAIL\s)")
@@ -85,16 +88,7 @@ class TestOutputFilter(OutputFilter):
     def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
         if alone:
             return [(0, len(lines))]
-        # Only pytest marks where its report starts and ends.
-        runs: list[tuple[int, int]] = []
-        start: int | None = None
-        for i, line in enumerate(lines):
-            if start is None and _PYTEST_START_RE.match(line):
-                start = i
-            elif start is not None and _PYTEST_END_RE.match(line):
-                runs.append((start, i + 1))
-                start = None
-        return runs
+        return [] if may_be_cut(command) else _pytest_reports(lines)
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         fmt = _detect_format(output)
@@ -108,6 +102,25 @@ class TestOutputFilter(OutputFilter):
         if fmt == "jest":
             return _distill_jest(lines)
         return _distill_generic(lines)
+
+
+def _pytest_reports(lines: list[str]) -> list[tuple[int, int]]:
+    """Each whole pytest report, from its first line to its totals.
+
+    A report without its end (a killed run) is dropped when the next one opens
+    or ends: the lines after it may be another command's.
+    """
+    reports: list[tuple[int, int]] = []
+    start: int | None = None
+    banner = False
+    for i, line in enumerate(lines):
+        if (m := _PYTEST_START_RE.match(line)) and (start is None or m["banner"]):
+            start, banner = i, bool(m["banner"])
+        elif start is not None and (m := _PYTEST_END_RE.match(line)):
+            if bool(m["ruled"]) == banner:
+                reports.append((start, i + 1))
+            start = None
+    return reports
 
 
 def _detect_format(output: str) -> str | None:
@@ -217,6 +230,7 @@ class _TestBuffer:
         self.max_middle_errors = max_middle_errors
         self.head: list[str] = []
         self.middle_errors: list[str] = []
+        self.elided = 0
         self.tail: deque[str] = deque(maxlen=tail_lines)
 
     def append(self, line: str) -> None:
@@ -225,13 +239,17 @@ class _TestBuffer:
         elif is_error_line(line):
             if len(self.middle_errors) >= self.max_middle_errors:
                 self.middle_errors.pop(0)
+                self.elided += 1
             self.middle_errors.append(line)
         else:
+            self.elided += len(self.tail) == self.tail_lines
             self.tail.append(line)
 
     def drain(self) -> list[str]:
         out = list(self.head)
         out.extend(self.middle_errors)
+        if self.elided:
+            out.append(f"  ... ({self.elided} lines elided) ...")
         out.extend(self.tail)
         self.head.clear()
         self.middle_errors.clear()
@@ -441,8 +459,10 @@ def _distill_generic(lines: list[str]) -> str:
     """Errors + anchors: head, tail, and every failure line with light context."""
     keep = set(range(min(5, len(lines))))
     keep.update(range(max(0, len(lines) - 10), len(lines)))
-    for i, line in enumerate(lines):
-        if is_failure_line(line):
+    for i, (line, explains) in enumerate(zip(lines, explains_failure(lines), strict=True)):
+        if explains:
+            keep.add(i)
+        elif is_failure_line(line):
             keep.update((max(0, i - 1), i, min(len(lines) - 1, i + 1)))
     out: list[str] = []
     last = -1

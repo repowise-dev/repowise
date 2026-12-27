@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter
+from repowise.core.distill.filters.base import OutputFilter, may_be_cut
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(r"^git(?:\.exe)? status\b")
@@ -79,6 +79,8 @@ class GitStatusFilter(OutputFilter):
         )
 
     def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        if not alone and may_be_cut(command):
+            return []
         runs: list[tuple[int, int]] = []
         start: int | None = None
         section = False
@@ -157,7 +159,7 @@ def _parse_entries(output: str) -> tuple[list[str], dict[str, int]]:
             continue
         if section is None:
             continue
-        if stripped == "" or stripped.startswith("("):
+        if stripped == "" or line.startswith("  ("):
             # Blank line or hint text ends/annotates a section; hints are
             # parenthesized ("use git add ..."), blank ends the block.
             if stripped == "":

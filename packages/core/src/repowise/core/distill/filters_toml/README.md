@@ -13,10 +13,10 @@ content-sniff tie-breaks are deterministic.
 ## The errors-first invariant is enforced by the engine
 
 No field can drop a line that `is_failure_line` classifies as a failure. The
-applier re-keeps any error line a `strip`/`keep`/cap would have removed, skips
-`replace`/`truncate` on error lines, and only fires a `match_output`
+applier re-keeps any failure line a `strip`/`keep`/cap would have removed, skips
+`replace`/`truncate` on failure lines, and only fires a `match_output`
 short-circuit when the whole output is error-free. A filter author cannot
-author an error line away.
+author a failure line away.
 
 ## Fields
 

@@ -1,7 +1,7 @@
 """Compaction of build/compile output (npm, tsc, cargo, go, bundlers).
 
 One line-classifying pass works across toolchains: errors and warnings are
-kept verbatim (with file-location lines, and the lines that explain an error), progress spam collapses to verb
+kept verbatim (with file locations and the lines that explain an error), progress spam collapses to verb
 counts, asset/route tables are capped, and the head/tail anchors preserve
 the banner and the summary. Errors-first, same as test output.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, is_error_line, is_failure_line
+from repowise.core.distill.filters.base import OutputFilter, explains_failure, is_failure_line
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
@@ -33,16 +33,10 @@ _PROGRESS_RE = re.compile(
 # Warnings are kept (deduped); is_error_line covers errors.
 _WARNING_RE = re.compile(r"(?i)\bwarn(ing)?\b")
 
-# A line that explains the error above it: indented detail, or the source line
-# numbered in a compiler's gutter (`12 | let x = 1;`).
-_ERROR_DETAIL_RE = re.compile(r"^(?:\s+\S|\d+\s+\|)")
-
 # Asset/route table rows (bundler output): sizes, tree glyphs, pipes.
 _TABLE_RE = re.compile(r"(│|├|└|┌|\|\s*$|(?<!\d)\d+(\.\d+)?\s*(B|kB|KB|MB|kb)\b)")
 
 _MAX_TABLE_ROWS = 10
-#: Detail lines kept under one error.
-_MAX_ERROR_DETAIL = 20
 _HEAD_ANCHOR = 4
 _TAIL_ANCHOR = 12
 
@@ -74,7 +68,6 @@ class BuildOutputFilter(OutputFilter):
         progress_first: dict[str, int] = {}
         table_rows = 0
         dropped = 0
-        detail_left = 0
 
         def emit(line: str) -> None:
             """Append, collapsing consecutive duplicate lines into one + count."""
@@ -92,14 +85,9 @@ class BuildOutputFilter(OutputFilter):
                 out[-1] = f"{out[-1]}  (x{repeats + 1})"
                 repeats = 0
 
-        for i, line in enumerate(lines):
+        for i, (line, explains) in enumerate(zip(lines, explains_failure(lines), strict=True)):
             anchored = i < head_end or i >= tail_start
-            explains = detail_left > 0 and bool(_ERROR_DETAIL_RE.match(line))
-            detail_left = detail_left - 1 if explains else 0
-            if is_error_line(line):
-                detail_left = _MAX_ERROR_DETAIL
-                emit(line)
-            elif is_failure_line(line) or _WARNING_RE.search(line):
+            if is_failure_line(line) or _WARNING_RE.search(line):
                 emit(line)
             elif m := _PROGRESS_RE.match(line):
                 verb = m.group("verb")
