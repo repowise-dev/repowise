@@ -14,6 +14,7 @@ from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.parser.flow import swift_body
+from repowise.core.ingestion.type_engine import index
 
 _MARK = re.compile("«(\\w+)»")
 _LANGUAGES = {
@@ -690,3 +691,28 @@ def test_each_link_of_a_chain_is_looked_at_a_few_times(monkeypatch: pytest.Monke
         return Counted.asked
 
     assert 0 < asked(160) < 5 * asked(40)
+
+
+def test_letting_ancestors_go_changes_no_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "A.swift": "protocol P { associatedtype T; func top() -> T }\n"
+        "extension P { func more() -> T { «top»top() } }\n"
+        "class Base<T>: P { func top() -> T { fatalError() } }\n"
+        "class Mid<T>: Base<[T]> {}\nclass Leaf: Mid<Item> {}\nstruct Item { func end() {} }\n"
+        "class Ring: Ring2 {}\nclass Ring2: Ring { func around() {} }\n",
+        "B.swift": "func b(l: Leaf, r: Ring) { l.«b1»more()[0].«b2»end(); r.«b3»around() }\n",
+        "C.swift": "func c(l: Leaf, r: Ring) { l.«c1»top()[0].«c2»end(); r.«c3»around() }\n",
+    }
+    kept = _ask(tmp_path, files)
+    monkeypatch.setattr(index, "_KEPT_ANCESTORS", 0)
+    assert _ask(tmp_path, files) == kept
+    assert (kept["b2"], kept["c2"]) == ("Item.end", "Item.end")
+    parsed = _parsed(tmp_path, files)
+    engine = _resolver(tmp_path, parsed)._engine_for("B.swift")
+    for path in files:
+        engine.answers(path)
+        assert not engine.index._lines
+    cyclic = engine.index._answers._cyclic
+    assert {key for key in engine.index._answers.settled if key[0] == "supers"} <= cyclic

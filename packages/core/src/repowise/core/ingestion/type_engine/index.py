@@ -22,6 +22,8 @@ T = TypeVar("T")
 
 #: More ancestors than this and the rest count as unseen.
 _MAX_ANCESTORS = 200
+#: When the kept lines of ancestors hold more than this, they are let go after a file.
+_KEPT_ANCESTORS = 20_000
 #: In a line of up to so many, a member is asked of each one.
 _FEW_ANCESTORS = 8
 
@@ -205,6 +207,9 @@ class Index:
         self._settled = self._answers.settled
         #: The keys of :meth:`answer_in`, by file.
         self._in_file: dict[str, list[Key]] = {}
+        #: The keys of :meth:`ancestors` that are kept, and how many ancestors they hold.
+        self._lines: list[Key] = []
+        self._held_ancestors = 0
 
     # -- Building ----------------------------------------------------------
 
@@ -357,6 +362,12 @@ class Index:
         """The bodies of the file *path* are read."""
         for key in self._in_file.pop(path, ()):
             self._answers.drop(key)
+        if self._held_ancestors > _KEPT_ANCESTORS:
+            # Most are of types that only the files read so far have built.
+            for key in self._lines:
+                self._answers.drop(key)
+            self._lines.clear()
+            self._held_ancestors = 0
 
     def unlink(self) -> None:
         """Let everything go at once. Types, members and the language point at each other,
@@ -577,7 +588,10 @@ class Index:
             return known
 
         def compute() -> Ancestors:
-            return self.lang.ancestors(t, self) or self._by_level(t)
+            line = self.lang.ancestors(t, self) or self._by_level(t)
+            self._lines.append(key)
+            self._held_ancestors += len(line.chain)
+            return line
 
         return self._answers.get(key, compute, Ancestors((Ancestor(t, None, 0),), True, gap=0))
 
