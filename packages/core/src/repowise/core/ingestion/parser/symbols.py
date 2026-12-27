@@ -457,6 +457,15 @@ class _SymbolPass:
     seen: set[tuple[int, str, int]] = field(default_factory=set)
 
 
+def _modifier_texts(modifiers: list[Node], file: _SymbolPass) -> list[str]:
+    if file.file_info.language != "swift" or not file.written:
+        return [_node_text(m, file.src) for m in modifiers]
+    # An attribute's arguments the grammar cannot read are blanked in the tree.
+    ends = (m.next_sibling.start_byte if m.next_sibling else m.end_byte for m in modifiers)
+    cut = (file.written[m.start_byte : end] for m, end in zip(modifiers, ends, strict=True))
+    return [text.decode("utf-8", errors="replace").strip() for text in cut]
+
+
 def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, Node] | None:
     """One query match as a symbol and its definition node, or None to drop it.
 
@@ -490,14 +499,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         return None
     kind, end_line = spanned
 
-    modifiers = capture_dict.get("symbol.modifiers", [])
-    if language == "swift" and file.written:
-        # An attribute's arguments the grammar cannot read are blanked in the tree.
-        ends = (m.next_sibling.start_byte if m.next_sibling else m.end_byte for m in modifiers)
-        cut = (file.written[m.start_byte : end] for m, end in zip(modifiers, ends, strict=True))
-        modifier_texts = [text.decode("utf-8", errors="replace").strip() for text in cut]
-    else:
-        modifier_texts = [_node_text(m, src) for m in modifiers]
+    modifier_texts = _modifier_texts(capture_dict.get("symbol.modifiers", []), file)
     visibility, is_exported_symbol = _refine_visibility(
         def_node,
         language,
