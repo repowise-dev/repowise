@@ -228,7 +228,11 @@ class SwiftReader(Caller):
 
     def _read_items(self, expr: Any, env: Any, wanted: Type) -> Value:
         to = stripped(wanted)
-        asked = self.program.element(to) if to is not None and to[0] == "c" else None
+        asked = None
+        if to is not None and to[0] == "c":
+            # What a type is written with may differ from what a loop over it gives.
+            written = self.program.associated(to, "ArrayLiteralElement")
+            asked = written or self.program.element(to)
         elem = self._elements(expr[1], env, asked)
         if to is not None and asked is not None:
             return to
@@ -236,11 +240,12 @@ class SwiftReader(Caller):
 
     def _read_pairs(self, expr: Any, env: Any, wanted: Type) -> Value:
         to = stripped(wanted)
-        is_dictionary = to is not None and to[0] == "c" and to[1] == DICTIONARY
-        key, value = to[2] if to is not None and is_dictionary else (None, None)
+        key = value = None
+        if to is not None and to[0] == "c":
+            key, value = (self.program.associated(to, name) for name in ("Key", "Value"))
         keys = self._elements((k for k, _ in expr[1]), env, key)
         values = self._elements((v for _, v in expr[1]), env, value)
-        if is_dictionary:
+        if key is not None or value is not None:
             return to
         return literal("Dictionary", ("c", DICTIONARY, (keys, values)))
 

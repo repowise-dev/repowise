@@ -553,3 +553,42 @@ func go(names: [String], sizes: [Size]) {
         "instance": "Table.same#2(_:String,_:T)", "static": "Table.same#2(_:String,_:String)",
         "plain": "Array.text#1~2", "raw": "Array.text#1",
     }
+
+
+def test_literals_and_outside_protocols(one) -> None:
+    found = one("""
+import Foundation
+protocol Hasher {
+    func hash<P>(_ p: P) -> [UInt8] where P: DataProtocol
+}
+extension Hasher {
+    func hash(_ p: String) -> String { _ = self.«bytes»hash([UInt8](p.utf8)); return "" }
+}
+struct Head { static func named(_ a: String) -> Head { Head() } }
+struct Heads: ExpressibleByDictionaryLiteral, ExpressibleByArrayLiteral {
+    init(arrayLiteral elements: Head...) {}
+    init(dictionaryLiteral elements: (String, Head)...) {}
+    subscript(n: String) -> String? { nil }
+    func go() {
+        let a: Heads = [.«item»named("x")]
+        let b: Heads = ["a": .«value»named("x")]
+        a.«of_items»go(); b.«of_pairs»go()
+    }
+}
+""")
+    assert found == {
+        "bytes": "Hasher.hash#1(_:P)", "item": "Head.named", "value": "Head.named",
+        "of_items": "Heads.go", "of_pairs": "Heads.go",
+    }
+
+
+def test_the_stub_of_the_library_is_read_in_full() -> None:
+    from repowise.core.ingestion.type_engine.languages.swift import frontend
+
+    stub = Path(frontend.__file__).parents[2] / "stubs" / "swift.swift"
+    info = FileInfo(
+        path="swift.swift", abs_path=str(stub), language="swift", size_bytes=1, git_hash="",
+        last_modified=datetime.now(), is_test=False, is_config=False, is_api_contract=False,
+        is_entry_point=False,
+    )
+    assert not ASTParser().parse_file(info, stub.read_bytes()).parse_errors

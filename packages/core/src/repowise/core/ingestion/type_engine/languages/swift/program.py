@@ -587,6 +587,9 @@ class Program:
                 wanted = self.reduced(substitute(wanted, fixed))
                 if t is None or wanted is None:
                     continue
+                if wanted[0] == "x" and (held := self.index.info(t)) is not None and held.library:
+                    # An outside module may make a type of the library whatever it declares.
+                    continue
                 if relations.converts(t, wanted) is None:
                     return False
                 if name.startswith(EQUAL) and relations.converts(wanted, t) is None:
