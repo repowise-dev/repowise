@@ -2302,6 +2302,64 @@ def microprofile_rest_clients(
     return [(start, end, args, paths.get(start, "")) for start, end, args in clients]
 
 
+# A Retrofit interface declares calls out with the JAX-RS verb names, but the
+# path rides inside the verb annotation (`@GET("users/{id}")`) and `@Path`
+# names a parameter, so the JAX-RS reader takes the parameter for the route.
+# Which verb names are Retrofit's is settled by the imports: a simple name is
+# imported once, so `@GET` in a file importing `retrofit2.http.GET` cannot be
+# Jakarta's, and a resource beside the client keeps the verbs it imported
+# from Jakarta.
+_RETROFIT_VERBS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+_RETROFIT_IMPORT_RE = re.compile(
+    r"^[^\S\n]*import\s+retrofit2\.http\.(\w+|\*)(?:\s+as\s+(\w+))?\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+_RETROFIT_PATH_RE = re.compile(r"""\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']*)["']\s*\)""")
+
+
+def _retrofit_annotation_names(content: str) -> dict[str, str]:
+    """Annotation name -> verb, for the verb names *content* imports from Retrofit."""
+    names: dict[str, str] = {}
+    for m in _RETROFIT_IMPORT_RE.finditer(content):
+        imported, alias = m.group(1), m.group(2)
+        if imported == "*":
+            names.update({verb: verb for verb in _RETROFIT_VERBS})
+        elif imported in _RETROFIT_VERBS:
+            names[alias or imported] = imported
+    return names
+
+
+def retrofit_routes(
+    content: str, annotations: set[int] | None = None
+) -> Iterator[RouteMatch]:
+    """Calls a Retrofit interface in *content* declares, verb and path in one annotation.
+
+    Only verb names imported from ``retrofit2.http`` (or written fully
+    qualified) are read. ``path`` is ``""`` for a bare verb, which calls the
+    base URL itself, and ``None`` when the argument is not one literal.
+    """
+    if "retrofit2.http" not in content:
+        return
+    names = _retrofit_annotation_names(content)
+    qualified = rf"retrofit2\.http\.(?P<qualified>{'|'.join(_RETROFIT_VERBS)})"
+    simple = rf"(?P<simple>{'|'.join(map(re.escape, names))})" if names else None
+    pattern = re.compile(rf"@(?:{qualified}|{simple})\b" if simple else rf"@{qualified}\b")
+    code = micronaut_annotations(content) if annotations is None else annotations
+    for m in pattern.finditer(content):
+        if m.start() not in code:
+            continue
+        args = _spring_args(content, m.end())
+        literal = _RETROFIT_PATH_RE.fullmatch(args) if args else None
+        yield RouteMatch(
+            verb=m.group("qualified") or names[m.group("simple")],
+            path=literal.group("path") if literal else "" if not args else None,
+            receiver=None,
+            handler=None,
+            offset=m.start(),
+            paren_offset=m.start(),
+        )
+
+
 def _client_types(
     content: str, annotations: set[int] | None, pattern: re.Pattern[str], marker: str
 ) -> list[tuple[int, int, str]]:
