@@ -226,10 +226,10 @@ class TestSwiftResolverIntegration:
 
 class TestLookupsAreBuiltOnce:
     def test_folder_names_ignore_case_and_the_first_path_wins(self, tmp_path: Path) -> None:
-        paths = ["b/network/Beta.swift", "a/Network/Zeta.swift", "a/Network/Gamma.swift"]
-        ctx = _ctx(tmp_path, [*paths, "a/Network/Alpha.m"])
-        for module in ("Network", "network", "NETWORK"):
-            assert resolve_swift_import(module, "App.swift", ctx) == "a/Network/Gamma.swift"
+        paths = ["b/netkit/Beta.swift", "a/NetKit/Zeta.swift", "a/NetKit/Gamma.swift"]
+        ctx = _ctx(tmp_path, [*paths, "a/NetKit/Alpha.m"])
+        for module in ("NetKit", "netkit", "NETKIT"):
+            assert resolve_swift_import(module, "App.swift", ctx) == "a/NetKit/Gamma.swift"
 
     def test_a_target_gives_its_first_stem_match_or_its_first_file(self, tmp_path: Path) -> None:
         (tmp_path / "Package.swift").write_text(
@@ -272,7 +272,7 @@ class TestLookupsAreBuiltOnce:
 
         ctx._sorted_paths_cache = CountedPaths(sorted(ctx.path_set))
         for _ in range(50):
-            assert resolve_swift_import("Foundation", "a.swift", ctx) == "external:Foundation"
+            assert resolve_swift_import("VendorKit", "a.swift", ctx) == "external:VendorKit"
             assert resolve_swift_import("Core", "a.swift", ctx) == "Sources/Core/Engine.swift"
         assert walks == 2  # one per folder, one per target
 
