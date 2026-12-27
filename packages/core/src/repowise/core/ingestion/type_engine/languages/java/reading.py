@@ -664,7 +664,7 @@ class JavaReader(Walker):
         takes = tuple(self._chooser.parameters(one.hit))
         if found.by_type and one.member.static is False:
             takes = (found.on, *takes)
-        call = Selected([one], list(one.formals and inputs or ()), targs, made=found.made)
+        call = Selected([one], list((one.formals and inputs) or ()), targs, made=found.made)
         if found.made is not None and not self._is_raw(target):
             return takes, found.made
         if inputs is None or not one.formals:

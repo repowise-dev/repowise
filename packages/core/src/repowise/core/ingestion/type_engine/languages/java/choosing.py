@@ -209,10 +209,9 @@ class Chooser:
         shape = self.shape(arg, function)
         if shape.exact and shape.has_value is False and function[2] != VOID:
             return None
-        if shape.exact and function[2] != VOID and shape.gives is not None:
-            if self._lang.passes(shape.gives, function[2], self._index) is None:
-                return None
-        return 1
+        if not shape.exact or function[2] == VOID or shape.gives is None:
+            return 1
+        return None if self._lang.passes(shape.gives, function[2], self._index) is None else 1
 
     def shape(self, arg: Deferred, function: tuple[Any, ...]) -> Shape:
         """What the lambda or the reference *arg* gives, read without a parameter's help."""

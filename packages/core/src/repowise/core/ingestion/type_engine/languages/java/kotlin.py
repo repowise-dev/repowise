@@ -189,9 +189,9 @@ class _Reader:
                     return ("arr", ("n", _PRIMITIVES[known[:-5]], (), None))
                 if known in _ALWAYS:
                     return ("n", _ALWAYS[known], self._arguments(t, open_), None)
-        if first not in self._imports and first not in self._declared:
-            if len(parts) == 1 or not first[:1].islower():
-                return ("n", first, (), None) if base else None
+        unknown = first not in self._imports and first not in self._declared
+        if unknown and (len(parts) == 1 or not first[:1].islower()):
+            return ("n", first, (), None) if base else None
         made: TRef = None
         for part in parts:
             made = ("n", part[1], self._arguments(part, open_), made)

@@ -35,6 +35,19 @@ def outermost(info: TypeInfo) -> TypeInfo:
     return info
 
 
+def is_seen(info: TypeInfo, space: str, around: TypeInfo | None) -> bool:
+    """Whether code of the package *space*, inside *around*, may name the type *info*."""
+    if info.library or not info.mods.isdisjoint(("public", "made")):
+        return True
+    if not path_of(info).endswith(".java"):
+        return True
+    if "private" in info.mods:
+        return around is not None and outermost(info) is outermost(around)
+    if info.outer is not None and info.outer.kind in ("interface", "annotation"):
+        return True
+    return "protected" in info.mods or info.space == space
+
+
 def nested(info: TypeInfo, name: str) -> TypeInfo | None:
     """The type *name* that *info* itself holds."""
     return next((t for (held, _), t in info.nested.items() if held == name), None)
@@ -102,7 +115,8 @@ class Names:
         if found is not None or not any(f.decl.bases for f in info.fragments):
             return found
         for _, above, _ in index.ancestors(index.instance(info)).chain[1:]:
-            if above is not None and (found := nested(above, name)) is not None:
+            found = nested(above, name) if above is not None else None
+            if found is not None and is_seen(found, info.space, info):
                 return found
         return None
 
@@ -164,7 +178,12 @@ class Names:
             return found
         for around, static in (*self.imports(path, "*", index), (_LANGUAGE, False)):
             found = self.of_full_name(f"{around}.{name}", path, index)
-            if found is not None and (static or not found.library or around != space):
+            if found is None or not is_seen(found, space, None):
+                continue
+            if static:
+                if found.library or "static" in found.mods:
+                    return found
+            elif not found.library or around != space:
                 return found
         return None
 

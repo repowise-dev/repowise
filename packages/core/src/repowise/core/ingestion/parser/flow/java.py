@@ -383,7 +383,7 @@ class _File(BodyReader):
             bounds=bounds,
             bases=(base,),
             outer=outer,
-            mods=("static", *symbol.modifiers),
+            mods=("static", MADE, *symbol.modifiers),
             symbol_id=symbol.id,
             line=symbol.start_line,
         )

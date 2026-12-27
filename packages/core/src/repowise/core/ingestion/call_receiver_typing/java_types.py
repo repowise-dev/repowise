@@ -8,8 +8,8 @@ from repowise.core.code_origin import path_origin
 
 from ..models import ParsedFile
 from ..parser.flow import library_modules
-from ..type_engine.engine import TypeEngine
 from ..return_types import declared_return_type
+from ..type_engine.engine import TypeEngine
 from ..type_engine.facts import Header, Member, unpack_header
 from ..type_engine.languages.java.frontend import java_engine
 from ..type_engine.languages.java.kotlin import kotlin_header
