@@ -508,3 +508,13 @@ UINT static const other = 1;
 """
     kept = prepare_cpp_source(source)
     assert kept == source.replace(b"APP_API", b"       ")
+
+
+def test_a_handle_of_managed_code_is_blanked_in_its_arm_only() -> None:
+    source = b"""#if defined(_MANAGED)
+template <typename T> std::string show(T^ e) { return Maker<T^>::make(e); }
+#endif
+int f(int a, int b) { return g(a^ b); }
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"T^", b"T ")

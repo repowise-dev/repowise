@@ -354,6 +354,10 @@ _CPP_STORAGE_MACRO_RE = re.compile(
     rb"[A-Za-z_][\w:]*[ \t*&]+[A-Za-z_])",
     re.MULTILINE,
 )
+# What only a compiler of managed C++ reads: the grammar takes ``T^ e`` for no parameter.
+_CPP_MANAGED_RE = re.compile(rb"^[ \t]*#[ \t]*if[^\n]*\b(?:_MANAGED|__cplusplus_cli)\b", re.MULTILINE)
+_CPP_ARM_END_RE = re.compile(rb"^[ \t]*#[ \t]*(?:else|elif|endif)\b", re.MULTILINE)
+_CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])\^(?=\s*[\w>,)])")
 # A call-shaped macro at the head of a statement or member with more code
 # after it on the line (``IF_ASSERTS(bool ok =) Insert(k);``, ``ALIGN(16) float
 # v;``). No call is followed by a name, so the macro is a prefix whose argument
@@ -808,6 +812,10 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
     spans += [m.span(1) for m in _CPP_EXTERN_TEMPLATE_RE.finditer(source)]
     spans += [m.span(1) for m in _CPP_STORAGE_MACRO_RE.finditer(source)]
+    for managed in _CPP_MANAGED_RE.finditer(source):
+        end = _CPP_ARM_END_RE.search(source, managed.end())
+        stop = end.start() if end is not None else managed.end()
+        spans += [m.span() for m in _CPP_HANDLE_RE.finditer(source, managed.end(), stop)]
     spans += [
         m.span()
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)
