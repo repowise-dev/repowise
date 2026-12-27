@@ -29,8 +29,10 @@ def build_signature(
     src: str,
     *,
     language: str | None = None,
+    written: bytes = b"",
 ) -> str:
-    """Build a human-readable signature string."""
+    """Build a human-readable signature string. *written*: the file before its source was
+    prepared for the grammar."""
 
     # Helper: try multiple field names for "return type", fall back gracefully.
     def _ret(fields: tuple[str, ...], node: Node | None = None) -> str:
@@ -55,7 +57,7 @@ def build_signature(
 
     if language == "swift" and node_type in swift.CALLABLE_NODES:
         keyword = "" if node_type == "subscript_declaration" else "function "
-        return f"{keyword}{name}{swift.parameter_list(def_node)}{_ret(('return_type',))}"
+        return f"{keyword}{name}{swift.parameter_list(def_node, written)}{_ret(('return_type',))}"
     if node_type == "function_definition":
         # C/C++ share this node name with Python but expose the declared type
         # through ``type`` rather than ``return_type``.

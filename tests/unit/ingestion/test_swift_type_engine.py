@@ -592,3 +592,54 @@ def test_the_stub_of_the_library_is_read_in_full() -> None:
         is_entry_point=False,
     )
     assert not ASTParser().parse_file(info, stub.read_bytes()).parse_errors
+
+
+def test_an_outside_type_is_what_the_repo_extends_it_to(one) -> None:
+    found = one("""
+import Foundation
+protocol Located { func place() -> URL }
+extension Located { func open() {} }
+extension URL: Located { func place() -> URL { self } }
+struct Session {
+    func get(_ at: any Located, tries: Int? = nil) {}
+    func get(_ text: String) {}
+    func go(at: URL) { «converted»get(at); at.«of_protocol»open(); at.«own»place().«chained»open() }
+}
+""")
+    assert found == {
+        "converted": "Session.get#2", "of_protocol": "Located.open", "own": "URL.place",
+        "chained": "Located.open",
+    }
+
+
+def test_what_test_libraries_hand_back(one) -> None:
+    found = one("""
+import Testing
+import XCTest
+struct Line: Equatable { func size() -> Int { 0 } ; static func made() -> Line { Line() } }
+func check(line: Line?, other: Line) throws {
+    try XCTUnwrap(line).«unwrapped»size()
+    XCTAssertEqual(other, .«expected»made())
+    let there = try #require(line)
+    there.«required»size()
+    #expect(other.«in_macro»size() == 1)
+}
+""")
+    assert found == {
+        "unwrapped": "Line.size", "expected": "Line.made", "required": "Line.size",
+        "in_macro": "Line.size",
+    }
+
+
+def test_words_the_grammar_cannot_read_stay_in_a_signature(tmp_path: Path) -> None:
+    parsed = _parsed(tmp_path, {"M.swift": """
+struct A {
+    @_lifetime(borrow a)
+    func run(_ a: @escaping @Sendable (Int) -> Void, b: __owned String) -> Int { 1 }
+}
+"""})
+    run = next(s for s in parsed["M.swift"].symbols if s.name == "run")
+    assert run.signature == (
+        "function run(_ a: @escaping @Sendable (Int) -> Void, b: __owned String) -> Int"
+    )
+    assert run.decorators == ["@_lifetime(borrow a)"]

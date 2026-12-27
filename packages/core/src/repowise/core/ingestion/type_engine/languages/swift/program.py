@@ -347,9 +347,7 @@ class Program:
             case "i":
                 return self._line([(part, 0) for part in t[1]], t)
             case "x":
-                chain = [Ancestor(t, None, 0)]
-                chain += [Ancestor(t, info, 0) for info in self._of_outside(t[1])]
-                return Ancestors(tuple(chain), True, gap=0)
+                return self._line([(t, 0)], t)
             case "l":
                 return self.index.ancestors(t[1])
         return _NOTHING
@@ -377,7 +375,11 @@ class Program:
             if info is None:
                 unseen = True
                 chain.append(Ancestor(t, None, depth))
-                chain += [Ancestor(t, e, depth) for e in self._of_outside(t[1])]
+                for e in self._of_outside(t[1]):
+                    chain.append(Ancestor(t, e, depth))
+                    # The protocols the repo makes it one of.
+                    above = [(base, depth + 1) for base in self.index.bases(e)]
+                    protocols += [a for a in above if self._is_protocol(a[0])]
                 continue
             if is_protocol:
                 t = self.conforming(t, on)

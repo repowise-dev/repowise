@@ -29,10 +29,11 @@ _TYPES = frozenset({"class_declaration", "protocol_declaration"})
 _NAMED_BODIES = frozenset({"function_declaration", "property_declaration", *_UNNAMED_BODIES})
 
 
-def parameter_list(declaration: Node) -> str:
-    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed."""
-    text = declaration.text
+def parameter_list(declaration: Node, written: bytes = b"") -> str:
+    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed.
+    *written* is the file before words the grammar has no rule for were blanked."""
     start = declaration.start_byte
+    text = written[start : declaration.end_byte] or declaration.text
     kept: list[bytes] = []
     end: int | None = None
     for child in declaration.children:

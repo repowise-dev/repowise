@@ -582,6 +582,9 @@ class SwiftBody:
         if suffix is None:
             return None
         held = [value for _, _, value in self.arguments(suffix) if value is not None]
+        if held and simple(child(node, "simple_identifier")) == "require":
+            # ``#require(x)`` of the Testing library gives what an optional holds.
+            return ("unwrap", held[0])
         return ("seq", tuple(held)) if held else None
 
     def _selector_expression(self, _node: Any) -> Expr:
