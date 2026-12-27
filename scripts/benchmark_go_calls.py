@@ -77,6 +77,19 @@ def score(pairs, names, actual):
     )
 
 
+def precision(complete, names, actual, report):
+    """Only score callers where every call has a comparable definition."""
+    excluded = {a for a, _ in report["unmapped"]}
+    callers = {names[a] for a in complete - excluded if a in names}
+    measured = {edge for edge in actual if edge[0] in callers}
+    correct = len(measured.difference(report["extra"]))
+    return dict(
+        complete_callers=len(callers),
+        scored_edges=len(measured),
+        precision=correct / len(measured) if measured else None,
+    )
+
+
 def measure(root):
     data = json.loads(
         subprocess.check_output(
@@ -97,11 +110,14 @@ def measure(root):
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
+    report = score(pairs, names, actual)
+    complete = {(p["File"], p["Line"]) for p in data["Complete"] or []}
     return dict(
         skipped_calls=data["Skipped"],
         seconds=elapsed,
         peak_python_bytes=peak,
-        **score(pairs, names, actual),
+        **report,
+        **precision(complete, names, actual, report),
     )
 
 

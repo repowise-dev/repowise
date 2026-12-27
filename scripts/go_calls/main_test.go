@@ -26,6 +26,9 @@ func Run(b B) { b.Do(); f := b.Do; f() }
 		t.Fatal(err)
 	}
 	r := compare(&packages.Package{Fset: fset, Syntax: []*ast.File{file}, TypesInfo: info})
+	if len(r.Complete) != 1 || r.Complete[0].Line != 3 {
+		t.Fatal(r.Complete)
+	}
 	if len(r.Edges) != 1 || r.Edges[0][0].Line != 5 || r.Edges[0][1].Line != 3 || r.Skipped != 1 {
 		t.Fatal(r)
 	}

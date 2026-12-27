@@ -86,3 +86,7 @@ closure bodies outside this oracle. `direct_overlap` is the share of graph
 edges also found by the oracle. `skipped_calls` counts out-of-scope call
 expressions outside nested function literals. Compare timings on the same
 machine with allocation tracing enabled in both runs.
+
+The separate `precision` field uses only callers with no closure, skipped call
+or unmapped target. Check `scored_edges` before interpreting it. This subset
+is usually smaller than the set used to compute recall.

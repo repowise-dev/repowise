@@ -18,9 +18,10 @@ type location struct {
 	Line int
 }
 type report struct {
-	Files   []string
-	Edges   [][2]location
-	Skipped int
+	Complete []location
+	Files    []string
+	Edges    [][2]location
+	Skipped  int
 }
 
 func main() {
@@ -63,8 +64,10 @@ func compare(p *packages.Package) report {
 	r := report{}
 	funcs := collect(p, &r, loc)
 	for _, fn := range funcs {
+		complete := true
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			if _, ok := node.(*ast.FuncLit); ok {
+				complete = false
 				return false
 			}
 			call, ok := node.(*ast.CallExpr)
@@ -73,12 +76,16 @@ func compare(p *packages.Package) report {
 			}
 			target := callee(p.TypesInfo, call.Fun)
 			if target == nil || funcs[target.Origin()] == nil {
+				complete = false
 				r.Skipped++
 				return true
 			}
 			r.Edges = append(r.Edges, [2]location{loc(fn.Pos()), loc(funcs[target.Origin()].Pos())})
 			return true
 		})
+		if complete {
+			r.Complete = append(r.Complete, loc(fn.Pos()))
+		}
 	}
 	return r
 }

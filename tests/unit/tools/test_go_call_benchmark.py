@@ -31,3 +31,15 @@ def test_unmapped_line_is_not_a_hit(tmp_path):
     (tmp_path / "sample.go").write_text("package sample\nfunc A() {}; func B() {}\n")
     names, _ = graph(tmp_path, {"sample.go"})
     assert ("sample.go", 2) not in names
+
+
+def test_precision_excludes_unmapped_and_partial_callers():
+    from scripts.benchmark_go_calls import precision
+
+    names = {1: "a", 2: "b", 3: "c"}
+    actual = {("a", "b"), ("a", "c"), ("b", "c"), ("c", "a")}
+    report = score([(1, 2), (2, 4)], names, actual)
+    assert precision({1, 2}, names, actual, report) == dict(
+        complete_callers=1, scored_edges=2, precision=0.5
+    )
+    assert precision({2}, names, actual, report)["precision"] is None
