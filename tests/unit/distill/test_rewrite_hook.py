@@ -1281,6 +1281,7 @@ class TestAbsolutePaths:
             "ls //{root}",
             "grep -R x {root}",
             "find -L {root} -name x",
+            "find {root}/src -follow -name x",
             "rg --follow x {root}",
             "tree -al {root}",
             "cd {root} && grep -rnR x src",

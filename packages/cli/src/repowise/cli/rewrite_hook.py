@@ -654,8 +654,9 @@ _PATH_SEP_RE = re.compile(r"[\\/]")
 # escape or list character, and no quote except one pair around the whole word.
 _PLAIN_ABSOLUTE_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?![\\/])[\w .+@()\\/-]*")
 # Flags that make a listing or search follow links, so a path in the repo no
-# longer bounds what it reads: `grep -R`, `find -L`, `rg --follow`, `tree -l`.
-_FOLLOWS_LINKS_RE = re.compile(r"-[A-Za-z]*[RL]|--(?:dereference|follow)")
+# longer bounds what it reads: `grep -R`, `find -L` or `-follow`,
+# `rg --follow`, `tree -l`.
+_FOLLOWS_LINKS_RE = re.compile(r"-[A-Za-z]*[RL]|--?(?:dereference|follow)")
 _GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
@@ -862,37 +863,51 @@ def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
     """The real path of *word* when it is an absolute path inside *boundary*, else None.
 
     None for anything not certain, which leaves the word outside: a path that
-    does not exist, a ``..``, a character the shell or the tool could read as
-    more than a path, a path given as a flag's value. On Windows also a path
-    with no drive (``/tmp`` is wherever Git Bash mounts it), and ``/c/x`` in
-    PowerShell, where it is a folder named ``c``.
+    does not exist, and whatever :func:`_plain_absolute` turns down.
     """
-    if not boundary:
+    value = _plain_absolute(word, shell) if boundary else None
+    if value is None:
         return None
-    quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
-    value = word[1:-1] if quoted else word
-    if not _PLAIN_ABSOLUTE_RE.fullmatch(value):
-        return None
-    if not quoted and ("(" in value or ")" in value):
-        return None  # PowerShell runs what is inside
-    if "\\" in value and (os.name != "nt" or not (quoted or shell == SHELL_POWERSHELL)):
-        return None  # an escape in a POSIX shell, a file name character on POSIX
-    # Windows drops trailing dots and spaces, so `.. ` climbs like `..` does.
-    if any(part != part.rstrip(" .") for part in _PATH_SEP_RE.split(value)):
-        return None
-    if os.name == "nt":
-        if shell != SHELL_POWERSHELL:
-            value = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", value)
-        if not os.path.splitdrive(value)[0]:
-            return None
-    elif not value.startswith("/"):
-        return None  # `C:/x` is a relative path here
     try:
         real, top = os.path.realpath(value, strict=True), os.path.realpath(boundary)
     except (OSError, ValueError):
         return None
     # Compared as the disk spells them: two folders may differ only in case.
     return real if real == top or real.startswith(top.rstrip(os.sep) + os.sep) else None
+
+
+def _plain_absolute(word: str, shell: str) -> str | None:
+    """The absolute path *word* spells when nothing in it could mean more, else None.
+
+    Not a ``..``, a character the shell or the tool could read as more than a
+    path, or a path given as a flag's value.
+    """
+    quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
+    value = word[1:-1] if quoted else word
+    if not _PLAIN_ABSOLUTE_RE.fullmatch(value):
+        return None
+    if not quoted and ("(" in value or ")" in value):
+        return None  # PowerShell runs what is inside
+    # Windows drops trailing dots and spaces, so `.. ` climbs like `..` does.
+    if any(part != part.rstrip(" .") for part in _PATH_SEP_RE.split(value)):
+        return None
+    if os.name == "nt":
+        return _windows_absolute(value, quoted, shell)
+    # Here `C:/x` is a relative path, and a backslash an escape or a letter.
+    return value if value.startswith("/") and "\\" not in value else None
+
+
+def _windows_absolute(value: str, quoted: bool, shell: str) -> str | None:
+    """*value* with its drive, or None when what it names depends on the shell.
+
+    ``/tmp`` is wherever Git Bash mounts it, and ``/c/x`` in PowerShell is a
+    folder named ``c``. An unquoted backslash is an escape in Bash.
+    """
+    if shell != SHELL_POWERSHELL:
+        if "\\" in value and not quoted:
+            return None
+        value = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", value)
+    return value if os.path.splitdrive(value)[0] else None
 
 
 def _relative_word(real: str, boundary: str) -> str:
