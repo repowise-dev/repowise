@@ -1078,9 +1078,21 @@ fn mix(ink: Ink, dye: Dye) {
 
 
 def test_into_preserves_a_direct_impl_and_does_not_conflate_borrows(asked: Asked) -> None:
-    found = asked("""pub struct Ink; pub struct Color; pub struct Paper;
+    found = asked("""pub struct Ink; pub struct Color;
 impl From<&Ink> for Color { fn from(_: &Ink) -> Self { Color } }
-impl Into<Paper> for Ink { fn into(self) -> Paper { Paper } }
-fn mix(ink: Ink) { let a: Paper = ink./*explicit*/into(); }
+impl Into<Color> for Ink { fn into(self) -> Color { Color } }
+fn mix(ink: Ink) { let a: Color = ink./*explicit*/into(); }
 """)
     assert found == {"explicit": "Ink::into@3"}
+
+
+def test_into_does_not_use_a_conversion_for_a_different_receiver_form(asked: Asked) -> None:
+    found = asked("""pub struct Ink; pub struct Color; pub struct Tint;
+impl From<&Ink> for Color { fn from(_: &Ink) -> Self { Color } }
+impl From<Ink> for Tint { fn from(_: Ink) -> Self { Tint } }
+fn mix(ink: Ink, borrowed: &Ink) {
+    let a: Color = ink./*owned*/into();
+    let b: Tint = borrowed./*borrowed*/into();
+}
+""")
+    assert found == {"owned": "outside", "borrowed": "outside"}
