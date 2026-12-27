@@ -71,3 +71,18 @@ and use `/`. Lines start at 1 and are where a function is declared.
 | `caller_aliases` | The same for callers, when the key files a constructor's calls under its class |
 
 `baseline.json` stores the bundle's SHA-256, so a new bundle needs a new baseline.
+
+### Go call comparison
+
+With Go 1.26+ installed, run `uv run python scripts/benchmark_go_calls.py`
+for a four-edge fixture or append a trusted Go package directory. The helper
+uses a pinned x/tools module and the active platform with workspaces disabled.
+It loads one package without tests. Its first build may download dependencies.
+
+`hits` and `missing` compare distinct local direct calls against go/types.
+`unmapped` keeps ambiguous or missing declaration lines out of the denominator.
+`extra` needs review because the graph can contain valid indirect calls or
+closure bodies outside this oracle. `direct_overlap` is the share of graph
+edges also found by the oracle. `skipped_calls` counts out-of-scope call
+expressions outside nested function literals. Compare timings on the same
+machine with allocation tracing enabled in both runs.
