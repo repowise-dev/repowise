@@ -59,6 +59,8 @@ class BodyReader(SyntaxReader):
         #: The sites of the body being read, None for an expression kept in the header.
         self.sites: list[tuple[int, int]] | None = None
         self._depth = 0
+        #: Where the names stand that have a site.
+        self.read: set[int] = set()
 
     def site(self, node: Any, args: int | None = None, how: str = "call") -> int | None:
         """The number of the site at the name *node*; its call where no query found it."""
@@ -66,13 +68,13 @@ class BodyReader(SyntaxReader):
             return None
         start, line = node.start_byte, int(node.start_point[0]) + 1
         if start not in self.ids.called and how != "name":
-            self.ids.called.add(start)
-            self.ids.calls.append(
-                CallSite(
-                    text(node), None, self.ids.around(line), line, args,
-                    start_byte=start, is_construction=how == "make",
-                )
+            made = CallSite(
+                text(node), None, self.ids.around(line), line, args,
+                start_byte=start, is_construction=how == "make",
             )  # fmt: skip
+            self.ids.called[start] = made
+            self.ids.calls.append(made)
+        self.read.add(start)
         self.sites.append((start, line))
         return len(self.sites) - 1
 

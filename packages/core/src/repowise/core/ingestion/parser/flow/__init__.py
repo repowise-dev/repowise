@@ -64,7 +64,7 @@ def flow_facts(
     if lower is None:
         return None, []
     make_room()
-    ids = SymbolIds(symbols, dropped, (call.start_byte for call in calls))
+    ids = SymbolIds(symbols, dropped, calls)
     try:
         return pack(lower(root, source, ids)), ids.calls
     except Exception as exc:

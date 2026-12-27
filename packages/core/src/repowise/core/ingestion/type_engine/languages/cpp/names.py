@@ -7,7 +7,7 @@ others. What a file does not include it does not see: *reach* says which files i
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
@@ -205,6 +205,10 @@ class Names:
             hits = self._from_space(GLOBAL, name, at, kinds, depth)
         if not hits and kinds is TYPES:
             hits = self._anywhere(self._spaced(name).get(scope[1], ()), name)
+        elif not hits and scope[1] != GLOBAL:
+            # A header may count on what is included before it.
+            held = [m for i in self._spaced(name).get(scope[1], ()) for m in self.index.own(i, name)]
+            hits = tuple(Hit(m, {}, 0) for m in held if m.decl.kind in FUNCTIONS & kinds)
         return Found(hits)
 
     @staticmethod
@@ -395,8 +399,14 @@ class Names:
             files = {h.member.place.path for h in hits}
             if len(files) > 1:
                 return None
-        for hit in hits:
-            return self.typed(hit, args, at)
+        # Each ``#if`` arm may name another one: only a build tells which.
+        found = {self.typed(hit, args, at) for hit in hits}
+        if len(found) == 1:
+            return found.pop()
+        plain = {bare(t) for t in found}
+        if len(plain) == 1 and (t := plain.pop()) is not None:
+            # By value here, by reference there: both take the same.
+            return ("r", ("k", t), "&")
         return None
 
     def typed(self, hit: Hit, args: Any, at: Place) -> Type:
@@ -672,12 +682,14 @@ class Names:
             for found, info, depth in chain.chain:
                 if hits and depth > level:
                     break
-                assert info is not None
+                if info is None:
+                    return _UNSEEN
                 held = self.index.own(info, name)
                 if not held:
                     continue
                 shape = self.shape(found)
-                assert shape is not None
+                if shape is None:
+                    return _UNSEEN
                 for member in held:
                     if member.decl.kind == "using":
                         hits += self._inherited(member, shape, name)
@@ -724,8 +736,13 @@ class Names:
         unknown = ((None,) * len(member.decl.params), None)
         return self.index.answer(("sig", member.id), compute, unknown)
 
-    def held(self, hit: Hit) -> Type:
-        """The type of a variable, a field or an enumerator."""
+    def held(self, hits: Sequence[Hit]) -> Type:
+        """The type of the variable, field or enumerator that *hits* declare, once in each
+        ``#if`` arm."""
+        found = {self._held(hit) for hit in hits}
+        return found.pop() if len(found) == 1 else None
+
+    def _held(self, hit: Hit) -> Type:
         member = hit.member
 
         def compute() -> Type:

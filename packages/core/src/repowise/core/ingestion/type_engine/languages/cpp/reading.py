@@ -17,7 +17,19 @@ from ...index import Index, MemberInfo
 from ...types import NULL, Type, erase
 from ...values import Hit
 from .choosing import Argument, Choice, Chooser, is_number
-from .names import FUNCTIONS, GLOBAL, TYPES, VALUES, Names, bare, deduced, is_const, lvalue, pointed
+from .names import (
+    FUNCTIONS,
+    GLOBAL,
+    TYPES,
+    VALUES,
+    Names,
+    bare,
+    deduced,
+    is_const,
+    is_loose,
+    lvalue,
+    pointed,
+)
 
 #: Runs a known declaration that the graph has no node for.
 _NO_SYMBOL = Answer(unknown="no_symbol", closed=True)
@@ -346,7 +358,7 @@ class CppReader:
                 ]
                 if len(fields) == len(names):
                     found = [self._names.members(t, m.name).hits for m in fields]
-                    held = [self._names.held(hits[0]) if hits else None for hits in found]
+                    held = [self._names.held(hits) for hits in found]
         for name, one in zip(names, held, strict=True):
             self._bind(name, lvalue(one))
 
@@ -421,7 +433,9 @@ class CppReader:
         if ref is not None and ref[0] == "n" and ref[3] is None and ref[2] is None and around is not None:
             hits = [h for h in self._names.members(around, ref[1]).hits if h.member.decl.kind == "field"]
             if hits:
-                self._construct(None, self._names.held(hits[0]), args, site, braces)
+                # The name is the field's, whatever makes its value.
+                self._note(site, _HELD)
+                self._arguments(args)
                 return None
         self._construct(ref, self._type(ref), args, site, braces)
         return None
@@ -479,7 +493,7 @@ class CppReader:
         first = hits[0]
         kind = first.member.decl.kind
         if kind in ("variable", "field", "enumerator"):
-            t = self._names.held(first)
+            t = self._names.held(hits)
             if kind == "enumerator":
                 return t
             if kind == "field" and is_const(pointed(self._this)):
@@ -531,10 +545,10 @@ class CppReader:
             return None
         hit = found.hits[0]
         if hit.member.decl.kind == "enumerator":
-            return self._names.held(hit)
+            return self._names.held((hit,))
         if hit.member.decl.kind != "field":
             return None
-        t = self._names.held(hit)
+        t = self._names.held((hit,))
         return lvalue(_within_const(t, hit.member) if is_const(on) else t)
 
     # -- Calls -----------------------------------------------------------------------
@@ -601,7 +615,7 @@ class CppReader:
         if not functions:
             if found.hits:
                 self._note(site, _HELD)
-                return self._call_value(self._names.held(found.hits[0]), args)
+                return self._call_value(self._names.held(found.hits), args)
             info = self._index.info(value)
             if info is not None and info.library:
                 return self._note(site, OUTSIDE)
@@ -701,6 +715,8 @@ class CppReader:
                 outside = scope is not None and scope[0] == "ns" and scope[1].partition("::")[0] == "std"
                 return self._note(site, OUTSIDE if outside else _UNKNOWN if scope is None or scope[0] != "ns" else _NOT_FOUND)
         functions = tuple(h for h in hits if h.member.decl.kind in FUNCTIONS)
+        if functions and any(h.member.decl.kind in ("variable", "field") for h in hits):
+            return self._note(site, _HELD)
         if functions:
             on = pointed(self._this) if _in_class(functions) else None
             return self._chosen(site, functions, args if self._counted(given) else None, ref, on)
@@ -710,11 +726,26 @@ class CppReader:
                 return self._call_macro(site, (hit.member,))
             if kind in ("variable", "field"):
                 self._note(site, _HELD)
-                return self._call_value(self._names.held(hit), args)
+                return self._call_value(self._names.held((hit,)), args)
         t = self._names.entity(ref, self._at)
         if t is None or t[0] == "ns":
             return self._note(site, _NOT_FOUND)
         return self._constructed(ref, t, args, given, site, False)
+
+    def _macro(self, ref: TRef, site: int | None) -> bool:
+        """Answer *site* where the *ref* that reads as something else is a macro."""
+        if ref is None or ref[0] != "n" or ref[3] is not None:
+            return False
+        macros = self._names.macros(ref[1], self._at.path)
+        if macros:
+            self._call_macro(site, macros)
+        return bool(macros)
+
+    def _unread(self, expr: Any) -> Type:
+        """A call in what the parser could not read: only a macro is one whatever is around."""
+        if not self._macro(expr[1], expr[2]):
+            self._note(expr[2], _UNKNOWN)
+        return None
 
     def _call_macro(self, site: int | None, macros: tuple[MemberInfo, ...]) -> Type:
         symbols = {m.decl.symbol_id for m in macros if m.decl.symbol_id}
@@ -763,18 +794,30 @@ class CppReader:
     ) -> Type:
         """Answer *site* with the constructor of *t* that takes *args*."""
         value = bare(t)
+        if value is None and self._macro(ref, site):
+            return None
         if value is None or value[0] != "c":
             self._note(site, _UNKNOWN if value is None or value[0] in ("v", "p") else OUTSIDE)
             return t
         info = self._index.info(value)
-        if info is None or info.library or info.kind == "enum":
+        if info is None or info.library:
             self._note(site, OUTSIDE)
             return t
+        itself = Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL
+        if info.kind == "enum" or is_loose(value):
+            # Which constructor runs depends on what the template is used with.
+            self._note(site, self._alias_of(ref) or itself)
+            return t
+        if value[2]:
+            # The class made for these arguments has its own constructor, which is no node.
+            self._note(site, _NO_SYMBOL)
+            return t
         found = self._names.members(value, ".ctor")
-        own = tuple(h for h in found.hits if not h.depth)
-        if not own:
-            # The compiler makes one: the class itself stands for it.
-            self._note(site, Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL)
+        own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
+        inherits = any(m.decl.kind == "using" for m in self._index.own(info, ".ctor"))
+        if not own or inherits or self._copied(value, own, args):
+            # The compiler makes it: the class itself stands for it.
+            self._note(site, itself)
             return t
         count = args if self._counted(given) else None
         if braces and count is not None:
@@ -791,6 +834,25 @@ class CppReader:
             # A copy, or a constructor the compiler makes.
             self._note(site, _NO_SYMBOL)
         return t
+
+    def _alias_of(self, ref: TRef) -> Answer | None:
+        """The alias that *ref* names, None where it names none."""
+        if ref is None or ref[0] != "n" or (ref[3] is None and self._find(ref[1])[0]):
+            return None
+        if ref[3] is None:
+            hits = self._names.lookup(ref[1], self._at, TYPES).hits
+        else:
+            hits = self._names.of_scope(self._names.entity(ref[3], self._at), ref[1], self._at, TYPES).hits
+        if len(hits) != 1 or hits[0].member.decl.kind != "alias" or hits[0].member.decl.symbol_id is None:
+            return None
+        return Answer((hits[0].member.decl.symbol_id,))
+
+    def _copied(self, t: Type, own: tuple[Hit, ...], args: list[Argument]) -> bool:
+        """Whether *args* is one *t*, and no constructor of *own* is written for that."""
+        if len(args) != 1 or bare(args[0].type) != t:
+            return False
+        firsts = [self._names.signature(h.member)[0][:1] for h in own]
+        return all(first and first[0] is not None and bare(first[0]) != t for first in firsts if first)
 
     def _listed(self, hits: tuple[Hit, ...]) -> list[Hit]:
         """The constructors that take a list of values as one."""
@@ -852,4 +914,5 @@ _FORMS: dict[str, Any] = {
     "call": CppReader._call,
     "make": CppReader._make,
     "new": CppReader._new,
+    "unread": CppReader._unread,
 }

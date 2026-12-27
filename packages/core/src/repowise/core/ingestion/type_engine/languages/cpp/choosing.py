@@ -205,7 +205,7 @@ class Chooser:
         elif how == "&&" and not (own and target[0] == "v"):
             if is_name and rank[0] == EXACT:
                 return None
-        elif how == "&" and rank[0] == EXACT and not (is_name and constant):
+        elif how == "&" and rank is not _OPEN and not (is_name and constant):
             # Another function may take it as it is.
             rank = (rank[0], rank[1], rank[2] + 1)
         return rank
@@ -461,8 +461,7 @@ class Chooser:
                 )
                 if same:
                     continue
-                sure = position < len(b.params) and b.params[position] is not None
-                sure = sure and not is_loose(b.params[position])
+                sure = position >= len(b.params) or not is_loose(b.params[position])
                 if mine is not _OPEN and mine[0] == EXACT and (sure or not mine[2]):
                     ahead = True
                     continue

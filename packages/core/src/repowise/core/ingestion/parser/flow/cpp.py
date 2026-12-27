@@ -105,7 +105,22 @@ class _File(BodyReader):
     def scope(self, space: str) -> _Scope:
         return self._namespaces.setdefault(space, _Scope(space))
 
+    def _missed(self) -> None:
+        """Keep the calls in what the parser could not read."""
+        missed = [
+            (start, call)
+            for start, call in self.ids.called.items()
+            if start not in self.read and call.receiver_name is None
+        ]
+        if missed:
+            root = tuple(
+                ("unread", ("n", call.target_name, None, None), i) for i, (_, call) in enumerate(missed)
+            )
+            self.scope(GLOBAL).members.append(Member("", "init", body=len(self._bodies)))
+            self._bodies.append(Body(("block", root), tuple((s, c.line) for s, c in missed)))
+
     def facts(self) -> FlowFacts:
+        self._missed()
         types = [
             t._replace(members=tuple(self._classes[i].members)) if i in self._classes else t
             for i, t in enumerate(self._types)
