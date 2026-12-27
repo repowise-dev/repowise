@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1215,3 +1217,122 @@ class TestAutoApproval:
         assert not rewrite_hook.auto_approvable("cd link && cat id_rsa", str(repo), str(repo))
         assert not rewrite_hook.auto_approvable("grep -r key link", str(repo), str(repo))
         assert rewrite_hook.auto_approvable("grep -r key src", str(repo), str(repo))
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """A folder link: a junction on Windows, which needs no privileges."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+class TestAbsolutePaths:
+    """An absolute path is inside only when it certainly names a place in the repo."""
+
+    @pytest.fixture
+    def root(self, repo) -> str:
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x", encoding="utf-8")
+        (repo / "my docs").mkdir()
+        return os.path.realpath(repo).replace(os.sep, "/")
+
+    @pytest.fixture
+    def outside(self, repo) -> str:
+        folder = repo.parent / (repo.name + "-other")
+        folder.mkdir()
+        (folder / "secret.txt").write_text("x", encoding="utf-8")
+        return os.path.realpath(folder).replace(os.sep, "/")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -rn needle {root}/src",
+            "grep -rn needle '{root}/my docs'",
+            "cd {root} && git log",
+            'cd "{root}/src" && grep -rn x a.py',
+            "git log -- {root}/src/a.py | head -5",
+        ],
+    )
+    def test_a_path_in_the_repo_needs_no_prompt(self, repo, root, command) -> None:
+        result = decide(command.format(root=root), str(repo), permission_mode="auto")
+        assert result is not None and result.permission == "allow"
+        assert root in result.command
+
+    @pytest.mark.parametrize("mode", ["default", "auto"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -rn x {outside}",
+            "grep -rn x {root}/src {outside}/secret.txt",
+            "grep -rn x {root}/../{other}",
+            "grep -rn x '{root}/.. /{other}'",
+            "grep -rn x {root}/src/../../{other}",
+            "grep -rn x {root}-other",
+            "grep -rn x {root}/{{src,../{other}}}",
+            "grep -rn x {root}/*",
+            "grep -rn x {root}/missing",
+            'grep -rn x {root}/"../{other}"',
+            "grep -f{root}/src/a.py x",
+            "cd {outside} && ls",
+            "cd {root} && cat {outside}/secret.txt && git log",
+            "cd {root}/src && ls ../../{other}",
+            "ls //{root}",
+            "ls /",
+            "ls ~",
+        ],
+    )
+    def test_anything_else_keeps_its_question(self, repo, root, outside, command, mode) -> None:
+        line = command.format(root=root, outside=outside, other=os.path.basename(outside))
+        result = decide(line, str(repo), permission_mode=mode)
+        if mode == "auto":
+            assert result is None
+        else:
+            assert result is None or result.permission == "ask"
+
+    def test_a_link_out_of_the_repo_is_outside(self, repo, root, outside) -> None:
+        _link_folder(repo / "link", Path(outside))
+        for command in (
+            f"grep -rn x {root}/link",
+            f"cat {root}/link/secret.txt && git log",
+            f"cd {root}/link && ls",
+        ):
+            assert decide(command, str(repo)).permission == "ask"
+
+    def test_a_link_into_the_repo_is_inside(self, repo, root) -> None:
+        link = repo.parent / (repo.name + "-link")
+        _link_folder(link, repo / "src")
+        assert decide(f"grep -rn x {link.as_posix()}", str(repo)).permission == "allow"
+
+    def test_a_tool_run_by_its_path_is_not_the_vetted_tool(self, repo, root) -> None:
+        (repo / "git").write_text("x", encoding="utf-8")
+        assert decide(f"{root}/git status", str(repo)).permission == "ask"
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path spellings")
+    def test_windows_spellings(self, repo, root) -> None:
+        drive, rest = root[0], root[2:]
+        native = root.replace("/", "\\")
+        for path in (f"/{drive.lower()}{rest}", root.swapcase(), f'"{native}"'):
+            assert decide(f"grep -rn x {path}", str(repo)).permission == "allow"
+        # An unquoted backslash is an escape, and a path with no drive is
+        # wherever Git Bash mounts it.
+        for path in (native, rest):
+            assert decide(f"grep -rn x {path}", str(repo)).permission == "ask"
+        # PowerShell reads backslashes as they are, and `/d/x` as a folder `d`.
+        shell = SHELL_POWERSHELL
+        assert decide(f"git log -- {native}", str(repo), shell).permission == "allow"
+        assert decide(f"git log -- /{drive}{rest}", str(repo), shell).permission == "ask"
+
+
+@pytest.mark.parametrize("command", ["grep -rn \u00e9 src", "git log --grep=\u4e2d\u6587"])
+def test_a_non_ascii_command_is_rewritten_as_written(monkeypatch, repo, command) -> None:
+    raw = json.dumps(_payload(command, str(repo)), ensure_ascii=False).encode()
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["repowise-rewrite"])
+    with pytest.raises(SystemExit):
+        rewrite_hook.main()
+    updated = json.loads(stdout.getvalue())["hookSpecificOutput"]["updatedInput"]
+    assert updated["command"] == f"repowise distill --source hook-bash {command}"

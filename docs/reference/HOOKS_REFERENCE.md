@@ -76,7 +76,8 @@ write files. They are still rewritten, and the agent asks first. Codex and Curso
 cannot show that prompt, so there only commands that run without one are rewritten. A read-only
 command asks too when it does any of these:
 
-- names a path outside the repo
+- names a path outside the repo. An absolute path counts as inside when it is an
+  existing file or folder there after links are resolved
 - runs through an environment prefix, a path or a wrapper (`FOO=1 git log`, `npx tsc`)
 - redirects to a file
 - carries a flag that writes or runs a program (`git diff --ext-diff`, `rg --pre`,
@@ -90,7 +91,7 @@ These are never rewritten:
 - PowerShell-native constructs (cmdlets, `& "path"`, backtick continuations)
   and PowerShell aliases such as `ls`, `cat` and `find`
 - commands in repos with no `.repowise/` in the folder or above it
-- on Windows, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
+- in PowerShell, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
 - any shape the hook does not recognize
 
 On macOS and Linux a chain (`&&`, `||`, `;`) or pipeline is rewritten as one

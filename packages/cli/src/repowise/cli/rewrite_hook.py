@@ -650,12 +650,18 @@ _TSC_WRITE_FLAGS = frozenset(
 _OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
 _PATH_SEP_RE = re.compile(r"[\\/]")
 
+# An absolute path the shell hands to the tool as it is spelled: no glob, brace,
+# escape or list character, and no quote except one pair around the whole word.
+_PLAIN_ABSOLUTE_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?![\\/])[\w .+@()\\/-]*")
+_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
 
 def auto_approvable(
     command: str,
     cwd: str = "",
     repo_root: str = "",
     allowed: Callable[[list[str]], bool] | None = None,
+    shell: str = SHELL_POSIX,
 ) -> bool:
     """Whether a rewrite of *command* may carry ``allow``.
 
@@ -672,7 +678,9 @@ def auto_approvable(
     Given *cwd*, every relative path is also resolved, following symlinks and
     any ``cd`` earlier in the chain, and must land inside *repo_root* (or
     *cwd*, for a worktree that borrows another checkout's index): a committed
-    symlink to ``~`` is a path outside the repo too.
+    symlink to ``~`` is a path outside the repo too. An absolute path that
+    certainly names an existing file or folder in there (:func:`_real_path_inside`)
+    is judged as the relative path it stands for; every other one is outside.
 
     *allowed*, when given, says whether the user's own allow rules cover one
     segment as written. Such a segment passes without the read-only checks,
@@ -689,10 +697,11 @@ def auto_approvable(
     boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
     base = cwd
     for words, piped in segments:
-        if not _segment_passes(words, piped, base, boundary, allowed):
+        inside = [_real_path_inside(word, boundary, shell) for word in words]
+        if not _segment_passes(words, piped, base, boundary, allowed, inside):
             return False
         if base and words and words[0] == "cd":
-            base = os.path.join(base, words[1].strip("\"'"))
+            base = inside[1] or os.path.join(base, words[1].strip("\"'"))
     return True
 
 
@@ -702,10 +711,19 @@ def _segment_passes(
     base: str,
     boundary: str,
     allowed: Callable[[list[str]], bool] | None,
+    inside: list[str | None],
 ) -> bool:
-    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here."""
+    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here.
+
+    *inside* holds, per word, the real path of one that names a place in *boundary*.
+    """
     if allowed is not None and words and words[0] != "cd" and allowed(words):
         return True
+    # The tool itself stays as written: one run by path is not the vetted tool.
+    words = words[:1] + [
+        word if real is None else _relative_word(real, boundary)
+        for word, real in zip(words[1:], inside[1:], strict=True)
+    ]
     if not _segment_approvable(words, piped):
         return False
     return not base or all(_resolves_within(word, base, boundary) for word in words[1:])
@@ -823,6 +841,44 @@ def _reaches_outside_repo(word: str) -> bool:
     if not value:
         return False
     return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
+
+
+def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
+    """The real path of *word* when it is an absolute path inside *boundary*, else None.
+
+    None for anything not certain, which leaves the word outside: a path that
+    does not exist, a ``..``, a character the shell or the tool could read as
+    more than a path, a path given as a flag's value. On Windows also a path
+    with no drive (``/tmp`` is wherever Git Bash mounts it), and ``/c/x`` in
+    PowerShell, where it is a folder named ``c``.
+    """
+    if not boundary:
+        return None
+    quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
+    value = word[1:-1] if quoted else word
+    if not _PLAIN_ABSOLUTE_RE.fullmatch(value):
+        return None
+    if "\\" in value and (os.name != "nt" or not (quoted or shell == SHELL_POWERSHELL)):
+        return None  # an escape in a POSIX shell, a file name character on POSIX
+    # Windows drops trailing dots and spaces, so `.. ` climbs like `..` does.
+    if any(part != part.rstrip(" .") for part in _PATH_SEP_RE.split(value)):
+        return None
+    if os.name == "nt":
+        if shell != SHELL_POWERSHELL:
+            value = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", value)
+        if not os.path.splitdrive(value)[0]:
+            return None
+    try:
+        real = os.path.realpath(value, strict=True)
+    except (OSError, ValueError):
+        return None
+    return real if _is_within(real, boundary) else None
+
+
+def _relative_word(real: str, boundary: str) -> str:
+    """*real* as the relative argument it stands for, quoted when it needs to be."""
+    relative = "./" + os.path.relpath(real, os.path.realpath(boundary)).replace(os.sep, "/")
+    return f'"{relative}"' if " " in relative else relative
 
 
 def _resolves_within(word: str, base: str, boundary: str) -> bool:
@@ -989,7 +1045,7 @@ def _repo_posture(repo_root: str, family: str, touched: tuple[str, ...]) -> tupl
     return None, "ask" in (permission, families.get(family))
 
 
-def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
+def _unruled_permission(command: str, cwd: str, repo_root: str, shell: str) -> str:
     """The posture for a command no user rule covers.
 
     ``allow`` when every segment is read-only by construction
@@ -1002,13 +1058,13 @@ def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     allow rule covers it or it is read-only. In a mode that never prompts,
     :func:`_ask_under_mode` turns that ``ask`` into what the mode allows.
     """
-    if auto_approvable(command, cwd, repo_root):
+    if auto_approvable(command, cwd, repo_root, shell=shell):
         return "allow"
     # Only a command that needs it pays for reading the rules a second time.
     from repowise.cli.claude_rules import allowed_segment_matcher
 
     allowed = allowed_segment_matcher(cwd, repo_root)
-    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed):
+    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed, shell):
         return "allow"
     return "ask"
 
@@ -1276,7 +1332,9 @@ def _decide(
     rule = user_rule_for(command, cwd, repo_root)
     if rule in ("deny", "ask"):
         return None, BAIL_USER_RULE, repo_root
-    permission = "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root)
+    permission = (
+        "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root, shell)
+    )
     if repo_asks:
         permission = "ask"
     if permission == "ask":
@@ -1343,6 +1401,12 @@ def _select_adapter(argv: list[str]):
 def main() -> None:
     try:
         adapter = _select_adapter(sys.argv[1:])
+        # The payload is UTF-8. Windows decodes a pipe with its code page, which
+        # turns `é` into two other letters, and the rewrite would run those.
+        # Strict, so a payload that is not UTF-8 leaves the command alone.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict")
         request = adapter.parse_hook_payload(sys.stdin.read())
         if request is not None:
             source = adapter.savings_source
