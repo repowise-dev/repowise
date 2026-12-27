@@ -231,3 +231,19 @@ enum Choice { case picked(Int) }
 struct Third { static func picked(_ a: Int) -> Third { Third() } }
 func run(x: Unknown) { x.apply(.«only»bold(1)); x.apply(.«two»both()); x.apply(.«a_case»picked(1)) }
 """) == {"only": "Style.bold", "two": "?receiver", "a_case": "?receiver"}
+
+
+# -- Limits ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["let g{0} = g{1}.f(g{2})\n", "protocol P{0}: P{1} {{}}\nextension P{0} {{ func q{0}() {{ q{1}() }} }}\n"],
+    ids=["values", "protocols"],
+)
+def test_a_long_chain_is_not_followed_to_its_end_for_every_link(one, line: str) -> None:
+    text = "struct A { func f(_ x: A) -> A { self } }\n"
+    text += "".join(line.format(i, i + 1, i + 2) for i in range(1500))
+    started = time.process_time()
+    one(text)
+    assert time.process_time() - started < 8

@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 _NOTHING = Ancestors((), False)
 #: How often one associated type may lead to another.
 _MAX_STEPS = 12
+#: How many types above one are looked at, and how many values are read to know one. No
+#: written code comes near either: behind them nothing is known.
+_MAX_ABOVE = 100
+_MAX_VALUES = 32
 
 
 def is_part(t: Type) -> bool:
@@ -44,6 +48,7 @@ class Program:
         self.names = names
         self._reader = reader
         self._steps = 0
+        self._values = 0
         #: Per pair of types without arguments, whether the first never goes as the second.
         self.plain_misfits: dict[tuple[Type, Type], bool] = {}
 
@@ -386,6 +391,8 @@ class Program:
                 continue
             if t[1] in seen:
                 continue
+            if len(seen) == _MAX_ABOVE:
+                return Ancestors(tuple(chain), True, True, 0)
             seen.add(t[1])
             info = self.index.info(t)
             if info is None:
@@ -414,6 +421,8 @@ class Program:
         extensions = self._of_outside(t[1])
         above = [(base, depth + 1) for e in extensions for base in self.index.bases(e)]
         protocols += [a for a in above if self._is_protocol(a[0])]
+        if t[1] in ABOVE:
+            level.append((("x", ABOVE[t[1]], ()), depth + 1))
         return [Ancestor(t, None, depth), *(Ancestor(t, e, depth) for e in extensions)]
 
     def _climb(
@@ -421,8 +430,6 @@ class Program:
     ) -> bool:
         """Adds what *parts* derive from to *level* and *protocols*. Whether one of them
         has a raw type nobody knows."""
-        if t[1] in ABOVE:
-            level.append((("x", ABOVE[t[1]], ()), depth + 1))
         unseen = False
         for t, info, _ in parts:
             assert info is not None
@@ -604,9 +611,17 @@ class Program:
         written."""
         if member.decl.ret is not None or member.decl.value is None:
             return self.index.signature(member).ret
-        return self.index.answer(
-            ("sw value", member.id), lambda: self._reader(member).inferred(), None
-        )
+
+        def compute() -> Type:
+            if self._values == _MAX_VALUES:
+                return None
+            self._values += 1
+            try:
+                return self._reader(member).inferred()
+            finally:
+                self._values -= 1
+
+        return self.index.answer(("sw value", member.id), compute, None)
 
     def keeps(self, info: TypeInfo, t: Type, relations: Relations) -> bool:
         """Whether *t* is what the ``where`` clause of the extension *info* asks for."""
