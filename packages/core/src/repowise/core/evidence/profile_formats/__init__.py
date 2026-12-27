@@ -64,6 +64,7 @@ from . import (
     pytest_benchmark,
     sentry,
     speedscope,
+    stackprof,
     vitest_bench,
 )
 from .error_run import ErrorRun
@@ -128,6 +129,7 @@ class ProfileFormat:
 #: Format name -> format, in the order formats are sniffed and listed.
 profile_formats: SeamRegistry[ProfileFormat] = SeamRegistry("profile-format")
 profile_formats.register("speedscope", ProfileFormat(speedscope.sniff, speedscope.read))
+profile_formats.register("stackprof", ProfileFormat(stackprof.sniff, stackprof.read))
 profile_formats.register("pprof", ProfileFormat(pprof.sniff, pprof.read))
 profile_formats.register("cpuprofile", ProfileFormat(cpuprofile.sniff, cpuprofile.read))
 profile_formats.register(
