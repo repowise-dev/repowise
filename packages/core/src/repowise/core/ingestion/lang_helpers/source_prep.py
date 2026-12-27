@@ -764,7 +764,7 @@ _SWIFT_UNREAD_RE = re.compile(
     rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
     rb"|@_?lifetime(?P<lifetime>\([^()]*\))"
     # The parameters of the function type would be the arguments of the attribute.
-    rb"|(?<=\bfunc )[ \t]*(?P<range>\.\.[.<])(?=[ \t]*[(<])"
+    rb"|func(?<=\bfunc)[ \t]+(?P<range>\.\.[.<])(?=[ \t]*[(<])"
     rb"|(?P<attribute>@[A-Z]\w*(?=\s+(?:@escaping\s+)?\((?:[^()]|\([^()]*\))*\)\s*(?:async|throws|->)))"
 )
 _SWIFT_UNREAD_WORDS = (

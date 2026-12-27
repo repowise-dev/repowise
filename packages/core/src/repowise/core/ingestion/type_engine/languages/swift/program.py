@@ -231,8 +231,8 @@ class Program:
     def _held_by(self, held: Iterable[TypeInfo], name: str) -> TypeInfo | None:
         self.index.log.ask(("type", name))
         for around in held:
-            found = _nested_in(around, name, 4)
-            if found is not None:
+            # Of the hundreds of extensions a type may have, few hold a type.
+            if around.nested and (found := _nested_in(around, name, 4)) is not None:
                 return found
         return None
 
@@ -251,8 +251,7 @@ class Program:
                 continue
             if above.kind == "protocol" and any(p is not None and p[2] == name for p in above.params):
                 return self.associated(t, name)
-            held = _nested_in(above, name, 4)
-            if held is not None:
+            if above.nested and (held := _nested_in(above, name, 4)) is not None:
                 return self.expanded(held, targs, at)
         return None
 
