@@ -167,13 +167,19 @@ def costs_command(
                         "input_tokens": 0,
                         "output_tokens": 0,
                         "cost_usd": 0.0,
+                        "unpriced_calls": 0,
                     },
                 )
                 m["calls"] += row.get("calls", 0)
                 m["input_tokens"] += row.get("input_tokens", 0)
                 m["output_tokens"] += row.get("output_tokens", 0)
                 m["cost_usd"] += row.get("cost_usd", 0.0)
+                m["unpriced_calls"] += row.get("unpriced_calls", 0)
         rows = sorted(merged.values(), key=lambda r: r["cost_usd"], reverse=True)
+
+    total_calls = sum(r["calls"] for r in rows)
+    total_cost = sum(r["cost_usd"] for r in rows)
+    total_unpriced = sum(r.get("unpriced_calls", 0) for r in rows)
 
     if fmt == "json":
         emit_json(
@@ -183,10 +189,12 @@ def costs_command(
                 "repos": [str(p) for p in valid_paths],
                 "rows": rows,
                 "totals": {
-                    "calls": sum(r["calls"] for r in rows),
+                    "calls": total_calls,
                     "input_tokens": sum(r["input_tokens"] for r in rows),
                     "output_tokens": sum(r["output_tokens"] for r in rows),
-                    "cost_usd": sum(r["cost_usd"] for r in rows),
+                    "cost_usd": total_cost,
+                    "unpriced_calls": total_unpriced,
+                    "cost_partial": total_unpriced > 0,
                 },
             }
         )
@@ -200,6 +208,13 @@ def costs_command(
         console.print(f"[yellow]{msg}[/yellow]")
         return
 
+    if total_unpriced == 0:
+        footer_cost = f"[bold green]${total_cost:.4f}[/bold green]"
+    elif total_unpriced >= total_calls:
+        footer_cost = "[bold yellow]price unknown[/bold yellow]"
+    else:
+        footer_cost = f"[bold green]${total_cost:.4f}[/bold green] [dim](partial)[/dim]"
+
     # Build table
     group_label = group_by.capitalize()
     table = Table(
@@ -208,7 +223,7 @@ def costs_command(
         show_footer=True,
     )
     table.add_column(group_label, style="cyan", footer="[bold]TOTAL[/bold]")
-    table.add_column("Calls", justify="right", footer=str(sum(r["calls"] for r in rows)))
+    table.add_column("Calls", justify="right", footer=str(total_calls))
     table.add_column(
         "Input Tokens",
         justify="right",
@@ -222,16 +237,25 @@ def costs_command(
     table.add_column(
         "Cost USD",
         justify="right",
-        footer=f"[bold green]${sum(r['cost_usd'] for r in rows):.4f}[/bold green]",
+        footer=footer_cost,
     )
 
     for row in rows:
+        unpriced = row.get("unpriced_calls", 0)
+        if unpriced == 0:
+            cost_cell = f"[green]${row['cost_usd']:.4f}[/green]"
+        elif unpriced >= row["calls"]:
+            cost_cell = "[yellow]price unknown[/yellow]"
+        else:
+            cost_cell = (
+                f"[green]${row['cost_usd']:.4f}[/green] [dim](partial, price unknown)[/dim]"
+            )
         table.add_row(
             str(row["group"] or "—"),
             str(row["calls"]),
             f"{row['input_tokens']:,}",
             f"{row['output_tokens']:,}",
-            f"[green]${row['cost_usd']:.4f}[/green]",
+            cost_cell,
         )
 
     console.print()

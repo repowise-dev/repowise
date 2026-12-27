@@ -314,6 +314,7 @@ class CostTracker:
         self._repo_id = repo_id
         self._session_cost: float = 0.0
         self._session_tokens: int = 0
+        self._unpriced_calls: int = 0
         self._buffered = buffered
         # Pending rows when buffered; flushed in one transaction by ``flush``.
         self._pending: list[dict[str, Any]] = []
@@ -336,6 +337,16 @@ class CostTracker:
     def session_tokens(self) -> int:
         """Cumulative tokens (input + output) for this tracker instance."""
         return self._session_tokens
+
+    @property
+    def unpriced_calls(self) -> int:
+        """Number of calls recorded in this session whose model had no known price."""
+        return self._unpriced_calls
+
+    @property
+    def has_unknown_pricing(self) -> bool:
+        """True when at least one recorded call had no known model price."""
+        return self._unpriced_calls > 0
 
     @property
     def operation(self) -> str:
@@ -395,8 +406,17 @@ class CostTracker:
         float
             Cost in USD for this call.
         """
-        pricing = _get_pricing(model)
-        cost = (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
+        pricing = resolve_model_pricing(model)
+        if pricing is None:
+            if model not in _warned_models:
+                log.warning("cost_tracker.unknown_model", model=model)
+                _warned_models.add(model)
+            cost = 0.0
+            pricing_known = False
+            self._unpriced_calls += 1
+        else:
+            cost = (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
+            pricing_known = True
 
         self._session_cost += cost
         self._session_tokens += input_tokens + output_tokens
@@ -407,6 +427,7 @@ class CostTracker:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_usd=cost,
+            pricing_known=pricing_known,
             operation=operation,
             file_path=file_path,
         )
@@ -418,6 +439,7 @@ class CostTracker:
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "cost_usd": cost,
+                "pricing_known": pricing_known,
                 "file_path": file_path,
             }
             if self._buffered:
@@ -466,6 +488,7 @@ class CostTracker:
                             input_tokens=r["input_tokens"],
                             output_tokens=r["output_tokens"],
                             cost_usd=r["cost_usd"],
+                            pricing_known=r.get("pricing_known", True),
                             file_path=r["file_path"],
                         )
                         for r in rows
@@ -529,6 +552,9 @@ class CostTracker:
                         sa.func.sum(LlmCost.input_tokens).label("input_tokens"),
                         sa.func.sum(LlmCost.output_tokens).label("output_tokens"),
                         sa.func.sum(LlmCost.cost_usd).label("cost_usd"),
+                        sa.func.sum(
+                            sa.case((LlmCost.pricing_known.is_(False), 1), else_=0)
+                        ).label("unpriced_calls"),
                     )
                     .where(LlmCost.repository_id == self._repo_id)
                     .group_by(group_col)
@@ -548,6 +574,7 @@ class CostTracker:
                     "input_tokens": row.input_tokens or 0,
                     "output_tokens": row.output_tokens or 0,
                     "cost_usd": row.cost_usd or 0.0,
+                    "unpriced_calls": int(row.unpriced_calls or 0),
                 }
                 for row in rows
             ]

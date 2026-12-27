@@ -677,13 +677,27 @@ def _print_unpriced_plan(cost_plans: Any, decisions: Any, repo_path: Path) -> No
     )
 
 
+def _format_cost_summary(outcome: Any) -> str:
+    """Format the final Cost line, surfacing unknown or partial pricing."""
+    tokens = outcome.tokens
+    cost_usd = outcome.cost_usd
+    if getattr(outcome, "has_unknown_pricing", False):
+        if cost_usd == 0.0:
+            return f"Cost: [bold]price unknown[/bold] ({tokens:,} tokens)."
+        return (
+            f"Cost: [bold]${cost_usd:.3f}[/bold] "
+            f"(partial, price unknown for some calls; {tokens:,} tokens)."
+        )
+    return f"Cost: [bold]${cost_usd:.3f}[/bold] ({tokens:,} tokens)."
+
+
 def _report_outcome(outcome: Any, elapsed: float) -> None:
     """Report the pages, or only the cost on a decisions-only run."""
     if outcome.plan.generate_ids:
         _report_pages(outcome, elapsed)
     else:
         # The lane lines already said what the decisions-only run found.
-        console.print(f"Cost: [bold]${outcome.cost_usd:.3f}[/bold] ({outcome.tokens:,} tokens).")
+        console.print(_format_cost_summary(outcome))
 
 
 def _report_pages(outcome: Any, elapsed: float) -> None:
@@ -714,7 +728,7 @@ def _report_pages(outcome: Any, elapsed: float) -> None:
 
         for reason in _stub_fallback_summary(outcome.generated_pages)[1][:3]:
             console.print(f"  [dim]· {escape(reason[:200])}[/dim]")
-    console.print(f"Cost: [bold]${outcome.cost_usd:.3f}[/bold] ({outcome.tokens:,} tokens).")
+    console.print(_format_cost_summary(outcome))
 
     if outcome.remaining_template_pages:
         console.print(

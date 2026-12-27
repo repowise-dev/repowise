@@ -1952,6 +1952,7 @@ class LlmCost(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    pricing_known: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
 
