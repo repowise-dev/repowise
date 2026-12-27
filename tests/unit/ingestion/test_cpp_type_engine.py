@@ -1,0 +1,404 @@
+"""C++ calls answered from types: each case writes the calls it asks about as
+``/*n*/name(...)`` and says which declaration each one runs."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.call_resolver import CallResolver
+
+_MARK = re.compile(r"/\*(\w+)\*/")
+
+Files = dict[str, str]
+Asked = Callable[[Files | str], dict[str, str]]
+
+
+@pytest.fixture
+def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Asked:
+    """The line of what each marked call runs, with the file in front where it is not
+    main.cpp. Read from a whole build, which knows the includes."""
+    made: list[CallResolver] = []
+    init = CallResolver.__init__
+
+    def keep(self: CallResolver, *args: object, **named: object) -> None:
+        init(self, *args, **named)  # type: ignore[arg-type]
+        made.append(self)
+
+    monkeypatch.setattr(CallResolver, "__init__", keep)
+
+    def ask(files: Files | str) -> dict[str, str]:
+        files = {"main.cpp": files} if isinstance(files, str) else files
+        for path, text in files.items():
+            target = tmp_path / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", newline="\n")
+        builder, parser, places = GraphBuilder(tmp_path), ASTParser(), {}
+        for info in FileTraverser(tmp_path).traverse():
+            parsed = parser.parse_file(info, Path(info.abs_path).read_bytes())
+            in_front = "" if info.path == "main.cpp" else f"{info.path}:"
+            places |= {s.id: f"{in_front}{s.start_line}" for s in parsed.symbols}
+            builder.add_file(parsed)
+        builder.build()
+        engine = made[-1]._cpp_engine()
+        found: dict[str, str] = {}
+        for path, text in files.items():
+            for mark in _MARK.finditer(text):
+                answer = engine.answers(path)[len(text[: mark.end()].encode())]
+                unknown = f"?{answer.unknown}" if answer.unknown else "outside"
+                found[mark[1]] = " ".join(places[s] for s in answer.symbols) or unknown
+        return found
+
+    return ask
+
+
+def test_a_member_is_answered_with_its_body_outside_the_class(asked: Asked) -> None:
+    found = asked({
+        "job.h": """#pragma once
+class Job {
+ public:
+  Job(int size);
+  Job& on();
+  int run() const;
+  int run(int times);
+};
+""",
+        "job.cpp": """#include "job.h"
+Job::Job(int size) {}
+Job& Job::on() { return *this; }
+int Job::run() const { return 1; }
+int Job::run(int times) { return times; }
+""",
+        "main.cpp": """#include "job.h"
+int main() {
+  Job job(3);
+  Job* p = new /*made*/Job(4);
+  return job./*on*/on()./*run*/run(2) + p->/*none*/run();
+}
+""",
+    })  # fmt: skip
+    assert found == {"made": "job.cpp:2", "on": "job.cpp:3", "run": "job.cpp:5", "none": "job.cpp:4"}
+
+
+def test_types_go_through_auto_aliases_fields_and_results(asked: Asked) -> None:
+    found = asked("""struct Leaf { int go(); };
+struct Decoy { int go(); };
+struct Node { Leaf leaf; Leaf* far; Leaf& near(); };
+using Tree = Node;
+typedef Tree* Handle;
+Handle grow();
+void f(const Tree& given) {
+  auto at = grow();
+  at->leaf./*field*/go();
+  at->/*near*/near()./*result*/go();
+  given.far->/*far*/go();
+  auto& bound = (*at).leaf;
+  bound./*bound*/go();
+  Leaf many[3];
+  for (auto& one : many) one./*loop*/go();
+}
+""")
+    assert found == {"field": "1", "near": "3", "result": "1", "far": "1", "bound": "1", "loop": "1"}
+
+
+def test_an_overload_is_chosen_by_the_arguments(asked: Asked) -> None:
+    found = asked("""struct A {};
+struct B : A {};
+struct Text { Text(const char* s); };
+void put(int n);
+void put(double n);
+void put(const A& a);
+void put(A&& a);
+void put(const char* s);
+template <class T> void put(T* p);
+void take(Text t);
+void take(int a, int b = 2);
+void f(int n, float x, B b, A* p) {
+  /*n*/put(n); /*x*/put(x); /*c*/put('c');
+  /*lvalue*/put(b); /*moved*/put(A());
+  /*text*/put("s"); /*pointer*/put(p);
+  /*converted*/take("s"); /*filled*/take(1);
+}
+""")
+    assert found == {
+        "n": "4", "x": "5", "c": "4", "lvalue": "6", "moved": "7",
+        "text": "8", "pointer": "9", "converted": "10", "filled": "11",
+    }  # fmt: skip
+
+
+def test_an_argument_nobody_knows_decides_nothing(asked: Asked) -> None:
+    found = asked("""void put(int n);
+void put(double n);
+void one(int n);
+void f() {
+  /*open*/put(unknown());
+  /*only*/one(unknown());
+}
+""")
+    assert found == {"open": "?overload", "only": "3"}
+
+
+def test_a_constructor_is_chosen_by_the_arguments(asked: Asked) -> None:
+    found = asked("""struct Size { int w; };
+struct Box {
+  Box();
+  Box(int side);
+  Box(const Size& size);
+  explicit Box(const char* name) : /*other*/Box(1) {}
+};
+struct Crate : Box {
+  Crate(Size s) : /*base*/Box(s) {}
+};
+void f(Size s) {
+  /*none*/Box();
+  /*side*/Box(2);
+  /*size*/Box(s);
+  /*name*/Box{"n"};
+}
+""")
+    assert found == {"other": "4", "base": "5", "none": "3", "side": "4", "size": "5", "name": "6"}
+
+
+def test_a_name_of_the_class_or_its_base_comes_before_a_free_one(asked: Asked) -> None:
+    found = asked("""int size();
+int only();
+struct Base { int size(); int base(); };
+struct Mid : Base {};
+struct Top : Mid {
+  int own();
+  int all() { return /*own*/own() + /*inherited*/size() + this->/*this*/base() + /*free*/only() + ::/*root*/size(); }
+  int written() { return Base::/*named*/size(); }
+};
+""")
+    assert found == {"own": "6", "inherited": "3", "this": "3", "free": "2", "root": "1", "named": "3"}
+
+
+def test_a_base_that_a_macro_writes_leaves_a_missing_name_open(asked: Asked) -> None:
+    found = asked("""int size();
+struct Top : UNKNOWN_BASE {
+  int own();
+  int all() { return /*own*/own(); }
+  int other(Top t) { return t./*missing*/size(); }
+};
+""")
+    assert found == {"own": "3", "missing": "?receiver"}
+
+
+def test_a_namespace_is_searched_inside_out_and_by_the_arguments(asked: Asked) -> None:
+    found = asked({
+        "log.h": "#pragma once\nvoid log(int n);\n",
+        "a.h": "#pragma once\nnamespace a {\nstruct Item {};\nvoid log(int n);\nvoid show(Item i);\n}\n",
+        "c.h": "#pragma once\nnamespace c { void log(int n); }\n",
+        "main.cpp": """#include "log.h"
+#include "a.h"
+#include "c.h"
+namespace a::b {
+void f() { /*around*/log(1); ::/*root*/log(1); }
+void deep();
+}
+namespace short_name = a::b;
+void f(a::Item i) {
+  /*argument*/show(i);
+  c::/*written*/log(1);
+  short_name::/*alias*/deep();
+  using a::log;
+  /*brought*/log(2);
+}
+""",
+    })  # fmt: skip
+    assert found == {
+        "around": "a.h:4", "root": "log.h:2", "argument": "a.h:5",
+        "written": "c.h:2", "alias": "6", "brought": "a.h:4",
+    }  # fmt: skip
+
+
+def test_two_files_may_each_have_a_hidden_function(asked: Asked) -> None:
+    found = asked({
+        "other.cpp": "namespace { int help() { return 2; } }\nint o() { return /*other*/help(); }\n",
+        "main.cpp": "namespace { int help() { return 1; } }\nint m() { return /*mine*/help(); }\n",
+    })  # fmt: skip
+    assert found == {"other": "other.cpp:1", "mine": "1"}
+
+
+def test_a_class_of_the_same_name_is_the_one_the_includes_lead_to(asked: Asked) -> None:
+    found = asked({
+        "one/writer.h": "#pragma once\nstruct Writer { void put(); };\n",
+        "two/writer.h": "#pragma once\nstruct Writer { void put(); };\n",
+        "main.cpp": '#include "two/writer.h"\nvoid f(Writer w) { w./*put*/put(); }\n',
+    })  # fmt: skip
+    assert found == {"put": "two/writer.h:2"}
+
+
+def test_a_template_fills_in_what_its_arguments_say(asked: Asked) -> None:
+    found = asked("""struct Leaf { void go(); };
+template <class T> struct List {
+  using value_type = T;
+  T& front();
+  T* data;
+  T* operator->();
+};
+template <class T> struct Sorted : List<T> { typename List<T>::value_type& top(); };
+template <class T> T& same(T& t);
+template <class T> T made();
+void f(List<Leaf>& list, Sorted<Leaf> sorted, Leaf leaf) {
+  list./*front*/front()./*element*/go();
+  list->/*arrow*/go();
+  sorted./*inherited*/front()./*through*/go();
+  sorted.top()./*member*/go();
+  same(leaf)./*deduced*/go();
+  made<Leaf>()./*written*/go();
+}
+""")
+    assert found == {
+        "front": "4", "element": "1", "arrow": "1", "inherited": "4",
+        "through": "1", "member": "1", "deduced": "1", "written": "1",
+    }  # fmt: skip
+
+
+def test_a_value_of_a_template_parameter_stays_open(asked: Asked) -> None:
+    found = asked("""struct Leaf { void go(); };
+template <class T> void f(T t) { t./*open*/go(); }
+template <class T> struct Holder {
+  T held;
+  void all() { held./*field*/go(); this->/*own*/rest(); }
+  void rest();
+};
+""")
+    assert found == {"open": "?receiver", "field": "?receiver", "own": "6"}
+
+
+def test_a_base_that_is_given_the_class_itself(asked: Asked) -> None:
+    found = asked("""template <class D> struct Shape {
+  D& self();
+  void draw();
+};
+struct Round : Shape<Round> { void spin(); };
+void f(Round r) {
+  r./*inherited*/draw();
+  r./*self*/self()./*derived*/spin();
+}
+""")
+    assert found == {"inherited": "3", "self": "2", "derived": "5"}
+
+
+def test_a_specialisation_is_the_class_its_arguments_name(asked: Asked) -> None:
+    found = asked("""template <class T> struct Trait { int plain(); };
+template <> struct Trait<int> { int whole(); };
+template <class T> struct Trait<T*> { int pointer(); };
+void f(Trait<int> a, Trait<int*> b, Trait<char> c) {
+  a./*whole*/whole();
+  b./*pointer*/pointer();
+  c./*plain*/plain();
+  a./*missing*/plain();
+}
+""")
+    assert found == {"whole": "2", "pointer": "3", "plain": "1", "missing": "?name"}
+
+
+def test_a_smart_pointer_leads_to_what_it_holds(asked: Asked) -> None:
+    found = asked("""#include <memory>
+#include <vector>
+struct Leaf { void go(); };
+void f(std::unique_ptr<Leaf> one, std::vector<std::shared_ptr<Leaf>>& many) {
+  one->/*unique*/go();
+  one.get()->/*got*/go();
+  many[0]->/*item*/go();
+  for (const auto& leaf : many) leaf->/*loop*/go();
+  std::make_shared<Leaf>()->/*made*/go();
+}
+""")
+    assert found == dict.fromkeys(("unique", "got", "item", "loop", "made"), "3")
+
+
+def test_a_macro_answers_before_any_scope(asked: Asked) -> None:
+    found = asked({
+        "check.h": "#pragma once\n#define CHECK(x) do { x; } while (0)\n#define SHOUT(x) x\n",
+        "main.cpp": """#include "check.h"
+struct Job {
+  int run();
+  void all() { /*macro*/CHECK(/*inside*/run()); }
+};
+""",
+    })  # fmt: skip
+    assert found == {"macro": "check.h:2", "inside": "3"}
+
+
+def test_a_macro_that_writes_another_name_leaves_its_argument_open(asked: Asked) -> None:
+    found = asked("""#define SYSTEM(call) ::call
+struct File {
+  int close();
+  int end() { return SYSTEM(/*renamed*/close(1)); }
+};
+""")
+    assert found == {"renamed": "?name"}
+
+
+def test_a_type_that_each_arm_says_otherwise_decides_no_overload(asked: Asked) -> None:
+    found = asked("""struct Wide { int x(); };
+struct Slim { int x(); };
+#ifdef WIDE
+using Real = Wide;
+#else
+using Real = Slim;
+#endif
+void put(Wide w);
+void put(Slim s);
+void one(Real r);
+void f(Real r) {
+  /*open*/put(r);
+  /*same*/one(r);
+  r./*member*/x();
+}
+""")
+    assert found == {"open": "?overload", "same": "10", "member": "?receiver"}
+
+
+def test_a_macro_in_front_of_a_type_is_not_the_type(asked: Asked) -> None:
+    found = asked("""struct Text { int size(); };
+struct Keys {
+  [[nodiscard]] KEYS_API Text name(int key);
+};
+static KEYS_PURE Text
+label(int key) { return Text(); }
+void f(Keys keys) {
+  keys.name(1)./*exported*/size();
+  label(2)./*pure*/size();
+}
+""")
+    assert found == {"exported": "1", "pure": "1"}
+
+
+def test_a_lambda_and_a_local_class_are_read(asked: Asked) -> None:
+    found = asked("""struct Leaf { void go(); };
+void f(Leaf leaf) {
+  struct Local { Leaf held; void all() { held./*inner*/go(); } };
+  auto run = [&leaf](Leaf* other) { leaf./*captured*/go(); other->/*given*/go(); return leaf; };
+  run(&leaf)./*returned*/go();
+  Local local;
+  local.held./*local*/go();
+}
+""")
+    assert found == dict.fromkeys(("inner", "captured", "given", "returned", "local"), "1")
+
+
+def test_a_header_counts_on_what_is_included_before_it(asked: Asked) -> None:
+    found = asked({
+        "base.h": "#pragma once\n#define ALWAYS(x) x\ninline int help() { return 1; }\n",
+        "late.h": "inline int late() { return /*macro*/ALWAYS(1) + /*free*/help(); }\n",
+        "main.cpp": '#include "base.h"\n#include "late.h"\n',
+    })  # fmt: skip
+    assert found == {"macro": "base.h:2", "free": "base.h:3"}
+
+
+def test_a_prototype_with_two_bodies_stays_open(asked: Asked) -> None:
+    found = asked({
+        "nap.h": "#pragma once\nvoid nap(int ms);\n",
+        "unix/nap.cpp": '#include "../nap.h"\nvoid nap(int ms) {}\n',
+        "windows/nap.cpp": '#include "../nap.h"\nvoid nap(int ms) {}\n',
+        "main.cpp": '#include "nap.h"\nvoid f() { /*open*/nap(1); }\n',
+    })  # fmt: skip
+    assert found == {"open": "?unresolved"}

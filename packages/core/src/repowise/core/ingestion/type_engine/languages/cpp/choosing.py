@@ -213,7 +213,7 @@ class Chooser:
         elif how == "&" and rank is _OPEN and not is_name:
             return _OPEN_CONST
         elif how == "&&" and not (own and target[0] == "v"):
-            if is_name and rank[0] == EXACT:
+            if is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1])):
                 return None
         elif how == "&" and rank is not _OPEN and not (is_name and constant):
             # Another function may take it as it is.

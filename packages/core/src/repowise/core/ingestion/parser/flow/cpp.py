@@ -48,7 +48,7 @@ from ...type_engine.facts import (
     TypeDecl,
 )
 from .cpp_body import BodyReader, shows_nothing
-from .cpp_syntax import AUTO, SPECIFIERS, Declared, child_of, text
+from .cpp_syntax import AUTO, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
 GLOBAL = "::"
@@ -337,8 +337,8 @@ class _File(BodyReader):
                 kind = child.type
                 if kind == "comment":
                     continue
-                if kind == "template_template_parameter_declaration" and child.named_children:
-                    child = child.named_children[-1]
+                if kind == "template_template_parameter_declaration":
+                    child = final(child) or child
                 default = child.child_by_field_name("default_type") or child.child_by_field_name(
                     "default_value"
                 )
@@ -524,7 +524,7 @@ class _File(BodyReader):
             name, shown, function = ".conv", "operator " + text(last.child_by_field_name("type")), around
             while function is not None and function.type != "abstract_function_declarator":
                 ret = ("arr", ret) if "pointer" in function.type else ("ref", ret, "&")
-                function = function.child_by_field_name("declarator") or next(iter(function.named_children), None)
+                function = function.child_by_field_name("declarator") or first(function)
             if function is None:
                 return
         else:
@@ -621,9 +621,8 @@ class _File(BodyReader):
                 found.append(node)
             elif node.type != "lambda_expression":
                 pending += reversed(node.named_children)
-        if len(found) != 1 or not found[0].named_children:
-            return None
-        return self._apart(found[0].named_children[0])
+        given = first(found[0]) if len(found) == 1 else None
+        return self._apart(given) if given is not None else None
 
     def _body(self, node: Any, written: Any) -> int | None:
         """Read the statements of a function, None where they call nothing."""
@@ -636,7 +635,7 @@ class _File(BodyReader):
         read: list[Expr] = []
         listed = child_of(node, "field_initializer_list") or child_of(written, "field_initializer_list")
         for init in listed.named_children if listed is not None else ():
-            if init.type == "field_initializer" and init.named_children:
+            if init.type == "field_initializer" and first(init) is not None:
                 read.append(self._initializer(init))
         read.append(self.expression(written))
         found, self.sites = self.sites, sites
@@ -647,7 +646,7 @@ class _File(BodyReader):
         return len(self._bodies) - 1
 
     def _initializer(self, node: Any) -> Expr:
-        named, given = node.named_children[0], node.named_children[-1]
+        named, given = first(node), final(node)
         args = self.values(given) if given is not named else ()
         site = self.site(self.last(named), len(args), "make")
         return ("init", self.ref(named), args, given.type == "initializer_list", site)

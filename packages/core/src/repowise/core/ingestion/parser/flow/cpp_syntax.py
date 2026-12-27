@@ -60,6 +60,16 @@ def text(node: Any) -> str:
     return node.text.decode("utf-8", "replace") if node is not None else ""
 
 
+def first(node: Any) -> Any:
+    """The first part of *node* that is no comment."""
+    return next((c for c in node.named_children if c.type != "comment"), None)
+
+
+def final(node: Any) -> Any:
+    """The last part of *node* that is no comment."""
+    return next((c for c in reversed(node.named_children) if c.type != "comment"), None)
+
+
 def child_of(node: Any, *kinds: str) -> Any:
     return next((c for c in node.named_children if c.type in kinds), None)
 
@@ -75,8 +85,8 @@ def _made_up_scope(node: Any) -> Any:
     """The scope in the name *node* declares where the parser made up the ``::`` behind it."""
     while node is not None and node.type != "qualified_identifier":
         inner = node.child_by_field_name("declarator")
-        if inner is None and node.type == "reference_declarator" and node.named_children:
-            inner = node.named_children[-1]
+        if inner is None and node.type == "reference_declarator":
+            inner = final(node)
         node = inner
     return node.child_by_field_name("scope") if node is not None and unscoped(node) is not node else None
 
@@ -132,7 +142,7 @@ class SyntaxReader:
                 name = node.child_by_field_name("name")
                 return ("n", text(name), self.arguments(node.child_by_field_name("arguments")), qualifier)
             elif kind in ("dependent_name", "dependent_type", "pointer_type_declarator"):
-                node = node.named_children[0] if node.named_children else None
+                node = first(node)
             elif kind == "operator_name":
                 return ("n", operator_name(node), None, qualifier)
             elif kind == "operator_cast":
@@ -149,7 +159,7 @@ class SyntaxReader:
         """The node of the last name in *node*, which is where a call is placed."""
         while node is not None:
             if node.type in ("dependent_name", "dependent_type"):
-                node = node.named_children[0] if node.named_children else None
+                node = first(node)
                 continue
             inner = node.child_by_field_name("name")
             if inner is None:
@@ -165,7 +175,7 @@ class SyntaxReader:
             if kind == "type_descriptor":
                 read.append(self.descriptor(child))
             elif kind == "parameter_pack_expansion":
-                inner = child.named_children[0] if child.named_children else None
+                inner = first(child)
                 of = self.descriptor(inner) if inner is not None and inner.type == "type_descriptor" else UNREAD
                 read.append(("pack", of))
             elif kind == "qualified_identifier":
@@ -213,7 +223,7 @@ class SyntaxReader:
                 return self.defined(node)
             return self.ref(node.child_by_field_name("name"))
         if kind == "decltype":
-            inner = node.named_children[0] if node.named_children else None
+            inner = first(node)
             return AUTO if inner is None or inner.type == "auto" else ("decltype", self.expression(inner))
         if kind == "type_descriptor":
             return self.descriptor(node)
@@ -265,19 +275,16 @@ class SyntaxReader:
         """What stands behind the ``*`` in ``(*name)``, None for the name of a function."""
         if node is None or node.type not in ("parenthesized_declarator", "abstract_parenthesized_declarator"):
             return None
-        inner = node.named_children[0] if node.named_children else None
+        inner = first(node)
         if inner is None or not inner.type.endswith(("pointer_declarator", "reference_declarator")):
             return None
-        return inner.child_by_field_name("declarator") or (
-            inner.named_children[-1] if inner.named_children else None
-        )
+        return inner.child_by_field_name("declarator") or final(inner)
 
     def _returned(self, node: Any, base: TRef) -> TRef:
         """The return type of a function declarator, with ``-> T`` read."""
         trailing = child_of(node, "trailing_return_type")
-        if trailing is None or not trailing.named_children:
-            return base
-        return self.descriptor(trailing.named_children[0])
+        written = first(trailing) if trailing is not None else None
+        return self.descriptor(written) if written is not None else base
 
     def parameters(self, node: Any) -> tuple[Param, ...]:
         read: list[Param] = []

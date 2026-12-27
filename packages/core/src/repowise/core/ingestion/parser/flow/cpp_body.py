@@ -27,7 +27,7 @@ from typing import Any
 from ...models import CallSite
 from ...type_engine.facts import Expr, TRef, plain
 from ..calls import _cpp_reads_as_comparison
-from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, text, unscoped
+from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, final, first, text, unscoped
 from .symbols import SymbolIds
 
 #: A deeper expression is not read, so that the lowering stays inside Python's own limit.
@@ -141,7 +141,7 @@ class BodyReader(SyntaxReader):
         return ("str", _CHARS.get(text(node).partition('"')[0].rstrip("R"), "char"))
 
     def _parenthesized(self, node: Any) -> Expr:
-        return self.expression(next((c for c in node.named_children if c.type != "comment"), None))
+        return self.expression(first(node))
 
     def _binary(self, node: Any) -> Expr:
         rest: list[tuple[str, Expr]] = []
@@ -183,7 +183,7 @@ class BodyReader(SyntaxReader):
         return self._reference(node.child_by_field_name("value"))
 
     def _pack(self, node: Any) -> Expr:
-        return ("pack", self.expression(node.named_children[0] if node.named_children else None))
+        return ("pack", self.expression(first(node)))
 
     def _sizeof(self, node: Any) -> Expr:
         value = node.child_by_field_name("value")
@@ -277,7 +277,7 @@ class BodyReader(SyntaxReader):
         return ("block", tuple(read)) if read else None
 
     def _return(self, node: Any) -> Expr:
-        return ("return", self.expression(next(iter(node.named_children), None)))
+        return ("return", self.expression(first(node)))
 
     def _condition(self, node: Any) -> Expr:
         return _seq(self.each(node.named_children))
@@ -390,12 +390,12 @@ class BodyReader(SyntaxReader):
         return _seq(made)
 
     def _using(self, node: Any) -> Expr:
-        named = next((c for c in node.named_children if c.type != "comment"), None)
+        named = first(node)
         whole = any(c.type == "namespace" for c in node.children)
         return ("usens" if whole else "using", self.ref(named))
 
     def _namespace_alias(self, node: Any) -> Expr:
-        target = node.named_children[-1] if node.named_children else None
+        target = final(node)
         return ("alias", text(node.child_by_field_name("name")), (), self.ref(target))
 
     def _type_alone(self, node: Any) -> Expr:
@@ -413,13 +413,13 @@ class BodyReader(SyntaxReader):
         if named is None or named.type != "identifier":
             return body
         listed = declarator.child_by_field_name("parameters")
-        count = len(listed.named_children) if listed is not None else 0
+        count = sum(c.type != "comment" for c in listed.named_children) if listed is not None else 0
         called: Expr = ("call", ("name", self.ref(named), self.site(named, count)), ())
         return ("seq", (called, body)) if body is not None else called
 
     def _template(self, node: Any) -> Expr:
         """A template of a body: only an alias is one, or the parser lost its way."""
-        return self.expression(node.named_children[-1] if node.named_children else None)
+        return self.expression(final(node))
 
 
 def _seq(read: list[Expr]) -> Expr:
@@ -430,7 +430,7 @@ def _seq(read: list[Expr]) -> Expr:
 
 def _compares(called: Any) -> bool:
     """Whether ``f<..>(x)`` is ``a < b > (c)``."""
-    return called.type == "template_function" and _cpp_reads_as_comparison(called.named_children[0])
+    return called.type == "template_function" and _cpp_reads_as_comparison(first(called))
 
 
 _READERS: dict[str, Any] = {
