@@ -173,7 +173,8 @@ global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one lin
 
 **Written pages stay.** Documentation a model already wrote is left as it is by every run that ends up without a model:
 a key that is only found, no provider, a declined cost. `--no-prose` asks before it replaces them, in a workspace once for all its repos. A run that cannot
-ask stops there and changes nothing: pass `--yes` or `--force` to confirm.
+ask stops there and changes nothing: pass `--yes` or `--force` to confirm. It does not ask in a new linked worktree, which gets its own copy of the
+base checkout's index: the base keeps its pages.
 
 **In a workspace** both are decided per repo. A repo whose `config.yaml` names a provider is written with it. One beside
 it with no provider keeps the pages a model already wrote, or gets documentation built from code. `--provider`, `--model`

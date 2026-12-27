@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.cost_gate import _is_noninteractive_stream
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
@@ -97,7 +97,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
     # --yes forces non-interactive even on a TTY (mirrors the workspace path),
     # so a scripted `init -y` never blocks on the mode-selection menu.
     is_interactive = _interactive_gate(
-        isatty=sys.stdin.isatty(),
+        isatty=stdin_is_console(),
         provider_name=opts.provider_name,
         index_only=opts.index_only,
         yes=opts.yes,

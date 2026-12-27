@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -21,6 +20,7 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import refresh_read_snapshots
 from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.editor_integrations.defaults import (
@@ -985,13 +985,13 @@ def _workspace_init(
         embedder_name=embedder_name,
     )
     editor_options = _workspace_editor_options(no_claude_md, agents_md, codex_setup)
-    interactive = sys.stdin.isatty() and provider_name is None and not index_only and not yes
+    interactive = stdin_is_console() and provider_name is None and not index_only and not yes
     picked = _settle_repos(
         scan,
         answers,
         repo_names=repo_names,
         interactive=interactive,
-        select_all=init_all or yes or not sys.stdin.isatty(),
+        select_all=init_all or yes or not stdin_is_console(),
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
@@ -1003,7 +1003,7 @@ def _workspace_init(
     named_pick, plan = picked
     # The primary the config will end up with, so provider, embedder and editor
     # setup read the same repo the workspace names.
-    pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
+    pick = kept_primary(named_pick, ask=stdin_is_console() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
     if not interactive and not (force or resume) and workspace_indexed(root, selected):
         console.print(f"  {ALREADY_INDEXED}", highlight=False)
@@ -1040,7 +1040,7 @@ def _workspace_init(
     from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
-    ws_config = _workspace_config(pick, ask=sys.stdin.isatty() and not yes, dry_run=dry_run)
+    ws_config = _workspace_config(pick, ask=stdin_is_console() and not yes, dry_run=dry_run)
     if repo_names:
         console.print(repos_primary_line(ws_config.default_repo, named_pick))
 
@@ -1151,7 +1151,7 @@ def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx, *, repointed: bool)
 
     return detect_editor_setup_outcome(
         primary_path,
-        interactive=sys.stdin.isatty() and not ctx.yes,
+        interactive=stdin_is_console() and not ctx.yes,
         first_index=ctx.first_index,
         no_editor_setup=not ctx.editor_setup,
         configs_before=ctx.agent_configs_before,
@@ -1380,7 +1380,7 @@ def _resolve_repo_model(
             answers.provider_name,
             answers.model,
             repo.path,
-            interactive=sys.stdin.isatty() and not yes,
+            interactive=stdin_is_console() and not yes,
             save_key=save_key,
         )
         # Re-resolve: interactive provider selection may just have set the

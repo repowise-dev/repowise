@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,7 +114,7 @@ def _run(tmp_path: Path, **opts) -> SimpleNamespace:
 def test_fast_reinit_does_not_warn_about_replacing_pages(tmp_path: Path, monkeypatch) -> None:
     printed: list[str] = []
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: printed.append(str(a)))
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path, run_mode="fast")
     run.go_on_without_model = lambda: True
 
@@ -127,7 +128,7 @@ def test_template_reinit_still_refuses_without_confirmation(tmp_path: Path, monk
     import pytest
 
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path)
 
     with pytest.raises(click.ClickException):

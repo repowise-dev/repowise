@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli import cost_gate
+from repowise.cli import _stdio, cost_gate
 from repowise.cli.commands import upgrade_flow
 from repowise.cli.commands.init_cmd import _prepare, _seed
 from repowise.cli.helpers import load_config, load_state, save_state, unused_key_note
@@ -127,7 +128,7 @@ def test_which_runs_get_a_model(
 
     monkeypatch.setattr("repowise.cli.commands.init_cmd.command.index_repository", stop)
     monkeypatch.setattr(_prepare, "_ask_questions", _nobody_answers)
-    monkeypatch.setattr(_prepare, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: tty)))
+    monkeypatch.setattr(_prepare, "stdin_is_console", lambda: tty)
 
     result = _init(repo, *flags)
 
@@ -269,9 +270,55 @@ def sibling(tmp_path: Path) -> Path:
     return other
 
 
-def _init_workspace(root: Path, *flags: str) -> Any:
-    args = ["init", str(root), "--all", "--no-editor-setup", "--no-save-key", *flags]
-    return CliRunner().invoke(cli, args)
+def _init_workspace(root: Path, *flags: str, every: bool = True) -> Any:
+    args = ["init", str(root), "--no-editor-setup", "--no-save-key", *flags]
+    return CliRunner().invoke(cli, [*args, "--all"] if every else args)
+
+
+def _read_nul(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``< NUL`` on Windows: ``isatty()`` is true and nobody can answer."""
+
+    class Windows:
+        platform = "win32"
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(sys, name)
+
+    monkeypatch.setattr(_stdio, "sys", Windows())
+    monkeypatch.setattr(_stdio, "_windows_console", lambda _stream: False)
+    monkeypatch.setattr(
+        "click.testing._NamedTextIOWrapper.isatty",
+        lambda self: self.name == "<stdin>",
+        raising=False,
+    )
+
+
+@pytest.mark.parametrize("flags", [["--no-prose"], []])
+def test_a_workspace_opens_no_picker_when_nobody_can_answer(
+    written: Path,
+    sibling: Path,
+    key: None,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+) -> None:
+    from repowise.cli.commands.init_cmd import _workspace_repos, workspace
+
+    _read_nul(monkeypatch)
+    opened: list[str] = []
+    for module, name in (
+        (_workspace_repos, "interactive_repo_select"),
+        (workspace, "run_workspace_plan_screen"),
+    ):
+        monkeypatch.setattr(module, name, lambda *_a, _name=name, **_k: opened.append(_name))
+    pages = _pages(written)
+
+    result = _init_workspace(written.parent, *flags, every=False)
+
+    assert opened == [], result.output
+    assert result.exit_code == (1 if flags else 0), result.output
+    assert _pages(written) == pages
+    assert calls == []
 
 
 def test_written_documentation_is_kept_with_no_provider_left(written: Path) -> None:
@@ -375,13 +422,8 @@ def test_a_declined_cost_keeps_written_pages(
     workspace: bool,
     nul: bool,
 ) -> None:
-    if nul:  # ``< NUL`` on Windows: isatty() is true and nobody can answer.
-        monkeypatch.setattr("repowise.cli._stdio.stdin_is_console", lambda *_a, **_k: False)
-        monkeypatch.setattr(
-            "click.testing._NamedTextIOWrapper.isatty",
-            lambda self: self.name == "<stdin>",
-            raising=False,
-        )
+    if nul:
+        _read_nul(monkeypatch)
     pages, before = _pages(written), load_state(written)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
     monkeypatch.setattr(cost_gate, "COST_GATE_USD", -1.0)
