@@ -455,3 +455,46 @@ class TestFunctionHeadMacro:
         started = time.perf_counter()
         prepare_cpp_source(b"API Vec<T\n" * 8000)
         assert time.perf_counter() - started < 1.0
+
+
+def test_a_function_template_instantiated_elsewhere_is_blanked() -> None:
+    source = b"""extern template class Row<int>;
+  extern template int read<int>(const Row&,
+      int) noexcept;
+extern template <class T> void odd();
+template int read<char>(int);
+"""
+    kept = prepare_cpp_source(source).splitlines()
+    assert kept[0] == b"extern template class Row<int>;"
+    assert not kept[1].strip() and not kept[2].strip()
+    assert kept[3:] == source.splitlines()[3:]
+
+
+def test_a_comment_inside_a_macro_is_blanked() -> None:
+    source = b"""#define CLOSE(x) \\
+  shut(x); /* who cares */ \\
+  x = 0; /* last */
+#define TEXT "/* text */" + 1
+#define MID 1 /* a */ + 2
+int a; /* code */ int b;
+"""
+    kept = prepare_cpp_source(source)
+    assert b"who cares" not in kept and b"/* a */" not in kept
+    assert all(text in kept for text in (b"/* last */", b"/* text */", b"/* code */"))
+    assert len(kept) == len(source)
+
+
+def test_a_type_as_the_first_argument_of_a_macro_reads_as_a_name() -> None:
+    source = b"""struct RGB {
+  RGB(int, int);
+};
+static void
+OLD(int, Row);
+void f() {
+  // Twice.
+  SAME(int, a, b);
+  SAME(auto, a, b); OTHER(int);
+}
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"SAME(int", b"SAME(_nt").replace(b"SAME(auto", b"SAME(_uto")
