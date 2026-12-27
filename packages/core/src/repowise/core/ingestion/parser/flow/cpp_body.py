@@ -208,7 +208,8 @@ class BodyReader(SyntaxReader):
         written = field("type")
         args = self.values(field("value"))
         site = None
-        if written is not None and written.type not in ("primitive_type", "sized_type_specifier"):
+        # ``(T){..}`` fills the fields in, it runs no constructor of its own.
+        if written is not None and written.type not in ("primitive_type", "sized_type_specifier", "type_descriptor"):
             site = self.site(self.last(written), len(args), "make")
         return ("make", self.type(written), args, True, site)
 

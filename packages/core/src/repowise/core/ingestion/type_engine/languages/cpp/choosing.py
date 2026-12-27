@@ -26,6 +26,9 @@ EXACT, PROMOTED, CONVERTED, MADE, ANY = range(5)
 _SAME: Rank = (EXACT, 0, 0)
 #: Fits or not, nobody knows.
 _OPEN: Rank = (9, 0, 0)
+#: The same for a value without a name that a ``const &`` would take: ``&&`` goes first.
+_OPEN_CONST: Rank = (9, 0, 1)
+_OPENS = (_OPEN, _OPEN_CONST)
 
 _SMALL = frozenset({"bool", "char", "signed char", "unsigned char", "short", "unsigned short"}
                    | {"char8_t", "char16_t", "char32_t", "wchar_t"})  # fmt: skip
@@ -183,7 +186,8 @@ class Chooser:
         if arg.form in ("list", "lambda", "zero", "null"):
             if how == "&" and not fixed and target[0] != "v":
                 return None
-            return self._formed(arg, target, bindings, owner)
+            rank = self._formed(arg, target, bindings, owner)
+            return _OPEN_CONST if rank is _OPEN and how == "&" else rank
         given = arg.type
         if given is None:
             if target[0] == "v" and target[1] == owner:
@@ -206,6 +210,8 @@ class Chooser:
                 return None
             if not is_name and rank is not _OPEN:
                 return None
+        elif how == "&" and rank is _OPEN and not is_name:
+            return _OPEN_CONST
         elif how == "&&" and not (own and target[0] == "v"):
             if is_name and rank[0] == EXACT:
                 return None
@@ -453,15 +459,15 @@ class Chooser:
             left, right = a.ranks, b.ranks
         offset = len(left) - len(a.params)
         for i, (mine, theirs) in enumerate(zip(left, right, strict=True)):
-            if mine == theirs and mine is not _OPEN:
+            if mine == theirs and mine not in _OPENS:
                 continue
             position = i - offset
-            if mine is not _OPEN and theirs is not _OPEN and mine[:2] == theirs[:2] and position >= 0:
+            if mine not in _OPENS and theirs not in _OPENS and mine[:2] == theirs[:2] and position >= 0:
                 # Only two references differ in how they bind.
                 bound = [f.params[position] for f in (a, b) if position < len(f.params)]
                 if any(p is not None and p[0] != "r" for p in bound):
                     continue
-            if mine is _OPEN or theirs is _OPEN:
+            if mine in _OPENS or theirs in _OPENS:
                 same = (
                     0 <= position < min(len(a.params), len(b.params))
                     and a.params[position] is not None
@@ -469,8 +475,15 @@ class Chooser:
                 )
                 if same:
                     continue
+                if mine in _OPENS and theirs in _OPENS and mine != theirs:
+                    left_, right_ = a.params[position], b.params[position]
+                    if bare(left_) is not None and bare(left_) == bare(right_):
+                        if mine is _OPEN_CONST:
+                            return False
+                        ahead = True
+                        continue
                 sure = position >= len(b.params) or not is_loose(b.params[position])
-                if mine is not _OPEN and mine[0] == EXACT and (sure or not mine[2]):
+                if mine not in _OPENS and mine[0] == EXACT and (sure or not mine[2]):
                     ahead = True
                     continue
                 return False

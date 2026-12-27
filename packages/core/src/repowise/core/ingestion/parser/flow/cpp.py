@@ -383,6 +383,11 @@ class _File(BodyReader):
             self._value(node, made, at, mods, value, written)
 
     def _typed(self, node: Any, written: Any, templates: tuple[Any, ...]) -> TRef:
+        if written is not None and written.type == "placeholder_type_specifier":
+            # ``class A { } MACRO auto f()``: the macro took the place of the semicolon.
+            for child in written.named_children:
+                if child.type in SPECIFIERS and child.child_by_field_name("body"):
+                    self.based_on(child, templates)
         if written is not None and written.type in SPECIFIERS and written.child_by_field_name("body"):
             made = self.based_on(written, templates)
             constant = any(c.type == "type_qualifier" and c.text == b"const" for c in node.children)

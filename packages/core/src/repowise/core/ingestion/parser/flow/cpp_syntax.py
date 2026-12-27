@@ -84,6 +84,9 @@ def operator_name(node: Any) -> str:
     return f"operator {word}" if word[:1].isalpha() else written
 
 
+_TYPES_IN_ERROR = ("identifier", "type_identifier", "qualified_identifier", "primitive_type", "template_function")
+
+
 class SyntaxReader:
     """Names and types. A subclass reads the expressions and the types defined inside."""
 
@@ -167,8 +170,7 @@ class SyntaxReader:
 
     def based(self, node: Any) -> TRef:
         """The type in front of the declarators of *node*, with its ``const``."""
-        written = node.child_by_field_name("type")
-        read = self.type(written)
+        read = self.type(_behind_a_macro(node.child_by_field_name("type")))
         if read is None:
             return None
         for child in node.children:
@@ -185,7 +187,7 @@ class SyntaxReader:
             return ("n", text(node), None, None)
         if kind in ("primitive_type", "sized_type_specifier"):
             return primitive(text(node))
-        if kind in ("qualified_identifier", "template_type", "dependent_type", "dependent_name"):
+        if kind in ("qualified_identifier", "template_type", "template_function", "dependent_type", "dependent_name"):
             return self.ref(node)
         if kind == "placeholder_type_specifier":
             return AUTO
@@ -274,6 +276,17 @@ class SyntaxReader:
         if len(read) == 1 and read[0] == Param("", ("prim", "void")):
             return ()
         return tuple(read)
+
+
+def _behind_a_macro(node: Any) -> Any:
+    """The type written after *node* where the grammar took a macro for the type (``API_MACRO T f()``)."""
+    if node is None or node.type != "type_identifier":
+        return node
+    after = node.next_sibling
+    if after is None or after.type != "ERROR" or after.child_count != 1:
+        return node
+    held = after.children[0]
+    return held if held.type in _TYPES_IN_ERROR else node
 
 
 def _unpacked(ref: TRef) -> TRef:

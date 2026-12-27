@@ -105,6 +105,10 @@ class CppReader:
             first = bare(params[0])
             if first is not None and first[0] == "c":
                 self._fixture, self._this = first, ("a", first)
+                info = self._index.info(first)
+                if info is not None:
+                    # What the class calls by a short name is called that here too.
+                    self._at = replace(self._at, owner=info)
 
     # -- Scopes ----------------------------------------------------------------------
 
@@ -664,6 +668,8 @@ class CppReader:
 
     def _undecided(self, left: tuple[MemberInfo, ...]) -> Answer:
         found = {m.decl.symbol_id for one in left for m in (self._names.body(one) or (one,))}
+        if len(found) == 1 and None not in found:
+            return Answer(tuple(s for s in found if s))
         return Answer(unknown="overload", candidates=tuple(sorted(s for s in found if s)), closed=True)
 
     def _run(self, member: MemberInfo) -> Answer:
@@ -823,14 +829,18 @@ class CppReader:
             # Which constructor runs depends on what the template is used with.
             self._note(site, alias or itself)
             return t
-        if value[2]:
-            # The class made for these arguments has its own constructor, which is no node.
-            self._note(site, alias or _NO_SYMBOL)
-            return t
         found = self._names.members(value, ".ctor")
         own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
-        inherits = any(m.decl.kind == "using" for m in self._index.own(info, ".ctor"))
-        if not own or inherits or self._copied(value, own, args):
+        if value[2]:
+            # The class made for these arguments has its own constructor, which is no node.
+            named = written and (not own or bool(self._at.params))
+            self._note(site, alias or (itself if named else _NO_SYMBOL))
+            return t
+        if self._copied(value, own, args):
+            # The compiler makes the copy, and no name says so where a variable is made.
+            self._note(site, itself if written else _NO_SYMBOL)
+            return t
+        if not own:
             # The compiler makes it: the class itself stands for it.
             self._note(site, itself)
             return t
@@ -841,7 +851,11 @@ class CppReader:
                 self._note(site, self._run(listed[0].member) if len(listed) == 1 else self._undecided(tuple(h.member for h in listed)))
                 return t
         choice = self._chooser.choose(own, count, None)
-        if choice.fit is not None:
+        inherited = {h.member.id for h in own if h.member.owner is not info}
+        if inherited and (choice.fit is None or choice.fit.hit.member.id in inherited):
+            # ``using Base::Base``: the compiler makes one of each here.
+            self._note(site, itself)
+        elif choice.fit is not None:
             self._note(site, self._run(choice.fit.hit.member))
         elif choice.left:
             self._note(site, self._undecided(choice.left))
@@ -866,7 +880,8 @@ class CppReader:
 
     def _copied(self, t: Type, own: tuple[Hit, ...], args: list[Argument]) -> bool:
         """Whether *args* is one *t*, and no constructor of *own* is written for that."""
-        if len(args) != 1 or bare(args[0].type) != t:
+        given = bare(args[0].type) if len(args) == 1 else None
+        if given is None or all(a.type != t for a in self._index.ancestors(given).chain):
             return False
         firsts = [self._names.signature(h.member)[0][:1] for h in own]
         return all(first and first[0] is not None and bare(first[0]) != t for first in firsts if first)

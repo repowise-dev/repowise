@@ -35,6 +35,8 @@ _WIDTHS = {
 #: What the compiler supplies under a name of the C library.
 _BUILT_IN = frozenset({"va_list", "FILE"})
 _MAX_ANCESTORS = 60
+#: The base of a type that each ``#if`` arm says otherwise: ``("p", _EITHER, None, id)``.
+_EITHER: Type = ("x", "#if", ())
 #: How deep an alias or a base may lead before it is given up.
 _MAX_USING = 8
 
@@ -420,6 +422,8 @@ class Names:
         if self.is_space(inner):
             return ("ns", inner)
         if inner.startswith("std::"):
+            if name in _BUILT_IN:
+                return ("x", name, ())
             # Known by its name alone.
             return ("x", inner, self._arguments(args, at))
         return None
@@ -453,7 +457,8 @@ class Names:
         if len(plain) == 1 and (t := plain.pop()) is not None:
             # By value here, by reference there: both take the same.
             return ("r", ("k", t), "&")
-        return None
+        # One and the same type wherever it is written, and not known more than that.
+        return ("p", _EITHER, None, hits[0].member.id) if hits else None
 
     def typed(self, hit: Hit, args: Any, at: Place) -> Type:
         """The type a member of a scope names, with the written template arguments *args*."""
@@ -552,6 +557,8 @@ class Names:
         if t is None or not _depends(t):
             return t
         if t[0] == "p":
+            if t[1] == _EITHER:
+                return t
             base = bare(self._settled(t[1]))
             if base is None or base[0] in ("v", "p"):
                 return None if base is None else ("p", base, None, t[3])
