@@ -339,10 +339,11 @@ class _File(BodyReader):
         return outer
 
     def _read_class(self, body: Any, inner: _Scope, at: _Scope) -> None:
-        sites, inside = self.sites, self._inside
-        self.sites, self._inside = None, False
+        sites, inside, caller = self.sites, self._inside, self.caller
+        # A field of a local class starts when the class is made, not in the function around it.
+        self.sites, self._inside, self.caller = None, False, None
         self.items(body.named_children, inner)
-        self.sites, self._inside, self._at = sites, inside, at
+        self.sites, self._inside, self._at, self.caller = sites, inside, at, caller
 
     @staticmethod
     def _bare(node: Any) -> bool:

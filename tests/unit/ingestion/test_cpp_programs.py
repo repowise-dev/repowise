@@ -171,3 +171,18 @@ struct Two { Two() : n(make()) {} static int make() { return 1; } int n; };
         "main.cpp::One::f -> main.cpp::target",
         "main.cpp::Two::Two -> main.cpp::Two::make",
     }
+
+
+def test_a_field_of_a_local_class_starts_in_the_class(tmp_path: Path) -> None:
+    links = _links(tmp_path, {"main.cpp": """int one() { return 1; }
+void run() {
+  class Held {
+  public:
+    int first = one();
+    int next() { return one(); }
+  };
+  Held held;
+}
+"""})
+    assert "main.cpp::run -> main.cpp::one" not in links
+    assert "main.cpp::run::Held -> main.cpp::one" in links
