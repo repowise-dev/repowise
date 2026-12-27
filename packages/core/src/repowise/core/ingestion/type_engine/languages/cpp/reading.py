@@ -750,21 +750,25 @@ class CppReader:
         if len(symbols) == 1:
             return Answer((next(iter(symbols)),))
         if symbols:
-            # One for each platform or build, say.
-            self._index.log.ask(PAIRED)
-            declared = member.decl.symbol_id
-            linked = self._names.linked(declared) if declared else None
-            left = Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
-            if len({b.place.path for b in bodies}) == 1:
-                return left
-            home = PurePosixPath(member.place.path).stem
-            if any(b.decl.symbol_id == linked and PurePosixPath(b.place.path).stem == home for b in bodies):
-                return Answer((linked,)) if linked else left
-            # Two programs have one each: the declaration is what both would call.
-            return replace(left, symbols=(declared,)) if declared else left
+            return self._one_of(member, bodies, symbols)
         if member.decl.symbol_id is not None:
             return Answer((member.decl.symbol_id,))
         return _NO_SYMBOL
+
+    def _one_of(self, member: MemberInfo, bodies: tuple[MemberInfo, ...], symbols: set[str]) -> Answer:
+        """The answer of a call that runs one of several *bodies*: one for each platform or
+        program, say."""
+        self._index.log.ask(PAIRED)
+        declared = member.decl.symbol_id
+        linked = self._names.linked(declared) if declared else None
+        left = Answer(unknown="unresolved", candidates=tuple(sorted(symbols)))
+        if len({b.place.path for b in bodies}) == 1:
+            return left
+        home = PurePosixPath(member.place.path).stem
+        if any(b.decl.symbol_id == linked and PurePosixPath(b.place.path).stem == home for b in bodies):
+            return Answer((linked,)) if linked else left
+        # Two programs have one each: the declaration is what both would call.
+        return replace(left, symbols=(declared,)) if declared else left
 
     def _call_name(self, callee: Any, given: Sequence[Expr]) -> Type:
         _, ref, site = callee
