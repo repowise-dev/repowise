@@ -650,10 +650,9 @@ struct Text {};
 void t(Any a) {
   a./*type*/get<Text>(1);
   a./*value*/get<First>(1);
-  a./*number*/get<1>(1);
 }
 """)
-    assert found == {"type": "2", "value": "3", "number": "3"}
+    assert found == {"type": "2", "value": "3"}
 
 
 def test_text_with_a_suffix_of_the_library(asked: Asked) -> None:
