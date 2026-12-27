@@ -72,6 +72,8 @@ class Answer:
     outside: tuple[str, ...] = ()
     #: The library type it is called on, which says nothing about what is unknown.
     receiver: Receiver | None = None
+    #: Whether a base that nobody read may have the member too, ahead of :attr:`symbols`.
+    past_unread: bool = False
 
     def on(self, receiver: Receiver) -> Answer:
         return replace(self, receiver=receiver)

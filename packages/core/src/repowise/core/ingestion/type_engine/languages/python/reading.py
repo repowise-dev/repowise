@@ -70,7 +70,7 @@ class PythonReader(LibraryValues):
         run = [arm for arm in arms(t) if arm != NULL and not self._is_callback(arm)]
         each = [self._runs(arm, handed) for arm in run]
         if not run or None in each:
-            return Answer(unknown="receiver")
+            return self._behind_unread(expr, env)
         targets = tuple(dict.fromkeys(symbol for one in each for symbol in one or ()))
         if targets:
             return Answer(targets) if len(targets) <= _MAX_TARGETS else Answer(unknown="dynamic")
@@ -78,6 +78,22 @@ class PythonReader(LibraryValues):
             return Answer(unknown="receiver")
         names = {_outside_names(arm) for arm in run}
         return Answer(outside=next(iter(names))) if len(names) == 1 else OUTSIDE
+
+    def _behind_unread(self, expr: Any, env: Frame) -> Answer:
+        """The answer of a call that nothing settles: a method of the repo, where a library
+        class that nobody has read comes first. ``super()`` stays open, as a class mostly
+        extends what the library declares."""
+        unknown = Answer(unknown="receiver")
+        if expr is None or expr[0] != "attr":
+            return unknown
+        try:
+            on = [arm for arm in arms(self.read(expr[1], env)) if arm != NULL]
+            if len(on) != 1 or on[0] is None or on[0][0] not in ("c", "v", "y"):
+                return unknown
+            symbols = self._runs(self._ops.behind_unread(on[0], expr[2]), False)
+        except (LimitError, RecursionError):
+            return unknown
+        return Answer(symbols, past_unread=True) if symbols else unknown
 
     def _is_callback(self, t: Any) -> bool:
         """Whether *t* is a value of a protocol that declares its own ``__call__``."""
