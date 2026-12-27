@@ -694,3 +694,126 @@ def test_a_function_type_parameter_does_not_hide_the_receiver():
     assert _receiving_param("f(cb: () => void, o: Order)", "Order") == "o"
     assert _receiving_param("f(cb: (A) -> B, o: Order)", "Order") == "o"
     assert _receiving_param("f(@Valid Order o, int n = 2)", "Order") == "o"
+
+
+# ---- static utilities, data-holder targets & dependency reversal (#3830) ----
+
+
+def test_static_java_method_calling_only_getters_does_not_move():
+    g = nx.DiGraph()
+    _add_class(g, "ReleaseKeyGenerator.java", "ReleaseKeyGenerator", ["generateReleaseKey"])
+    _add_class(g, "Namespace.java", "Namespace", ["getAppId", "getClusterName", "getNamespaceName"])
+    g.nodes["ReleaseKeyGenerator.java::ReleaseKeyGenerator.generateReleaseKey"].update(
+        language="java",
+        modifiers=("public", "static"),
+        signature="generateReleaseKey(Namespace namespace) -> String",
+    )
+    for m in ("getAppId", "getClusterName", "getNamespaceName"):
+        _call(
+            g,
+            "ReleaseKeyGenerator.java::ReleaseKeyGenerator.generateReleaseKey",
+            f"Namespace.java::Namespace.{m}",
+        )
+    ctx = RefactoringContext(
+        file_path="ReleaseKeyGenerator.java", language="java", nloc=40, graph=g
+    )
+    assert [s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"] == []
+
+
+def test_static_java_method_calling_behaviour_methods_still_moves():
+    g = nx.DiGraph()
+    _add_class(g, "Processor.java", "Processor", ["run"])
+    _add_class(g, "Target.java", "Target", ["validate", "apply", "merge"])
+    g.nodes["Processor.java::Processor.run"].update(
+        language="java",
+        modifiers=("public", "static"),
+        signature="run(Target target) -> void",
+    )
+    for m in ("validate", "apply", "merge"):
+        _call(g, "Processor.java::Processor.run", f"Target.java::Target.{m}")
+    ctx = RefactoringContext(file_path="Processor.java", language="java", nloc=40, graph=g)
+    out = [s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"]
+    assert len(out) == 1
+    assert out[0].plan["to_class"] == "Target"
+
+
+def test_move_refused_when_other_callees_not_visible_from_target():
+    g = nx.DiGraph()
+    gen_file = "com/example/util/ReleaseKeyGenerator.java"
+    target_file = "com/example/entity/Namespace.java"
+    key_file = "com/example/key/KeyGenerator.java"
+    _add_class(g, gen_file, "ReleaseKeyGenerator", ["generateReleaseKey"])
+    _add_class(g, target_file, "Namespace", ["validate", "apply", "merge"])
+    _add_class(g, key_file, "KeyGenerator", ["generate"])
+    g.nodes[f"{gen_file}::ReleaseKeyGenerator.generateReleaseKey"].update(
+        language="java",
+        modifiers=("public", "static"),
+        signature="generateReleaseKey(Namespace ns) -> String",
+    )
+    for m in ("validate", "apply", "merge"):
+        _call(g, f"{gen_file}::ReleaseKeyGenerator.generateReleaseKey", f"{target_file}::Namespace.{m}")
+    _call(g, f"{gen_file}::ReleaseKeyGenerator.generateReleaseKey", f"{key_file}::KeyGenerator.generate")
+
+    ctx = RefactoringContext(file_path=gen_file, language="java", nloc=40, graph=g)
+    assert [s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"] == []
+
+    # Once target file imports KeyGenerator, no new dependency is introduced.
+    g.add_edge(target_file, key_file, edge_type="imports", imported_names=["KeyGenerator"])
+    assert len([s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"]) == 1
+
+
+def test_kotlin_companion_object_calling_only_accessors_does_not_move():
+    g = nx.DiGraph()
+    _add_class(g, "KeyUtil.kt", "Companion", ["make"])
+    g.nodes["KeyUtil.kt::Companion"]["modifiers"] = ("companion",)
+    _add_class(g, "Ns.kt", "Ns", ["getAppId", "getCluster", "getName"])
+    for node in g.nodes.values():
+        if node.get("node_type") == "symbol":
+            node["language"] = "kotlin"
+    g.nodes["KeyUtil.kt::Companion.make"]["signature"] = "make(ns: Ns) -> String"
+    for m in ("getAppId", "getCluster", "getName"):
+        _call(g, "KeyUtil.kt::Companion.make", f"Ns.kt::Ns.{m}")
+    assert _detect_in(g, "KeyUtil.kt", "kotlin") == []
+
+
+def test_java_public_static_method_carries_static_modifier():
+    import pytest
+
+    pytest.importorskip("tree_sitter_java")
+    from repowise.core.ingestion.parser import parse_file
+
+    src = """package com.example;
+public class ReleaseKeyGenerator {
+    public static String generateReleaseKey(Namespace ns) {
+        return ns.getAppId();
+    }
+}
+"""
+    parsed = parse_file("ReleaseKeyGenerator.java", src, "java")
+    sym = next(s for s in parsed.symbols if s.name == "generateReleaseKey")
+    assert "static" in sym.modifiers
+
+
+def test_three_file_release_key_generator_fixture():
+    # Constructs the three-file graph directly when tree_sitter_java is absent.
+    g = nx.DiGraph()
+    gen = "com/example/util/ReleaseKeyGenerator.java"
+    ns = "com/example/entity/Namespace.java"
+    kg = "com/example/util/KeyGenerator.java"
+    _add_class(g, gen, "ReleaseKeyGenerator", ["generateReleaseKey"])
+    _add_class(g, ns, "Namespace", ["getAppId", "getClusterName", "getNamespaceName"])
+    _add_class(g, kg, "KeyGenerator", ["generate"])
+    for node in g.nodes.values():
+        if node.get("node_type") == "symbol":
+            node["language"] = "java"
+    mid = f"{gen}::ReleaseKeyGenerator.generateReleaseKey"
+    g.nodes[mid].update(
+        modifiers=("public", "static"),
+        signature="generateReleaseKey(Namespace namespace) -> String",
+    )
+    for m in ("getAppId", "getClusterName", "getNamespaceName"):
+        _call(g, mid, f"{ns}::Namespace.{m}")
+    _call(g, mid, f"{kg}::KeyGenerator.generate")
+
+    ctx = RefactoringContext(file_path=gen, language="java", nloc=40, graph=g)
+    assert [s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"] == []

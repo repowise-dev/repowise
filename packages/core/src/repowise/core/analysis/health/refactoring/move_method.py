@@ -133,6 +133,8 @@ _FACTORY_NAME = re.compile(
 )
 # Python marks a factory with a decorator.
 _FACTORY_DECORATORS = ("@staticmethod", "@classmethod")
+# Java/JVM/C# accessor method names (``getX``, ``isX``, ``setX``).
+_ACCESSOR_NAME = re.compile(r"^(?:get|is|set)[A-Z_]")
 
 
 def _node(graph: Any, node_id: str) -> dict | None:
@@ -260,6 +262,85 @@ def _never_a_target(graph: Any, class_id: str) -> bool:
         n.endswith(_NON_TARGET_SUFFIXES) or _NON_TARGET_WORDS.intersection(split_words(n))
         for n in names
     )
+
+
+def _is_static(graph: Any, data: dict, own_class_id: str, language: str) -> bool:
+    """Whether the method is static (or Kotlin top-level / ``companion object``).
+
+    Python ``@staticmethod`` is handled separately by ``_FACTORY_DECORATORS``.
+    """
+    if "static" in (data.get("modifiers") or ()):
+        return True
+    if language == "kotlin":
+        parent = data.get("parent_name") or ""
+        if not parent:
+            return True
+        own_node = _node(graph, own_class_id) or {}
+        if (
+            own_node.get("kind") == "companion"
+            or "companion" in (own_node.get("modifiers") or ())
+            or parent == "Companion"
+            or parent.endswith(".Companion")
+        ):
+            return True
+    return False
+
+
+def _is_accessor(member_id: str, member: dict | None) -> bool:
+    """Whether *member* is only a data accessor (getter/setter, property, or
+    synthesized Java record component accessor)."""
+    m = member or {}
+    if m.get("kind") in ("property", "variable", "field"):
+        return True
+    name = m.get("name") or member_id.rsplit(".", 1)[-1]
+    if _ACCESSOR_NAME.match(name):
+        return True
+    if m.get("is_synthesized") and m.get("language") == "java":
+        sig = m.get("signature") or ""
+        return bool(re.match(rf"^{re.escape(name)}\(\)\s*->", sig))
+    return False
+
+
+def _package_dir(file_path: str) -> str:
+    return file_path.replace("\\", "/").rpartition("/")[0]
+
+
+def _imports_file(graph: Any, src_file: str, dst_file: str) -> bool:
+    if src_file not in graph:
+        return False
+    return any(
+        v == dst_file and edata.get("edge_type") == "imports"
+        for _u, v, edata in graph.out_edges(src_file, data=True)
+    )
+
+
+def _other_callees_visible(
+    graph: Any,
+    method_id: str,
+    target_file: str | None,
+    target_accessed: set[str],
+) -> bool:
+    """Whether every reliable callee outside the target is visible from
+    *target_file* (same file, same package/directory, or imported)."""
+    if not target_file:
+        return True
+    target_pkg = _package_dir(target_file)
+    for _u, callee, edata in graph.out_edges(method_id, data=True):
+        if (
+            not is_reliable_call_edge(edata.get("edge_type"), edata.get("resolution_origin"))
+            or callee == method_id
+            or callee in target_accessed
+        ):
+            continue
+        callee_file = (_node(graph, callee) or {}).get("file_path")
+        if not callee_file or callee_file == target_file:
+            continue
+        if _package_dir(callee_file) == target_pkg:
+            continue
+        if _imports_file(graph, target_file, callee_file):
+            continue
+        return False
+    return True
 
 
 def _params(signature: str | None) -> list[str]:
@@ -557,6 +638,12 @@ class MoveMethodDetector(RefactoringDetector):
         target_file = target_node.get("file_path")
         if target_file and _file_is_test(graph, target_file):
             return None  # never propose moving production code into a test class
+        if _is_static(graph, data, own_class_id, ctx.language) and all(
+            _is_accessor(m, _node(graph, m)) for m in target_accessed
+        ):
+            return None
+        if not _other_callees_visible(graph, method_id, target_file, target_accessed):
+            return None
         receiver = _receiving_param(signature, target_class)
 
         callers = self._caller_count(graph, method_id)
