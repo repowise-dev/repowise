@@ -796,3 +796,32 @@ class TestMicroProfileClients:
         assert served(MICROPROFILE_CLIENT) == []
         assert served(JAXRS_RESOURCE) == ["http::GET::/api/stock/{param}"]
         assert microprofile(JAXRS_RESOURCE) == []
+
+
+RETROFIT_JAVA = """package x;
+import retrofit2.Call;
+import retrofit2.http.GET;
+import retrofit2.http.Path;
+public interface Api {
+    @GET("users/{id}")
+    Call<String> user(@Path("id") int id);
+}
+"""
+
+RETROFIT_KOTLIN = """package x
+import retrofit2.http.*
+interface Api {
+    @GET("users/{id}")
+    suspend fun user(@Path("id") id: Int): String
+}
+"""
+
+
+class TestRetrofitIsNoProvider:
+    def test_a_retrofit_interface_serves_nothing(self) -> None:
+        assert served(RETROFIT_JAVA) == []
+        assert served(RETROFIT_KOTLIN) == []
+
+    def test_a_real_resource_in_a_file_naming_retrofit_still_serves(self) -> None:
+        src = "import jakarta.ws.rs.GET;\n// retrofit2.http\n" + JAXRS_RESOURCE
+        assert served(src) == ["http::GET::/api/stock/{param}"]

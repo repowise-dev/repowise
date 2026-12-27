@@ -9,7 +9,8 @@ the graph-edge builder that reads them to stamp a ``jax_rs_resource`` role.
 
 A MicroProfile ``@RegisterRestClient`` interface is written with the same
 annotations, but declares calls out: its routes are left to the consumer
-dialect in ``java_clients``.
+dialect in ``java_clients``. A Retrofit interface (``retrofit2.http``) reuses the
+verb names for calls out too, and is skipped.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ class JaxRsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
+        if "retrofit2.http" in content and "ws.rs" not in content:
+            return []  # a Retrofit client: calls out, not routes served
         class_paths = jaxrs_class_paths(content)
         clients = [(s, e) for s, e, _, _ in microprofile_rest_clients(content)]
         out: list[Contract] = []
