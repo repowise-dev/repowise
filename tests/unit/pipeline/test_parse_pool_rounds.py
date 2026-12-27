@@ -31,7 +31,8 @@ def _upper(item: str) -> str:
 class _FakePool:
     """An executor whose tasks behave by item name.
 
-    ``hang`` never finishes; ``crash`` breaks the pool, failing every
+    ``hang`` never finishes, nor does ``never begins``, whose worker is still
+    starting; ``crash`` breaks the pool, failing every
     unfinished future with ``BrokenProcessPool``; ``victim`` never finishes in
     the first pool built and finishes normally in later ones; ``slow``
     finishes after a short delay; ``crash unseen`` is a ``crash`` that in the
@@ -39,21 +40,24 @@ class _FakePool:
     that in later pools finishes at once and leaves them broken; anything else finishes right away.
     """
 
-    def __init__(self, generation: int) -> None:
+    def __init__(self, generation: int, began) -> None:
         self.generation = generation
+        self.began = began
         self.pending: list[Future] = []
         self.killed = False
         self.broken = False
 
-    def submit(self, fn, item=None):
+    def submit(self, task, fn=None, idx=None, item=None):
         if self.broken:
             raise BrokenProcessPool("worker died")
         fut: Future = Future()
-        if fn is os.getpid:
+        if task is os.getpid:
             fut.set_result(0)
             return fut
+        if item != "never begins":
+            self.began[idx] = time.monotonic()
         self.pending.append(fut)
-        if item == "hang" or (item in ("victim", "last") and self.generation == 0):
+        if item in ("hang", "never begins") or (item in ("victim", "last") and self.generation == 0):
             return fut
         if item == "crash unseen" and self.generation == 0:
             self.broken = True
@@ -84,8 +88,8 @@ class _FakePool:
 def pools(monkeypatch) -> list[tuple[int, _FakePool]]:
     built: list[tuple[int, _FakePool]] = []
 
-    def new_pool(workers: int) -> _FakePool:
-        pool = _FakePool(len(built))
+    def new_pool(workers: int, began) -> _FakePool:
+        pool = _FakePool(len(built), began)
         built.append((workers, pool))
         return pool
 
@@ -109,6 +113,16 @@ def test_timeout_requeues_the_other_in_flight_task(pools) -> None:
     assert results[1:] == ["SLOW", "VICTIM", "B"]
     assert len(pools) == 2
     assert pools[0][1].killed, "the pool holding the stuck task is killed, not awaited"
+
+
+def test_a_worker_that_never_starts_costs_its_file_the_startup_time(monkeypatch, pools) -> None:
+    monkeypatch.setattr(parse_pool, "_STARTUP_TIMEOUT_S", 0.8)
+    results = _run(["never begins", "hang", "c"], workers=2, timeout=0.2)
+
+    assert isinstance(results[0], ParseTimeoutError)
+    assert str(results[0]).startswith("parse worker did not start in")
+    assert str(results[1]) == "parse timed out after 0.2s"
+    assert results[2] == "C"
 
 
 def test_crash_is_blamed_only_after_a_one_at_a_time_retry(pools) -> None:
@@ -145,14 +159,14 @@ def test_a_pool_that_takes_no_task_is_left_to_the_fallback(monkeypatch, pools) -
     real_new_pool = parse_pool._new_pool
 
     class _DiesAfterTheProbe(_FakePool):
-        def submit(self, fn, item=None):
-            fut = super().submit(fn, item)
+        def submit(self, *args):
+            fut = super().submit(*args)
             self.broken = True
             return fut
 
-    def new_pool(workers: int):
-        pool = real_new_pool(workers)
-        return pool if len(pools) == 1 else _DiesAfterTheProbe(pool.generation)
+    def new_pool(workers: int, began):
+        pool = real_new_pool(workers, began)
+        return pool if len(pools) == 1 else _DiesAfterTheProbe(pool.generation, began)
 
     monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
     results = [PENDING] * 3
@@ -212,17 +226,17 @@ def test_no_new_process_after_a_crash_never_sends_suspects_to_the_fallback(
     real_new_pool = parse_pool._new_pool
 
     class _TakesNoTask(_FakePool):
-        def submit(self, fn, item=None):
-            if fn is not os.getpid:
+        def submit(self, *args):
+            if args[0] is not os.getpid:
                 raise OSError("no process left")
-            return super().submit(fn, item)
+            return super().submit(*args)
 
-    def new_pool(workers: int):
+    def new_pool(workers: int, began):
         if not pools:
-            return real_new_pool(workers)
+            return real_new_pool(workers, began)
         if refused == "the pool":
             raise OSError("no process left")
-        return _TakesNoTask(1)
+        return _TakesNoTask(1, began)
 
     monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
     results = [PENDING] * 3
@@ -238,14 +252,14 @@ def test_a_failed_probe_after_a_crash_never_sends_suspects_to_the_fallback(
     real_new_pool = parse_pool._new_pool
 
     class _NoStart(_FakePool):
-        def submit(self, fn, item=None):
-            if fn is os.getpid:
+        def submit(self, *args):
+            if args[0] is os.getpid:
                 raise OSError("cannot spawn")
-            return super().submit(fn, item)
+            return super().submit(*args)
 
-    def new_pool(workers: int):
-        pool = real_new_pool(workers)
-        return pool if len(pools) == 1 else _NoStart(pool.generation)
+    def new_pool(workers: int, began):
+        pool = real_new_pool(workers, began)
+        return pool if len(pools) == 1 else _NoStart(pool.generation, began)
 
     monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
     results = [PENDING] * 3

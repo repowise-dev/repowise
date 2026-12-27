@@ -6,6 +6,7 @@ child process can import them.
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import time
@@ -48,8 +49,6 @@ def _run(items: list[str], *, workers: int = 2, timeout: float | None = 5.0) -> 
 def test_a_hung_task_times_out_and_the_rest_finish() -> None:
     items = ["a", "hang", "b", "c", "hang", "d", "e"]
     started = time.monotonic()
-    # 3 s, as in the all-hung test below: past the child's first import of
-    # this module, which the task clock includes, and short enough to wait twice.
     results = _run(items, timeout=3.0)
     elapsed = time.monotonic() - started
 
@@ -60,6 +59,22 @@ def test_a_hung_task_times_out_and_the_rest_finish() -> None:
             assert str(results[i]) == "parse timed out after 3s"
     # Two workers, two hung tasks: one deadline each at most, plus spawn time.
     assert elapsed < 60
+
+
+def test_the_deadline_leaves_out_the_time_a_worker_needs_to_start(tmp_path, monkeypatch) -> None:
+    (tmp_path / "slow_to_import.py").write_text(
+        "import multiprocessing, time\n"
+        "if multiprocessing.parent_process() is not None:\n"
+        "    time.sleep(2)\n"
+        "def task(item):\n"
+        "    return item.upper()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    task = importlib.import_module("slow_to_import").task
+    results = [PENDING] * 3
+    run_with_deadline(task, ["a", "b", "c"], 2, results, timeout=1.0)
+    assert results == ["A", "B", "C"]
 
 
 def test_every_worker_hung_at_once_still_finishes() -> None:
@@ -79,14 +94,14 @@ def test_a_crashing_task_is_isolated() -> None:
 def test_a_crash_noticed_while_handing_out_work_is_isolated(monkeypatch) -> None:
     real_new_pool = parse_pool._new_pool
 
-    def new_pool(workers: int):
-        pool = real_new_pool(workers)
+    def new_pool(*args):
+        pool = real_new_pool(*args)
         submit, crashing = pool.submit, []
 
         def submit_after_the_crash(fn, *args):
             wait(crashing)
             fut = submit(fn, *args)
-            if args == ("crash",):
+            if args[-1:] == ("crash",):
                 crashing.append(fut)
             return fut
 
@@ -115,7 +130,7 @@ def test_a_pool_that_cannot_start_raises_for_the_fallback(monkeypatch) -> None:
     from concurrent.futures import ProcessPoolExecutor
     from concurrent.futures.process import BrokenProcessPool
 
-    def dead_pool(workers: int) -> ProcessPoolExecutor:
+    def dead_pool(workers: int, _began) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
             max_workers=workers, mp_context=parse_pool.MP_SPAWN, initializer=os._exit, initargs=(1,)
         )
