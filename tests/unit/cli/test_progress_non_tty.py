@@ -27,6 +27,7 @@ from rich.progress import Progress, TextColumn
 
 from repowise.cli.ui.progress import RichProgressCallback
 from repowise.core.pipeline.progress import emit_warning
+from tests.unit._cli_runner import split_runner
 
 
 def _non_tty_console() -> tuple[Console, io.StringIO]:
@@ -481,8 +482,6 @@ def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeyp
     """``repowise init --progress json`` on a TTY never opens the plan screen."""
     import sys
 
-    from click.testing import CliRunner
-
     from repowise.cli.commands.init_cmd import _questions
     from repowise.cli.commands.init_cmd.command import init_command
 
@@ -497,7 +496,7 @@ def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeyp
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("plan screen must not open")),
     )
 
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
     result = runner.invoke(
         init_command,
         [str(tmp_path), "--progress", "json", "--no-editor-setup", "--no-workspace"],
