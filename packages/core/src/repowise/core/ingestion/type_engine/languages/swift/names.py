@@ -18,6 +18,8 @@ from .foreign import FOREIGN
 #: not at all.
 Rank = Callable[[str, str], int | None]
 
+#: The rank of what a module declares that the file imports.
+IMPORTED = 2
 #: The rank of what a module declares that is not imported, behind the library's own names.
 FAR = 20
 
@@ -95,13 +97,18 @@ class Names:
             return None
         return rank if self._modules.is_shown(path, other, mods) else None
 
-    def is_far(self, path: str, it: MemberInfo) -> bool:
+    def is_far(self, path: str, it: MemberInfo | TypeInfo) -> bool:
         """Whether *it* is of a module that the file *path* neither is in nor imports."""
         other = path_of(it)
         if other == path or it.library:
             return False
         rank = self._rank(path, other)
         return rank is not None and rank >= FAR
+
+    def hides_library(self, path: str, it: TypeInfo) -> bool:
+        """Whether *it* stands for the name even where a library the file *path* imports has
+        such a type: as one of its own module, as far as anybody can tell."""
+        return self.sees(path, it) != IMPORTED and not self.is_far(path, it)
 
     def of_module(self, name: str, module: str, path: str, index: Index) -> tuple[TypeInfo, ...]:
         """The types ``module.name`` as the file *path* writes it."""

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
 from typing import NamedTuple
@@ -50,11 +50,16 @@ class Shown(NamedTuple):
 
 
 def shown_to_swift(
-    root: str | None, files: Mapping[str, ParsedFile], packages: Packages, projects: Projects
+    root: str | None,
+    files: Mapping[str, ParsedFile],
+    packages: Packages,
+    projects: Projects,
+    ships: Callable[[str], bool],
 ) -> tuple[list[Module], list[Shown]]:
     """The modules that the *files* that are not Swift make for those that are, and what
-    these show."""
-    headers = _Headers(root, {p: f for p, f in files.items() if f.file_info.language in C_LANGUAGES})
+    these show. *ships*: whether a file is no test, example or tool."""
+    own = {p: f for p, f in files.items() if f.file_info.language in C_LANGUAGES}
+    headers = _Headers(root, own, lambda path: ships(path) and not projects.only_tests(path))
     kotlin = {p: f for p, f in files.items() if f.file_info.language == "kotlin"}
     frameworks = list(_kotlin(root, kotlin))
     modules = [*headers.modules(packages, projects), *(module for module, _ in frameworks)]
@@ -64,7 +69,10 @@ def shown_to_swift(
 class _Headers:
     """The headers of the repo by what hands them to Swift."""
 
-    def __init__(self, root: str | None, files: Mapping[str, ParsedFile]) -> None:
+    def __init__(
+        self, root: str | None, files: Mapping[str, ParsedFile], ships: Callable[[str], bool]
+    ) -> None:
+        self._ships = ships
         self._root = Path(str(root)) if root else None
         self._files = files
         self._headers = sorted(path for path in files if path.endswith(_HEADERS))
@@ -115,7 +123,11 @@ class _Headers:
         target: XcodeTarget | None = None,
     ) -> None:
         # A module that a map describes is not made again from its folder.
-        if any(n == name and _is_in(f, folder) for n, f in self._made if name):
+        mapped = [key for key in self._made if name and key[0] == name and _is_in(key[1], folder)]
+        for key in mapped:
+            if seen_in:
+                self._made[key] = self._made[key]._replace(seen_in=seen_in)
+        if mapped:
             return
         shows = frozenset(_unit(h) for h in self._included(headers) if self._files[h].symbols)
         if shows:
@@ -164,13 +176,14 @@ class _Headers:
             self._add(name, path, package if package is not None else folder, headers)
 
     def _of_framework(self, path: str) -> None:
-        """``Kit/Kit.h`` is what the framework ``Kit`` shows. Its own Swift files see that
-        too where it lists the framework's other headers."""
+        """``Kit/Kit.h`` is what the framework ``Kit`` shows, and so is a ``Kit.h`` in any
+        folder that lists other headers as ``<Kit/Tool.h>``. The framework's own Swift files
+        see it too where it lists them."""
         pure = PurePosixPath(path)
         folder = _outer(path)
-        if _last(folder) != pure.stem:
-            return
         lists = any(i.module_path.startswith(f"<{pure.stem}/") for i in self._files[path].imports)
+        if _last(folder) != pure.stem and not lists:
+            return
         self._add(pure.stem, folder, folder.rpartition("/")[0], [path], (folder,) if lists else ())
 
     def _bridging(self, projects: Projects) -> None:
@@ -205,8 +218,13 @@ class _Headers:
         alike = self._by_name.get(PurePosixPath(name).name, ())
         held = [h for h in alike if f"/{h}".endswith(f"/{name}")]
         if written.startswith("<") and not held:
-            # ``<Kit/Tool.h>`` is a header anywhere in the folder of the framework.
-            held = [h for h in alike if f"/{name.partition('/')[0]}/" in f"/{h}"]
+            # ``<Kit/Tool.h>`` is a header anywhere in the folder of the framework, which has
+            # its name or holds its ``Kit.h``.
+            kit = name.partition("/")[0]
+            held = [h for h in alike if f"/{kit}/" in f"/{h}"]
+            if not held:
+                kits = {_outer(h) for h in self._by_name.get(f"{kit}.h", ())}
+                held = [h for h in alike if any(_is_in(h, folder) for folder in kits)]
         return max(held, key=lambda h: len(os.path.commonprefix([h, importer])), default=None)
 
     def _included(self, headers: Iterable[str]) -> list[str]:
@@ -224,10 +242,14 @@ class _Headers:
 
     def _declared(self, header: str) -> tuple[tuple[Symbol, tuple[Symbol, ...]], ...]:
         """What *header* declares, with where it is written out: of several places the
-        nearest to the header, as an unrelated one may use the name too."""
+        nearest to the header, as an unrelated one may use the name too. One in a test stands
+        in for the real one, which may be in a library."""
         found: list[tuple[Symbol, tuple[Symbol, ...]]] = []
         for symbol in self._files[header].symbols:
-            near = [(shared_folders(header, file_of_symbol(s.id)), s) for s in self._written[_name(symbol)]]
+            bodies = [(file_of_symbol(s.id), s) for s in self._written[_name(symbol)]]
+            if bodies and self._ships(header):
+                bodies = [(path, s) for path, s in bodies if self._ships(path)]
+            near = [(shared_folders(header, path), s) for path, s in bodies]
             most = max((shared for shared, _ in near), default=0)
             found.append((symbol, tuple(s for shared, s in near if shared == most)))
         return tuple(found)
@@ -265,8 +287,10 @@ def _outer(path: str) -> str:
 
 
 def _name(symbol: Symbol) -> tuple[str, str]:
-    """The type around *symbol*, a category's being that of the class, and its name."""
-    return strip_call_arguments(symbol.parent_name or ""), strip_call_arguments(symbol.name)
+    """The type around *symbol*, a category's being that of the class, and its name, which a
+    class and its instances may both have in Objective-C."""
+    static = "+" if symbol.kind == "method" and symbol.signature.lstrip().startswith("+") else ""
+    return strip_call_arguments(symbol.parent_name or ""), static + strip_call_arguments(symbol.name)
 
 
 def _is_in(path: str, folder: str) -> bool:

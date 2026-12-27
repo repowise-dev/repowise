@@ -32,6 +32,10 @@ class XcodeTarget(NamedTuple):
     #: What a folder holds that the target does not take in.
     left_out: frozenset[str]
     bridging_headers: tuple[str, ...]
+    #: What other targets may import it as.
+    modules: tuple[str, ...] = ()
+    #: Whether it is a bundle of tests.
+    tests: bool = False
 
     def compiles(self, path: str) -> bool:
         if path in self.files:
@@ -147,6 +151,7 @@ class _Project:
 
     def targets(self) -> Iterator[XcodeTarget]:
         shared = self._settings(self._root)
+        added = self._added()
         for id_, target in self._listed(self._root, "targets"):
             files = {
                 path
@@ -160,9 +165,32 @@ class _Project:
                 if group in self._paths:
                     folders.append(self._paths[group])
                     left_out.update(self._exceptions(self._paths[group], held, id_))
+            files |= {path for folder, path in added.get(id_, ()) if folder not in folders}
             name = str(target.get("name", ""))
-            headers = dict.fromkeys(self._bridging(target, shared, name))
-            yield XcodeTarget(name, frozenset(files), tuple(folders), frozenset(left_out), tuple(headers))
+            settings = list(self._built_with(target, shared, name))
+            headers = dict.fromkeys(filter(None, map(self._bridging, settings)))
+            called = dict.fromkeys(filter(None, map(_module_name, settings)))
+            yield XcodeTarget(
+                name,
+                frozenset(files),
+                tuple(folders),
+                frozenset(left_out),
+                tuple(headers),
+                tuple(called) or (name,),
+                "test" in str(target.get("productType", "")),
+            )
+
+    def _added(self) -> dict[str, list[tuple[str, str]]]:
+        """The files each target takes out of a folder of another one, with the folder: the
+        exceptions of a target that does not own the folder are those it has."""
+        found: dict[str, list[tuple[str, str]]] = {}
+        for id_, group in self._objects.items():
+            folder = self._paths.get(id_)
+            for _, held in self._listed(group, "exceptions") if folder is not None else ():
+                files = held.get("membershipExceptions") or ()
+                pairs = [(folder, joined(folder, str(path))) for path in files]
+                found.setdefault(str(held.get("target")), []).extend(pairs)
+        return found
 
     def _exceptions(self, folder: str, group: Mapping[str, Any], target: str) -> Iterator[str]:
         for _, held in self._listed(group, "exceptions"):
@@ -185,17 +213,21 @@ class _Project:
             made[str(config.get("name"))] = found
         return made
 
-    def _bridging(
+    def _built_with(
         self, target: Mapping[str, Any], shared: Mapping[str, dict[str, str]], name: str
-    ) -> Iterator[str]:
+    ) -> Iterator[dict[str, str]]:
+        """The settings of *target* in each of its configurations."""
         for config, own in self._settings(target).items():
             named = {"TARGET_NAME": name, "TARGETNAME": name, "PRODUCT_NAME": name}
-            settings = {**named, **shared.get(config, {}), **own, **self._given}
-            written = settings.get(BRIDGING_HEADER)
-            if written:
-                header = _filled(written, settings)
-                if header is not None:
-                    yield joined(self._folder, header)
+            yield {**named, **shared.get(config, {}), **own, **self._given}
+
+    def _bridging(self, settings: Mapping[str, str]) -> str | None:
+        header = _filled(settings.get(BRIDGING_HEADER, ""), settings)
+        return joined(self._folder, header) if header else None
+
+
+def _module_name(settings: Mapping[str, str]) -> str | None:
+    return _filled(settings.get("PRODUCT_MODULE_NAME") or settings["PRODUCT_NAME"], settings)
 
 
 def _filled(written: str, settings: Mapping[str, str]) -> str | None:

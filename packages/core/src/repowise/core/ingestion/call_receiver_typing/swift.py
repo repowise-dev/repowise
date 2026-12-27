@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from functools import cache
 
+from ...code_origin import path_origin
 from ..models import ParsedFile
 from ..parser.flow import library_header
 from ..type_engine.engine import TypeEngine
@@ -26,7 +27,7 @@ class SwiftTypes:
         root = self._repo_path  # type: ignore[attr-defined]
         packages = Packages(root, files)
         projects = Projects(root, self._parsed_files)  # type: ignore[attr-defined]
-        abroad, shown = shown_to_swift(root, others, packages, projects)
+        abroad, shown = shown_to_swift(root, others, packages, projects, self._ships)
         modules = Modules(packages, projects, files, abroad, self._may_reach)
         called = _called_names(files.values())
         return swift_engine(
@@ -37,10 +38,15 @@ class SwiftTypes:
             {s.id: foreign_header(s.symbols, s.bases, called) for s in shown},
         )
 
-    def _may_reach(self, importer: str, candidate: str) -> bool:
-        return self._in_reach_of_build(importer, candidate) and not (  # type: ignore[attr-defined]
-            self._ships_into_unshipped_file(importer, candidate)  # type: ignore[attr-defined]
-        )
+    def _ships(self, path: str) -> bool:
+        return not self._is_test_code(path) and path_origin(path) == "production"  # type: ignore[attr-defined]
+
+    def _may_reach(self, importer: str, candidate: str, taken_in: bool = False) -> bool:
+        """Whether *importer* is built with *candidate* and may use it. *taken_in*: its
+        manifest says that it is."""
+        if not (taken_in or self._in_reach_of_build(importer, candidate)):  # type: ignore[attr-defined]
+            return False
+        return not self._ships_into_unshipped_file(importer, candidate)  # type: ignore[attr-defined]
 
 
 def _called_names(files: Iterable[ParsedFile]) -> frozenset[str]:

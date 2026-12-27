@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from functools import cache
 from pathlib import Path
 from posixpath import normpath
 from typing import NamedTuple
@@ -17,16 +18,22 @@ from typing import NamedTuple
 from ..models import Import, ParsedFile
 from ..resolvers.swift_spm import parse_package_manifest, parse_package_swift
 from ..resolvers.xcode_project import BRIDGING_HEADER, XcodeTarget, read_targets
-from ..type_engine.languages.swift.names import ABROAD, BRIDGED, FAR, NEAR, shared_folders
+from ..type_engine.languages.swift.names import (
+    ABROAD,
+    BRIDGED,
+    FAR,
+    IMPORTED,
+    NEAR,
+    shared_folders,
+)
 
 _MANIFEST = "Package.swift"
 _BRIDGING_SETTING = re.compile(
     rf"""\b{BRIDGING_HEADER}(?:\[[^\]\n]*\])*"?[ \t]*=[ \t]*(?:"([^"\n]*)"|([^";\n]+))"""
 )
 _PROJECT_DIR = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR)[)}]/+")
-#: How directly a file sees one of its own module and of a module it imports. What its
-#: build reaches otherwise is :data:`FAR`.
-_OWN, _IMPORTED = 1, 2
+#: How directly a file sees what its own module declares.
+_OWN = 1
 #: The words that let another module see a declaration.
 _OPEN = frozenset({"public", "open", "package", "exported"})
 
@@ -49,6 +56,12 @@ class Module(NamedTuple):
         if self.target is not None:
             return self.target.compiles(path)
         return bool(self.seen_in) and any(f in self.seen_in for f in folders_above(path))
+
+    def is_of(self, names: frozenset[str]) -> bool:
+        """Whether its target is built as one of the modules *names*."""
+        return self.target is not None and any(
+            re.sub(r"\W", "_", name) in names for name in self.target.modules
+        )
 
 
 def folders_above(path: str) -> Iterator[str]:
@@ -122,15 +135,22 @@ class Projects:
         except OSError:
             return ""
 
-    def rank(self, importer: str, candidate: str, imports: frozenset[str]) -> int:
+    def rank(self, importer: str, candidate: str, imports: frozenset[str]) -> int | None:
         """How directly *importer* sees *candidate*, as far as the targets tell."""
         own, other = self._targets_of(importer), self._targets_of(candidate)
         if not own or not other:
             return NEAR
         if not own.isdisjoint(other):
             return _OWN
-        names = {re.sub(r"\W", "_", self.targets[i].name) for i in other}
-        return _IMPORTED if not names.isdisjoint(imports) else FAR
+        names = {re.sub(r"\W", "_", name) for i in other for name in self.targets[i].modules}
+        if names.isdisjoint(imports):
+            return None if self.only_tests(candidate) else FAR
+        return IMPORTED
+
+    def only_tests(self, path: str) -> bool:
+        """Whether the targets that compile *path* are all bundles of tests."""
+        held = self._targets_of(path)
+        return bool(held) and all(self.targets[i].tests for i in held)
 
     def _targets_of(self, path: str) -> frozenset[int]:
         if path not in self._of:
@@ -173,7 +193,7 @@ class Modules:
         projects: Projects,
         files: Mapping[str, ParsedFile],
         abroad: Sequence[Module],
-        in_reach: Callable[[str, str], bool],
+        in_reach: Callable[[str, str, bool], bool],
     ) -> None:
         self._packages = packages
         self._projects = projects
@@ -212,13 +232,22 @@ class Modules:
     def _by_folder(self, files: Iterable[str]) -> Iterator[Module]:
         """The modules some file imports, for a manifest that works its targets out: in the
         folder of their name in ``Sources``."""
-        listed = {(package, name) for package, held in self._packages.targets.items() for name in held}
+        targets = self._packages.targets
+        listed = {(package, name) for package, held in targets.items() for name in held}
         found: dict[str, Module] = {}
+
+        @cache
+        def moved(name: str) -> frozenset[str]:
+            """The packages that take *name* from another one: a folder is a leftover."""
+            return frozenset(
+                p for p in targets if any(name in targets.get(q, ()) for q in self._packages.taken_in(p))
+            )
+
         for path in files:
             before, _, inside = f"/{path}".rpartition("/Sources/")
             name, _, rest = inside.partition("/")
             before = before.strip("/")
-            if rest and name in self.names and (before, name) not in listed:
+            if rest and name in self.names and (before, name) not in listed and before not in moved(name):
                 folder = f"{before}/Sources/{name}".strip("/")
                 found.setdefault(folder, Module(name, folder, before))
         yield from found.values()
@@ -266,24 +295,27 @@ class Modules:
             return self._rank_abroad(importer, self._showing.get(candidate, ()))
         own, other = self._module.get(importer), self._module.get(candidate)
         if other is None:
-            if not self._in_reach(importer, candidate):
+            if not self._in_reach(importer, candidate, False):
                 return None
             return self._projects.rank(importer, candidate, self._names.get(importer, frozenset()))
         if own is not None and own.id == other.id:
             return _OWN
         if other.id in self._imported(importer):
-            return _IMPORTED
+            return IMPORTED
         if other.name in self._names.get(importer, ()) or (own is not None and own.name == other.name):
             # The name is taken by another module.
             return None
-        return FAR if self._in_reach(importer, candidate) else None
+        taken = own is not None and other.package in self._packages.taken_in(own.package)
+        return FAR if self._in_reach(importer, candidate, taken) else None
 
     def _rank_abroad(self, importer: str, modules: Sequence[Module]) -> int | None:
         """The rank of what *modules* show. Headers see those handed over with them."""
         if any(importer in module.shows or module.is_around(importer) for module in modules):
             return BRIDGED
         imported = self._imported(importer) if modules else frozenset()
-        return ABROAD if any(module.id in imported for module in modules) else None
+        # Who imports an app gets what its bridging header shows too.
+        names = self._names.get(importer, frozenset())
+        return ABROAD if any(m.id in imported or m.is_of(names) for m in modules) else None
 
     def is_shown(self, importer: str, candidate: str, mods: Iterable[str]) -> bool:
         """Whether a declaration of *candidate* with the modifiers *mods* is for others than
