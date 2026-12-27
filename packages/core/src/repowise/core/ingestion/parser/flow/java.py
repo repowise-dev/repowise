@@ -72,6 +72,8 @@ class _File(BodyReader):
         self._types: list[_Open] = []
         self._imports: list[Member] = []
         self._bodies: list[Body] = []
+        #: Where the body of the members that call nothing is, once there is one.
+        self._empty: int | None = None
         #: The types around the code being read, and the type parameters of the methods
         #: around it with what each may stand for.
         self._open: list[int] = []
@@ -221,9 +223,17 @@ class _File(BodyReader):
         held.members.append(member)
         self.sites = []
         root = read()
-        if root is not None:
-            held.members[at] = member._replace(body=len(self._bodies))
-            self._bodies.append(Body(root, tuple(self.sites)))
+        # One that calls nothing has the empty body, so an edit of a body alone never
+        # changes what other files see.
+        held.members[at] = member._replace(body=self._body(root))
+
+    def _body(self, root: Expr) -> int:
+        if root is None and self._empty is not None:
+            return self._empty
+        self._bodies.append(Body(root, tuple(self.sites) if root is not None else ()))
+        if root is None:
+            self._empty = len(self._bodies) - 1
+        return len(self._bodies) - 1
 
     def constructed(self, which: str) -> str:
         decl = self._types[self._open[-1]].decl
