@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.health.biomarkers.base import FileContext
 from repowise.core.analysis.health.biomarkers.io_in_loop import IoInLoopDetector
@@ -589,3 +590,147 @@ def test_crossfn_hit_carries_the_owning_loops_chunking(tmp_path):
     walked, graph = _build(tmp_path, {"scheduler.py": source})
     (hit,) = [h for hs in collect_crossfn_io_in_loop(walked, graph).values() for h in hs]
     assert hit.loop is not None and hit.loop.chunked
+
+
+def _crossfn_chains(tmp_path: Path, files: dict[str, str]) -> set[str]:
+    """``owner -> ... -> sink`` of every cross-function loop hit in *files*."""
+    walked, graph = _build(tmp_path, files)
+    hits = [h for hs in collect_crossfn_io_in_loop(walked, graph).values() for h in hs]
+    return {" -> ".join(node.rsplit("::", 1)[-1] for node in hit.path) for hit in hits}
+
+
+_CACHED = """
+import functools
+from functools import cache, lru_cache
+
+
+@{decorator}
+def labels({parameter}):
+    return open({path}).read()
+
+
+def label_of(word):
+    return labels({argument})[word]
+
+
+def direct(words):
+    for word in words:
+        labels({argument})
+
+
+def through(words):
+    for word in words:
+        label_of(word)
+"""
+
+
+@pytest.mark.parametrize(
+    "decorator", ["lru_cache", "lru_cache(maxsize=1)", "cache", "functools.cache"]
+)
+def test_a_cached_function_without_parameters_is_read_once(tmp_path, decorator):
+    source = _CACHED.format(decorator=decorator, parameter="", path="'l.json'", argument="")
+    assert _crossfn_chains(tmp_path, {"a.py": source}) == set()
+
+
+def test_a_cached_function_called_with_a_new_argument_reads_again(tmp_path):
+    source = _CACHED.format(decorator="lru_cache", parameter="p", path="p", argument="word")
+    assert _crossfn_chains(tmp_path, {"a.py": source}) == {
+        "direct -> labels",
+        "through -> label_of -> labels",
+    }
+
+
+@pytest.mark.parametrize("decorator", ["app.cache", "retry", "lru_cache(maxsize=0)"])
+def test_another_librarys_decorator_does_not_prove_one_read(tmp_path, decorator):
+    source = _CACHED.format(decorator=decorator, parameter="", path="'l.json'", argument="")
+    assert "direct -> labels" in _crossfn_chains(tmp_path, {"a.py": source})
+
+
+@pytest.mark.parametrize("parameter", ["p, d=dict()", "p, d=()"])
+def test_a_default_with_parentheses_is_not_an_empty_parameter_list(tmp_path, parameter):
+    source = _CACHED.format(decorator="cache", parameter=parameter, path="p", argument="word")
+    assert "direct -> labels" in _crossfn_chains(tmp_path, {"a.py": source})
+
+
+def test_a_cache_of_another_module_does_not_prove_one_read(tmp_path):
+    source = _CACHED.format(decorator="cache", parameter="", path="'l.json'", argument="")
+    source = source.replace("from functools import cache, lru_cache", "from mylib import cache")
+    assert "direct -> labels" in _crossfn_chains(tmp_path, {"a.py": source})
+
+
+@pytest.mark.parametrize("batched_first", [True, False])
+def test_a_call_per_row_is_not_hidden_by_a_batched_call_of_the_same_helper(tmp_path, batched_first):
+    loops = [
+        "    for batch in batched(rows, 500):\n        save(batch)\n",
+        "    for row in rows:\n        save(row)\n",
+    ]
+    source = "def save(p):\n    open(p).read()\n\ndef run(rows):\n"
+    source += "".join(loops if batched_first else loops[::-1])
+    walked, graph = _build(tmp_path, {"a.py": source})
+    (hit,) = [h for hs in collect_crossfn_io_in_loop(walked, graph).values() for h in hs]
+    assert hit.line == (8 if batched_first else 6)
+    assert hit.loop is None or not hit.loop.chunked
+
+
+def test_a_cache_built_inside_the_called_function_is_new_on_every_call(tmp_path):
+    source = (
+        "from functools import cache\n"
+        "def read(path):\n"
+        "    @cache\n"
+        "    def text():\n"
+        "        return open(path).read()\n"
+        "    return text()\n"
+        "def run(paths):\n"
+        "    for path in paths:\n"
+        "        read(path)\n"
+    )
+    assert _crossfn_chains(tmp_path, {"a.py": source}) == {"run -> read -> text"}
+
+
+_BUTTONS = """
+export async function send(path: string) {
+  await fetch("/api/" + path);
+}
+export function makeButton(p: string) {
+  const b = document.createElement("button");
+  BODY
+  return b;
+}
+export function render(rows: string[]) {
+  for (const r of rows) {
+    makeButton(r);
+  }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "b.onclick = async () => { await send(p); };",
+        "b.addEventListener('click', async function () { await send(p); });",
+        "$(b).on('click.menu', () => send(p));",
+        "b.onclick = async () => { await fetch(p); };",
+        "b.onclick = () => { items.forEach((i) => send(i)); };",
+    ],
+)
+def test_a_click_handler_does_not_run_in_the_loop_that_builds_the_button(tmp_path, body):
+    assert _crossfn_chains(tmp_path, {"a.ts": _BUTTONS.replace("BODY", body)}) == set()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "send(p);",
+        "b.onclick = async () => { await send(p); };\n  send(p);",
+        "[p].map(async (r) => await send(r));",
+        "[p].forEach((r) => send(r));",
+        "b.onload = () => send(p);",
+        "stream.on('data', (d) => send(d));",
+        "b.onclick = send(p);",
+        "b.onclick = () => send(p); send(p);",
+    ],
+)
+def test_a_callback_the_helper_runs_still_counts(tmp_path, body):
+    source = _BUTTONS.replace("BODY", body)
+    assert _crossfn_chains(tmp_path, {"a.ts": source}) == {"render -> makeButton -> send"}

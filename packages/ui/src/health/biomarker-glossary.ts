@@ -266,7 +266,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.io_in_loop,
     category: "performance",
     description:
-      "A database call, network request, filesystem read, or subprocess spawn that runs once per loop iteration. On a database boundary this is the classic N+1 query; elsewhere it is an I/O call inside a loop. Detected across function boundaries via the call graph, resolved to a classified I/O boundary. A static performance RISK (high precision, low recall), not measured runtime.",
+      "A database call, network request, filesystem read, or subprocess spawn that runs once per loop iteration. On a database boundary this is the classic N+1 query, unless the loop already works in batches; elsewhere it is an I/O call inside a loop. Detected across function boundaries via the call graph, resolved to a classified I/O boundary. A static performance RISK (high precision, low recall), not measured runtime.",
   },
   string_concat_in_loop: {
     label: BIOMARKER_LABELS.string_concat_in_loop,
@@ -332,7 +332,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.nested_loop_with_io,
     category: "performance",
     description:
-      "A database / network / filesystem / subprocess call in the inner body of a nested loop: O(n·m) round-trips, the quadratic cousin of I/O-in-loop. The nesting raises confidence it is real, so it surfaces alongside io_in_loop. Batch the inner query or restructure the loops.",
+      "A database / network / filesystem / subprocess call in the inner body of a nested loop: O(n·m) round-trips, the quadratic cousin of I/O-in-loop. The nesting raises confidence it is real, so it surfaces alongside io_in_loop. Batch the inner query, unless its loop already works in batches, or restructure the loops.",
   },
   hot_path_sync_io: {
     label: BIOMARKER_LABELS.hot_path_sync_io,

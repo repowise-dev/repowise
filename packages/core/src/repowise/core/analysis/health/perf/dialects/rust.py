@@ -111,6 +111,14 @@ RUST_RESOURCE_CTORS: frozenset[tuple[str, str]] = frozenset(
 )
 # ``Regex::new`` / ``RegexBuilder::new`` — the recompile-in-loop type qualifiers.
 RUST_REGEX_TYPES: frozenset[str] = frozenset({"Regex", "RegexBuilder", "RegexSet"})
+# Slice and itertools calls that yield a batch of items per turn, and the
+# iterator calls a loop may put after them that keep one batch per turn.
+_RS_CHUNK_CALLS: frozenset[str] = frozenset(
+    {"chunks", "chunks_mut", "chunks_exact", "chunks_exact_mut", "rchunks", "rchunks_exact"}
+)
+_RS_CHUNK_ADAPTORS: frozenset[str] = frozenset(
+    {"iter", "into_iter", "enumerate", "map", "zip", "skip", "take", "rev", "peekable"}
+)
 
 
 def _scoped_segments(call_node: Node) -> list[str] | None:
@@ -202,6 +210,13 @@ def _deref(node: Node | None) -> Node | None:
     return node
 
 
+def _is_range(node: Node | None) -> bool:
+    """``(0..n)``, the parentheses included."""
+    while node is not None and node.type == "parenthesized_expression":
+        node = next(iter(node.named_children), None)
+    return node is not None and node.type == "range_expression"
+
+
 class RustPerfDialect(IterableSources):
     language = "rust"
     markers = frozenset(
@@ -273,6 +288,21 @@ class RustPerfDialect(IterableSources):
             return False
         named = [c for c in val.children if c.is_named]
         return bool(named) and all(c.type == "integer_literal" for c in named)
+
+    def is_chunked_loop(self, node: Node) -> bool:
+        """``for batch in rows.chunks(500)`` (itertools' ``chunks`` too, and either
+        behind ``enumerate()``), or a range walked with ``step_by(500)``."""
+        if node.type != "for_expression":
+            return False
+        value = _deref(node.child_by_field_name("value"))
+        while value is not None and (call := self.call_parts(value)) is not None:
+            name, receiver, args = call
+            if name in _RS_CHUNK_CALLS or (name == "step_by" and _is_range(receiver)):
+                return len(args) == 1 and args[0].text != b"1"
+            if name not in _RS_CHUNK_ADAPTORS:
+                return False
+            value = _deref(receiver)
+        return False
 
     def is_iteration_loop(self, node: Node) -> bool:
         """Only ``for x in collection`` multiplies over data; ``while`` / ``loop``
