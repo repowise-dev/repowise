@@ -853,12 +853,20 @@ def _reaches_outside_repo(word: str) -> bool:
 
 
 def _follows_links(words: list[str]) -> bool:
-    """Whether a flag in *words* sends a search or listing through links."""
+    """Whether a flag in *words* sends a search or listing through links.
+
+    A word that starts with an unquoted glob or brace counts too: the shell can
+    turn it into such a flag (``{-R,x}``, or ``*`` beside a file named ``-R``).
+    """
     # Quotes and escapes go first: the tool reads `-"R"` and `\\-R` as `-R`.
     bare = [re.sub(r"[\"'\\]", "", word) for word in words]
     if bare[:1] and bare[0].lower() == "tree" and any(re.match(r"-.*l", w) for w in bare[1:]):
         return True
-    return any(_FOLLOWS_LINKS_RE.match(word) for word in bare[1:])
+    for word, plain in zip(words[1:], bare[1:], strict=True):
+        whole_quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
+        if _FOLLOWS_LINKS_RE.match(plain) or (plain[:1] in tuple("*?[{") and not whole_quoted):
+            return True
+    return False
 
 
 def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:

@@ -1253,6 +1253,8 @@ class TestAbsolutePaths:
             "cd {root} && git log",
             'cd "{root}/src" && grep -rn x a.py',
             "git log -- {root}/src/a.py | head -5",
+            "find {root}/src -name '*.py'",
+            "grep -rn x --include=*.py {root}/src",
         ],
     )
     def test_a_path_in_the_repo_needs_no_prompt(self, repo, root, command) -> None:
@@ -1289,6 +1291,8 @@ class TestAbsolutePaths:
             "grep \\-R x {root}",
             'grep -"R" x {root}',
             "grep -5R x {root}",
+            "grep {{-R,x}} {root}",
+            "grep x * {root}",
             "grep --deref x {root}",
             "cd {root} && grep -rnR x src",
             "cd {root}/src/a.py; cat src/a.py; git log",
