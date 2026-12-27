@@ -28,16 +28,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from repowise.core.providers._litellm import gateway_url
 from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, DEFAULT_EMBEDDER
 from repowise.core.providers.llm.registry import EnvLookup
 from repowise.core.providers.llm.resolve import (
     Step,
     cached_read,
-    check_repo_base_url,
     first_found,
     found,
-    key_origin,
+    guard_base_url,
     read_repo_config,
     read_repo_env,
     repo_getenv,
@@ -331,13 +329,8 @@ def ollama_dimension_warning(repo_path: Path | str) -> str | None:
 
 def _ollama_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     lookup = repo_getenv(repo_path)
-    kwargs: dict[str, Any] = {}
-    base_url = lookup("OLLAMA_BASE_URL")
-    if base_url:
-        kwargs["base_url"] = base_url
-    if override := ollama_dimension_override(lookup):
-        kwargs["dimensions"] = override[1]
-    return kwargs
+    override = ollama_dimension_override(lookup)
+    return {"dimensions": override[1]} if override else {}
 
 
 def _gemini_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
@@ -364,10 +357,7 @@ def _width_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
 
 def _litellm_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     kwargs = _width_kwargs(repo_path)
-    lookup = repo_getenv(repo_path)
-    if api_base := gateway_url(getenv=lookup):
-        kwargs["api_base"] = api_base
-    if api_key := lookup("LITELLM_API_KEY"):
+    if api_key := repo_getenv(repo_path)("LITELLM_API_KEY"):
         kwargs["api_key"] = api_key
     return kwargs
 
@@ -382,32 +372,27 @@ _EXTRA_KWARGS: dict[str, Callable[[Path | str | None], dict[str, Any]]] = {
 
 
 #: Embedders that take an endpoint. Each reads the ``<name>: {base_url: ...}``
-#: block of ``config.yaml`` that the LLM provider of the same name reads.
-_BASE_URL_EMBEDDERS = frozenset({"openai", "ollama", "edenai"})
+#: block of ``config.yaml`` that the LLM provider of the same name reads, then
+#: these variables. litellm's gateway comes from its variables only.
+_BASE_URL_EMBEDDERS: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI_BASE_URL",),
+    "ollama": ("OLLAMA_BASE_URL",),
+    "edenai": ("EDENAI_BASE_URL",),
+    "litellm": ("LITELLM_API_BASE", "LITELLM_BASE_URL"),
+}
 
 
-def _repo_base_url(name: str, repo_path: Path | str | None) -> str | None:
-    """``<name>.base_url`` from the repo's ``config.yaml``, if set."""
-    if name not in _BASE_URL_EMBEDDERS:
-        return None
-    section = read_repo_config(repo_path).get(name)
-    url = section.get("base_url") if isinstance(section, Mapping) else None
-    text = str(url).strip() if url else ""
-    return text or None
-
-
-def _key_source(name: str, lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
-    """Where the key came from, in the terms :func:`check_repo_base_url` uses."""
-    read_from_repo_env = (
-        bool(lookup.searched)
-        and repo_path is not None
-        and (lookup.searched[-1] == str(Path(repo_path) / ".repowise" / ".env"))
-    )
-    return key_origin(
-        lookup.key,
-        EMBEDDER_KEY_ENVS.get(name, ()),
-        repo_path,
-        read_from_repo_env=read_from_repo_env,
+def _base_url(name: str, repo_path: Path | str | None) -> tuple[str | None, str | None]:
+    """``(url, source)`` for *name*, labelled as the LLM resolver labels them."""
+    env_vars = _BASE_URL_EMBEDDERS.get(name, ())
+    section = read_repo_config(repo_path).get(name) if env_vars and name != "litellm" else None
+    repo_url = section.get("base_url") if isinstance(section, Mapping) else None
+    getenv = repo_getenv(repo_path)
+    return first_found(
+        [
+            lambda: found(repo_url, "config.yaml"),
+            *(lambda var=var: found(getenv(var), f"env:{var}") for var in env_vars),
+        ]
     )
 
 
@@ -416,9 +401,9 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
 
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
-    Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` points
-    the embedder at a host nobody confirmed on this machine, unless its key
-    is the repo's own.
+    Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` or
+    ``.env`` points the embedder at a host nobody confirmed on this machine,
+    unless its key is the repo's own.
     """
     model = embedding_model_for(name, repo_path)
     kwargs: dict[str, Any] = {"model": model} if model else {}
@@ -431,9 +416,9 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     if lookup.key:
         kwargs["api_key"] = lookup.key
     # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
-    url = _repo_base_url(name, repo_path)
+    url, source = _base_url(name, repo_path)
     if url:
-        check_repo_base_url(name, url, repo_path, _key_source(name, lookup, repo_path))
+        guard_base_url(name, url, source, repo_path, kwargs.get("api_key"))
         kwargs["base_url"] = url
     return kwargs
 

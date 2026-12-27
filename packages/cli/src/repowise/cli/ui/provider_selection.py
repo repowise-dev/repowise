@@ -863,15 +863,19 @@ def _prompt_openai_base_url(
     This is deliberately a separate question from the API key: the same
     ``openai`` provider can target api.openai.com, a local gateway, or a
     self-hosted server. An existing env value wins, so re-running init never
-    asks a question the user already answered.
+    asks a question the user already answered. One the repo's ``.env`` chose
+    that nobody confirmed is offered instead, and answering confirms it.
     """
+    from repowise.core.providers.llm.resolve import repo_getenv, trust_base_url
+
     env_var = "OPENAI_BASE_URL"
     current = (os.environ.get(env_var) or "").strip()
     if current:
         return current
 
     label = "  Base URL (OpenAI-compatible endpoint)"
-    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
+    saved = repo_getenv(repo_path)(env_var)
+    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None
@@ -881,6 +885,7 @@ def _prompt_openai_base_url(
         # --no-save-key governs secrets, not the endpoint needed to recreate
         # this provider. Base URLs are non-secret and remain repo-local.
         _save_key_to_dotenv(repo_path, env_var, value)
+        trust_base_url(repo_path, value)
         console.print(f"  [{OK}]✓ Saved {env_var} to .repowise/.env[/]")
     console.print()
     return value

@@ -1344,15 +1344,22 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there is used
-  only after you confirm it on this machine, with or without a key, since the
-  requests carry the repo's code. Confirm it by running
+- Because `config.yaml` and `.repowise/.env` may be committed, a non-local base
+  URL in either is used only after you confirm it on this machine, with or
+  without a key, since the requests carry the repo's code. The provider's own
+  API over https needs no confirmation. Confirm any other by running
   `repowise config set <provider>.base_url <url>` in a terminal, or by saving
   it in Settings. Run from a script or an agent with no console, that command
   writes the value without confirming it.
   A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one. A base URL from your shell or the web UI's
+  file links to another one, so a gateway and its key both saved there work.
+  A base URL from your shell or the web UI's
   global default is yours already and needs none.
+- LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
+  their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
+  From `.repowise/.env` only a local or confirmed one reaches them, and repowise
+  prints a line naming the ones it skips. Export them in your shell. A gateway
+  saved there as `OPENAI_BASE_URL` serves the `openai` provider, not an agent CLI.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1411,7 +1418,7 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
-  a non-local URL there is used only after you confirm it, keyless embedders
+  a non-local URL there or in `.repowise/.env` is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 

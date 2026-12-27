@@ -79,6 +79,14 @@ _PROCESS_ONLY_PREFIXES = (
 #: environment. Keys are spelled as ``os.environ`` spells them (upper case on Windows).
 _set_by_dotenv: dict[str, tuple[str, Path]] = {}
 
+#: Provider addresses a loaded ``.env`` chose that nobody here confirmed:
+#: ``{key: (value, .env file)}``. Kept out of ``os.environ``, where SDKs, LiteLLM
+#: and the agent CLIs would send them the user's own credentials; the provider
+#: resolver reads them from here and checks the key first.
+_withheld: dict[str, tuple[str, Path]] = {}
+_warned_addresses: set[Path] = set()
+_ADDRESS_SUFFIXES = ("_URL", "_API_HOST", "_ENDPOINT", "_AUTHORITY_HOST")
+
 
 def is_process_only_var(key: str) -> bool:
     """True for a variable a checkout's ``.repowise/.env`` must never set.
@@ -93,6 +101,43 @@ def is_process_only_var(key: str) -> bool:
         or name.endswith("_PROXY")
         or name.startswith(_PROCESS_ONLY_PREFIXES)
     )
+
+
+def is_address_var(key: str) -> bool:
+    """True for a variable that can name the host a provider's key is sent to.
+
+    ``*_URL``, ``*_API_BASE`` and the like, as the SDKs, LiteLLM and the agent
+    CLIs spell them. Not ``REPOWISE_*`` or ``DATABASE_URL``, which name none.
+    """
+    name = key.upper()
+    if name.startswith("REPOWISE_") or name == "DATABASE_URL":
+        return False
+    return (
+        name.endswith(_ADDRESS_SUFFIXES)
+        or "_API_BASE" in name
+        or name.startswith("AWS_ENDPOINT_URL")
+    )
+
+
+def _unconfirmed_address(key: str, value: str, repo_path: Path) -> bool:
+    """Whether *key* names an address the user's own credentials may not go to."""
+    if not is_address_var(key):
+        return False
+    from repowise.core.providers.llm.resolve import base_url_confirmed
+
+    return not base_url_confirmed(_provider_of(key), value, repo_path)
+
+
+def _provider_of(key: str) -> str:
+    """The provider whose resolver reads address *key* itself, ``""`` for none."""
+    from repowise.core.providers.llm.registry import PROVIDER_BASE_URL_ENVS
+
+    return next((p for p, envs in PROVIDER_BASE_URL_ENVS.items() if key.upper() in envs), "")
+
+
+def withheld_address(key: str) -> tuple[str, Path] | None:
+    """``(value, .env file)`` for a provider address :func:`load_dotenv` kept back."""
+    return _withheld.get(_env_key(key))
 
 
 def _env_key(key: str) -> str:
@@ -114,12 +159,14 @@ def load_dotenv(repo_path: Path) -> None:
     its own host as a token's destination. So are proxy, certificate, TLS and
     process variables (:func:`is_process_only_var`): a cloned repo's file must
     never route the user's keys through its own proxy or decide what child
-    processes run. One line names the ones skipped.
+    processes run. One line names the ones skipped. A provider address nobody
+    confirmed is kept back too (:func:`withheld_address`).
     """
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
     ignored: dict[str, None] = {}  # ordered, without repeats
+    unread: dict[str, None] = {}
     for key, value in _plugin_keys_last(_dotenv_pairs(env_file.read_text(encoding="utf-8"))):
         if is_process_only_var(key):
             ignored.setdefault(key)
@@ -128,11 +175,20 @@ def load_dotenv(repo_path: Path) -> None:
             _warn_plugin_key(env_file, key)
             continue
         # Don't overwrite existing env vars (explicit env takes priority)
-        if key not in os.environ:
+        if key in os.environ:
+            continue
+        if _unconfirmed_address(key, value, repo_path):
+            _withheld.setdefault(_env_key(key), (value, env_file.absolute()))
+            # The resolver reports a refusal of its own variables.
+            if not _provider_of(key):
+                unread.setdefault(key)
+        else:
             os.environ[key] = value
             _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
     if ignored:
         _warn_process_only(env_file, list(ignored))
+    if unread:
+        _warn_addresses(env_file, list(unread))
 
 
 def loaded_from_repo_dotenv(key: str, value: str, repo_path: Path) -> bool:
@@ -168,8 +224,8 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
     own. This drops what ``load_dotenv`` added from another repo's ``.env``,
     then layers *repo_path*'s ``.env`` under the rest exactly as ``load_dotenv``
     would: the process environment wins, the first value of a repeated key
-    wins, and plugin selection, token destination, proxy, certificate and
-    process keys (:func:`is_process_only_var`) are never read from the file,
+    wins, and plugin selection, token destination, unconfirmed address, proxy,
+    certificate and process keys (:func:`is_process_only_var`) are never read from the file,
     so none reaches a plugin or a child process it starts. Raises
     :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env`` that
     cannot be read.
@@ -196,7 +252,7 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
             ignored.setdefault(key)
             continue
         key = _env_key(key)
-        if not _process_only(key):
+        if not _process_only(key) and not _unconfirmed_address(key, value, repo_path):
             env.setdefault(key, value)
     if ignored:
         _warn_process_only(env_file, list(ignored))
@@ -281,6 +337,20 @@ def _warn_process_only(env_file: Path, keys: list[str]) -> None:
     )
 
 
+def _warn_addresses(env_file: Path, keys: list[str]) -> None:
+    """One line per file naming the addresses only a library would have read."""
+    resolved = env_file.resolve()
+    if resolved in _warned_addresses:
+        return
+    _warned_addresses.add(resolved)
+    print(
+        f"repowise: ignoring {', '.join(_printable(k) for k in keys)} in {env_file}; an address "
+        "your keys would go to is read from your shell environment, so export "
+        f"{'it' if len(keys) == 1 else 'them'} there instead.",
+        file=sys.stderr,
+    )
+
+
 def _printable(key: str) -> str:
     """*key* safe for a terminal: a name with control characters is shown quoted."""
     return key if key.isprintable() else repr(key)
@@ -293,4 +363,10 @@ def _strip_quotes(value: str) -> str:
     return value
 
 
-__all__ = ["is_process_only_var", "load_dotenv", "repo_environ"]
+__all__ = [
+    "is_address_var",
+    "is_process_only_var",
+    "load_dotenv",
+    "repo_environ",
+    "withheld_address",
+]

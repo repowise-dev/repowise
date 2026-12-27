@@ -52,6 +52,10 @@ def test_arguments_then_api_base_then_base_url(url_of, monkeypatch):
     assert url_of(api_base="", base_url="") == "http://env-api-base"
 
 
+#: The gateway's key beside its address, so the address needs no confirming.
+_KEY = "LITELLM_API_KEY=sk-repo\n"
+
+
 def _repo(tmp_path: Path, env: str = "", config: str = "") -> Path:
     rw = tmp_path / "repo" / ".repowise"
     rw.mkdir(parents=True)
@@ -62,19 +66,19 @@ def _repo(tmp_path: Path, env: str = "", config: str = "") -> Path:
 
 def test_the_resolver_reads_the_same_order_from_the_repo_env(tmp_path, monkeypatch):
     repo = _repo(
-        tmp_path, "LITELLM_BASE_URL=http://repo-base-url\nLITELLM_API_BASE=http://repo-api-base\n"
+        tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\nLITELLM_API_BASE=http://repo-api-base\n"
     )
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-api-base"
+    assert embedder_kwargs("litellm", repo)["base_url"] == "http://repo-api-base"
     # The variable name outranks where it is set; per variable, the process wins.
     monkeypatch.setenv("LITELLM_BASE_URL", "http://env-base-url")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-api-base"
+    assert embedder_kwargs("litellm", repo)["base_url"] == "http://repo-api-base"
     monkeypatch.setenv("LITELLM_API_BASE", "http://env-api-base")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://env-api-base"
+    assert embedder_kwargs("litellm", repo)["base_url"] == "http://env-api-base"
 
 
 def test_the_resolver_falls_back_to_base_url(tmp_path):
-    repo = _repo(tmp_path, "LITELLM_BASE_URL=http://repo-base-url\n")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-base-url"
+    repo = _repo(tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\n")
+    assert embedder_kwargs("litellm", repo)["base_url"] == "http://repo-base-url"
 
 
 def test_a_config_yaml_url_never_reaches_the_embedder_unchecked(tmp_path):

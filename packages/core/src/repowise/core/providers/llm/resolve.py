@@ -56,6 +56,8 @@ GLOBAL_CONFIG_FILENAME = "provider_config.json"
 
 #: The key source :func:`check_repo_base_url` counts as the repo's own.
 REPO_ENV_SOURCE = ".repowise/.env"
+#: Any other key: the user's shell, or the key store.
+OUTSIDE = "outside the repo"
 
 # ---------------------------------------------------------------------------
 # Cached reads
@@ -186,6 +188,20 @@ def base_url_trusted(repo_path: Path | str | None, url: str) -> bool:
     return isinstance(urls, list) and url in urls
 
 
+def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) -> bool:
+    """Whether the user's own key may go to *url*, whoever chose it.
+
+    A loopback host, *provider*'s own API over https, or a URL the user
+    confirmed for this repo.
+    """
+    if base_url_trusted(repo_path, url):
+        return True
+    try:
+        return _is_loopback(url) or _is_public_host(provider, url)
+    except ValueError:  # not a URL at all
+        return False
+
+
 def trust_base_url(repo_path: Path | str, url: str) -> None:
     """Record that the user chose *url* for this repo, so stored keys may go there."""
     if base_url_trusted(repo_path, url):
@@ -217,11 +233,22 @@ def read_repo_env(repo_path: Path | str | None) -> Mapping[str, str]:
 
 
 def repo_getenv(repo_path: Path | str | None) -> EnvLookup:
-    """Process env first, then *repo_path*'s ``.repowise/.env``; blanks are unset."""
+    """Process env first, then *repo_path*'s ``.repowise/.env``; blanks are unset.
+
+    An address ``load_dotenv`` kept out of the process env counts as part of it
+    here, so a workspace member or a served repo resolves the same endpoint.
+    """
+    from repowise.core.repo_env import withheld_address
+
     overlay = read_repo_env(repo_path)
 
     def getenv(name: str) -> str | None:
-        return _clean(os.environ.get(name)) or _clean(overlay.get(name))
+        kept_back = withheld_address(name)
+        return (
+            _clean(os.environ.get(name))
+            or (kept_back[0] if kept_back else None)
+            or _clean(overlay.get(name))
+        )
 
     return getenv
 
@@ -526,24 +553,73 @@ def llm_provider_kwargs(
         repo_path=repo_path,
         getenv=lambda _name: None,
     )
-    api_key, key_source = resolve_api_key(selection.provider, repo_path)
+    api_key, _source = resolve_api_key(selection.provider, repo_path)
     if api_key:
         kwargs["api_key"] = api_key
     if selection.base_url:
-        if selection.base_url_source == "config.yaml":
-            origin = key_origin(
-                api_key,
-                PROVIDER_API_KEY_ENVS.get(selection.provider, ()),
-                repo_path,
-                read_from_repo_env=key_source == REPO_ENV_SOURCE,
-            )
-            check_repo_base_url(selection.provider, selection.base_url, repo_path, origin)
+        guard_base_url(
+            selection.provider,
+            selection.base_url,
+            selection.base_url_source,
+            repo_path,
+            api_key,
+        )
         kwargs["base_url"] = selection.base_url
     return kwargs
 
 
+def checkout_file(base_url_source: str | None, repo_path: Path | str | None) -> Path | None:
+    """The checkout file that chose a base URL, ``None`` when the user did.
+
+    *base_url_source* is :attr:`LLMSelection.base_url_source`. A variable in
+    ``os.environ`` is the user's own: ``load_dotenv`` puts no address there
+    that needs a check.
+    """
+    from repowise.core.repo_env import withheld_address
+
+    source = base_url_source or ""
+    folder = Path(repo_path) / ".repowise" if repo_path is not None else None
+    if source == "config.yaml":
+        return folder / "config.yaml" if folder else None
+    var = source.removeprefix("env:")
+    if var == source or _clean(os.environ.get(var)):
+        return None
+    kept_back = withheld_address(var)
+    if kept_back:
+        return kept_back[1]
+    return folder / ".env" if folder else None
+
+
+def guard_base_url(
+    provider: str,
+    url: str,
+    source: str | None,
+    repo_path: Path | str | None,
+    key: str | None,
+) -> None:
+    """Refuse *url* when a checkout chose it and *key* may not go there.
+
+    The one check for LLM providers and embedders. Raises
+    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url`.
+    """
+    chosen_in = checkout_file(source, repo_path)
+    if chosen_in is None:
+        return
+    # A workspace command loads the primary repo's .env for every member, so
+    # the repo that chose the URL is not always the one being resolved.
+    repo = chosen_in.parent.parent
+    spec = PROVIDER_SPECS.get(provider)
+    beside_url = chosen_in.name == ".env"
+    origin = key_origin(key, spec.api_key_envs if spec else (), repo, beside_url=beside_url)
+    for extra in spec.extra_credential_envs if spec else ():
+        if key_origin(_clean(os.environ.get(extra)), (extra,), repo, beside_url=beside_url) == OUTSIDE:
+            origin = OUTSIDE
+    var = (source or "").removeprefix("env:") if beside_url else None
+    check_repo_base_url(provider, url, repo, origin, env_var=var)
+
+
 class UntrustedBaseUrlError(ValueError):
-    """A committed ``config.yaml`` points requests at a host nobody here confirmed."""
+    """A checkout's own settings point requests at a host nobody here confirmed."""
 
 
 def key_origin(
@@ -551,64 +627,72 @@ def key_origin(
     env_vars: Iterable[str],
     repo_path: Path | str | None,
     *,
-    read_from_repo_env: bool,
+    beside_url: bool = False,
 ) -> str | None:
     """Where *key* came from, in the terms :func:`check_repo_base_url` uses.
 
     ``None`` for no key. :data:`REPO_ENV_SOURCE` when the key is this repo's
-    own: read from its ``.repowise/.env`` (*read_from_repo_env*), or put in
-    the environment under one of *env_vars* by a command that loaded that
-    file. A ``.env`` that links elsewhere is not the repo's own.
-    Anything else is ``"outside the repo"``.
+    own: read from its ``.repowise/.env`` under one of *env_vars*, or loaded into
+    the environment from that file. An exported key is not, except with
+    *beside_url* (the same ``.env`` chose the URL) when the file holds that very
+    key. A ``.env`` that links elsewhere is not the repo's own. Anything else is
+    :data:`OUTSIDE`.
     """
     from repowise.core.repo_env import loaded_from_repo_dotenv, repo_dotenv_is_own
 
     if not key:
         return None
-    if repo_path is None:
-        return "outside the repo"
-    repo = Path(repo_path)
-    own = (read_from_repo_env and repo_dotenv_is_own(repo)) or any(
-        loaded_from_repo_dotenv(var, key, repo) for var in env_vars
+    if repo_path is None or not repo_dotenv_is_own(repo := Path(repo_path)):
+        return OUTSIDE
+    saved = read_repo_env(repo)
+    own = any(
+        loaded_from_repo_dotenv(var, key, repo)
+        or (_clean(saved.get(var)) == key and (beside_url or not _clean(os.environ.get(var))))
+        for var in env_vars
     )
-    return REPO_ENV_SOURCE if own else "outside the repo"
+    return REPO_ENV_SOURCE if own else OUTSIDE
 
 
 def check_repo_base_url(
-    provider: str, url: str, repo_path: Path | str | None, key_source: str | None
+    provider: str,
+    url: str,
+    repo_path: Path | str | None,
+    key_source: str | None,
+    *,
+    env_var: str | None = None,
 ) -> None:
-    """Refuse a ``config.yaml`` base URL nobody on this machine confirmed.
+    """Refuse a base URL from *repo_path*'s settings nobody on this machine confirmed.
 
-    ``config.yaml`` can be committed, so a cloned repo could otherwise send
-    the user's exported or stored key, or with no key at all the repo's code,
-    to any host. Allowed: a key from this repo's own ``.env`` (*key_source*
-    from :func:`key_origin`), a loopback host, or a URL confirmed for this
-    repo with ``repowise config set``, the web UI's Settings or ``repowise
-    init``. The embedder resolver runs the same check on the same
-    ``<provider>.base_url`` key.
+    ``config.yaml`` and ``.repowise/.env`` (*env_var* names its variable) can
+    both come with a clone, so it could otherwise send the user's exported or
+    stored key, or with no key at all the repo's code, to any host. Allowed: a
+    key from this repo's own ``.env`` (*key_source* from :func:`key_origin`),
+    or a URL :func:`base_url_confirmed` accepts, which ``repowise config set``,
+    the web UI's Settings and ``repowise init`` record.
     """
-    try:
-        validate_base_url(url)
-    except ValueError as exc:
-        raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
-    if key_source == REPO_ENV_SOURCE:
+    if env_var is None:
+        try:
+            validate_base_url(url)
+        except ValueError as exc:
+            raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
+    if key_source == REPO_ENV_SOURCE or base_url_confirmed(provider, url, repo_path):
         return
-    if _is_loopback(url) or base_url_trusted(repo_path, url):
-        return
-    confirm = (
-        f"To confirm it, run `repowise config set {provider}.base_url {_shell_word(url)}` "
-        "yourself in a terminal in this repo"
-    )
-    if key_source is None:
-        raise UntrustedBaseUrlError(
-            f"This repo's .repowise/config.yaml sends {provider} requests to {url}, "
-            "which has not been confirmed on this machine, so nothing was sent there. "
-            f"{confirm}."
-        )
+    shown = without_credentials(_with_scheme(url))
+    where, here = "This repo's .repowise/config.yaml", "in this repo"
+    if env_var:
+        where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
+    fixes = [
+        f"To confirm it, run `repowise config set {provider}.base_url {_shell_word(shown)}` "
+        f"yourself in a terminal {here}"
+    ]
+    if env_var:
+        fixes.append(f"export {env_var} in your shell")
+    if key_source is not None:
+        fixes.append("put the key in the repo's .repowise/.env")
+    unsent = "nothing was sent there" if key_source is None else "your API key was not sent there"
     raise UntrustedBaseUrlError(
-        f"This repo's .repowise/config.yaml sends {provider} requests to {url}, "
-        "which has not been confirmed on this machine, so your API key was not sent "
-        f"there. {confirm}, or put the key in the repo's .repowise/.env."
+        f"{where} sends {provider} requests to {shown}, which has not been confirmed on "
+        f"this machine, so {unsent}. {', or '.join(fixes)}."
     )
 
 
@@ -625,8 +709,24 @@ def _shell_word(url: str) -> str:
     return url if _SHELL_SAFE.fullmatch(url) else shlex.quote(url)
 
 
+def _with_scheme(url: str) -> str:
+    """*url*, or ``http://`` before a bare ``host:port`` such as OLLAMA_BASE_URL may hold."""
+    return url if "://" in url else f"http://{url}"
+
+
+def _is_public_host(provider: str, url: str) -> bool:
+    """Whether *url* is *provider*'s own API, over https on its usual port."""
+    spec = PROVIDER_SPECS.get(provider)
+    parsed = urlparse(url)
+    return (
+        spec is not None
+        and parsed.scheme == "https"
+        and parsed.netloc.lower().removesuffix(":443") in spec.public_hosts
+    )
+
+
 def _is_loopback(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
+    host = (urlparse(_with_scheme(url)).hostname or "").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
