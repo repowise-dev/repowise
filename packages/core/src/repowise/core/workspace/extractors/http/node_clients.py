@@ -136,6 +136,7 @@ _LIBRARIES = {lib.package: lib for lib in _LIBRARY_LIST}
 _SPECIFIERS = tuple(f"{q}{package}{q}" for package in _LIBRARIES for q in "'\"")
 _GLOBALS = tuple((g, lib) for lib in _LIBRARY_LIST for g in lib.globals)
 _GLOBAL_NAMES = tuple(g for g, _ in _GLOBALS)
+_CLIENT_RE = re.compile("|".join(map(re.escape, _SPECIFIERS + _GLOBAL_NAMES)))
 # Qualifiers a client is called through: its own class, the browser global, Vue.
 _QUALIFIER_RE = re.compile(r"(?:this|window|Vue)\s*\.\s*$")
 
@@ -632,17 +633,16 @@ class FieldScope:
                     settled[name] = text
 
 
-def _should_scan_clients(ctx: ScanContext) -> bool:
-    """Whether *ctx* can call a client: it names a library, or imports with one exported.
+def _names_client(ctx: ScanContext) -> bool:
+    return _CLIENT_RE.search(ctx.content) is not None
 
-    Read through the file's token memo, so the readers asking per file
-    (client calls, thin wrappers) search the text once.
-    """
-    return (
-        ctx.has_any(_SPECIFIERS)
-        or ctx.has_any(_GLOBAL_NAMES)
-        or (_MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")))
-    )
+
+def _should_scan_clients(ctx: ScanContext) -> bool:
+    """Whether *ctx* can call a client: it names a library, or imports with one exported."""
+    if _MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")):
+        return True
+    # Client calls and thin wrappers share one search for all library names.
+    return ctx.once(_names_client)
 
 
 # `base + '/'` before the name: a lone separator after a base the code holds elsewhere.

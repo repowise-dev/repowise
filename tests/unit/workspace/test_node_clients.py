@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor, node_clients
 from repowise.core.workspace.matching import match_contracts
 
 
@@ -28,6 +29,38 @@ def _calls(repo: Path) -> set[tuple[str, str, str, str]]:
         for c in HttpExtractor().extract(repo, "web")
         if c.role == "consumer"
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("$http", True),
+        ("$axios", True),
+        ("axios", True),
+        ("myaxiosClient", True),
+        ("'superagent'", True),
+        ('"superagent"', True),
+        ("superagent", False),
+        ("'superagent-extra'", False),
+        ("'ky\"", False),
+        ("http", False),
+        ("const x = 1", False),
+        ("", False),
+    ],
+)
+def test_client_gate(text: str, expected: bool) -> None:
+    ctx = ScanContext("web", "a.ts", ".ts", text)
+    assert node_clients._should_scan_clients(ctx) is expected
+
+
+@pytest.mark.parametrize("text", ["import api from './api'", "require('./api')"])
+def test_client_gate_needs_an_export_for_other_imports(text: str) -> None:
+    assert not node_clients._should_scan_clients(ScanContext("web", "a.ts", ".ts", text))
+    mounts = {node_clients._MOUNT_ANY: ""}
+    assert node_clients._should_scan_clients(ScanContext("web", "a.ts", ".ts", text, mounts=mounts))
+    assert not node_clients._should_scan_clients(
+        ScanContext("web", "a.ts", ".ts", "", mounts=mounts)
+    )
 
 
 class TestDirectCalls:
