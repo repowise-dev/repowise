@@ -325,8 +325,8 @@ def test_yes_help_says_everything_it_skips() -> None:
     flat = " ".join(result.output.split())
     for phrase in (
         "Skips the plan screen",
-        "written by a model only when a provider is configured",
-        "used only with --provider",
+        "written by a model only when one was chosen",
+        "it finds is named, not used",
         "cost confirmation is accepted",
         "advanced options keep their defaults",
         "Claude Code and VS Code config is written (Codex with --codex",

@@ -50,7 +50,10 @@ from repowise.cli.helpers import (
     run_async,
     save_config,
     save_config_partial,
+    save_model_choice,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import (
     flush_cost_tracker,
@@ -75,20 +78,21 @@ from repowise.cli.ui.mode_names import pages
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.decision_lanes import record_decision_lanes
-from repowise.core.docs_mode import docs_mode_state_fields
+from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
-from ._exit import COST_UNCONFIRMED_BUILT, exit_on_gaps
+from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT, exit_on_gaps
 from ._ingest import structural_generation_config
 from ._interactive import (
     offer_distill_rewrite_hook,
     offer_hook_install,
     warn_unresolved_hooks,
 )
+from ._options import keeps_written_docs
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
 from ._workspace_plan import WorkspaceAnswers, WorkspacePlan, run_workspace_plan_screen
 from ._workspace_repos import repos_primary_line, select_workspace_repos
@@ -105,6 +109,7 @@ from .persistence import (
     apply_git_history_coverage_state,
     keep_prior_documentation,
     persist_result,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_workspace_completion
@@ -131,6 +136,7 @@ def _run_workspace_generation(
     language: str = "en",
     reuse_prior_pages: bool = True,
     cost_tracker: Any | None = None,
+    keeps_docs: bool = False,
 ) -> list[Any]:
     """Run LLM generation for a single repo in the workspace init flow.
 
@@ -185,18 +191,17 @@ def _run_workspace_generation(
     # handler and leave this repo with zero pages, instead of the free template
     # wiki the CostGateDeclined sentinel renders.
     if cost_gate_declined(
-        est, yes=yes, message=f"    Continue with {repo_path.name} at this cost?"
+        est,
+        yes=yes,
+        message=f"    Continue with {repo_path.name} at this cost?",
+        keeps_docs=keeps_docs,
     ):
-        console.print(
-            f"    [{WARN}]Skipped.[/] "
-            "[dim]Documentation will be built from code; "
-            "future `repowise update` runs stay built from code.[/dim]"
-        )
-        # Sentinel: caller treats this exactly like an index-only run so the
-        # persisted docs mode is not "llm" and the post-commit hook doesn't
-        # surprise the user with LLM regen later.
+        console.print(f"    [{WARN}]Skipped.[/]")
+        # Sentinel: the caller keeps the written pages or builds from code, and
+        # persists the docs mode that goes with it.
         raise CostGateDeclined()
 
+    save_model_choice(repo_path, provider.provider_name, provider.model_name)
     return run_repo_generation(
         repo_path=repo_path,
         result=result,
@@ -338,6 +343,9 @@ class _WorkspaceCtx:
     agent_configs_before: dict[str, Any] | None = None
     #: Explicit spend consent (``--yes``), kept separate from ``--progress json``.
     approve_spend: bool | None = None
+    #: The person asked for documentation built from code; any other run without
+    #: a model leaves the pages a model already wrote.
+    asked_for_code: bool = False
 
 
 @dataclass
@@ -379,6 +387,9 @@ class _RepoDocs:
     skip_reason: str | None = None
     pages_generated: int = 0
     det_embedder: str | None = None
+    #: The pages a model wrote earlier were left as they are.
+    kept: bool = False
+    pages_kept: int = 0
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
@@ -428,7 +439,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     result = index.result
 
     docs = _generate_repo_docs(repo, ctx, index)
-    docs_outcome = (len(result.generated_pages or []), docs.skip_reason)
+    docs_outcome = (docs.pages_kept or len(result.generated_pages or []), docs.skip_reason)
 
     # A dry run writes nothing for this repo: the index was computed in memory
     # only so the plan and per-repo counts can be shown.
@@ -442,6 +453,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
 
     persist_warnings = _persist_repo_index(repo.path, index)
     head = get_head_commit(repo.path)
+    prior_state = load_state(repo.path)
     state = _repo_state(head, repo.path, ctx, index, docs, persist_warnings)
     # Fully indexed here (concept tree included), so stamp the terminal store
     # format rather than clamping below the reindex gate.
@@ -469,7 +481,10 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # After the config writes, which the config fingerprint reads. Unstamped,
     # the first update re-renders and re-scores every repo init just built.
     stamp_fresh_index(state, repo.path, result)
-    save_state(repo.path, state, full_index=True)
+    if docs.kept:
+        save_kept_documentation_state(repo.path, state, prior_state)
+    else:
+        save_state(repo.path, state, full_index=True)
 
     from repowise.cli.providers import embed_failure_message
 
@@ -546,20 +561,32 @@ def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _Re
     elif ctx.run_mode == "fast":
         # Fast mode is a graph-and-git index by design, as in single-repo init;
         # the panel names it Index only rather than calling it skipped.
-        console.print()
+        if not _keep_written_docs(repo, ctx, docs):
+            console.print()
     elif not ctx.index_only and ctx.provider is not None:
         _generate_repo_with_model(repo, ctx, index, docs)
-    else:
+    elif not _keep_written_docs(repo, ctx, docs):
         # Index-only, or provider setup fell back to index-only: a complete
         # template wiki rather than an empty index with no upgrade target.
         _render_repo_from_templates(repo, ctx, index, docs)
     return docs
 
 
+def _keep_written_docs(repo: Any, ctx: _WorkspaceCtx, docs: _RepoDocs) -> bool:
+    """Leave this repo's pages as they are when a model wrote them; False when there are none."""
+    state = load_state(repo.path)
+    if not keeps_written_docs(resolve_docs_mode(state), asked_for_code=ctx.asked_for_code):
+        return False
+    docs.kept, docs.docs_mode = True, "llm"
+    docs.pages_kept = state.get("total_pages") or 0
+    console.print("    [dim]Keeping the documentation a model already wrote.[/dim]\n")
+    return True
+
+
 def _generate_repo_with_model(
     repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex, docs: _RepoDocs
 ) -> None:
-    """Write the repo's wiki with the model; templates when the cost is declined."""
+    """Write the repo's wiki with the model; without one when the cost is declined."""
     result = index.result
     try:
         generated_pages = _run_workspace_generation(
@@ -580,6 +607,9 @@ def _generate_repo_with_model(
             language=ctx.language,
             reuse_prior_pages=not ctx.force,
             cost_tracker=index.cost_tracker,
+            keeps_docs=keeps_written_docs(
+                resolve_docs_mode(load_state(repo.path)), asked_for_code=ctx.asked_for_code
+            ),
         )
         result.generated_pages = generated_pages
         # ``result.vector_store`` is set inside the generation call.
@@ -593,12 +623,16 @@ def _generate_repo_with_model(
             f"    [{OK}]{glyph('ok')}[/] Wrote {pages(docs.pages_generated)} with the model\n"
         )
     except CostGateDeclined:
-        # Declining only meant "not at that price": fall back to the free
-        # template renderer rather than leave the repo with no wiki.
+        # Declining only meant "not at that price": keep the written pages, or
+        # fall back to the free template renderer rather than leave no wiki.
         from repowise.cli.agent_events import active
 
+        kept = _keep_written_docs(repo, ctx, docs)
         if not sys.stdin.isatty() or active() is not None:
-            ctx.gaps.append(f"{repo.alias}: {COST_UNCONFIRMED_BUILT}")
+            gap = COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT
+            ctx.gaps.append(f"{repo.alias}: {gap}")
+        if kept:
+            return
         console.print(
             "    [dim]Building this repo's documentation from code instead. Run "
             f"[bold]{MODEL_COMMAND} {escape(str(repo.path))}[/bold] to write it with a model "
@@ -608,6 +642,7 @@ def _generate_repo_with_model(
     except Exception as gen_exc:
         console.print(f"    [{ERR}]{glyph('fail')} Generation failed: {gen_exc}[/]\n")
         docs.skip_reason = f"generation error: {gen_exc}"
+        _keep_written_docs(repo, ctx, docs)
         ctx.gaps.append(f"{repo.alias}: documentation not written ({gen_exc})")
         result.generated_pages = []
 
@@ -678,7 +713,7 @@ def _repo_state(
         "total_pages": pages_count,
         **docs_mode_state_fields(docs.docs_mode),
     }
-    if docs.docs_mode == "llm" and ctx.provider is not None:
+    if docs.docs_mode == "llm" and not docs.kept and ctx.provider is not None:
         state["provider"] = ctx.provider.provider_name
         state["model"] = ctx.provider.model_name
     # Read after generation and persistence: both write into the same table.
@@ -690,7 +725,7 @@ def _repo_state(
     mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
-    keep_prior_documentation(state, prior, ctx.run_mode)
+    keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
     if LEDGER_KEY in prior:
         state[LEDGER_KEY] = prior[LEDGER_KEY]
@@ -785,7 +820,7 @@ def _file_page_fields(result: Any, configured_cap: int | None) -> dict[str, Any]
 def _save_repo_config(repo_path: Path, ctx: _WorkspaceCtx, docs: _RepoDocs) -> None:
     """Persist the per-repo config the run's docs mode calls for."""
     provider = ctx.provider
-    if docs.docs_mode == "llm" and provider is not None:
+    if docs.docs_mode == "llm" and not docs.kept and provider is not None:
         from repowise.cli.providers.embedders import resolve_embedding_model
 
         save_config(
@@ -892,6 +927,7 @@ def _workspace_init(
     wiki_style: str = DEFAULT_STYLE,
     language: str | None = None,
     run_mode: str = "standard",
+    asked_for_model: bool = False,
 ) -> None:
     """Multi-repo workspace initialization.
 
@@ -957,6 +993,17 @@ def _workspace_init(
     embedder_was_requested = bool(answers.embedder_name) or bool(
         os.environ.get("REPOWISE_EMBEDDER", "").strip()
     )
+    # Read before a missing model also ends up as index-only below.
+    asked_for_code = answers.index_only and run_mode != "fast"
+    unused = (
+        None
+        if answers.index_only or asked_for_model
+        else unchosen_provider(primary_repo.path, answers.provider_name, answers.model)
+    )
+    if unused is not None:
+        note = unused_key_note(unused, primary_repo.path, MODEL_COMMAND)
+        console.print(f"  {note}", soft_wrap=True)
+        answers.index_only = True
     provider, resolved_reasoning = _resolve_workspace_provider(
         answers, primary_repo, yes=yes, save_key=save_key
     )
@@ -987,6 +1034,7 @@ def _workspace_init(
         test_run=answers.test_run,
         yes=yes,
         approve_spend=yes if approve_spend is None else approve_spend,
+        asked_for_code=asked_for_code,
         resume=resume,
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,
@@ -1269,7 +1317,7 @@ def _resolve_workspace_provider(
             if answers.provider_name is not None:
                 raise
             console.print(
-                f"  [{WARN}]Provider setup failed ({exc}); building documentation from code.[/]"
+                f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
             )
             answers.index_only = True
             provider = None
