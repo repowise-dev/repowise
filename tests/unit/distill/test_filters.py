@@ -651,6 +651,19 @@ def test_git_log_oneline_honours_an_explicit_count() -> None:
     assert len(lines) == 51
 
 
+@pytest.mark.parametrize("command", ["git log --reverse", "git log --oneline --reverse"])
+def test_git_log_reverse_shows_the_oldest(command: str) -> None:
+    if "--oneline" in command:
+        raw = "\n".join(f"{i:07x}a subject {i}" for i in range(60))
+    else:
+        commit = "commit {:040x}\nAuthor: A <a@x>\nDate:   Thu Jun 5 10:12:01 2026 +0530\n\n    s\n"
+        raw = "\n".join(commit.format(i) for i in range(60))
+    distilled = filter_registry.get("git_log").distill(raw, command=command)
+    header = distilled.splitlines()[0]
+    assert "oldest" in header
+    assert "most recent" not in header
+
+
 def test_git_diff_keeps_structure(load_fixture) -> None:
     raw, distilled = _distill(
         load_fixture, "git_diff_large.txt", "git_diff", "git diff HEAD~6..HEAD"
