@@ -15,7 +15,7 @@ public final class ZonedDateTime implements Temporal, ChronoZonedDateTime<LocalD
 public final class OffsetDateTime implements Temporal, TemporalAdjuster, Comparable<OffsetDateTime>, Serializable { public static OffsetDateTime now(); public Instant toInstant(); }
 public final class OffsetTime implements Temporal, TemporalAdjuster, Comparable<OffsetTime>, Serializable {}
 public abstract class ZoneId implements Serializable { public static ZoneId of(String s); public static ZoneId systemDefault(); public String getId(); }
-public final class ZoneOffset extends ZoneId implements TemporalAccessor, TemporalAdjuster, Comparable<ZoneOffset> { public static final ZoneOffset UTC; }
+public final class ZoneOffset extends ZoneId implements TemporalAccessor, TemporalAdjuster, Comparable<ZoneOffset> { public static final ZoneOffset UTC; public int getTotalSeconds(); }
 public final class Year implements Temporal, TemporalAdjuster, Comparable<Year>, Serializable {}
 public final class YearMonth implements Temporal, TemporalAdjuster, Comparable<YearMonth>, Serializable {}
 public final class MonthDay implements TemporalAccessor, TemporalAdjuster, Comparable<MonthDay>, Serializable {}

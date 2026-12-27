@@ -225,7 +225,7 @@ class Names:
             if static:
                 around = full.rpartition(".")[0] if cut else full
                 info = self.of_full_name(around, at.path, index)
-                if info is None or info.library:
+                if info is None:
                     unread = True
                 else:
                     held.append(index.instance(info))

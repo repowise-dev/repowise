@@ -113,7 +113,7 @@ public final class Locale implements Cloneable, Serializable {
   public String getLanguage();
   public String getCountry();
 }
-public class Date implements Comparable<Date>, Cloneable, Serializable { public Date(); public Date(long at); public long getTime(); public java.time.Instant toInstant(); }
+public class Date implements Comparable<Date>, Cloneable, Serializable { public Date(); public Date(long at); public long getTime(); public java.time.Instant toInstant(); public int getYear(); public int getMonth(); public int getDate(); public int getHours(); public int getMinutes(); public int getSeconds(); }
 public abstract class Calendar implements Comparable<Calendar>, Cloneable, Serializable {
   public static Calendar getInstance();
   public int get(int field);
@@ -130,5 +130,7 @@ public class StringTokenizer implements Enumeration<Object> { public String next
 public final class StringJoiner { public StringJoiner add(CharSequence s); }
 public final class Scanner implements Iterator<String> { public String nextLine(); public boolean hasNextLine(); }
 public final class ServiceLoader<S> implements Iterable<S> { public static <S> ServiceLoader<S> load(Class<S> c); }
+public abstract class ResourceBundle { public static ResourceBundle getBundle(String n); public static ResourceBundle getBundle(String n, Locale l); public final String getString(String k); }
+public final class Currency implements Serializable { public String getCurrencyCode(); }
 public interface EventListener {}
 public class EventObject implements Serializable { public Object getSource(); }

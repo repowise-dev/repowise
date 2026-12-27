@@ -27,6 +27,13 @@ if TYPE_CHECKING:
     from .frontend import Java
 
 _INT = library("int")
+#: What the methods give that every value has.
+_GIVEN: dict[str, Type] = {
+    "equals": BOOLEAN,
+    "getClass": ("c", CLASS, (OBJECT,)),
+    "hashCode": _INT,
+    "toString": STRING,
+}
 _COMPARES = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _SHIFTS = frozenset({"<<", ">>", ">>>"})
 #: Expressions whose type comes from the place they stand in.
@@ -302,7 +309,7 @@ class JavaReader(Walker):
         _, callee, written = expr
         _, *on, name, targs, site = callee
         if on:
-            hits, answer, known = self._on(self.read(on[0], env), name, env)
+            hits, answer, known = self._on(self.read(on[0], env), name, len(written), env)
         else:
             hits, answer = self._bare(name, env)
             known = None
@@ -334,24 +341,26 @@ class JavaReader(Walker):
             return self.answer(site, OUTSIDE)
         self._answer_members(site, members)
 
-    def _on(self, receiver: Value, name: str, env: Env) -> tuple[Sequence[Hit], Answer, Type]:
+    def _on(
+        self, receiver: Value, name: str, count: int, env: Env
+    ) -> tuple[Sequence[Hit], Answer, Type]:
         """The methods *name* of a value or a type, what a call of none of them is, and
         what it gives where the language says that."""
-        universal = self.lang.is_universal(name)
-        lost = Answer(unknown="receiver")
+        universal = self.lang.is_universal(name, count)
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
+        gives = _GIVEN.get(name) if universal else None
         if t is None:
-            return (), OUTSIDE if universal else lost, None
+            return (), OUTSIDE if universal else Answer(unknown="receiver"), gives
         if t[0] == "x" or t in BOX:
-            return (), OUTSIDE, None
+            return (), OUTSIDE, gives
         if t[0] == "a":
-            return (), OUTSIDE, t if name == "clone" else None
+            return (), OUTSIDE, t if name == "clone" else gives
         hits, unseen = self._methods(t, name, env)
         if not hits and name == "getClass":
             return (), OUTSIDE, ("c", CLASS, (t,))
-        if not hits and universal:
-            hits, _ = self._methods(OBJECT, name, env)
-        return hits, OUTSIDE if unseen or universal else Answer(unknown="member"), None
+        return hits, OUTSIDE if unseen or universal else Answer(unknown="member"), (
+            gives if not hits else None
+        )
 
     def _methods(self, t: Type, name: str, env: Env) -> tuple[Sequence[Hit], bool]:
         """The methods *name* of *t* that code at *env* may call, and whether it may
@@ -644,7 +653,7 @@ class JavaReader(Walker):
         if name == "new":
             self.answer(site, OUTSIDE if t is not None else Answer(unknown="name"))
             return t
-        _, answer, _ = self._on(receiver, name, arg.env)
+        _, answer, _ = self._on(receiver, name, 0, arg.env)
         self.answer(site, answer)
         return None
 

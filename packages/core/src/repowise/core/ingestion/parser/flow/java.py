@@ -255,7 +255,7 @@ class _File(BodyReader):
         field = node.child_by_field_name
         name, mods, body = self.text(field("name")), self.modifiers(node), field("body")
         if held.decl.kind == "interface":
-            if body is None:
+            if body is None and not {"default", "static"} & set(mods):
                 mods += ("abstract",)
             if "private" not in mods:
                 mods += ("public",)

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...facts import REST
 from ...index import Index, MemberInfo
-from ...relate import FREE
+from ...relate import FREE, SAME
 from ...types import Type, agrees, substitute
 from ...values import Deferred, Hit
 from .known import BOX, BOXING, OBJECT, VOID
@@ -238,6 +238,10 @@ class Chooser:
         for i, arg in enumerate(args):
             p, q = self._bound(a, i), self._bound(b, i)
             if p == q and p is not None:
+                continue
+            if a.scores[i] == SAME and p is not None and not isinstance(arg, Deferred):
+                # What else takes this very type takes one it derives from.
+                differs = True
                 continue
             if a.scores[i] == FREE or p is None or q is None:
                 return False
