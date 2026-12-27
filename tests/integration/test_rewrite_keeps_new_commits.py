@@ -67,6 +67,33 @@ def test_a_page_rewrite_leaves_new_commits_for_the_next_update(repo, command) ->
     assert _indexed(repo) == (new, new, {"first", "added"})
 
 
+def test_a_restyle_records_what_it_cost(repo, monkeypatch) -> None:
+    from repowise.core.providers.llm.base import record_generation_cost
+    from repowise.core.providers.llm.mock import MockProvider
+
+    generate = MockProvider.generate
+
+    async def billed(self, *args, **kwargs):
+        reply = await generate(self, *args, **kwargs)
+        await record_generation_cost(getattr(self, "_cost_tracker", None), model="m", result=reply)
+        return reply
+
+    _commit(repo, "def first():\n    return 1\n")
+    _run("init", str(repo), "--provider", "mock", "--yes", "--no-editor-setup")
+
+    def calls() -> int:
+        db = sqlite3.connect(repo / ".repowise" / "wiki.db")
+        try:
+            return db.execute("select count(*) from llm_costs").fetchone()[0]
+        finally:
+            db.close()
+
+    assert calls() == 0
+    monkeypatch.setattr(MockProvider, "generate", billed)
+    _run("restyle", "caveman", str(repo), "--provider", "mock", "--yes")
+    assert calls() > 0
+
+
 def test_a_full_upgrade_indexes_new_commits_first(repo) -> None:
     _commit(repo, "def first():\n    return 1\n")
     _run("init", str(repo), "--mode", "fast", "--yes", "--no-editor-setup")
