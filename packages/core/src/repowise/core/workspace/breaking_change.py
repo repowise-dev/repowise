@@ -44,6 +44,7 @@ from repowise.core.workspace.config import (
 )
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import (
+    EDITED_KEY,
     INDEXED_KEY,
     Contract,
     ContractLink,
@@ -869,7 +870,7 @@ def _repos_not_compared(previous: ContractStore, current: ContractStore) -> set[
 
 
 def _repos_only_reread(previous: ContractStore, current: ContractStore) -> set[str]:
-    """Repos at the same commit in stores of two formats.
+    """Repos at the same commit, with no uncommitted change, in stores of two formats.
 
     What differs there is what each version of repowise reads, not the code.
     """
@@ -878,7 +879,9 @@ def _repos_only_reread(previous: ContractStore, current: ContractStore) -> set[s
     return {
         repo
         for repo, stamp in current.repo_provenance.items()
-        if (head := stamp.get("head")) and head == previous.repo_provenance.get(repo, {}).get("head")
+        if (head := stamp.get("head"))
+        and head == previous.repo_provenance.get(repo, {}).get("head")
+        and not stamp.get(EDITED_KEY)
     }
 
 

@@ -142,8 +142,11 @@ def _run_workspace_checks(
         if not changed and not dead_entries and not missing_state:
             console.print("[green]No workspace-level repairs needed.[/green]")
         if changed or dead_entries:
+            before = rows
             rows, issues, _, _ = _check_entries(ws_root, WorkspaceConfig.load(ws_root))
-            _print_rows(rows, "After the repair")
+            moved = [r for r in rows if r not in before or "OK" not in r[1]]
+            if moved:
+                _print_rows(moved, "After the repair")
 
     return issues
 

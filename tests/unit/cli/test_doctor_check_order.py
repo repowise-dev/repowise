@@ -11,6 +11,7 @@ marker rows so only their position is pinned.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from pathlib import Path
 
@@ -114,7 +115,7 @@ async def _build(
 @pytest.fixture
 def env(monkeypatch) -> dict:
     """Stub machine-dependent rows and record console output in order."""
-    st: dict = {"printed": [], "wedged": False, "refresh": False}
+    st: dict = {"printed": [], "wedged": False, "refresh": False, "mcp": []}
     monkeypatch.setattr(
         core, "_autosync_hook_check", lambda _p: _check("<hook>", True, "", check_id="hook")
     )
@@ -141,7 +142,9 @@ def env(monkeypatch) -> dict:
         ),
     )
     monkeypatch.setattr(
-        integrations, "_mcp_responds_check", lambda: _check("<mcp>", True, "", check_id="mcp")
+        integrations,
+        "_mcp_responds_check",
+        functools.cache(lambda: st["mcp"].append(1) or _check("<mcp>", True, "", check_id="mcp")),
     )
     monkeypatch.setattr(
         integrations,
@@ -444,6 +447,7 @@ def test_repair_fixes_fts_and_vector_drift(env, mock_embedder, tmp_path) -> None
         )
     )
     assert _repair(repo) is True
+    assert len(env["mcp"]) == 1
     assert _texts(env) == [
         "<table>",
         "<stamp>",
@@ -574,6 +578,7 @@ def test_failed_reregistration_points_at_init(env, monkeypatch, tmp_path) -> Non
     repo = asyncio.run(_build(tmp_path))
     assert _repair(repo) is False
     out = _texts(env)
+    assert len(env["mcp"]) == 2
     assert out[-4].startswith("[yellow]Could not re-register the Claude Code MCP entry")
     assert out[-3:] == ["", "<table>", FAILED]
 

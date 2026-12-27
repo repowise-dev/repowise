@@ -11,6 +11,7 @@ from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import console, get_repowise_dir
 
+from ._checks import integrations
 from ._checks.context import CheckContext
 from ._checks.core import (
     _attribution_notes_check,
@@ -118,6 +119,9 @@ def _run_repo_checks(
         finished = run_repair(ctx, repo_ok=all_ok)
         if repairable:
             before = checks
+            if ctx.registration_wedged or ctx.agents_need_refresh:
+                # The repair may have moved the entry the cached start used.
+                integrations._mcp_responds_check.cache_clear()
             ctx, checks = _collect(repo_path, quick=quick)
             all_ok = finished and all(c.ok for c in checks)
             render_after_repair(ctx, before, checks, all_ok)

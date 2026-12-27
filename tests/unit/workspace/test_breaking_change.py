@@ -270,6 +270,14 @@ def test_a_new_format_and_a_new_commit_still_reports_a_removed_route():
     assert [c.repo for c in change.impacted_consumers] == ["web"]
 
 
+def test_a_new_format_and_an_uncommitted_change_still_reports_a_removed_route():
+    before = _read_by(1, "a1", [_provider("http::GET::/a")])
+    after = _read_by(2, "a1", [])
+    after.repo_provenance["api"]["edited"] = "1"
+
+    assert _kinds(detect_breaking_changes(before, after)) == ["removed_endpoint"]
+
+
 def test_one_format_at_the_same_commit_is_compared():
     """An uncommitted edit moves the contracts, not HEAD."""
     before = _read_by(2, "a1", [_provider("http::GET::/a")])
