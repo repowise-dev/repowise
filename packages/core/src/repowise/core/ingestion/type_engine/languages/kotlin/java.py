@@ -86,9 +86,7 @@ class _Reader:
             mods=tuple(mods),
             bounds=self._bounds(decl.bounds, open_),
             bases=tuple(self.ref(b, open_, base=True) for b in bases),
-            members=tuple(
-                self._member(m, open_) for m in decl.members if "implied" not in m.mods
-            ),
+            members=tuple(self._member(m, open_) for m in decl.members if "implied" not in m.mods),
         )
 
     def _parameters(self, at: int | None) -> tuple[str, ...]:
@@ -116,16 +114,26 @@ class _Reader:
             body=None,
         )
 
+    def _array(self, inside: TRef, open_: frozenset[str]) -> TRef:
+        if inside is not None and inside[0] == "n" and inside[1] in _PRIMITIVES:
+            return ("n", f"kotlin.{_PRIMITIVES[inside[1]]}Array", (), None)
+        return ("n", "kotlin.Array", (self.ref(inside, open_),), None)
+
+    def _own_name(self, name: str, full: str) -> str | None:
+        """Kotlin's own type for one of Java's library, None for every other type."""
+        if name not in self._imports:
+            known = _ALWAYS.get(name.removeprefix("java.lang."))
+            if known is not None:
+                return f"kotlin.{known}"
+        return _COLLECTIONS.get(full)
+
     def ref(self, t: TRef, open_: frozenset[str], *, base: bool = False) -> TRef:
         """*t* in Kotlin's words, None where they are not known. *base*: under its own
         full name then, since a type derives from it all the same."""
         if t is None or t[0] == "self":
             return t
         if t[0] == "arr":
-            inside = t[1]
-            if inside is not None and inside[0] == "n" and inside[1] in _PRIMITIVES:
-                return ("n", f"kotlin.{_PRIMITIVES[inside[1]]}Array", (), None)
-            return ("n", "kotlin.Array", (self.ref(inside, open_),), None)
+            return self._array(t[1], open_)
         if t[0] != "n":
             return None
         parts = [t]
@@ -137,13 +145,10 @@ class _Reader:
         full = self._imports.get(first, first)
         if full == first and self._utilities and first not in self._declared:
             full = f"java.util.{first}"
-        if len(parts) == 1 and first not in self._imports:
-            known = _ALWAYS.get(first.removeprefix("java.lang."))
-            if known is not None:
-                return ("n", f"kotlin.{known}", (), None)
-        if len(parts) == 1 and full in _COLLECTIONS:
-            args = tuple(self.ref(a, open_) for a in t[2])
-            return ("n", _COLLECTIONS[full], args, None)
+        own = self._own_name(first, full) if len(parts) == 1 else None
+        if own is not None:
+            args = tuple(self.ref(a, open_) for a in t[2]) if full in _COLLECTIONS else ()
+            return ("n", own, args, None)
         if full.startswith(_SEEN_AS_OTHERS) or not (
             first in self._imports
             or first in self._declared

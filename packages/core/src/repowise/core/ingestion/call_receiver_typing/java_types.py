@@ -61,8 +61,7 @@ class JavaTypes:
 
         return Header(
             tuple(
-                t._replace(space=space, members=tuple(map(typed, t.members)))
-                for t in header.types
+                t._replace(space=space, members=tuple(map(typed, t.members))) for t in header.types
             )
         )
 

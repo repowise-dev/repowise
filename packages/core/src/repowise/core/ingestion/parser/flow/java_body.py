@@ -41,9 +41,7 @@ _LITERALS = {
     "true": "boolean",
     "false": "boolean",
 }
-_INTEGERS = frozenset(
-    f"{base}_integer_literal" for base in ("decimal", "hex", "octal", "binary")
-)
+_INTEGERS = frozenset(f"{base}_integer_literal" for base in ("decimal", "hex", "octal", "binary"))
 _FLOATS = frozenset({"decimal_floating_point_literal", "hex_floating_point_literal"})
 _TYPE_NODES = frozenset(
     {
@@ -292,7 +290,10 @@ class BodyReader(SyntaxReader):
 
     def _new(self, node: Any) -> Expr:
         field = node.child_by_field_name
-        written, body = field("type"), next((c for c in node.children if c.type == "class_body"), None)
+        written, body = (
+            field("type"),
+            next((c for c in node.children if c.type == "class_body"), None),
+        )
         t, name = self.type(written), _last_name(written)
         count = sum(not _is_empty(c) for c in field("arguments").named_children)
         first = node.children[0]
@@ -423,7 +424,12 @@ class BodyReader(SyntaxReader):
             tested = self._pattern(pattern)
         else:
             name = field("name")
-            tested = (self.text(name) if name is not None else None, self.type(field("right")), (), ())
+            tested = (
+                self.text(name) if name is not None else None,
+                self.type(field("right")),
+                (),
+                (),
+            )
         return ("typetest", self.read(field("left")), tested)
 
     def _pattern(self, node: Any) -> Any:
@@ -484,7 +490,10 @@ class BodyReader(SyntaxReader):
         return ("return", self.read(value)) if value is not None else None
 
     def _yield(self, node: Any) -> Expr:
-        return ("yield", self.read(next((c for c in node.named_children if not _is_empty(c)), None)))
+        return (
+            "yield",
+            self.read(next((c for c in node.named_children if not _is_empty(c)), None)),
+        )
 
     def _throw(self, node: Any) -> Expr:
         return ("exit", self.read(next((c for c in node.named_children if not _is_empty(c)), None)))
@@ -496,7 +505,12 @@ class BodyReader(SyntaxReader):
         field = node.child_by_field_name
         if field("name") is None:
             return self.inside(node.named_children)
-        return ("bind", self.text(field("name")), self.type(field("type")), self.read(field("value")))
+        return (
+            "bind",
+            self.text(field("name")),
+            self.type(field("type")),
+            self.read(field("value")),
+        )
 
     def _catch(self, node: Any) -> Expr:
         held = next((c for c in node.children if c.type == "catch_formal_parameter"), None)
@@ -541,7 +555,11 @@ class BodyReader(SyntaxReader):
 
 def _last_name(node: Any) -> Any:
     """The node of the last simple name that the type *node* writes."""
-    while node is not None and node.type in ("generic_type", "scoped_type_identifier", "annotated_type"):
+    while node is not None and node.type in (
+        "generic_type",
+        "scoped_type_identifier",
+        "annotated_type",
+    ):
         held = [c for c in node.named_children if c.type in _TYPE_NODES]
         node = (held[0] if node.type == "generic_type" else held[-1]) if held else None
     return node
@@ -558,7 +576,11 @@ def _leaves(node: Any) -> bool:
         return bool(node.child_by_field_name("condition").text.strip(b"() ") == b"true")
     if node.type == "if_statement":
         other = node.child_by_field_name("alternative")
-        return other is not None and _leaves(other) and _leaves(node.child_by_field_name("consequence"))
+        return (
+            other is not None
+            and _leaves(other)
+            and _leaves(node.child_by_field_name("consequence"))
+        )
     if node.type == "try_statement":
         blocks = [node.child_by_field_name("body")]
         blocks += [c.child_by_field_name("body") for c in node.children if c.type == "catch_clause"]

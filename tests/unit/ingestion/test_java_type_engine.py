@@ -61,7 +61,9 @@ def _one(text: str) -> dict[str, str]:
 
 
 def _in(members: str, body: str) -> dict[str, str]:
-    return _one(f"import java.util.*;\nimport java.util.function.*;\nclass T {{\n{members}\nvoid go() {{ {body} }}\n}}")
+    return _one(
+        f"import java.util.*;\nimport java.util.function.*;\nclass T {{\n{members}\nvoid go() {{ {body} }}\n}}"
+    )
 
 
 # -- Overloads ---------------------------------------------------------------
@@ -78,7 +80,11 @@ def _in(members: str, body: str) -> dict[str, str]:
         ("void f(char a) {} void f(int a) {}", "«1»f('a' + 1);", "T.f#1(int)"),
         ("void f(Runnable a) {} void f(Supplier<T> a) {}", "«1»f(() -> { });", "T.f#1(Runnable)"),
         ("void f(Runnable a) {} void f(Supplier<T> a) {}", "«1»f(() -> this);", "T.f#1(Supplier)"),
-        ("void f(Iterable<T> a) {} void f(List<T> a) {}", "«1»f(new ArrayList<>());", "T.f#1(List)"),
+        (
+            "void f(Iterable<T> a) {} void f(List<T> a) {}",
+            "«1»f(new ArrayList<>());",
+            "T.f#1(List)",
+        ),
         ("void f(String a) {} void f(T a) {}", "«1»f(lib.Outside.make());", "?overload"),
     ],
 )
@@ -129,7 +135,7 @@ class Book extends Item { int pages() { return 1; } }
         ("s.all.stream().collect(Collectors.toList()).get(0).«1»pages();", "Book.pages"),
         ("Object o = s; if (o instanceof Book b && b.«1»pages() > 0) {}", "Book.pages"),
         ("(o.isEmpty() ? s.get(0) : new Item()).«1»cost();", "Item.cost"),
-        ("Stream.of(\"a\").map(Item::«1»of);", "Item.of"),
+        ('Stream.of("a").map(Item::«1»of);', "Item.of"),
         ("Shelf raw = s; raw.get(0).«1»cost();", "Item.cost"),
         ("new Item() { void own() { «1»part(); } };", "Item.part"),
         ("lib.Outside.make().«1»cost();", "?receiver"),
@@ -153,7 +159,11 @@ class Use {
 }
 """)
     assert found == {
-        "1": "Loud.name", "2": "Both.id", "3": "Base.id", "4": "Named.name", "5": "Named.id"
+        "1": "Loud.name",
+        "2": "Both.id",
+        "3": "Base.id",
+        "4": "Named.name",
+        "5": "Named.id",
     }
 
 

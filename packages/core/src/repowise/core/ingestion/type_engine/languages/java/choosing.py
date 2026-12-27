@@ -159,7 +159,9 @@ class Chooser:
             # A choice between open ones: each arm has to fit.
             arms = (self._reader.argument(arm, arg.env) for arm in _arms(arg.expr))
             scores = [self.fits(arm, formal) for arm in arms]
-            return None if None in scores else max((s for s in scores if s is not None), default=FREE)
+            return (
+                None if None in scores else max((s for s in scores if s is not None), default=FREE)
+            )
         if formal is None or formal[0] in ("x", "v"):
             return FREE
         function = self._lang.function(formal, self._index)
@@ -238,9 +240,7 @@ class Chooser:
             return [first]
         if len(fits) > _COMPARED:
             return fits
-        best = [
-            c for c in fits if not any(o is not c and self._beats(o, c, args) for o in fits)
-        ]
+        best = [c for c in fits if not any(o is not c and self._beats(o, c, args) for o in fits)]
         if not best:
             return fits
         if len(best) > 1 and all(self._alike(best[0], c) for c in best[1:]):

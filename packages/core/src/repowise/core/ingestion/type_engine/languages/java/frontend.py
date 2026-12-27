@@ -204,7 +204,13 @@ class Java:
     @staticmethod
     def _as_function(member: MemberInfo, fixed: Any, index: Index) -> tuple[Any, ...]:
         params, ret = index.signature(member)
-        return ("f", tuple(substitute(p, fixed) for p in params), substitute(ret, fixed), False, None)
+        return (
+            "f",
+            tuple(substitute(p, fixed) for p in params),
+            substitute(ret, fixed),
+            False,
+            None,
+        )
 
     def callable_member(self, info: TypeInfo, index: Index) -> MemberInfo | None:
         return None

@@ -157,7 +157,9 @@ class _File(BodyReader):
                 written.append(self._one_type(part))
             elif part.type in ("super_interfaces", "extends_interfaces"):
                 for held in part.named_children:
-                    written += [self.type(c) for c in held.named_children if "comment" not in c.type]
+                    written += [
+                        self.type(c) for c in held.named_children if "comment" not in c.type
+                    ]
         if kind == "interface":
             return tuple(written)
         if kind in _IMPLIED:
@@ -254,7 +256,10 @@ class _File(BodyReader):
         if held.decl.kind == "interface":
             mods += ("static", "public")
         for one in node.children_by_field_name("declarator"):
-            name, value = self.text(one.child_by_field_name("name")), one.child_by_field_name("value")
+            name, value = (
+                self.text(one.child_by_field_name("name")),
+                one.child_by_field_name("value"),
+            )
             member = Member(
                 name,
                 "field",
@@ -294,7 +299,12 @@ class _File(BodyReader):
         held = next((c for c in node.children if c.type == "type_parameters"), None)
         written = held.named_children if held is not None else ()
         self.renamed.append(
-            {self.text(c): None for one in written for c in one.children if c.type == "type_identifier"}
+            {
+                self.text(c): None
+                for one in written
+                for c in one.children
+                if c.type == "type_identifier"
+            }
         )
         names, bounds = self.type_parameters(node)
         first = {b.param: b.type for b in reversed(bounds)}

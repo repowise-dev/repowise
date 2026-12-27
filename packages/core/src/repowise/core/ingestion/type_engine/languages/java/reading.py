@@ -147,14 +147,21 @@ class JavaReader(Walker):
                 return True, at.names[name]
             up = at.up
             if up is None or up.at.owner is not at.at.owner:
-                owner, stop = at.at.owner, up.at.owner if up is not None else None
-                while owner is not None and owner is not stop:
-                    for hit in self.index.members(self.index.instance(owner), name).hits:
-                        if hit.member.is_value:
-                            return True, self.index.value_of(hit)
-                    owner = owner.outer
+                stop = up.at.owner if up is not None else None
+                hit = self._field(name, at.at.owner, stop)
+                if hit is not None:
+                    return True, self.index.value_of(hit)
             at = up
         return False, None
+
+    def _field(self, name: str, owner: Any, stop: Any) -> Any:
+        """The field *name* of *owner* or of a class around it, before *stop*."""
+        while owner is not None and owner is not stop:
+            for hit in self.index.members(self.index.instance(owner), name).hits:
+                if hit.member.is_value:
+                    return hit
+            owner = owner.outer
+        return None
 
     def _read_member(self, expr: Any, env: Env, _wanted: Type) -> Value:
         _, on, name, _, _ = expr
@@ -371,8 +378,10 @@ class JavaReader(Walker):
         hits, unseen = self._methods(t, name, env)
         if not hits and name == "getClass":
             return (), OUTSIDE, ("c", CLASS, (t,))
-        return hits, OUTSIDE if unseen or universal else Answer(unknown="member"), (
-            gives if not hits else None
+        return (
+            hits,
+            OUTSIDE if unseen or universal else Answer(unknown="member"),
+            (gives if not hits else None),
         )
 
     def _methods(self, t: Type, name: str, env: Env) -> tuple[Sequence[Hit], bool]:
@@ -684,9 +693,7 @@ class JavaReader(Walker):
         call.args = list(inputs[len(inputs) - len(one.formals) :])
         return takes, self._returned(call, one, self._bound_by_values(call, one))
 
-    def _on_first(
-        self, found: Referred, target: Any, name: str, first: Type, env: Env
-    ) -> Referred:
+    def _on_first(self, found: Referred, target: Any, name: str, first: Type, env: Env) -> Referred:
         """*found* with the type arguments of the *first* input, where ``List::size``
         writes none."""
         info = self.index.info(found.on)
