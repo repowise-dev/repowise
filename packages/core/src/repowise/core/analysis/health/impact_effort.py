@@ -214,8 +214,19 @@ def _finding_filter(
     return keep
 
 
-def _target_row(file_path: str, fs: list[Any], m: Any, bucket: str) -> dict:
+def _lead_finding(fs: list[Any]) -> Any:
     primary = work_lead(fs)
+    if primary is not None:
+        return primary
+    # Every finding here is advisory, so no cause accuses this file and the
+    # general queue never reaches this: advisory is excluded from it. A caller
+    # who filtered to an advisory marker did reach it, and the marker they
+    # asked for is the honest lead for the row.
+    return max(fs, key=lambda x: (_SEVERITY_ORDER.get(x.severity, 0), -(x.line_start or 0)))
+
+
+def _target_row(file_path: str, fs: list[Any], m: Any, bucket: str) -> dict:
+    primary = _lead_finding(fs)
     # Impact, and therefore the ranking, counts only findings still open:
     # ``score`` on this row was computed from open findings, and a file
     # whose findings were all dismissed is not work to rank near the top.

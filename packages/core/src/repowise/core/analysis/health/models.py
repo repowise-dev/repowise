@@ -52,19 +52,20 @@ def primary_finding(findings: Sequence[Any]) -> Any | None:
     nearly everywhere on a repo with coverage data and say nothing about why
     this file rather than any other. It still leads when nothing else cost.
     """
-    return lead_and_worth(findings)[0]
+    from .rows import field as row_field
+
+    return work_lead([f for f in findings if float(row_field(f, "health_impact") or 0.0) > 0])
 
 
 def work_lead(findings: Sequence[Any]) -> Any | None:
-    """The finding a work list names a file by. Unlike :func:`primary_finding`
-    it always answers: work that costs no points (a query in a loop, a SQL
-    marker) is still work, and comes before git history."""
-    rows = split_by_origin(findings)[0] or findings
-    return primary_finding(rows) or min(rows, key=_severity_then_name, default=None)
+    """The finding a work list names a file by. Work that costs no points (a
+    query in a loop, a SQL marker) is still work, and comes before git history.
+    ``None`` when every finding is advisory."""
+    return lead_and_worth(findings)[0]
 
 
 def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
-    """:func:`primary_finding`, and whether its function is worth breaking up
+    """:func:`work_lead`, and whether its function is worth breaking up
     first by the shared rule (:func:`worth.low_priority`, at the break-up bar).
     A surface that tells someone to simplify the lead asks the second."""
     from .biomarkers.registry import continuous_biomarkers
@@ -72,18 +73,14 @@ def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
     from .rows import field as row_field
     from .scoring import HISTORY_CATEGORY, biomarker_category, finding_is_advisory
 
-    # Advisory is asked on its own: an older index stored an impact with it.
-    candidates = [
-        f
-        for f in findings
-        if float(row_field(f, "health_impact") or 0.0) > 0 and not finding_is_advisory(f)
-    ]
+    # An advisory finding describes; it never accuses.
+    candidates = [item for item in findings if not finding_is_advisory(item)]
     if not candidates:
         return None, False
     # A history marker is measured from git, so it names a file's context, not
-    # something an edit changes: a code-shape finding that cost points leads it.
-    # Governance markers share the category but are work, so one stored with a
-    # cost stays eligible.
+    # something an edit changes: a code-shape finding leads it. Governance
+    # markers share the category but are work: writing or updating a decision
+    # clears them, so they stay eligible to lead.
     shaped = [
         item
         for item in candidates
@@ -110,7 +107,12 @@ def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
         key=lambda item: (
             -break_up.get(id(item), -1),
             -float(row_field(item, "health_impact") or 0.0),
-            _severity_then_name(item),
+            _severity_rank(row_field(item, "severity")),
+            str(row_field(item, "biomarker_type") or ""),
+            row_field(item, "line_start") or 0,
+            str(row_field(item, "function_name") or ""),
+            # Two findings of one ``except`` line differ only here.
+            str(row_field(item, "reason") or ""),
         ),
     )
     return lead, id(lead) in break_up
@@ -140,20 +142,6 @@ def _break_up_ccn(findings: Sequence[Any]) -> dict[int, int]:
         if low_priority(row_field(rows[0], "biomarker_type"), shape) is None:
             out.update(dict.fromkeys((id(f) for f in rows), shape.get("ccn", 0)))
     return out
-
-
-def _severity_then_name(item: Any) -> tuple[int, str, int, str, str]:
-    """Worst severity first; the rest only makes the order total."""
-    from .rows import field as row_field
-
-    return (
-        _severity_rank(row_field(item, "severity")),
-        str(row_field(item, "biomarker_type") or ""),
-        row_field(item, "line_start") or 0,
-        str(row_field(item, "function_name") or ""),
-        # Two findings of one ``except`` line differ only here.
-        str(row_field(item, "reason") or ""),
-    )
 
 
 def _severity_rank(severity: Any) -> int:
@@ -189,7 +177,7 @@ def split_by_origin(findings: Iterable[Any]) -> tuple[list[Any], list[Any]]:
 
 
 def primary_biomarker_by_file(findings: Iterable[Any]) -> dict[str, str]:
-    """Each file's dominant cause, keyed by path. See :func:`primary_finding`.
+    """The finding each file's work starts from, by path. See :func:`work_lead`.
 
     A type the finding registry withholds never leads: the refactoring surfaces
     that read this would otherwise name a finding no other surface shows.
@@ -202,7 +190,7 @@ def primary_biomarker_by_file(findings: Iterable[Any]) -> dict[str, str]:
         if finding.biomarker_type in withheld:
             continue
         by_file.setdefault(finding.file_path, []).append(finding)
-    leads = {path: primary_finding(items) for path, items in by_file.items()}
+    leads = {path: work_lead(items) for path, items in by_file.items()}
     return {path: lead.biomarker_type for path, lead in leads.items() if lead is not None}
 
 

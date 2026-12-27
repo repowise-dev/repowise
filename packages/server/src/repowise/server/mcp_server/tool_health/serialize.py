@@ -199,8 +199,8 @@ def _serialize_metric(
         "history_deduction": _round_opt(getattr(m, "history_deduction", None)),
         # ``"short"``: too few recorded commits for most history markers.
         **({"history": history} if history else {}),
-        # Dominant cause (null when no listed finding cost points) and pre-clamp
-        # magnitude (null when the file has no findings).
+        # Dominant cause (null when no finding cost points; it may be one held
+        # off ``findings``) and pre-clamp magnitude (null without findings).
         "primary_biomarker": lead.get("primary_biomarker") if lead else None,
         "primary_reason": lead.get("primary_reason") if lead else None,
         "total_deduction": lead.get("total_deduction") if lead else None,

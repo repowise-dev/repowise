@@ -79,14 +79,10 @@ from repowise.core.analysis.dead_code.serving import is_safe
 from repowise.core.analysis.finding_registry import excluded_types, is_served
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
 from repowise.core.analysis.health.fix_first import build_fix_first
-from repowise.core.analysis.health.models import lead_and_worth, split_by_origin, work_lead
+from repowise.core.analysis.health.models import lead_and_worth, split_by_origin
 from repowise.core.analysis.health.queue.eligibility import perf_confident_verdict
 from repowise.core.analysis.health.rows import field
-from repowise.core.analysis.health.scoring import (
-    HISTORY_CATEGORY,
-    biomarker_category,
-    finding_is_advisory,
-)
+from repowise.core.analysis.health.scoring import HISTORY_CATEGORY, biomarker_category
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.author_identity import author_identity_key
 from repowise.core.test_paths import is_test_related_path
@@ -230,8 +226,6 @@ def with_leads(files: Mapping[str, FileFacts], findings: Rows) -> dict[str, File
     for path, found in by_path.items():
         shape, _history = split_by_origin(found)
         lead, worth = lead_and_worth(shape)
-        # "Review why fixes keep landing" stands on the fixes, not on a score.
-        lead = lead or work_lead([f for f in shape if not finding_is_advisory(f)])
         if lead is not None:
             out[path] = replace(
                 out[path],

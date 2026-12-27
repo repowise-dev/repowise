@@ -27,7 +27,7 @@ async def _seed_health_findings(session_factory, repo_id: str, count: int = 3) -
             [
                 {
                     "file_path": f"src/mod_{i}.py",
-                    "biomarker_type": "brain_method",
+                    "biomarker_type": "nested_complexity",
                     "severity": "critical" if i == 0 else "low",
                     "function_name": f"fn_{i}",
                     # 9.0 leaves a score of 1.0 (critical); 0.5 leaves 9.5.
@@ -204,7 +204,7 @@ async def test_route_serves_the_list_and_its_summary(
     assert body["attention_summary"]["by_source"]["security_finding"] == 1
     # `subtype` is what lets the UI name the biomarker rather than the source.
     health_rows = [i for i in body["attention"] if i["type"] == "health_finding"]
-    assert health_rows and health_rows[0]["subtype"] == "brain_method"
+    assert health_rows and health_rows[0]["subtype"] == "nested_complexity"
 
 
 @pytest.mark.anyio
@@ -407,7 +407,7 @@ async def test_areas_roll_up_and_lead_with_the_worst_item(
     assert set(areas) == {"security", "health", "doc_drift"}
     assert areas["health"]["total"] == PER_SOURCE_CAP
     assert areas["health"]["severity"] == "critical"
-    assert areas["health"]["lead"]["subtype"] == "brain_method"
+    assert areas["health"]["lead"]["subtype"] == "nested_complexity"
     assert areas["doc_drift"]["total"] == 1
     # Fixed display order, not severity order.
     assert [a["key"] for a in result["areas"]] == ["security", "health", "doc_drift"]
@@ -615,5 +615,12 @@ async def test_a_health_row_is_named_by_what_cost_the_points(
         )
     async with get_session(session_factory) as session:
         result = await build_attention(session, repo_id, decision_health={}, knowledge_silos=[])
-    named = {i["target_id"]: i["subtype"] for i in result["items"] if i["type"] == "health_finding"}
-    assert named == {"src/a.py": "change_entropy", "src/b.py": "io_in_loop"}
+    named = {
+        i["target_id"]: (i["subtype"], i["description"])
+        for i in result["items"]
+        if i["type"] == "health_finding"
+    }
+    assert named == {
+        "src/a.py": ("change_entropy", "2 findings · 1.0 deducted"),
+        "src/b.py": (None, "1 finding · no points deducted"),
+    }

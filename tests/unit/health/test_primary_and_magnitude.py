@@ -119,6 +119,8 @@ def test_work_lead_names_work_that_cost_nothing() -> None:
     assert work_lead([history, star, update]) is update
     assert work_lead([history, update, shaped]) is shaped
     assert work_lead([history]) is history
+    advisory = _f("q.sql", "assertion_free_test", 0.0, "asserts nothing")
+    assert work_lead([advisory]) is None
     assert work_lead([]) is None
 
 

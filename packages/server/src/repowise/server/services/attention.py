@@ -32,7 +32,7 @@ from repowise.core.analysis.dead_code.serving import (
     split_production,
 )
 from repowise.core.analysis.finding_registry import excluded_types
-from repowise.core.analysis.health.models import primary_finding, work_lead
+from repowise.core.analysis.health.models import primary_finding
 from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.core.persistence.crud.analysis.refactoring import shown_plan_predicate
 from repowise.core.persistence.crud.analysis.shown import ungated
@@ -117,8 +117,8 @@ async def _health_items(session: AsyncSession, repo_id: str) -> tuple[list[dict]
         return [], int(total), ""
 
     # The biomarker to name each file by: what cost it the points the row
-    # states. Bounded to the handful of files above, so this is a keyed read
-    # rather than a scan.
+    # states, or none. Bounded to the handful of files above, so this is a
+    # keyed read rather than a scan.
     paths = [r.file_path for r in rows]
     by_file: dict[str, list[HealthFinding]] = {}
     for finding in await session.scalars(
@@ -126,8 +126,9 @@ async def _health_items(session: AsyncSession, repo_id: str) -> tuple[list[dict]
     ):
         by_file.setdefault(finding.file_path, []).append(finding)
     lead_biomarker = {
-        path: (primary_finding(found) or work_lead(found)).biomarker_type
+        path: lead.biomarker_type
         for path, found in by_file.items()
+        if (lead := primary_finding(found)) is not None
     }
 
     items = [
@@ -137,7 +138,7 @@ async def _health_items(session: AsyncSession, repo_id: str) -> tuple[list[dict]
             "title": row.file_path,
             "description": (
                 f"{row.findings} finding{'' if row.findings == 1 else 's'}"
-                f" · {float(row.impact or 0.0):.1f} deducted"
+                + (f" · {float(row.impact):.1f} deducted" if row.impact else " · no points deducted")
             ),
             "severity": severity_of_file_score(
                 max(1.0, 10.0 - float(row.impact or 0.0))
