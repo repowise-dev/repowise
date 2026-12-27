@@ -435,12 +435,47 @@ class TestNamesOutsideCode:
         )
         assert edge is not None and edge["hint_source"] == "same_namespace"
 
+    def test_an_apostrophe_in_a_multiline_string_opens_no_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            '        Public Note As String = "first line\n'
+            'don\'t" : Public Due As Invoice\n'
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
     def test_escaped_quotes_in_a_string_open_no_comment(self) -> None:
         edge = self._edge(
             "Namespace Billing\n"
             "    Public Class Cart\n"
             '        Public Note As String = "He said ""don\'t"""\n'
             "        Public Due As Invoice\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_bracketed_rem_identifier_is_not_a_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            "        Public Sub Run()\n"
+            "            Dim [Rem] As Invoice\n"
+            "        End Sub\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_rem_member_access_is_not_a_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            "        Public Sub Run()\n"
+            "            Dim due = obj.Rem : Dim x As Invoice\n"
+            "        End Sub\n"
             "    End Class\n"
             "End Namespace\n"
         )

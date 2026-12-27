@@ -65,9 +65,10 @@ _PROJECT_IMPORT_HINT = "global_using"
 _VB_TYPE_IDENT_RE = re.compile(r"\b(?![a-z])[^\W\d]\w*\b")
 
 #: A quoted string (kept, so a ``'`` inside one is not a comment) or a comment:
-#: ``'`` / ``'''`` to end of line, or ``REM`` (any case, as a word) to end of line.
-#: ``""`` inside a string is an escaped quote, not the end of it.
-_STRING_OR_COMMENT_RE = re.compile(r'"(?:""|[^"\n])*"|\'[^\n]*|(?i:\bREM\b)[^\n]*')
+#: ``'`` / ``'''`` to end of line, or ``REM`` (any case, as a statement) to
+#: end of line. Strings may span lines; ``""`` is an escaped quote, not the
+#: end of the string. ``[Rem]`` and ``.Rem`` are identifiers, not comments.
+_STRING_OR_COMMENT_RE = re.compile(r'"(?:""|[^"])*"|\'[^\n]*|(?i:(?<![.\[])\bREM\b)[^\n]*')
 
 
 def _split_comments(text: str) -> tuple[str, str]:
