@@ -222,6 +222,8 @@ def _tcl_pick(
         if ids:
             return None
     return None
+
+
 def member_head_flags(lines: list[str], symbol: Symbol) -> tuple[bool, bool]:
     """How a C++ member function's first line reads: ``(outside its class, qualified)``.
 

@@ -621,12 +621,11 @@ ResolutionOrigin = Literal[
     "crate_root",  # 0.88 — Rust crate-scoped reference
     "receiver_import",  # 0.88 — receiver class found in an imported file
     "import_merged",  # 0.85 — in *some* imported file; which one is unattributed
-    # 0.93 — C/C++ `Qualifier::name()`. The class is written at the call
-    # site and declares the method, so nothing is inferred; it ranks with
-    # `receiver_same_file` because both rest on a class NAME matching, and
-    # two namespaces may spell one class name.
+    # 0.93 — Tcl and Perl `Qualifier::name`. The namespace or package is written
+    # at the call site and declares the name, so nothing is inferred; it ranks
+    # with `receiver_same_file` because both rest on a NAME matching.
     "scoped_name",
-    "same_target",  # 0.85 — C/C++ sibling TU of the same build target
+    "same_target",  # 0.85 — C sibling TU of the same build target
     # 0.75 — the (class, method) pair exists somewhere in the repo. The member
     # analogue of `global_unique`, and no more than that: the strategy is
     # named for Rust trait impls but is gated on no language.

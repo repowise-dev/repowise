@@ -234,6 +234,9 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                     node.args[4] if len(node.args) > 4 else None,
                 )
                 confidence = node.args[2] if len(node.args) > 2 else None
+            elif name == "_PerlDispatch":
+                # Says what the ``ResolvedCall`` of the call will be stamped with.
+                origin, confidence = node.args[1], node.args[2]
             else:
                 continue
             if origin is None or not _is_str_constant(origin):

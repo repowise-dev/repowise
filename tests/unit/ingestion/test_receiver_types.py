@@ -20,7 +20,6 @@ from repowise.core.ingestion.languages.receiver_types import (
     scan_declarations,
     types_by_class,
     types_in_span,
-    unwrapped_names_in_span,
 )
 
 
@@ -973,7 +972,6 @@ def test_the_language_set_is_what_the_patterns_declare() -> None:
     """Excluding a language means removing its shapes, not gating a caller."""
     assert set(RECEIVER_TYPE_LANGUAGES) == {
         "apex",
-        "cpp",
         "csharp",
         "dart",
         "go",
@@ -999,177 +997,8 @@ def test_an_empty_body_is_not_an_error(language: str) -> None:
     assert declared_types("", language) == {}
 
 
-def unwrapped(body: str) -> frozenset[str]:
-    """The names in *body* whose type came from inside a wrapper."""
-    return unwrapped_names_in_span(scan_declarations(body, "cpp"), 1, 10_000)
-
-
-class TestCppDeclarations:
-    """The C family's shape with ``::``, a pointer star, and lowercase heads."""
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("Slice key = x;", {"key": "Slice"}),
-            ("Status s;", {"s": "Status"}),
-            ("DB* db;", {"db": "DB"}),
-            ("DB *db;", {"db": "DB"}),
-            ("Options& opt = o;", {"opt": "Options"}),
-            ("const Options& opt = o;", {"opt": "Options"}),
-            ("leveldb::Slice key;", {"key": "Slice"}),
-            ("void f(Slice key, DB* db);", {"key": "Slice", "db": "DB"}),
-            ("Row scratch{1};", {"scratch": "Row"}),
-        ],
-    )
-    def test_the_shapes_it_reads(self, body: str, expected: dict[str, str]) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("Iterator* const iter_;", {"iter_": "Iterator"}),
-            ("Context *const ctx_;", {"ctx_": "Context"}),
-            ("class Pool* pool_;", {"pool_": "Pool"}),
-            ("const Poly* prev, *poly, *next;", {"prev": "Poly", "poly": "Poly", "next": "Poly"}),
-            ("Node* a = nullptr, *b = f(1, 2), c;", {"a": "Node", "b": "Node", "c": "Node"}),
-        ],
-    )
-    def test_the_field_and_declarator_forms_it_reads(
-        self, body: str, expected: dict[str, str]
-    ) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("void f(Slice key, int n);", {"key": "Slice"}),
-            ("Slice a, b(3);", {"a": "Slice"}),
-            ("Slice a, b) {", {"a": "Slice"}),
-            ("x = y < z, w;", {}),
-            ('Label a = "x, q;";', {"a": "Label"}),
-            ("typedef Foo a, b;", {"a": "Foo"}),
-            ("total = a * b, c;", {"b": "a"}),
-            ("Foo a{1}, b;", {"a": "Foo"}),
-            ("Peer * factor, item;", {"factor": "Peer"}),
-            ("Peer* a = make<int, item == 0>(), *b;", {"a": "Peer"}),
-        ],
-    )
-    def test_a_list_that_ends_no_declaration_adds_no_later_name(
-        self, body: str, expected: dict[str, str]
-    ) -> None:
-        """Only a list closed by ``;`` declares its later names."""
-        assert declared_types(body, "cpp") == expected
-
-    def test_a_later_declarator_of_a_field_list_is_a_field(self) -> None:
-        source = "class Host {\n  Peer a, *b;\n};\n"
-        assert {(d.name, d.closer) for d in scan_declarations(source, "cpp")} == {
-            ("a", ";"),
-            ("b", ";"),
-        }
-
-    def test_a_method_declaration_is_not_a_variable(self) -> None:
-        """The commonest line in a C++ header, and the reason ``(`` cannot close.
-
-        ``Status doIt(int x);`` reads as a ``doIt`` of type ``Status`` under any
-        closer set that admits the bracket, and a header is mostly these.
-        """
-        assert declared_types("Status doIt(int x);", "cpp") == {}
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("BtRequestMessage msg(0, 16);", {"msg": "BtRequestMessage"}),
-            ("EdgeEnv env(this, EdgeEnv::kShellEscape);", {"env": "EdgeEnv"}),
-            ("GraphViz graph(&state_,\n    &disk_);", {"graph": "GraphViz"}),
-            ("for (Cursor it(str); it.ok(); it.next()) {}", {"it": "Cursor"}),
-            ("for (Node* node : nodes) {}", {"node": "Node"}),
-            ("for (const Edge& edge : edges) {}", {"edge": "Edge"}),
-            ("auto peer = new Peer(1, 2);", {"peer": "Peer"}),
-            ("auto* peer = new Peer;", {"peer": "Peer"}),
-            ("auto spec = Spec{1};", {"spec": "Spec"}),
-            ("auto buf = detail::counting_buffer<>();", {"buf": "counting_buffer"}),
-            ("auto rule = std::unique_ptr<Rule>(new Rule(name));", {"rule": "Rule"}),
-        ],
-    )
-    def test_a_constructed_local_is_typed(self, body: str, expected: dict[str, str]) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "Peer make(Config);",
-            "Peer make(const Config&);",
-            "Peer make(int);",
-            "Peer make();",
-            "Peer make(config) {",
-            "Peer make(x) const;",
-            "return a * b(c);",
-            "for (auto* node : nodes) {}",
-            "auto peer = makePeer(1);",
-            "auto peer = makePeer();",
-            "auto spec = Spec(s).Clone();",
-            "auto spec = Spec{1}.Clone();",
-            "auto peer = new Peer(1)\n  ->Next();",
-        ],
-    )
-    def test_a_function_declaration_or_call_is_not_a_construction(self, body: str) -> None:
-        """``T name(..)`` also declares a function, and ``auto x = f(..)`` is typed by ``f``."""
-        assert declared_types(body, "cpp") == {}
-
-    def test_auto_names_no_type(self) -> None:
-        assert declared_types("auto it = m.begin();", "cpp") == {}
-
-    @pytest.mark.parametrize("keyword", ["struct", "class", "namespace", "union", "enum"])
-    def test_a_keyword_head_is_not_a_type(self, keyword: str) -> None:
-        assert declared_types(f"{keyword} foo {{", "cpp") == {}
-
-    def test_a_builtin_is_refused(self) -> None:
-        assert declared_types("int count = 0;", "cpp") == {}
-
-    def test_a_comment_declares_nothing(self) -> None:
-        source = "// Slice key is the thing;\n/* Status s; */\nDB* db;"
-        assert declared_types(source, "cpp") == {"db": "DB"}
-
-
-class TestCppWrapperUnwrapping:
-    """``shared_ptr<Foo> p`` is a ``Foo`` at every call its arrow can reach."""
-
-    def test_a_smart_pointer_yields_what_it_holds(self) -> None:
-        assert declared_types("std::shared_ptr<Request> req;", "cpp") == {"req": "Request"}
-        assert unwrapped("std::shared_ptr<Request> req;") == {"req"}
-
-    def test_a_deleter_is_not_what_the_arrow_reaches(self) -> None:
-        assert declared_types("std::unique_ptr<Peer, D> peer;", "cpp") == {"peer": "Peer"}
-
-    def test_a_container_keeps_its_head(self) -> None:
-        """The control the unwrap has to fail: ``v.size()`` is not ``Entry::size``."""
-        assert declared_types("std::vector<Entry> items;", "cpp") == {"items": "vector"}
-        assert unwrapped("std::vector<Entry> items;") == frozenset()
-
-    def test_a_repo_wrapper_is_not_assumed_to_forward(self) -> None:
-        """Whether ``SharedHandle``'s arrow forwards is not written here."""
-        assert declared_types("SharedHandle<Thing> h;", "cpp") == {"h": "SharedHandle"}
-        assert unwrapped("SharedHandle<Thing> h;") == frozenset()
-
-    def test_weak_ptr_forwards_nowhere(self) -> None:
-        assert unwrapped("std::weak_ptr<Thing> w;") == frozenset()
-
-    def test_another_language_keeps_the_generic_head(self) -> None:
-        """The unwrap is C++ only: a Kotlin ``Column<T>`` really is a ``Column``."""
-        assert declared_types("val c: Column<Thing> = x", "kotlin") == {"c": "Column"}
-
-
-def test_cpp_is_a_field_language() -> None:
-    """C++ names a field bare, and declares it in a header away from the call.
-
-    An out-of-line body reads its fields from the class its includes declare
-    (``CppFieldOwners._field_owner``), so class scope answers for it too.
-    """
-    assert "cpp" in IMPLICIT_FIELD_LANGUAGES
-
-
 def test_c_has_no_shapes_of_its_own() -> None:
-    """``c`` shares the C++ call strategies and is excluded here instead.
+    """``c`` has its call strategies and is excluded here instead.
 
     A struct declares no method, so the pair index the fallback ends in can
     hold nothing for it.
