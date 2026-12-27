@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -2882,9 +2883,10 @@ def _save_index(run: UpdateRun) -> IndexSave:
     for state in (stored, run.state):
         record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
     save_state(run.repo_path, stored)
+    write_began = datetime.now(UTC)
     with _errors_reported(run):
         run_async(save_index(write))
-    _rescore_after_persist(run, write.failed_steps)
+    _rescore_after_persist(run, write.failed_steps, write_began)
     # The write above only rescanned the changed files.
     if run.scanner_changed:
         with timed(run.timings, "security_rescan"):
@@ -3046,7 +3048,9 @@ def _full_rescore_this_run(run: UpdateRun) -> bool:
     )
 
 
-def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
+def _rescore_after_persist(
+    run: UpdateRun, failed_steps: list[str], write_began: datetime
+) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
@@ -3062,6 +3066,7 @@ def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
                 run.parsed_files,
                 run.exclude_patterns,
                 timings=run.timings,
+                rewrite_since=write_began,
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.
