@@ -62,7 +62,7 @@ class Chooser:
     ) -> list[Candidate]:
         """The method of *hits* that takes *args*, or the several it could be."""
         self._reader.spend(len(hits))
-        own = self._not_overridden(hits) if len(hits) > 1 else hits
+        own = self.not_overridden(hits)
         for step in (0, 1, 2):
             fits = [
                 made for hit in own if (made := self._candidate(hit, args, targs, step)) is not None
@@ -75,15 +75,17 @@ class Chooser:
         """Those of *hits* that take *count* arguments."""
         return [
             hit
-            for hit in (self._not_overridden(hits) if len(hits) > 1 else hits)
+            for hit in self.not_overridden(hits)
             if len(hit.member.decl.params) == count
             or (_takes_rest(hit) and count >= len(hit.member.decl.params) - 1)
         ]
 
     # -- Which of them count -----------------------------------------------
 
-    def _not_overridden(self, hits: Sequence[Hit]) -> list[Hit]:
+    def not_overridden(self, hits: Sequence[Hit]) -> Sequence[Hit]:
         """*hits* without a method that a nearer one overrides, those of classes first."""
+        if len(hits) < 2:
+            return hits
         ordered = sorted(
             hits, key=lambda h: h.member.owner is not None and h.member.owner.kind == "interface"
         )

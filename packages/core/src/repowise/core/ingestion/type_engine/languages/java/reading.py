@@ -613,6 +613,8 @@ class JavaReader(Walker):
         if found is None:
             return (), self._refer_unread(arg)
         inputs = function[1] if function is not None else None
+        if found.by_type and inputs:
+            found = self._on_first(found, target, name, inputs[0], arg.env)
         hits = found.hits
         if found.made is not None and not hits:
             info = self.index.info(found.made)
@@ -621,7 +623,8 @@ class JavaReader(Walker):
             return (), found.made
         targs = self._targs(written, arg.env)
         if inputs is None:
-            candidates = [Candidate(hit, [], []) for hit in hits] if len(hits) == 1 else []
+            own = self._chooser.not_overridden(hits)
+            candidates = [Candidate(hit, [], []) for hit in own] if len(own) == 1 else []
         else:
             candidates = self._chooser.choose(hits, inputs, targs)
             if found.by_type and inputs:
@@ -645,6 +648,19 @@ class JavaReader(Walker):
             return takes, erase(gives, one.member.id)
         call.args = list(inputs[len(inputs) - len(one.formals) :])
         return takes, self._returned(call, one, self._bound_by_values(call, one))
+
+    def _on_first(
+        self, found: Referred, target: Any, name: str, first: Type, env: Env
+    ) -> Referred:
+        """*found* with the type arguments of the *first* input, where ``List::size``
+        writes none."""
+        info = self.index.info(found.on)
+        if info is None or not info.params or (target[0] == "type" and not self._is_raw(target)):
+            return found
+        seen = self.index.as_ancestor(first, info.key) if first is not None else None
+        if seen is None or seen[0] is None:
+            return found
+        return Referred(self._methods(seen[0], name, env)[0], True, seen[0], None)
 
     def _refer_unread(self, arg: Deferred) -> Type:
         _, target, name, _, site = arg.expr
