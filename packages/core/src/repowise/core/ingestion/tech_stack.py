@@ -586,18 +586,25 @@ def _package_script_commands(repo_path: Path) -> dict[str, str]:
         return {}
 
 
+def _add_pyproject_command(commands: dict[str, str], key: str, command: str) -> None:
+    if key not in commands:
+        commands[key] = command
+    elif commands[key] != command:
+        commands.setdefault(f"{key} (python)", command)
+
+
 def _add_pyproject_commands(repo_path: Path, commands: dict[str, str]) -> None:
     text = _read_manifest_text(repo_path / "pyproject.toml")
     if text is None:
         return
     if "pytest" in text:
-        commands.setdefault("test", "pytest")
+        _add_pyproject_command(commands, "test", "pytest")
     if "ruff" in text:
-        commands.setdefault("lint", "ruff check .")
-    if "format" not in commands and declares_ruff_format(repo_path):
-        commands["format"] = "ruff format ."
+        _add_pyproject_command(commands, "lint", "ruff check .")
+    if declares_ruff_format(repo_path):
+        _add_pyproject_command(commands, "format", "ruff format .")
     if "mypy" in text:
-        commands.setdefault("typecheck", "mypy .")
+        _add_pyproject_command(commands, "typecheck", "mypy .")
 
 
 def _make_commands(repo_path: Path) -> dict[str, str]:

@@ -539,6 +539,32 @@ def test_detects_npm_scripts(tmp_path):
     assert "lint" in cmds
 
 
+def test_detects_python_commands_alongside_package_json(tmp_path):
+    pkg = {
+        "name": "fullstack",
+        "scripts": {
+            "test": "vitest",
+            "lint": "eslint .",
+            "format": "prettier --write .",
+            "typecheck": "tsc --noEmit",
+        },
+    }
+    (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n[tool.ruff]\n[tool.ruff.format]\n[tool.mypy]\n",
+        encoding="utf-8",
+    )
+    cmds = detect_build_commands(tmp_path)
+    assert cmds["test"] == "npm run test"
+    assert cmds["test (python)"] == "pytest"
+    assert cmds["lint"] == "npm run lint"
+    assert cmds["lint (python)"] == "ruff check ."
+    assert cmds["format"] == "npm run format"
+    assert cmds["format (python)"] == "ruff format ."
+    assert cmds["typecheck"] == "npm run typecheck"
+    assert cmds["typecheck (python)"] == "mypy ."
+
+
 def test_detects_pnpm_when_lockfile_present(tmp_path):
     pkg = {"name": "app", "scripts": {"test": "vitest"}}
     (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
