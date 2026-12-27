@@ -399,25 +399,33 @@ async def _save_function_churn(session: Any, repo_id: str, report: Any) -> None:
 async def save_scores_and_findings(
     session: Any, repo_id: str, report: Any, *, analyzed_commit: str | None, repo_path: Any
 ) -> bool:
-    """Replace the metrics and findings with *report*'s and add a snapshot, for a
-    caller that rescores every file without the read models of
-    :func:`save_full_health_report`. False when a broken pass left all as it was.
+    """Store a rescore of every file in an index whose decisions are already
+    stored, and add a snapshot. False when a broken pass left all as it was.
+
+    The findings replace deletes every open finding, so all that an index derives
+    from them (governance findings, plans, both queues) is written again too.
     """
-    from repowise.core.persistence.crud import save_health_findings, save_health_metrics
+    from repowise.core.persistence.crud import save_health_metrics
 
     if _scored_nothing(report):
         return False
     await save_health_metrics(
         session, repo_id, list(report.metrics or []), analyzed_commit=analyzed_commit
     )
-    await save_health_findings(session, repo_id, list(report.findings or []))
     # A pass that could not read git says nothing about the index's own counts.
     if getattr(report, "function_churn", None) is not None:
         await _save_function_churn(session, repo_id, report)
     await persist_skipped_generated_placeholders(
         session, repo_id, repo_path=repo_path, analyzed_commit=analyzed_commit
     )
-    await leave_out_false_positives(session, repo_id)
+    await _persist_health_subsystems(
+        session,
+        repo_id,
+        report,
+        analyzed_commit=analyzed_commit,
+        repo_path=repo_path,
+        refresh_governance=True,
+    )
     await snapshot_health_from_store(session, repo_id)
     return True
 
