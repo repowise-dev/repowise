@@ -2573,8 +2573,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
-    from repowise.core.analysis.security.masking import source_lines
-    from repowise.core.frame_resolver import checkout_reader
+    from repowise.core.frame_resolver import checkout_reader, split_frame_lines
 
     on_disk = checkout_reader(root)
     cache: dict[str, list[str] | None] = {}
@@ -2586,7 +2585,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
-            cache[rel] = source_lines(text) if text is not None else on_disk(rel)
+            cache[rel] = split_frame_lines(text, rel) if text is not None else on_disk(rel)
             if text is None and cache[rel] is not None:
                 from_disk.add(rel)  # A file on neither side was not read at all.
         return cache[rel]
