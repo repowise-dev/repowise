@@ -18,6 +18,7 @@ from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.index import MemberInfo
+from repowise.core.ingestion.type_engine.languages.python.operations import Operations
 
 _MARK = re.compile("«(\\w+)»")
 
@@ -1117,6 +1118,15 @@ class Unread(Shelf):
 def test_a_method_behind_a_library_class_nobody_read(one, bases: str, call: str, runs: str) -> None:
     text = f"class Case({bases}):\n    def test(self):\n        {call}\n"
     assert one(_BEHIND + text) == {"1": runs}
+
+
+def test_a_line_of_classes_too_long_to_follow_leaves_the_call_open(one, monkeypatch) -> None:
+    def too_long(*_):
+        raise evaluate.LimitError
+
+    monkeypatch.setattr(Operations, "behind_unread", too_long)
+    text = "class Case(TestCase, Mixin):\n    def test(self):\n        self.«1»make()\n"
+    assert one(_BEHIND + text) == {"1": "?receiver"}
 
 
 def test_a_callback_that_is_held_names_no_function(one) -> None:
