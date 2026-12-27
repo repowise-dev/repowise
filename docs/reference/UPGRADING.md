@@ -41,6 +41,10 @@ A script that ran `repowise init --yes` and relied on an API key in the environm
 
 0.65 saved the provider it found in the repository's `.repowise/config.yaml`, and that counts as a choice. There `init --yes` keeps using it. To stop that, remove `provider` and `model` from the file: `init --yes` then leaves the written pages as they are. Or run `repowise init --yes --no-prose`, which replaces the written pages with ones built from code. The file keeps the provider, so pass `--no-prose` each time.
 
+### 0.66.0: an API key in a `.env` at the root of a repository
+
+A provider key kept only in a `.env` at the root of a repository is no longer picked up. Put it in your shell or in the repository's `.repowise/.env`.
+
 ### 0.66.0: upgrade every copy that shares an index
 
 - **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.
