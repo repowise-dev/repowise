@@ -48,9 +48,11 @@ def editor_setup_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_yes_installs_and_names_the_undo(repo: Path, editor_setup_on) -> None:
     console = _Console()
-    offer_hook_install(console, [repo], yes=True)
+    written = offer_hook_install(console, [repo], yes=True)
     assert hooks.status(repo) == "installed"
     assert "repowise hook uninstall" in console.text
+    assert [path.name for path in written] == list(hooks.SYNC_HOOK_NAMES)
+    assert offer_hook_install(console, [repo], yes=True) == []  # already there, nothing written
 
 
 def test_non_tty_installs_and_names_the_undo(repo: Path, editor_setup_on, monkeypatch) -> None:

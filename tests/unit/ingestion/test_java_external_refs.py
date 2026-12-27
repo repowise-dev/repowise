@@ -436,6 +436,32 @@ class A extends B {
     assert {r[1] for r in rows} == {"import"}
 
 
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        # A top-level supertype sees no member type (JLS 6.3).
+        (
+            "import java.util.*;\n\nclass Bag extends ArrayList<Bag> {}\n",
+            {(5, "extends", "java.util.ArrayList", "", "wildcard")},
+        ),
+        # A nested type's header is in the body around it: Thread may declare an ArrayList.
+        (
+            "import java.util.*;\n\nclass O extends Thread { class In extends ArrayList<In> {} }\n",
+            {(5, "extends", "java.lang.Thread", "", "implicit")},
+        ),
+        # A repo member type that a single-type import names wins over the wildcard.
+        (
+            "import p.H.Cb;\nimport org.lib.*;\n\nclass B implements Cb {}\nclass H { interface Cb {} }\n",
+            set(),
+        ),
+    ],
+)
+def test_a_top_level_supertype_binds_a_wildcard(tmp_path: Path, src: str, expected: set) -> None:
+    path = "src/p/A.java"
+    rows = _rows(_build(tmp_path, {path: "package p;\n\n" + src}), path)
+    assert {r for r in rows if r[1] != "import"} == expected
+
+
 def test_default_package_siblings_shadow_java_lang_and_wildcards(tmp_path: Path) -> None:
     files = {
         "A.java": "import java.util.*;\n\nclass A {\n    Stack s;\n    Thread t;\n}\n",

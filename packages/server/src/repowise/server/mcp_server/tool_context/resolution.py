@@ -7,6 +7,7 @@ finished error/degrade payload) or returns None to fall through. They run in
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -38,11 +39,12 @@ from repowise.server.mcp_server._references import symbol_identity
 from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
 from repowise.server.mcp_server._symbol_lookup import (
     nearest_symbol_ids,
-    order_candidates,
+    order_indexed_candidates,
     resolve_symbol_rows,
     symbol_id_variants,
 )
 from repowise.server.mcp_server.tool_context.preview import _file_preview_async
+from repowise.server.repo_paths import missing_path_hint, normalize_target_path
 
 
 @dataclass(frozen=True)
@@ -270,7 +272,9 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             WikiSymbol.name == q.target,
         )
     )
-    sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
+    sym_matches = await order_indexed_candidates(
+        q.session, q.repo_id, list(res.scalars().all()), None, q.target
+    )
     if not sym_matches:
         # "Client.send": a qualified name with no file.
         sym_matches = await resolve_symbol_rows(q.session, q.repo_id, q.target)
@@ -284,7 +288,9 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             .order_by(WikiSymbol.file_path, WikiSymbol.name)
             .limit(10)
         )
-        sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
+        sym_matches = await order_indexed_candidates(
+            q.session, q.repo_id, list(res.scalars().all()), None, q.target
+        )
     return sym_matches
 
 
@@ -471,6 +477,14 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     if suggestions:
         miss["suggestions"] = suggestions
     miss.update(await _did_you_mean(q.session, q.repo_id, target, exclude_spec=q.exclude_spec))
+    repo_root = str(q.repo_root) if q.repo_root else None
+    if repo_root and "::" not in target:
+        lookup_path = normalize_target_path(q.clean_target, repo_root)
+        # A bare word is a symbol that missed, not worth asking git about.
+        if lookup_path and ("/" in lookup_path or "." in lookup_path):
+            hint = await asyncio.to_thread(missing_path_hint, repo_root, lookup_path)
+            if hint:
+                miss.update(hint)
     return miss
 
 

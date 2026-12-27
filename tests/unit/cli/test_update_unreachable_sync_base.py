@@ -48,49 +48,65 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str
     return repo, c0, c1
 
 
-def test_update_with_unknown_sync_commit_exits_nonzero_and_preserves_state(
-    git_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """When last_sync_commit is not in git history, update fails with a reasoned
-    error naming recovery commands and leaves last_sync_commit untouched."""
-    from repowise.cli.platform import telemetry
-
-    repo, _c0, _c1 = git_repo
-    recorded: dict = {}
-    monkeypatch.setattr(telemetry, "add_command_outcome", recorded.update)
+def _lost(repo: Path, **state: object) -> None:
     save_state(
         repo,
-        {"last_sync_commit": MISSING_SHA, "docs_mode": "none", **CURRENT_GIT_HISTORY},
+        {"last_sync_commit": MISSING_SHA, "docs_mode": "none", **CURRENT_GIT_HISTORY, **state},
     )
+
+
+def test_update_with_unknown_sync_commit_rebuilds_the_index(
+    git_repo: tuple[Path, str, str],
+) -> None:
+    repo, _c0, c1 = git_repo
+    _lost(repo)
 
     result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
 
-    assert result.exit_code != 0
-    assert load_state(repo)["last_sync_commit"] == MISSING_SHA
-    assert "repowise update --since <reachable ref>" in (result.output or "")
-    assert "repowise init" in (result.output or "")
-    assert recorded.get("failure_reason") == "missing_sync_base"
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["last_sync_commit"] == c1
+    output = " ".join(result.output.split())
+    assert "no longer in the git history" in output and "Rebuilding the index" in output
+    assert "init" not in output and "doctor" not in output
 
 
-def test_update_with_unknown_sync_commit_emits_json_error(
-    git_repo: tuple[Path, str, str],
-) -> None:
-    repo, _c0, _c1 = git_repo
-    save_state(
-        repo,
-        {"last_sync_commit": MISSING_SHA, "docs_mode": "none", **CURRENT_GIT_HISTORY},
-    )
+def test_rebuild_with_json_progress_reports_done(git_repo: tuple[Path, str, str]) -> None:
+    repo, _c0, c1 = git_repo
+    _lost(repo)
 
     result = _split_output_runner().invoke(
         cli, ["update", str(repo), "--no-workspace", "--progress", "json"]
     )
 
-    assert result.exit_code != 0
-    assert load_state(repo)["last_sync_commit"] == MISSING_SHA
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["last_sync_commit"] == c1
     events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-    assert [e["event"] for e in events] == ["start", "error"]
-    assert "repowise update --since <reachable ref>" in events[1]["message"]
-    assert "repowise init" in events[1]["message"]
+    assert events[-1]["event"] == "done"
+
+
+def test_dry_run_names_the_rebuild_and_changes_nothing(git_repo: tuple[Path, str, str]) -> None:
+    repo, _c0, _c1 = git_repo
+    _lost(repo)
+
+    result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "the index would be rebuilt" in result.output
+    assert load_state(repo)["last_sync_commit"] == MISSING_SHA
+    assert not (repo / ".repowise" / "wiki.db").exists()
+
+
+def test_since_a_missing_ref_still_stops(git_repo: tuple[Path, str, str]) -> None:
+    repo, _c0, _c1 = git_repo
+    _lost(repo)
+
+    result = CliRunner().invoke(
+        cli, ["update", str(repo), "--no-workspace", "--since", "f" * 40]
+    )
+
+    assert result.exit_code != 0
+    assert "run 'repowise update' without it" in " ".join(result.output.split())
+    assert load_state(repo)["last_sync_commit"] == MISSING_SHA
 
 
 def test_update_since_reachable_commit_recovers_from_unknown_sync_commit(

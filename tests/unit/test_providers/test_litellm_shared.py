@@ -140,3 +140,24 @@ def test_online_only_the_embedder_defaults_to_the_bundled_map():
     assert _lookups("embedder", "provider") == 0
     # Set by the user, it decides for the embedder too.
     assert _lookups("embedder", LITELLM_LOCAL_MODEL_COST_MAP="False") > 0
+
+
+def test_the_import_reads_no_dotenv(tmp_path):
+    (tmp_path / ".env").write_text("REPOWISE_CACHE_HMAC_KEY=from-the-file\n", encoding="utf-8")
+    # Under -c, python-dotenv looks for the file from the working directory up.
+    code = (
+        "import os; from repowise.core.providers._litellm import import_litellm; "
+        "import_litellm(bundled_price_map=True); "
+        "print(os.environ.get('REPOWISE_CACHE_HMAC_KEY'))"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "REPOWISE_CACHE_HMAC_KEY"}
+    env["LITELLM_MODE"] = "DEV"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "None"

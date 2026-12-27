@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import networkx as nx
 
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.languages.python_modules import (
     build_python_module_index,
     source_roots,
@@ -161,3 +164,66 @@ def test_a_name_no_member_defines_keeps_the_external_node() -> None:
         "backend/middleware/local_jwt.py",
         "external:middleware",
     )
+
+
+def _edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    """The import edges of a repository holding *files*."""
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    parser, builder = ASTParser(), GraphBuilder(tmp_path)
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+    edges = builder.build().edges(data="edge_type")
+    return {(source, target) for source, target, kind in edges if kind == "imports"}
+
+
+def test_a_package_named_like_a_library_does_not_hide_it(tmp_path: Path) -> None:
+    dto = "app/plugins/pydantic/dto.py"
+    edges = _edges(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/plugins/__init__.py": "",
+            "app/plugins/pydantic/__init__.py": "from app.plugins.pydantic.dto import DTO\n",
+            "app/plugins/pydantic/errors.py": "class Oops(Exception): ...\n",
+            dto: "from pydantic import BaseModel\nfrom pydantic.errors import PydanticUserError\n",
+        },
+    )
+    assert {target for source, target in edges if source == dto} == {
+        "external:pydantic",
+        "external:pydantic.errors",
+    }
+
+
+def test_a_package_of_apps_on_the_path_is_still_a_root(tmp_path: Path) -> None:
+    edges = _edges(
+        tmp_path,
+        {
+            "apps/__init__.py": "",
+            "apps/users/__init__.py": "",
+            "apps/users/models.py": "class User: ...\n",
+            "apps/users/views.py": "from users.models import User\nfrom users import models\n",
+        },
+    )
+    assert ("apps/users/views.py", "apps/users/models.py") in edges
+
+
+def test_an_import_of_another_package_of_the_name_is_no_evidence(tmp_path: Path) -> None:
+    edges = _edges(
+        tmp_path,
+        {
+            "one/app/__init__.py": "",
+            "one/app/users/__init__.py": "",
+            "one/app/users/models.py": "class User: ...\n",
+            "one/app/users/views.py": "from users.models import User\n",
+            "two/app/__init__.py": "x = 1\n",
+            "two/main.py": "from app import x\n",
+            "three/platform/__init__.py": "",
+            "three/platform/users/__init__.py": "",
+            "three/platform/users/models.py": "class User: ...\n",
+            "three/platform/users/views.py": "import platform\nfrom users.models import User\n",
+        },
+    )
+    assert ("one/app/users/views.py", "one/app/users/models.py") in edges
+    assert ("three/platform/users/views.py", "three/platform/users/models.py") in edges

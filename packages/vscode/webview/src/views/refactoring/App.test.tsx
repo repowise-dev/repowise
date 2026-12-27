@@ -99,7 +99,7 @@ describe("refactoring panel", () => {
     const { host, api } = makeHost();
     render(<App host={host} repo={REPO} params={{}} refreshToken={0} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: `Agent prompt: ${ROW.file_path}` }));
+    fireEvent.click(await screen.findByRole("button", { name: `Copy prompt: ${ROW.file_path}` }));
     await waitFor(() =>
       expect(api.refactoringOpportunityPrompt).toHaveBeenCalledWith(ROW.opportunity_id, expect.any(String)),
     );

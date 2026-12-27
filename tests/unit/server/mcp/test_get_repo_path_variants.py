@@ -7,8 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.persistence.crud import repository as crud_repository
+from repowise.core.persistence.database import (
+    create_engine,
+    create_session_factory,
+    get_session,
+    init_db,
+    resolve_db_url,
+)
 from repowise.core.persistence.models import Repository
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _helpers, _state
 from repowise.server.mcp_server._helpers import _get_repo
 
 
@@ -47,7 +55,9 @@ async def test_finds_by_id_and_name(session, repository):
 
 
 async def _second_row(session, tmp_path) -> Repository:
-    other = Repository(name="copy", local_path=str(tmp_path / "copy"), url="", default_branch="main")
+    other = Repository(
+        name="copy", local_path=str(tmp_path / "copy"), url="", default_branch="main"
+    )
     session.add(other)
     await session.flush()
     return other
@@ -89,3 +99,45 @@ async def test_dot_names_the_served_repo(session, repository, tmp_path, monkeypa
 async def test_unknown_relative_name_still_raises(session, repository):
     with pytest.raises(LookupError, match="Repository not found"):
         await _get_repo(session, "elsewhere")
+
+
+async def _store_at(root: Path, *rows: str):
+    """A store file inside *root* holding one row per path, as (engine, sessions)."""
+    engine = create_engine(resolve_db_url(root))
+    await init_db(engine)
+    factory = create_session_factory(engine)
+    async with get_session(factory) as session:
+        for path in rows:
+            session.add(Repository(name="r", local_path=path, url="", default_branch="main"))
+    return engine, factory
+
+
+@pytest.mark.parametrize(
+    ("stored", "lookups"),
+    [
+        (["sub/.."], 1),  # another spelling of it goes through the lookup, which rewrites it
+        (["."], 0),  # its own checkout: the workspace root's path is never looked up
+        (["moved-from"], 1),  # a row naming another directory still goes through the lookup
+        ([".", "copy"], 1),  # a split store is told apart by path
+    ],
+)
+async def test_a_members_only_row_needs_no_lookup_by_path(tmp_path, monkeypatch, stored, lookups):
+    root = tmp_path.resolve() / "member"
+    (root / ".repowise").mkdir(parents=True)
+    spelled = {".": str(root), "sub/..": f"{root}/sub/.."}
+    paths = [spelled.get(p) or str(root.parent / p) for p in stored]
+    engine, factory = await _store_at(root, *paths)
+    asked: list[str] = []
+
+    async def by_path(session, path):
+        asked.append(path)
+        return await crud_repository.get_repository_by_path(session, path)
+
+    monkeypatch.setattr(_helpers, "get_repository_by_path", by_path)
+    monkeypatch.setattr(_state, "_repo_path", str(root.parent))
+    try:
+        async with get_session(factory) as session:
+            assert (await _get_repo(session)).local_path == paths[0]
+        assert len(asked) == lookups
+    finally:
+        await engine.dispose()

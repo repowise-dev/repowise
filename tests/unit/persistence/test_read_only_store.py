@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 
 from repowise.core.persistence.database import (
@@ -20,8 +21,10 @@ from repowise.core.persistence.database import (
     is_read_only,
 )
 from repowise.core.persistence.models import AnswerCache, Page, Repository
+from repowise.core.persistence.page_key import pages_keyed_by_repository, restore_id_key
 from repowise.core.persistence.search import FullTextSearch, PageFtsState, page_fts_state
 from repowise.core.workspace.registry import open_store, publishable
+from tests.shared_pages import PAGE_FTS_DDL_065
 
 _NOW = datetime(2026, 11, 25, 1, 0, 0, tzinfo=UTC)
 _REPO = "repo-ro"
@@ -65,7 +68,7 @@ async def _build(path: Path) -> None:
             )
         )
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=_REPO)
     await fts.ensure_index()
     await fts.index(
         "file_page:svc.py",
@@ -129,6 +132,44 @@ async def test_every_write_on_a_read_only_store_fails_loudly(store_path: Path) -
     # Nothing reached the file.
     with contextlib.closing(sqlite3.connect(store_path)) as conn:
         assert conn.execute("SELECT title FROM wiki_pages").fetchall() == [("svc.py",)]
+
+
+async def test_a_read_only_065_file_is_served_and_a_writable_one_upgraded(
+    store_path: Path, tmp_path: Path
+) -> None:
+    engine = create_engine(f"sqlite+aiosqlite:///{store_path.as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(restore_id_key)
+        await conn.execute(text("DROP TABLE page_fts"))
+        await conn.execute(text(PAGE_FTS_DDL_065))
+    await engine.dispose()
+    served = Path(shutil.copy(store_path, tmp_path / "served.db"))
+    served.chmod(0o444)
+    before = served.read_bytes()
+
+    async def opened(path: Path) -> tuple[bool, str, list[str]]:
+        engine = create_engine(f"sqlite+aiosqlite:///{path.as_posix()}")
+        try:
+            await init_db(engine)
+            async with create_session_factory(engine)() as session:
+                page = await session.get(Page, (_REPO, "file_page:svc.py"))
+            fts = FullTextSearch(engine, repository_id=_REPO)
+            unprepared = await fts.search("ocelot")
+            await fts.ensure_index()
+            hits = await fts.search("ocelot")
+            assert unprepared == hits
+            async with engine.connect() as conn:
+                moved = await conn.run_sync(pages_keyed_by_repository)
+            return moved, page.title, [h.page_id for h in hits]
+        finally:
+            await engine.dispose()
+
+    try:
+        assert await opened(served) == (False, "svc.py", [])
+        assert served.read_bytes() == before
+    finally:
+        served.chmod(0o644)
+    assert await opened(store_path) == (True, "svc.py", ["file_page:svc.py"])
 
 
 async def test_open_store_refuses_an_older_schema(store_path: Path) -> None:
@@ -218,7 +259,7 @@ async def test_default_writable_store_is_unchanged(store_path: Path) -> None:
     try:
         assert not is_read_only(engine)
         await init_db(engine)
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=_REPO)
         await fts.ensure_index()
         await fts.index(
             "file_page:b.py",

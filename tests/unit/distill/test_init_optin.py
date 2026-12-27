@@ -63,7 +63,9 @@ def _installed_commands(settings_path) -> list[str]:
 
 class TestOfferDistillRewriteHook:
     def test_explicit_optin_installs_and_enables(self, settings_path, repo) -> None:
-        offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        written = offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        assert written == [settings_path]
+        assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []  # already there
         assert settings_path.exists()
         data = json.loads(settings_path.read_text(encoding="utf-8"))
         commands = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
@@ -272,7 +274,8 @@ def test_a_plugin_that_ships_the_rewrite_hook_is_not_doubled(settings_path, repo
     assert claude_config._settings_rewrite_matcher() is not None
     _enable_plugin(settings_path, shipped.read_text(encoding="utf-8"))
 
-    offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+    # The plugin's own file is not one init wrote.
+    assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []
 
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     assert not data.get("hooks", {}).get("PreToolUse")

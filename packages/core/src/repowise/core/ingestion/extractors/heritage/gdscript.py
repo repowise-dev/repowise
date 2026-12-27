@@ -9,30 +9,20 @@ from ...type_names import bare_type_name
 from ..helpers import node_text
 
 
-def _parent_from_extends(extends_node: Node, src: str) -> str | None:
-    """Return the parent type named by an ``extends_statement``.
+def _parent_from_extends(extends_node: Node, src: str) -> tuple[str, str] | None:
+    """The bare name of the parent an ``extends_statement`` names, and what it writes.
 
-    The grammar is ``"extends" choice($.string, $.type)`` with no field
-    names, so the payload is located by child *type*:
-
-    - ``(type)``   -> ``extends Node2D`` / ``extends Foo.Bar``. The text is
-      the parent name, matched against symbol names by HeritageResolver.
-    - ``(string)`` -> ``extends "res://base.gd"``. A *path*, not a name, so
-      it is deliberately NOT emitted as a heritage relation: HeritageResolver
-      matches ``parent_name`` against symbol names only, and a path never
-      matches one. The same statement is already captured as an import by
-      queries/gdscript.scm and resolved to a real file by resolvers/gdscript.py,
-      which is where that dependency belongs.
+    ``extends Foo.Bar`` names a type, ``extends "res://base.gd"`` a script by its path.
+    A path is told by its quotes; ``GodotProjects.parent_symbol`` follows both.
     """
     for child in extends_node.named_children:
         if child.type == "type":
             text = node_text(child, src).strip()
-            # `type` is choice(attribute, identifier, subscript), so a
-            # qualified parent arrives dotted (`extends Inventory.BaseSlot`).
-            # HeritageResolver matches bare symbol names, and the inner class
-            # is indexed as `BaseSlot`, so the shared helper takes the last
-            # segment, the same answer the C++ and C# extractors read from it.
-            return bare_type_name(text) or None
+            bare = bare_type_name(text)
+            return (bare, text) if bare else None
+        if child.type == "string":
+            text = node_text(child, src).strip()
+            return text.strip("\"'"), text
     return None
 
 
@@ -42,13 +32,16 @@ def _extract_gdscript_heritage(
     """GDScript: ``extends Node2D`` / ``class_name Foo extends Bar`` /
     ``class Inner extends Baz:``.
 
-    Two node types reach this function (see ``heritage_node_types`` in
+    Three node types reach this function (see ``heritage_node_types`` in
     languages/specs/gdscript.py):
 
     ``class_definition`` -- an inner class. Usually carries its own
     ``extends`` field from the header form ``class Inner extends Baz:``,
     but the grammar also admits ``extends`` as a statement inside the
     class body, so that is checked as a fallback.
+
+    ``extends_statement`` -- the heading of a script without a ``class_name``,
+    whose class is the file.
 
     ``class_name_statement`` -- the script-level class. The grammar gives it
     an optional ``extends`` field, which is populated only for the one-line
@@ -63,7 +56,13 @@ def _extract_gdscript_heritage(
     a standalone ``extends_statement``. A script may legally have only one,
     so the first hit is the answer.
     """
-    extends_node = def_node.child_by_field_name("extends")
+    if def_node.type == "extends_statement":
+        siblings = def_node.parent.named_children if def_node.parent is not None else ()
+        if any(child.type == "class_name_statement" for child in siblings):
+            return
+        extends_node: Node | None = def_node
+    else:
+        extends_node = def_node.child_by_field_name("extends")
 
     if extends_node is None:
         # Where to look for a standalone `extends` depends on the node:
@@ -85,15 +84,16 @@ def _extract_gdscript_heritage(
     if extends_node is None:
         return
 
-    parent_name = _parent_from_extends(extends_node, src)
-    if not parent_name or parent_name == name:
+    parent = _parent_from_extends(extends_node, src)
+    if parent is None or parent[0] == name:
         return
 
     out.append(
         HeritageRelation(
             child_name=name,
-            parent_name=parent_name,
+            parent_name=parent[0],
             kind="extends",
             line=line,
+            written=parent[1],
         )
     )

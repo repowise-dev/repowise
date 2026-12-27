@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C and C++."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++ and GDScript."""
 
 from __future__ import annotations
 
@@ -298,7 +298,10 @@ _CPP_CTOR_INIT_RE = re.compile(rb"\s*(?:noexcept\b\s*(?:\([^()]*\))?\s*)?:(?!:)"
 # ``static FORCE_INLINE int f()``, ``API_EXPORT std::string Name()``). The
 # grammar takes the macro for the return type and the real type for an error,
 # and an out-of-line ``JPH_INLINE Vec3 Quat::f()`` lands in class ``Vec3``.
-# Group 1 is the macro run. What follows must be a whole typed declarator: a
+# Group 1 or 2 is the macro run. After ``static`` or ``inline`` a macro may take
+# arguments and end its line, as no statement starts so
+# (``static inline PRINTF_LIKE(1)\nconst char *f(``). What follows must be a
+# whole typed declarator: a
 # type with a lowercase letter (or a one-letter template parameter), then the
 # function's name and ``(``; or ``explicit`` and a constructor's name. So a
 # macro that is itself the type keeps its place: ``UINT32 Size()``,
@@ -306,13 +309,15 @@ _CPP_CTOR_INIT_RE = re.compile(rb"\s*(?:noexcept\b\s*(?:\([^()]*\))?\s*)?:(?!:)"
 _CPP_HEAD_WORDS = rb"(?:static|inline|constexpr|consteval|virtual|explicit|extern|friend)"
 _CPP_FUNCTION_HEAD_MACRO_RE = re.compile(
     rb"^[ \t]*(?:template[ \t]*<[^;{}()\r\n]*>[ \t]*)?(?:" + _CPP_HEAD_WORDS + rb"[ \t]+)*"
-    rb"((?:[A-Z][A-Z0-9_]+[ \t]+)+)"
+    rb"(?:((?:[A-Z][A-Z0-9_]+[ \t]+)+)"
+    rb"|(?<=[a-z][ \t])((?:[A-Z][A-Z0-9_]+(?:\([^()\r\n]*\))?(?:[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*))+))"
     rb"(?:(?:" + _CPP_HEAD_WORDS + rb"|const|volatile|unsigned|signed|typename)[ \t]+)*"
     rb"(?:explicit[ \t]+"
     rb"|(?!(?:return|else|case|goto|throw|new|delete|co_return|const|volatile|operator"
-    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b)"
+    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b"
+    rb"|" + _CPP_HEAD_WORDS + rb"\b)"
     rb"(?:[A-Z]\b|(?!__)(?=\w*[a-z])[A-Za-z_]\w*)(?:::\w+)*(?:<[^;{}()\r\n]*>)?"
-    rb"(?:[ \t]*[*&]+[ \t]*|[ \t]+))"
+    rb"(?:[ \t]*[*&]+[ \t]*|[ \t]+)(?:\r?\n)?)"
     rb"(?:\w+::)*(?:operator[ \t]*(?:\(\)|\[\]|[^\w\s()]+)|~?[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*\(",
     re.MULTILINE,
 )
@@ -443,9 +448,9 @@ def _ctor_macro_spans(source: bytes) -> list[tuple[int, int]]:
 def _function_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """Function-head macro runs, outside ``#define`` bodies and comments."""
     return [
-        m.span(1)
+        m.span(m.lastindex or 0)
         for m in _CPP_FUNCTION_HEAD_MACRO_RE.finditer(source)
-        if _is_code_line(source, m.start(1), m.end(1))
+        if _is_code_line(source, *m.span(m.lastindex or 0))
     ]
 
 
@@ -561,12 +566,15 @@ def _opens_definition(source: bytes, paren: int) -> bool:
 
 def prepare_c_source(source: bytes) -> bytes:
     """Blank what C's grammar cannot read past without the preprocessor: the
-    losing arms of brace-unbalanced ``#if`` groups (:mod:`.preproc_arms`),
-    export macros ahead of a definition's type (:func:`_c_head_macro_spans`)
+    losing arms of ``#if`` groups that do not balance their braces or that
+    split one construct (:mod:`.preproc_arms`),
+    macros ahead of a function's type (:func:`_c_head_macro_spans`,
+    :func:`_function_head_macro_spans`)
     and restrict macros in its parameters. Spans are blanked in place, so
     offsets and line numbers are unchanged."""
-    source = blank_unbalanced_preproc_arms(source)
-    return _blank_spans(source, _c_head_macro_spans(source) + _restrict_macro_spans(source))
+    source = blank_unbalanced_preproc_arms(source, split_constructs=True)
+    spans = _c_head_macro_spans(source) + _function_head_macro_spans(source)
+    return _blank_spans(source, spans + _restrict_macro_spans(source))
 
 
 def _restrict_macro_spans(source: bytes) -> list[tuple[int, int]]:
@@ -742,3 +750,21 @@ def prepare_cpp_source(source: bytes) -> bytes:
     ]
     spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)
+
+
+def prepare_gdscript_source(source: bytes) -> bytes:
+    """Blank comments that stand further out than the code they are in, at the same
+    offsets. Godot ignores their indentation, the grammar ends the function there."""
+    lines = source.split(b"\n")
+    below = b""  # The indentation of the next line of code.
+    for at in range(len(lines) - 1, -1, -1):
+        line = lines[at]
+        code = line.lstrip(b" \t")
+        indent = line[: len(line) - len(code)]
+        if code.startswith(b"#"):
+            if len(below) > len(indent) and below.startswith(indent):
+                text = line.rstrip(b"\r")
+                lines[at] = b" " * len(text) + line[len(text) :]
+        elif code.strip():
+            below = indent
+    return b"\n".join(lines)

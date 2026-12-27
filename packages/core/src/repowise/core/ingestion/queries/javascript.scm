@@ -46,6 +46,39 @@
   )
 ) @symbol.def
 
+; A function kept in an object: ``const routes = { home: () => "/" }``. The parser
+; keeps those of an object that the module holds.
+(pair
+  key: (property_identifier) @symbol.name
+  value: [
+    (arrow_function parameters: (formal_parameters) @symbol.params)
+    (arrow_function parameter: (identifier) @symbol.params)
+    (function_expression parameters: (formal_parameters) @symbol.params)
+  ]
+) @symbol.def
+
+; ``export default function () {}`` and ``export default () => {}`` have no name but
+; the one others import them by.
+(export_statement
+  "default" @symbol.name
+  value: [
+    (arrow_function parameters: (formal_parameters) @symbol.params)
+    (arrow_function parameter: (identifier) @symbol.params)
+    (function_expression !name parameters: (formal_parameters) @symbol.params)
+  ]
+) @symbol.def
+
+; ``const save = useCallback(() => {...})``. The parser keeps it where the function
+; around it hands ``save`` out.
+(variable_declarator
+  name: (identifier) @symbol.name
+  value: (call_expression
+    arguments: (arguments . [
+      (arrow_function parameters: (formal_parameters) @symbol.params)
+      (function_expression parameters: (formal_parameters) @symbol.params)
+    ] @symbol.def))
+)
+
 ; Function assigned to a property, named by the property: ``obj.a = function
 ; a() {}``, ``exports.d = ...``, ``module.exports.x = ...``,
 ; ``Foo.prototype.e = ...``, function or arrow. ``this.x = ...`` and the
@@ -242,10 +275,10 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(arg1, arg2)
+; Simple function call: foo(arg1, arg2), super(arg1), tag`text`
 (call_expression
-  function: (identifier) @call.target
-  arguments: (arguments) @call.arguments
+  function: [(identifier) (super)] @call.target
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
 ; Method call: obj.method(args) — and self-dispatch: this.method(args).
@@ -253,25 +286,44 @@
 ; instead of a second pattern.
 (call_expression
   function: (member_expression
-    object: [(identifier) (this)] @call.receiver
-    property: (property_identifier) @call.target
+    object: [(identifier) (this) (member_expression)] @call.receiver
+    property: [(property_identifier) (private_property_identifier)] @call.target
   )
-  arguments: (arguments) @call.arguments
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
 ; Chained call: obj.method1().method2(args)
 (call_expression
   function: (member_expression
     object: (call_expression) @call.receiver_call
-    property: (property_identifier) @call.target
+    property: [(property_identifier) (private_property_identifier)] @call.target
   )
-  arguments: (arguments) @call.arguments
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
-; new expression: new Foo(args)
+; A call on something without a name: ``(await a).m()``, ``list[0].m()``. A literal
+; (``[a, b].map()``) is left out, for what it runs is the library's.
+(call_expression
+  function: (member_expression
+    object: [(super) (subscript_expression) (parenthesized_expression)
+             (new_expression)] @call.object
+    property: [(property_identifier) (private_property_identifier)] @call.target
+  )
+  arguments: [(arguments) (template_string)] @call.arguments
+) @call.site
+
+; new expression: new Foo(args), new Foo, new space.Foo(args)
 (new_expression
   constructor: (identifier) @call.target
-  arguments: (arguments) @call.arguments
+  arguments: (arguments)? @call.arguments
+) @call.site
+
+(new_expression
+  constructor: (member_expression
+    object: (_) @call.object
+    property: (property_identifier) @call.target
+  )
+  arguments: (arguments)? @call.arguments
 ) @call.site
 
 ; ---------------------------------------------------------------------------
@@ -296,7 +348,7 @@
 ; resolve to distinct call sites via _extract_calls:851.
 (jsx_self_closing_element
   name: (member_expression
-    object: (identifier) @call.receiver
+    object: [(identifier) @call.receiver (member_expression) @call.object]
     property: (property_identifier) @call.target
   )
   (#match? @call.target "^[A-Z]")
@@ -304,7 +356,7 @@
 
 (jsx_opening_element
   name: (member_expression
-    object: (identifier) @call.receiver
+    object: [(identifier) @call.receiver (member_expression) @call.object]
     property: (property_identifier) @call.target
   )
   (#match? @call.target "^[A-Z]")

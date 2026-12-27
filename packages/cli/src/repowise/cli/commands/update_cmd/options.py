@@ -8,6 +8,7 @@ from typing import Any
 
 from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
 
@@ -56,7 +57,14 @@ class UpdateRun:
     index_only: bool = False
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
+    # Git no longer has the synced commit: every file is read again (see lost_base.py).
+    index_lost: bool = False
+    # Git no longer has the commit the wiki was written at: the stored pages say what changed.
+    docs_base_lost: bool = False
+    # What a stopped docs run left in the index that this run must re-read.
+    index_ahead: IndexAhead | None = None
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
     # The workspace whose lock this run took (#5341), released when run_update returns.
     workspace_lock_root: Path | None = None
@@ -124,11 +132,23 @@ class UpdateRun:
     knowledge_graph_result: Any = None
     # The graph kept its shape: the refresh patches only the changed files' nodes.
     knowledge_graph_shape_unchanged: bool = False
+    # The stored graph is of other code: its refresh failed, or waits for the commit.
+    knowledge_graph_outdated: bool = False
 
     @property
     def sync_point(self) -> str | None:
         """What a once-per-commit stamp keys on: HEAD, or the content digest without one."""
         return self.head or self.content_digest
+
+    @property
+    def kg_data(self) -> dict | None:
+        """The knowledge graph a render reads. ``None``: the stored file, which is current.
+
+        Empty when there is no current one: a page then takes its layer from its path.
+        """
+        if self.knowledge_graph_result is not None:
+            return self.knowledge_graph_result.to_dict()
+        return {} if self.knowledge_graph_outdated else None
 
     @property
     def full_generation(self) -> bool:
@@ -149,6 +169,7 @@ def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
         or run.extraction_changed
         or (run.renderer_changed and not defer_renderer)
         or run.wiki_rebuild
+        or run.docs_base_lost
         or run.history_stale
         or run.refresh_git
     )
@@ -171,7 +192,12 @@ class DocsPass:
     decision_vector_store: Any = None
     prior_pages: dict = field(default_factory=dict)
     generated_pages: list = field(default_factory=list)
+    # Planned pages whose generation raised: their stored version stays stale.
+    failed_page_ids: list[str] = field(default_factory=list)
     full_stats: dict = field(default_factory=dict)
     db_total_pages: int = 0
-    # Range-scoped persist steps that failed; they become the repair marker.
+    # Range-scoped persist steps that failed, the index write's included; they
+    # become the repair marker.
     failed_steps: list[str] = field(default_factory=list)
+    #: The run's finished index write (``full_persist.IndexSave``).
+    index: Any = None

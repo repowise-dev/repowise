@@ -5,6 +5,7 @@ import { FilePath } from "../shared/file-path";
 import { fileEntityPath } from "../shared/entity/routes";
 import type { Hotspot } from "@repowise-dev/types/git";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 interface HotspotsMiniProps {
   hotspots: Hotspot[];
@@ -68,7 +69,7 @@ export function HotspotsMini({
           </span>
           <a
             href={`${prefix}/code-health`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             View all
           </a>

@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from .js_scopes import constants_at
 from .strings import (
     call_arguments,
     inline_names,
@@ -24,6 +25,7 @@ from .strings import (
     resolve_string,
     string_constants,
     syntax_for_suffix,
+    url_on_base,
 )
 
 if TYPE_CHECKING:
@@ -66,7 +68,7 @@ class FileStrings:
     still wins.
     """
 
-    __slots__ = ("_code", "_constants", "content", "settled", "syntax")
+    __slots__ = ("_code", "_constants", "_pos", "_whole", "content", "settled", "syntax")
 
     def __init__(
         self,
@@ -80,11 +82,23 @@ class FileStrings:
         self._code = code
         self._constants: dict[str, str] | None = None
         self.settled = settled if settled is not None else {}
+        self._whole: FileStrings | None = None
+        self._pos = 0
+
+    def at(self, pos: int) -> FileStrings:
+        """These strings as a use at *pos* reads them (:func:`..js_scopes.constants_at`)."""
+        here = FileStrings(self.content, self.syntax, self._code, self.settled)
+        here._whole, here._pos = self, pos
+        return here
 
     @property
     def constants(self) -> dict[str, str]:
         if self._constants is None:
-            self._constants = string_constants(self.content, self.syntax, self._code)
+            self._constants = (
+                string_constants(self.content, self.syntax, self._code)
+                if self._whole is None
+                else constants_at(self._whole.constants, self.content, self._pos, self.syntax)
+            )
         return self._constants
 
     def resolve(
@@ -102,6 +116,8 @@ class FileStrings:
         text = resolve_string(expr, self.syntax)
         if text is None or "${" in text:
             text = resolve_string(expr, self.syntax, self.constants)
+            if text is not None:
+                text = url_on_base(text, self.syntax, self.constants, self.content)
         if self.settled:
             if text is None:
                 return self.settled.get(expr.strip())
@@ -148,7 +164,7 @@ def call_sites(
     comment is skipped. A call with no arguments is skipped unless *empty* is
     set: for a decorator such as ``@Get()`` the missing argument is the
     answer. Pass *strings* when the caller already holds the file's, so its
-    constants are read once.
+    constants are read once. The strings given back are those :meth:`FileStrings.at` the call.
     """
     for call in calls:
         if ctx.suffix not in call.extensions:
@@ -163,7 +179,7 @@ def call_sites(
                 strings = file_strings(ctx)
                 if strings is None:
                     return
-            yield call, args, m, strings
+            yield call, args, m, strings.at(m.start())
 
 
 # One link of a method chain: `->name(` (PHP) or `.name(` / `?.name(` (JS).

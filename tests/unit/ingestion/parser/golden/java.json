@@ -572,7 +572,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 7
       },
@@ -602,7 +601,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 8
       },
@@ -632,7 +630,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 9
       },
@@ -662,7 +659,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -726,7 +722,9 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null,
+        "argument_names": [
+          "call:java.nio.file.Path:of:1"
+        ],
         "is_construction": false
       },
       {
@@ -856,7 +854,8 @@
         "receiver_call": {
           "target_name": "matcher",
           "receiver_name": "p",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2421,
         "scope_name": null,

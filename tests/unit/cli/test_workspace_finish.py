@@ -58,7 +58,7 @@ def test_one_repo_reads_like_the_single_repo_panel():
     assert "beast" in text and "937 pages" in text
     assert "Restart Claude Code to load the repowise tools." in text
     assert "Then ask your agent" in text
-    assert "Use Repowise to give me a tour of beast" in text
+    assert "give me a tour of beast" in " ".join(text.replace("│", " ").split())
     assert "—" not in text
     steps = text[text.index("What's next:") :]
     assert "open the workspace dashboard (keeps running" in steps
@@ -88,7 +88,7 @@ def test_mixed_modes_count_each_and_label_each_repo():
     assert "repowise generate <repo>" not in text
     flat = " ".join(text.replace("│", " ").split())
     # The cross-repo question names the repos that indexed, not the failed one.
-    assert "Use Repowise to show me how api, web and infra depend on each other" in flat
+    assert "tell me how api, web and infra connect" in flat
 
 
 def test_the_cross_repo_finding_stands_out():

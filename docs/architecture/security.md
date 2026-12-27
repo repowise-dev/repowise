@@ -96,6 +96,24 @@ value changes, or when the file is renamed, and each of those is a finding to
 look at again. One matcher applies dismissals on every surface, and it reads
 expiry on each run.
 
+## Line verification
+
+A stored line number goes stale as the file moves on, so each served finding is
+re-checked against the live file using its stored snippet:
+
+| `line_verified` | `line_number` | Meaning |
+|---|---|---|
+| `true` | a line | The snippet is on that line (possibly after correction) |
+| `false` | a line | The snippet occurs more than once, so the line is a guess |
+| `false` | `null` | The snippet is gone, so the finding is stale |
+
+When the file cannot be read, the stored line is returned unverified.
+
+Snippets are stored trimmed to 120 characters with every credential value masked
+to its first four characters and `****`. The raw value is never stored. The REST
+route, `get_risk` and every `check` format give a credential's kind and location
+only, never its snippet.
+
 ## Precision checks
 
 The five JS/TS kinds are hand-checked on a 17-repository, 1,109-file corpus, with
@@ -159,7 +177,8 @@ summarises.
   `projectId`, `storageBucket`, `messagingSenderId` and `measurementId` near
   the key), in mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML,
   an Android resource file, any file under `android/` or `ios/`) or in a Maps
-  JavaScript URL.
+  JavaScript URL. Such a key ships to every user of the app by design, so
+  restrict it by app or referrer rather than rotating it.
 
 ## Per-kind match details
 

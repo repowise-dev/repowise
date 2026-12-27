@@ -17,9 +17,10 @@ Only ``"imports"`` (``#`` keys, package-private) lives here. ``"exports"``
 
 from __future__ import annotations
 
-import json
 import posixpath
 from typing import TYPE_CHECKING
+
+from repowise.core.config_text import load_json
 
 from .ts_workspace import _get_repo_scan, _probe_path
 
@@ -33,30 +34,30 @@ _SUBPATH_PREFIX = "#"
 _EXTRA_EXTENSIONS = (".svelte", ".vue", ".astro")
 
 
-def _flatten(value: object) -> str | None:
-    """Reduce a conditional target ({"import": ..., "default": ...}) to a path."""
+# The conditions tried first; any other (``development``, ``types``) follows in file order.
+_CONDITIONS = ("import", "module", "default", "require", "node")
+
+
+def _targets(value: object) -> tuple[str, ...]:
+    """Every path a conditional target ({"import": ..., "default": ...}) names, best first.
+
+    One condition may point at the sources and another at the build output,
+    and only probing tells which of the two the repository holds.
+    """
     if isinstance(value, str):
-        return value
+        return (value,)
     if isinstance(value, dict):
-        for key in ("import", "module", "default", "require", "node"):
-            if key in value:
-                flattened = _flatten(value[key])
-                if flattened:
-                    return flattened
-        for nested in value.values():
-            flattened = _flatten(nested)
-            if flattened:
-                return flattened
-    if isinstance(value, list):
-        for item in value:
-            flattened = _flatten(item)
-            if flattened:
-                return flattened
-    return None
+        first = [value[key] for key in _CONDITIONS if key in value]
+        nested = first + [item for key, item in value.items() if key not in _CONDITIONS]
+    elif isinstance(value, list):
+        nested = value
+    else:
+        return ()
+    return tuple(dict.fromkeys(path for item in nested for path in _targets(item)))
 
 
-def _build_index(ctx: ResolverContext) -> tuple[tuple[str, dict[str, str]], ...]:
-    """(package_dir, {alias_key: target}) for every package declaring imports.
+def _build_index(ctx: ResolverContext) -> tuple[tuple[str, dict[str, tuple[str, ...]]], ...]:
+    """(package_dir, {alias_key: targets}) for every package declaring imports.
 
     Sorted deepest-first so a nested package's aliases win over the root's.
     """
@@ -64,23 +65,23 @@ def _build_index(ctx: ResolverContext) -> tuple[tuple[str, dict[str, str]], ...]
     if cached is not None:
         return cached
 
-    entries: list[tuple[str, dict[str, str]]] = []
+    entries: list[tuple[str, dict[str, tuple[str, ...]]]] = []
     if ctx.repo_path is not None:
         for pkg_file in _get_repo_scan(ctx).package_jsons:
             try:
-                data = json.loads(pkg_file.read_text(encoding="utf-8"))
+                data = load_json(pkg_file.read_text(encoding="utf-8"), pkg_file)
             except Exception:
                 continue
-            raw = data.get("imports")
+            raw = data.get("imports") if isinstance(data, dict) else None
             if not isinstance(raw, dict):
                 continue
-            aliases: dict[str, str] = {}
+            aliases: dict[str, tuple[str, ...]] = {}
             for key, value in raw.items():
                 if not isinstance(key, str) or not key.startswith(_SUBPATH_PREFIX):
                     continue
-                target = _flatten(value)
-                if target:
-                    aliases[key] = target.lstrip("./")
+                targets = _targets(value)
+                if targets:
+                    aliases[key] = tuple(target.removeprefix("./") for target in targets)
             if not aliases:
                 continue
             try:
@@ -118,14 +119,19 @@ def resolve_subpath_import(
             continue
         # Longest key first so "#lib/ui/*" beats "#lib/*".
         for alias_key in sorted(aliases, key=len, reverse=True):
-            expanded = _apply(alias_key, aliases[alias_key], module_path)
-            if expanded is None:
-                continue
-            base = posixpath.join(pkg_dir, expanded) if pkg_dir else expanded
-            hit = _probe_path(base, ctx.path_set)
-            if hit is not None:
-                return hit
-            for ext in _EXTRA_EXTENSIONS:
-                if base + ext in ctx.path_set:
-                    return base + ext
+            for target in aliases[alias_key]:
+                hit = _probe_target(_apply(alias_key, target, module_path), pkg_dir, ctx)
+                if hit is not None:
+                    return hit
     return None
+
+
+def _probe_target(expanded: str | None, pkg_dir: str, ctx: ResolverContext) -> str | None:
+    """The repository file an *expanded* target of the package at *pkg_dir* means."""
+    if expanded is None:
+        return None
+    base = posixpath.join(pkg_dir, expanded) if pkg_dir else expanded
+    hit = _probe_path(base, ctx.path_set)
+    if hit is not None:
+        return hit
+    return next((base + ext for ext in _EXTRA_EXTENSIONS if base + ext in ctx.path_set), None)

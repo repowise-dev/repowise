@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { DsmCell, DsmMatrix } from "@repowise-dev/types";
+import type { ArchitectureMetrics, DsmCell, DsmMatrix } from "@repowise-dev/types";
 import { DsmMatrixView } from "../../src/workspace/dsm/dsm-matrix";
 
 // Must mirror the named constant in dsm-matrix.tsx.
@@ -73,7 +73,26 @@ describe("DsmMatrixView render budget", () => {
     expect(screen.queryByText("svc-0")).not.toBeInTheDocument();
     expect(screen.queryByText("svc-9")).not.toBeInTheDocument();
 
-    // The "services" summary reflects the FULL matrix (M), not the budget.
-    expect(screen.getByText(String(n))).toBeInTheDocument();
+    // The dependency count reflects the full matrix, not the budget.
+    expect(screen.getByText(`${present.size} dependencies`)).toBeInTheDocument();
+  });
+});
+
+describe("DsmMatrixView summary", () => {
+  it("says in words how many dependencies break a rule or sit on a cycle", () => {
+    const m = matrix(3, new Set(["0,1", "1,0", "2,0"]));
+    m.cells[0]![1]!.cycle = true;
+    m.cells[1]![0]!.cycle = true;
+    m.cells[2]![0]!.violation = true;
+    render(<DsmMatrixView matrix={m} />);
+    expect(screen.getByText("3 dependencies")).toBeInTheDocument();
+    expect(screen.getByText("2 are part of a cycle")).toBeInTheDocument();
+    expect(screen.getByText("1 breaks a rule")).toBeInTheDocument();
+  });
+
+  it("leaves the score to the page around it", () => {
+    const metrics = { score: 9.6, propagation_cost_pct: 5, core_size: 2 };
+    render(<DsmMatrixView matrix={matrix(3)} metrics={metrics as unknown as ArchitectureMetrics} />);
+    expect(screen.queryByText(/9\.6/)).not.toBeInTheDocument();
   });
 });

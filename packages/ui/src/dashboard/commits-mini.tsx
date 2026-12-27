@@ -2,6 +2,7 @@ import { GitCommit as GitCommitIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { EmptyState } from "../shared/empty-state";
 import { RelativeTime } from "../shared/relative-time";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface CommitsMiniEntry {
   sha: string;
@@ -57,7 +58,7 @@ export function CommitsMini({ commits, repoId, linkPrefix, previewCount = 8 }: C
           </span>
           <a
             href={`${prefix}/commits`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             View all
           </a>

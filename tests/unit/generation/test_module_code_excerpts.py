@@ -203,8 +203,8 @@ def test_a_big_public_api_body_is_not_displaced_by_a_smaller_ranked_one(tmp_path
     api = [{"name": "f0", "id": "big.py::f0", "file": "big.py"}]
     # Room for the small body alone, not the big one.
     budget = 260
-    selection, declared = module_excerpts(api, parsed, ["small.py"], sources, budget)
-    alone, _ = module_excerpts([], parsed, ["small.py"], sources, budget)
+    selection, declared, *_ = module_excerpts(api, parsed, ["small.py"], sources, budget)
+    alone, *_ = module_excerpts([], parsed, ["small.py"], sources, budget)
     assert [item.symbol for item in alone.included] == ["small.py::g"]
     assert selection.included == ()
     assert any("big.py" in line for line in declared)
@@ -227,7 +227,7 @@ def test_c_typedef_duplicates_do_not_consume_excerpt_slots(tmp_path):
     )
     candidates = excerpt_candidates([], parsed, [path])
     assert [s.name for s in candidates] == ["Tokenizer", "Callback", "initialize"]
-    selection, _ = module_excerpts([], parsed, [path], _sources(tmp_path, parsed), 10_000)
+    selection, *_ = module_excerpts([], parsed, [path], _sources(tmp_path, parsed), 10_000)
     assert [item.symbol for item in selection.included] == [s.id for s in candidates]
     assert selection.included[-1].text.replace("\r\n", "\n") == (
         "int initialize(void) { return hidden(42); }\n"
@@ -254,7 +254,7 @@ def test_ranked_overloads_select_one_implementation_before_the_file_cap(tmp_path
     assert not candidates[0].is_declaration
     sources = _sources(tmp_path, parsed)
     for api in ([], [{"name": "encode", "id": candidates[0].id, "file": path}]):
-        selection, _ = module_excerpts(api, parsed, [path], sources, 10_000)
+        selection, *_ = module_excerpts(api, parsed, [path], sources, 10_000)
         assert [item.symbol for item in selection.included] == [s.id for s in candidates]
         implementation = selection.included[0]
         assert (implementation.start_line, implementation.end_line) == (3, 3)
@@ -269,7 +269,53 @@ def test_c_function_excerpt_uses_definition_after_prototype(tmp_path):
         tmp_path,
         {path: "int initialize(void);\nint initialize(void) { return 42; }\n"},
     )
-    selection, _ = module_excerpts([], parsed, [path], _sources(tmp_path, parsed), 10_000)
+    selection, *_ = module_excerpts([], parsed, [path], _sources(tmp_path, parsed), 10_000)
     [excerpt] = selection.included
     assert excerpt.text.replace("\r\n", "\n") == "int initialize(void) { return 42; }\n"
     assert (excerpt.start_line, excerpt.end_line) == (2, 2)
+
+
+def test_minified_code_is_named_not_quoted(tmp_path):
+    long_line = "const table = [" + ", ".join(str(n) for n in range(900)) + "];"
+    parsed = _index(
+        tmp_path,
+        {
+            "bundle.js": "export function Dd(e){" + "e=e+1;" * 8000 + "return e}\n",
+            # One long line in a hand-written file does not cost it its code.
+            "hand.js": f"export function pick(i) {{\n  return table[i];\n}}\n{long_line}\n",
+        },
+    )
+    sources = _sources(tmp_path, parsed)
+    selection, declared, *_ = module_excerpts([], parsed, ["bundle.js", "hand.js"], sources, 15_000)
+    assert {item.path for item in selection.included} == {"hand.js"}
+    assert declared == ["`bundle.js`: minified, code not shown"]
+
+
+def test_symbols_shown_neither_way_are_named(tmp_path):
+    methods = "".join(f"    def step_{n}(self):\n        return {n}\n\n" for n in range(30))
+    parsed = _index(
+        tmp_path,
+        {
+            "steps.py": f"class Steps:\n{methods}",
+            "many.py": "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20)),
+        },
+    )
+    sources = _sources(tmp_path, parsed)
+    _, _, unshown, omitted = module_excerpts(
+        [], parsed, ["steps.py", "many.py"], sources, 10_000, listed={"many.py::f4"}
+    )
+    assert omitted == 0
+    by_file = {row["file"]: row["names"] for row in unshown}
+    # The class body is cut at 60 lines; the methods below the cut still exist.
+    assert by_file["steps.py"] == ", ".join(f"step_{n}" for n in range(20, 30))
+    assert by_file["many.py"].startswith("f3, f5")
+    assert by_file["many.py"].endswith("f15 and 4 more")
+
+
+def test_names_past_the_budget_are_counted(tmp_path):
+    body = "".join(f"def operation_with_a_long_name_{n}():\n    return {n}\n\n\n" for n in range(15))
+    files = [f"m{n}.py" for n in range(12)]
+    parsed = _index(tmp_path, dict.fromkeys(files, body))
+    *_, unshown, omitted = module_excerpts([], parsed, files, _sources(tmp_path, parsed), 10_000)
+    assert unshown
+    assert omitted == len(files) - len(unshown) > 0

@@ -28,6 +28,9 @@ def import_litellm(what: str = "The litellm provider", *, bundled_price_map: boo
     and leaves the choice to the user.
     """
     apply_offline_env()
+    # In its default mode, "DEV", litellm loads the nearest .env on import.
+    # repowise reads its settings itself.
+    os.environ["LITELLM_MODE"] = "PRODUCTION"
     if bundled_price_map:
         os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     try:

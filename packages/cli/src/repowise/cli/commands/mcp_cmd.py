@@ -287,6 +287,15 @@ def _missing_module_error(exc: ImportError) -> click.ClickException:
     printed the same traceback on every restart. The line names what is
     missing and how to repair it, and the exit carries a reason.
     """
+    from repowise.cli._hidden_dependency import hidden_dependency
+
+    if hidden := hidden_dependency(exc):
+        return reasoned_error(
+            f"repowise mcp cannot start: {hidden[0]}",
+            reason="missing_dependency",
+            next_step=f"{hidden[1]} An editor starts the server with its own environment, "
+            "so clear it there too.",
+        )
     missing = f"the module '{exc.name}'" if exc.name else "a module it imports"
     return reasoned_error(
         f"repowise mcp cannot start: {missing} is missing or broken in this install "
