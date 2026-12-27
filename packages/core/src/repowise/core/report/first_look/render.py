@@ -127,6 +127,12 @@ def _badges(item: Mapping[str, Any]) -> list[str]:
     return [*out, item["basis"], f"{item['confidence']} confidence"]
 
 
+def _same_commit(doc: Mapping[str, Any]) -> bool:
+    before = ((doc.get("baseline") or {}).get("stamp") or {}).get("commit") or ""
+    after = (doc.get("stamp") or {}).get("commit") or ""
+    return bool(before and after and before == after)
+
+
 def progress_text(doc: Mapping[str, Any]) -> str | None:
     """What moved since the stored report, on one line; ``None`` when nothing did."""
     baseline = doc.get("baseline") or {}
@@ -141,7 +147,12 @@ def progress_text(doc: Mapping[str, Any]) -> str | None:
                 counts[status] = counts.get(status, 0) + 1
             new += item.get("change") == "new"
     counts["new"] = new
-    parts = [f"{n:,} {_STATUS_LABELS.get(k, k)}" for k, n in counts.items() if n]
+    same = _same_commit(doc)
+    parts = [
+        f"{n:,} {'no longer listed (reclassified)' if k == 'resolved' and same else _STATUS_LABELS.get(k, k)}"
+        for k, n in counts.items()
+        if n
+    ]
     if not parts:
         return None
     commit = (baseline["stamp"].get("commit") or "")[:8] or "an unknown commit"
@@ -311,11 +322,19 @@ def _md_resolved(doc: Mapping[str, Any]) -> list[str]:
     resolved = (doc.get("baseline") or {}).get("resolved") or ()
     if not resolved:
         return []
-    out = ["", "## Resolved since the first look", ""]
+    heading = (
+        "## No longer listed since the first look (reclassified, commit unchanged)"
+        if _same_commit(doc)
+        else "## Resolved since the first look"
+    )
+    out = ["", heading, ""]
     for item in resolved:
         loc = (item.get("locations") or [{}])[0]
         at = f"{loc['path']}:{loc['line']}" if loc.get("line") else loc.get("path")
-        out.append(f"- {_one(item.get('text') or '')}" + (f" ({_code(at)})" if at else ""))
+        reason = _one(item.get("status_reason") or "")
+        suffix = f" ({_code(at)})" if at else ""
+        why = f" — {reason}" if reason else ""
+        out.append(f"- {_one(item.get('text') or '')}{suffix}{why}")
     return out
 
 
