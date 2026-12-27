@@ -621,6 +621,20 @@ def _vitest_json_options(data: object) -> dict[str, Any] | None:
 
 
 _COMMAND_END = re.compile(r"&&|\|\||[;|&\n]")
+# Options of ``node`` and ``tsx`` whose value may be the next word, as test scripts use them.
+# One left out only reads as a script's name, which leaves the folder without an opinion.
+_NODE_VALUE_OPTIONS = frozenset(
+    {
+        "-C", "--conditions", "-r", "--require", "--import", "--loader", "--experimental-loader",
+        "--experimental-default-type", "--env-file", "--env-file-if-exists", "--tsconfig",
+        "--disable-warning", "--unhandled-rejections", "--watch-path", "--test-concurrency",
+        "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+        "--test-coverage-include", "--test-coverage-lines", "--test-global-setup",
+        "--test-isolation", "--experimental-test-isolation", "--test-name-pattern",
+        "--test-random-seed", "--test-reporter", "--test-reporter-destination",
+        "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout",
+    }
+)  # fmt: skip
 
 
 def _runs_node_test(words: list[str]) -> bool:
@@ -629,8 +643,7 @@ def _runs_node_test(words: list[str]) -> bool:
     for before, word in itertools.pairwise(words[start:]):
         if word == "--test":
             return True
-        # After a flag it may be the flag's value (``--import tsx``), else it is the script.
-        if not word.startswith("-") and not before.startswith("-"):
+        if not word.startswith("-") and before not in _NODE_VALUE_OPTIONS:
             return False
     return False
 
@@ -662,7 +675,10 @@ def _package_config(data: object) -> tuple[bool, dict[str, Any] | None]:
     if "jest" not in data:
         return bool(script), script or None
     jest = _jest_json_options(data["jest"])
-    return True, None if jest is None else {**jest, **script}
+    if jest is None:
+        # The scripts still name their tests where the Jest key does not.
+        return True, {**script, "unread": True} if script else None
+    return True, {**jest, **script}
 
 
 def _json_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
@@ -746,7 +762,11 @@ def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any] | None]]) -> Js
             # Vitest ignores the root's own ``include`` once it lists projects.
             projects = options.get("projects", (options,))
             by_dir[key] = (*by_dir.get(key, ()), *map(_collection, projects))
-    unread = frozenset(key for (key, _jest), (_rank, options) in chosen.items() if options is None)
+    unread = frozenset(
+        key
+        for (key, _jest), (_rank, options) in chosen.items()
+        if options is None or "unread" in options
+    )
     return JsTestRoots(by_dir, unread)
 
 
