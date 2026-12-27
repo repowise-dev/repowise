@@ -1177,3 +1177,47 @@ def test_odd_input_is_read_in_bounded_time(source: str) -> None:
     start = time.process_time()
     CallResolver(parsed, {}).resolve_file("T.java", parsed["T.java"].calls)
     assert time.process_time() - start < 10
+
+
+def test_a_reference_on_a_type_without_arguments_leaves_them_open() -> None:
+    found = _one("""import java.util.*; import java.util.stream.*; import lib.Mapper;
+class Img {} class C { static C to(Img i) { return null; } }
+class Use { void g(Object o) {} void g(String s) {}
+    void t(Mapper m) { m.x().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> C.«1»to(e.getValue()))); }
+    void u(Stream<Map.Entry<String, Img>> m) { m.map(Map.Entry::getKey).forEach(k -> «2»g(k)); } }
+""")
+    assert found == {"1": "C.to", "2": "Use.g#1(String)"}
+
+
+_COLLECTED = """import java.util.*; import java.util.stream.*;
+class Img { String nm() { return null; } }
+class Use { void f(Object o) {} void f(List<String> l) {} void f(Img i) {} void f(Map<String, List<Img>> m) {}
+    <A> List<A> same(List<A> a) { return a; }
+    void go(List<Img> is) { %s } }
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "want"),
+    [
+        ("«1»f(is.stream().collect(Collectors.toList()));", "Object"),
+        ("«1»f(is.stream().map(Img::nm).collect(Collectors.toList()));", "List"),
+        ("«1»f(same(is.stream().collect(Collectors.toList())));", "Object"),
+        ("«1»f(new ArrayList<>(is.stream().collect(Collectors.toList())));", "Object"),
+        ("«1»f(is.stream().collect(Collectors.groupingBy(i -> i.nm(), Collectors.toList())));", "Map"),
+        ("var z = is.stream().collect(Collectors.groupingBy(Object::toString)); «1»f(z);", "Map"),
+        ("for (var i : is.stream().collect(Collectors.toCollection(ArrayList::new))) «1»f(i);", "Img"),
+        ("is.stream().collect(Collectors.toMap(Object::hashCode, i -> { «1»f(i); return 1; }));", "Img"),
+    ],
+)
+def test_an_open_call_takes_what_its_place_says(body: str, want: str) -> None:
+    assert _one(_COLLECTED % body) == {"1": f"Use.f#1({want})"}
+
+
+def test_a_reference_on_a_type_parameter_is_one_on_its_bound() -> None:
+    found = _one("""import java.util.*;
+class Base { Long getId() { return 1L; } }
+class Repo<T extends Base> { List<T> all() { return null; } void f(Object o) {} void f(List<Long> l) {}
+    void go() { «2»f(all().stream().map(T::«1»getId).toList()); } }
+""")
+    assert found == {"1": "Base.getId", "2": "Repo.f#1(List)"}

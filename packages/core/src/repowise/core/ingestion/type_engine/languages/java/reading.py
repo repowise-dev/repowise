@@ -8,7 +8,7 @@ new ArrayList<>()``), and reads the lambdas with what they are given then.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -16,7 +16,17 @@ from typing import TYPE_CHECKING, Any
 from ...evaluate import OUTSIDE, Answer
 from ...index import Index, MemberInfo, TypeInfo
 from ...relate import Bindings, Relations
-from ...types import NO_IMPORT, NULL, Type, bound_of, erase, parameters_in, substitute
+from ...types import (
+    NO_IMPORT,
+    NULL,
+    Type,
+    agrees,
+    bound_of,
+    erase,
+    is_open,
+    parameters_in,
+    substitute,
+)
 from ...values import Deferred, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker, _Function
 from .choosing import Candidate, Chooser, Shape
@@ -108,7 +118,10 @@ class JavaRelations(Relations):
             return
         if p is not None and p[0] == "v" and p[1] == owner:
             before = bound.get(p)
-            if before is not None and before != a:
+            if before is not None and agrees(before, a):
+                # One of the two says more: often one argument, read again at its place.
+                a = before if is_open(a) else a
+            elif before is not None:
                 a = self.lang.joined((bound_of(before), bound_of(a)), self.index)
             bound[p] = a
             return
@@ -682,8 +695,28 @@ class JavaReader(Walker):
             return self._closed(call.made, call)
         if call.made is None and call.known is not None:
             return call.known
-        given = {self._returned(call, c, self._bound_by_values(call, c)) for c in call.candidates}
+        given = {
+            self._returned(call, c, self._bound_by_values(call, c, {}))
+            for c in call.candidates
+        }
         return given.pop() if len(given) == 1 else None
+
+    def _placed(self, arg: Any, formal: Type, owners: Sequence[str]) -> Type:
+        """The type of *arg* passed as a *formal* of a call that leaves the parameters of
+        *owners* open: ``toList()`` gives no elements, a ``Collector<? super A, ..>`` does."""
+        if not isinstance(arg, Pending) or len(arg.call.candidates) != 1 or arg.call.made:
+            return self.shallow(arg)
+        (c,) = arg.call.candidates
+        for owner in owners:
+            formal = erase(formal, owner)
+        hint: Bindings = {}
+        if self._owners(arg.call, c):
+            self._from_wanted(self._written_return(arg.call, c), formal, hint, above=True)
+        if not hint:
+            return arg.type
+        return self._returned(
+            arg.call, c, {**hint, **self._bound_by_values(arg.call, c, hint)}
+        )
 
     # -- What a call gives -----------------------------------------------------
 
@@ -709,12 +742,20 @@ class JavaReader(Walker):
         made = c.member.owner.key if call.made is not None and c.member.owner else None
         return (*owners, made) if made is not None else owners
 
-    def _bound_by_values(self, call: Selected, c: Candidate) -> Bindings:
+    def _bound_by_values(
+        self, call: Selected, c: Candidate, hint: Bindings | None = None
+    ) -> Bindings:
+        """What the arguments say of the type parameters. With a *hint*, what the place of
+        the call says, the open calls among them are read as their own place asks."""
         bound: Bindings = {}
-        for owner in self._owners(call, c):
+        owners = self._owners(call, c)
+        for owner in owners:
             for formal, arg in zip(c.formals, call.args, strict=True):
                 if not isinstance(arg, Deferred):
-                    self.relations.unify(formal, boxed(self.shallow(arg)), owner, bound)
+                    t = self.shallow(arg)
+                    if hint is not None:
+                        t = self._placed(arg, substitute(formal, hint), owners)
+                    self.relations.unify(formal, boxed(t), owner, bound)
         return bound
 
     def _inferred(self, call: Selected, c: Candidate, wanted: Type) -> Type:
@@ -734,11 +775,22 @@ class JavaReader(Walker):
         # One whose inputs are known says most about the others.
         for i in sorted(open_, key=unsettled) if owners else open_:
             formal = c.formals[i]
-            asked = substitute(formal, {**hint, **bound})
+            asked = substitute(formal, {**self._made_for(formal, owners), **hint, **bound})
+            asked = substitute(asked, {**hint, **bound})
             for owner in owners:
                 asked = erase(asked, owner)
-            self._settled(call.args[i], asked, formal, owners, bound)
+            self._settled(call.args[i], asked, formal, owners, bound, hint)
         return self._closed(_handed_by(ret, {**hint, **bound}), call, owners)
+
+    def _made_for(self, formal: Type, owners: Sequence[str]) -> Bindings:
+        """What a function without parameters has to give at least, where the *formal*
+        only names a type parameter for it: ``Supplier<C>`` with a C that has a bound."""
+        function = self.lang.function(formal, self.index) if owners else None
+        gives = function[2] if function is not None and not function[1] else None
+        if gives is None or gives[0] != "v" or gives[1] not in owners:
+            return {}
+        bounds = self.index.bounds(gives)
+        return {gives: bounds[0]} if bounds else {}
 
     def _closed(self, t: Type, call: Selected, owners: Sequence[str] = ()) -> Type:
         if t is not None and t[0] == "v" and t[1] in owners:
@@ -760,8 +812,13 @@ class JavaReader(Walker):
             t = erase(t, owner)
         return t
 
-    def _from_wanted(self, ret: Type, wanted: Type, bound: Bindings) -> None:
-        """Binds the type parameters open in *ret* by the type its place asks for."""
+    def _from_wanted(
+        self, ret: Type, wanted: Type, bound: Bindings, *, above: bool = False
+    ) -> None:
+        """Binds the type parameters open in *ret* by the type its place asks for. *above*:
+        only by what they surely are or stand above, which no ``? extends A`` says."""
+        if above and wanted is not None and wanted[0] == "w" and wanted[2] != "super":
+            return
         wanted = boxed(bound_of(wanted))
         if ret is None or wanted is None:
             return
@@ -769,13 +826,13 @@ class JavaReader(Walker):
             bound[ret] = wanted
             return
         if ret[0] == "a" and wanted[0] == "a":
-            return self._from_wanted(ret[1], wanted[1], bound)
+            return self._from_wanted(ret[1], wanted[1], bound, above=above)
         seen = self.index.as_ancestor(ret, wanted[1]) if wanted[0] == "c" else None
         if seen is None or seen[0] is None:
             return
         for part, asked in zip(seen[0][2], wanted[2], strict=False):
             if asked is not None:
-                self._from_wanted(part, asked, bound)
+                self._from_wanted(part, asked, bound, above=above)
 
     def _settled(
         self,
@@ -784,9 +841,11 @@ class JavaReader(Walker):
         formal: Type = None,
         owners: Sequence[str] = (),
         bound: Bindings | None = None,
+        hint: Collection[Type] = (),
     ) -> None:
         """Reads the open argument *arg* where an *asked* is wanted, and binds by what it
-        gives the type parameters of *owners* that *formal* has."""
+        gives the type parameters of *owners* that *formal* has. What it takes says nothing
+        of those in *hint*, which its place named."""
         if isinstance(arg, Pending):
             t = self._finish(arg.call, asked)
             for owner in owners:
@@ -796,7 +855,7 @@ class JavaReader(Walker):
             return
         if arg.expr[0] == "choice":
             for arm, at in self._arms_of(arg.expr, arg.env):
-                self._settled(self.argument(arm, at), asked, formal, owners, bound)
+                self._settled(self.argument(arm, at), asked, formal, owners, bound, hint)
             return
         function = self.lang.function(asked, self.index)
         if arg.expr[0] == "ref":
@@ -805,7 +864,7 @@ class JavaReader(Walker):
             takes = tuple(self.index.resolve(t, arg.env.at) for _, t in arg.expr[1])
             gives, _ = self._open_lambda(arg, function)
         if bound is not None and owners:
-            self._bind_function(formal, takes, gives, owners, bound)
+            self._bind_function(formal, takes, gives, owners, bound, hint)
 
     def _bind_function(
         self,
@@ -814,6 +873,7 @@ class JavaReader(Walker):
         gives: Type,
         owners: Sequence[str],
         bound: Bindings,
+        hint: Collection[Type],
     ) -> None:
         """Binds what *formal* leaves open by a function that *takes* and *gives* these."""
         written = self.lang.function(formal, self.index)
@@ -821,7 +881,7 @@ class JavaReader(Walker):
             return
         for owner in owners:
             for part, t in zip(written[1], takes, strict=False):
-                if part not in bound:
+                if part not in bound and part not in hint:
                     self.relations.unify(part, boxed(t), owner, bound)
             if gives != VOID:
                 self.relations.unify(written[2], boxed(gives), owner, bound)
@@ -869,11 +929,17 @@ class JavaReader(Walker):
             return None
         if name == "new":
             info = self.index.info(t)
-            if t[0] == "a":
+            if t[0] == "a" or info is None:
                 return None
-            return Referred(self._made_by(t, arg.env), False, t, t) if info is not None else None
+            if self._is_raw(target):
+                # As in `new X<>(..)`.
+                t = self.index.instance(info)
+            return Referred(self._made_by(t, arg.env), False, t, t)
         if t[0] in ("x", "a"):
             return None
+        if by_type and t[0] == "c" and (target[0] != "type" or self._is_raw(target)):
+            # Not raw in `Map.Entry::getKey`: its place says what the arguments are.
+            t = (*t[:2], (None,) * len(t[2]))
         hits, _ = self._methods(t, name, arg.env)
         if not hits and self.lang.is_universal(name):
             hits, _ = self._methods(OBJECT, name, arg.env)
@@ -887,7 +953,7 @@ class JavaReader(Walker):
         if hit.member.params or any(p.mode for p in hit.member.decl.params):
             return Shape(False, None, None)
         if found.made is not None:
-            return Shape(True, found.made, True)
+            return Shape(True, erase(found.made, found.made[1]), True)
         gives = self._value_of(hit)
         return Shape(True, gives, None if gives is None else gives != VOID)
 
@@ -907,7 +973,7 @@ class JavaReader(Walker):
             info = self.index.info(found.made)
             if info is not None:
                 self._answer_type(site, info)
-            return (), found.made
+            return (), self._made_as(found, function)
         targs = self._targs(written, arg.env)
         candidates = self._referred_by(found, inputs, targs)
         if not candidates:
@@ -915,8 +981,8 @@ class JavaReader(Walker):
             return (), None
         self._answer_hits(site, [c.member for c in candidates])
         if len(candidates) > 1:
-            return (), found.made
-        return self._referred_type(found, candidates[0], inputs, targs, self._is_raw(target))
+            return (), self._made_as(found, function)
+        return self._referred_type(found, candidates[0], function, targs)
 
     def _referred_by(
         self, found: Referred, inputs: Any, targs: tuple[Type, ...]
@@ -933,21 +999,32 @@ class JavaReader(Walker):
         return _of_either(candidates, self._chooser.choose(found.hits, given[1:], targs))
 
     def _referred_type(
-        self, found: Referred, one: Candidate, inputs: Any, targs: tuple[Type, ...], raw: bool
+        self, found: Referred, one: Candidate, function: Any, targs: tuple[Type, ...]
     ) -> tuple[tuple[Type, ...], Type]:
-        """What a reference to the method *one* takes and gives. *raw*: its target is a
-        type written without its arguments."""
+        """What a reference to the method *one* that stands for *function* takes and gives."""
+        inputs = function[1] if function is not None and one.formals else ()
+        call = Selected([one], list(inputs[len(inputs) - len(one.formals) :]), targs)
+        bound = self._bound_by_values(call, one) if inputs else {}
         takes = tuple(self._chooser.parameters(one.hit))
+        if found.made is not None:
+            own = found.made[1]
+            for formal, t in zip(one.formals, call.args, strict=False):
+                self.relations.unify(formal, boxed(t), own, bound)
+            return tuple(erase(t, own) for t in takes), self._made_as(found, function, bound)
         if found.by_type and one.member.static is False:
             takes = (found.on, *takes)
-        call = Selected([one], list((one.formals and inputs) or ()), targs, made=found.made)
-        if found.made is not None and not raw:
-            return takes, found.made
-        if inputs is None or not one.formals:
-            gives = self._value_of(one.hit) if found.made is None else found.made
-            return takes, erase(gives, one.member.id)
-        call.args = list(inputs[len(inputs) - len(one.formals) :])
-        return takes, self._returned(call, one, self._bound_by_values(call, one))
+        if not inputs:
+            return takes, erase(self._value_of(one.hit), one.member.id)
+        return takes, self._returned(call, one, bound)
+
+    def _made_as(self, found: Referred, function: Any, bound: Mapping[Any, Type] = {}) -> Type:
+        """What ``X::new`` makes where it stands for *function*, None for another reference."""
+        if found.made is None:
+            return None
+        hint: Bindings = {}
+        if function is not None:
+            self._from_wanted(found.made, function[2], hint)
+        return erase(substitute(found.made, {**hint, **bound}), found.made[1])
 
     def _on_first(self, found: Referred, target: Any, name: str, first: Type, env: Env) -> Referred:
         """*found* with the type arguments of the *first* input, where ``List::size``

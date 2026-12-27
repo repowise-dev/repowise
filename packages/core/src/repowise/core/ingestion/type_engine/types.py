@@ -193,6 +193,8 @@ def agrees(a: Type, b: Type) -> bool:
         return False
     if a[0] in ("c", "o", "x") and a[1] != b[1]:
         return False
+    if a[0] == "w" and a[2] != b[2]:
+        return False
     if a[0] == "f":
         pairs = paired(a, b)
         return pairs is not None and all(agrees(x, y) for x, y in (*pairs, (a[2], b[2])))
