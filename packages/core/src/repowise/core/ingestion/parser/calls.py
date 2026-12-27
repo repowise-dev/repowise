@@ -135,7 +135,31 @@ def _java_field_owner(site_node: Node, src: str) -> str | None:
     if obj is None or obj.type != "identifier":
         return None
     name = _node_text(obj, src)
-    return name if name[0].isupper() and any(c.islower() for c in name) else None
+    if not (name[0].isupper() and any(c.islower() for c in name)):
+        return None
+    return None if _java_declares(site_node, name, src) else name
+
+
+def _java_declares(node: Node | None, name: str, src: str) -> bool:
+    """Whether an enclosing scope binds *name* to a variable, so it is not a type."""
+    while node is not None:
+        bound = []
+        if node.type == "enhanced_for_statement":
+            bound.append(node.child_by_field_name("name"))
+        elif node.type == "lambda_expression":
+            bound.append(node.child_by_field_name("parameters"))
+        for child in node.named_children:
+            if child.type in ("local_variable_declaration", "field_declaration"):
+                declarators = child.children_by_field_name("declarator")
+                bound += [d.child_by_field_name("name") for d in declarators]
+            elif child.type in ("formal_parameters", "inferred_parameters"):
+                bound += [p.child_by_field_name("name") or p for p in child.named_children]
+            elif child.type == "catch_formal_parameter":
+                bound.append(child.child_by_field_name("name"))
+        if any(b is not None and b.type == "identifier" and _node_text(b, src) == name for b in bound):
+            return True
+        node = node.parent
+    return False
 
 
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:

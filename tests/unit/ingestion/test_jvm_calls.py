@@ -277,3 +277,20 @@ class TestJavaAnnotationElements:
         }
         edges = _resolve_calls(_parse_all(tmp_path, files), tmp_path)
         assert [(u, v) for u, v, _ in edges] == [("p/Use.java::Use::ok", "p/Since.java::Since::value")]
+
+
+class TestJavaCapitalizedBinding:
+    def test_a_parameter_named_like_an_outside_type_keeps_the_edge(self, tmp_path: Path) -> None:
+        files = {
+            "p/TPWriter.java": ("java", "package p;\nclass TPWriter {\n    void printf() {}\n}\n"),
+            "p/Holder.java": ("java", "package p;\nclass Holder {\n    TPWriter out;\n}\n"),
+            "p/Use.java": (
+                "java",
+                "package p;\nclass Use {\n"
+                "    void run(Holder System) {\n        System.out.printf();\n    }\n}\n",
+            ),
+        }
+        edges = _resolve_calls(_parse_all(tmp_path, files), tmp_path)
+        assert [(u, v) for u, v, _ in edges] == [
+            ("p/Use.java::Use::run", "p/TPWriter.java::TPWriter::printf")
+        ]
