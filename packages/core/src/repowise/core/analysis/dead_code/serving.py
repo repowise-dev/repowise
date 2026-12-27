@@ -36,6 +36,7 @@ from repowise.core.analysis.finding_registry import (
 )
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
@@ -242,10 +243,11 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("interfaces", frozenset({"interface"})),
 )
 
-#: The judged languages whose parser reads ``type X = ...``, an alias no pass judges.
+#: Languages whose parser reads ``type X = ...``, an alias no pass judges. Pascal
+#: tells one from its other type declarations in code, not in the node table.
 _TYPE_ALIAS_LANGUAGES: frozenset[str] = frozenset(
-    {"typescript", "arkts", "go", "rust", "cpp", "kotlin", "dart", "fsharp", "luau", "pascal"}
-)
+    lang for lang, cfg in LANGUAGE_CONFIGS.items() if "type_alias" in cfg.symbol_node_types.values()
+) | {"pascal"}
 
 #: What the export pass skips in one language because a loader stands for a use
 #: of the whole file. Rust stores ``mod x;`` as an import of every name in it.

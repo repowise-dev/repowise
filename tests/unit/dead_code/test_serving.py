@@ -435,11 +435,10 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
 
 def test_coverage_line_names_type_aliases_where_the_parser_reads_them() -> None:
     from repowise.core.analysis.dead_code import serving
-    from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
 
-    read = {k for k, c in LANGUAGE_CONFIGS.items() if "type_alias" in c.symbol_node_types.values()}
-    read.add("pascal")  # Its aliases are told apart after the node type.
-    assert read & serving._IMPORTED_CODE_LANGUAGES == serving._TYPE_ALIAS_LANGUAGES
+    for lang in ("dart", "pascal"):  # Pascal's aliases are told apart after the node type.
+        line = serving.coverage_line({lang: 2}, private_listed=True, private_opt_in=None)
+        assert line is not None and "type aliases" in line
     java = serving.coverage_line({"java": 2}, private_listed=True, private_opt_in=None)
     assert java is not None
     assert "interfaces" in java and "type aliases" not in java and "`mod`" not in java

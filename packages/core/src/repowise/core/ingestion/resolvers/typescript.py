@@ -189,12 +189,10 @@ def resolve_ts_js_import_all(
         posixpath.join(Path(importer_path).parent.as_posix(), module_path)
     )
     platform_targets: set[str] = set()
-    for platform in PLATFORM_SEGMENTS:
-        for ext in _PLATFORM_FILE_EXTS:
-            for stem in (base_posix, f"{base_posix}/index"):
-                candidate = f"{stem}.{platform}{ext}"
-                if candidate in ctx.path_set:
-                    platform_targets.add(candidate)
+    for suffix in _PLATFORM_SUFFIXES:
+        for stem in (base_posix, f"{base_posix}/index"):
+            if stem + suffix in ctx.path_set:
+                platform_targets.add(stem + suffix)
     platform_targets.discard(single or "")
     targets.extend(sorted(platform_targets))
     return tuple(targets)
@@ -241,11 +239,13 @@ def resolve_template_path(
     """Every indexed file a template path may load, sorted.
 
     The path is read each way an import may spell a file: as written, without
-    its extension, and with the one the compiler emits.
+    its extension, and with the one the compiler emits. A relative one also
+    names Metro's platform files, as in :func:`resolve_ts_js_import_all`.
     """
-    exts = "{" + ",".join(_MODULE_EXTS + _SFC_EXTS) + "}"
     globs: list[str] = []
     for pattern in imp.glob_patterns:
+        platform = _PLATFORM_SUFFIXES if ctx.has_platform_files and pattern.startswith(".") else ()
+        exts = "{" + ",".join(_MODULE_EXTS + _SFC_EXTS + platform) + "}"
         globs += (pattern, f"{pattern}/index{exts}", *source_names_of_written(pattern))
         if not pattern.endswith("*"):
             globs.append(f"{pattern}{exts}")

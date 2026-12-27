@@ -108,12 +108,12 @@ def _meta_glob_import(stmt_node: Node, module_node: Node, raw: str, src: str) ->
     ]
 
 
-def _template_path(node: Node) -> str | None:
-    """A template's path with ``*`` for each ``${}``, or ``None`` when it names no folder.
+def _template_paths(node: Node) -> tuple[str, ...]:
+    """The paths a template can mean, with ``*`` for each ``${}``; none when it names no folder.
 
-    A hole stands for one path segment or a part of one. The query
-    (``?v=${stamp}``) and webpack's inline loaders are cut. A path with a hole
-    must start with a written folder, or it would match any file.
+    Webpack's inline loaders end in ``!``, which a file name may hold too. What
+    follows the last one is the path when it starts like one (``./``, ``../``,
+    ``/``); otherwise the path as written is read as well.
     """
     text, start = node.text or b"", node.start_byte
     parts, at = [], 1
@@ -122,8 +122,25 @@ def _template_path(node: Node) -> str | None:
         at = hole.end_byte - start
     parts.append(text[at:-1])
     if any(c in part for part in parts for c in b"*{}\\"):
-        return None
-    path = b"\0".join(parts).decode("utf-8", "replace").partition("?")[0].rpartition("!")[2]
+        return ()
+    whole = b"\0".join(parts).decode("utf-8", "replace")
+    resource = whole.rpartition("!")[2]
+    paths = [_hole_path(resource)]
+    if not whole.startswith("!") and not resource.startswith(("./", "../", "/")):
+        written = _hole_path(whole)
+        if written and "!" in written:  # else the first ``?`` was a loader's
+            paths.append(written)
+    return tuple(p for p in paths if p)
+
+
+def _hole_path(path: str) -> str | None:
+    """*path* without its query (``?v=${stamp}``) and with ``*`` for each hole.
+
+    A hole stands for one path segment or a part of one. ``None`` for a URL,
+    and for a path with a hole that does not start with a written folder, as it
+    would match any file.
+    """
+    path = path.partition("?")[0]
     if ":" in path.partition("/")[0]:
         return None  # a URL
     if "\0" in path and not path.partition("\0")[0].rpartition("/")[0]:
@@ -139,10 +156,11 @@ def _dynamic_import(
     destructured into still bind, for call resolution, unless the path is
     computed: no one file declares them then."""
     if module_node.type == "template_string":
-        path = _template_path(module_node)
-        if path is None:
+        paths = _template_paths(module_node)
+        if not paths:
             return []
-        if "*" in path:
+        path = paths[-1]
+        if any("*" in p for p in paths):
             return [
                 GlobImport(
                     raw_statement=raw,
@@ -150,7 +168,7 @@ def _dynamic_import(
                     imported_names=["*"],
                     is_relative=path.startswith("."),
                     resolved_file=None,
-                    glob_patterns=(path,),
+                    glob_patterns=paths,
                     computed=True,
                 )
             ]
