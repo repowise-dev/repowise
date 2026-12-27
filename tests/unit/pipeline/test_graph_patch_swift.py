@@ -26,10 +26,13 @@ PROJECT = {
     ),
     "Sources/Shop/Box+More.swift": "extension Box { func more() -> Kept { made } }\n",
     "Sources/Shop/Sum.swift": "func sum(_ a: Int) {}\nfunc sum(_ a: String) {}\n",
+    "Sources/Shop/Put.swift": (
+        "protocol Mark {}\nstruct Dot {}\nfunc put(_ a: Mark) {}\nfunc put(_ a: Any) {}\n"
+    ),
     "Sources/Shop/Use.swift": (
         "import Kit\nimport Sound\nfunc use(box: Box) {\n    box.made.save()\n    box.take().save()\n"
         "    box.written.save()\n    box.more().save()\n    box.each { $0.save() }\n"
-        "    Tool().turn()\n    sum(1)\n    beep()\n}\n"
+        "    Tool().turn()\n    sum(1)\n    beep()\n    put(Dot())\n}\n"
     ),
     "Sources/Sound/beep.h": "void beep(void);\n",
     "Sources/Sound/beep.c": '#include "beep.h"\nvoid beep(void) {}\n',
@@ -60,7 +63,7 @@ def _calls_from_use(repo: PatchedRepo) -> set[str]:
 
 def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
     assert _calls_from_use(repo) == {
-        "Base::save", "Box::take", "Box::more", "Box::each", "sum#1(_:Int)",
+        "Base::save", "Box::take", "Box::more", "Box::each", "sum#1(_:Int)", "put#1(_:Any)", "Dot",
         "Sources/Kit/Kit.swift::Tool", "Sources/Kit/Kit.swift::Tool::turn",
         "Sources/Sound/beep.c::beep",
     }
@@ -78,6 +81,7 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
         (_swap(f"{SHOP}Sum.swift", "sum(_ a: Int)", "sum(_ a: Bool)"), True),
         ({**PROJECT, f"{SHOP}New.swift": "extension Child { func save(_ a: Int = 0) {} }\n"}, False),
         ({**PROJECT, f"{SHOP}New.swift": "extension Box { func beep() {} }\nfunc beep() {}\n"}, True),
+        ({**PROJECT, f"{SHOP}New.swift": "extension Dot: Mark {}\n"}, True),
         ({k: v for k, v in PROJECT.items() if k != f"{SHOP}Box+More.swift"}, True),
         (_swap("Package.swift", '"Kit"),', '"Kit", path: "Sources/Spare"),'), True),
         (_swap("Package.swift", '"Sound"', '"Noise"'), True),
@@ -89,7 +93,7 @@ def test_the_project_has_the_calls_the_edits_move(repo: PatchedRepo) -> None:
     ids=[
         "inferred-property-type", "return-type", "closure-parameter", "alias-target",
         "base-class", "member-made-private", "overload-changed", "extension-added",
-        "nearer-function-added", "extension-removed", "target-moved", "target-renamed",
+        "nearer-function-added", "protocol-adopted", "extension-removed", "target-moved", "target-renamed",
         "header-shows-another", "import-changed",
         "c-function-renamed", "body",
     ],
