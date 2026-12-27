@@ -258,8 +258,8 @@ class Chooser:
         if not made.hits:
             return True
         return any(
-            sum(1 for p in h.member.decl.params if p.default is None and p.mode is None) <= count
-            and (count <= len(h.member.decl.params) or any(p.mode for p in h.member.decl.params))
+            (sum(1 for p in h.member.decl.params if p.default is None and p.mode is None) <= count
+            and (count <= len(h.member.decl.params) or any(p.mode for p in h.member.decl.params)))
             or any("initializer_list" in repr(p.type) for p in h.member.decl.params)
             for h in made.hits
         )
@@ -408,9 +408,9 @@ class Chooser:
                     best = best or _OPEN
                     continue
                 if wanted[0] == "c":
-                    if a is not None and a[0] == "c" and wanted[1] != p[1]:
-                        if any(b.type is not None and b.type[1] == wanted[1] for b in self._index.ancestors(a).chain):
-                            return (MADE, 0, 0)
+                    chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
+                    if wanted[1] != p[1] and any(b.type is not None and b.type[1] == wanted[1] for b in chain):
+                        return (MADE, 0, 0)
                     continue
                 rank = self.converts(a, wanted)
                 if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:

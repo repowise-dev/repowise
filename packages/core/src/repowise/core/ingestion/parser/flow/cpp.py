@@ -383,9 +383,9 @@ class _File(BodyReader):
                 default = child.child_by_field_name("default_type") or child.child_by_field_name(
                     "default_value"
                 )
-                if kind.endswith("type_parameter_declaration") or child is not None and child.type.endswith(
+                if kind.endswith("type_parameter_declaration") or (child is not None and child.type.endswith(
                     "type_parameter_declaration"
-                ):
+                )):
                     named = child.child_by_field_name("name") or child_of(child, "type_identifier")
                     name = text(named)
                 else:

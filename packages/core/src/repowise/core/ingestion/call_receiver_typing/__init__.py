@@ -37,7 +37,6 @@ from ..languages.receiver_types import (
     scan_declarations,
     types_by_class,
     types_in_span,
-    unwrapped_names_in_span,
 )
 from ..models import (
     CallSite,
@@ -59,7 +58,6 @@ from ..symbol_identity import (
     symbols_by_id,
 )
 from ..type_names import (
-    POINTER_LIKE_MEMBERS,
     bare_type_name,
     is_resolvable_type_name,
     type_qualifier,
@@ -73,7 +71,7 @@ from ._shared import (
     _store_capped,
 )
 from .callbacks import CallbackParameterTypes, _TypedCallback
-from .cpp import CppFieldOwners, _CppFacts
+from .cpp import CppFieldOwners
 from .cpp_types import CppTypes
 from .csharp import CSharpTypeVisibility
 from .gdscript import GDScriptTypes
@@ -304,11 +302,8 @@ class ReceiverTypingMixin(
         self._scope_chain_cache: dict[str, dict[str, tuple[_Scope, ...]]] = {}
         self._external_names: dict[str, frozenset[str]] = {}
         self._method_name_set: frozenset[str] | None = None
-        # C++: {(file, class name): (header, class id) or None}, {declaration id: pure virtual}.
-        self._cpp_declaring_classes: dict[tuple[str, str], tuple[str, str] | None] = {}
-        self._cpp_type_aliases: dict[str, _CppFacts] = {}
+        # C++: {declaration id: pure virtual}.
         self._pure_virtuals: dict[str, bool] = {}
-        self._pure_virtual_name_set: frozenset[str] | None = None
 
     def _merged_extension_methods_for(self, file_path: str) -> dict[tuple[str, str], str]:
         """Merged ``{(extended type, method) → symbol_id}`` across imports.
@@ -435,51 +430,6 @@ class ReceiverTypingMixin(
         caller_id: str,
         type_name: str,
     ) -> tuple[str, str] | None:
-        """Read a C++ alias before asking which class declares the member."""
-        if self._language_of(file_path) != "cpp":
-            return self._typed_receiver_class_target(file_path, call, caller_id, type_name)
-        position = self._cpp_receiver_position(
-            file_path, caller_id, call.receiver_name or "", type_name
-        )
-        if position is None:
-            return None
-        # ``Shape::Result r;`` names the member alias of ``Shape``, not a bare ``Result``.
-        alias = not self._declared_types_named(type_name)
-        receiver = call.receiver_name or ""
-        scope = self._cpp_written_scope(file_path, receiver, type_name) if alias else None
-        aliased = None if scope else self._cpp_aliased_type(file_path, type_name, position)
-        found = None
-        if aliased is not None:
-            found = self._typed_receiver_class_target(file_path, call, caller_id, aliased)
-        if found is None and alias:
-            found = self._cpp_expanded_target(
-                file_path, call, caller_id, type_name, scope, position
-            )
-        return found
-
-    def _cpp_expanded_target(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        type_name: str,
-        scope: str | None,
-        position: int,
-    ) -> tuple[str, str] | None:
-        """The member *call* names on the class the alias *type_name*, under *scope*, expands to."""
-        written = f"{scope}::{type_name}" if scope else type_name
-        expanded = self._cpp_alias_class(file_path, caller_id, written, position)
-        if expanded is None:
-            return None
-        return self._typed_receiver_class_target(file_path, call, caller_id, expanded)
-
-    def _typed_receiver_class_target(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        type_name: str,
-    ) -> tuple[str, str] | None:
         """The symbol ``type_name.method()`` names, and the scope that held it.
 
         The scope is returned rather than an edge so that each caller stamps
@@ -502,7 +452,7 @@ class ReceiverTypingMixin(
     def _undeclared_typed_target(
         self, file_path: str, call: CallSite, caller_id: str, bare: str
     ) -> tuple[str, str] | None:
-        """``_typed_receiver_class_target`` for a method the type *bare* itself lacks."""
+        """``_typed_receiver_target`` for a method the type *bare* itself lacks."""
         if self._strategies_for(file_path).inherited_typed_receiver:
             return self._inherited_typed_target(file_path, call, caller_id, bare)
         language = self._language_of(file_path)
@@ -510,35 +460,7 @@ class ReceiverTypingMixin(
             promoted = self._go_embedded_method(file_path, bare, call.target_name)
             if promoted is not None and promoted[1] != caller_id:
                 return promoted[1], "import"
-        if language == "cpp":
-            reached = self._cpp_reached_method(file_path, call, caller_id, bare)
-            return reached or self._cpp_base_class_target(call, caller_id, bare)
         return None
-
-    def _cpp_base_class_target(
-        self, call: CallSite, caller_id: str, bare: str
-    ) -> tuple[str, str] | None:
-        """The one base-class method a typed C++ receiver reaches when its class lacks it.
-
-        ``specs.set_align()`` on a ``format_specs&`` names ``basic_specs::set_align``
-        when ``format_specs`` derives from it and declares no ``set_align``. Only
-        for the repository's one type of that name, and refused when any class
-        of that name declares the method anywhere, an out-of-line body in a
-        ``.cc`` included, since that declaration hides the base's. The owner is
-        compared bare: an out-of-line template member keeps its class's
-        arguments (``Foo<T>::bar``). Not the ``inherited_typed_receiver`` flag:
-        its Java visibility gate refuses a type reached through an include.
-        """
-        if (bare, call.target_name) in self._global_methods or any(
-            bare_type_name(self._symbols_by_id[sym_id].parent_name or "") == bare
-            for sym_id in self._global_symbols.get(call.target_name, ())
-        ):
-            return None
-        identities = {identity for _, identity, _ in self._declared_types_named(bare)}
-        if len(identities) != 1:
-            return None
-        hit = self._ancestor_method(next(iter(identities))[0], call.target_name, caller_id)
-        return None if hit is None else (hit, "global")
 
     def _typed_receiver_lookup(
         self,
@@ -639,12 +561,6 @@ class ReceiverTypingMixin(
         if "::" in type_name:
             # A symbol id, recorded by ``_add_call_typed_locals``.
             return self._call_typed_receiver(file_path, call, caller_id, type_name)
-        if self._means_the_wrapper(file_path, caller_id, language, call, receiver_name, scope):
-            return None
-        if language == "cpp":
-            type_name = self._cpp_handle_held(
-                typing_file, file_path, call, receiver_name, type_name
-            )
 
         found = self._typed_receiver_target(typing_file, call, caller_id, type_name)
         if found is None:
@@ -713,14 +629,14 @@ class ReceiverTypingMixin(
         """
         if not builtin_local and self._body_binds(file_path, caller_id, language, name):
             return None
-        class_file, class_id = self._field_owner(file_path, caller_id, language)
-        fields = self._field_types_in(class_file, language).get(class_id, {})
+        class_id = self._caller_class_id(caller_id)
+        fields = self._field_types_in(file_path, language).get(class_id, {})
         if name in fields:
             field = fields[name]
             return (
                 None
                 if builtin_local and external_type_name(field)
-                else (field, "field", class_file)
+                else (field, "field", file_path)
             )
         if builtin_local:
             return None
@@ -1261,37 +1177,6 @@ class ReceiverTypingMixin(
             return None
         return self._extension_typed_call(caller_id, *extension, call.line)
 
-    def _means_the_wrapper(
-        self,
-        file_path: str,
-        caller_id: str,
-        language: str,
-        call: CallSite,
-        receiver_name: str,
-        scope: str = "body",
-    ) -> bool:
-        """Is this call on the smart pointer itself rather than on what it holds?
-
-        ``shared_ptr<Foo> p`` gives ``p->m()`` a ``Foo`` and ``p.m()`` a
-        ``shared_ptr``, and the grammar query captures no operator to tell them
-        apart. The names a dot call can reach are closed by the language, so
-        refusing exactly those is what keeps ``p.get()`` off a repo's own
-        ``Foo::get`` -- at the cost of an arrow call that really did mean one.
-        Asked only of a type that was unwrapped. A field is read in its
-        class's span, which may sit in a header.
-        """
-        if language != "cpp" or call.target_name not in POINTER_LIKE_MEMBERS:
-            return False
-        owner_file, owner = file_path, caller_id
-        if scope == "field":
-            owner_file, owner = self._field_owner(file_path, caller_id, language)
-        span = self._spans_for(owner_file).get(owner)
-        if span is None:
-            return False
-        return receiver_name in unwrapped_names_in_span(
-            self._declarations_for(owner_file, language), *span
-        )
-
     def _body_typed_call(self, caller_id: str, sym_id: str, tier: str, line: int) -> ResolvedCall:
         """Stamp an edge whose receiver was typed from the calling body or module scope."""
         if tier == "same_file":
@@ -1453,9 +1338,6 @@ class ReceiverTypingMixin(
             types = {}
         else:
             types = types_in_span(declarations, *span)
-            if language == "cpp" and None in types.values():
-                local = self._cpp_without_class_fields(file_path, declarations)
-                types = types_in_span(local, *span)
             if language in RANGE_LANGUAGES:
                 self._type_range_variables(file_path, language, span, types, caller_id)
 
@@ -1486,10 +1368,7 @@ class ReceiverTypingMixin(
 
         A name may be rebound, so one the
         body also binds other than by a call assignment is skipped, and one
-        whose call assignments do not all yield a type is unanswerable. So is
-        a C++ one: sibling blocks reuse a name, and the body is read as one
-        scope. A C++ free call that is no function call records a name (see
-        ``_cpp_call_assigned_type``).
+        whose call assignments do not all yield a type is unanswerable.
         """
         assignments = self._call_assignments_for(file_path, language)
         sites = self._call_sites_for(file_path)
@@ -1501,18 +1380,11 @@ class ReceiverTypingMixin(
             if assignment.name in declared or assignment.name in rebound:
                 continue
             site = sites.get((assignment.line, assignment.receiver, assignment.target))
-            if language == "cpp":
-                type_id = self._cpp_call_assigned_type(
-                    file_path, site, assignment.target, assignment.receiver
-                )
-            elif site is None:
-                type_id = None
-            else:
-                type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
+            if site is None:
+                continue
+            type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
             if type_id is not None:
                 record_type(types, assignment.name, type_id)
-            elif language == "cpp":
-                types[assignment.name] = None
 
     def _rebound_names(
         self,
@@ -1590,10 +1462,7 @@ class ReceiverTypingMixin(
         ``Future<T>`` yields its ``T``. Ceiling: any other generic (``Result<T>``) or prefixed (``p.Foo``) return type types nothing.
         """
         raw = declared_return_type(symbol.signature or "") or ""
-        if symbol.language == "cpp":
-            written = self._cpp_returned_class_name(symbol, path, raw) or ""
-        else:
-            written = (_awaited_type(raw, symbol.language) if awaited else raw).rstrip("?")
+        written = (_awaited_type(raw, symbol.language) if awaited else raw).rstrip("?")
         if not written.isidentifier():
             return None
         found = self._class_seen_from(path, symbol.id, written, symbol.start_line)

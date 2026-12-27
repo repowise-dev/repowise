@@ -557,7 +557,7 @@ class CppReader:
         return None
 
     def _member_read(self, expr: Any) -> Type:
-        on, value, found = self._member_of(expr)
+        on, _, found = self._member_of(expr)
         if found is None or not found.hits:
             return None
         hit = found.hits[0]
@@ -709,7 +709,7 @@ class CppReader:
             t = self._type(ref)
             self._arguments(given)
             return t
-        _, name, targs, qualifier = ref
+        _, name, _, qualifier = ref
         args = self._arguments(given)
         hits: tuple[Hit, ...] = ()
         if qualifier is None:

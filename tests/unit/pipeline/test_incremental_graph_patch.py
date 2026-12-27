@@ -1917,7 +1917,6 @@ def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
     tree = tmp_path / "retype"
     _write(tree, {"widget.hpp": _WIDGETS, "bridge.hpp": '#pragma once\n#include "widget.hpp"\n', **files})
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
-    typed = ("main.cpp::run", "widget.hpp::Widget::work")
     (tree / "factory.cpp").write_text(files["factory.cpp"].replace(*edit))
     timings = PhaseTimings()
 

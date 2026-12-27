@@ -253,10 +253,6 @@ def _is_unqualified(call: CallSite) -> bool:
     return not (call.receiver_name or call.receiver_call is not None or call.scope_name)
 
 
-def _is_std_scope(scope: str) -> bool:
-    return scope == "std" or scope.startswith("std::")
-
-
 def _is_free_function(symbol: Symbol | None) -> bool:
     """A function outside every class, not a macro body (``TEST_F``) that may sit in one."""
     return (
@@ -274,7 +270,7 @@ def _is_free_function(symbol: Symbol | None) -> bool:
 # method for the pair index to hold. A field a base class declares types a
 # receiver as an own one does (``lexer_.ReadToken()`` in a derived parser).
 _CPP_STRATEGIES = _LanguageCallStrategies(
-    free=("_resolve_cpp_scoped_call", "_resolve_cpp_included_call", "_resolve_cpp_same_target"),
+    free=("_resolve_cpp_included_call", "_resolve_cpp_same_target"),
     member_fallback=_TYPED_RECEIVER,
     inherited_fields=True,
 )
@@ -873,198 +869,17 @@ class LanguageStrategiesMixin:
             self._tcl_procs = dict(procs)
         return self._tcl_procs
 
-    def _resolve_cpp_scoped_call(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """Resolve ``Qualifier::name()`` against the class the qualifier names.
-
-        The qualifier is written at the call site, so this infers nothing: the
-        repository either declares ``Qualifier::name`` or it does not.
-
-        It declines rather than refusing when the pair is unknown, because a
-        qualifier may equally name a NAMESPACE and C++ namespaces are recorded
-        on no symbol -- so absence here is not evidence of anything.
-        """
-        scope = call.scope_name
-        if not scope:
-            return None
-        candidates = self._global_methods.get((scope, call.target_name))
-        if not candidates:
-            return None
-        # A class name is not repository-unique. Prefer a declaration this file
-        # actually includes; failing that accept a repo-wide unique one, and
-        # otherwise leave it, because the qualifier has not settled which.
-        imported = self._import_targets.get(file_path, ())
-        preferred = [
-            sym_id for f, sym_id in candidates if f == file_path or f in imported
-        ]
-        # A header's declaration and the .cc's definition are ONE symbol, and a
-        # translation unit routinely sees both, so count them after the pairing
-        # redirect or every paired method reads as ambiguous.
-        if len(self._collapse_declarations(preferred)) == 1:
-            sym_id = preferred[0]
-        elif len(self._collapse_declarations([c[1] for c in candidates])) == 1:
-            sym_id = candidates[0][1]
-        else:
-            return None
-        # The qualifier names the caller's own class: recursion, when nothing else answers to the id.
-        if self._refuses_recursion(sym_id, caller_id, call):
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.93, call.line, "scoped_name")
-
     def _cpp_names_no_repo_member(self, file_path: str, call: CallSite, callee_id: str) -> bool:
-        """Can a receiver-less C/C++ call not mean *callee_id*, whatever its name?
+        """Is *callee_id* a C++ member function, which a bare call in C cannot reach?
 
-        ``std::find(..)`` is the standard library's, never a repo symbol that
-        shares the name. A bare ``count(..)`` in a function outside every class
-        cannot reach a member function either: with no ``this`` and no
-        qualifier, only a free function or a ``using namespace`` import answers.
-        Nor can one in a member function of a class that neither is, derives
-        from nor nests in the callee's class. A constructor is still reached
-        (``Slice(s)``). A caller named in capitals is a macro body (``TEST_F``),
-        which may sit inside a class, and a caller that is not a function may
-        be a class whose member bodies the parse folded in, so both are left alone.
-
-        A qualifier no repository type answers to names a namespace or a
-        library class, never the callee's class: ``detail::compare(..)`` is no
-        member ``compare``, nor a ``friend`` defined in a class body, which
-        only argument lookup finds.
+        A C "member" caller is a macro the parse misread, and is left alone.
         """
-        if self._language_of(file_path) not in ("c", "cpp"):
+        if self._language_of(file_path) != "c" or call.receiver_call is not None:
             return False
-        scope = call.scope_name or ""
-        if _is_std_scope(scope):
-            return True
-        if call.receiver_call is not None:
-            return False
-        callee = self._symbols_by_id.get(callee_id)
         caller = self._symbols_by_id.get(call.caller_symbol_id or "")
-        if scope:
-            return self._cpp_qualifier_misses_member(scope, callee)
-        if not self._is_cpp_member_function(callee):
-            return False
-        assert callee is not None
-        if _is_free_function(caller):
-            return True
-        # C has no member functions: a C "member" caller is a macro the parse misread.
-        if self._language_of(file_path) != "cpp" or not _is_member_function(caller):
-            return False
-        return not self._cpp_class_reaches(
-            file_path, caller, bare_type_name(callee.parent_name or "")
+        return _is_free_function(caller) and self._is_cpp_member_function(
+            self._symbols_by_id.get(callee_id)
         )
-
-    def _cpp_chain_is_guess(self, file_path: str, call: CallSite, callee_id: str) -> bool:
-        """Is *callee_id* only a name match for a C++ call on a returned value (``a().m()``)?
-
-        Such a call reaches the bare-name tiers when the inner call's return
-        type is unknown. ``m`` is then a member of that unknown type: never a
-        free function, and not *callee_id*'s class when another repository
-        class declares a member ``m`` too. Picking one of those is a guess, so
-        the call is left edgeless. Ceiling: a name one repository class
-        declares still binds, even when the value is a library type's.
-        """
-        if call.receiver_call is None or self._language_of(file_path) != "cpp":
-            return False
-        callee = self._symbols_by_id.get(callee_id)
-        if callee is None or callee.kind != "method" or not callee.parent_name:
-            return True
-        return len(self._cpp_member_owners_of(call.target_name)) > 1
-
-    def _cpp_member_owners_of(self, name: str) -> frozenset[str]:
-        """The repository C++ classes that may declare a member function *name*, as type ids.
-
-        The method index keys a member on its class's bare name, so every class
-        of that name counts: ``a::Rule`` and ``b::Rule`` are two owners.
-        """
-        if self._cpp_member_owners is None:
-            owners: dict[str, set[str]] = {}
-            for (parent, method), entries in self._global_methods.items():
-                if any(self._is_cpp_class_method(sym_id) for _, sym_id in entries):
-                    owners.setdefault(method, set()).update(
-                        identity[0]
-                        for _, identity, _ in self._declared_types_named(bare_type_name(parent))
-                    )
-            self._cpp_member_owners = {k: frozenset(v) for k, v in owners.items()}
-        return self._cpp_member_owners.get(name, frozenset())
-
-    def _cpp_typed_chain(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        type_name: str,
-        found: tuple[str, str] | None,
-        inner_callee: str | None,
-    ) -> tuple[bool, ResolvedCall | None]:
-        """A C++ chain on a value of known type *type_name*, as ``(handled, edge)``.
-
-        It binds the method the class of that name declares or, lacking one,
-        the one method its ancestors declare. A method found only
-        repository-wide binds when the includes reach that class (see
-        ``_cpp_chain_type``). It is refused where that class, whose whole
-        lineage the repository holds, neither declares nor inherits the method.
-        Anything else is left to the bare-name tiers.
-        """
-        chain_type = self._cpp_chain_type(type_name, file_path, inner_callee)
-        if chain_type is None:
-            return False, None
-        type_id, reached, unique = chain_type
-        # *found* was looked up by bare name: with a same-named rival it may be the rival's.
-        found = found if unique else None
-        if found is not None and found[1] != "global":
-            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
-        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
-        member = self._cpp_chain_member(type_id, call, caller_id)
-        if reached and member is not None:
-            return True, self._return_typed_call(caller_id, member, "import", call.line)
-        is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
-        return member is None and is_class and self._lineage_is_in_repo(type_id), None
-
-    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
-        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
-        own = self._declares(type_id, call.target_name)
-        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
-            return own
-        # A base's declaration hides the one further up a single-inheritance chain.
-        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
-
-    def _is_cpp_class_method(self, sym_id: str) -> bool:
-        """A C++ member function, not a constructor, of a class the repository declares."""
-        symbol = self._symbols_by_id.get(sym_id)
-        if symbol is None or symbol.language != "cpp" or symbol.kind != "method":
-            return False
-        parent = bare_type_name(symbol.parent_name or "")
-        return symbol.name != parent and bool(self._declared_types_named(parent))
-
-    def _cpp_class_reaches(self, file_path: str, caller: Symbol | None, owner: str) -> bool:
-        """May a bare call in member *caller* name a member of class *owner*?
-
-        Yes when the caller's class is *owner*, derives from it or nests in it,
-        and whenever that class or a base on its way up is unsettled.
-        """
-        assert caller is not None
-        _, class_id = self._field_owner(file_path, caller.id, "cpp")
-        if getattr(self._symbols_by_id.get(class_id), "kind", None) not in _TYPE_KINDS:
-            return True
-        ancestors = self._ancestors_of(class_id)
-        names = set(self._cpp_scope_names(class_id))
-        names.update(self._symbols_by_id[a].name for a in ancestors)
-        for type_id in (class_id, *ancestors):
-            bases = self._declared_bases(type_id)
-            if bases is None:
-                return True
-            names.update(bare_type_name(base.removeprefix(_EXTERNAL_PREFIX)) for base in bases)
-        return owner in names
-
-    def _cpp_scope_names(self, class_id: str) -> Iterator[str]:
-        """The bare names of *class_id* and every class it nests in."""
-        scope = class_id
-        while "::" in scope:
-            yield bare_type_name(scope)
-            scope = outer_scope(scope)
 
     def _cpp_free_rival(
         self, file_path: str, call: CallSite, caller_id: str
@@ -1072,15 +887,8 @@ class LanguageStrategiesMixin:
         """The one free function of the call's name the caller's file or its includes declare.
 
         Asked when the flat tiers answered a call with a member it cannot
-        reach, since that member may have hidden a free one there. A qualified
-        call takes one only from a namespace its qualifier names.
-        Ceiling: an unqualified call does not check namespaces, so a free
-        function in a namespace the caller never opens still answers, as in
-        the flat tiers.
+        reach, since that member may have hidden a free one there.
         """
-        scope = call.scope_name
-        if _is_std_scope(scope or ""):
-            return None
         reachable = self._cpp_reachable_named(file_path, call)
         if len(reachable) != 1 or caller_id in reachable:
             return None
@@ -1099,8 +907,8 @@ class LanguageStrategiesMixin:
         An object macro or a function pointer answers a call as a function does,
         so each counts as a rival of a function of that name.
         """
-        name, scope = call.target_name, call.scope_name
-        key = (file_path, name, scope)
+        name = call.target_name
+        key = (file_path, name)
         known = self._cpp_reachable.get(key)
         if known is not None:
             return known
@@ -1109,7 +917,7 @@ class LanguageStrategiesMixin:
         found: dict[str, str] = {}
         for path in sorted(paths & reach):
             sym_id = self._file_top_level.get(path, {}).get(name)
-            if not sym_id or (scope and not self._cpp_in_namespace(sym_id, bare_type_name(scope))):
+            if not sym_id:
                 continue
             (settled,) = self._collapse_declarations([sym_id])
             # Read off the definition: ``struct buf`` and a prototype ``buf()`` beside it share an id.
@@ -1133,8 +941,6 @@ class LanguageStrategiesMixin:
             return None
         hit = self._cpp_free_rival(file_path, call, caller_id)
         if hit is None or not self._cpp_includes_declaration(file_path, call.target_name):
-            return None
-        if self._names_own_member(file_path, call, caller_id):
             return None
         defines = self._c_macro_definitions().get(call.target_name, ())
         if len(defines) > 1:
@@ -1186,11 +992,11 @@ class LanguageStrategiesMixin:
         return known
 
     def _names_c_library(self, file_path: str, call: CallSite) -> bool:
-        """Is C or C++ *call* written with a name the language's own library has (``free(p)``)?"""
+        """Is C *call* written with a name the language's own library has (``free(p)``)?"""
         if not _is_unqualified(call):
             return False
         language = self._language_of(file_path)
-        return language in ("c", "cpp") and call.target_name in get_builtin_calls(language)
+        return language == "c" and call.target_name in get_builtin_calls(language)
 
     def _c_library_name_call(
         self, file_path: str, call: CallSite
@@ -1206,10 +1012,6 @@ class LanguageStrategiesMixin:
             file_path, call, caller_id
         ):
             return None, None
-        if self._names_own_member(file_path, call, caller_id):
-            member, why = self._tiered_call(file_path, call)
-            own = member is not None and self._symbols_by_id[member.callee_id].parent_name
-            return (member, why) if own else (None, None)
         hit = self._resolve_cpp_included_call(file_path, call, caller_id)
         if hit is None or not self._cpp_sees_namespace_of(hit.callee_id, (file_path, call.line)):
             return None, None
@@ -1217,25 +1019,6 @@ class LanguageStrategiesMixin:
             return None, Undecided("unresolved", (hit.callee_id,))
         settled = self._settle_callee(hit, call)
         return self._at_linked_body(file_path, settled) if settled else (None, None)
-
-    def _names_own_member(self, file_path: str, call: CallSite, caller_id: str) -> bool:
-        """Does the C++ caller's class, or a base of it, declare the bare name *call* writes?
-
-        Such a member hides every function the includes bring, body or not,
-        unless the call writes ``::name(..)``.
-        """
-        caller = self._symbols_by_id.get(caller_id)  # none for a file's top-level code
-        if caller is None or not caller.parent_name or self._language_of(file_path) != "cpp":
-            return False
-        _, class_id = self._field_owner(file_path, caller_id, "cpp")
-        if class_id is None:
-            return False
-        around = (class_id, *self._ancestors_of(class_id))
-        if all(self._declares(c, call.target_name) is None for c in around):
-            return False
-        lines = self._text_of(file_path).splitlines()[call.line - 1 : call.line]
-        qualified = re.compile(rf"(?<![\w>])::\s*{re.escape(call.target_name)}\s*\(")
-        return not any(qualified.search(line) for line in lines)
 
     def _c_conditional_macro(self, sym_id: str) -> bool:
         """Is *sym_id* a macro whose ``#define`` stands in an ``#if`` arm?"""
@@ -1327,83 +1110,6 @@ class LanguageStrategiesMixin:
             and not body.is_declaration
             and body.language in C_LINKAGE_LANGUAGES
         }
-
-    def _cpp_namespace_function(
-        self, file_path: str, call: CallSite, caller_id: str, hit: ResolvedCall | None
-    ) -> ResolvedCall | None:
-        """The function namespace-qualified *call* means: *hit* unless that namespace holds another.
-
-        ``detail::compare(..)`` inside a member ``compare`` reads to the flat
-        tiers as recursion, and inside a free ``vformat_to`` as that function.
-        A hit the namespace's blocks do not hold stays when they hold no single
-        rival, since a block a macro opens is no symbol.
-        """
-        if hit is not None and self._cpp_in_namespace(
-            hit.callee_id, bare_type_name(call.scope_name or "")
-        ):
-            return hit
-        return self._cpp_free_rival(file_path, call, caller_id) or hit
-
-    def _cpp_names_repo_namespace(self, file_path: str, call: CallSite) -> bool:
-        """Does C++ *call*'s qualifier name a repository namespace and no type?"""
-        scope = call.scope_name
-        if not scope or self._language_of(file_path) != "cpp" or self._cpp_names_type(scope):
-            return False
-        return bool(self._cpp_namespaces_named(bare_type_name(scope)))
-
-    def _cpp_qualifier_misses_member(self, scope: str, callee: Symbol | None) -> bool:
-        """Is *callee* a member or in-class friend a qualifier naming no type cannot reach?"""
-        return (
-            _is_member_function(callee)
-            and bool(self._declared_types_named(bare_type_name(callee.parent_name or "")))
-            and not self._cpp_names_type(scope)
-        )
-
-    def _cpp_names_type(self, scope: str) -> bool:
-        """Does qualifier *scope* name a repository class, struct, enum or type alias?"""
-        name = bare_type_name(scope)
-        return bool(self._declared_types_named(name)) or any(
-            self._symbols_by_id[sym_id].kind == "type_alias"
-            for sym_id in self._global_symbols.get(name, ())
-        )
-
-    def _cpp_namespaces_named(self, name: str) -> dict[str, tuple[tuple[int, int], ...]]:
-        """``{file: ((start, end), ..)}`` of the C++ namespace blocks the repository opens as *name*.
-
-        Read from the parsed symbols: the blocks one file reopens share an id.
-        Ceiling: a block is matched by its own name, so ``a::detail`` and
-        ``b::detail`` are one namespace here.
-        """
-        blocks = self._cpp_namespace_blocks.get(name)
-        if blocks is None:
-            paths = {
-                self._symbol_paths_by_id[sym_id] for sym_id in self._global_symbols.get(name, ())
-            }
-            blocks = {}
-            for path in paths:
-                spans = tuple(
-                    (symbol.start_line, symbol.end_line)
-                    for symbol in getattr(self._parsed_files.get(path), "symbols", ())
-                    if symbol.name == name and symbol.kind == "module" and symbol.language == "cpp"
-                )
-                if spans:
-                    blocks[path] = spans
-            self._cpp_namespace_blocks[name] = blocks
-        return blocks
-
-    def _cpp_in_namespace(self, sym_id: str, namespace: str) -> bool:
-        """Is function *sym_id* declared in namespace *namespace*, in a block or as ``namespace::f``?
-
-        Ceiling: a block a macro opens (``BEGIN_NAMESPACE``) is no symbol.
-        """
-        symbol = self._symbols_by_id.get(sym_id)
-        if symbol is None:
-            return False
-        if symbol.parent_name and bare_type_name(symbol.parent_name) == namespace:
-            return True
-        path = self._symbol_paths_by_id.get(sym_id, "")
-        spans = self._cpp_namespaces_named(namespace).get(path, ())
-        return any(start <= symbol.start_line <= end for start, end in spans)
 
     def _is_cpp_member_function(self, symbol: Symbol | None) -> bool:
         """Is *symbol* a member function a bare call from outside its class cannot reach?

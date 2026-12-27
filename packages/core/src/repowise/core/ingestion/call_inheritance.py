@@ -241,8 +241,6 @@ class InheritanceMixin:
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""
         parents = self._heritage_parents.get(type_id, set())
-        if getattr(self._symbols_by_id.get(type_id), "language", None) == "cpp":
-            return self._cpp_followed_parents(type_id, parents)
         return sorted(parents)
 
     def _ancestors_of(self, class_id: str) -> tuple[str, ...]:

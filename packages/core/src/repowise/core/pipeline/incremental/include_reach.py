@@ -19,16 +19,14 @@ are right. Another file's sites read its includes in these ways:
   declaration from any file that includes the header lands on that
   definition. A file entering or leaving the includes that declares a
   ``(parent, name)`` this file defines is refused.
-- A class's bases bind through its file's includes and are filtered by its
-  reach (``_cpp_followed_parents``); an inherited-member call in any file
-  walks them. Refused when this file's ``extends``/``implements`` edges
+- A class's bases bind through its file's includes; an inherited-member call in
+  any file walks them. Refused when this file's ``extends``/``implements`` edges
   changed or one of them lands in a file entering or leaving the reach.
 - A site elsewhere that resolved to a symbol of this file can read this
-  file's context for what comes next: the return type of a definition, for
-  ``auto x = f()`` and chained calls (``_written_returned_class``), read
-  with this file's includes and its class scope. The type is read before
-  overload selection settles the edge, so a site whose edge went to another
-  symbol of the same ``(parent, name)`` counts too. Those sites' files are
+  file's context for what comes next: the type a function returns is looked up
+  with this file's includes. The type is read before the overload is chosen,
+  so a site whose edge went to another symbol of the same
+  ``(parent, name)`` counts too. Those sites' files are
   named in :attr:`ReachVerdict.widen`, and the caller patches again with
   them in scope, so they are re-resolved against the new includes.
 
