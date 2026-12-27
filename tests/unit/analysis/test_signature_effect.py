@@ -13,7 +13,6 @@ from repowise.core.analysis.signature_effect import (
     EFFECT_COMPATIBLE,
     EFFECT_NONE,
     EFFECT_UNKNOWN,
-    _close_paren,
     bound_names,
     classify_signature_change,
     parameter_names,
@@ -481,29 +480,29 @@ def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, ef
 @pytest.mark.parametrize(
     ("before", "after", "lang"),
     [
-        ("f(onPen: (c:Pen)=>void): void", "f(onPen: (c: Pen) => void): void", "typescript"),
-        ("f(xs: [number,string][])", "f(xs: [number, string][])", "typescript"),
-        ("f(xs: A): Map<string,number>", "f(xs: A): Map<string, number>", "typescript"),
-        ("f(xs: {[k:string]:A|B})", "f(xs: { [k: string]: A | B })", "typescript"),
-        ("f(xs: Array<A>=[])", "f(xs: Array<A> = [])", "typescript"),
-        ("func f(m M, g func(a,b int)) error", "func f(m M, g func(a, b int)) error", "go"),
-        ("func f(c chan <- int)", "func f(c chan<- int)", "go"),
-        ("func (r * T) f(a []*A)", "func (r *T) f(a [] *A)", "go"),
-        ("fn f(& self, x: Box<dyn A+'a>)", "fn f(&self, x: Box<dyn A + 'a>)", "rust"),
-        ("f(vector<vector<int> > a, char * * b)", "f(vector<vector<int>> a, char** b)", "cpp"),
-        ("f(Map<A,List<B>> a) -> int", "f(Map<A, List<B>> a) -> int", "java"),
-        ("F(Dictionary<A,int ?> a)", "F(Dictionary<A, int?> a)", "csharp"),
-        ("fun f(a: (Int)->Unit)", "fun f(a: (Int) -> Unit)", "kotlin"),
-        ("f({required int a,int b=1})", "f({ required int a, int b = 1 })", "dart"),
-        ("def f(a:dict[str,int]=1)->int", "def f(a: dict[str, int] = 1) -> int", "python"),
+        ("f(onPen: (c:Pen)=>void): void", "f(onPen: (c: Pen) => void%): void", "typescript"),
+        ("f(xs: [number,string][])", "f(xs: [number, string][]%)", "typescript"),
+        ("f(xs: A): Map<string,number>", "f(xs: A%): Map<string, number>", "typescript"),
+        ("f(xs: {[k:string]:A|B})", "f(xs: { [k: string]: A | B }%)", "typescript"),
+        ("f(xs: Array<A>=[])", "f(xs: Array<A> = []%)", "typescript"),
+        ("func f(m M, g func(a,b int)) error", "func f(m M, g func(a, b int)%) error", "go"),
+        ("func f(c chan <- int)", "func f(c chan<- int%)", "go"),
+        ("func (r * T) f(a []*A)", "func (r *T) f(a [] *A%)", "go"),
+        ("fn f(& self, x: Box<dyn A+'a>)", "fn f(&self, x: Box<dyn A + 'a>%)", "rust"),
+        ("fn f((a,b): (A,B))", "fn f((a, b): (A, B)%)", "rust"),
+        ("f(vector<vector<int> > a, char * * b)", "f(vector<vector<int>> a, char** b%)", "cpp"),
+        ("f(Map<A,List<B>> a) -> int", "f(Map<A, List<B>> a%) -> int", "java"),
+        ("F(Dictionary<A,int ?> a)", "F(Dictionary<A, int?> a%)", "csharp"),
+        ("F(string ? a)", "F(string? a%)", "csharp"),
+        ("fun f(a: (Int)->Unit)", "fun f(a: (Int) -> Unit%)", "kotlin"),
+        ("f({required int a,int b=1})", "f({ required int a, int b = 1 }%)", "dart"),
+        ("def f(a:dict[str,int]=1)->int", "def f(a: dict[str, int] = 1%) -> int", "python"),
     ],
 )
 def test_spacing_around_punctuation_is_no_change(before, after, lang):
-    assert _effect(before, after, lang).effect == EFFECT_NONE
-    # A trailing comma as well, so each parameter is compared on its own.
-    opened = after.index("(", after.index(")") if after.startswith("func (") else 0)
-    close = _close_paren(after, opened, lang)
-    assert _effect(before, f"{after[:close]},{after[close:]}", lang).effect == EFFECT_NONE
+    assert _effect(before, after.replace("%", ""), lang).effect == EFFECT_NONE
+    # With a trailing comma at the ``%``, each parameter is compared on its own.
+    assert _effect(before, after.replace("%", ","), lang).effect == EFFECT_NONE
 
 
 @pytest.mark.parametrize(
@@ -527,8 +526,15 @@ def test_strings_words_and_real_types_still_count(before, after, lang):
     assert _effect(before, after, lang).effect == EFFECT_BREAKING
 
 
-def test_a_space_that_moves_an_increment_is_another_default():
-    effect = _effect("f(int a = x + ++y)", "f(int a = x++ + y)", "cpp")
+def test_an_unclosed_quote_before_many_escapes_stays_fast():
+    # Exponential matching would run into the suite's timeout here.
+    default = '/["' + r"\w" * 60 + "]/"
+    assert _effect(f"f(a = {default})", f"f(a={default})", "typescript").effect == EFFECT_NONE
+
+
+@pytest.mark.parametrize(("old", "new"), [("x + ++y", "x++ + y"), ("x & &y", "x && y")])
+def test_a_space_that_makes_another_operator_is_another_default(old, new):
+    effect = _effect(f"f(int a = {old})", f"f(int a = {new})", "cpp")
     assert effect.reason == "changed the default of `a`"
 
 

@@ -178,7 +178,7 @@ _JVM_ANNOTATION = re.compile(r"@(?!interface\b)[\w.:]+(?:\((?:[^()]|\([^()]*\))*
 #: A C# attribute (``[NotNull]``, ``[Range(0, 1)]``), which opens a signature or a parameter.
 _CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*\))?\]\s*)+")
 #: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
-_CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+)\?(?=[\s,>)\[\]]|$)")
+_CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+) ?\?(?=[\s,>)\[\]]|$)")
 _CS_VALUE_TYPES = frozenset(
     [
         "bool",
@@ -225,12 +225,13 @@ _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
 
 
 #: A space no token needs: one beside punctuation. Two words keep theirs
-#: (``unsigned int``), and so do two signs (``a + ++b`` is not ``a++ + b``).
-_LOOSE_SPACE = r"(?!(?<=\+) \+|(?<=-) -)(?:(?<![\w$]) | (?![\w$]))"
+#: (``unsigned int``), and so do two signs that would join into another
+#: operator (``a + ++b`` is not ``a++ + b``, ``a & &b`` is not ``a && b``).
+_LOOSE_SPACE = r"(?!(?<=\+) \+|(?<=-) -|(?<=&) &)(?:(?<![\w$]) | (?![\w$]))"
 
 
 def _sub_outside_strings(pattern: str, repl: str, text: str, lang: str | None) -> str:
-    string = rf"(?P<quote>[{_quotes(lang)}])(?:\\.|(?!(?P=quote)).)*(?P=quote)"
+    string = rf"(?P<quote>[{_quotes(lang)}])(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)"
     return re.sub(
         f"{string}|{pattern}", lambda m: m[0] if m["quote"] else repl, text, flags=re.DOTALL
     )
@@ -605,7 +606,7 @@ def _parse_colon(text: str, position: int, lang: str | None) -> _Param:
         param.name = f"<destructured:{position}>"
     else:
         param.optional = text.endswith("?")
-        param.name = text.rstrip("?").strip() or f"<anonymous:{position}>"
+        param.name = _tight(text.rstrip("?").strip(), lang) or f"<anonymous:{position}>"
     return param
 
 
