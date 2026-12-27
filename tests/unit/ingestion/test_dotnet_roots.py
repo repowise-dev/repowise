@@ -21,7 +21,9 @@ ISEXTERNALINIT_BLOCK = (
 
 def _roots(tmp_path: Path, files: dict[str, str]) -> set[str]:
     for name, text in files.items():
-        (tmp_path / name).write_text(text)
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
     parsed = _build_parsed_files(tmp_path)
     graph = nx.DiGraph()
     graph.add_nodes_from(parsed)
@@ -539,3 +541,78 @@ def test_a_class_the_unity_editor_or_player_runs_is_a_root(tmp_path: Path, text:
 )
 def test_a_unity_class_nothing_starts_is_not_a_root(tmp_path: Path, text: str) -> None:
     assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+_CSPROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n'
+_PATCH_ALL = 'using HarmonyLib;\nnamespace Mod;\npublic class Entry { void Init() => new Harmony("id").PatchAll(); }\n'
+_UNUSED_FORMATTER = "namespace Mod;\npublic class UnusedFormatter { }\n"
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        'HarmonyPatch(typeof(object), "ToString")',
+        'HarmonyLib.HarmonyPatch(typeof(object), "ToString")',
+        'HarmonyPatchAttribute(typeof(object), "ToString")',
+        'HarmonyLib.HarmonyPatchAttribute(typeof(object), "ToString")',
+    ],
+    ids=["bare", "qualified", "attribute-suffix", "qualified-attribute-suffix"],
+)
+def test_harmony_patch_in_project_with_patch_all_is_a_root(
+    tmp_path: Path, attribute: str
+) -> None:
+    files = {
+        "Mod.csproj": _CSPROJ,
+        "Entry.cs": _PATCH_ALL,
+        "Patch.cs": f"namespace Mod;\n[{attribute}]\npublic class MyPatch {{ static void Prefix() {{ }} }}\n",
+        "UnusedFormatter.cs": _UNUSED_FORMATTER,
+    }
+    roots = _roots(tmp_path, files)
+    assert "Patch.cs" in roots
+    assert "UnusedFormatter.cs" not in roots
+
+
+def test_harmony_patch_in_project_without_patch_all_is_not_a_root(tmp_path: Path) -> None:
+    files = {
+        "ModA/ModA.csproj": _CSPROJ,
+        "ModA/Entry.cs": _PATCH_ALL,
+        "ModA/Patch.cs": 'namespace ModA;\n[HarmonyPatch(typeof(object))]\npublic class ActivePatch { }\n',
+        "ModA/UnusedFormatter.cs": _UNUSED_FORMATTER,
+        "ModB/ModB.csproj": _CSPROJ,
+        "ModB/Patch.cs": 'namespace ModB;\n[HarmonyPatch(typeof(object))]\npublic class InactivePatch { }\n',
+    }
+    roots = _roots(tmp_path, files)
+    assert "ModA/Patch.cs" in roots
+    assert "ModA/UnusedFormatter.cs" not in roots
+    assert "ModB/Patch.cs" not in roots
+
+
+def test_harmony_patch_next_to_an_unused_class_keeps_the_file_judged(tmp_path: Path) -> None:
+    files = {
+        "Mod.csproj": _CSPROJ,
+        "Entry.cs": _PATCH_ALL,
+        "Mixed.cs": (
+            "namespace Mod;\n"
+            "[HarmonyPatch(typeof(object))]\npublic class MyPatch { }\n"
+            "public class DeadSibling { }\n"
+        ),
+    }
+    assert "Mixed.cs" not in _roots(tmp_path, files)
+
+
+def test_harmony_patch_from_another_namespace_is_not_a_root(tmp_path: Path) -> None:
+    files = {
+        "Mod.csproj": _CSPROJ,
+        "Entry.cs": _PATCH_ALL,
+        "Patch.cs": "namespace Mod;\n[OtherLib.HarmonyPatch]\npublic class NotHarmony { }\n",
+    }
+    assert "Patch.cs" not in _roots(tmp_path, files)
+
+
+def test_commented_out_patch_all_does_not_root_harmony_patch(tmp_path: Path) -> None:
+    files = {
+        "Mod.csproj": _CSPROJ,
+        "Entry.cs": 'namespace Mod;\npublic class Entry { void Init() { /* new Harmony("id").PatchAll(); */ } }\n',
+        "Patch.cs": "namespace Mod;\n[HarmonyPatch(typeof(object))]\npublic class MyPatch { }\n",
+    }
+    assert "Patch.cs" not in _roots(tmp_path, files)
