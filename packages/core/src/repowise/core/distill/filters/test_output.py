@@ -45,6 +45,8 @@ _GO_RUN_PARSE_RE = re.compile(r"^===\s+(?P<verb>RUN|PAUSE|CONT|NAME)(?:\s+(?P<na
 _GO_STATUS_PARSE_RE = re.compile(r"^\s*--- (?:FAIL|PASS|SKIP):\s+(?P<name>\S+)")
 _GO_PASS_RE = re.compile(r"^\s*--- PASS:|^PASS$|^ok\s+\S+")
 _GO_FAIL_RE = re.compile(r"^\s*--- FAIL:|^FAIL\b")
+# "# ex.com/a [ex.com/a.test]": a package that does not build, its errors follow.
+_GO_PACKAGE_RE = re.compile(r"^# \S+(?: \[\S+\])?$")
 _GO_MAX_BUFFERED_TEST_LINES = 20
 
 # cargo test ----------------------------------------------------------------
@@ -354,7 +356,7 @@ class _GoDistiller:
             return
         elif self.current_test is not None:
             self.buffers[self.current_test].append(line)
-        elif line.startswith("# "):  # a package that does not build: its errors follow
+        elif _GO_PACKAGE_RE.match(line):
             self.in_fail_block = True
             self.out.append(line)
         elif self.in_fail_block or is_error_line(line):

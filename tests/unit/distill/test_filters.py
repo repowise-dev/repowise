@@ -128,6 +128,12 @@ def test_go_build_errors_survive_beside_passing_packages() -> None:
     assert distilled == raw
 
 
+def test_go_heading_printed_by_a_program_opens_no_failure_block() -> None:
+    raw = "\n".join(["# Seeding the database", "row 1", "row 2", "PASS", "ok  \tex.com/a\t0.4s"])
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled == "PASS\nok  \tex.com/a\t0.4s"
+
+
 def test_go_verbose_failure_messages_survive(load_fixture) -> None:
     _raw, distilled = _distill(
         load_fixture, "go_test_verbose_fail.txt", "test_output", "go test -v ./..."
