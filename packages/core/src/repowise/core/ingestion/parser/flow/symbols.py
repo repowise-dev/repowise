@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from functools import cached_property
 from typing import Any
@@ -39,6 +40,12 @@ class SymbolIds:
         """The innermost symbol whose lines *line* is one of."""
         held = self._innermost
         return held[line] if line < len(held) else None
+
+    @cached_property
+    def shared(self) -> frozenset[int]:
+        """The lines on which several symbols start, for which :meth:`around` can only guess."""
+        lines = Counter(s.start_line for s in self._symbols)
+        return frozenset(line for line, count in lines.items() if count > 1)
 
     def keeps(self, node: Any) -> bool:
         """Whether *node* lies outside every declaration the parser left out."""

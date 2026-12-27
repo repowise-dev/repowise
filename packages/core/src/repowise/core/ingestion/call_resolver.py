@@ -1130,12 +1130,15 @@ class CallResolver(
         """An engine's hit, led from a free function's declaration to its body.
 
         The body may be in another language (Rust's ``extern "C"``). A method's
-        declaration is a trait's or an interface's own and stays the callee.
+        declaration is a trait's or an interface's own and stays the callee, and so
+        does one that only a test writes a body for where the caller ships.
         """
         callee = self._symbols_by_id.get(resolved.callee_id)
         if callee is None or not callee.is_declaration or callee.parent_name is not None:
             return resolved
-        return self._redirect_to_definition(resolved)
+        led = self._redirect_to_definition(resolved)
+        caller, body = (self._symbol_paths_by_id.get(i, "") for i in (resolved.caller_id, led.callee_id)) if led else ("", "")
+        return resolved if self._ships_into_unshipped_file(caller, body) else led
 
     def _published(self, file_path: str, name: str, *, top_level: bool = False) -> str | None:
         """The symbol *file_path* publishes under *name*, or None.
