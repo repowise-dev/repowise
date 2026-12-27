@@ -94,3 +94,42 @@ def test_cli_and_community_detection_do_not_import_graspologic() -> None:
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True, env=env
     )
     assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+def test_graph_extra_and_local_embed_have_no_python_313_marker() -> None:
+    import tomllib
+
+    pyproject_path = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    extras = data["project"]["optional-dependencies"]
+    assert extras["graph-extra"] == ["graspologic-native>=1.2.5,<2"]
+    assert extras["local-embed"] == ["fastembed>=0.7,<1"]
+
+
+def test_leiden_partition_calls_native_and_decodes_node_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    captured: dict[str, object] = {}
+
+    def fake_leiden(*, edges: list[tuple[str, str, float]], seed: int) -> tuple[float, dict[str, int]]:
+        captured["edges"] = edges
+        captured["seed"] = seed
+        return 0.75, {"1": 0, "(2, 3)": 1}
+
+    monkeypatch.setitem(sys.modules, "graspologic_native", SimpleNamespace(leiden=fake_leiden))
+
+    graph = nx.Graph()
+    graph.add_edge(1, (2, 3), weight=2.5)
+    result = leiden_partition(graph, seed=42)
+
+    assert captured["seed"] == 42
+    assert sorted(captured["edges"]) == [("1", "(2, 3)", 2.5)]
+    assert result == {1: 0, (2, 3): 1}
+
+
+def test_fastembed_missing_package_uses_local_embed_extra_on_all_pythons() -> None:
+    from repowise.core.providers.embedding.registry import _MISSING_PACKAGE
+
+    assert _MISSING_PACKAGE["fastembed"] == "repowise[local-embed]"
