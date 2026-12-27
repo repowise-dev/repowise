@@ -382,7 +382,7 @@ def _distill_cargo(lines: list[str]) -> str:
     ok_count = 0
     in_failures = False
     for line in lines:
-        if _CARGO_OK_RE.match(line):
+        if not in_failures and _CARGO_OK_RE.match(line):
             ok_count += 1
         elif line.strip() == "failures:":
             in_failures = True

@@ -309,6 +309,25 @@ def test_cargo_counts_doctests_and_should_panic_tests() -> None:
     assert "should panic" not in distilled
 
 
+def test_cargo_output_of_a_failed_test_is_not_counted_as_passing() -> None:
+    raw = "\n".join(
+        [
+            "running 2 tests",
+            "test adds ... ok",
+            "test probes ... FAILED",
+            "",
+            "failures:",
+            "",
+            "---- probes stdout ----",
+            "test connection to db ... ok",
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="cargo test")
+    assert distilled.splitlines()[0] == "(1 passing tests omitted)"
+    assert "test connection to db ... ok" in distilled
+
+
 def test_cargo_failures_section_survives(load_fixture) -> None:
     _raw, distilled = _distill(load_fixture, "cargo_test_fail.txt", "test_output", "cargo test")
     assert "store::tests::test_ttl_prune" in distilled
