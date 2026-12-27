@@ -119,7 +119,7 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
 
     import networkx as nx
 
-    from repowise.core.analysis.health import complexity
+    from repowise.core.analysis.health import complexity, version
     from repowise.core.analysis.health import engine as engine_mod
     from repowise.core.ingestion import ASTParser, FileTraverser
 
@@ -150,7 +150,7 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
 
     first = run()
     if bump:
-        monkeypatch.setattr(engine_mod, "HEALTH_ANALYZER_VERSION", engine_mod.HEALTH_ANALYZER_VERSION + 1)
+        monkeypatch.setattr(version, "HEALTH_ANALYZER_VERSION", version.HEALTH_ANALYZER_VERSION + 1)
     second = run()
     assert len(calls) == 1
     assert [m.score for m in first.metrics] == [m.score for m in second.metrics]

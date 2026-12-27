@@ -17,7 +17,6 @@ from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
 
-from .extractors.data.typeorm import _default_table
 from .prisma_queries import SUFFIXES, _arg_values, _File, _text_site
 from .unread_files import UnreadFiles
 
@@ -210,6 +209,9 @@ def _entity(cls: Any, args: list[Any]) -> _Entity | None:
     named = _entity_names(args)
     if cls_name is None or named is None:
         return None
+    # Loads every table dialect, which a repo without an entity never needs.
+    from .extractors.data.typeorm import _default_table
+
     table, schema = named
     entity = _Entity(
         (table or _default_table(cls_name.text.decode())).lower(),

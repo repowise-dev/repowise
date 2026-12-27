@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ....ingestion.git_indexer.function_blame import BlameIndex
 from ....test_paths import is_test_related_path
-from ...graph_view import HasEdge
 from ..complexity import ClassComplexity, ErrorHandlingHit, FunctionComplexity, PerfHit
 from ..duplication import ClonePair
 from ..models import Severity
 
 if TYPE_CHECKING:
+    from ...graph_view import HasEdge
     from .function_hotspot import HotspotCandidate
 
 
