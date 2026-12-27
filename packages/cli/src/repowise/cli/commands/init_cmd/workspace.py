@@ -1024,7 +1024,8 @@ def _workspace_init(
     # Read before a missing model also ends up as index-only below.
     asked_for_code = answers.index_only and run_mode != "fast"
     approve_spend = yes if approve_spend is None else approve_spend
-    if asked_for_code and not (force or approve_spend or _confirm_wiki_overwrites(selected)):
+    unasked = dry_run or force or approve_spend
+    if asked_for_code and not unasked and not _confirm_wiki_overwrites(selected):
         return
     models = _resolve_workspace_models(
         answers,

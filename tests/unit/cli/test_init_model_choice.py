@@ -320,6 +320,22 @@ def test_a_workspace_asks_before_code_replaces_written_pages(
     assert not (written.parent / ".repowise-workspace.yaml").exists()
 
 
+@pytest.mark.parametrize("workspace", [False, True])
+def test_a_dry_run_without_a_model_is_not_refused(
+    written: Path, sibling: Path, workspace: bool
+) -> None:
+    pages, before = _pages(written), load_state(written)
+
+    if workspace:
+        result = _init_workspace(written.parent, "--no-prose", "--dry-run")
+    else:
+        result = _init(written, "--no-prose", "--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert _pages(written) == pages
+    assert load_state(written) == before
+
+
 def test_a_workspace_keeps_the_pages_of_a_repo_that_is_not_the_primary(
     written: Path, sibling: Path
 ) -> None:

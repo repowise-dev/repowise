@@ -195,8 +195,8 @@ def _announce_kept_documentation(run: InitRun) -> None:
 def _confirm_wiki_overwrite(run: InitRun) -> bool:
     """Read the prior state; False when the user keeps a model-written wiki.
 
-    ``--yes`` and ``--force`` both mean "do not ask me"; ``--progress json``
-    alone does not, since it only turns the prompts off.
+    ``--yes`` and ``--force`` both mean "do not ask me", and ``--dry-run`` replaces
+    nothing; ``--progress json`` alone does not, since it only turns the prompts off.
     """
     prior_state = load_state(run.repo_path)
     # Whether this repo has ever been indexed, captured before the run writes
@@ -209,7 +209,8 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
         run.go_on_without_model()
         _announce_kept_documentation(run)
         return True
-    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.approve_spend:
+    unasked = opts.dry_run or opts.force or opts.approve_spend
+    if unasked or not opts.index_only or run.prior_docs_mode != "llm":
         return True
     return confirm_written_docs_replaced(
         "This repo already has documentation written by a model."

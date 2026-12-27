@@ -102,6 +102,7 @@ def _run(tmp_path: Path, **opts) -> SimpleNamespace:
         "run_mode": "standard",
         "index_only": True,
         "force": False,
+        "dry_run": False,
         "yes": False,
         "approve_spend": False,
         "progress": "rich",
