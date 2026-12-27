@@ -148,6 +148,8 @@ class ProfileFrame:
     column: int | None = None
     start_line: int | None = None
     calls: int | None = None
+    #: StackProf records the definition line and distinguishes Foo#bar from Foo.bar.
+    ruby_definition: bool = False
 
 
 @dataclass(frozen=True)
@@ -691,7 +693,36 @@ def _resolve(
     outcome = _by_language(frame, rel, symbols, lines, executing)
     if isinstance(outcome, str):
         return outcome
+    if frame.ruby_definition and isinstance(outcome, tuple):
+        symbol, folded = outcome
+        if symbol is None or folded or not _ruby_definition_matches(frame, symbol, lines()):
+            return "second_signal_mismatch"
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _ruby_definition_matches(
+    frame: ProfileFrame, symbol: IndexedSymbol, lines: list[str] | None
+) -> bool:
+    """Check the Ruby join against StackProf's stronger definition-site signal.
+
+    A span alone accepts a body line, and the index spells both kinds of
+    method with a dot. Only accept declarations whose receiver we can verify.
+    """
+    from repowise.core.ingestion.symbol_identity import local_symbol_id
+
+    if frame.line != symbol.start_line or not lines or not 1 <= frame.line <= len(lines):
+        return False
+    owner, _, name = local_symbol_id(symbol.symbol_id).rpartition("::")
+    if not owner or name != symbol.name:
+        return False
+    if frame.function == f"{owner}#{name}":
+        declaration = name
+    elif frame.function == f"{owner}.{name}":
+        declaration = "self." + name
+    else:
+        return False
+    pattern = r"\s*def\s+" + re.escape(declaration) + r"(?=[\s(;#]|$)"
+    return re.match(pattern, lines[frame.line - 1]) is not None
 
 
 def _by_language(

@@ -127,6 +127,9 @@ def _stackprof(**changes) -> ProfileRun:
 def test_stackprof_sniffs_the_header_before_the_frame_table() -> None:
     large = {**_STACKPROF, "frames": {"10": {"name": "x" * 8000}}}
     head = b"\xef\xbb\xbf \n" + _bytes(large)[:4096]
+    reordered = dict(reversed(_STACKPROF.items()))
+    assert detect_profile_format(_bytes(reordered)) == "stackprof"
+    assert detect_profile_format(json.dumps(_STACKPROF, indent=2).encode()) == "stackprof"
     assert b'"raw"' not in head
     assert detect_profile_format(head) == "stackprof"
     for other in (PYSPY, PYINSTRUMENT, {"nodes": [], "samples": []}, {"format": "repowise-evidence-v1"},
@@ -149,7 +152,8 @@ def test_stackprof_leaves_other_json_reports_to_their_readers(filename, expected
 
 @pytest.mark.parametrize("mode", ["cpu", "wall"])
 def test_stackprof_keeps_root_first_runs_and_counts(mode) -> None:
-    run = _stackprof(mode=mode)
+    # StackProf counts even empty stacks in the header, but only writes nonempty runs.
+    run = _stackprof(mode=mode, samples=6)
     assert (run.tool_name, run.tool_version) == ("stackprof", None)
     assert (run.value_kind, run.unit) == (mode, "us")
     assert [(f.function, f.line, f.language) for f in run.frames] == [
@@ -164,13 +168,13 @@ def test_stackprof_merges_runs_without_collapsing_recursion() -> None:
     assert run.stacks == (Stack((0, 0), 1000, 4), Stack((1,), 250, 1))
 
 
-@pytest.mark.parametrize("bad", [
-    [2, 10, 999, 100], [1, "10", 2], [1, True, 2], [1, 10, False],
-    [1, 10, 0], [1, 10, -1], [1, 10, 1.5],
+@pytest.mark.parametrize(("bad", "skipped"), [
+    ([2, 10, 999, 100], 100), ([1, "10", 2], 2), ([1, True, 2], 2),
+    ([1, 10, False], 1), ([1, 10, 0], 1), ([1, 10, -1], 1), ([1, 10, 1.5], 1),
 ])
-def test_stackprof_skips_a_whole_bad_run_without_charging_its_caller(bad) -> None:
+def test_stackprof_skips_a_whole_bad_run_without_charging_its_caller(bad, skipped) -> None:
     run = _stackprof(raw=[*bad, 1, 10, 2])
-    assert run.skipped == {"bad_sample": 1}
+    assert run.skipped == {"bad_sample": skipped}
     assert run.stacks == (Stack((0,), 2000, 2),)
 
 
@@ -218,6 +222,46 @@ def test_stackprof_preserves_missing_locations_and_large_ids() -> None:
     assert run.stacks == (Stack((0,), 2000, 2),)
 
 
+def test_stackprof_refuses_ambiguous_frame_ids() -> None:
+    data = _bytes(_STACKPROF).replace(b'"20":', b'"10":')
+    with pytest.raises(EvidenceFormatError):
+        profile_formats.get("stackprof").read(data)
+
+
+def test_stackprof_never_dispatches_a_frame_to_a_non_ruby_resolver() -> None:
+    run = _stackprof(frames={"10": {"name": "build", "file": "/app/src/app.py", "line": 1}},
+                     raw=[1, 10, 1])
+    assert run.frames[0].language == "unknown"
+
+
+def test_stackprof_requires_exact_definitions_and_counts_recursion_once() -> None:
+    if not (_STACKPROF_DIR.parent / "rbspy" / "cart.rb").exists():
+        pytest.skip("Requires the Ruby frame join from #6384")
+    rel = "lib/cart.rb"
+    add = replace(_sym(rel, "lib.cart.Cart.add", 2, 4), symbol_id=f"{rel}::Cart::add")
+    empty = replace(_sym(rel, "lib.cart.Cart.empty", 5, 7), symbol_id=f"{rel}::Cart::empty")
+    lines = ["class Cart", "  def add(x)", "    x", "  end", "  def self.empty", "    new",
+             "  end", "end"]
+    frames = {
+        str(i): {"name": name, "line": line, "file": f"/app/{rel}"}
+        for i, (name, line) in enumerate([
+            ("Cart#add", 2), ("Cart.add", 2), ("Cart#empty", 5), ("Cart#add", 3),
+            ("Other#add", 2), ("add", 2),
+        ])
+    }
+    # The unresolved leaf must keep its caller's inclusive time but no self time.
+    run = _stackprof(frames=frames, raw=[2, 0, 0, 3, 2, 0, 1, 2, 1, 2, 1, 1, 3, 1,
+                                        1, 4, 1, 1, 5, 1])
+    symbols = {rel: [add, empty]}
+    conv = convert_profile(run, root="/app", symbols_by_file=symbols, read_lines=lambda _: lines)
+    assert conv.document["skipped"] == {"second_signal_mismatch": 5}
+    (entry,) = conv.document["symbols"]
+    assert entry["function"] == add.qualified_name
+    assert (entry["self_samples"], entry["total_samples"]) == (3, 5)
+    assert (entry["self"], entry["total"]) == (3000, 5000)
+    assert not convert_profile(run, root="/app", symbols_by_file=symbols).document["symbols"]
+
+
 # Capture command and original root in tests/fixtures/evidence/stackprof/README.md.
 @pytest.mark.parametrize(("mode", "samples", "add", "total"), [("cpu", 42, 22, 9), ("wall", 82, 12, 44)])
 def test_stackprof_real_cart_stacks(mode, samples, add, total) -> None:
@@ -234,6 +278,8 @@ def test_stackprof_real_cart_stacks(mode, samples, add, total) -> None:
             counts[run.frames[i].function] += stack.samples
     assert counts["Cart#add"] == add
     assert counts["Cart#total"] == total
+    leaves = sum(s.samples for s in run.stacks if run.frames[s.frames[-1]].function == "Cart#total")
+    assert leaves == (1 if mode == "cpu" else 18)
 
 
 def test_speedscope_and_collapsed_are_sniffed_by_content() -> None:
