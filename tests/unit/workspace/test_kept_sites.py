@@ -181,12 +181,22 @@ export async function findPosts(where) { return prisma.post.findMany({ where });
     assert _after(texts, tmp_path) == after
 
 
-def test_a_failure_is_laid_on_the_file_a_full_read_lays_it_on(tmp_path: Path) -> None:
-    """``x.ts`` makes the reader recurse without end, once ``y.ts`` has a query to ask it for."""
+def test_a_failure_is_laid_on_the_file_a_full_read_lays_it_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader fails on ``x.ts``, once ``y.ts`` has a query to ask it for."""
+    imported_from = prisma_queries._Reader._imported_from
+
+    def failing(self, file, name, *seen):
+        if file.path == "src/x.ts":
+            raise RecursionError(name)
+        return imported_from(self, file, name, *seen)
+
+    monkeypatch.setattr(prisma_queries._Reader, "_imported_from", failing)
     query = "export const all = (prisma) => prisma.user.findMany();\n"
     texts = {
         "schema.prisma": SCHEMA,
-        "src/x.ts": "const { n } = n;\nn.list({ id: 1 });\n" + query,
+        "src/x.ts": "import * as n from './y';\nn.list({ id: 1 });\n" + query,
         "src/y.ts": "export const y = 1;\n",
     }
     _after(texts, tmp_path)
