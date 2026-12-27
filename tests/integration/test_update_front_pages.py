@@ -13,8 +13,10 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.commands.update_cmd import stale_targets
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.providers.llm.mock import MockProvider
 
 _BEFORE = {
     "README.md": "# Shop\n\nShop is a small service that lists the items of a store.\n",
@@ -103,3 +105,74 @@ def test_front_pages_stay_stale_until_they_are_rendered(
     _init(indexed, monkeypatch)
     assert _freshness(updated) == {"fresh"}
     assert _front_pages(updated) == _front_pages(indexed)
+
+
+def _file_pages(repo: Path) -> dict[str, tuple[str, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT id, content, freshness_status FROM wiki_pages"
+            " WHERE page_type = 'file_page' AND freshness_status != 'tombstone'"
+        ).fetchall()
+    return {page_id: (text, fresh) for page_id, text, fresh in rows}
+
+
+def test_a_rename_leaves_no_fresh_page_naming_the_old_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updated, indexed = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
+    updated.mkdir(parents=True)
+    _git(updated, "init", "-q")
+    _commit(updated, _BEFORE)
+    _init(updated, monkeypatch)
+    assert "api/app.py" in _file_pages(updated)["file_page:core/db.py"][0]
+
+    _git(updated, "mv", "api/app.py", "api/items.py")
+    _git(updated, "commit", "-qm", "rename")
+    _run(updated, monkeypatch, "update", "--no-workspace")
+
+    shutil.copytree(updated, indexed, ignore=shutil.ignore_patterns(".repowise"))
+    _init(indexed, monkeypatch)
+    assert _file_pages(updated) == _file_pages(indexed)
+    with closing(sqlite3.connect(updated / ".repowise" / "wiki.db")) as db:
+        naming = db.execute(
+            "SELECT id FROM wiki_pages"
+            " WHERE freshness_status = 'fresh' AND content LIKE '%api/app.py%'"
+        ).fetchall()
+    assert naming == []
+
+
+def test_pages_naming_a_gone_file_add_no_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same rename on a wiki a model wrote, with and without the rule."""
+    marked, plain = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
+    marked.mkdir(parents=True)
+    _git(marked, "init", "-q")
+    _commit(marked, _BEFORE)
+    flags = "--no-workspace --provider mock --yes --no-editor-setup --embedder mock"
+    _run(marked, monkeypatch, "init", *flags.split())
+    _git(marked, "mv", "api/app.py", "api/items.py")
+    _git(marked, "commit", "-qm", "rename")
+    shutil.copytree(marked, plain)
+
+    prompts: list[str] = []
+    generate = MockProvider.generate
+
+    async def recorded(self: MockProvider, system_prompt: str, *args: Any, **kwargs: Any) -> Any:
+        prompts.append(system_prompt)
+        return await generate(self, system_prompt, *args, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", recorded)
+
+    def update(repo: Path) -> list[str]:
+        prompts.clear()
+        _run(repo, monkeypatch, "update", "--no-workspace", "--provider", "mock")
+        return sorted(prompts)
+
+    with_rule = update(marked)
+    monkeypatch.setattr(stale_targets, "stale_pages_naming_gone_files", lambda *_: None)
+    assert with_rule == update(plain)
+
+    text, fresh = _file_pages(marked)["file_page:core/db.py"]
+    assert fresh == "fresh" and "api/items.py" in text and "api/app.py" not in text
+    assert "api/app.py" in _file_pages(plain)["file_page:core/db.py"][0]

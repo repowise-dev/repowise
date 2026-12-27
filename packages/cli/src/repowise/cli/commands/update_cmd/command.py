@@ -2096,11 +2096,16 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         stale_pages=load_stale_file_page_ages(run.repo_path),
     )
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages, stale_front_pages
+    from .stale_targets import (
+        stale_flow_pages,
+        stale_front_pages,
+        stale_pages_naming_gone_files,
+    )
 
     stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
     if not opts.dry_run:
         stale_front_pages(run, file_diffs)
+    stale_pages_naming_gone_files(run, file_diffs, opts)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
