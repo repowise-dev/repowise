@@ -1,9 +1,9 @@
 """The one path from "we could replace this tool result" to a ledgered saving.
 
-Three surfaces now replace a tool result instead of talking about it: the Read
-skeleton, the Grep flood digest, and the re-read collapse. They differ only in
-what they build. Everything around that build is identical, and was written
-twice before this module existed:
+Four surfaces replace a tool result instead of talking about it: the Read
+skeleton, the Grep flood digest, the re-read collapse and the shortened shell
+output. They differ only in
+what they build. Everything around that build is identical:
 
 1. **Can this harness honour a replacement at all**, protocol *and* installed
    build (:func:`can_replace`).
@@ -22,8 +22,7 @@ twice before this module existed:
    measuring a feature we could not have shipped.
 
 :func:`offer` is those five steps in order, with the surface supplying only
-step 3's candidate. A fourth replacing surface should be a builder function
-and nothing else.
+step 3's candidate.
 
 **One rule changed on unification, deliberately.** The Read surface used to
 record a *forgone* saving for a client that could not have honoured a
@@ -56,7 +55,16 @@ class Offer:
     call site would read as noise. ``__slots__`` because this is the hot path.
     """
 
-    __slots__ = ("category", "filter_name", "key", "new_tokens", "payload", "raw_tokens", "text")
+    __slots__ = (
+        "category",
+        "filter_name",
+        "key",
+        "new_tokens",
+        "omission_ref",
+        "payload",
+        "raw_tokens",
+        "text",
+    )
 
     def __init__(
         self,
@@ -67,6 +75,7 @@ class Offer:
         new_tokens: int,
         category: str,
         filter_name: str,
+        omission_ref: str | None = None,
     ) -> None:
         #: What was replaced, for the ledger's ``node_id`` and the savings
         #: ledger's ``command`` column: a repo-relative path, or a pattern.
@@ -82,6 +91,9 @@ class Offer:
         #: ``reread_collapsed``) and savings-ledger filter name.
         self.category = category
         self.filter_name = filter_name
+        #: The stored original, when *text* carries its marker. The event names
+        #: it so the transcript backfill does not count the marker again.
+        self.omission_ref = omission_ref
         #: Filled in by :func:`offer` once it has the live ``tool_response``.
         self.payload: dict | None = None
 
@@ -135,6 +147,17 @@ def _as_grep_output(tool_response: dict, text: str) -> dict | None:
     return {**tool_response, "content": text, "numLines": lines}
 
 
+def _as_shell_output(tool_response: dict, text: str) -> dict | None:
+    """Bash's and PowerShell's shape: ``{"stdout", "stderr", "interrupted", "isImage", …}``.
+
+    Only ``stdout`` moves, so stderr and every other field reach the agent as
+    the command left them.
+    """
+    if not isinstance(tool_response.get("stdout"), str):
+        return None
+    return {**tool_response, "stdout": text}
+
+
 #: Wire-payload builder per tool name. A tool absent from this table cannot be
 #: replaced, which is the safe default: ``updatedToolOutput`` is validated
 #: against the replaced tool's own schema, so guessing an envelope for an
@@ -142,6 +165,8 @@ def _as_grep_output(tool_response: dict, text: str) -> dict | None:
 _PAYLOAD_BUILDERS: dict[str, Callable[[dict, str], dict | None]] = {
     "Read": _as_read_output,
     "Grep": _as_grep_output,
+    "Bash": _as_shell_output,
+    "PowerShell": _as_shell_output,
 }
 
 
@@ -161,7 +186,7 @@ def offer(
     repo_path: Path,
     adapter: AgentAdapter,
     *,
-    flag: str,
+    flag: str | None,
     source: str,
     tool_name: str,
     tool_response: object,
@@ -173,8 +198,10 @@ def offer(
 
     *build* is the surface's own candidate builder. It is called at most once,
     and **only on the leg that needs it now**: a client that cannot be served
-    and a repo that has not opted in both pay nothing for finding out. *source*
-    is the savings-ledger surface tag (``hook-read`` / ``hook-search``).
+    and a repo that has not opted in both pay nothing for finding out. *flag* is
+    the surface's ``hooks.<flag>`` switch, None when the caller already read a
+    switch of its own. *source* is the savings-ledger surface tag
+    (``hook-read`` / ``hook-search`` / ``hook-shell``).
 
     ``served`` is the offer the agent will receive, with :attr:`Offer.payload`
     filled in, or None. ``on_emitted`` is the ledger write this owes, to run
@@ -202,7 +229,7 @@ def offer(
     try:
         if not can_replace(adapter):
             return None, None
-        if not hook_flag_enabled(repo_path, flag):
+        if flag is not None and not hook_flag_enabled(repo_path, flag):
             if forgone_gate is not None and not forgone_gate():
                 return None, None
             return None, _forgone_writer(
@@ -245,6 +272,7 @@ def _saving_writer(
                 hook_adapter=getattr(adapter, "name", None),
                 session_id=session_id,
                 avoided_file=served.key if source in _READ_SOURCES else None,
+                omission_ref=served.omission_ref,
             )
         except Exception:
             return

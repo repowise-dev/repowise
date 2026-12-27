@@ -225,12 +225,12 @@ def _shells() -> list[str]:
     return found
 
 
-def _shell_payload(command: str) -> dict:
+def _shell_payload(command: str, output: str = "x" * 900) -> dict:
     return {
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
-        "tool_response": {"stdout": "x" * 40_000, "stderr": ""},
+        "tool_response": {"stdout": output, "stderr": ""},
     }
 
 
@@ -279,6 +279,24 @@ def test_the_capture_hook_starts_nothing_for_a_shell_call_that_moves_no_head(
     for shell in shells:
         _run_capture_hook(shell, _shell_payload(command), tmp_path)
         assert not marker.exists(), shell
+
+
+def test_the_shell_gate_admits_every_output_long_enough_to_shorten(tmp_path: Path) -> None:
+    """One threshold, spelled in the shell and in Python; the payload only adds to it."""
+    from repowise.cli.commands.augment_cmd.shell_output import MIN_OUTPUT_CHARS
+
+    assert f"-ge {MIN_OUTPUT_CHARS} ]" in claude_config._CAPTURE_GATE
+    shells = _shells()
+    if not shells:
+        pytest.skip("no POSIX shell available to execute a hook command")
+    marker = tmp_path / "ran.json"
+    _fake_augment(tmp_path, marker)
+    payload = _shell_payload("git log -50", "x" * MIN_OUTPUT_CHARS)
+
+    for shell in shells:
+        _run_capture_hook(shell, payload, tmp_path)
+        assert json.loads(marker.read_text(encoding="utf-8")) == payload, shell
+        marker.unlink()
 
 
 @pytest.mark.parametrize("command", _HEAD_MOVING_COMMANDS)

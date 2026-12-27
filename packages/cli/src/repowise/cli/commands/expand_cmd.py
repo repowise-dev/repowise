@@ -85,6 +85,6 @@ def default_store_path_for(root: Path) -> Path:
 
 def _echo_safely(text: str) -> None:
     try:
-        click.echo(text)
+        click.echo(text, color=True)  # click drops colours from a pipe otherwise
     except UnicodeEncodeError:
         sys.stdout.buffer.write(text.encode("utf-8", errors="replace") + b"\n")

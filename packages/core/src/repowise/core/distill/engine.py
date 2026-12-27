@@ -201,11 +201,14 @@ def distill_output(
     store: OmissionStore | None = None,
     store_start: Path | None = None,
     disabled_filters: tuple[str, ...] = (),
+    record: bool = True,
 ) -> DistillResult:
     """Distill *output*, falling back to the raw text on any failure.
 
     When *store* is None one is opened at the default sidecar location for
-    *store_start* (default: cwd) and closed before returning.
+    *store_start* (default: cwd) and closed before returning. *record* off
+    leaves the savings ledger to a caller that does not know yet whether the
+    agent will receive the text.
     """
     stored_tokens = estimate_tokens(output)
     # The saving is what the agent would otherwise have *received*, which is
@@ -263,21 +266,22 @@ def distill_output(
         # Net-positive guarantee, marker included.
         if distilled_tokens >= raw_tokens - MIN_SAVED_TOKENS:
             return raw
-        store.record_saving(
-            filter_name=chosen.name,
-            source=source,
-            command=command or None,
-            raw_tokens=raw_tokens,
-            distilled_tokens=distilled_tokens,
-        )
-        _record_event(
-            store,
-            source=source,
-            filter_name=chosen.name,
-            ref=ref,
-            raw_tokens=raw_tokens,
-            distilled_tokens=distilled_tokens,
-        )
+        if record:
+            store.record_saving(
+                filter_name=chosen.name,
+                source=source,
+                command=command or None,
+                raw_tokens=raw_tokens,
+                distilled_tokens=distilled_tokens,
+            )
+            _record_event(
+                store,
+                source=source,
+                filter_name=chosen.name,
+                ref=ref,
+                raw_tokens=raw_tokens,
+                distilled_tokens=distilled_tokens,
+            )
         return DistillResult(
             text=text,
             distilled=True,

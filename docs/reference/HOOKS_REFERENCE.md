@@ -13,7 +13,7 @@ the switch for each one, and their limits. For what each hook does, see
 | Claude Code | `PostToolUse` | `Grep\|Glob\|Read\|Edit\|Write\|mcp__.*[Rr]epowise.*__.*` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
 | Claude Code | `PostToolUseFailure` | `Read\|Edit\|Write\|Grep\|Glob\|NotebookEdit` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
 | Claude Code | `PreToolUse` (command rewrite, on by default) | `Bash\|PowerShell` | `repowise-rewrite` (guarded in the plugin) | `~/.claude/settings.json`, or the plugin's `hooks.json` |
-| Claude Code | `PostToolUse` (decision capture prompt, stale-wiki notice) | `Bash\|PowerShell` | `repowise-augment`, only when the payload holds `git commit`, `git pull`, `git merge`, `git rebase` or `git cherry-pick` (guarded) | `~/.claude/settings.json`, or the plugin's `hooks.json` |
+| Claude Code | `PostToolUse` (decision capture prompt, stale-wiki notice, shorter output) | `Bash\|PowerShell` | `repowise-augment`, only when the payload is 4,000 characters or more, or holds `git commit`, `git pull`, `git merge`, `git rebase` or `git cherry-pick` (guarded) | `~/.claude/settings.json`, or the plugin's `hooks.json` |
 | Claude Code | `Stop` (opt-in decision stop prompt) | none | `repowise-augment --decision-stop` (guarded) | `~/.claude/settings.json`, or the plugin's `hooks.json` |
 | Claude Code | `PostToolUse` and `PostToolUseFailure` (opt-in coverage re-ingest) | `Bash\|PowerShell` | `repowise-augment --coverage-only` (guarded) | the repo's `.claude/settings.local.json` |
 | Claude Code | `PreToolUse` (opt-in health gate) | `Bash\|PowerShell` | `repowise-augment --health-gate` (guarded) | the repo's `.claude/settings.local.json` |
@@ -28,13 +28,15 @@ Which switch turns each optional entry on or off:
 |-------|--------|
 | Command rewrite (Claude Code) | On by default: `repowise init` installs it (an interactive run asks, default Yes) and the Claude Code plugin ships it. `repowise init --no-distill-hook` (or `--no-editor-setup`) leaves it off, `repowise hook rewrite uninstall` removes it, and `repowise hook rewrite install` adds it. A rewrite follows your Claude Code permission rules for the original command: deny or ask leaves it alone, allow rewrites it, and with no rule it rewrites and allows a read-only command and asks for others (`auto` and `dontAsk` leave such a command alone, `bypassPermissions` allows it) |
 | Command rewrite (Codex, Cursor) | `repowise agents add --target=codex` or `--target=cursor` installs it at user scope, which the default `--scope both` includes. `repowise hook rewrite install` adds the entry too when `~/.codex` or `~/.cursor` exists |
+| Shorter output after a command | `distill.commands.enabled: true` in `.repowise/config.yaml`, which a yes to the `repowise init` question writes. It shares the decision capture entry |
 | Decision capture prompt | On by default. `init` and the plugin install the entry, and `repowise decision config capture-prompt --off` turns it off for one repo ([decisions](../layers/DECISIONS.md)) |
 | Decision stop prompt | Off by default. `init` and the plugin install the entry, and `repowise config set decisions.stop_prompt true` turns it on for one repo |
 | Coverage re-ingest | `hooks.coverage_reingest: true` in `.repowise/config.yaml`, applied by the next `repowise coverage add`, `init` or `update` ([test intelligence](../layers/TEST_INTELLIGENCE.md)) |
 | Health gate | `repowise hook health-gate install`, which writes `hooks.health_gate: true` and the entry together |
 
 The decision capture entry starts `repowise-augment` only for the git commands
-listed, so other shell calls cost only the shell start. `init` skips it when the
+listed and for a payload of 4,000 characters or more, so other shell calls cost
+only the shell start. `init` skips it when the
 repowise plugin already ships it. The coverage re-ingest entries are removed when
 the key is false or gone.
 
@@ -51,6 +53,7 @@ What each surface of the `PostToolUse` and `Stop` hooks waits for, and how often
 | Skeleton read | `hooks.read_skeleton` | An unbounded `Read` of a large indexed file, once per file per session. Bodies collapse to `... N lines (a-b)` markers. A very large file comes back as one line per symbol. A file edited since the last index, or read again with no range, comes back whole. An `Edit` or `Write` on a file read only as a skeleton raises a one-line warning until it is read in full |
 | Re-read collapse | `hooks.read_reread` | A `Read` of a range already read, with no edit between and the same bytes. Never twice in a row. When the bytes changed on disk, the agent gets the file and a line saying so |
 | Search digest | `hooks.search_digest` | A grep that returns 50 or more lines across three or more files. Each file is listed with its match count and anchor lines, ranked by graph centrality, top ten first. Context greps (`-C`, `-A`, `-B`) and `files_with_matches` results are never digested |
+| Shorter output | `distill.commands.enabled` | A successful `Bash` or `PowerShell` call with 4,000 to 30,000 characters of stdout, from one command distill knows. The shortened text stays under 10,000 characters, or the output is left alone |
 | Decision notice | `decisions.mode` | Up to three decisions per file, each once a session, at most six notices a session |
 | Commit upkeep | `decisions.upkeep_prompt` | One line naming up to three decisions, with the command for each outcome: still holds (`decision reaffirm`), replaced, or knowingly broken (`decision deprecate`) |
 | Stop prompt | `decisions.stop_prompt` | First ask after 20 tool calls, the next after 60 more, the last after 180 more. A decision recorded since the last ask restarts the count |
