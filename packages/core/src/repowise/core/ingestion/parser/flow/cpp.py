@@ -29,6 +29,7 @@ of its parameter ``T``, ``...T`` marks a pack and ``#N`` a value.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
@@ -184,7 +185,11 @@ class _File(BodyReader):
             self._item(body, at, templates)
 
     def _macro(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:
-        name = text(node.child_by_field_name("name"))
+        named = node.child_by_field_name("name")
+        if named is None or named.start_point[0] != node.start_point[0]:
+            # The parser lost its way in the text of the macro: this is a name after it.
+            return
+        name = text(named)
         params = node.child_by_field_name("parameters")
         made = ()
         if params is not None:
@@ -192,6 +197,9 @@ class _File(BodyReader):
             if text(params).rstrip(") \t").endswith("...") and (not made or made[-1].name != "..."):
                 made = (*made, Param("..."))
         mods = () if params is not None else ("object",)
+        value = text(node.child_by_field_name("value"))
+        if any(re.search(rf"(::|##)\s*{p.name}\b|\b{p.name}\s*##", value) for p in made if p.name.isidentifier()):
+            mods = ("renames",)
         symbol = self.ids.at(node, name)
         self.scope(GLOBAL).members.append(
             Member(name, "macro", made, mods=mods, symbol_id=symbol, line=node.start_point[0] + 1)

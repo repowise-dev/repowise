@@ -712,7 +712,7 @@ class CppReader:
                 return self._call_value(t, args)
             macros = self._names.macros(name, self._at.path)
             if macros:
-                return self._call_macro(site, macros)
+                return self._call_macro(site, macros, given)
             if known:
                 hits = t[1]
             elif name in self._at.params:
@@ -738,7 +738,7 @@ class CppReader:
         for hit in hits:
             kind = hit.member.decl.kind
             if kind == "macro":
-                return self._call_macro(site, (hit.member,))
+                return self._call_macro(site, (hit.member,), given)
             if kind in ("variable", "field"):
                 self._note(site, _HELD)
                 return self._call_value(self._names.held((hit,)), args)
@@ -762,7 +762,14 @@ class CppReader:
             self._note(expr[2], _UNKNOWN)
         return None
 
-    def _call_macro(self, site: int | None, macros: tuple[MemberInfo, ...]) -> Type:
+    def _call_macro(
+        self, site: int | None, macros: tuple[MemberInfo, ...], given: Sequence[Expr] = ()
+    ) -> Type:
+        if any("renames" in m.decl.mods for m in macros):
+            # ``::arg`` or ``x##arg`` in the macro: the name written here is not the one called.
+            for arg in given:
+                if arg is not None and arg[0] == "call" and arg[1][0] == "name" and arg[1][1][3] is None:
+                    self._note(arg[1][2], _NOT_FOUND)
         symbols = {m.decl.symbol_id for m in macros if m.decl.symbol_id}
         if len(symbols) == 1:
             return self._note(site, Answer((next(iter(symbols)),)))

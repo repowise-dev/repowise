@@ -446,13 +446,12 @@ class Names:
         if len(hits) > 1:
             own = [h for h in hits if h.member.place.path == at.path]
             hits = tuple(own) or hits
-            files = {h.member.place.path for h in hits}
-            if len(files) > 1:
-                return None
         # Each ``#if`` arm may name another one: only a build tells which.
         found = {self.typed(hit, args, at) for hit in hits}
         if len(found) == 1:
             return found.pop()
+        if len({h.member.place.path for h in hits}) > 1:
+            return None
         plain = {bare(t) for t in found}
         if len(plain) == 1 and (t := plain.pop()) is not None:
             # By value here, by reference there: both take the same.

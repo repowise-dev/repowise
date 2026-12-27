@@ -53,6 +53,10 @@ def shows_nothing(expr: Expr) -> bool:
     return expr is None or expr[0] in _PLAIN
 
 
+#: What an argument looks like where it reads as a parameter: ``a``, ``a(b)``, ``a[b]``.
+_ARGUMENT_SHAPES = (None, "abstract_function_declarator", "abstract_array_declarator")
+
+
 class BodyReader(SyntaxReader):
     def __init__(self, ids: SymbolIds) -> None:
         self.ids = ids
@@ -245,6 +249,9 @@ class BodyReader(SyntaxReader):
         called, given = field("function"), field("arguments")
         if called is None:
             return _seq(self.each(node.named_children))
+        if called.type == "qualified_identifier" and any(c.type == "::" and c.is_missing for c in called.children):
+            # ``f(a MACRO(b))``: the parser made up the ``::`` between the two names.
+            called = called.child_by_field_name("name") or called
         kind = called.type
         listed = [c for c in given.named_children if c.type != "comment"] if given is not None else []
         if kind in ("primitive_type", "sized_type_specifier"):
@@ -355,12 +362,14 @@ class BodyReader(SyntaxReader):
             if param.type != "parameter_declaration" or written is None or child_of(param, "type_qualifier"):
                 return None
             declarator = param.child_by_field_name("declarator")
-            if written.type not in _NAMES or (
-                declarator is not None and declarator.type != "abstract_function_declarator"
-            ):
+            shape = declarator.type if declarator is not None else None
+            if written.type not in _NAMES or shape not in _ARGUMENT_SHAPES:
                 return None
             named: Expr = ("name", self.ref(written), None)
-            if declarator is not None:
+            if declarator is not None and shape == "abstract_array_declarator":
+                index = self.expression(declarator.child_by_field_name("size"))
+                named = ("item", named, (index,))
+            elif declarator is not None:
                 inner = self._as_arguments(declarator)
                 empty = declarator.child_by_field_name("parameters")
                 if inner is None and empty is not None and empty.named_children:
