@@ -35,6 +35,24 @@ def declared_return_type(signature: str) -> str | None:
 _PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 
 
+def parameter_list_start(signature: str, search_from: int = 0) -> int:
+    """Index of the ``(`` that opens the parameter list, -1 when there is none.
+
+    A PEP 695 type parameter list sits before it and can hold a parenthesized
+    constraint tuple (``def first[T: (int, str)](items)``), so brackets that
+    open before the first ``(`` are skipped.
+    """
+    start = signature.find("(", search_from)
+    bracket = signature.find("[", search_from)
+    if 0 <= bracket < start:
+        depth = 0
+        for index in range(bracket, len(signature)):
+            depth += {"[": 1, "]": -1}.get(signature[index], 0)
+            if depth == 0:
+                return signature.find("(", index)
+    return start
+
+
 def signature_parameters(signature: str) -> list[str] | None:
     """The top-level parameter texts of a stored callable signature.
 
@@ -43,22 +61,7 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    search_from = 0 if operator < 0 else operator + len("operator()")
-    start = signature.find("(", search_from)
-    # A PEP 695 type parameter list sits before the parameter list and can hold
-    # a parenthesized constraint tuple (``def first[T: (int, str)](items)``), so
-    # the first ``(`` may belong to it. Skip the brackets, then look again.
-    bracket = signature.find("[", search_from)
-    if 0 <= bracket < start:
-        depth = 0
-        for index in range(bracket, len(signature)):
-            if signature[index] == "[":
-                depth += 1
-            elif signature[index] == "]":
-                depth -= 1
-                if depth == 0:
-                    start = signature.find("(", index)
-                    break
+    start = parameter_list_start(signature, 0 if operator < 0 else operator + len("operator()"))
     if start < 0:
         return None
     pieces: list[str] = []

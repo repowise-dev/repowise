@@ -26,6 +26,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..ingestion.return_types import parameter_list_start
+
 #: Values for :attr:`SignatureEffect.effect`, loosest to strictest.
 EFFECT_NONE = "none"  # same contract, different text
 EFFECT_COMPATIBLE = "compatible"  # changed, but every existing call still works
@@ -349,7 +351,7 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
         start = close + 1
     elif (m := _CALL_OPERATOR.search(sig)) is not None:
         start = m.end()
-    open_at = sig.find("(", start)
+    open_at = parameter_list_start(sig, start)
     if open_at < 0:
         return None
     close = _close_paren(sig, open_at, lang)
