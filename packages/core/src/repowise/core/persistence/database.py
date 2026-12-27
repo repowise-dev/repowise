@@ -163,11 +163,14 @@ def _make_pragma_listener(busy_timeout_ms: int):
         except BaseException:
             # SQLAlchemy never saw this connection, so nothing else would close
             # it: a damaged file would keep a thread and an open handle per try.
-            with suppress(Exception):  # the first error is the one to report
+            # The cursor goes first, as SQLAlchemy 2.1 cannot close it afterwards.
+            # The first error is the one to report.
+            with suppress(Exception):
+                cursor.close()
+            with suppress(Exception):
                 dbapi_connection.close()  # type: ignore[attr-defined]
             raise
-        finally:
-            cursor.close()
+        cursor.close()
 
     return _apply_sqlite_pragmas
 
