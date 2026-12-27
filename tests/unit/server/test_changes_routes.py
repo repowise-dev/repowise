@@ -236,6 +236,26 @@ def _checklist(change_id: str, *statuses: str, details: list | None = None) -> s
 
 
 @pytest.mark.asyncio
+async def test_a_checklist_of_an_older_schema_is_not_counted_as_kept(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+    older = json.loads(_checklist("pr-2", "attention")) | {"schema_version": EVIDENCE_SCHEMA_VERSION - 1}
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_changes(
+            session,
+            repo["id"],
+            [
+                _row("pr-1", 1, evidence_json=_checklist("pr-1", "ok")),
+                _row("pr-2", 2, evidence_json=crud.dump_evidence(older)),
+                _row("pr-3", 3),
+            ],
+        )
+        await session.flush()
+        assert await crud.count_checklists_built(session, repo["id"]) == (1, 3)
+        kept = dict(await crud.list_change_keys(session, repo["id"]))
+    assert kept == {"pr-1": True, "pr-2": False, "pr-3": False}
+
+
+@pytest.mark.asyncio
 async def test_list_evidence_summary_is_opt_in_and_never_builds(
     client: AsyncClient, app, monkeypatch
 ) -> None:

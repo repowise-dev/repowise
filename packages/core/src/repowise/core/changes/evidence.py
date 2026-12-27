@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 #: Bumped when a field is renamed or removed or changes meaning; adding one does
 #: not. A checklist kept before ``structure`` was added has no such item until a
 #: refresh; every reader takes a missing kind as not gathered.
+#: 2 (0.66): a respaced type is no signature change, so kept verdicts are read again.
 EVIDENCE_SCHEMA_VERSION = 2
 
 Status = Literal["ok", "attention", "unknown"]
