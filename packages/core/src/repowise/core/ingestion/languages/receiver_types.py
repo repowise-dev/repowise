@@ -1162,15 +1162,10 @@ _CPP_CALL_ASSIGNMENT = re.compile(
     r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
 )
 
-_JAVA_CALL_ASSIGNMENT = re.compile(
-    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
-)
-
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
-    "java": _JAVA_CALL_ASSIGNMENT,
     "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
@@ -1183,9 +1178,8 @@ _STATEMENT_ENDS = frozenset("\n;}")
 _LANGUAGE_STATEMENT_ENDS = {
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
-    "java": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.

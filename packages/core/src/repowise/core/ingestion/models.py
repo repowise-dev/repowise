@@ -403,9 +403,6 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
-    # that resolves it is still no bare ``m()``.
-    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -487,8 +484,7 @@ class CallSite:
     def on_unnamed_object(self) -> bool:
         """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds a Java one, and only the object's type a
-        C# one. A call with a receiver never is one.
+        Only the object's type binds one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
