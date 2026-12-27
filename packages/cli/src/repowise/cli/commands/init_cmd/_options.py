@@ -73,6 +73,21 @@ class InitOptions:
         """Whether the caller explicitly approved paid LLM spend via ``--yes``."""
         return self.yes if self.spend_approved is None else self.spend_approved
 
+    @property
+    def asked_for_model(self) -> bool:
+        """Whether ``--prose`` (or its old spelling) asked for a model by itself."""
+        return self.prose is True or self.docs_opt == "llm"
+
+
+def keeps_written_docs(prior_docs_mode: str | None, *, asked_for_code: bool) -> bool:
+    """Whether a run that will not write with a model leaves a repo's pages as they are.
+
+    The one decision for every way init ends up without a model: a key nobody
+    chose, no provider, a declined cost, a failed generation. Pages a model
+    wrote stay, unless the person asked for documentation built from code.
+    """
+    return prior_docs_mode == "llm" and not asked_for_code
+
 
 @dataclass
 class InitRun:
@@ -111,6 +126,10 @@ class InitRun:
     # template renderer. Treated exactly like ``--index-only`` from the
     # generation phase onward.
     no_provider: bool = False
+    # The provider whose key was found but not used, as nobody chose a model.
+    unused_provider: str | None = None
+    # This run leaves the documentation a model already wrote as it is.
+    keep_written_docs: bool = False
     total_phases: int = 4
     result: Any = None
     # Built before indexing (decision mining calls the model) and reused by
@@ -146,6 +165,15 @@ class InitRun:
     onboarding: dict[str, Any] | None = None
     #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
     first_look: Any = None
+
+    def go_on_without_model(self) -> bool:
+        """Settle what happens to the documentation of a run no model writes; True when it stays."""
+        self.keep_written_docs = keeps_written_docs(
+            self.prior_docs_mode,
+            # Fast mode is index-only too, but it leaves documentation out rather than asks for it.
+            asked_for_code=self.opts.index_only and self.opts.run_mode != "fast",
+        )
+        return self.keep_written_docs
 
 
 def resolve_structural_flags(opts: InitOptions) -> InitOptions:

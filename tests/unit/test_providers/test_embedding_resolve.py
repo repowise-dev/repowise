@@ -251,6 +251,7 @@ def test_index_only_finish_preserves_config_only_pinned_embedding_model(tmp_path
         index_only_embedder="ollama",
         exclude_patterns=[],
         resolved_commit_limit=50,
+        keep_written_docs=False,
         opts=SimpleNamespace(commit_limit=None),
         result=SimpleNamespace(),
     )
@@ -287,7 +288,7 @@ def test_workspace_save_repo_config_preserves_pinned_embedding_model(tmp_path):
         wiki_style="default",
         language="en",
     )
-    docs = SimpleNamespace(docs_mode="llm")
+    docs = SimpleNamespace(docs_mode="llm", kept=False)
 
     _save_repo_config(repo, ctx, docs)
 

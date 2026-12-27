@@ -35,6 +35,10 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.66.0: `init --yes` no longer uses a key it only finds
+
+A script that ran `repowise init --yes` and relied on an API key in the environment to write the documentation now gets documentation built from code. Add `--prose` to use the key, or `--provider <id>` to name the provider. A provider in the repository's `config.yaml`, the global default and `REPOWISE_PROVIDER` work as before. `repowise update --full` with `--yes` or no terminal follows the same rule and takes `--provider`. Work in the background (change summaries, briefing texts, the server's sync jobs) uses such a key only when that provider already wrote the documentation.
+
 ### 0.66.0: upgrade every copy that shares an index
 
 - **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.

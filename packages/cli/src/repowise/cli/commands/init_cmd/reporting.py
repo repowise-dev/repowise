@@ -134,6 +134,7 @@ def show_completion(
     verbose: bool = False,
     owl: str = mascot.DONE,
     first_look: FirstLook | None = None,
+    kept_docs: bool = False,
 ) -> Completion:
     """Render the one finish panel and return what it showed; generation checks only under ``-v``.
 
@@ -143,17 +144,21 @@ def show_completion(
     snapshot and *files_written* what editor setup put in the working tree,
     so the panel reports what setup actually did. Its ``first_index`` also
     keeps the ``init_success`` hint off a first index. *first_look* is the
-    first-look report this run wrote.
+    first-look report this run wrote. *kept_docs* is a run that left the pages
+    a model already wrote alone.
     """
     from repowise.core.agent_prompts import first_prompt
     from repowise.core.index_scope import resolve_index_scope
 
     repo_path = Path(repo_path)
-    scope = resolve_index_scope(load_state(repo_path), load_config(repo_path))
+    state = load_state(repo_path)
+    scope = resolve_index_scope(state, load_config(repo_path))
     # A most-committed file is only worth naming when git analysis calls it a hotspot.
     hotspot = _top_hotspot(result) if _hotspots(result) else None
     stood_out = _stood_out(result, repo_path, hotspot)
     documentation, spend = _template_pages(result) if effective_index_only else _model_pages(result)
+    if kept_docs:
+        documentation = f"{pages(state.get('total_pages') or 0)} kept as written"
     facts = FinishFacts(
         scope=scope,
         files=result.file_count,

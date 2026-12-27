@@ -51,6 +51,7 @@ from .persistence import (
     keep_prior_documentation,
     persist_result,
     save_full_state_and_config,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_completion
@@ -194,7 +195,7 @@ def _docs_mode(run: InitRun) -> str:
     """``llm``, ``deterministic`` (templates) or ``none`` (fast mode)."""
     if run.opts.run_mode == "fast":
         return "none"
-    if not run.effective_index_only and run.provider is not None:
+    if run.keep_written_docs or (not run.effective_index_only and run.provider is not None):
         return "llm"
     return "deterministic"
 
@@ -308,7 +309,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     mining_state.record_extraction_report(
         base_state, getattr(result, "decision_report", None), head
     )
-    keep_prior_documentation(base_state, prior_state, run_mode)
+    keep_prior_documentation(base_state, prior_state, run_mode, kept=run.keep_written_docs)
     base_state["include_submodules"] = run.opts.include_submodules
     from repowise.core.pipeline.incremental.feature import stamp_graph_update
 
@@ -344,8 +345,12 @@ def _save_index_only_state(run: InitRun, base_state: dict[str, Any]) -> None:
         else None,
     )
     # After the config writes, so the first update doesn't false-positive.
+    prior_state = load_state(repo_path)
     stamp_fresh_index(base_state, repo_path, run.result)
-    save_state(repo_path, base_state, full_index=True)
+    if run.keep_written_docs:
+        save_kept_documentation_state(repo_path, base_state, prior_state)
+    else:
+        save_state(repo_path, base_state, full_index=True)
 
 
 def write_run_state(run: InitRun) -> None:
@@ -380,7 +385,8 @@ def write_run_state(run: InitRun) -> None:
 
     if run.content_snapshot is None:
         drop_baseline(run.repo_path)
-    else:
+    elif not run.keep_written_docs:
+        # Kept pages describe the older files, so an update still diffs against those.
         save_baseline(run.repo_path, run.content_snapshot)
 
 
@@ -408,10 +414,9 @@ def _record_init_outcome(run: InitRun) -> None:
             top_language = max(lang_dist.items(), key=lambda kv: kv[1])[0]
 
         pages = getattr(result, "generated_pages", None) or []
-        if not run.effective_index_only and run.provider is not None:
-            docs_mode = "llm"
-        else:
-            docs_mode = "deterministic" if pages else "none"
+        docs_mode = _docs_mode(run)
+        if docs_mode == "deterministic" and not pages:
+            docs_mode = "none"
         buckets = {
             "file_count": getattr(result, "file_count", 0) or 0,
             "symbol_count": getattr(result, "symbol_count", 0) or 0,
@@ -615,6 +620,7 @@ def complete_setup(run: InitRun) -> None:
         result=run.result,
         start=run.start,
         effective_index_only=run.effective_index_only,
+        kept_docs=run.keep_written_docs,
         run_mode=opts.run_mode,
         provider=run.provider,
         setup=setup_outcome,

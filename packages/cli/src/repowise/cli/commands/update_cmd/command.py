@@ -716,6 +716,7 @@ def _render_full_upgrade_dry_run(
         "preview, or built from code when no model is configured. Completed stages "
         "are resumable. No changes made."
     )
+    console.print("  With --yes or no terminal, a key that is only found is not used.")
 
 
 def _renderer_inputs(repo_path):
