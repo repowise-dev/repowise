@@ -222,6 +222,22 @@ class TestCppPhase2Captures:
         symbols = parser.parse_file(_file(), f"{returned} slot(int i);".encode()).symbols
         assert [(s.name, s.kind) for s in symbols] == [("slot", "function")]
 
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_member_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        source = f"struct C {{ {returned} slot(int i); }};".encode()
+        symbols = parser.parse_file(_file("a.hpp"), source).symbols
+        assert [(s.name, s.kind, s.parent_name) for s in symbols] == [
+            ("C", "struct", None),
+            ("slot", "method", "C"),
+        ]
+
+    def test_a_macro_that_wraps_the_name_is_not_the_function(self, parser: ASTParser) -> None:
+        """``void *ALLOC_FN(Allocate)(size_t n) {}`` defines no ``ALLOC_FN``."""
+        src = b"void *ALLOC_FN(Allocate)(size_t n) { return get(n); }"
+        assert parser.parse_file(_file(), src).symbols == []
+
     def test_destructor_declaration_extracted(self, parser: ASTParser) -> None:
         """``~Foo();`` in a class body lands as a symbol named ``~Foo``."""
         src = b"""\

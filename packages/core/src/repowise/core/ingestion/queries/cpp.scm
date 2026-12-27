@@ -176,7 +176,24 @@
         ]
         parameters: (parameter_list) @symbol.params))
     (pointer_declarator
-      declarator: (_
+      declarator: (pointer_declarator
+        declarator: (function_declarator
+          declarator: [
+            (identifier) @symbol.name
+            (field_identifier) @symbol.name
+            (qualified_identifier name: (identifier) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
+            (qualified_identifier name: (operator_name) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name)))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name))))
+            (operator_name) @symbol.name
+          ]
+          parameters: (parameter_list) @symbol.params)))
+    (pointer_declarator
+      declarator: (reference_declarator
         (function_declarator
           declarator: [
             (identifier) @symbol.name
@@ -352,6 +369,24 @@
       declarator: (field_identifier) @symbol.name
       parameters: (parameter_list) @symbol.params
     ) @symbol.def
+  )
+)
+
+; ... returning two of them: ``char** argv();``, ``Node*& slot();``
+(field_declaration
+  declarator: (pointer_declarator
+    declarator: [
+      (pointer_declarator
+        declarator: (function_declarator
+          declarator: (field_identifier) @symbol.name
+          parameters: (parameter_list) @symbol.params
+        ) @symbol.def)
+      (reference_declarator
+        (function_declarator
+          declarator: (field_identifier) @symbol.name
+          parameters: (parameter_list) @symbol.params
+        ) @symbol.def)
+    ]
   )
 )
 
