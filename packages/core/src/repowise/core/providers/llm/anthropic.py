@@ -176,6 +176,10 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         return _anthropic_model_options(self._api_key, self._base_url, self._model)
 
+    # Short prose keeps the model's own setting. ``low`` is known only after a
+    # listing, so the same call would otherwise change with what ran before it.
+    auto_reasoning_is_lightest = True
+
     def _known_efforts(self) -> tuple[ReasoningMode, ...] | None:
         """Efforts for this model, or None when its Models API entry is not read yet."""
         return _ANTHROPIC_EFFORTS_BY_BASE.get(self._base_url, {}).get(self._model)
@@ -189,12 +193,15 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
             return "auto"
         if self._known_efforts() is None:
             await asyncio.to_thread(self.available_model_options)
+        detail = "Effort levels are taken from the model's Models API entry."
+        if self._known_efforts() is None:
+            detail += " That entry could not be read, so check the model name or try again."
         return ensure_reasoning_supported(
             "anthropic",
             self._model,
             reasoning,
             self._known_efforts() or (),
-            detail="Effort levels are taken from the model's Models API entry.",
+            detail=detail,
         )
 
     async def generate(

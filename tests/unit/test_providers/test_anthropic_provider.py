@@ -428,3 +428,24 @@ async def test_auto_sends_no_effort_and_lists_no_models(_models_api):
 async def test_an_effort_the_model_lacks_fails_before_the_call(_models_api, model, reasoning):
     with pytest.raises(ProviderError, match=f"reasoning='{reasoning}' is not supported"):
         await _generate(model, reasoning)
+
+
+def test_short_prose_sends_no_effort_before_or_after_a_listing(_models_api):
+    from repowise.core.providers.llm.base import light_reasoning
+
+    provider = AnthropicProvider(api_key="k", model="claude-opus-4-6")
+    before = light_reasoning(provider)
+    provider.available_model_options()
+
+    assert "low" in provider.supported_reasoning_modes()
+    assert (before, light_reasoning(provider)) == ("auto", "auto")
+
+
+async def test_an_unread_model_list_is_named_in_the_refusal(_models_api, monkeypatch):
+    def down(_url, **_kw):
+        raise OSError("timed out")
+
+    monkeypatch.setattr("httpx.get", down)
+
+    with pytest.raises(ProviderError, match="could not be read"):
+        await _generate("claude-opus-4-6", "high")
