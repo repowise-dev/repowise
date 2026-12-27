@@ -90,11 +90,18 @@ def build_generation_plan(
     )
 
     counts = selection.counts()
-    counts["module_page"] = _written_module_pages(
+    kept_code_files = [p for p in code_files if p.file_info.path not in drop]
+    written_groups = _written_module_groups(
         selection.module_groups,
-        [p for p in code_files if p.file_info.path not in drop],
+        kept_code_files,
         graph_builder,
     )
+    counts["module_page"] = len(written_groups)
+
+    symbol_counts = {p.file_info.path: len(p.symbols) for p in kept_code_files}
+    module_avg_files, module_avg_symbols = _module_size_hints(written_groups, symbol_counts)
+    repo_files = float(len(kept_code_files)) if kept_code_files else 0.0
+    repo_symbols = float(sum(symbol_counts.values())) if kept_code_files else 0.0
 
     plans: list[PageTypePlan] = []
     # Preserve the level-ordered output the prior implementation
@@ -109,6 +116,12 @@ def build_generation_plan(
     ):
         count = counts.get(page_type, 0)
         if count:
+            avg_files: float | None = None
+            avg_symbols: float | None = None
+            if page_type == "module_page":
+                avg_files, avg_symbols = module_avg_files, module_avg_symbols
+            elif page_type == "repo_overview":
+                avg_files, avg_symbols = repo_files, repo_symbols
             plans.append(
                 PageTypePlan(
                     page_type=page_type,
@@ -117,6 +130,8 @@ def build_generation_plan(
                     folder_coverage=(
                         selection.folder_coverage if page_type == "file_page" else []
                     ),
+                    avg_files_per_page=avg_files,
+                    avg_symbols_per_page=avg_symbols,
                 )
             )
 
@@ -137,13 +152,17 @@ def build_generation_plan(
         # Every parsed file, as generation hands the onboarding gates.
         onboarding = _onboarding_plan(parsed_files, graph_builder, git_meta_map)
         if onboarding is not None:
+            onboarding.avg_files_per_page = repo_files
+            onboarding.avg_symbols_per_page = repo_symbols
             plans.append(onboarding)
 
     return plans
 
 
-def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builder: Any) -> int:
-    """How many of *groups* level 4 writes: one with no file that defines or imports
+def _written_module_groups(
+    groups: list[Any], code_files: list[Any], graph_builder: Any
+) -> list[Any]:
+    """The *groups* level 4 writes: one with no file that defines or imports
     anything, and no parts, gets no page."""
     from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
     from repowise.core.generation.page_generator.levels import written_module_groups
@@ -154,7 +173,23 @@ def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builde
         or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
         for p in code_files
     }
-    return len(written_module_groups(list(groups), has_material))
+    return written_module_groups(list(groups), has_material)
+
+
+def _module_size_hints(
+    groups: list[Any], symbol_counts: dict[str, int]
+) -> tuple[float | None, float | None]:
+    """Average ``(files, symbols)`` per written module group."""
+    if not groups:
+        return (None, None)
+    total_files = 0
+    total_symbols = 0
+    for mg in groups:
+        paths = getattr(mg, "context_paths", ()) or mg.file_paths
+        total_files += len(paths)
+        total_symbols += sum(symbol_counts.get(fp, 0) for fp in paths)
+    n = len(groups)
+    return (total_files / n, total_symbols / n)
 
 
 def _onboarding_plan(

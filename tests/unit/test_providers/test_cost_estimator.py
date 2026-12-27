@@ -222,3 +222,262 @@ def test_corrupt_or_non_sqlite_db_degrades_cleanly(tmp_path):
     (repowise_dir / "wiki.db").write_text("not a valid sqlite file")
 
     assert load_telemetry_averages(tmp_path) == {}
+
+
+# ---------------------------------------------------------------------------
+# Cold-start size scaling (#7327)
+# ---------------------------------------------------------------------------
+
+
+def test_small_module_plan_estimates_below_large_module_plan():
+    """Cold-start estimate scales with module size instead of one constant."""
+    small = [
+        PageTypePlan(
+            "module_page",
+            4,
+            4,
+            avg_files_per_page=2.0,
+            avg_symbols_per_page=20.0,
+        )
+    ]
+    large = [
+        PageTypePlan(
+            "module_page",
+            4,
+            4,
+            avg_files_per_page=20.0,
+            avg_symbols_per_page=200.0,
+        )
+    ]
+    est_small = estimate_cost(small, "openai", "gpt-5.6-luna")
+    est_large = estimate_cost(large, "openai", "gpt-5.6-luna")
+
+    assert est_small.is_calibrated is False
+    assert est_large.is_calibrated is False
+    assert est_small.estimated_input_tokens < est_large.estimated_input_tokens
+    assert est_small.estimated_output_tokens < est_large.estimated_output_tokens
+    assert est_small.estimated_cost_usd < est_large.estimated_cost_usd * 0.5
+
+
+def test_microdot_scale_repo_estimates_near_real_spend():
+    """A microdot-scale repo (4 small module pages) quotes ~$0.02-$0.05, not $0.08-$0.13."""
+    plans = [
+        PageTypePlan("file_page", 118, 2),
+        PageTypePlan(
+            "module_page",
+            4,
+            4,
+            avg_files_per_page=2.0,
+            avg_symbols_per_page=25.0,
+        ),
+        PageTypePlan(
+            "repo_overview",
+            1,
+            6,
+            avg_files_per_page=8.0,
+            avg_symbols_per_page=100.0,
+        ),
+        PageTypePlan(
+            "onboarding",
+            3,
+            6,
+            free=1,
+            avg_files_per_page=8.0,
+            avg_symbols_per_page=100.0,
+        ),
+    ]
+    est = estimate_cost(plans, "gemini", "gemini-3.1-flash-lite-preview")
+    assert 0.02 <= est.estimated_cost_usd <= 0.05
+    assert est.cost_range.high < 0.07
+
+
+def test_symbol_count_prevents_underquoting_large_single_file_module():
+    """A 1-file module with many symbols keeps the full baseline heuristic."""
+    base_in, base_out = heuristic_tokens("module_page")
+    plan = [
+        PageTypePlan(
+            "module_page",
+            1,
+            4,
+            avg_files_per_page=1.0,
+            avg_symbols_per_page=250.0,
+        )
+    ]
+    est = estimate_cost(plan, "openai", "gpt-5.6-luna")
+    assert est.estimated_input_tokens == base_in
+    assert est.estimated_output_tokens == base_out
+
+
+def test_scaled_other_model_types_and_fixed_call_types():
+    """repo_overview and onboarding scale; fixed-size call types do not."""
+    small_overview = estimate_cost(
+        [PageTypePlan("repo_overview", 1, 6, avg_files_per_page=5.0, avg_symbols_per_page=40.0)],
+        "openai",
+        "gpt-5.6-luna",
+    )
+    large_overview = estimate_cost(
+        [PageTypePlan("repo_overview", 1, 6, avg_files_per_page=150.0, avg_symbols_per_page=1500.0)],
+        "openai",
+        "gpt-5.6-luna",
+    )
+    assert small_overview.estimated_cost_usd < large_overview.estimated_cost_usd
+
+    small_onboarding = estimate_cost(
+        [PageTypePlan("onboarding", 2, 6, avg_files_per_page=5.0, avg_symbols_per_page=40.0)],
+        "openai",
+        "gpt-5.6-luna",
+    )
+    large_onboarding = estimate_cost(
+        [PageTypePlan("onboarding", 2, 6, avg_files_per_page=150.0, avg_symbols_per_page=1500.0)],
+        "openai",
+        "gpt-5.6-luna",
+    )
+    assert small_onboarding.estimated_cost_usd < large_onboarding.estimated_cost_usd
+
+    # Fixed-size call types ignore module/repo size hints.
+    base_in, base_out = heuristic_tokens("first_look")
+    fixed = estimate_cost(
+        [PageTypePlan("first_look", 1, 0, avg_files_per_page=2.0, avg_symbols_per_page=10.0)],
+        "openai",
+        "gpt-5.6-luna",
+    )
+    assert fixed.estimated_input_tokens == base_in
+    assert fixed.estimated_output_tokens == base_out
+
+
+def test_calibrated_path_unchanged_with_size_hints(tmp_path):
+    """Telemetry averages win over cold-start size scaling, and 3-sample rule holds."""
+    import sqlite3
+
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    with sqlite3.connect(repowise_dir / "wiki.db") as conn:
+        conn.execute(
+            """
+            CREATE TABLE wiki_pages (
+                id TEXT PRIMARY KEY,
+                page_type TEXT,
+                input_tokens INTEGER,
+                output_tokens INTEGER
+            )
+            """
+        )
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO wiki_pages VALUES (?, 'module_page', 18000, 2500)",
+                (f"m-{i}",),
+            )
+        # Only 2 samples for repo_overview: must NOT calibrate.
+        for i in range(2):
+            conn.execute(
+                "INSERT INTO wiki_pages VALUES (?, 'repo_overview', 99000, 9000)",
+                (f"r-{i}",),
+            )
+
+    plans = [
+        PageTypePlan(
+            "module_page",
+            4,
+            4,
+            avg_files_per_page=2.0,
+            avg_symbols_per_page=20.0,
+        ),
+        PageTypePlan(
+            "repo_overview",
+            1,
+            6,
+            avg_files_per_page=10.0,
+            avg_symbols_per_page=100.0,
+        ),
+        PageTypePlan("file_page", 50, 2),
+    ]
+    est = estimate_cost(plans, "openai", "gpt-5.6-luna", repo_path=tmp_path)
+    assert est.is_calibrated is True
+    # module_page uses telemetry (18,000 / 2,500) * 4 = 72,000 / 10,000
+    # repo_overview ignores 2-sample telemetry and uses cold-start scaled heuristic
+    scaled_ov_in, scaled_ov_out = heuristic_tokens(
+        "repo_overview", avg_files=10.0, avg_symbols=100.0
+    )
+    assert est.estimated_input_tokens == 72_000 + scaled_ov_in
+    assert est.estimated_output_tokens == 10_000 + scaled_ov_out
+    assert est.cost_range.low == pytest.approx(est.estimated_cost_usd * 0.90, rel=1e-6)
+    assert est.cost_range.high == pytest.approx(est.estimated_cost_usd * 1.10, rel=1e-6)
+
+
+def test_build_generation_plan_populates_size_hints():
+    """build_generation_plan attaches file/symbol size hints to model-written plans."""
+    from dataclasses import dataclass, field
+    from unittest.mock import MagicMock
+
+    import networkx as nx
+
+    from repowise.core.cost_estimator import build_generation_plan
+
+    @dataclass
+    class _FileInfo:
+        path: str
+        abs_path: str
+        language: str = "python"
+        is_test: bool = False
+        is_api_contract: bool = False
+        is_entry_point: bool = False
+        size_bytes: int = 500
+
+    @dataclass
+    class _Symbol:
+        name: str
+        visibility: str = "public"
+        kind: str = "function"
+        start_line: int = 1
+        end_line: int = 10
+        qualified_name: str = ""
+        signature: str = "def f():"
+        id: str = ""
+        docstring: str | None = None
+        language: str = "python"
+        parent_name: str | None = None
+        complexity_estimate: int = 1
+
+    @dataclass
+    class _ParsedFile:
+        file_info: _FileInfo
+        symbols: list = field(default_factory=list)
+
+    @dataclass
+    class _Config:
+        top_symbol_percentile: float = 0.10
+        max_file_pages: int | None = None
+        file_page_min_symbols: int = 1
+        max_pages_pct: float = 0.10
+        folder_coverage: tuple = ()
+
+    files = [
+        _ParsedFile(
+            file_info=_FileInfo(path=f"pkg/mod_{i}.py", abs_path=f"/r/pkg/mod_{i}.py"),
+            symbols=[_Symbol(name=f"fn_{i}_{j}", qualified_name=f"mod_{i}.fn_{i}_{j}") for j in range(3)],
+        )
+        for i in range(4)
+    ]
+    graph = nx.DiGraph()
+    for pf in files:
+        graph.add_node(pf.file_info.path, symbol_count=len(pf.symbols), language="python")
+
+    builder = MagicMock()
+    builder.graph.return_value = graph
+    builder.pagerank.return_value = {pf.file_info.path: 0.25 for pf in files}
+    builder.betweenness_centrality.return_value = {pf.file_info.path: 0.0 for pf in files}
+    builder.strongly_connected_components.return_value = []
+    builder.symbol_uses.return_value = {}
+
+    plans = build_generation_plan(files, builder, _Config())
+    by_type = {p.page_type: p for p in plans}
+
+    assert by_type["repo_overview"].avg_files_per_page == pytest.approx(4.0)
+    assert by_type["repo_overview"].avg_symbols_per_page == pytest.approx(12.0)
+    if "module_page" in by_type:
+        assert by_type["module_page"].avg_files_per_page is not None
+        assert by_type["module_page"].avg_files_per_page > 0
+        assert by_type["module_page"].avg_symbols_per_page is not None
+        assert by_type["module_page"].avg_symbols_per_page > 0
+    if "file_page" in by_type:
+        assert by_type["file_page"].avg_files_per_page is None

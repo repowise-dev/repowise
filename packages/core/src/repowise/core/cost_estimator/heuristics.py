@@ -39,6 +39,66 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
 HEURISTIC_VARIANCE = 0.25
 
 
-def heuristic_tokens(page_type: str) -> tuple[int, int]:
-    """Return ``(input, output)`` tokens for *page_type*; safe default."""
-    return _TOKEN_HEURISTICS.get(page_type, (10_000, 3_000))
+# Cold-start reference sizes representing the large repowise modules and repo
+# that ``_TOKEN_HEURISTICS`` were calibrated against. Pages smaller than the
+# reference scale down (floored at ``_MIN_SIZE_SCALE`` to cover fixed prompt
+# framing and minimum output); pages at or above keep the baseline heuristic.
+# Fixed-size call types (``first_look``, ``decision_call``) are omitted so
+# they never scale with module or repo size.
+_REFERENCE_FILES_PER_PAGE: dict[str, float] = {
+    "module_page": 20.0,
+    "repo_overview": 120.0,
+    "onboarding": 120.0,
+}
+_REFERENCE_SYMBOLS_PER_PAGE: dict[str, float] = {
+    "module_page": 200.0,
+    "repo_overview": 1_200.0,
+    "onboarding": 1_200.0,
+}
+_MIN_SIZE_SCALE = 0.25
+
+
+def _size_scale(
+    page_type: str,
+    avg_files: float | None,
+    avg_symbols: float | None,
+) -> float:
+    """Scale factor in ``[_MIN_SIZE_SCALE, 1.0]`` from module/repo size.
+
+    Uses the larger of the file-count and symbol-count ratios so a single
+    large file with many symbols is never under-quoted as tiny. Returns
+    ``1.0`` when *page_type* has no reference size or no size signal is given.
+    """
+    ref_files = _REFERENCE_FILES_PER_PAGE.get(page_type)
+    ref_symbols = _REFERENCE_SYMBOLS_PER_PAGE.get(page_type)
+    if ref_files is None and ref_symbols is None:
+        return 1.0
+
+    ratios: list[float] = []
+    if ref_files is not None and avg_files is not None:
+        ratios.append(max(0.0, avg_files) / ref_files)
+    if ref_symbols is not None and avg_symbols is not None:
+        ratios.append(max(0.0, avg_symbols) / ref_symbols)
+    if not ratios:
+        return 1.0
+
+    return min(1.0, max(_MIN_SIZE_SCALE, max(ratios)))
+
+
+def heuristic_tokens(
+    page_type: str,
+    *,
+    avg_files: float | None = None,
+    avg_symbols: float | None = None,
+) -> tuple[int, int]:
+    """Return ``(input, output)`` tokens for *page_type*; safe default.
+
+    When *avg_files* or *avg_symbols* is supplied for a scalable model-written
+    type, the cold-start baseline is scaled down proportionally (floored at
+    ``_MIN_SIZE_SCALE``). Omitting both returns the unscaled baseline.
+    """
+    inp, out = _TOKEN_HEURISTICS.get(page_type, (10_000, 3_000))
+    scale = _size_scale(page_type, avg_files, avg_symbols)
+    if scale == 1.0:
+        return (inp, out)
+    return (round(inp * scale), round(out * scale))

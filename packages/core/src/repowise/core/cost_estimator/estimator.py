@@ -22,6 +22,8 @@ def _tokens_per_page(
     page_type: str,
     *,
     telemetry: dict[str, tuple[float, float]],
+    avg_files: float | None = None,
+    avg_symbols: float | None = None,
 ) -> tuple[float, float]:
     """Return ``(input, output)`` tokens for *page_type*.
 
@@ -33,7 +35,7 @@ def _tokens_per_page(
         return (0.0, 0.0)
     if page_type in telemetry:
         return telemetry[page_type]
-    return heuristic_tokens(page_type)
+    return heuristic_tokens(page_type, avg_files=avg_files, avg_symbols=avg_symbols)
 
 
 def estimate_cost(
@@ -64,7 +66,12 @@ def estimate_cost(
     total_output = 0.0
 
     for plan in plans:
-        inp, out = _tokens_per_page(plan.page_type, telemetry=telemetry)
+        inp, out = _tokens_per_page(
+            plan.page_type,
+            telemetry=telemetry,
+            avg_files=plan.avg_files_per_page,
+            avg_symbols=plan.avg_symbols_per_page,
+        )
         total_input += inp * plan.model_count
         total_output += out * plan.model_count
 

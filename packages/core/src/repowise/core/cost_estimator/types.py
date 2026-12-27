@@ -17,6 +17,11 @@ class PageTypePlan:
     # Of ``count``, the pages rendered from facts with no model call (an
     # onboarding slot marked deterministic). Structural types are free whole.
     free: int = 0
+    # Optional per-page size hints used by cold-start heuristics so a plan of
+    # small modules is priced below a plan of large ones. ``None`` preserves
+    # the unscaled baseline heuristic for callers without size signals.
+    avg_files_per_page: float | None = None
+    avg_symbols_per_page: float | None = None
 
     @property
     def model_count(self) -> int:
