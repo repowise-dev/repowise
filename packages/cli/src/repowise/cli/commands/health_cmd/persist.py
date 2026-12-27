@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, run_async
 
 
@@ -54,7 +55,7 @@ def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
     from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 
     async def _do() -> Any:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -227,7 +228,6 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     snapshot stores. The rows are read once and serve both the KPIs and the
     defect-accuracy line.
     """
-    from repowise.cli.errors import reasoned_error
     from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.ranking import deduction_by_path
     from repowise.core.analysis.health.scope import scores_language
@@ -240,7 +240,7 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     )
 
     async def _do() -> tuple[Any, set[str], dict[str, str]] | None:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -269,17 +269,19 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
 def _read_store(read: Any) -> Any:
     """``run_async(read)``, with a store that cannot answer as one line naming the repair.
 
-    Locked, damaged or missing a table: not the same answer as "nothing
-    stored", and a raw SQLAlchemy traceback says neither what failed nor what
-    to run.
+    Locked or missing a table: not the same answer as "nothing stored", and a
+    raw SQLAlchemy traceback says neither what failed nor what to run. A damaged
+    file goes on to the root group, which names the way out.
     """
     from sqlalchemy.exc import SQLAlchemyError
 
-    from repowise.cli.errors import reasoned_error
+    from repowise.core.damaged_index import damaged_index
 
     try:
         return run_async(read)
     except SQLAlchemyError as exc:
+        if damaged_index(exc):
+            raise
         cause = getattr(exc, "orig", None) or type(exc).__name__
         raise reasoned_error(
             f"Could not read the stored health analysis ({cause}). Run `repowise update` "
@@ -309,7 +311,7 @@ def _load_recommendations(
     )
 
     async def _do() -> list[dict[str, Any]]:
-        async with repo_index_session(Path(str(repo_path))) as opened:
+        async with repo_index_session(Path(str(repo_path)), required=True) as opened:
             if opened is None:
                 return []
             session, repo_id = opened
@@ -348,18 +350,13 @@ def _persist_health(repo_path: object, *, report: object) -> None:
     returns; the CLI does not crash.
     """
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.analysis.health.trends import snapshot_fields
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
         get_session,
     )
-    from repowise.core.persistence.crud import (
-        get_repository_by_path,
-        save_health_findings,
-        save_health_metrics,
-        save_health_snapshot,
-    )
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline.persist import save_scores_and_findings
     from repowise.core.workspace.update import get_head_commit
 
     async def _do() -> None:
@@ -375,34 +372,15 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                     "before persisting health updates.[/yellow]"
                 )
                 return
-            repo_id = repo.id
-
-            await save_health_metrics(
+            saved = await save_scores_and_findings(
                 session,
-                repo_id,
-                list(getattr(report, "metrics", []) or []),
+                repo.id,
+                report,
                 analyzed_commit=get_head_commit(repo_path),
-            )
-            findings = list(getattr(report, "findings", []) or [])
-            if findings:
-                await save_health_findings(session, repo_id, findings)
-            from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
-
-            await persist_skipped_generated_placeholders(
-                session,
-                repo_id,
                 repo_path=repo_path,
-                analyzed_commit=get_head_commit(repo_path),
             )
-
-            kpis = getattr(report, "kpis", {}) or {}
-            metrics = getattr(report, "metrics", []) or []
-            try:
-                fields = snapshot_fields(kpis, metrics, findings)
-                if fields is not None:
-                    await save_health_snapshot(session, repo_id, **fields)
-            except Exception as exc:
-                console.print(f"[yellow]Snapshot write skipped: {exc}[/yellow]")
+            if not saved:
+                console.print("[yellow]No file was scored, so stored results stay.[/yellow]")
 
             await session.commit()
 

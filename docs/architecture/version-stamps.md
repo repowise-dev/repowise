@@ -42,9 +42,13 @@ of the same code agree.
 - `graph_fingerprint()` in `core/ingestion/graph_fingerprint.py` covers the
   parser and every module that decides how files resolve to each other. It is
   stored on the repository row and in the graph snapshot. When it moves, the
-  next `update` rebuilds the graph in full once and rewrites its edges. Parses
-  stay cached. A module that ingestion starts to import must be added to
-  `GRAPH_SOURCES`, and `tests/unit/test_code_digest.py` fails until it is.
+  next `update` rebuilds the graph in full once and rewrites its edges, in a
+  workspace also for a member with no new commit. `stored_graph_outdated()` in
+  `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached.
+  The routes and statement sites, whose rows name the graph's functions, carry
+  the fingerprint of the graph they were read against and are read again after it.
+  A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
+  `tests/unit/test_code_digest.py` fails until it is.
 - The dead-code token cache and the doc-drift extraction cache name the few
   modules their results depend on.
 
@@ -99,6 +103,7 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/pipeline/incremental/resolution_cache.py` | `resolved_imports.pkl` is discarded and imports are resolved again. Also keyed on the parser fingerprint | The cached resolution payload changes shape |
 | `_VERSION` | `core/ingestion/content_baseline.py` | `content_baseline.json` reads as missing, so `update` on a folder with no git commit asks for one `repowise init` | The baseline file changes shape |
 | `_CACHE_VERSION` | `core/ingestion/parse_cache.py` | `parse_cache.pkl` is discarded | The pickle's shape changes. Extraction changes bump `PARSER_SCHEMA_VERSION` instead |
+| `ENTRY_LIST_VERSION` | `core/entries/store.py` | A stored entry list with another version reads as not computed, never as empty. The next `update` that indexes a change writes it again | The stored list's keys change, or what an entry's fields mean |
 | `MEMBER_STATS_VERSION` | `core/workspace/repo_stats.py` | The member figures stored in `.repowise-workspace/workspace.db` read as absent (the workspace page reads each member's `wiki.db`) until the next workspace refresh rewrites them | A figure `member_stats` returns changes what it counts |
 | `_CACHE_VERSION` | `core/analysis/health/walk_cache.py` | `health_walk_cache.pkl` is discarded and the health walk runs cold | The payload changes shape. Walker changes key on the fingerprint |
 | `_CACHE_VERSION` | `core/analysis/health/duplication/token_cache.py` | `duplication_cache.pkl` is discarded and files are re-tokenized | The payload changes shape. Tokenizer changes key on the fingerprint |
@@ -114,8 +119,9 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/analysis/decisions/rationale_harvest.py` | Part of the `rationale_harvest.json` fingerprint, so the harvest reruns | The harvest output changes without its input files changing |
 | `_PROMPT_VERSION` | `core/analysis/health/refactoring/llm/enrich.py` | Cached refactoring drafts written under the old prompt are not served; the next request drafts again, with a model call | The prompt's wording changes |
 | `PROMPT_VERSION` | `core/changes/briefing.py` | Briefings kept under the old prompt are not served; the next request writes the window's prose again, with one model call | The prompt's wording or the material it is given changes |
-| `SHAPE_VERSION` | `core/changes/ranking.py` | Kept change shapes read as absent; the next briefing reads the window's largest changes again | The structure facts or their layout change |
+| `SHAPE_VERSION` | `core/changes/ranking.py` | Kept change shapes and window compares read as absent; the next briefing reads the window's largest changes again | The structure facts or their layout change |
 | `PROMPT_VERSION` | `core/changes/summary.py` | Change summaries kept under the old prompt are not served; the next background run writes the newest 50 changes' summaries again, with a model call each | The prompt's wording or the summary's fields change |
+| `PROMPT_VERSION` | `core/workspace/briefing.py` | `.repowise-workspace/briefings.json` from another version reads as empty; the next request writes the workspace's text again, with one model call | The prompt's wording or the material it is given changes |
 | `_ANSWER_SCHEMA_VERSION` | `server/mcp_server/tool_answer/config.py` | Cached `get_answer` payloads below it are ignored and answered again | The stored answer payload or what synthesis writes into it changes |
 | `_OVERLAY_VERSION` | `core/workspace/cross_repo.py` | `cross_repo_edges.json` from an older version is discarded and rebuilt on the next workspace update | The meaning of a persisted cross-repo field changes |
 | `_KG_SCHEMA_VERSION` | `core/analysis/knowledge_graph.py` | `knowledge-graph.json` below it is ignored and the knowledge graph rebuilt | The file's schema changes |

@@ -40,7 +40,8 @@ def workspace_group() -> None:
 @click.argument("path", required=False, default=None)
 def workspace_list(path: str | None) -> None:
     """Show all repos in the workspace with their status."""
-    from repowise.cli.helpers import get_repowise_dir
+    from repowise.cli.commands.update_cmd.workspace import index_left_ahead
+    from repowise.cli.helpers import get_repowise_dir, load_state
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -83,6 +84,7 @@ def workspace_list(path: str | None) -> None:
 
         # Staleness check
         is_stale, _head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
+        is_stale = is_stale or index_left_ahead(load_state(abs_path))
 
         if is_stale and behind > 0:
             status = f"[yellow]{behind} new commit(s)[/yellow]"

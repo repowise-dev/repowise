@@ -619,3 +619,16 @@ func /* forward */ (w Wrap) Query(q string) { w.db.Query(q) }
 func F(w Wrap) { w.Query("SELECT refresh_totals()") }
 """
     assert not _named(code, CALL)
+
+
+def test_a_message_that_opens_with_a_sql_verb_is_no_statement() -> None:
+    code = """package store
+
+func (s *Storage) Mark(id int64) error {
+	s.doc("Update an existing entry")
+	_, err := s.db.Exec("UPDATE entries SET status=$1 WHERE id=$2", "read", id)
+	return err
+}
+"""
+    sites = read_sites({"store/q.go": code, "go.mod": GO_MOD})
+    assert [s.name for s in sites] == ["entries"]

@@ -15,7 +15,7 @@ from typing import Any
 
 import structlog
 
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.external_systems import build_declaration_links
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_index
 from repowise.core.code_origin import code_origin
@@ -47,13 +47,8 @@ def build_run_system_map(run: Any) -> SystemMap | None:
         if units is not None
         else NO_SERVICES
     )
-    repo_root = Path(run.repo_path) if run.repo_path else None
     links, routes = _http_links(run, files, services)
-    package_names = {
-        root: name
-        for root in services.manifests
-        if (name := container_name(repo_root, services, root, run.repo_name))
-    }
+    package_names = {path: services.name_of(path, run.repo_name) for path in services.paths}
     return build_system_map(
         files,
         ((s, t, d.get("edge_type", "")) for s, t, d in graph.edges(data=True)),
@@ -114,17 +109,24 @@ def _http_links(
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """``(calling file, route file)`` pairs between containers, and the route files."""
     from repowise.core.workspace.extractors import HttpExtractor
+    from repowise.core.workspace.extractors.base import decoded_source
     from repowise.core.workspace.matching import match_contracts
+    from repowise.core.workspace.repo_routes import shared_mounts
 
     owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
     sources = [
-        (path, suffix, run.source_map[path].decode("utf-8", errors="replace"))
+        (path, suffix, decoded_source(run.source_map[path]))
         for path in files
         if path in run.source_map and (suffix := Path(path).suffix) in suffixes
     ]
+    root = Path(run.repo_path or ".").resolve()
+    held = getattr(run.graph_builder, "held_routes", None)
     try:
-        contracts = HttpExtractor().extract(Path(run.repo_path or "."), files=sources)
+        route_reads, call_reads = shared_mounts(root, held) if run.repo_path else (None, None)
+        contracts = HttpExtractor().extract(
+            root, root.name, files=sources, route_reads=route_reads, call_reads=call_reads
+        )
     except Exception as exc:
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))

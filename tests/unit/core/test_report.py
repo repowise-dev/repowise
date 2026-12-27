@@ -857,6 +857,31 @@ async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ct
     assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
 
 
+async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, monkeypatch):
+    from repowise.core.components import store
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric
+
+    # A file in no component counts for the whole repository alone.
+    here = {"repository_id": ctx.repository_id}
+    ctx.session.add(GraphNode(**here, node_id="main.py", node_type="file"))
+    ctx.session.add(HealthFileMetric(**here, file_path="main.py", score=2.0, nloc=100))
+    await ctx.session.flush()
+    fold, batches = store.component_rollups, []
+
+    async def counted(session, repo_id, files, tests):
+        batches.append(files)
+        return await fold(session, repo_id, files, tests)
+
+    monkeypatch.setattr(store, "component_rollups", counted)
+    rolled = await ctx.rollups()
+    [batch] = batches
+    tests = (await ctx.components()).test_files
+    for name, paths in batch.items():
+        alone = await fold(ctx.session, ctx.repository_id, {"one": paths}, tests)
+        assert rolled[name] == alone["one"]
+    assert [name for name, paths in batch.items() if "main.py" in paths] == [None]
+
+
 async def test_hotspot_headline_says_how_many_sit_in_components(ctx):
     from repowise.core.report.sections import hotspots
 

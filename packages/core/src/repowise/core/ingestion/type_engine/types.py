@@ -38,6 +38,8 @@ from typing import Any
 Type = tuple[Any, ...] | None
 
 NULL: Type = ("n",)
+#: In front of an outside name that no import binds, so that it is not taken for a library's.
+NO_IMPORT = "(global)."
 MAX_UNION = 8
 #: A type made of more parts is not known: one that doubles per line would never end.
 MAX_PARTS = 200

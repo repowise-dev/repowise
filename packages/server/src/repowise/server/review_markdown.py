@@ -23,7 +23,7 @@ from repowise.core.code_origin import path_origin
 
 if TYPE_CHECKING:
     from repowise.core.analysis.change_health.check import HealthCheck
-    from repowise.server.schemas.blast_radius import ChangeBlastRadiusResponse
+    from repowise.server.schemas.blast_radius import ChangeBlastRadiusResponse, TestRecommendation
 
 #: Rows per list. The page shows fewer; an agent gets enough to act on, and a
 #: count of the rest.
@@ -202,6 +202,13 @@ def _tests_plan(r: ChangeBlastRadiusResponse) -> tuple[bool, int]:
     return False, t.total + (t.broadcast_total or 0) + (t.import_closure_total or 0)
 
 
+def _tests_unit(r: ChangeBlastRadiusResponse) -> str:
+    """What the tests to run are counted in: files for a selection, single tests otherwise."""
+    if r.review is None or r.review.tests.tests_to_run_kind == "test_id":
+        return "test"
+    return "test file"
+
+
 def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str]:
     """The page's one-line verdict: a word and the fact behind it. The sections
     under it are the next steps, so it names none of its own."""
@@ -218,7 +225,7 @@ def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[s
         return word, f"{plural(total, 'file')} changed, the whole test suite to run."
     if not tests:
         return word, f"{plural(total, 'file')} changed, no test found to run."
-    return word, f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run."
+    return word, f"{plural(total, 'file')} changed, {plural(tests, _tests_unit(r))} to run."
 
 
 def _change_name(change_id: str) -> str:
@@ -322,6 +329,12 @@ def _tests_limited(r: ChangeBlastRadiusResponse) -> bool:
     return impact.coverage.status in ("unavailable", "degraded") or impact.analysis.partial or impact.analysis.stale
 
 
+def _measured(t: TestRecommendation) -> str:
+    if t.basis != "measured":
+        return ""
+    return " (measured before the test file changed)" if t.stale else " (measured)"
+
+
 def _command(commands: list[str]) -> list[str]:
     """The commands that run the tests, whole, or a line saying why they are left out."""
     if not commands:
@@ -343,21 +356,21 @@ def _tests(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
         out.append(
             "No test found for these files; coverage data is limited here, so that does not mean none are needed."
             if _tests_limited(r)
-            else "No test runs or imports these files."
+            else "No test in the index reaches these files."
         )
         return out
     measured = impact.recommendations_by_primary_basis.get("measured", 0)
     out.append(
-        f"{plural(measured, 'test')} measured by coverage, the rest inferred from imports."
+        f"{plural(measured, 'test')} measured by coverage, the rest inferred from the code graph."
         if measured
-        else "Inferred from imports; no coverage data names them."
+        else "Inferred from the code graph; no coverage data names them."
     )
     if _tests_limited(r):
         out.append("Coverage data is limited here, so the list is a floor.")
     out += _command(r.test_commands or [])
     shown = impact.recommendations[:TESTS_LIMIT]
     rows = [
-        f"- {code(t.test_file or t.test_id)}" + (" (measured)" if t.basis == "measured" else "")
+        f"- {code(t.test_file or t.test_id)}" + _measured(t)
         for t in shown
     ]
     # The response lists a capped number itself, so the count comes from its total.
@@ -410,7 +423,7 @@ def _dependents(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     out = ["## Files that depend on this", ""]
     files, _, tests = _reached(r, reach)
     if not files:
-        out.append("No source file imports the changed files.")
+        out.append("No unchanged source file imports the changed files.")
     else:
         rows = []
         for f in reach.files:

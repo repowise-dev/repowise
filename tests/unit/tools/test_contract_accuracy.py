@@ -129,11 +129,15 @@ def _end(role: str, repo: str, file: str, line: int, service: str | None = None,
     )
 
 
-def _link(source: str, target: str, kind: str = "http"):
+def _link(source: str, target: str, kind: str = "http", service: str | None = None):
     ends = [*source.split(":"), *target.split(":")]
     names = ("consumer_repo", "consumer_file", "provider_repo", "provider_file")
     return SimpleNamespace(
-        **dict(zip(names, ends, strict=True)), contract_type=kind, contract_id="x"
+        **dict(zip(names, ends, strict=True)),
+        consumer_service=None,
+        provider_service=service,
+        contract_type=kind,
+        contract_id="x",
     )
 
 
@@ -170,9 +174,18 @@ def test_links_that_are_no_pair() -> None:
     assert (result.found, result.wrong, result.unplaced) == (set(), {}, 1)
 
 
-def test_a_link_to_a_repository_shows_a_service_that_lives_there() -> None:
-    assert _grade(_link("shop:web/a.ts", "shop:")).wrong == {}
+def test_a_link_to_a_repository_of_one_service_shows_that_service() -> None:
     assert set(_grade(_link("jobs:j.py", "bank:")).wrong) == {"shop: jobs -> bank/ledger (http)"}
+
+
+def test_a_link_with_no_file_is_placed_by_the_service_it_names() -> None:
+    link = _link("shop:web/a.ts", "shop:", service="api")
+    assert _grade(link).found == {"shop: web -> api (http)"}
+
+
+def test_a_link_to_a_repository_of_several_services_shows_no_pair() -> None:
+    result = _grade(_link("shop:web/a.ts", "shop:"), _link("jobs:j.py", "shop:"))
+    assert (result.found, result.wrong, result.unplaced) == (set(), {}, 2)
 
 
 def test_only_services_whose_home_is_in_the_workspace_count() -> None:
@@ -268,3 +281,29 @@ def test_the_stored_connections_agree() -> None:
         for c in connections.grade_connections(services, pairs, [], [], spec["repos"]).real
     }
     assert real == {key for key, verdict in baseline.items() if verdict in ("found", "missed")}
+
+
+def test_a_real_index_adds_the_calls_the_symbols_alone_do_not_show(tmp_path: Path) -> None:
+    score = _load("score")
+    (tmp_path / "client.py").write_text(
+        "import os\n\nimport requests\n\n\n"
+        "class Client:\n"
+        "    def __init__(self):\n"
+        '        self.base = os.environ["ORDERS_URL"]\n\n'
+        "    def order(self, order_id):\n"
+        '        url = f"{self.base}/orders/{order_id}"\n'
+        "        return requests.get(url)\n"
+    )
+
+    def calls(indexed: bool) -> list[str]:
+        rows, _services = score.read_contracts("r", tmp_path, indexed)
+        return [c.contract_id for c in rows if c.role == "consumer"]
+
+    assert calls(indexed=False) == []
+    assert calls(indexed=True) == ["http::GET::/orders/{param}"]
+    assert calls(indexed=False) == []  # the stored index changes nothing here
+
+
+def test_the_baselines_are_not_updated_from_a_real_index() -> None:
+    with pytest.raises(SystemExit):
+        _load("score").parse_args(["--index", "--update-baseline"])

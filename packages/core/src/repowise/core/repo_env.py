@@ -49,6 +49,9 @@ _PROCESS_ONLY_VARS = frozenset(
         "CLAUDE_CONFIG_DIR",
         # Holds the trust store for base URLs: a checkout must not supply it.
         "REPOWISE_CONFIG_DIR",
+        # The cache key belongs to the machine, not to a repo.
+        "REPOWISE_CACHE_HMAC_KEY",
+        "REPOWISE_CACHE_KEY_PATH",
         "SSH_ASKPASS",
         "JAVA_TOOL_OPTIONS",
         "JDK_JAVA_OPTIONS",
@@ -272,7 +275,7 @@ def _warn_process_only(env_file: Path, keys: list[str]) -> None:
     _warned_process_only.add(resolved)
     print(
         f"repowise: ignoring {', '.join(_printable(k) for k in keys)} in {env_file}; proxy, "
-        "certificate and process settings are read from your shell environment only, so set "
+        "certificate, cache key and process settings are read from your shell environment only, so set "
         f"{'it' if len(keys) == 1 else 'them'} there instead.",
         file=sys.stderr,
     )

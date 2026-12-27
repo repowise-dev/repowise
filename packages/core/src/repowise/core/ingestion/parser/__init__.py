@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from tree_sitter import Language
 
+from ..celery_jobs import celery_names, task_uses, uses_a_task_method
 from ..extractors import extract_heritage, extract_module_docstring
 from ..extractors.imports.dart import _dart_import
 from ..extractors.imports.elixir import _elixir_imports
@@ -55,7 +56,7 @@ from ..lang_helpers.jvm_header import jvm_module_name
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
 from ..lang_helpers.python import is_local_definition
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
-from ..models import FileInfo, Import, ParsedFile, Symbol, compute_content_hash
+from ..models import CallSite, FileInfo, Import, ParsedFile, Symbol, compute_content_hash
 from ..parser_helpers import _collect_error_nodes, _run_query
 from ..python_local_refs import (
     LocalDefinition,
@@ -305,8 +306,10 @@ class ASTParser:
         )
         # Python names used in their own module outside a call or import,
         # stamped so dead-code can rescue them.
-        local_refs, registrars = (
-            _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
+        local_refs, registrars, celery, celery_calls = (
+            _python_module_facts(src, symbols, calls)
+            if lang == "python"
+            else (frozenset(), frozenset(), frozenset(), [])
         )
         if lang == "swift":
             local_refs = swift.local_refs(symbols, src)
@@ -333,6 +336,8 @@ class ASTParser:
             type_mentions=_extract_type_mentions(matches, src, lang),
             local_refs=local_refs,
             registrars=registrars,
+            celery_names=celery,
+            task_uses=celery_calls,
             references=references,
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
             schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
@@ -462,15 +467,20 @@ def _derive_exports(symbols: list[Symbol]) -> list[str]:
 _DEFAULT_PARSER: ASTParser | None = None
 
 
-def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str], frozenset[str]]:
-    """``(local_refs, registrars)`` for a Python module, from one ``ast`` parse.
+def _python_module_facts(
+    src: str, symbols: list[Symbol], calls: list[CallSite]
+) -> tuple[frozenset[str], frozenset[str], frozenset[tuple[str, str, str]], list[CallSite]]:
+    """``(local_refs, registrars, celery_names, task_uses)`` for a Python module, from one
+    ``ast`` parse.
 
-    See ``python_local_refs`` and ``python_registrars``.
+    See ``python_local_refs``, ``python_registrars`` and ``celery_jobs``.
     """
     top_level_names = {s.name for s in symbols if s.name and not s.parent_name}
-    tree = parse_python_module(src) if top_level_names else None
+    # ``app = Celery()`` or ``task.delay()`` alone is a module without a function or class.
+    read = top_level_names or "elery" in src or uses_a_task_method(calls)
+    tree = parse_python_module(src) if read else None
     if tree is None:
-        return frozenset(), frozenset()
+        return frozenset(), frozenset(), frozenset(), []
     nested_classes = {
         (s.parent_name, s.name)
         for s in symbols
@@ -479,6 +489,8 @@ def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str
     return (
         local_refs_from_tree(tree, top_level_names, nested_classes, _local_definitions(symbols)),
         registering_functions(tree),
+        celery_names(tree),
+        task_uses(tree, calls),
     )
 
 

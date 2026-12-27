@@ -11,6 +11,9 @@ from repowise.cli.exit_codes import EXIT_DEGRADED, EXIT_INTERRUPTED, IntendedExi
 from repowise.cli.helpers import console
 from repowise.cli.ui import WARN
 
+#: What a run stopped by Ctrl-C is continued with.
+RESUME_COMMAND = "repowise init --resume"
+
 _NO_TERMINAL = (
     "because the estimate needed confirmation and there was no terminal. "
     "Re-run with --yes to accept the cost"
@@ -20,16 +23,22 @@ COST_UNCONFIRMED_BUILT = f"documentation built from code, {_NO_TERMINAL}"
 COST_UNCONFIRMED_KEPT = f"documentation kept as it was, {_NO_TERMINAL}"
 
 
-def exit_interrupted() -> NoReturn:
+def exit_interrupted(command: str = RESUME_COMMAND) -> NoReturn:
     """Ctrl-C at any point: one line, then the shell's interrupt code."""
+    from repowise.cli import agent_events
     from repowise.cli.hints import maybe_hint
     from repowise.cli.ui import mascot
 
+    events = agent_events.active()
+    if events is not None:
+        events.summary(
+            agent_events.summary_fields(agent_events.STATUS_INTERRUPTED, next_commands=[command])
+        )
     console.print()
     console.print(
         mascot.mini_text(mascot.INTERRUPTED),
         f"[{WARN}]Interrupted.[/] Indexed work so far is saved. Run "
-        "[bold]repowise init --resume[/] to continue where it stopped.",
+        f"[bold]{command}[/] to continue where it stopped.",
     )
     maybe_hint("interrupt")
     raise SystemExit(EXIT_INTERRUPTED)

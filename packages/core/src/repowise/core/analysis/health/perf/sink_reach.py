@@ -26,7 +26,7 @@ one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .callgraph import CallGraphIndex
@@ -52,6 +52,7 @@ def collect_sink_reaching_hits(
     max_depth: int = 3,
     carry_func_start: bool = False,
     carry_loop: bool = False,
+    runs_once: Container[str] = frozenset(),
 ) -> dict[str, list[PerfHit]]:
     """Hits for entry callees that reach a bare I/O sink, keyed by owning file.
 
@@ -65,6 +66,9 @@ def collect_sink_reaching_hits(
     and this is a de-duplication.
 
     ``carry_loop`` attaches the owning loop's magnitude, which only the loop pass has.
+
+    ``runs_once`` names functions whose body a repeated call does not run again, so
+    no path to a sink leads through one.
     """
     walked_list = list(walked)
     if graph is None or not walked_list:
@@ -88,20 +92,28 @@ def collect_sink_reaching_hits(
 
     # --- sink set: functions that execute a bare (loop_depth 0) I/O sink ------
     sink_kind: dict[str, str] = {}
+    event_calls: dict[str, frozenset[tuple[str, int]]] = {}
     for pf, fcx in walked_list:
         path = pf.file_info.path
         for fact in fcx.perf_fn_facts:
+            if fact.event_calls and (owner := index.resolve_function(path, fact.func_start)):
+                event_calls[owner] = event_calls.get(owner, frozenset()).union(fact.event_calls)
             if fact.bare_sink_kind is None:
                 continue
             sid = index.resolve_function(path, fact.func_start)
-            if sid is not None:
+            if sid is not None and sid not in runs_once:
                 sink_kind.setdefault(sid, fact.bare_sink_kind)
     if not sink_kind:
         return {}
 
+    not_run = index.called_only_at(event_calls) if event_calls else {}
     reach = reachable_to_sink(
         sink_kind.keys(),
-        lambda node: index.reverse.get(node, ()),
+        lambda node: (
+            p
+            for p in index.reverse.get(node, ())
+            if p not in runs_once and node not in not_run.get(p, ())
+        ),
         max_depth=max_depth,
     )
 

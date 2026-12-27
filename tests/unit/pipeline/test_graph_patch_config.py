@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from repowise.core.ingestion.cpp_active_arms import database_reads
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.config_inputs import (
     _digest,
@@ -112,6 +114,9 @@ def _update(
 
 def _assert_equals_full(tree: Path, patched: Any, dest: Path) -> None:
     shutil.copytree(tree, dest, ignore=shutil.ignore_patterns(".repowise"))
+    if (config := tree / ".repowise" / "config.yaml").is_file():
+        (dest / ".repowise").mkdir()
+        shutil.copy2(config, dest / ".repowise")
     full = build_repo_graph(dest, [], collect_sources=True)[2]
     assert _graph(patched) == _graph(full)
 
@@ -164,6 +169,10 @@ def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
         pytest.param({"go.mod": _GO_MOD.replace("v1.0.0", "v1.2.0")}, id="go-require-bump"),
         pytest.param({"src/locales/en.json": '{"hi": "hi there"}\n'}, id="imported-data-json"),
         pytest.param({".github/workflows/ci.yml": "on: [push, pull_request]\n"}, id="ci-workflow"),
+        pytest.param(
+            {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
+            id="workflow-renamed",
+        ),
         pytest.param({"requirements.txt": "httpx==0.2\n"}, id="requirements-txt"),
         pytest.param({"cmd/testdata/eval.test": "eval instant at 2m up\n  up 2\n"}, id="test-data"),
         pytest.param({"cmd/parser/expr.y": "%token NUMBER STRING\n%%\nexpr: NUMBER | STRING;\n"}, id="yacc-grammar"),
@@ -235,11 +244,6 @@ def test_edits_no_graph_step_reads_are_patched(
         ),
         pytest.param({"requirements-dev.txt": "pytest\n"}, "added or removed", id="unindexed-added"),
         pytest.param({"requirements.txt": None}, "added or removed", id="unindexed-removed"),
-        pytest.param(
-            {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
-            "file removed",
-            id="workflow-renamed",
-        ),
         pytest.param({"web/package.json": '{"name": "w"}\n'}, "web/package.json", id="manifest-added"),
         pytest.param({"go.mod": None}, "go.mod: a field", id="go-mod-removed"),
         # The test-runner handler reads any jest./vitest./vite./playwright. json.
@@ -345,11 +349,23 @@ def test_presence_read(path: str, read: bool) -> None:
         ("promql/testdata/functions.test", True),
         ("promql/parser/generated_parser.y", True),
         ("lezer-promql/src/promql.grammar", True),
-        # Live walks read unindexed source of known extensions.
+        # Live walks read unindexed source of these extensions.
         ("big/Generated.cs", False),
         ("app/models/user.rb", False),
-        ("web/generated/http.ts", False),
-        ("db/queries.sql.go", False),
+        ("src/Generated.java", False),
+        ("app/res/values/strings.xml", False),
+        # ...and none of these (test_no_step_opens_unindexed_source).
+        ("web/generated/http.ts", True),
+        ("web/dist/bundle.js", True),
+        ("db/queries.sql.go", True),
+        ("schema.graphql", True),
+        ("api/user.proto", True),
+        # Tool configs are source a step opens by name.
+        ("dist/vite.config.ts", False),
+        ("e2e/playwright.config.js", False),
+        ("site/nuxt.config.ts", False),
+        ("site/svelte.config.js", False),
+        ("src/main/resources/app.js", False),
         # Cleared only while the indexed set holds still (test_unindexed_edits_no_step_opens_are_patched).
         (".gitignore", False),
         (".repowiseIgnore", False),
@@ -565,7 +581,7 @@ def test_unindexed_edits_no_step_opens_are_patched(
             ".repowise/config.yaml: the graph build reads",
             id="repowise-config",
         ),
-        # Live walks open unindexed source, whatever made the walk skip it.
+        # No rule clears unindexed Python source.
         pytest.param(
             {"dist/gen.py": "def made():\n    return 2\n"}, "dist/gen.py: the graph build reads", id="unindexed-source"
         ),
@@ -600,6 +616,269 @@ def test_unindexed_edits_a_step_opens_fall_back(
 
     assert not patched.patch_plan.eligible
     assert reason in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+# Source the walk skips (``gen/`` is ignored), each file reached from indexed source
+# or a manifest the way real repositories reach generated or excluded code.
+_SKIPPED_SOURCE = {
+    "gen/index.ts": "export * from './client';\n",
+    "gen/client.ts": "export class Client { get() { return 1; } }\n",
+    "gen/bundle.js": "exports.run = function () { return 1; };\n",
+    "gen/schema.graphql": "type Query { user: User }\ntype User { id: ID }\n",
+    "gen/user.proto": 'syntax = "proto3";\nmessage User { string id = 1; }\n',
+    "gen/store/queries.go": "package store\n\nfunc Query() int { return 1 }\n",
+    "gen/store/queries_linux.go": "//go:build linux\n\npackage store\n\nfunc Extra() int { return 1 }\n",
+}
+_SKIPPED_SOURCE_TREE = {
+    **_TREE,
+    ".gitignore": "gen/\n",
+    "package.json": _package(main="./gen/bundle.js", exports={".": "./gen/bundle.js", "./c": "./gen/index.ts"}),
+    "tsconfig.json": '{"compilerOptions": {"baseUrl": ".", "paths": {"@gen/*": ["gen/*"]}}}\n',
+    "src/barrel.ts": "export * from '../gen';\nexport { Client } from '@gen/client';\n",
+    "src/use.ts": "import { Client } from './barrel';\nexport const got = new Client().get();\n",
+    "src/schema.ts": "import schema from '../gen/schema.graphql';\nexport default schema;\n",
+    "codegen.ts": "export default { schema: 'gen/schema.graphql', generates: { 'gen/client.ts': {} } };\n",
+    "buf.gen.yaml": "version: v1\nplugins:\n  - out: gen\n",
+    "go.work": "go 1.22\n\nuse .\n",
+    "cmd/store.go": (
+        'package main\n\nimport "example.com/app/gen/store"\n\n'
+        "//go:generate protoc --go_out=gen gen/user.proto\n"
+        "func load() int { return store.Query() }\n"
+    ),
+}
+_opened: list[str] | None = None
+
+
+def _note_open(event: str, args: tuple[Any, ...]) -> None:
+    if event == "open" and _opened is not None and isinstance(args[0], (str, Path)) and "w" not in (args[1] or ""):
+        _opened.append(str(args[0]))
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path this process opens to read during the test. The hook outlives it, switched off."""
+    sys.addaudithook(_note_open)
+    paths: list[str] = []
+    monkeypatch.setattr(sys.modules[__name__], "_opened", paths)
+    return paths
+
+
+def _skipped_source_read(tree: Path, opened: list[str]) -> set[str]:
+    reads = {Path(p).resolve() for p in opened}
+    assert (tree / "package.json").resolve() in reads  # the hook sees the build's reads
+    return {rel for rel in _SKIPPED_SOURCE if (tree / rel).resolve() in reads}
+
+
+def test_no_step_opens_unindexed_source(tmp_path: Path, opened: list[str]) -> None:
+    """What lets an edit to these files patch: no step of a full build reads them."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_SKIPPED_SOURCE_TREE, **_SKIPPED_SOURCE})
+    opened.clear()
+
+    built = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    assert not set(_SKIPPED_SOURCE) & set(built._parsed_files)
+    assert not _skipped_source_read(tree, opened)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        *({path: text + "\n" + text.replace("1", "2")} for path, text in _SKIPPED_SOURCE.items()),
+        {path: "// emptied\n" for path in _SKIPPED_SOURCE},
+        {"gen/index.ts": "export {};\n", "src/use.ts": "import { Client } from './barrel';\nnew Client();\n"},
+    ],
+    ids=[*_SKIPPED_SOURCE, "all-emptied", "with-a-source-edit"],
+)
+def test_unindexed_source_edits_are_patched(
+    tmp_path: Path, edits: dict[str, str | None], opened: list[str]
+) -> None:
+    """The update opens none of them either, whichever resolvers and hints it runs again."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_SKIPPED_SOURCE_TREE, **_SKIPPED_SOURCE})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    opened.clear()
+
+    patched = _update(tree, seed, edits)
+
+    assert not _skipped_source_read(tree, opened)
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+_GENERATED_MARK = "// Code generated by protoc-gen-go. DO NOT EDIT.\n\n"
+_GO_ROWS = "package main\n\nfunc rows() int { return 1 }\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "edits", "patches"),
+    [
+        # In or out of the index by its own text: planned as a Go file added or removed.
+        pytest.param(
+            {"cmd/rows.go": _GENERATED_MARK + _GO_ROWS}, {"cmd/rows.go": _GO_ROWS}, True, id="generated-marker-dropped"
+        ),
+        pytest.param(
+            {"cmd/rows.go": _GO_ROWS}, {"cmd/rows.go": _GENERATED_MARK + _GO_ROWS}, True, id="generated-marker-added"
+        ),
+        pytest.param(
+            {"gen/rows.ts": "export const rows = 1;\n", ".gitignore": "gen/\n"},
+            {"gen/rows.ts": "export const rows = 2;\n", ".gitignore": "dist/\n"},
+            False,
+            id="no-longer-ignored",
+        ),
+        pytest.param(
+            {"gen/rows.ts": "export const rows = 1;\n", ".gitignore": "dist/\n"},
+            {"gen/rows.ts": "export const rows = 2;\n", ".gitignore": "gen/\n"},
+            False,
+            id="now-ignored",
+        ),
+    ],
+)
+def test_source_that_enters_or_leaves_the_index_by_an_edit(
+    tmp_path: Path, before: dict[str, str | None], edits: dict[str, str | None], patches: bool
+) -> None:
+    """An edit that also changes whether the file is indexed is no edit in place."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **before})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    patched = _update(tree, _snapshot(first), edits)
+
+    path = next(iter(edits))
+    assert (path in first._parsed_files) != (path in patched._parsed_files)
+    assert patched.patch_plan.eligible is patches, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_an_unindexed_file_a_tsconfig_extends_falls_back(tmp_path: Path) -> None:
+    """Unindexed data clears only while no tsconfig reads it, whatever its name."""
+    tree = tmp_path / "repo"
+    _write(
+        tree,
+        {
+            ".gitignore": "gen/\n",
+            "tsconfig.json": '{"extends": "./gen/paths.json"}\n',
+            "gen/paths.json": '{"compilerOptions": {"baseUrl": "..", "paths": {"@x": ["src/a.ts"]}}}\n',
+            "src/a.ts": "export const x = 1;\n",
+            "src/b.ts": "export const x = 2;\n",
+            "src/use.ts": "import { x } from '@x';\nexport const y = x;\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert "gen/paths.json" not in first._parsed_files
+    assert first.graph().has_edge("src/use.ts", "src/a.ts")
+
+    patched = _update(
+        tree,
+        _snapshot(first),
+        {"gen/paths.json": '{"compilerOptions": {"baseUrl": "..", "paths": {"@x": ["src/b.ts"]}}}\n'},
+    )
+
+    assert not patched.patch_plan.eligible
+    assert patched.graph().has_edge("src/use.ts", "src/b.ts")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def _database(flags: str) -> str:
+    entry = {"directory": ".", "file": "lib/far.c", "command": f"cc {flags} -c lib/far.c"}
+    return json.dumps([entry])
+
+
+# Two headers of one name: only the flags of a compile database say which is meant.
+_TWO_HEADERS = {
+    ".gitignore": "/out/\n",
+    "inc/a/far.h": "int far(void);\n",
+    "inc/b/far.h": "int far(void);\n",
+    "lib/far.c": "#include <far.h>\nint x(void) { return far(); }\n",
+    "out/keep.txt": "\n",
+    "compile_commands.json": _database("@out/flags.txt"),
+}
+_OWN_NAME = {".repowise/config.yaml": "compile_commands: conf/db.json\n", "conf/note.json": "{}\n"}
+
+
+@pytest.mark.parametrize(
+    ("before", "edits"),
+    [
+        pytest.param({}, {"out/flags.txt": "-Iinc/b\n"}, id="response-file-added"),
+        pytest.param({"out/flags.txt": "-Iinc/b\n"}, {"out/flags.txt": None}, id="response-file-removed"),
+        pytest.param(
+            {"out/flags.txt": "-Iinc/a\n"}, {"out/flags.txt": "-Iinc/b\n"}, id="response-file-edited"
+        ),
+        pytest.param(
+            {"out/flags.txt": "@out/more.opt\n", "out/more.opt": "-Iinc/a\n"},
+            {"out/more.opt": "-Iinc/b\n"},
+            id="response-file-of-a-response-file",
+        ),
+        pytest.param(
+            {
+                "compile_commands.json": _database("@out/flags.txt").replace("@", "\\u0040"),
+                "out/flags.txt": "-Iinc/a\n",
+            },
+            {"out/flags.txt": "-Iinc/b\n"},
+            id="response-file-named-with-an-escape",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@out/flags.js"), "out/flags.js": "-Iinc/a\n"},
+            {"out/flags.js": "-Iinc/b\n"},
+            id="response-file-named-like-source",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@lib/flags.sh"), "lib/flags.sh": "-Iinc/a\n"},
+            {"lib/flags.sh": "-Iinc/b\n"},
+            id="response-file-the-index-holds",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@lib/flags.sh"), "lib/flags.sh": "-Iinc/b\n"},
+            {"lib/flags.sh": None},
+            id="response-file-the-index-held",
+        ),
+        pytest.param(
+            {"compile_commands.json": None, **_OWN_NAME, "conf/db.json": _database("-Iinc/a")},
+            {"conf/db.json": _database("-Iinc/b")},
+            id="database-under-its-own-name",
+        ),
+    ],
+)
+def test_what_a_compile_database_reads_falls_back(
+    tmp_path: Path, before: dict[str, str | None], edits: dict[str, str | None]
+) -> None:
+    """Its files carry include paths under any name, so no rule on names clears them."""
+    tree = tmp_path / "repo"
+    _write(tree, {k: v for k, v in {**_TWO_HEADERS, **before}.items() if v is not None})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    patched = _update(tree, _snapshot(first), edits)
+
+    assert not patched.patch_plan.eligible
+    assert patched.patch_plan.reason == f"{next(iter(edits))}: a compile database reads this file"
+    included = [
+        [far for far in ("inc/a/far.h", "inc/b/far.h") if built.graph().has_edge("lib/far.c", far)]
+        for built in (first, patched)
+    ]
+    assert included[0] != included[1]
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_a_linked_response_file_counts_under_both_names(tmp_path: Path) -> None:
+    _write(tmp_path, {"compile_commands.json": _database("@out/flags.txt"), "out/a.opt": "", "b.opt": ""})
+    try:
+        (tmp_path / "out/flags.txt").symlink_to(tmp_path / "out/a.opt")
+    except OSError:
+        pytest.skip("this account cannot make symlinks")
+
+    assert database_reads(tmp_path, ["out/flags.txt", "out/a.opt", "b.opt"]) == {"out/flags.txt", "out/a.opt"}
+
+
+def test_files_no_compile_database_names_are_patched(tmp_path: Path) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, {**_TWO_HEADERS, "out/flags.txt": "-Iinc/b\n", "docs/a.html": "<p>a</p>\n"})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+
+    patched = _update(tree, seed, {"out/keep.txt": "-Iinc/a\n", "docs/a.html": "<p>b</p>\n"})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
@@ -889,6 +1168,10 @@ def assets(tmp_path: Path) -> tuple[Path, dict[str, list]]:
         pytest.param({".github/CODEOWNERS": "* @team\n"}, id="codeowners-added"),
         pytest.param({".editorconfig": None, ".env.example": "KEY=\n"}, id="repo-metadata"),
         pytest.param({"dist/agents.toml": "x = 1\n"}, id="unindexed-toml-added"),
+        pytest.param({"dist/data.json": "{}\n"}, id="unindexed-json-added"),
+        # No language of this tree has a resolver that looks at directories.
+        pytest.param({"public/img/new.png": "PNG\n"}, id="creates-its-directory"),
+        pytest.param({"public/fonts/a.woff2": None}, id="empties-its-directory"),
         pytest.param(
             {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
             id="test-data-renamed",
@@ -914,14 +1197,9 @@ def test_unindexed_files_no_step_looks_for_are_added_and_removed_by_patch(
 @pytest.mark.parametrize(
     ("edits", "path"),
     [
-        # Resolvers decide from which directories exist.
-        pytest.param({"public/img/new.png": "PNG\n"}, "public/img/new.png", id="creates-its-directory"),
-        pytest.param({"public/fonts/a.woff2": None}, "public/fonts/a.woff2", id="empties-its-directory"),
         # Android resource readers list res/ directories.
         pytest.param({"app/res/drawable/b.png": "PNG\n"}, "app/res/drawable/b.png", id="under-res"),
         pytest.param({"Cargo.lock": "# lock\n"}, "Cargo.lock", id="lockfile"),
-        # tsconfig extends and package.json entries probe JSON by path.
-        pytest.param({"dist/data.json": "{}\n"}, "dist/data.json", id="unindexed-json"),
         pytest.param({"dist/gen.py": "def made():\n    return 1\n"}, "dist/gen.py", id="unindexed-source"),
     ],
 )
@@ -951,7 +1229,10 @@ def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
         ("yarn.lock", False),
         ("app/res/drawable/a.png", False),
         ("tsconfig.base.json", False),
-        ("configs/base.json", False),
+        # A tsconfig may extend it: the record of what the last build read says so.
+        ("configs/base.json", True),
+        ("dist/gen.ts", True),
+        ("dist/page.html", True),
         ("dist/gen.py", False),
         (".gitignore", False),
     ],

@@ -89,6 +89,27 @@ def repo_roots(paths: Iterable[str]) -> frozenset[str]:
     return frozenset(names)
 
 
+def manual_mocks(paths: Iterable[str]) -> frozenset[str]:
+    """Modules a ``__mocks__/`` file among *paths* stands in for (``@scope/pkg``).
+
+    Ceiling: Jest applies a package's manual mock only from a ``roots``
+    directory; any ``__mocks__/`` here counts, which can refuse a real call
+    only in a test file.
+    """
+    names: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        if _MOCKS_DIR not in parts[:-1] or not path.endswith(_JS_SUFFIXES):
+            continue
+        at = len(parts) - 1 - parts[::-1].index(_MOCKS_DIR)
+        rest = parts[at + 1 :]
+        rest[-1] = rest[-1].rsplit(".", 1)[0]
+        if len(rest) > 1 and rest[-1] == "index":
+            rest.pop()
+        names.add("/".join(rest))
+    return frozenset(names)
+
+
 def module_root(ecosystem: str, module: str) -> str:
     """The first segment of *module*'s package, as :func:`repo_roots` names it."""
     return package_root(ecosystem, module).split("/", 1)[0]
@@ -161,20 +182,68 @@ class ExternalCallsMixin:
         caller_id = call.caller_symbol_id
         if ecosystem is None or caller_id is None or call.edge_type != "calls":
             return None
-        # A chained call's receiver is a value, typed by nothing here.
-        if call.receiver_call is not None or call.on_unnamed_object:
-            return None
+        # A chained call's receiver is a value, which only an engine types.
+        chained = call.receiver_call is not None or call.on_unnamed_object
         binder = TYPE_BINDERS.get(language)
         if binder is not None:
-            return self._typed_call_site(binder, file_path, call, language, ecosystem)
-        found = self._call_binding(file_path, call, language)
-        if found is None:
-            return None
-        binding, attributes = found
+            return (
+                None
+                if chained
+                else self._typed_call_site(binder, file_path, call, language, ecosystem)
+            )
         engine = self._engine_for(file_path)  # type: ignore[attr-defined]
-        if not self._runs_package(engine, file_path, call, binding, ecosystem):
+        found = None if chained else self._call_binding(file_path, call, language)
+        if found is not None:
+            binding, attributes = found
+            if self._runs_package(engine, file_path, call, binding, ecosystem):
+                return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
+        return self._engine_typed_site(engine, file_path, call, ecosystem)
+
+    def _engine_typed_site(
+        self, engine: Any, file_path: str, call: CallSite, ecosystem: str
+    ) -> ExternalCallSite | None:
+        """The call *call* makes on a value whose library type the engine knows."""
+        on = engine.receiver(file_path, call)
+        if on is None:
             return None
-        return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
+        module = self._module_of_type(file_path, ecosystem, on.type)
+        if self._names_repo_code(ecosystem, module):
+            return None
+        if ecosystem == "npm" and self._mocked_away(file_path, module):
+            return None
+        inner = call.receiver_call
+        return ExternalCallSite(
+            file_path=file_path,
+            line=call.line,
+            caller_symbol_id=call.caller_symbol_id or "",
+            ecosystem=ecosystem,
+            module=on.type,
+            package=package_root(ecosystem, module),
+            external_node=f"{_EXTERNAL_PREFIX}{module}",
+            local_name=call.receiver_name or (f"{inner.target_name}()" if inner is not None else ""),
+            symbol_path=call.target_name,
+            binding=on.known_by,
+        )
+
+    def _module_of_type(self, file_path: str, ecosystem: str, name: str) -> str:
+        """The import specifier in a type's full name (``pg`` in ``pg.Pool``): one this file
+        imports, else what stands before the first part written like a type."""
+        imported = [
+            source
+            for binding in self._import_bindings.get(file_path, {}).values()  # type: ignore[attr-defined]
+            if (source := (binding.source_file or "")).startswith(_EXTERNAL_PREFIX)
+        ]
+        sources = (source[len(_EXTERNAL_PREFIX) :] for source in imported)
+        held = max((s for s in sources if name.startswith(f"{s}.")), key=len, default=None)
+        if held is not None:
+            return held
+        folder, slash, last = name.rpartition("/")
+        head, *rest = last.split(".")
+        for part in rest[:-1]:
+            if part == "default" or part.lstrip("_")[:1].isupper():
+                break
+            head = f"{head}.{part}"
+        return f"{folder}{slash}{head}"
 
     def _typed_call_site(
         self, binder: TypeBinder, file_path: str, call: CallSite, language: str, ecosystem: str
@@ -366,26 +435,10 @@ class ExternalCallsMixin:
         return specs
 
     def _manual_mocks(self) -> frozenset[str]:
-        """Modules a ``__mocks__/`` file of the repo stands in for (``@scope/pkg``).
-
-        Ceiling: Jest applies a package's manual mock only from a ``roots``
-        directory; any ``__mocks__/`` here counts, which can refuse a real call
-        only in a test file.
-        """
+        """The manual mocks of the repo (:func:`manual_mocks`)."""
         mocks = getattr(self, "_manual_mock_names", None)
         if mocks is None:
-            names: set[str] = set()
-            for path in self._parsed_files:  # type: ignore[attr-defined]
-                parts = path.split("/")
-                if _MOCKS_DIR not in parts[:-1] or not path.endswith(_JS_SUFFIXES):
-                    continue
-                at = len(parts) - 1 - parts[::-1].index(_MOCKS_DIR)
-                rest = parts[at + 1 :]
-                rest[-1] = rest[-1].rsplit(".", 1)[0]
-                if len(rest) > 1 and rest[-1] == "index":
-                    rest.pop()
-                names.add("/".join(rest))
-            mocks = self._manual_mock_names = frozenset(names)
+            mocks = self._manual_mock_names = manual_mocks(self._parsed_files)  # type: ignore[attr-defined]
         return mocks
 
     def _names_repo_code(self, ecosystem: str, module: str) -> bool:

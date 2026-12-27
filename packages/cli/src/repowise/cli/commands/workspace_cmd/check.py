@@ -17,6 +17,7 @@ from ._shared import (
     _report_artifact_provenance,
     _require_system_graph,
     _require_workspace,
+    print_pattern_changes,
 )
 from .group import workspace_group
 
@@ -86,6 +87,7 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     tags = tags_by_repo_from_config(ws_config)
     for line in rule_matchers(graph, ws_config.conformance.rules, tags).lines():
         console.print(f"[yellow]Warning:[/yellow] {escape(line)}")
+    print_pattern_changes(ws_root)
     _print_violations(report)
     _print_cycles(report)
     _print_breaking_changes(breaking_changes, bc_report)

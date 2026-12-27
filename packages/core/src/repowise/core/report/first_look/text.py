@@ -20,10 +20,10 @@ import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from repowise.core.analysis.actions.rules._text import code, plural
+from repowise.core.analysis.actions.rules._text import code, few, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
-from repowise.core.analysis.health.fix_first.text import basename, imports_it
+from repowise.core.analysis.health.fix_first.text import basename, uses_it
 from repowise.core.analysis.health.grading import format_score
 from repowise.core.analysis.security.paths import is_provider_key
 
@@ -134,9 +134,11 @@ def _perf(item: Item) -> str:
 
 
 #: Fix-first counts quoted after the title: the fact's label, and how a count reads.
-#: An item is a function or class, so importers count its file's.
+#: An item is a function or class, so the count is its file's. The second label is
+#: the first one's name in queues stored before 0.66.
 _FIX_FACTS = (
-    ("files that import its file", lambda n: imports_it(n, function=True)),
+    ("files that use its file", lambda n: uses_it(n, function=True)),
+    ("files that import its file", lambda n: uses_it(n, function=True)),
     ("changes in 90 days", lambda n: f"{plural(n, 'change')} in 90 days"),
 )
 
@@ -167,9 +169,15 @@ def _fix(item: Item) -> str:
     return " ".join(parts)
 
 
+def _code_action(item: Item) -> str:
+    """A Do next action in its own words: the step, then the counts behind it."""
+    f = item.title_facts
+    return f"{f.get('title')}. {f.get('impact') or ''}".strip()
+
+
 def _lowest(item: Item) -> str:
     f = item.title_facts
-    lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
+    lines = f" over {plural(int(f['nloc']), 'code line')}" if f.get("nloc") else ""
     head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
     if not item.locations:
         return head
@@ -232,20 +240,39 @@ def _doc_refs(item: Item) -> str:
 
 
 def _stale_decision(item: Item) -> str:
-    name = item.title_facts.get("title")
+    f = item.title_facts
+    name, files = f.get("title"), list(f.get("files") or ())
     which = f'The decision "{name}"' if name else "An accepted decision"
-    return f"{which} governs files that changed since it was accepted. Check it still holds."
+    named = f": {few(files, total=f.get('files_total'))}" if files else ""
+    return f"{which} governs files that changed since it was accepted{named}. Check it still holds."
 
 
 def _cycle(item: Item) -> str:
     n = int(item.title_facts.get("files") or item.locations_total or 2)
-    static = (
-        ", static only: unlikely to fail at import" if item.title_facts.get("static_only") else ""
-    )
-    return (
-        f"Import cycle between {_num(n)} files{static}. Move what they share into a module "
-        "neither imports back."
-    )
+    return f"{_num(n)} files in a loop. {_cut(item.title_facts)}"
+
+
+def _cut(f: Mapping[str, Any]) -> str:
+    """The link that opens the loop, where one is enough."""
+    if not f.get("cut_in"):
+        return "To open it: move what they share into a module none of them imports back."
+    names = ", ".join(code(n) for n in f.get("imports_only") or ())
+    lead = "One way to open it" if f.get("other_cuts_as_light") else "To open it"
+    return f"{lead}: {_link(f['cut_in'], f['cut_import_of'], f'only {names} from ' if names else '')}."
+
+
+def _link(importer: str, imported: str, only: str = "") -> str:
+    return f"{code(_short(importer, imported))} imports {only}{code(_short(imported, importer))}"
+
+
+def _short(path: str, other: str) -> str:
+    """*path*'s name, with as many folders as tell it from *other* (two ``index.ts``)."""
+    parts = path.split("/")
+    for n in range(1, len(parts)):
+        tail = "/".join(parts[-n:])
+        if not f"/{other}".endswith(f"/{tail}"):
+            return tail
+    return path
 
 
 def _vendored(item: Item) -> str:
@@ -275,6 +302,10 @@ ITEM_WRITERS: dict[tuple[str, str | None], ItemWriter] = {
     ("security", PUBLIC_ENV_KIND): _public_env,
     ("performance", None): _perf,
     ("health", "lowest_health_file"): _lowest,
+    **{
+        ("health", rule): _code_action
+        for rule in ("fresh_regressions", "fragile_file", "fix_concentration")
+    },
     ("health", None): _fix,
     ("tests", "fragile_measured_coverage"): _fragile,
     ("dead_code", "safe_to_delete"): _safe_exports,
@@ -351,7 +382,9 @@ def _performance_intro(block: SectionBlock) -> str:
 def _health_intro(block: SectionBlock) -> str:
     accuracy = block.facts.get("defect_accuracy")
     lead = _defect_line(accuracy) + " " if accuracy else ""
-    return lead + "Start with the Fix-first items, then the lowest-scoring files."
+    landing = any(i.rule == "fragile_file" for i in block.items)
+    first = "the files bug fixes keep landing in, then " if landing else ""
+    return lead + f"Start with {first}the Fix-first items, then the lowest-scoring files."
 
 
 def _defect_line(stat: Mapping[str, Any]) -> str:
@@ -421,9 +454,9 @@ def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
     head = (
-        f"{_num(n)} of the {_num(accepted)} accepted decisions"
+        f"{_num(n)} of the {_num(accepted)} decisions in force"
         if accepted >= n
-        else plural(n, "accepted decision")
+        else f"{plural(n, 'decision')} in force"
     )
     text = f"{head} to review: the files they govern changed after they were accepted."
     cap = section_cap(block.key)
@@ -434,20 +467,21 @@ def _decisions_intro(block: SectionBlock) -> str:
 
 def _hygiene_intro(block: SectionBlock) -> str:
     cycles = sum(1 for i in block.items if i.rule == "import_cycle")
-    static_only = sum(
-        1 for i in block.items if i.rule == "import_cycle" and i.title_facts.get("static_only")
-    )
+    inside = int(block.facts.get("cycles_inside_folder") or 0)
     vendored = sum(
         int(i.title_facts.get("files") or 0) for i in block.items if i.rule == "vendored_in_tree"
     )
     parts = []
     if cycles:
-        of_them = f", {_num(static_only)} of them static only," if static_only else ""
-        tie = "ties" if cycles == 1 else "tie"
+        runs = "runs" if cycles == 1 else "run"
         parts.append(
-            f"{plural(cycles, 'static import cycle')}{of_them} {tie} modules together "
-            "that should depend one way."
+            f"{plural(cycles, 'static import cycle')} {runs} between folders. The files in such a "
+            "loop depend on each other, so they are harder to move or change one at a time."
         )
+    if inside:
+        # Said beside another finding only: a loop inside one folder is no item.
+        named = f"{_num(inside)} more" if cycles else plural(inside, "static import cycle")
+        parts.append(f"{named} {'stays' if inside == 1 else 'stay'} inside one folder.")
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")
     return " ".join(parts)
@@ -504,6 +538,13 @@ _START_WHY: dict[str, str] = {
     "hygiene": "part of an import cycle",
 }
 
+#: The same for a rule whose reason is not its section's.
+_START_WHY_RULE: dict[str, str] = {
+    "fragile_file": "where bug fixes keep landing",
+    "fix_concentration": "in the folder bug fixes keep landing in",
+    "fresh_regressions": "which recent commits made worse",
+}
+
 
 def _is_provider_item(item: Item) -> bool:
     """Whether every rule of *item* is a provider's key format (rotate, not check)."""
@@ -514,7 +555,7 @@ def _start_with(item: Item) -> str:
     """The summary's last sentence: the first item to do, by name and why."""
     symbol = item.title_facts.get("symbol") if item.section == "health" else None
     name = code(str(symbol)) if symbol else _file_name(item)
-    why = _START_WHY.get(item.section)
+    why = _START_WHY_RULE.get(item.rule) or _START_WHY.get(item.section)
     if item.section == "security" and not _is_provider_item(item):
         why = "which holds a hard-coded credential to check"
     if name is None:

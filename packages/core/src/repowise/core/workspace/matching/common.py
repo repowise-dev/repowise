@@ -68,6 +68,8 @@ class MatchState:
     own_index: dict[str, dict[str, list[Contract]]] = field(default_factory=dict)
     #: The index keys an id reaches, read once: a gRPC or wildcard id scans them all.
     keys_of: dict[str, list[str]] = field(default_factory=dict)
+    #: HTTP providers by path without mount prefixes, built on first use by :mod:`.http`.
+    http_mounts: dict[str, list[Contract]] | None = None
     #: What each repo's own protos call a gRPC service (:func:`declared_grpc_names`).
     grpc_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
@@ -127,6 +129,10 @@ class MatchState:
             for c in self.consumers
             if c.contract_type == contract_type and id(c) not in self.matched
         ]
+
+    def is_matched(self, consumer: Contract) -> bool:
+        """Whether a pass has already linked, served or refused *consumer*."""
+        return id(consumer) in self.matched
 
     def mark_served(self, consumer: Contract) -> None:
         """Mark *consumer* as served internally so later matching passes skip it."""

@@ -726,7 +726,9 @@ def _decision_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
     fix_strategy = field(row, "fix_strategy")
     plan = details.get("plan") or {}
     return {
-        "gain_text": gain_text(row, details.get("facets") or {}),
+        "gain_text": ALREADY_BATCHED
+        if details.get("actionability_reason") == "loop_already_chunked"
+        else gain_text(row, details.get("facets") or {}),
         "fix": None
         if fix_strategy is None
         else {
@@ -762,6 +764,10 @@ def _detail_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
         "siblings": details.get("siblings", []),
         **plan_brief(details.get("plan")),
     }
+
+
+#: The gain of a loop that already walks its rows in batches.
+ALREADY_BATCHED = "none: the loop already makes one call per batch"
 
 
 def gain_text(row: Any, facets: dict[str, Any]) -> str:

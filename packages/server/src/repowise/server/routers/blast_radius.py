@@ -20,6 +20,7 @@ from repowise.core.analysis.change_candidates import (
     change_identity,
     change_request_ref,
     change_revspec,
+    deleted_files,
     is_change_request,
     list_change_candidates,
     resolve_change_files,
@@ -126,18 +127,38 @@ async def _shared(
     return result
 
 
+async def _deleted(checkout: str | None, *change_id: str) -> frozenset[str]:
+    """The paths the change removes, so no deleted test is one to run.
+
+    Uncommitted work when no change is named.
+    """
+    if checkout is None:
+        return frozenset()
+    try:
+        return await asyncio.to_thread(deleted_files, checkout, *change_id)
+    except Exception:  # an indexed commit this clone does not hold: the analysis stands without it
+        log.debug("deleted files not read", exc_info=True)
+        return frozenset()
+
+
 async def _analyze_cached(
-    session: AsyncSession, repo_id: str, files: list[str], depth: int
+    session: AsyncSession,
+    repo_id: str,
+    files: list[str],
+    depth: int,
+    checkout: str | None,
+    change_id: str,
 ) -> dict[str, Any]:
+    deleted = await _deleted(checkout, change_id)
     # Futures belong to one event loop, so the loop is part of the key.
     key = await _ANALYSES.key(
-        session, repo_id, tuple(files), depth, id(asyncio.get_running_loop())
+        session, repo_id, tuple(files), deleted, depth, id(asyncio.get_running_loop())
     )
     return await _shared(
         _ANALYSES,
         key,
         lambda: PRBlastRadiusAnalyzer(session=session, repo_id=repo_id).analyze_files(
-            changed_files=files, max_depth=depth, with_graph=True
+            changed_files=files, max_depth=depth, with_graph=True, deleted=deleted
         ),
     )
 
@@ -189,7 +210,14 @@ async def _warm_default(factory: Any, repo_id: str, checkout: str | None, change
                 _review_cached(key, factory, repo_id, checkout, change_id)
             )
             try:
-                await _analyze_cached(session, repo_id, files[:MAX_CHANGED_FILES], DEFAULT_DEPTH)
+                await _analyze_cached(
+                    session,
+                    repo_id,
+                    files[:MAX_CHANGED_FILES],
+                    DEFAULT_DEPTH,
+                    checkout,
+                    change_id,
+                )
             finally:
                 await reviewing  # never raises: a failed review is an answer
     except Exception:  # best-effort warm-up: any failure here is the real request's to report
@@ -223,6 +251,7 @@ async def analyze_blast_radius(
         changed_files=body.changed_files,
         max_depth=body.max_depth,
         with_graph=body.with_graph,
+        deleted=await _deleted(await _checkout(session, repo_id)) if body.with_graph else (),
     )
     return BlastRadiusResponse(**result)
 
@@ -405,7 +434,9 @@ async def _change_analysis(
             )
         )
     try:
-        result = await _analyze_cached(session, repo_id, analyzed, body.max_depth)
+        result = await _analyze_cached(
+            session, repo_id, analyzed, body.max_depth, checkout, change_id
+        )
     except BaseException:
         if reviewing is not None:
             reviewing.cancel()

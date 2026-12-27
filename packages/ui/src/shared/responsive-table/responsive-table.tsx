@@ -3,6 +3,7 @@
 import * as React from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { TABLE_HEAD, TABLE_HEAD_STICKY } from "../table-styles";
 import { useVirtualRows } from "../virtualized-table/use-virtual-rows";
 
 /**
@@ -86,8 +87,6 @@ export interface ResponsiveTableProps<T> {
   stacked?: "sm" | "md" | undefined;
   /** Extra classes on the outer wrapper. */
   className?: string | undefined;
-  /** Omit the default rounded border + surface background. */
-  bare?: boolean | undefined;
 }
 
 const PRIORITY_CELL_CLS: Record<ColumnPriority, string> = {
@@ -157,7 +156,6 @@ export function ResponsiveTable<T>({
   caption,
   stacked,
   className,
-  bare,
 }: ResponsiveTableProps<T>) {
   // Hooks run unconditionally, so `count: 0` (not an early return) is how the
   // non-virtualized path opts out.
@@ -209,14 +207,20 @@ export function ResponsiveTable<T>({
     <div
       ref={virtualize ? rowWindow.scrollRef : undefined}
       className={cn(
-        virtualize ? "overflow-auto" : "overflow-x-auto",
+        virtualize ? "relative overflow-auto" : "relative overflow-x-auto",
         stacked && STACKED_TABLE_CLS[stacked],
       )}
       style={virtualize ? { maxHeight } : undefined}
     >
       <table className="w-full text-sm">
         {caption ? <caption className="sr-only">{caption}</caption> : null}
-        <thead className="bg-[var(--color-bg-surface)] text-[var(--color-text-tertiary)] text-2xs uppercase tracking-wider sticky top-0 z-10 border-b border-[var(--color-border-default)]">
+        <thead
+          className={cn(
+            TABLE_HEAD,
+            "border-b border-[var(--color-border-default)]",
+            virtualize && TABLE_HEAD_STICKY,
+          )}
+        >
           <tr>
             {columns.map((c) => {
               const isActive = c.sortable && c.key === sortField;
@@ -237,7 +241,7 @@ export function ResponsiveTable<T>({
                   key={c.key}
                   scope="col"
                   className={cn(
-                    "px-3 py-2.5 font-medium whitespace-nowrap",
+                    "px-3 py-2 font-normal whitespace-nowrap",
                     alignCls(c.align),
                     PRIORITY_CELL_CLS[c.priority ?? 1],
                     c.headerClassName,
@@ -249,7 +253,7 @@ export function ResponsiveTable<T>({
                   {c.sortable && onSort ? (
                     <button
                       type="button"
-                      className="inline-flex cursor-pointer select-none items-center font-medium uppercase tracking-wider focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] rounded"
+                      className="inline-flex cursor-pointer select-none items-center uppercase tracking-[inherit] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] rounded"
                       onClick={() => onSort(c.key)}
                     >
                       {label}
@@ -315,7 +319,7 @@ export function ResponsiveTable<T>({
   const cards = stacked ? (
     <div
       ref={virtualize ? cardWindow.scrollRef : undefined}
-      className={cn(virtualize && "overflow-auto", STACKED_CARDS_CLS[stacked])}
+      className={cn(virtualize && "relative overflow-auto", STACKED_CARDS_CLS[stacked])}
       style={virtualize ? { maxHeight } : undefined}
     >
       {cardsWindow.paddingTop > 0 && <div style={{ height: cardsWindow.paddingTop }} aria-hidden />}
@@ -368,12 +372,7 @@ export function ResponsiveTable<T>({
   ) : null;
 
   return (
-    <div
-      className={cn(
-        !bare && "overflow-hidden border border-[var(--color-border-default)]",
-        className,
-      )}
-    >
+    <div className={className}>
       {table}
       {cards}
     </div>

@@ -613,6 +613,19 @@ def _is_block_loop_body_scope(
     return False
 
 
+def _in_comprehension(node: Node, loop: Node, comp_kinds: frozenset[str]) -> bool:
+    """A comprehension between *node* and *loop* runs *node* per item, so a
+    chunked *loop* does not batch it (``[run(row) for row in batch]``)."""
+    child, cur = node, node.parent
+    while cur is not None and cur != loop:
+        if cur.type in comp_kinds:
+            clause = next((c for c in cur.named_children if c.type == "for_in_clause"), None)
+            if child != clause:
+                return True
+        child, cur = cur, cur.parent
+    return False
+
+
 def _in_deferred_body(node: Node, dialect: BasePerfDialect, scope_kinds: frozenset[str]) -> bool:
     """Whether *node* sits in a body that runs when its result is iterated."""
     cur = node.parent
@@ -667,6 +680,8 @@ class _Frame(NamedTuple):
     # may not run per item here. Only ``io_in_loop`` and the cross-function
     # loop entries read it.
     comp_line: int = 0
+    # Inside a closure bound to a user event (``b.onclick = () => ...``).
+    on_event: bool = False
 
 
 _NO_LOOP: tuple[bool, None] = (False, None)
@@ -729,6 +744,7 @@ class _PerfWalk:
         self.do_bound = _overrides(dialect, "concurrency_bound")
         self.do_loop_facts = self.do_chunked or self.do_magnitude or self.do_batch or self.do_bound
         self.do_in_place = _overrides(dialect, "runs_in_place")
+        self.do_on_event = _overrides(dialect, "runs_on_event")
         self.do_runs_once = bool(dialect.statement_block_kinds) or _overrides(
             dialect, "runs_once_in_loop"
         )
@@ -777,6 +793,10 @@ class _PerfWalk:
         # comprehension makes per item. A statement loop's call of the same name
         # wins in ``_fn_facts``, so the findings it gave stay as they were.
         self.comp_calls: dict[int, dict[str, tuple[int, int]]] = {}
+        # func_start -> ``(callee name, line)`` of the calls its event handlers make.
+        self.event_calls: dict[int, set[tuple[str, int]]] = {}
+        # The same for the calls made outside one, which win on a shared line.
+        self.direct_calls: dict[int, set[tuple[str, int]]] = {}
         # ``(first_line, last_line, name)`` of each lambda with no named function
         # around it, so a hit inside one is named for it rather than left blank.
         self.lambda_spans: list[tuple[int, int, str]] = []
@@ -816,7 +836,11 @@ class _PerfWalk:
             return None
         loop = loops[0]
         do_magnitude = self.do_magnitude
-        chunked = self.do_chunked and dialect.is_chunked_loop(loop)
+        chunked = (
+            self.do_chunked
+            and dialect.is_chunked_loop(loop)
+            and not _in_comprehension(node, loop, self.comp_kinds)
+        )
         sources = [self.source(lp) for lp in loops] if do_magnitude else []
         magnitude = combined_magnitude(sources) if do_magnitude else "unknown"
         read_tables, small_magnitude = small_table_candidate(sources)
@@ -920,7 +944,9 @@ class _PerfWalk:
         func, start = self._scope_owner(node, t, cur, extra_unit=extra_unit)
         if body_scope or not entering_fn:
             return cur._replace(in_async=next_async, func=func, start=start)
-        return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0)
+        # A closure inside a handler runs with it.
+        on_event = (cur.on_event and start == cur.start) or dialect.runs_on_event(node)
+        return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0, on_event=on_event)
 
     def _scope_owner(
         self, node: Node, t: str, cur: _Frame, *, extra_unit: bool = False
@@ -1106,9 +1132,10 @@ class _PerfWalk:
         )
 
     def _bare_sink_facts(self, call: _Call, kind: str, nxt: _Frame) -> None:
-        """A sink outside any loop makes its function a cross-function reachability target."""
+        """A sink outside any loop makes its function a cross-function reachability
+        target, unless only an event handler runs it: calling the function does not."""
         _lt, _kt, sink_slot, misc = self._acc(nxt.start, nxt.func)
-        if sink_slot[0] is None:
+        if sink_slot[0] is None and not nxt.on_event:
             sink_slot[0] = kind
         dialect = self.dialect
         if (
@@ -1127,6 +1154,8 @@ class _PerfWalk:
 
     def _on_helper_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         """A non-sink call: a loop marker, or a reachability entry in a loop or under a lock."""
+        if self.do_on_event:
+            self._note_event_call(call, nxt)
         if cur.loop_depth >= 1:
             self._on_loop_helper_call(call, cur, nxt)
         elif cur.comp_line > 0 and call.method:
@@ -1135,6 +1164,13 @@ class _PerfWalk:
             lock_targets = self._acc(nxt.start, nxt.func)[1]
             if call.method not in lock_targets:
                 lock_targets[call.method] = call.line
+
+    def _note_event_call(self, call: _Call, nxt: _Frame) -> None:
+        """Whether an event handler makes *call*, or its function does."""
+        made = self.event_calls if nxt.on_event else self.direct_calls
+        made.setdefault(nxt.start, set()).add((call.method, call.line))
+        if nxt.on_event:
+            self._acc(nxt.start, nxt.func)
 
     def _on_loop_helper_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         marker = self._loop_call_marker(call, nxt)
@@ -1180,11 +1216,17 @@ class _PerfWalk:
         return not self._runs_once(call.node)
 
     def _record_loop_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
-        """A loop-nested helper call, kept at the first line it is seen."""
+        """A loop-nested helper call, kept at the first line it is seen, or at the
+        first per-item one when a loop over batches calls the helper before it."""
         targets = self._acc(nxt.start, nxt.func)[0]
-        if call.method in targets:
-            return
         line, start = call.line, nxt.start
+        if call.method in targets:
+            kept = self.call_facts.get(start, {}).get(targets[call.method])
+            if kept is None or not kept.chunked or line == targets[call.method]:
+                return
+            again = self.loop_facts(call.node, sink=False, per_call=True)
+            if again is not None and again.chunked:
+                return
         targets[call.method] = line
         if cur.loop_line:
             self.call_loop_lines.setdefault(start, {})[line] = cur.loop_line
@@ -1346,6 +1388,10 @@ class _PerfWalk:
 
     def _fn_facts(self) -> list[PerfFnFacts]:
         """One :class:`PerfFnFacts` per function with a call target, a sink or a fact."""
+        event_calls = {
+            start: calls - self.direct_calls.get(start, set())
+            for start, calls in self.event_calls.items()
+        }
         fn_facts = [
             PerfFnFacts(
                 function=name,
@@ -1358,6 +1404,7 @@ class _PerfWalk:
                 blocking_sink_line=misc[2],
                 loop_call_facts=tuple(sorted(self.call_facts.get(start, {}).items())),
                 loop_call_lines=tuple(sorted(loop_lines.items())),
+                event_calls=tuple(sorted(event_calls.get(start, ()))),
             )
             for start, (name, stmt_targets, lock_targets, sink, misc) in self.fn_acc.items()
             for loop_targets, loop_lines in (self._loop_entries(start, stmt_targets),)
@@ -1367,6 +1414,7 @@ class _PerfWalk:
                 or sink[0] is not None
                 or misc[0]
                 or misc[1] is not None
+                or event_calls.get(start)
             )
         ]
         fn_facts.sort(key=lambda f: f.func_start)
@@ -1376,14 +1424,17 @@ class _PerfWalk:
         self, start: int, stmt_targets: dict[str, int]
     ) -> tuple[dict[str, int], dict[int, int]]:
         """``(targets, call line -> loop line)``: a statement loop's calls, then
-        the comprehension calls of a name no statement loop calls."""
+        the comprehension calls of a name no statement loop calls, or only one over
+        batches: a comprehension over batches is never recorded, so its call is per item."""
         lines = self.call_loop_lines.get(start, {})
         comp = self.comp_calls.get(start)
         if not comp:
             return stmt_targets, lines
         targets, lines = dict(stmt_targets), dict(lines)
+        facts = self.call_facts.get(start, {})
         for method, (line, comp_line) in comp.items():
-            if method not in targets:
+            kept = facts.get(targets.get(method, 0))
+            if method not in targets or (kept is not None and kept.chunked):
                 targets[method] = line
                 # A statement loop's call on the same line keeps its loop line.
                 lines.setdefault(line, comp_line)

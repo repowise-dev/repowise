@@ -7,7 +7,10 @@ provider/consumer extraction, then the cross-repo end-to-end match.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
+
+import pytest
 
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.extractors.data import DataExtractor
@@ -326,6 +329,361 @@ class TestOrmProviders:
         assert "data::users" in ids
         assert "data::legacy_orders" in ids
 
+    def _efcore_models(self, tmp_path: Path, **files: str) -> set[tuple[str, str]]:
+        """Each table as ``(file, name)``; ``A__B`` is the file ``A/B.cs``."""
+        for name, content in files.items():
+            _write(tmp_path, f"{name.replace('__', '/')}.cs", content)
+        found = DataExtractor().extract(tmp_path, "svc")
+        return {(c.file_path, c.contract_id.removeprefix("data::")) for c in found}
+
+    @pytest.mark.parametrize(
+        ("naming", "table"),
+        [
+            ('[Table("IssueCategory")]\npublic class IssueCategories : Entity {}', "issuecategory"),
+            ("[Table(nameof(Issue))]\n[Index(nameof(Id))]\nclass IssueCategories {}", "issue"),
+            (
+                "class C : IEntityTypeConfiguration<IssueCategories> {\n"
+                '  void Configure(EntityTypeBuilder<IssueCategories> b) { b.ToTable("Issue"); } }',
+                "issue",
+            ),
+            ('b.Entity<Domain.IssueCategories>(e => { e.ToTable("Issue", "ops"); });', "ops.issue"),
+            (
+                "var issue = b.Entity<IssueCategories>();\nvar other = b.Entity<Other>();\n"
+                "issue.ToTable(nameof(Issue));",
+                "issue",
+            ),
+            (
+                'b.Entity<Other>(); b.Entity(typeof(IssueCategories)).ToTable(name: "Issue");',
+                "issue",
+            ),
+            (
+                "void OnModelCreating(ModelBuilder b) {\n"
+                '  b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); }',
+                "issue",
+            ),
+            ('[Table("Issue", Schema = "ops")] class IssueCategories {}', "ops.issue"),
+            (
+                "b.Entity<Other>(); var i = b.Entity<IssueCategories>(); b.Entity<Last>();\n"
+                'i.HasComment("c").ToTable("Issue");',
+                "issue",
+            ),
+            ('[Table(name: "Issue")] public record struct IssueCategories(int Id);', "issue"),
+            (
+                "void Configure(EntityTypeBuilder<IssueCategories> b) {\n"
+                "  b.OwnsOne(i => i.Address);\n"
+                "  b.OwnsOne(i => i.Meta, m => {\n    // 1) don't index\n    m.WithOwner(); })\n"
+                "    .ToTable(nameof(Issue)); }",
+                "issue",
+            ),
+        ],
+        ids=[
+            "attribute",
+            "nameof",
+            "configuration",
+            "fluent with schema",
+            "variable",
+            "typeof",
+            "entity by string",
+            "attribute with schema",
+            "chain on a variable",
+            "record struct",
+            "after an owned part",
+        ],
+    )
+    def test_efcore_entity_named_elsewhere_goes_by_that_name(
+        self, tmp_path: Path, naming: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext {\n"
+            '  void Log() => Write("public interface ready");\n'
+            "  public DbSet<IssueCategories> Categories { get; set; }\n"
+            "  public DbSet<Request> Requests => Set<Request>();\n}",
+            Naming=naming,
+        )
+        assert found == {("Context.cs", "requests"), ("Context.cs", table), ("Naming.cs", table)}
+
+    def test_efcore_table_of_a_part_or_a_join_does_not_rename_the_entity(
+        self, tmp_path: Path
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="DbSet<Post> Posts { get; set; }\n"
+            'b.Entity<Post>().HasMany(p => p.Tags).UsingEntity(j => j.ToTable("PostTags"));\n'
+            "b.Entity<Post>().HasMany(p => p.Likes).UsingEntity<Like>(\n"
+            '  l => l.HasOne<User>(), r => r.HasOne<Post>()).ToTable("PostLikes");\n'
+            'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));\n'
+            'b.Entity<Post>().OwnsOne(p => p.Body).ToTable("PostBody");\n'
+            'b.Entity<Post>(); b.Entity(type).ToTable("Any");',
+        )
+        assert found == {
+            ("Context.cs", t)
+            for t in ("posts", "posttags", "postmeta", "postlikes", "postbody", "any")
+        }
+
+    def test_efcore_variable_name_used_again_is_the_latest_entity(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } public DbSet<C> Cs { get; set; }\n"
+            "public DbSet<D> Ds { get; set; }\n"
+            'void X() { var entity = m.Entity<A>(); entity.ToTable("tbl_a"); }\n'
+            'void Y() { var entity = m.Entity<B>(); entity.ToTable("tbl_b"); }\n'
+            'void Z() { m.Entity<C>(entity => { entity.ToTable("tbl_c"); }); }\n'
+            'void W(EntityTypeBuilder<D> entity) { entity.ToTable("tbl_d"); } }',
+        )
+        assert found == {("Context.cs", f"tbl_{x}") for x in "abcd"}
+
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'm.Entity<A>(Configure); m.Entity<B>().ToTable("tbl_b"); }\n'
+            "void Configure(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); ",
+            'm.Entity<B>(b => b.ToTable("tbl_b")); ',
+            'm.Entity<A>(m => { m.HasKey(a => a.Id); }); m.Entity<B>(e => e.ToTable("tbl_b")); ',
+            'm.Entity<B>().ToTable("tbl_b"); }\nvoid Part(OwnedNavigationBuilder<B, Address> b) {\n'
+            '  b.ToTable("addresses"); ',
+            'm.Entity<B>(b => { b.ToTable("tbl_b"); }); m.Entity(type, b => { b.ToTable("any"); }); ',
+            'm.Entity<B>().ToTable("tbl_b"); Tables.For<Item>().ToTable("items"); ',
+            'm.Entity<B>().ToTable("tbl_b"); (x ? y : z).ToTable("items"); ',
+            'm.Entity<B>().HasKey(b => new { b.X, b.Y }).ToTable("tbl_b"); ',
+            'm.Entity<B>().HasIndex(b => new { b.X }, "IX").ToTable("tbl_b"); ',
+            "m.Entity<A>().OwnsOne(a => a.Part, p => { " + "p.Ignore(x => x.Y); " * 3000 + "});\n"
+            'm.Entity<B>().ToTable("tbl_b"); ',
+            'm.Entity<B>().OwnsOne(b => b.P, p => p.OwnsOne(x => x.Q)).ToTable("tbl_b"); ',
+            "m.Entity<B>(b => { b.OwnsOne(x => x.Part, p => { "
+            + "p.Ignore(x => x.Y); " * 3000
+            + '}); b.ToTable("tbl_b"); }); ',
+        ],
+        ids=[
+            "one name for two builders",
+            "lambda",
+            "both",
+            "part in a method",
+            "run-time type",
+            "another builder",
+            "no name at the start",
+            "after a brace in the chain",
+            "after a brace in an argument",
+            "after a long part",
+            "after a part in a part",
+            "after its own long part",
+        ],
+    )
+    def test_efcore_table_counts_for_the_entity_its_statement_names(
+        self, tmp_path: Path, configuration: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } }",
+            Model="static class Model {\nvoid Early(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); }\n"
+            f"void Create(ModelBuilder m) {{ {configuration}}} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"as", "tbl_b"}
+
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'void M() { var e = this.mb.Entity<A>(); e.ToTable("t"); }',
+            'void M() { var e = Builder().Entity<A>(); e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(static e => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>((e) => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>(buildAction: e => { e.ToTable("t"); }); }',
+            'void M() { _ = mb.Entity<A>(e => { e.HasKey(a => a.Id); e.ToTable("t"); }); }',
+            'EntityTypeBuilder<A> _e; void M() { this._e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { _ = e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { if (Db.IsNpgsql()) e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { e.HasComment("a; b {c}").ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) {\n#if PG\n e.ToTable("t");\n#endif\n }',
+            'void M(EntityTypeBuilder<A>? e) { e.ToTable("t"); }',
+            'EntityTypeBuilder<A> _e; void M() { _e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(e => { e.ToTable("t"); }); '
+            'mb.Entity(type.ClrType, e => { e.ToTable("any"); }); }',
+        ],
+    )
+    def test_efcore_builder_goes_by_any_name(self, tmp_path: Path, configuration: str) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; } }",
+            Model=f"class Model {{ ModelBuilder mb; {configuration} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"t"}
+
+    def test_efcore_name_built_from_parts_keeps_the_property_name(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; }\n"
+            'void M() { m.Entity<A>().ToTable("app_" + x); m.Entity<B>().ToTable(nameof(B) + "s"); } }',
+        )
+        assert found == {("Context.cs", "as"), ("Context.cs", "bs")}
+
+    def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            shop__Db=context,
+            blog__Db=context,
+            shop__User='[Table("Customer")] public class User {}',
+        )
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "customer"),
+            ("shop/User.cs", "customer"),
+        }
+
+    def test_efcore_name_as_near_to_two_contexts_renames_neither(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        named = '[Table("Customer")] public class User {}'
+        found = self._efcore_models(tmp_path, shop__Db=context, blog__Db=context, model__User=named)
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "users"),
+            ("model/User.cs", "customer"),
+        }
+
+    def test_efcore_name_in_a_context_file_is_that_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User>? Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path, Shop=context + '\n[Table("Customer")] class User {}', Blog=context
+        )
+        assert found == {("Blog.cs", "users"), ("Shop.cs", "customer")}
+
+    def test_efcore_tests_and_production_name_their_own_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } "
+        context += "public DbSet<Post> Posts { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            Shop__Db=context,
+            Model__User='[Table("Customer")] public class User {}',
+            **{
+                "Shop.Tests__Db": context,
+                "Shop.Tests__Post": '[Table("TestPost")] public class Post {}',
+                "tests__Post": '[Table("OtherPost")] public class Post {}',
+            },
+        )
+        assert {t for path, t in found if path.startswith(("Shop/", "Model/"))} == {
+            "customer",
+            "posts",
+        }
+
+    def test_efcore_reads_only_dbset_properties_of_entities(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Repository="class Repo<T> where T : class { DbSet<T> _db { get; } }",
+            IContext="interface I { DbSet<TEntity> Set<TEntity>() where TEntity : class; }",
+            IShop="class A {}\ninterface IShop { DbSet<Order> Orders { get; } }",
+            Mock="DbSet<Order> BuildOrders(DbSet<Order> orders) { DbSet<Order> set = orders; }",
+            DbModelSnapshot='class S : ModelSnapshot { void M(ModelBuilder b) { b.ToTable("Old"); } }',
+            ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',
+        )
+        assert found == set()
+
+    def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
+        def migration(name: str, up: str, down: str = "") -> None:
+            _write(
+                tmp_path,
+                f"Data/Migrations/{name}.cs",
+                "public partial class M : Migration {\n"
+                "    protected override void Up(MigrationBuilder migrationBuilder) {\n"
+                f"{up}\n    }}\n"
+                "    protected override void Down(MigrationBuilder migrationBuilder) {\n"
+                f"{down}\n    }}\n}}\n",
+            )
+
+        def create(table: str) -> str:
+            return f"migrationBuilder.CreateTable(\n    name: {table},\n    columns: t => new {{ }});\n"
+
+        migration(
+            "20240101_First",
+            create('"Users"')
+            + create('"Drafts"')
+            + create('"Buyers",\n    schema: "sales"')
+            + '// migrationBuilder.CreateTable(name: "Old", columns: t => new { });',
+            'migrationBuilder.DropTable(\n    name: "Users");',
+        )
+        migration(
+            "20240202_Second",
+            'migrationBuilder.DropTable(\n    name: "Drafts");\n'
+            'migrationBuilder.RenameTable(\n    name: "Users",\n    newName: "Accounts");',
+            create('"Drafts"'),
+        )
+        tables = {c.contract_id: c for c in DataExtractor().extract(tmp_path, "svc")}
+        assert set(tables) == {"data::accounts", "data::sales.buyers"}
+        assert {c.meta["schema"] for c in tables.values()} == {"create"}
+        assert tables["data::sales.buyers"].file_path == "Data/Migrations/20240101_First.cs"
+
+    @staticmethod
+    def _efcore(tmp_path: Path, **files: str) -> list[tuple[str, str]]:
+        for name, steps in files.items():
+            path = f"{name.replace('__', '/')}.cs"
+            _write(
+                tmp_path,
+                path,
+                f"// Irreversible: void Down() throws.\nvoid Up(MigrationBuilder b) {{\n{steps}\n}}\n",
+            )
+        found = DataExtractor().extract(tmp_path, "svc")
+        return sorted((c.file_path, c.contract_id) for c in found)
+
+    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            A__1='b.CreateTable(name: "Outbox");',
+            B__1='b.CreateTable(name: "Outbox");',
+            B__2='b.DropTable(name: "outbox", schema: "dbo");',
+        )
+        assert found == [("A/1.cs", "data::outbox")]
+
+    def test_efcore_rename_to_an_unread_name_declares_neither(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
+            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);\n'
+            'b.CreateTable(name: "app_" + Suffix, columns: t => new { });\n'
+            'b.CreateTable(name: "Sellers", schema: $"{Prefix}_sales");\n'
+            'b.CreateTable(name: "Files");',
+            M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
+            'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
+            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");\n'
+            'b.RenameTable(name: "Files", newName: "old_" + Suffix, newSchema: "ops");',
+        )
+        assert found == [("M/2.cs", "data::billing.plans")]
+
+    def test_a_create_table_call_outside_a_migration_declares_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path, "Store.cs", 'class S { void Up() { cloud.CreateTable(name: "events"); } }\n'
+        )
+        assert DataExtractor().extract(tmp_path, "svc") == []
+
+    @pytest.mark.parametrize(
+        ("columns", "engine"),
+        [
+            ('b.AddColumn(name: "Id").Annotation("Sqlite:Autoincrement", true);', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "INTEGER");', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "nvarchar(max)");', None),
+            ('b.AddColumn(type: "text"); b.AddColumn(type: "integer");', None),
+            ('b.X("Sqlite:Autoincrement", true).X("SqlServer:Identity", "1, 1");', None),
+            ('b.AddColumn(type: "TEXT"); b.X("Sqlite:Autoincrement").X("MySql:Id");', "sqlite"),
+            ('b.AddColumn(type: "TEXT").Annotation("SqlServer:Identity", "1, 1");', None),
+        ],
+        ids=[
+            "annotation",
+            "types",
+            "other types",
+            "postgres types",
+            "two servers",
+            "stray annotation",
+            "server",
+        ],
+    )
+    def test_efcore_migrations_for_sqlite_only_are_embedded(
+        self, tmp_path: Path, columns: str, engine: str | None
+    ) -> None:
+        self._efcore(tmp_path, M__1='b.CreateTable(name: "BookTag");', M__2=columns)
+        (table,) = DataExtractor().extract(tmp_path, "svc")
+        assert table.meta.get("embedded") == engine
+
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")
         _write(
@@ -491,6 +849,24 @@ class TestSqlStringConsumers:
             "data::orders",
             "data::customers",
             "data::audit_log",
+        }
+
+    def test_labels_are_no_consumers_and_lower_case_sql_is(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/api.ts",
+            'const a = "UPDATE must run inside a transaction";\n'
+            'const b = "Select an item from the menu (or type one)";\n'
+            'const c = "Delete from the list; this cannot be undone";\n'
+            'const d = "delete from login_attempts";\n'
+            'const e = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY UPDATE n = n + 1";\n'
+            'const f = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY\\n UPDATE cnt = 1";\n'
+            'const g = "delete from users: %w";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "web")
+        assert {(c.contract_id, c.meta["verb"]) for c in contracts if c.role == "consumer"} == {
+            ("data::login_attempts", "delete"),
+            ("data::hits", "insert"),
         }
 
     def test_system_catalogs_and_alembic_version_skipped(self, tmp_path: Path) -> None:
@@ -1025,3 +1401,16 @@ class TestQualifiedTableConsumers:
         contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+
+def test_a_long_blank_after_an_open_entity_call_is_read_in_time(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Db.cs",
+        "class Db : DbContext { void OnModelCreating(ModelBuilder b) {\n"
+        'b.Entity<Post>().ToTable("Posts");\nb.Entity<Tag>(' + " " * 64_000 + "\n; } }\n",
+    )
+    started = time.perf_counter()
+    found = DataExtractor().extract(tmp_path, "app")
+    assert time.perf_counter() - started < 20  # 0.1 s; a minute when two blanks overlap
+    assert "posts" in {c.contract_id.rpartition("::")[2] for c in found}

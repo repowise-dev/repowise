@@ -29,10 +29,9 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from pathlib import Path
 
 from repowise.core.analysis.c4.actors import classify_entry_point
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.build_units.services import RepoServices
 from repowise.server.services.c4_builder.containers import container_id
 
@@ -112,14 +111,13 @@ def build_containers(
     edges: Iterable[tuple[str, str, str]],
     entry_points: Iterable[str],
     project_name: str,
-    checkout: str | None = None,
 ) -> tuple[tuple[ZoomContainer, ...], dict[str, str]]:
     """The containers holding the tree's files, and each tree file's container id.
 
     ``services`` are the repository's, from its build units, and ``paths`` every
     indexed file; ``leaves`` maps each file on the tree to its leaf, and ``labels`` a leaf id to its technologies. ``edges`` are the
-    view's file edges, read for imports of an editor host API. ``checkout``
-    names a container after its manifest when the repository is on disk.
+    view's file edges, read for imports of an editor host API. ``project_name``
+    is the container at the repository root.
     """
     owner = assign_containers(services, paths)
     owner = {path: root for path, root in owner.items() if path in leaves}
@@ -128,13 +126,10 @@ def build_containers(
     members: dict[str, list[str]] = defaultdict(list)
     for path, root in owner.items():
         members[root].append(leaves[path].id)
-    checkout_root = Path(checkout) if checkout else None
     containers = tuple(
         ZoomContainer(
             id=container_id(root),
-            name=container_name(checkout_root, services, root, project_name)
-            or root
-            or project_name,
+            name=services.name_of(root, project_name),
             path=root,
             kind=container_kind(packages[root], root in hosts, entries[root]),
             technologies=top_labels(

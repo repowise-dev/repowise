@@ -348,9 +348,7 @@ async def _read(session: Any, repo_path: Path) -> RepoRows:
             ).where(WikiSymbol.repository_id == repo.id)
         )
     ]
-    resolved = (
-        await load_repo_components(session, repo.id, repo_path, in_workspace=True)
-    ).resolved
+    resolved = (await load_repo_components(session, repo.id, repo_path)).resolved
     rows.components = [
         (
             c.name,

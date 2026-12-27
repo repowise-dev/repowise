@@ -1343,6 +1343,12 @@ def _select_adapter(argv: list[str]):
 def main() -> None:
     try:
         adapter = _select_adapter(sys.argv[1:])
+        # The payload is UTF-8. Windows decodes a pipe with its code page, which
+        # turns `é` into two other letters, and the rewrite would run those.
+        # Strict, so a payload that is not UTF-8 leaves the command alone.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict")
         request = adapter.parse_hook_payload(sys.stdin.read())
         if request is not None:
             source = adapter.savings_source

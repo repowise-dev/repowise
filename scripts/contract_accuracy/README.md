@@ -35,6 +35,21 @@ It fails when a label or a connection reads worse than in the baselines, and lis
 that moved. When a change is intended, or finds more, run with
 `--update-baseline` and commit both files in the same pull request.
 
+### With a real index
+
+By default symbols are parsed on the spot and nothing is stored. That is quick, but it
+leaves out every rule that reads the stored graph (`unmounted_routes.py` and
+`extractors/library_calls/` are two). To grade what a workspace shows, index each
+repository first, which takes minutes for a large one:
+
+```bash
+uv run python scripts/contract_accuracy/score.py --index bank-of-anthos
+```
+
+The first line of the output names the mode. The baselines hold the default reading, so
+with `--index` a row that moved shows what the index changes, and `--update-baseline` is
+refused.
+
 ## Connections
 
 One connection is a pair of services and a kind: `http`, `grpc`, `topic` or `table`.
@@ -46,7 +61,8 @@ One call shown is enough for the pair.
 - **Cannot be read**: the target is only known at run time. Not in the recall.
 - **Outside named**: a call to a service outside, and whether its host is read. Not in the
   recall, printed only: the rows are a sample and no baseline holds them.
-- **Unplaced links**: links with an end in no labelled service, such as a setup script.
+- **Unplaced links**: links with an end in no labelled service, such as a setup script, or
+  known only as a repository that holds several.
 - Each miss says which end was not read, near the line its label cites.
 
 `workspaces.toml` holds the setups people have: one service, a monorepo, many small
@@ -79,8 +95,6 @@ diff -r ~/rows/before ~/rows/after
 
 ## Limits
 
-- Symbols are parsed on the spot and there is no index, so a rule that reads stored
-  graph edges does nothing here (`unmounted_routes.py` is one).
 - Call labels cover the calling side. Routes are not graded, only written by `--dump`.
 - One person made the call labels. A label shown to be wrong against the source is
   corrected in `labels.txt`, with the line that shows it in the pull request.

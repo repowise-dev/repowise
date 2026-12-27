@@ -23,6 +23,9 @@ telling bots from people, and matching webhooks.
   <img src="https://img.shields.io/badge/Jenkins-D24939?style=flat-square&logo=jenkins&logoColor=white" alt="Jenkins" />
 </p>
 
+A folder with no git history, such as an SVN export, can be indexed too. Everything
+works except the parts that read history.
+
 ## Support
 
 | Host | Remote recognised | CI detected | PR / MR numbers from history | Webhook auto-sync | Gate summary on the PR / MR | [Issue links](#issue-links) |

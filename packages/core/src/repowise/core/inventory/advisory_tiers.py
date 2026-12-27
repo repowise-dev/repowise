@@ -35,7 +35,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from repowise.core.ingestion.external_calls import CALL_KINDS, ExternalCallSite
+from repowise.core.ingestion.external_calls import (
+    CALL_KINDS,
+    ExternalCallSite,
+    only_declares_types,
+)
 from repowise.core.inventory.advisories import (
     Advisory,
     PackageAdvisories,
@@ -423,7 +427,13 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     out: list[TieredAdvisory] = []
     for p in joined.packages:
         # A type an on-demand import may supply is not proof enough for a call.
-        pkg_calls = [c for c in calls if c.external_node in p.nodes and c.binding != "wildcard"]
+        pkg_calls = [
+            c
+            for c in calls
+            if c.external_node in p.nodes
+            and c.binding != "wildcard"
+            and not only_declares_types(c.package)
+        ]
         known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(

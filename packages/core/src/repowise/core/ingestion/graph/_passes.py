@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from ..cohesion import TEMPLATE_PATH_HINT
 from ..models import (
+    CELERY_HINT,
     CONTAINMENT_EDGE_TYPES,
     DOCUMENTATION_EDGE_TYPES,
     REGISTRATION_HINT,
@@ -91,6 +93,18 @@ REGISTRATIONS = GraphPass(
     refresh=Reach.EVERYTHING,
 )
 
+# Celery sends. Whether a name is a task can rest on a decorator two files away,
+# so an edit others can see draws them all again. After the calls, which it yields to.
+CELERY_JOBS = GraphPass(
+    "celery_jobs",
+    lambda builder, run: builder._add_job_edges(
+        run.scope, CELERY_JOBS.reach(run.mode) is Reach.EVERYTHING
+    ),
+    edge_types=frozenset({"starts_job", "references"}),
+    hint=CELERY_HINT,
+    refresh=Reach.EVERYTHING,
+)
+
 # Go has no ``implements`` keyword: a concrete type is connected to the
 # interfaces its method set satisfies. Read off every file's methods, so a
 # refreshing patch derives them all again.
@@ -109,6 +123,16 @@ OVERRIDE_DISPATCH = GraphPass(
     lambda builder, run: builder._resolve_override_dispatch(progress=run.progress),
     edge_types=frozenset({"dispatches_to"}),
     patch=Reach.EVERYTHING,
+    refresh=Reach.EVERYTHING,
+)
+
+TEMPLATE_PATHS = GraphPass(
+    "template_paths",
+    lambda builder, run: builder._resolve_template_paths(
+        run.ctx, None if TEMPLATE_PATHS.reach(run.mode) is Reach.EVERYTHING else run.scope
+    ),
+    edge_types=_IMPORTS,
+    hint=TEMPLATE_PATH_HINT,
     refresh=Reach.EVERYTHING,
 )
 
@@ -221,6 +245,7 @@ PASSES: tuple[GraphPass, ...] = (
         edge_types=frozenset({"calls", "references"}),
     ),
     REGISTRATIONS,
+    CELERY_JOBS,
     # A Pascal property runs the methods its ``read``/``write`` clauses name.
     GraphPass(
         "pascal_accessors",
@@ -238,6 +263,10 @@ PASSES: tuple[GraphPass, ...] = (
         refresh=Reach.NOTHING,
     ),
     OVERRIDE_DISPATCH,
+    # What a computed ``import()`` may load. After every pass that reads a
+    # file's import targets, as it names none; over every file, since a new
+    # file can match an unchanged path.
+    TEMPLATE_PATHS,
     # Over every document: an unchanged one gains its edge once the file it
     # names appears.
     GraphPass(

@@ -736,3 +736,29 @@ def test_functions_behind_a_class_the_grammar_closed_early_are_its_members() -> 
         "app/use.kt": 'fun go(p: MordantHelpFormatter) { p.«1»styleUsageTitle("") }\n',
     }
     assert _ask(files) == {"1": "styleUsageTitle"}
+
+
+def test_a_name_is_worked_out_again_for_a_file_that_was_read() -> None:
+    files = {
+        "app/a.kt": "package app\nimport lib.Tok\nfun made(): Tok = Tok()\nfun go(t: Tok) { t.«1»run() }\n",
+        "lib/tok.kt": "package lib\nclass Tok { fun run() {} }\n",
+        "use/b.kt": "package use\nimport app.made\nfun go() { made().«2»run() }\n",
+    }
+    assert _ask(files) == {"1": "Tok.run", "2": "Tok.run"}
+    resolver = CallResolver(_parsed(files), {path: set() for path in files})
+    engine = resolver._engine_for("app/a.kt")
+    engine.answers("app/a.kt")
+    kinds = {(key[0], key[1]) for key in engine.index._answers._known}
+    assert not kinds & {("kt scope", "app/a.kt"), ("kt named", "app/a.kt")}
+
+
+def test_a_name_that_needs_itself_is_unknown_whichever_file_is_read_first() -> None:
+    files = {
+        "app/a.kt": "package app\nimport app.Obj.Nested\nobject Obj : Nested() {\n"
+        " open class Nested { fun run() {} }\n}\nfun go(n: Nested) { n.«1»run() }\n"
+        "interface I {\n fun other(): Nested\n}\n",
+        "use/b.kt": "package use\nimport app.I\nfun go(i: I) { i.other().«2»run() }\n",
+    }
+    first = _ask(files)
+    assert first["2"].startswith("?")
+    assert _ask(dict(reversed(files.items()))) == first

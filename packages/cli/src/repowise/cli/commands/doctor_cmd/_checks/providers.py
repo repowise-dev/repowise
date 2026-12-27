@@ -63,7 +63,7 @@ def _stale_page_guidance(counts: dict[str, int], remedy: str | None) -> str:
         categories.append(f"{structural} structural")
 
     detail = (
-        f"{total} stale ({', '.join(categories)}) — content no longer matches its "
+        f"{total} stale ({', '.join(categories)}): content no longer matches its "
         "current inputs or generation selection."
     )
     if remedy:

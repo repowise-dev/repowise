@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-import time
+from types import SimpleNamespace
 
-from repowise.core.pipeline import PhaseTimingRecorder, PhaseTimings, timed
+import pytest
+
+from repowise.core.pipeline import PhaseTimingRecorder, PhaseTimings, phase_timing, timed
 
 
 class _CollectingCallback:
@@ -28,31 +30,35 @@ class _CollectingCallback:
         self.messages.append((level, text))
 
 
-def test_records_phase_duration() -> None:
+@pytest.fixture
+def clock(monkeypatch) -> SimpleNamespace:
+    """The recorder's clock, moved by hand: a real one can step 16 ms at a time."""
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(phase_timing, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    return clock
+
+
+def test_records_phase_duration(clock) -> None:
     inner = _CollectingCallback()
     rec = PhaseTimingRecorder(inner)
 
     rec.on_phase_start("parse", 10)
-    time.sleep(0.02)
+    clock.now += 0.25
     rec.on_phase_done("parse")
 
-    assert "parse" in rec.timings
-    assert rec.timings["parse"] >= 0.01
+    assert rec.timings == {"parse": 0.25}
 
 
-def test_repeated_phases_accumulate() -> None:
+def test_repeated_phases_accumulate(clock) -> None:
     rec = PhaseTimingRecorder()
 
-    rec.on_phase_start("graph.metrics", None)
-    time.sleep(0.01)
-    rec.on_phase_done("graph.metrics")
-
-    rec.on_phase_start("graph.metrics", None)
-    time.sleep(0.01)
-    rec.on_phase_done("graph.metrics")
+    for seconds in (0.25, 0.5):
+        rec.on_phase_start("graph.metrics", None)
+        clock.now += seconds
+        rec.on_phase_done("graph.metrics")
 
     # Both visits sum into a single accumulated bucket.
-    assert rec.timings["graph.metrics"] >= 0.02
+    assert rec.timings["graph.metrics"] == 0.75
 
 
 def test_delegates_to_inner_callback() -> None:
@@ -115,25 +121,25 @@ def test_rebound_recorder_forwards_to_its_own_inner() -> None:
     assert first.events == []
 
 
-def test_reannounced_phase_keeps_the_first_start() -> None:
+def test_reannounced_phase_keeps_the_first_start(clock) -> None:
     """A phase is announced again once its real item total is known."""
     recorder = PhaseTimingRecorder()
     recorder.on_phase_start("persist", None)
-    time.sleep(0.05)
+    clock.now += 0.25
     recorder.on_phase_start("persist", 42)
     recorder.on_phase_done("persist")
 
-    assert recorder.timings["persist"] >= 0.05
+    assert recorder.timings["persist"] == 0.25
 
 
-def test_timed_records_a_block_and_tolerates_no_table() -> None:
+def test_timed_records_a_block_and_tolerates_no_table(clock) -> None:
     timings = PhaseTimings()
     with timed(timings, "kg"):
-        time.sleep(0.02)
+        clock.now += 0.25
     with timed(None, "kg"):
         pass
 
-    assert timings.totals["kg"] >= 0.02
+    assert timings.totals["kg"] == 0.25
 
 
 def test_timed_records_even_when_the_block_raises() -> None:
