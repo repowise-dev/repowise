@@ -13,6 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
+
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, run_async
 
 
@@ -207,6 +210,16 @@ def _load_evidence_freshness(repo_path: object) -> dict[str, Any] | None:
         return None
 
 
+def no_index_error(repo_path: object) -> click.ClickException:
+    """What every view of the stored analysis says when there is no index."""
+    return reasoned_error(
+        f"{repo_path} has no repowise index, here or in a folder above it. Run "
+        "`repowise init` at the repository root, or pass --recompute to analyze "
+        "without an index.",
+        reason="no_index",
+    )
+
+
 def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str]] | None:
     """The health analysis the last ``init``/``update`` stored, read without writing.
 
@@ -227,7 +240,6 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     snapshot stores. The rows are read once and serve both the KPIs and the
     defect-accuracy line.
     """
-    from repowise.cli.errors import reasoned_error
     from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.ranking import deduction_by_path
     from repowise.core.analysis.health.scope import scores_language
@@ -275,7 +287,6 @@ def _read_store(read: Any) -> Any:
     """
     from sqlalchemy.exc import SQLAlchemyError
 
-    from repowise.cli.errors import reasoned_error
     from repowise.core.damaged_index import damaged_index
 
     try:

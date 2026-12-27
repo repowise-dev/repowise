@@ -518,6 +518,7 @@ repowise status --workspace --format json
 
 - **Workspace:** a **Docs** column and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and the fix command.
 - **Single repo:** a **Next** block (JSON `next_actions`), whether an agent has called the index yet, a **Running system** line, and an **Update lock** row (JSON `stuck_update_lock`) when an update has held the lock for over 30 minutes.
+- **Pages:** the same number `init` and `doctor` give. Document sections (headings of Markdown files and extracted documents) serve search only and are named on their own line (JSON `document_sections`).
 - **JSON `evidence_freshness`:** for `coverage` and `runtime`, whether evidence is `present`, the commit it measured, its age and `freshness` (`current`, `stale` or `unknown`). `doctor` reads the same block.
 
 ---

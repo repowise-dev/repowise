@@ -424,7 +424,11 @@ def _query_page_count(repo_path: Path) -> int:
 
 
 async def _query_pages(repo_path: Path) -> tuple[dict[str, int], int]:
-    """Page counts per type and total page tokens for *repo_path*."""
+    """Row counts per page type and total page tokens for *repo_path*.
+
+    Document sections are among them: they serve search and are no wiki pages,
+    so a page total leaves them out (:func:`live_page`).
+    """
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -1121,6 +1125,9 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
             if fmt == "json" or damaged_index(exc):
                 raise
             page_query_error = exc
+    from repowise.core.persistence.crud.tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
+
+    section_count = counts.pop(SEARCH_ONLY_PAGE_TYPE, 0)
     git_history_is_stale = _refresh_git_history_coverage(
         scope,
         _query_git_history_file_count(repo_path)
@@ -1168,6 +1175,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "database_found": has_db,
                 "pages_by_type": counts,
                 "page_total": sum(counts.values()),
+                "document_sections": section_count,
                 "page_tokens": total_db_tokens,
                 "stale_pages": stale_pages,
                 "legacy_vector_store": legacy_vectors,
@@ -1308,6 +1316,10 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         pages_table.add_row("[bold]Total[/bold]", f"[bold]{sum(counts.values())}[/bold]")
         pages_table.add_row("Total tokens", f"{total_db_tokens:,}")
         console.print(pages_table)
+        if section_count:
+            console.print(
+                f"[dim]Plus {section_count:,} document sections, kept for search only.[/dim]"
+            )
 
     latency_table = _latency_table(repo_path)
     if latency_table is not None:
