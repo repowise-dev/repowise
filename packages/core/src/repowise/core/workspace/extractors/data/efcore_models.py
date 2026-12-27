@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 _DBSET_RE = re.compile(r"\bDbSet<\s*(?P<entity>[\w.]+)\s*>\??\s+(?P<name>\w+)\s*(?:\{|=>)")
 # A type parameter of `DbSet` must be constrained to a class, so it always has this clause.
 _TYPE_PARAMETER_RE = re.compile(r"\bwhere\s+(\w+)\s*:")
-_TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+")
+# A type, and what opens and closes its body. One that ends in a `;` has none.
+_TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+|[{};]")
 # EF's own record of the model at one migration, with the names of that day.
 _SNAPSHOT_RE = re.compile(r":\s*ModelSnapshot\b|\bBuildTargetModel\s*\(")
 
@@ -67,8 +68,8 @@ _FLUENT_RE = re.compile(
 # After a table name: a schema that cannot be read, such as `Schemas.Stock`. `null` is none, and
 # a lambda configures the table.
 _UNREAD_SCHEMA_RE = re.compile(
-    r"\s*,\s*(?:schema:(?!\s*null\b)|Schema\s*="
-    r"|(?!null\b|\w+:|(?:static\s+)?\(?\s*\w+\s*\)?\s*=>)\S)"
+    r"\s*,\s*(?:(?:schema:|Schema\s*=)(?!\s*null\b)"
+    r"|(?!null\b|\w+:|Schema\s*=|(?:static\s+)?\(?\s*\w+\s*\)?\s*=>)\S)"
 )
 # No schema is read from anything but a whole string.
 _DEFAULT_SCHEMA_RE = re.compile(
@@ -127,31 +128,56 @@ class _File:
     sets: list[tuple[str, _Table, str | None]] = field(default_factory=list)
 
 
+class _Type(NamedTuple):
+    """A type declaration: where it is, and its keyword."""
+
+    at: int
+    keyword: str
+
+
 class _Types:
     """The types a file declares, and the default schema each sets.
 
-    What is written after a type's name and before the next one's counts for that type.
+    What is written in a type's body counts for that type, but not what is in a type nested in it.
     """
 
     def __init__(self, ctx: ScanContext) -> None:
-        self._types = [
-            (m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE) if not ctx.in_string(m.start())
-        ]
-        schemas: dict[int, set[str | None]] = defaultdict(set)
+        self._read_bodies(ctx)
+        schemas: dict[_Type | None, set[str | None]] = defaultdict(set)
         for m in code_matches(ctx, _DEFAULT_SCHEMA_RE):
-            schemas[self._index(m.start())].add(m["schema"])
+            schemas[self._holder(m.start())].add(m["schema"])
         # One that depends on a condition is not known.
-        self._schemas = {i: next(iter(s)) for i, s in schemas.items() if len(s) == 1}
+        self._schemas = {t: next(iter(s)) for t, s in schemas.items() if len(s) == 1}
 
-    def _index(self, at: int) -> int:
-        return bisect(self._types, (at, "")) - 1
+    def _read_bodies(self, ctx: ScanContext) -> None:
+        """Note at each brace which type's body goes on after it."""
+        self._braces: list[int] = []
+        self._holders: list[_Type | None] = [None]
+        opened: list[_Type | None] = [None]
+        declared: _Type | None = None
+        for m in code_matches(ctx, _TYPE_RE):
+            if ctx.in_string(m.start()):
+                continue
+            if m[1]:
+                declared = _Type(m.start(), m[1])
+                continue
+            if m[0] == "{":
+                opened.append(declared or opened[-1])
+            elif m[0] == "}" and len(opened) > 1:
+                opened.pop()
+            declared = None
+            self._braces.append(m.start())
+            self._holders.append(opened[-1])
+
+    def _holder(self, at: int) -> _Type | None:
+        return self._holders[bisect(self._braces, at)]
 
     def in_interface(self, at: int) -> bool:
-        holder = self._index(at)
-        return holder >= 0 and self._types[holder][1] == "interface"
+        holder = self._holder(at)
+        return holder is not None and holder.keyword == "interface"
 
     def default_schema(self, at: int) -> str | None:
-        return self._schemas.get(self._index(at))
+        return self._schemas.get(self._holder(at))
 
 
 def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:

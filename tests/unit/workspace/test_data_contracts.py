@@ -634,6 +634,47 @@ class TestOrmProviders:
         }
 
     @pytest.mark.parametrize(
+        "nested",
+        [
+            "class Options { public string Name { get; set; } }",
+            "record Key(int Id);",
+            'class Options { string Open = "{"; char C = \'{\'; string S = $"{Name}"; }',
+            "interface IPart { DbSet<Part> Parts { get; } }",
+        ],
+    )
+    def test_efcore_default_schema_of_a_context_with_a_nested_type(
+        self, tmp_path: Path, nested: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            f"{nested}\n"
+            "public DbSet<Item> Items { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering"); } }\n'
+            "class Other : DbContext { public DbSet<Tag> Tags { get; set; } }",
+        )
+        assert found == {
+            ("Ctx.cs", "ordering.orders"),
+            ("Ctx.cs", "ordering.items"),
+            ("Ctx.cs", "tags"),
+        }
+
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [("null", "ordering.t"), ("Schemas.Stock", "t"), ('"stock"', "stock.t")],
+    )
+    def test_efcore_default_schema_and_the_one_of_an_attribute(
+        self, tmp_path: Path, schema: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering"); } }\n'
+            f'[Table("t", Schema = {schema})] class Order {{}}',
+        )
+        assert found == {("Ctx.cs", table)}
+
+    @pytest.mark.parametrize(
         ("schema", "table"),
         [
             ('b.HasDefaultSchema(schema: "ordering");', "ordering.orders"),
