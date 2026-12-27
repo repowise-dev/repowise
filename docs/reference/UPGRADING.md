@@ -39,7 +39,7 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 A script that ran `repowise init --yes` and relied on an API key in the environment to write the documentation now gets documentation built from code. Add `--prose` to use the key, or `--provider <id>` to name the provider. A provider in the repository's `config.yaml`, the global default and `REPOWISE_PROVIDER` work as before. `repowise update --full` with `--yes` or no terminal follows the same rule and takes `--provider`. An ordinary `repowise update` of documentation a model wrote still uses such a key. Work in the background (change summaries, briefing texts, the server's sync jobs) uses such a key only when that provider already wrote the documentation.
 
-0.65 saved the provider it found in the repository's `.repowise/config.yaml`, and that counts as a choice. There `init --yes` keeps using it. To stop that, remove `provider` and `model` from the file; the written pages stay. `repowise init --yes --no-prose` also stops it, and replaces the written pages with ones built from code.
+0.65 saved the provider it found in the repository's `.repowise/config.yaml`, and that counts as a choice. There `init --yes` keeps using it. To stop that, remove `provider` and `model` from the file: `init --yes` then leaves the written pages as they are. Or run `repowise init --yes --no-prose`, which replaces the written pages with ones built from code. The file keeps the provider, so pass `--no-prose` each time.
 
 ### 0.66.0: upgrade every copy that shares an index
 
