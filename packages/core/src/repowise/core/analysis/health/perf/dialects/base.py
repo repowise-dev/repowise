@@ -299,6 +299,11 @@ class BasePerfDialect:
         around it (``await limit(() => call())``), rather than being stored for later."""
         return False
 
+    def runs_on_event(self, closure: Node) -> bool:
+        """*closure* is a handler of a user event (``b.onclick = () => save(p)``):
+        it runs when the user acts, not when the function that binds it is called."""
+        return False
+
     # -- loop / string / async predicates -------------------------------------
 
     def is_constant_loop(self, node: Node) -> bool:

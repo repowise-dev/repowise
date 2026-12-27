@@ -26,7 +26,7 @@ from repowise.core.ingestion.languages.go_build_constraints import (
     render,
     source_expr,
 )
-from repowise.core.ingestion.resolution_basis import guessed_share
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, guessed_share
 from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 from repowise.core.persistence.crud import StoredOpenCalls, load_open_calls
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -177,16 +177,18 @@ async def callers_basis(
     return {**basis, "unresolved_call_sites": 0, "note": note}
 
 
-def same_file_basis(users: int) -> dict[str, Any]:
+def same_file_basis(users: int, guessed: int = 0) -> dict[str, Any]:
     """Basis for an empty ``used_by`` whose only users share the symbol's file.
 
     The resolver-coverage figures answer "could a user have been missed"; here
     users were found, so the zero says only where they are. A use that is not
-    a call (a subclass, a reference) is served under ``relations``.
+    a call (a subclass, a reference) is served under ``relations``. *guessed* of the
+    users rest on a guess alone.
     """
     uses = "1 use" if users == 1 else f"{users} uses"
+    note = f" ({guessed} {GUESS_PHRASE})" if guessed else ""
     return {
-        "note": f'{uses}, all in this file; include=["callers"] lists them in callers or relations.'
+        "note": f'{uses}{note}, all in this file; include=["callers"] lists them in callers or relations.'
     }
 
 

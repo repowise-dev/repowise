@@ -443,7 +443,7 @@ function Toggle({
           title={disabled ? reason : undefined}
           {...(describedBy ? { "aria-describedby": describedBy } : {})}
           onChange={(e) => onChange(e.target.checked)}
-          className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent-primary)] disabled:opacity-40"
+          className="h-3.5 w-3.5 shrink-0 accent-[var(--color-control-selected)] disabled:opacity-40"
         />
         <label
           htmlFor={id}

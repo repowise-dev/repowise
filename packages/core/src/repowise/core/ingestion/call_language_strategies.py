@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -44,6 +44,7 @@ from .type_names import bare_type_name, dotted_type_segments
 
 if TYPE_CHECKING:
     from .resolvers.rust_workspace import CargoWorkspaceIndex
+    from .type_engine.evaluate import Receiver
 
 
 class CallEngine(Protocol):
@@ -62,8 +63,17 @@ class CallEngine(Protocol):
         """The full names of what *call* runs outside the repo, none where not known."""
         ...
 
-    def rests_on(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
-        """The keys of the declarations what was answered for the file rests on."""
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type of what *call* is on, None where not known."""
+        ...
+
+    def take_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
+        """The keys of the declarations what was answered for the file rests on. Given once:
+        the engine forgets them."""
+        ...
+
+    def close(self) -> None:
+        """Free what the engine holds. Nothing can be asked from here on."""
         ...
 
 
@@ -375,6 +385,9 @@ class LanguageStrategiesMixin:
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
         self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+        #: The engine to let go once a file is done, see :meth:`hold_engines_for`.
+        self._engine_ends: dict[str, str] = {}
+        self._engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
 
         # Rust cross-crate resolution
         self._repo_path = repo_path
@@ -493,12 +506,33 @@ class LanguageStrategiesMixin:
             self._engines[name] = getattr(self, name)()
         return self._engines[name]
 
+    def hold_engines_for(self, paths: Iterable[str], later: Iterable[str]) -> None:
+        """Keep each engine until the last file of its language in *paths*, the files
+        resolved from here on in order, is done, and to the end where one of *later*
+        needs it. An engine holds every declaration of its language, so two languages of
+        a repo need not be in memory together."""
+        kept = {self._strategies_for(path).engine for path in later}
+        last = {self._strategies_for(path).engine: path for path in paths}
+        self._engine_ends = {path: name for name, path in last.items() if name and name not in kept}
+
+    def file_done(self, file_path: str) -> None:
+        """Take note of what the answers of *file_path* rest on, and let its engine go if
+        no other file needs it."""
+        if self._parsed_files[file_path].file_info.language in READS_KEPT:
+            engine = self._engine_for(file_path)
+            if engine is not None:
+                self._engine_reads[file_path] = engine.take_reads(file_path)
+        ended = self._engine_ends.pop(file_path, None)
+        if ended is not None and (engine := self._engines.pop(ended, None)) is not None:
+            engine.close()
+
     def engine_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...] | None:
         """What a file resolved here rests on, None where no update reads that."""
         if self._parsed_files[file_path].file_info.language not in READS_KEPT:
             return None
-        engine = self._engine_for(file_path)
-        return engine.rests_on(file_path) if engine is not None else None
+        if self._strategies_for(file_path).engine is None:
+            return None
+        return self._engine_reads.get(file_path, ())
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""
@@ -1178,7 +1212,8 @@ class LanguageStrategiesMixin:
             return None, None
         if self._c_conditional_macro(hit.callee_id):
             return None, Undecided("unresolved", (hit.callee_id,))
-        return self._settle_callee(hit, call), None
+        settled = self._settle_callee(hit, call)
+        return self._at_linked_body(file_path, settled) if settled else (None, None)
 
     def _names_own_member(self, file_path: str, call: CallSite, caller_id: str) -> bool:
         """Does the C++ caller's class, or a base of it, declare the bare name *call* writes?
@@ -1228,6 +1263,16 @@ class LanguageStrategiesMixin:
         if self._language_of(file_path) not in C_LINKAGE_LANGUAGES or not _is_unqualified(call):
             return ()
         return tuple(sorted(self._cpp_reachable_named(file_path, call)))
+
+    def _at_linked_body(
+        self, file_path: str, settled: ResolvedCall
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """*settled* at the one body a C or C++ prototype is linked with, open where it
+        may be linked with several."""
+        bodies = self._competing_definitions(file_path, settled.callee_id)
+        if len(bodies) > 1:
+            return None, Undecided("unresolved", bodies)
+        return replace(settled, callee_id=bodies[0]) if bodies else settled, None
 
     def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
         """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.

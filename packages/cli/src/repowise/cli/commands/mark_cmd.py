@@ -49,7 +49,7 @@ def _mark_root(repo: str | None, repo_alias: str | None, no_workspace: bool, as_
 async def _mark(root: Path, item_id: str, status: str, reason: str | None, days: int | None) -> Any:
     from repowise.core.report.first_look.marks import MarkError, mark_item
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             raise MarkError("no_index", f"No index for {root}. Run `repowise init` there first.")
         session, repo_id = opened

@@ -11,7 +11,8 @@ from typing import Any, NamedTuple, TypeVar
 
 from .answers import Answers
 from .facts import Bound, Header, Member, TRef, TypeDecl
-from .frontend import LIBRARY, FrontEnd, Place
+from .frontend import LIBRARY, NO_PARAMS, FrontEnd, Place
+from .listed import Listed
 from .neighbours import EITHER
 from .reads import Key, ReadLog
 from .types import Type, bounded, erase, substitute
@@ -46,7 +47,7 @@ class TypeInfo:
     params: tuple[Type, ...]
     all_params: tuple[Type, ...]
     fragments: list[Fragment] = field(default_factory=list)
-    members: dict[str, list[MemberInfo]] = field(default_factory=dict)
+    members: Listed[str, MemberInfo] = field(default_factory=Listed)
     nested: dict[tuple[str, int], TypeInfo] = field(default_factory=dict)
     mods: frozenset[str] = frozenset()
     library: bool = field(init=False)
@@ -66,7 +67,6 @@ class TypeInfo:
 class MemberInfo:
     """A member and where it is declared."""
 
-    id: str
     decl: Member
     place: Place
     owner: TypeInfo | None
@@ -74,6 +74,17 @@ class MemberInfo:
     #: None where its language does not say.
     static: bool | None
     library: bool
+    #: Its place among the members of its name that the type or file declares.
+    nth: int = 0
+    #: :attr:`id` once somebody asked for it. Most members are never asked.
+    known_id: str | None = None
+
+    @property
+    def id(self) -> str:
+        if self.known_id is None:
+            around = self.owner.key if self.owner is not None else self.place.path
+            self.known_id = f"{around}::{self.decl.name}#{self.nth}"
+        return self.known_id
 
     @property
     def name(self) -> str:
@@ -165,27 +176,32 @@ def head(ref: TRef, tparams: Sequence[str] = ()) -> str:
     return "[]" if ref[0] == "arr" else "*"
 
 
+def _static(member: Member) -> bool | None:
+    return None if EITHER in member.mods else "static" in member.mods
+
+
 class Index:
     def __init__(self, lang: FrontEnd, log: ReadLog) -> None:
         self.lang = lang
         self.log = log
         self.types: dict[str, TypeInfo] = {}
         #: Every type of a simple name and arity, nested ones too.
-        self.named: dict[tuple[str, int], list[TypeInfo]] = {}
+        self.named: Listed[tuple[str, int], TypeInfo] = Listed()
         self._library_names: set[str] | None = None
         #: By :func:`head` of what each extends, made when first asked for.
-        self._impls: dict[str, list[TypeInfo]] | None = None
-        self._derived: dict[str, list[TypeInfo]] | None = None
-        self._declaring: dict[str, list[TypeInfo]] | None = None
-        self._exporting: dict[str, list[str]] | None = None
+        self._impls: Listed[str, TypeInfo] | None = None
+        self._derived: Listed[str, TypeInfo] | None = None
+        self._declaring: Listed[str, TypeInfo] | None = None
+        self._exporting: Listed[str, str] | None = None
         self._callable: frozenset[str] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
-        self._extensions: dict[str, list[MemberInfo]] = {}
-        #: The members outside any type, by file and name.
-        self._modules: dict[tuple[str, str], list[MemberInfo]] = {}
-        self._by_id: dict[str, MemberInfo] = {}
+        self._extensions: Listed[str, MemberInfo] = Listed()
+        #: The members outside any type, by file.
+        self._modules: dict[str, Listed[str, MemberInfo]] = {}
         self._bounded: dict[str, tuple[tuple[tuple[Bound, ...], Place], ...]] = {}
         self._answers = Answers(log)
+        #: The keys of :meth:`answer_in`, by file.
+        self._in_file: dict[str, list[Key]] = {}
 
     # -- Building ----------------------------------------------------------
 
@@ -203,15 +219,17 @@ class Index:
             info = self._declare(decl, outer, home)
             held[position] = (info, line)
             info.fragments.append(Fragment(path, line, decl))
-            info.mods |= frozenset(decl.mods)
+            if decl.mods:
+                info.mods |= frozenset(decl.mods)
             place = self._inside(info, path, line)
             if decl.bounds:
                 self._bounded[info.key] = (*self._bounded.get(info.key, ()), (decl.bounds, place))
             for member in decl.members:
                 made = self._add_member(member, info, place, home)
                 added.append(made)
+        outside = Place(path)
         for member in header.members:
-            added.append(self._add_member(member, None, Place(path), home))
+            added.append(self._add_member(member, None, outside, home))
         return added
 
     def _declare(self, decl: TypeDecl, outer: TypeInfo | None, home: str) -> TypeInfo:
@@ -227,42 +245,48 @@ class Index:
                 key, decl.name, decl.kind, decl.space, home, outer, params, around + params
             )
             self.types[key] = info
-            self.named.setdefault((decl.name, arity), []).append(info)
+            self.named.add((decl.name, arity), info)
             if outer is not None:
                 outer.nested[decl.name, arity] = info
         return info
 
     @staticmethod
     def _inside(info: TypeInfo, path: str, line: int) -> Place:
-        params = {p[2]: p for p in info.all_params if p is not None}
+        params = {p[2]: p for p in info.all_params if p is not None} or NO_PARAMS
         return Place(path, line, info.space, info, params)
 
     def _add_member(
         self, member: Member, owner: TypeInfo | None, place: Place, home: str
     ) -> MemberInfo:
-        around = owner.key if owner is not None else place.path
-        if owner is not None:
-            same = owner.members.setdefault(member.name, [])
-        else:
-            same = self._modules.setdefault((place.path, member.name), [])
-        made = self.member_at(f"{around}::{member.name}#{len(same)}", member, owner, place, home)
-        same.append(made)
-        self._by_id[made.id] = made
+        beside = owner.members if owner is not None else self._modules.get(place.path)
+        if beside is None:
+            beside = self._modules[place.path] = Listed()
+        nth = len(beside.of(member.name))
+        library = home.startswith(LIBRARY)
+        made = MemberInfo(member, place, owner, _static(member), library, nth)
+        if member.tparams or member.bounds:
+            made.place = self._entered(made.id, member, place)
+        beside.add(member.name, made)
         if member.receiver is not None:
-            self._extensions.setdefault(member.name, []).append(made)
+            self._extensions.add(member.name, made)
         return made
 
     def member_at(
         self, id_: str, member: Member, owner: TypeInfo | None, place: Place, home: str
     ) -> MemberInfo:
         """*member* read at *place*, with its own type parameters in scope."""
+        place = self._entered(id_, member, place)
+        library = home.startswith(LIBRARY)
+        return MemberInfo(member, place, owner, _static(member), library, known_id=id_)
+
+    def _entered(self, id_: str, member: Member, place: Place) -> Place:
+        """*place* with the type parameters of *member* in scope."""
         if member.tparams:
             own = {name: ("v", id_, name) for name in member.tparams}
             place = replace(place, params={**place.params, **own})
         if member.bounds:
             self._bounded[id_] = ((member.bounds, place),)
-        static = None if EITHER in member.mods else "static" in member.mods
-        return MemberInfo(id_, member, place, owner, static, home.startswith(LIBRARY))
+        return place
 
     # -- Types -------------------------------------------------------------
 
@@ -310,6 +334,29 @@ class Index:
         known: T | None = self._answers.held(key)
         return known if known is not None else self._answers.get(key, compute, unknown)
 
+    def answer_in(self, path: str, key: Key, compute: Callable[[], T], unknown: T) -> T:
+        """:meth:`answer` for what code of the file *path* means by a name. Hardly anybody
+        asks once the bodies of the file are read, so it is kept until :meth:`leave`."""
+        known: T | None = self._answers.held(key)
+        if known is not None:
+            return known
+        self._in_file.setdefault(path, []).append(key)
+        return self._answers.get(key, compute, unknown)
+
+    def leave(self, path: str) -> None:
+        """The bodies of the file *path* are read."""
+        for key in self._in_file.pop(path, ()):
+            self._answers.drop(key)
+
+    def unlink(self) -> None:
+        """Let everything go at once. Types, members and the language point at each other,
+        and nothing but a collection of the whole heap would free them."""
+        for info in self.types.values():
+            info.members.clear()
+            info.nested.clear()
+        vars(self.lang).clear()
+        vars(self).clear()
+
     def info(self, t: Type) -> TypeInfo | None:
         """The type *t* is an instance of. Its members are asked with :meth:`own`."""
         info = self.types.get(t[1]) if t is not None and t[0] in ("c", "o") else None
@@ -321,7 +368,7 @@ class Index:
     def own(self, info: TypeInfo, name: str) -> Sequence[MemberInfo]:
         """The members *name* that *info* itself declares."""
         self.log.ask(("member", info.key, name))
-        return info.members.get(name, ())
+        return info.members.of(name)
 
     def names(self, info: TypeInfo) -> Iterable[str]:
         """The names of all members that *info* itself declares."""
@@ -332,11 +379,11 @@ class Index:
         """The types of the repo that declare a member *name* themselves."""
         self.log.ask(("declaring", name))
         if self._declaring is None:
-            self._declaring = {}
+            self._declaring = Listed()
             for info in self.types.values():
                 for member in () if info.library else info.members:
-                    self._declaring.setdefault(member, []).append(info)
-        return self._declaring.get(name, ())
+                    self._declaring.add(member, info)
+        return self._declaring.of(name)
 
     def below(self, t: Any, written: str) -> tuple[Type, ...]:
         """The types of the repo that derive from *t*, whose name is *written* in code."""
@@ -380,31 +427,46 @@ class Index:
     def own_names(self) -> frozenset[str]:
         """The names of what the repo's own code can call, as a call writes them."""
         own = [info for info in self.types.values() if not info.library]
-        members = [(name, held) for info in own for name, held in info.members.items()]
-        members += [(name, held) for (_, name), held in self._modules.items()]
-        functions = {name for name, held in members if held[0].is_function and not held[0].library}
+        tables = [*(info.members for info in own), *self._modules.values()]
+        firsts = ((name, held[0]) for table in tables for name, held in table.each())
+        functions = {name for name, first in firsts if first.is_function and not first.library}
         return frozenset(map(self.lang.called, functions | {info.name for info in own}))
 
     def exported(self, path: str, name: str) -> Sequence[MemberInfo]:
         """What the file *path* declares as *name* outside any type, in source order. A
         lowering keeps ``import *`` as members too, under the name ``*``."""
         self.log.ask(("export", path, name))
-        return self._modules.get((path, name), ())
+        held = self._modules.get(path)
+        return held.of(name) if held is not None else ()
 
     def exporting(self, name: str) -> Sequence[str]:
         """The files that declare something as *name* outside any type. One question for
         what would be one per file."""
         self.log.ask(("exporting", name))
         if self._exporting is None:
-            self._exporting = {}
-            for path, held in self._modules:
-                self._exporting.setdefault(held, []).append(path)
-        return self._exporting.get(name, ())
+            self._exporting = Listed()
+            for path, held in self._modules.items():
+                for exported in held:
+                    self._exporting.add(exported, path)
+        return self._exporting.of(name)
 
     def member(self, id_: str) -> MemberInfo | None:
         """The member a function value (``("b", id, ...)``) names. Whoever holds the id
         has asked for its owner's members already."""
-        return self._by_id.get(id_)
+        written, _, nth = id_.rpartition("#")
+        if not nth.isdecimal():
+            return None
+        # A type's key and a name may both have ``::`` inside.
+        end = written.rfind("::")
+        while end >= 0:
+            around, name = written[:end], written[end + 2 :]
+            info = self.types.get(around)
+            beside = info.members if info is not None else self._modules.get(around)
+            held = beside.of(name) if beside is not None else ()
+            if int(nth) < len(held):
+                return held[int(nth)]
+            end = written.rfind("::", 0, end)
+        return None
 
     def parameters(self, info: TypeInfo) -> tuple[Type, ...]:
         """The type parameters of *info*, those of the types around it in front."""
@@ -418,10 +480,10 @@ class Index:
         """What *t*, an instance of *info*, fixes its type parameters to."""
         return dict(zip(self.parameters(info), t[2], strict=False)) if t[2] else {}
 
-    def declared(self, name: str, arity: int) -> list[TypeInfo]:
+    def declared(self, name: str, arity: int) -> Sequence[TypeInfo]:
         """Every type of that name, for the front end to choose from."""
         self.log.ask(("type", name))
-        return self.named.get((name, arity), [])
+        return self.named.of((name, arity))
 
     def impls(self, name: str) -> Sequence[TypeInfo]:
         """The ``impl`` declarations whose target has the :func:`head` *name*, as written:
@@ -429,7 +491,7 @@ class Index:
         self.log.ask(("impl", name))
         if self._impls is None:
             self._impls = self._by_head(lambda decl: (decl.target,) if decl.kind == "impl" else ())
-        return self._impls.get(name, ())
+        return self._impls.of(name)
 
     def target(self, info: TypeInfo) -> Type:
         """The type the ``impl`` *info* extends, its own type parameters left open."""
@@ -448,14 +510,14 @@ class Index:
         self.log.ask(("derived", name))
         if self._derived is None:
             self._derived = self._by_head(lambda decl: decl.bases)
-        return self._derived.get(name, ())
+        return self._derived.of(name)
 
-    def _by_head(self, refs: Callable[[TypeDecl], Iterable[TRef]]) -> dict[str, list[TypeInfo]]:
-        found: dict[str, list[TypeInfo]] = {}
+    def _by_head(self, refs: Callable[[TypeDecl], Iterable[TRef]]) -> Listed[str, TypeInfo]:
+        found: Listed[str, TypeInfo] = Listed()
         for info in self.types.values():
             heads = {head(ref, f.decl.tparams) for f in info.fragments for ref in refs(f.decl)}
             for name in heads:
-                found.setdefault(name, []).append(info)
+                found.add(name, info)
         return found
 
     def library_has(self, name: str) -> bool:
@@ -647,8 +709,7 @@ class Index:
     def extensions(self, name: str, at: Place) -> tuple[MemberInfo, ...]:
         """The extensions *name* that are imported at *at*."""
         self.log.ask(("ext", name))
-        held: Iterable[MemberInfo] = self._extensions.get(name, ())
-        return tuple(m for m in held if self.lang.visible(m, at, self))
+        return tuple(m for m in self._extensions.of(name) if self.lang.visible(m, at, self))
 
     def function_type(self, t: Type) -> tuple[Any, ...] | None:
         """The function type *t* is or wraps, None when a value of it is not called."""

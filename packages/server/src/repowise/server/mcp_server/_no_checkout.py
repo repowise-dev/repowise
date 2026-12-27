@@ -63,7 +63,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "limit: per tier (max 25).\n"
         "directory, owner: path prefix, primary owner.\n"
         "group_by: directory|owner.\n"
-        "include_internals: private symbols too.\n"
+        "include_internals: private (withheld).\n"
         "include_zombie_packages, no_unreachable, no_unused_exports, include_unverified: "
         "toggle kinds.\n"
         "finding_id: one finding, any status.\n"
@@ -131,6 +131,13 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
 
 #: Tool name -> (property, old, new): a phrase in an input property's description.
 NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "get_answer": (
+        (
+            "question",
+            "One specific question naming the behaviour, input or error; split a multi-part task.",
+            "One question about one subject; split a multi-part task.",
+        ),
+    ),
     "get_context": (
         (
             "targets",

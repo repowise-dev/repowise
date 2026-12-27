@@ -25,6 +25,9 @@ import yaml
 from ...ingestion.special_handlers import iter_make_targets
 
 _MAX_FILE_BYTES = 200_000
+_MAKEFILES = ("gnumakefile", "makefile")
+_JUSTFILES = ("justfile", ".justfile")
+_ROOT_FILES = frozenset({*_MAKEFILES, *_JUSTFILES, "tox.ini", "pyproject.toml", ".gitlab-ci.yml"})
 _MAX_COMMANDS = 16
 _MAX_PER_FILE = 8
 _MAX_LENGTH = 160
@@ -106,6 +109,14 @@ class StatedCommand:
         return f"{self.path}:{self.line}"
 
 
+def may_state_commands(path: str) -> bool:
+    """Whether :func:`stated_commands` reads the file at *path*."""
+    low = path.lower()
+    return low in _ROOT_FILES or (
+        path.startswith(".github/workflows/") and low.endswith((".yml", ".yaml"))
+    )
+
+
 def stated_commands(root: Path | str | None) -> list[StatedCommand]:
     """The commands the repository at *root* states, task files first, without repeats."""
     if root is None:
@@ -157,7 +168,7 @@ def _tasks(runner: str, path: str, names: Iterable[tuple[str, int]]) -> list[Sta
 
 
 def _make(root: Path) -> list[StatedCommand]:
-    name, text = _root_file(root, "gnumakefile", "makefile")
+    name, text = _root_file(root, *_MAKEFILES)
     text = _MAKE_DEFINE.sub(lambda m: "\n" * m[0].count("\n"), text)
     # A target built from a variable or a pattern has no name to type.
     targets = ((t, n) for t, n in iter_make_targets(text) if not re.search(r"[$%/]", t))
@@ -165,7 +176,7 @@ def _make(root: Path) -> list[StatedCommand]:
 
 
 def _just(root: Path) -> list[StatedCommand]:
-    name, text = _root_file(root, "justfile", ".justfile")
+    name, text = _root_file(root, *_JUSTFILES)
     recipes = []
     for number, line in enumerate(text.splitlines(), 1):
         match = _RECIPE.match(line)

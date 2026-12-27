@@ -69,33 +69,47 @@ const routeData = (
 });
 
 describe("symbol relations", () => {
+  it("marks a call as a name match when the server says it is a guess", () => {
+    const swift = { ...call("draw"), resolution_origin: "receiver_global", guess: false };
+    const { rerender } = render(<SymbolCallGraph callers={[swift]} callees={[]} />);
+    expect(screen.queryByText("name match")).toBeNull();
+    rerender(
+      <SymbolCallGraph callers={[{ ...swift, guess: true }]} callees={[]} />,
+    );
+    expect(screen.getByText("name match")).toBeInTheDocument();
+  });
+
+  it("carries the server's guess to the symbol page", () => {
+    const row = { ...call("draw"), kind: "method", start_line: 1, confidence: 0.5, guess: true };
+    render(<SymbolPage data={routeData({ in_degree: 1, callers: [row] })} repoId="r" />);
+    expect(screen.getByText("name match")).toBeInTheDocument();
+  });
+
   it("reports the true caller count, not the row cap", () => {
     // The defect this pins: the server caps rows at 40 and the heading read
     // `Called by (40)` over a symbol with 1,524 inbound edges.
     render(
       <SymbolCallGraph
-        centerName="Model"
         callers={[call("save"), call("delete")]}
         callees={[]}
         callerTotal={8}
       />,
     );
     expect(screen.getByText("(8)")).toBeInTheDocument();
-    expect(screen.getByText("+6 more")).toBeInTheDocument();
+    expect(screen.getByText("2 of 8 listed")).toBeInTheDocument();
   });
 
   it("falls back to the row count when the backend sends no total", () => {
     render(
-      <SymbolCallGraph centerName="Model" callers={[call("save")]} callees={[]} />,
+      <SymbolCallGraph callers={[call("save")]} callees={[]} />,
     );
     expect(screen.getByText("(1)")).toBeInTheDocument();
-    expect(screen.queryByText(/more$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/listed$/)).not.toBeInTheDocument();
   });
 
   it("names a subclass as extending, never as calling", () => {
     render(
       <SymbolCallGraph
-        centerName="Model"
         callers={[call("save")]}
         callees={[]}
         callerTotal={8}
@@ -114,7 +128,6 @@ describe("symbol relations", () => {
     // and reads as nonsense on a base method answered by implementations.
     render(
       <SymbolCallGraph
-        centerName="save"
         callers={[]}
         callees={[]}
         relations={[
@@ -136,7 +149,6 @@ describe("symbol relations", () => {
     // carries its dispatch edges outbound.
     render(
       <SymbolCallGraph
-        centerName="generate"
         callers={[]}
         callees={[]}
         relations={[
@@ -152,7 +164,6 @@ describe("symbol relations", () => {
   it("explains a relation group once, not once per verb", () => {
     render(
       <SymbolCallGraph
-        centerName="Model"
         callers={[]}
         callees={[]}
         relations={[
@@ -167,7 +178,6 @@ describe("symbol relations", () => {
   it("names framework wiring rather than calling it a call", () => {
     render(
       <SymbolCallGraph
-        centerName="Repo"
         callers={[]}
         callees={[]}
         relations={[

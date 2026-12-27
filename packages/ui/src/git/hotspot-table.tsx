@@ -10,6 +10,7 @@ import type {
   HotspotOrder,
   HotspotSort,
 } from "@repowise-dev/types/git";
+import { TABLE_HEAD, TABLE_HEAD_STICKY } from "../shared/table-styles";
 import { EmptyState } from "../shared/empty-state";
 import { ResultsFooter } from "../shared/results-footer";
 import { useVirtualRows } from "../shared/virtualized-table";
@@ -88,12 +89,12 @@ function SortHeader({
       scope="col"
       aria-sort={onSortChange ? ariaSort : undefined}
       title={title}
-      className={`px-3 py-2.5 ${align === "left" ? "text-left" : "text-right"} text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider ${className ?? ""}`}
+      className={`px-3 py-2 font-normal ${align === "left" ? "text-left" : "text-right"} ${className ?? ""}`}
     >
       {onSortChange ? (
         <button
           type="button"
-          className="cursor-pointer select-none uppercase tracking-wider font-medium hover:text-[var(--color-text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] rounded"
+          className="cursor-pointer select-none uppercase tracking-[inherit] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] rounded"
           onClick={() =>
             onSortChange({
               key: column,
@@ -111,7 +112,7 @@ function SortHeader({
   );
 }
 
-const TH = "px-3 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider";
+const TH = "px-3 py-2 text-left font-normal";
 
 export function HotspotTable({
   hotspots,
@@ -167,12 +168,12 @@ export function HotspotTable({
       ) : (
         <div
           ref={scrollRef}
-          className="border border-[var(--color-border-default)] overflow-auto"
+          className="overflow-auto"
           style={{ maxHeight: 600 }}
         >
           <table className="w-full min-w-[760px] text-sm">
-            <thead className="sticky top-0 z-10 bg-[var(--color-bg-surface)]">
-              <tr className="border-b border-[var(--color-border-default)] bg-[var(--color-bg-surface)]">
+            <thead className={`${TABLE_HEAD} ${TABLE_HEAD_STICKY}`}>
+              <tr className="border-b border-[var(--color-border-default)]">
                 <th scope="col" className={`${TH} w-10`} title="Place by hotspot score">
                   #
                 </th>
@@ -215,7 +216,7 @@ export function HotspotTable({
                 <th scope="col" className={`${TH} hidden md:table-cell`}>
                   Owner
                 </th>
-                <th scope="col" className="px-3 py-2.5 w-0">
+                <th scope="col" className="px-3 py-2 w-0">
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>

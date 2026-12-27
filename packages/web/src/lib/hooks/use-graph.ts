@@ -3,7 +3,6 @@
 import type { ZoomMap } from "@repowise-dev/ui/zoom";
 import useSWR from "swr";
 import {
-  getArchitecture,
   getCallersCallees,
   getCommunities,
   getCommunityDetail,
@@ -16,7 +15,6 @@ import {
 } from "@/lib/api/graph";
 import type { GraphPopulation } from "@repowise-dev/types/graph";
 import type {
-  ArchitectureGraphResponse,
   CallersCalleesResponse,
   CommunityDetailResponse,
   CommunitySliceResponse,
@@ -62,23 +60,6 @@ export function useGraph(repoId: string | null, limit?: number) {
     SWR_OPTS,
   );
   return { graph: data, error, isLoading, mutate };
-}
-
-/**
- * Community super-graph for the constellation (radial Knowledge Graph) scope.
- * Conditional SWR: only fetched when a repoId is given (the wrapper gates it
- * to the constellation scope).
- */
-export function useArchitectureCommunityGraph(
-  repoId: string | null,
-  population?: GraphPopulation,
-) {
-  const { data, error, isLoading } = useSWR<ArchitectureGraphResponse>(
-    repoId ? `arch-community:${repoId}:${populationKey(population)}` : null,
-    () => getArchitecture(repoId!, 2, populationParams(population)),
-    SWR_OPTS,
-  );
-  return { graph: data, error, isLoading };
 }
 
 export function useDeadCodeGraph(repoId: string | null) {

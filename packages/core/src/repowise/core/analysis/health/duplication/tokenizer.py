@@ -225,7 +225,7 @@ def token_rows(
             # so a single broken file can't pollute the hash stream.
             or (child_count == 0 and node.has_error)
             or ntype in skip_kinds
-            or (ntype == header_kind and is_header(node))
+            or (is_header is not None and ntype == header_kind and is_header(node))
             # JS/TS ``export { a } from "./b"``: an import in all but name.
             or (ntype == "export_statement" and node.child_by_field_name("source") is not None)
         ):

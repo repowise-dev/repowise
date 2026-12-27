@@ -12,6 +12,7 @@ import pickle
 import subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -269,6 +270,21 @@ pub fn app() -> App {
 
 pub async fn ping() {}
 """
+ACTIX_SCOPE = """use actix_web::{web, App};
+mod pings;
+
+pub fn app() -> App {
+    App::new().service(web::scope("/api").configure(pings::routes))
+}
+"""
+ACTIX_PINGS = """use actix_web::web;
+
+pub fn routes(cfg: &mut web::ServiceConfig) {
+    cfg.service(web::resource("/ping").route(web::get().to(ping)));
+}
+
+pub async fn ping() {}
+"""
 MOUNTED = FILES["main.go"].replace("\tr.Run()", "\tsystem.InitSkills(r)\n\tr.Run()")
 
 #: (what an update brings, the files it writes or deletes, the paths then served). Each builds on
@@ -309,6 +325,21 @@ EDITS: list[tuple[str, dict[str, str | None], set[str]]] = [
         "its function now for tests only",
         {"rs/src/main.rs": ACTIX.replace("pub fn app", "#[cfg(test)]\npub fn app")},
         {"/tools"},
+    ),
+    (
+        "a Rust route under another file's scope",
+        {"rs/src/main.rs": ACTIX_SCOPE, "rs/src/pings.rs": ACTIX_PINGS},
+        {"/tools", "/api/ping"},
+    ),
+    (
+        "that scope moved, in the other file only",
+        {"rs/src/main.rs": ACTIX_SCOPE.replace("/api", "/v2")},
+        {"/tools", "/v2/ping"},
+    ),
+    (
+        "the function it named now called something else",
+        {"rs/src/pings.rs": ACTIX_PINGS.replace("fn routes", "fn all_routes")},
+        {"/tools", "/ping"},
     ),
 ]
 
@@ -599,3 +630,78 @@ def test_held_rows_the_store_does_not_match_are_read_again(repo: Path, reads, st
     _with_store(repo, step)
     assert reads == [False]
     assert _stored(repo) == before
+
+
+def test_a_graph_read_back_from_the_store_holds_the_stored_routes(repo: Path, monkeypatch) -> None:
+    """With the build units its services come from; a failed read holds none and raises nothing."""
+    from repowise.core.build_units.services import services_of_build
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import build_units
+
+    _index(repo)
+    stored = _stored(repo)
+
+    def held() -> GraphBuilder:
+        builder = GraphBuilder(repo_path=repo)
+        assert builder.build_units is None
+
+        async def step(session: Any, repo_id: str) -> None:
+            await held_routes.hold_stored_routes(session, repo_id, builder)
+
+        _with_store(repo, step)
+        return builder
+
+    builder = held()
+    assert sorted(builder.held_routes.routes, key=lambda r: r.key) == stored
+    assert held_routes.routes_to_store(builder) is None
+    assert services_of_build(builder) is not None
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("no units")
+
+    monkeypatch.setattr(build_units, "load_build_units", broken)
+    builder = held()
+    assert builder.held_routes is None
+    assert "no units" in builder.routes_not_held
+
+
+@pytest.mark.parametrize(
+    "path", ["full index", "test run", "update", "read back", "read back, failing"]
+)
+def test_a_run_without_routes_holds_the_last_entry_list(repo: Path, monkeypatch, path: str) -> None:
+    """A failed read clears the stamp of the routes and leaves the stored list, so a graph
+    read back after it (``generate --stale``) has no routes either."""
+    from repowise.core.entries.store import load_entries
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import build_units, stamp_routes_fingerprint
+
+    _index(repo)
+    stored = _with_store(repo, load_entries)
+    assert stored.entries
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("no read")
+
+    builder = GraphBuilder(repo_path=repo)
+    if path in ("full index", "test run"):
+        run = SimpleNamespace(
+            graph_builder=builder,
+            repo_path=repo,
+            skip_index=False,
+            test_run=path == "test run",
+        )
+        asyncio.run(held_routes.hold_routes_of_run(run))
+    elif path == "update":
+        monkeypatch.setattr(held_routes, "_stored_if_unmoved", broken)
+        asyncio.run(held_routes.hold_routes_of_update(repo, [], builder, [], {}))
+    else:
+        monkeypatch.setattr(build_units, "load_build_units", broken)
+
+        async def read_back(session: Any, repo_id: str) -> None:
+            if path == "read back":
+                await stamp_routes_fingerprint(session, repo_id, None)
+            await held_routes.hold_stored_routes(session, repo_id, builder)
+
+        _with_store(repo, read_back)
+    assert builder.held_routes is None
+    assert builder.stored_entries == stored

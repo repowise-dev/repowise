@@ -62,7 +62,7 @@ export function CostHeatmap({ groups, title = "Cost concentration", emptyHint }:
                     intensity * 100,
                   )}%, transparent)`,
                 }}
-                title={`${g.group} — ${formatCost(g.cost_usd)} (${g.calls} calls)`}
+                title={`${g.group}: ${formatCost(g.cost_usd)} (${g.calls} calls)`}
               >
                 <span className="text-[10px] font-mono text-[var(--color-text-primary)] truncate">{g.group}</span>
                 <span className="text-[10px] text-[var(--color-text-secondary)] tabular-nums">{formatCost(g.cost_usd)}</span>

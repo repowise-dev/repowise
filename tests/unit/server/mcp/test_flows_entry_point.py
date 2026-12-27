@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from itertools import pairwise
 
 import pytest
 
-from repowise.core.persistence.models import GraphNode, StatementSiteRow, StatementSitesStamp
+from repowise.core.persistence.models import (
+    GraphEdge,
+    GraphNode,
+    StatementSiteRow,
+    StatementSitesStamp,
+)
 from repowise.core.workspace.contracts import (
     INDEXED_KEY,
     Contract,
@@ -219,3 +225,41 @@ async def test_the_default_answer_has_no_effects(symbol_node, session, repo_id):
     result = await get_execution_flows()
 
     assert all("effects" not in flow for flow in result["flows"])
+
+
+@pytest.mark.asyncio
+async def test_a_trace_names_its_guessed_hops(symbol_node, session, repo_id):
+    from repowise.server.mcp_server.tool_flows import get_execution_flows
+
+    steps = [_SYMBOL_ID, "src/auth/store.py::load", "src/auth/db.py::read"]
+    for i, (source, target) in enumerate(pairwise(steps)):
+        session.add(
+            GraphNode(
+                id=f"gn-step-{i}",
+                repository_id=repo_id,
+                node_id=target,
+                node_type="symbol",
+                name=target.split("::")[1],
+                kind="function",
+                file_path=target.split("::")[0],
+                language="python",
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.add(
+            GraphEdge(
+                id=f"ge-step-{i}",
+                repository_id=repo_id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type="calls",
+                confidence=0.9,
+                resolution_origin=("import_scoped", "receiver_global")[i],
+                created_at=datetime.now(UTC),
+            )
+        )
+    await session.commit()
+
+    [flow] = (await get_execution_flows(entry_point=_SYMBOL_ID))["flows"]
+    assert flow["trace"] == steps
+    assert [flow["trace_via"][i] for i in flow["guessed_hops"]] == ["receiver_global"]

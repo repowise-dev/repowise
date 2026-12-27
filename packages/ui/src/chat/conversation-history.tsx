@@ -17,7 +17,9 @@ export interface ConversationHistoryProps {
   onPin?: (id: string, pinned: boolean) => void | Promise<void>;
   onFork?: (id: string) => void | Promise<void>;
   undoDelete?: { title: string; onUndo: () => void | Promise<void> };
-  variant?: "popover" | "rail";
+  /** `icon`: the popover from an icon in a header row, which must be `relative`:
+   *  the list opens under the row and keeps inside it. */
+  variant?: "popover" | "icon" | "rail";
   /** Enables a compact icon rail for the persistent full-page history. */
   collapsible?: boolean;
   /** Optional host-owned key used to remember the rail preference. */
@@ -84,7 +86,7 @@ export function ConversationHistory({
   }, [filtered]);
 
   const panel = (
-    <div ref={panelRef} {...(variant === "popover" ? { role: "dialog", "aria-label": "Conversation history" } : {})} className={cn("flex min-h-0 flex-col bg-[var(--color-bg-surface)]", variant === "rail" ? "h-full border-r border-[var(--color-border-default)]" : "max-h-[min(70dvh,560px)] w-80 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-[var(--shadow-lg)]")}>
+    <div ref={panelRef} {...(variant !== "rail" ? { role: "dialog", "aria-label": "Conversation history" } : {})} className={cn("flex min-h-0 flex-col bg-[var(--color-bg-surface)]", variant === "rail" ? "h-full border-r border-[var(--color-border-default)]" : "max-h-[min(70dvh,560px)] w-80 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-[var(--shadow-lg)]")}>
       <div className="flex items-center gap-1 border-b border-[var(--color-border-default)] p-2">
         <button type="button" onClick={() => { onNew(); closePopover(); }} className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-xs text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"><Plus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">New conversation</span></button>
         {variant === "rail" && collapsible && <button type="button" onClick={() => updateRailCollapsed(true)} aria-label="Collapse conversation history" aria-expanded title="Collapse history" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"><PanelLeftClose className="h-4 w-4" /></button>}
@@ -101,7 +103,7 @@ export function ConversationHistory({
               {rows.map((conversation) => (
                 <div key={conversation.id} className={cn("group relative border-b border-[var(--color-border-default)]", conversation.id === selectedId && "bg-[var(--color-bg-elevated)]")}>
                   {editing?.id === conversation.id ? (
-                    <form className="flex gap-1 p-2" onSubmit={(event) => { event.preventDefault(); const title = editing.title.trim(); if (title) void onRename?.(conversation.id, title); setEditing(null); }}><input autoFocus value={editing.title} onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })} aria-label="Conversation title" className="min-w-0 flex-1 border-b border-[var(--color-accent-primary)] bg-transparent text-xs text-[var(--color-text-primary)] outline-none" /><button className="min-h-8 px-2 text-xs text-[var(--color-text-secondary)]">Save</button></form>
+                    <form className="flex gap-1 p-2" onSubmit={(event) => { event.preventDefault(); const title = editing.title.trim(); if (title) void onRename?.(conversation.id, title); setEditing(null); }}><input autoFocus value={editing.title} onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })} aria-label="Conversation title" className="min-w-0 flex-1 border-b border-[var(--color-focus-ring)] bg-transparent text-xs text-[var(--color-text-primary)] outline-none" /><button className="min-h-8 px-2 text-xs text-[var(--color-text-secondary)]">Save</button></form>
                   ) : (
                     <button type="button" onClick={() => { onSelect(conversation.id); closePopover(); }} className="w-full py-2 pl-2 pr-[7.5rem] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] sm:pr-2"><span className="block text-xs leading-4 text-[var(--color-text-primary)] [overflow-wrap:anywhere]">{conversation.title}</span><span className="mt-0.5 block truncate font-mono text-[10px] tabular-nums text-[var(--color-text-tertiary)]"><RelativeTime date={conversation.updated_at} /> · {conversation.message_count} msgs</span></button>
                   )}
@@ -130,5 +132,6 @@ export function ConversationHistory({
     </aside>
   );
   if (variant === "rail") return <aside aria-label="Conversation history" data-collapsed="false" className={cn("min-h-0 overflow-hidden", className)}>{panel}</aside>;
-  return <div className={cn("relative", className)}><button ref={triggerRef} type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="dialog" className="flex min-h-9 items-center gap-1 rounded-md px-2 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"><History className="h-3.5 w-3.5" /><span>History</span></button>{open && <><button type="button" aria-label="Close history" className="fixed inset-0 z-[var(--z-dropdown)]" onClick={closePopover} /><div className="absolute left-0 top-full z-[calc(var(--z-dropdown)+1)] mt-1">{panel}</div></>}</div>;
+  const icon = variant === "icon";
+  return <div className={cn(!icon && "relative", className)}><button ref={triggerRef} type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="dialog" {...(icon ? { "aria-label": "History", title: "History" } : {})} className={cn("flex items-center justify-center gap-1 rounded-md text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]", icon ? "h-8 w-8" : "min-h-9 px-2")}><History className={icon ? "h-4 w-4" : "h-3.5 w-3.5"} />{!icon && <span>History</span>}</button>{open && <><button type="button" aria-label="Close history" className="fixed inset-0 z-[var(--z-dropdown)]" onClick={closePopover} /><div className={cn("absolute top-full z-[calc(var(--z-dropdown)+1)] mt-1", icon ? "right-2 max-w-[calc(100%-1rem)]" : "left-0")}>{panel}</div></>}</div>;
 }

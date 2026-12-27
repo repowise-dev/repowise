@@ -97,7 +97,7 @@ from .call_receiver_typing import (
 )
 from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
-from .external_calls import ExternalCallSite
+from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
 from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
@@ -106,6 +106,7 @@ from .language_data import (
     get_builtin_methods,
     get_external_return_types,
 )
+from .languages.families import can_call
 from .languages.receiver_types import _is_java_array, holds_function
 from .models import (
     TS_JS_LANGUAGES,
@@ -1309,7 +1310,9 @@ class CallResolver(
                     log.debug("external_call_site_failed", path=file_path, error=repr(exc))
                 if site is not None:
                     external.append(site)
-            if undecided is not None and why is not None and site is None:
+            # The type of a value tells the library, not that no code of the repo runs.
+            settled = site is not None and site.binding not in TYPED_BINDINGS
+            if undecided is not None and why is not None and not settled:
                 name = call.target_name
                 if not (call.receiver_name or call.receiver_call):
                     name = renamed.get(name, name)
@@ -1357,11 +1360,9 @@ class CallResolver(
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
-            bodies = self._competing_definitions(file_path, settled.callee_id)
-            if len(bodies) > 1:
-                return None, Undecided("unresolved", bodies)
-            if bodies:
-                settled = replace(settled, callee_id=bodies[0])
+            settled, why = self._at_linked_body(file_path, settled)
+            if settled is None:
+                return None, why
             if self._c_left_to_an_include(file_path, settled.callee_id):
                 return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS
@@ -2787,9 +2788,7 @@ class CallResolver(
             return None
         return self._repo_wide_method(key, file_path)
 
-    def _repo_wide_method(
-        self, key: tuple[str, str], caller_file: str | None = None
-    ) -> tuple[str, str] | None:
+    def _repo_wide_method(self, key: tuple[str, str], caller_file: str) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
         Nothing at this scope tells two same-named types apart, so it answers
@@ -2799,9 +2798,15 @@ class CallResolver(
         the method. A file declaring only a type the call cannot mean (a C#
         generic, whose arity no key spells) holds no candidate; any other file, including
         one with no type of that name (a trait ``impl``, an out-of-line C++
-        body), still does.
+        body), still does. A file in a language the caller cannot call is neither:
+        a Java field ``instanceService`` is not the JavaScript object of that name.
         """
-        declared = self._declared_types_named(key[0])
+        language = self._language_of(caller_file) or ""
+        declared = [
+            found
+            for found in self._declared_types_named(key[0])
+            if can_call(language, self._language_of(found[0]) or "")
+        ]
         meant = {identity for _, identity, arity in declared if not arity}
         if len(meant) > 1:
             return None
@@ -2812,10 +2817,11 @@ class CallResolver(
             [
                 sym_id
                 for path, sym_id in self._global_methods[key]
-                if len(owners.get(path, ())) != 1 or owners[path] <= meant
+                if can_call(language, self._language_of(path) or "")
+                and (len(owners.get(path, ())) != 1 or owners[path] <= meant)
             ]
         )
-        if len(candidates) > 1 and caller_file is not None:
+        if len(candidates) > 1:
             # Copies of one Go method across build-variant files are one method.
             chosen = self._go_variant_choice(caller_file, candidates)
             candidates = {chosen} if chosen else candidates

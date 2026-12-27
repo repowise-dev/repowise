@@ -19,9 +19,8 @@ import { roleStyle } from "../system-map/architecture";
 export interface DsmMatrixViewProps {
   matrix: DsmMatrix;
   /**
-   * Optional architecture metrics (Phase 6). When present, the header shows the
-   * score / propagation cost / core size and the diagonal is tinted by each
-   * service's core-periphery role, making the cyclic core block obvious.
+   * Optional architecture metrics. The diagonal is tinted by each service's
+   * core-periphery role; the page around the matrix states the figures.
    */
   metrics?: ArchitectureMetrics;
   /** Optional click handler for a present cell (drill to the dependency). */
@@ -29,7 +28,8 @@ export interface DsmMatrixViewProps {
 }
 
 const CELL = 30;
-const HEADER = 150;
+/** Longest a label runs before it wraps, so one long name cannot push the grid off a phone. */
+const LABEL_MAX = 200;
 
 /**
  * Max services rendered per axis. The grid is a single flat CSS grid of
@@ -90,6 +90,8 @@ function cellBackground(cell: DsmCell, isDiagonal: boolean, role?: NodeRole): st
   return `color-mix(in srgb, ${color} 34%, transparent)`;
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 function cellRing(cell: DsmCell): string {
   if (cell.violation) return "inset 0 0 0 2px var(--color-risk-high)";
   if (cell.cycle) return "inset 0 0 0 2px var(--color-warning)";
@@ -147,50 +149,23 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
           marginBottom: 10,
         }}
       >
-        <span>
-          <strong style={{ color: "var(--color-text-secondary)" }}>{total}</strong> services
-        </span>
-        <span>
-          <strong style={{ color: "var(--color-text-secondary)" }}>{counts.present}</strong>{" "}
-          dependencies
-        </span>
+        <span>{plural(counts.present, "dependency", "dependencies")}</span>
         {budgeted && (
           <span
             title="The matrix is capped for readability and rendering cost; the most-connected services are shown."
-            style={{ fontSize: 12, color: "var(--color-text-tertiary)" }}
           >
             showing top {n} of {total} services by connectivity
           </span>
         )}
-        {metrics && metrics.score === null && (
-          <span title={metrics.evidence?.summary ?? "Too little evidence to score"}>
-            score <strong style={{ color: "var(--color-text-secondary)" }}>not determined</strong>
-          </span>
-        )}
-        {metrics && metrics.score !== null && (
-          <span title="Deterministic 1-10 architecture score (higher = lower coupling)">
-            score <strong style={{ color: "var(--color-text-secondary)" }}>{metrics.score.toFixed(1)}</strong>
-            {metrics.evidence?.coverage && <> ({metrics.evidence.coverage})</>}
-          </span>
-        )}
-        {metrics && metrics.propagation_cost_pct !== null && (
-          <span title="Share of other services the average service can reach transitively">
-            propagation{" "}
-            <strong style={{ color: "var(--color-text-secondary)" }}>
-              {metrics.propagation_cost_pct.toFixed(1)}%
-            </strong>
-          </span>
-        )}
-        {metrics && (metrics.core_size ?? 0) > 0 && (
-          <span style={{ color: "var(--color-warning)" }} title="Largest cyclic group of services">
-            core {metrics.core_size}
-          </span>
-        )}
         {counts.violations > 0 && (
-          <span style={{ color: "var(--color-risk-high)" }}>{counts.violations} violation(s)</span>
+          <span style={{ color: "var(--color-risk-high)" }}>
+            {counts.violations} {counts.violations === 1 ? "breaks" : "break"} a rule
+          </span>
         )}
         {counts.cycles > 0 && (
-          <span style={{ color: "var(--color-warning)" }}>{counts.cycles} cycle cell(s)</span>
+          <span>
+            {counts.cycles} {counts.cycles === 1 ? "is" : "are"} part of a cycle
+          </span>
         )}
       </div>
 
@@ -200,32 +175,33 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
           aria-label="Dependency-structure matrix"
           style={{
             display: "grid",
-            gridTemplateColumns: `${HEADER}px repeat(${n}, ${CELL}px)`,
+            gridTemplateColumns: `max-content repeat(${n}, ${CELL}px)`,
             width: "max-content",
             fontSize: 11,
           }}
         >
           {/* Top-left corner + column headers */}
-          <div style={{ position: "sticky", left: 0, zIndex: 2, background: "var(--color-bg-canvas)" }} />
+          <div style={{ position: "sticky", left: 0, zIndex: 2, background: "var(--color-bg-root)" }} />
           {view.labels.map((label, j) => (
             <div
               key={`col-${view.axis[j]}`}
               title={view.axis[j]}
               style={{
-                height: HEADER,
+                maxHeight: LABEL_MAX,
+                // Two lines of a long name fit the column.
+                lineHeight: 1.15,
+                overflowWrap: "anywhere",
                 display: "flex",
-                alignItems: "flex-end",
-                justifyContent: "center",
+                alignItems: "center",
+                justifyContent: "flex-start",
                 color:
                   hover?.col === j
                     ? "var(--color-text-primary)"
                     : "var(--color-text-tertiary)",
                 writingMode: "vertical-rl",
                 transform: "rotate(180deg)",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                paddingBottom: 4,
+                // The box is turned, so this top edge sits against the grid.
+                paddingTop: 8,
               }}
             >
               {label}
@@ -282,15 +258,14 @@ function RowCells({
           position: "sticky",
           left: 0,
           zIndex: 1,
-          height: CELL,
+          maxWidth: LABEL_MAX,
           display: "flex",
           alignItems: "center",
           paddingRight: 8,
           justifyContent: "flex-end",
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          background: "var(--color-bg-canvas)",
+          textAlign: "right",
+          overflowWrap: "anywhere",
+          background: "var(--color-bg-root)",
           color: hover?.row === i ? "var(--color-text-primary)" : "var(--color-text-secondary)",
         }}
       >
@@ -301,7 +276,7 @@ function RowCells({
         const role = isDiagonal ? rolesByNodeId.get(axis[j] ?? "") : undefined;
         const interactive = cell.present && !isDiagonal && Boolean(onSelectCell);
         const title = isDiagonal && role
-          ? `${axisId} · ${roleStyle(role).label} — ${roleStyle(role).description}`
+          ? `${axisId} · ${roleStyle(role).label}: ${roleStyle(role).description}`
           : cell.present
             ? `${cell.from_id} → ${cell.to_id} (${cell.kind ?? ""})${
                 cell.violation ? " · violation" : cell.cycle ? " · cycle" : ""
@@ -317,7 +292,7 @@ function RowCells({
             onClick={interactive ? () => onSelectCell?.(cell) : undefined}
             style={{
               width: CELL,
-              height: CELL,
+              minHeight: CELL,
               boxSizing: "border-box",
               border: "1px solid var(--color-border-subtle)",
               background: cellBackground(cell, isDiagonal, role),

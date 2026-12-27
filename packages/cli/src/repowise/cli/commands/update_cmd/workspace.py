@@ -14,6 +14,7 @@ from rich.markup import escape
 from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
+from repowise.core.pipeline.index_ahead import read_index_ahead
 
 if TYPE_CHECKING:
     from .command import UpdateOutcome
@@ -116,7 +117,13 @@ def _workspace_update(
     )
     failed: list[str] = []
     if not dry_run and scan.up_to_date_repos:
+        from .owed_vectors import settle_member
+
         broken = _reconcile_up_to_date(ws_root, scan.up_to_date_repos)
+        for repo_path, _head in scan.up_to_date_repos:
+            error = settle_member(repo_path, index_only=index_only, docs_flag=docs_flag)
+            if error is not None:
+                broken.setdefault(repo_path, error)
         for entry in ws_config.repos:
             error = broken.get((ws_root / entry.path).resolve())
             if error is not None:
@@ -250,6 +257,8 @@ class _RepoStaleness:
     head: str | None
     status: str
     state: dict[str, Any]
+    # Its commit is gone from git: only the single-repo path rebuilds and says so.
+    lost: bool = False
 
 
 def _scan_workspace(
@@ -270,11 +279,19 @@ def _scan_workspace(
         if repo_alias and entry.alias != repo_alias:
             continue
         abs_path = (ws_root / entry.path).resolve()
-        repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
+        repo = _repo_staleness(
+            abs_path,
+            entry.last_commit_at_index,
+            include_working_tree,
+            index_only=index_only,
+            docs_flag=docs_flag,
+        )
         if repo.is_stale:
             scan.stale_count += 1
             scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
-            if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
+            if repo.indexed and (
+                repo.lost or _wants_docs_update(repo.state, index_only, docs_flag)
+            ):
                 scan.docs_aliases.add(entry.alias)
         # Up-to-date repos collapse into one count line unless -v lists them.
         if repo.indexed and not repo.is_stale:
@@ -288,14 +305,32 @@ def _scan_workspace(
     return scan
 
 
+def index_left_ahead(
+    state: dict[str, Any], *, index_only: bool = False, docs_flag: bool | None = None
+) -> bool:
+    """Whether a stopped docs update still owes this repo work in the mode it updates in."""
+    from .mode import _resolve_index_only_mode
+
+    no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=state)
+    return read_index_ahead(state, docs=not no_docs) is not None
+
+
 def _repo_staleness(
-    abs_path: Path, stored: str | None, include_working_tree: bool
+    abs_path: Path,
+    stored: str | None,
+    include_working_tree: bool,
+    *,
+    index_only: bool = False,
+    docs_flag: bool | None = None,
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
     from repowise.core.ingestion.change_detector import has_working_tree_changes
-    from repowise.core.repo_config import config_fingerprint
+    from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
+
+    from .lost_base import member_lost
+    from .mode import _resolve_index_only_mode
 
     is_stale, head, behind = check_repo_staleness(abs_path, stored)
     indexed = (abs_path / ".repowise").is_dir()
@@ -305,10 +340,14 @@ def _repo_staleness(
         and (
             repo_state.get("config_fingerprint") is None
             or repo_state.get("config_fingerprint") != config_fingerprint(abs_path)
+            or (head and health_scores_outdated(abs_path, repo_state))
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state
-    is_stale = is_stale or config_stale or prune_held
+    unfinished = index_left_ahead(repo_state, index_only=index_only, docs_flag=docs_flag)
+    no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state)
+    lost = indexed and member_lost(abs_path, repo_state, head, docs=not no_docs)
+    is_stale = is_stale or config_stale or prune_held or unfinished or lost
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
@@ -321,7 +360,7 @@ def _repo_staleness(
         is_stale=is_stale,
         prune_held=prune_held,
     )
-    return _RepoStaleness(indexed, is_stale, head, status, repo_state)
+    return _RepoStaleness(indexed, is_stale, head, status, repo_state, lost)
 
 
 def _staleness_label(
@@ -355,11 +394,16 @@ def _staleness_label(
 def _wants_docs_update(
     repo_state: dict[str, Any], index_only: bool, docs_flag: bool | None
 ) -> bool:
-    """Whether a stale, indexed repo takes the single-repo docs path."""
+    """Whether a stale, indexed repo takes the single-repo docs path.
+
+    An index left ahead does in either mode: the fast path reads only the commit range.
+    """
     from repowise.core.docs_mode import resolve_docs_mode
 
     from .mode import _resolve_index_only_mode
 
+    if read_index_ahead(repo_state, docs=False) is not None:
+        return True
     if not _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state):
         return True
     # A template wiki re-renders the changed files' pages for free on the
@@ -748,7 +792,7 @@ def _update_docs_members(
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
         elif outcome == UpdateOutcome.PRUNE_REFUSED:
-            # Its docs were regenerated; only the sync pointers were held back.
+            # The index write was refused, so nothing was indexed or documented.
             tally.updated += 1
             tally.prune_held = True
         elif outcome == UpdateOutcome.REGENERATED:

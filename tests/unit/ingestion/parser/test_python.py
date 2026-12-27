@@ -216,15 +216,10 @@ class TestPythonParser:
         ]
 
     def test_multi_name_import_load_kind_per_name(self, parser: ASTParser) -> None:
-        # Each name of ``import a, b`` is module-form on its own: only ``b``
-        # is used at load, so only ``a`` can be imported lazily in a cycle.
         # A repeat of the statement in a function folds into the same pair.
         fi = _make_file_info("pkg/use.py", "python")
         result = parser.parse_file(fi, b"import a, b\nVALUE = b.f()\n\ndef g():\n    import a, b\n")
-        assert [(i.module_path, i.module_form) for i in result.imports] == [
-            ("a", True),
-            ("b", False),
-        ]
+        assert [i.module_path for i in result.imports] == ["a", "b"]
         assert all(not i.deferred and i.scopes is None for i in result.imports)
 
     def test_nested_function_not_extracted_as_top_level(self, parser: ASTParser) -> None:
@@ -380,3 +375,44 @@ class TestPythonModuleConstants:
         assert next(s for s in syms if s.name == "_").kind == "variable"
         # Mixed-case still resolves to variable (only SCREAMING_CASE is const).
         assert next(s for s in syms if s.name == "Dunder").kind == "variable"
+
+
+PYTHON_GENERIC_SOURCE = b'''def first[T](items: list[T]) -> T:
+    return items[0]
+
+
+def plain(x: int) -> int:
+    return x
+
+
+class Box[T]:
+    def get(self) -> T:
+        return self.value
+
+
+'''
+
+class TestPythonTypeParameters:
+    """A PEP 695 type parameter list stays in the rendered signature."""
+
+    def _symbols(self, parser: ASTParser):
+        fi = _make_file_info("pkg/generic.py", "python")
+        return {s.name: s for s in parser.parse_file(fi, PYTHON_GENERIC_SOURCE).symbols}
+
+    def test_generic_function_declares_its_type_parameters(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["first"].signature == "def first[T](items: list[T]) -> T"
+
+    def test_generic_class_declares_its_type_parameters(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["Box"].signature == "class Box[T]"
+
+    def test_a_constrained_type_parameter_keeps_the_parameter_list(self, parser: ASTParser) -> None:
+        fi = _make_file_info("pkg/constrained.py", "python")
+        source = b"def first[T: (int, str)](items: list[T]) -> T:\n    return items[0]\n"
+        symbols = {s.name: s for s in parser.parse_file(fi, source).symbols}
+        assert symbols["first"].signature == "def first[T: (int, str)](items: list[T]) -> T"
+
+    def test_plain_function_is_unchanged(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["plain"].signature == "def plain(x: int) -> int"

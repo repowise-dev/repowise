@@ -7,6 +7,7 @@ item is test code when an attribute above it says so, and everything inside is t
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 #: The tree-sitter kinds of the items such an attribute marks. A ``mod`` or ``impl``
 #: is test code to its end, with any function in it that carries no attribute.
@@ -81,6 +82,17 @@ def _split_args(args: str) -> list[str]:
     return [p for p in parts if p]
 
 
+@lru_cache(maxsize=16)
+def rust_code(source: str) -> str:
+    """Rust *source* with its comments, strings and characters blanked, offsets kept."""
+    return _NOT_CODE_RE.sub(_blank, source)
+
+
+def _blank(token: re.Match[str]) -> str:
+    text = token.group()
+    return _NOT_NEWLINE_RE.sub(" ", text) if "\n" in text else " " * len(text)
+
+
 def rust_test_line_ranges(source: str) -> list[tuple[int, int]]:
     """The 1-indexed ``(first, last)`` lines of each test item in Rust *source*.
 
@@ -89,25 +101,25 @@ def rust_test_line_ranges(source: str) -> list[tuple[int, int]]:
     """
     if "test" not in source:
         return []
-    code = _NOT_CODE_RE.sub(lambda m: _NOT_NEWLINE_RE.sub(" ", m.group()), source)
+    code = rust_code(source)
     out: list[tuple[int, int]] = []
     pos = 0
     while m := _ATTR_RE.search(code, pos):
         start, is_test = m.start(), False
         # Every attribute of one item, whichever of them marks it.
         while m is not None:
-            pos = _item_end(code, m.end(), "[")
+            pos = rust_item_end(code, m.end(), "[")
             is_test = is_test or attr_is_test(source[m.end() - 1 : pos])
             m = _NEXT_ATTR_RE.match(code, pos)
         if is_test and (item := _ITEM_RE.match(code, pos)):
-            pos = _item_end(code, item.end(), "{")
+            pos = rust_item_end(code, item.end())
             out.append((code.count("\n", 0, start) + 1, code.count("\n", 0, pos) + 1))
     return out
 
 
-def _item_end(code: str, start: int, opener: str) -> int:
-    """Offset past the first outermost *opener* block at or after *start*, or past a
-    ``;`` that comes before one."""
+def rust_item_end(code: str, start: int, opener: str = "{") -> int:
+    """Offset in *code*, a :func:`rust_code` text, past the first outermost *opener* block
+    at or after *start*, or past a ``;`` that comes before one."""
     depth, body = 0, False
     for m in _BRACKET_RE.finditer(code, start):
         c = m.group()

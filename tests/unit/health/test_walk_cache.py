@@ -119,6 +119,7 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
 
     import networkx as nx
 
+    from repowise.core.analysis.health import complexity
     from repowise.core.analysis.health import engine as engine_mod
     from repowise.core.ingestion import ASTParser, FileTraverser
 
@@ -127,13 +128,13 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
     parser = ASTParser()
     parsed = [parser.parse_file(fi, Path(fi.abs_path).read_bytes()) for fi in FileTraverser(tmp_path).traverse()]
     calls: list[str] = []
-    real_walk = engine_mod.walk_file
+    real_walk = complexity.walk_file
 
     def counting_walk(path, language, source, extra_assert_names=frozenset()):
         calls.append(path)
         return real_walk(path, language, source, extra_assert_names)
 
-    monkeypatch.setattr(engine_mod, "walk_file", counting_walk)
+    monkeypatch.setattr(complexity, "walk_file", counting_walk)
 
     def analyzer():
         return engine_mod.HealthAnalyzer(
@@ -269,6 +270,7 @@ def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monk
     # follows must find every other file's walk still cached.
     import networkx as nx
 
+    from repowise.core.analysis.health import complexity
     from repowise.core.analysis.health import engine as engine_mod
     from repowise.core.ingestion import ASTParser, FileTraverser
 
@@ -278,13 +280,13 @@ def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monk
     parser = ASTParser()
     parsed = [parser.parse_file(fi, Path(fi.abs_path).read_bytes()) for fi in FileTraverser(tmp_path).traverse()]
     calls: list[str] = []
-    real_walk = engine_mod.walk_file
+    real_walk = complexity.walk_file
 
     def counting_walk(path, language, source, extra_assert_names=frozenset()):
         calls.append(Path(path).name)
         return real_walk(path, language, source, extra_assert_names)
 
-    monkeypatch.setattr(engine_mod, "walk_file", counting_walk)
+    monkeypatch.setattr(complexity, "walk_file", counting_walk)
 
     def analyzer():
         return engine_mod.HealthAnalyzer(

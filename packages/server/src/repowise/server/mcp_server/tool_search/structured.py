@@ -377,16 +377,35 @@ def _filter_note(filtered: tuple[str, list[str]]) -> str:
     return f"{shown} {verb} indexed but not as {label}; drop that filter to see {them}."
 
 
-def _missing_note(missing: list[str], has_results: bool, grep_hint: str | None) -> str:
+def kind_phrase(kind: str | None, symbol_kind: str | None = None) -> str:
+    """The kind filters as a note names them (`` with kind=test``), else ``""``."""
+    given = [f"{k}={v}" for k, v in (("kind", kind), ("symbol_kind", symbol_kind)) if v]
+    return f" with {', '.join(given)}" if given else ""
+
+
+def _missing_note(
+    missing: list[str], has_results: bool, grep_hint: str | None, kinds: str = ""
+) -> str:
     """Names no indexed symbol carries."""
     shown = ", ".join(repr(c) for c in missing[:3])
     # An empty window's grep_hint already carries the sweep advice.
     pages = f" Any page here is {NOT_THE_NAMED_SYMBOL}." if has_results else ""
     sweep = "" if (grep_hint and not has_results) else " " + EXHAUSTIVE_SWEEP_HINT
     return (
-        f"No indexed symbol{scope_phrase()} is named {shown}, so no symbol is returned "
+        f"No indexed symbol{scope_phrase()}{kinds} is named {shown}, so no symbol is returned "
         f"for it.{pages} Recheck the spelling, or search a shorter part "
         f"of the name.{sweep}"
+    )
+
+
+def _fuzzy_note(candidates: list[str]) -> str:
+    """Rows served for a name none of them has."""
+    shown = ", ".join(repr(c) for c in candidates[:3])
+    return (
+        f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
+        "fuzzy neighbours ranked by token overlap — confirm a hit names "
+        "what you meant before relying on it. If you expected an exact "
+        "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
     )
 
 
@@ -398,10 +417,12 @@ def _exact_match_note(
     has_results: bool,
     grep_hint: str | None,
     filtered: tuple[str, list[str]] | None = None,
+    kinds: str = "",
 ) -> str | None:
     """The note qualifying an identifier query's results, if one is owed.
 
-    *filtered* is the call's filter and the named symbols it removed.
+    *filtered* is the call's filter and the named symbols it removed; *kinds*
+    is its kind filters, as :func:`kind_phrase` words them.
     """
     hidden = filtered[1] if filtered else []
     notes = [_filter_note(filtered)] if filtered and hidden else []
@@ -410,12 +431,10 @@ def _exact_match_note(
         notes.append(_missing_note(missing, has_results, grep_hint))
     # Rows served beside a hidden name are other symbols of the filtered kind.
     elif not exact and candidates and (has_results or not hidden):
-        shown = ", ".join(repr(c) for c in candidates[:3])
         notes.append(
-            f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
-            "fuzzy neighbours ranked by token overlap — confirm a hit names "
-            "what you meant before relying on it. If you expected an exact "
-            "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
+            _fuzzy_note(candidates)
+            if has_results
+            else _missing_note(candidates, False, grep_hint, kinds)
         )
     elif fuzzy_omitted and not hidden:
         notes.append(
@@ -474,6 +493,7 @@ def _attach_match_notes(
     missing: list[str],
     grep_hint: str | None,
     filtered: tuple[str, list[str]] | None = None,
+    kinds: str = "",
 ) -> None:
     """Exact-match flag, its note, and the grep fallback for an empty window."""
     results = response["results"]
@@ -488,6 +508,7 @@ def _attach_match_notes(
             bool(results),
             grep_hint,
             filtered,
+            kinds,
         )
         if note:
             response["note"] = note
@@ -558,7 +579,13 @@ async def _structured_search(
     if named != candidates:
         exact = _has_exact_symbol(named, pools.symbols)
     _attach_match_notes(
-        response, named, exact, missing, grep_hint, _filtered_names(plan, pools, named)
+        response,
+        named,
+        exact,
+        missing,
+        grep_hint,
+        _filtered_names(plan, pools, named),
+        kind_phrase(kind, symbol_kind),
     )
     # Symbol mode ranks every candidate, so its pool can tell one definition
     # from two; hybrid fetches a window and cannot.

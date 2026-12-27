@@ -865,6 +865,75 @@ class TestPersistSecurityFindings:
 
         assert asyncio.run(_run()) == []
 
+    @pytest.mark.parametrize("update", [False, True])
+    def test_a_file_the_scan_fails_on_keeps_its_rows_and_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: bool
+    ) -> None:
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import (
+            persist_incremental_security_findings,
+            persist_security_findings,
+        )
+
+        real = scan_source
+
+        def scan(path: str, *args: object, **kwargs: object) -> list[dict]:
+            if path == "a.py":
+                raise RecursionError
+            return real(path, *args, **kwargs)
+
+        async def _run():
+            engine, sf = await _fresh_session_factory(tmp_path)
+            async with get_session(sf) as session:
+                first = _fake_result({"a.py": SNIPPY, "b.py": SNIPPY})
+                assert await persist_security_findings(first, session, "repo-1") is None
+            before = await _rows(sf)
+            monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+            changed = _fake_result({"a.py": b"\n" + SNIPPY, "b.py": CLEAN})
+            async with get_session(sf) as session:
+                if update:
+                    said = await persist_incremental_security_findings(
+                        session,
+                        "repo-1",
+                        changed.parsed_files,
+                        changed.source_map,
+                        ["a.py", "b.py"],
+                    )
+                else:
+                    said = await persist_security_findings(changed, session, "repo-1")
+            after = await _rows(sf)
+            await engine.dispose()
+            return before, after, said
+
+        before, after, said = asyncio.run(_run())
+        assert after == [row for row in before if row[0] == "a.py"] != []
+        assert said is not None
+        assert "1 file(s): a.py." in said
+        assert "not checked" in said
+
+    async def test_the_index_run_tells_the_user_what_was_not_checked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.ingestion import GraphBuilder
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import persist_ingestion
+
+        def scan(*_: object, **__: object) -> list[dict]:
+            raise RecursionError
+
+        monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+        said: list[tuple[str, str]] = []
+        progress = SimpleNamespace(on_message=lambda level, text: said.append((level, text)))
+        result = _fake_result({"a.py": SNIPPY})
+        result.execution_flow_report = None
+        result.graph_builder = GraphBuilder()
+        engine, sf = await _fresh_session_factory(tmp_path)
+        async with get_session(sf) as session:
+            await persist_ingestion(result, session, "repo-1", progress=progress)
+        await engine.dispose()
+        assert [level for level, _ in said] == ["warning"]
+        assert "a.py" in said[0][1]
+
     def test_missing_source_map_degrades_to_symbol_scan(self, tmp_path: Path) -> None:
         """A result without source_map (resume views) must not crash and must
         still run the symbol-name scan."""
@@ -2441,6 +2510,20 @@ def test_objc_nsstring_literal_preserves_backslash_escape() -> None:
     assert masked == 'NSString *s = @                 ;\nint x = 42;\n'
 
 
+@pytest.mark.parametrize("raw", ['r#"["\']"#', 'r"C:\\"', 'br##"a "# b"##', 'r#"x"#'])
+def test_rust_raw_string_ends_at_its_own_quote(raw: str) -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+
+    options = {"hash_comments": False, **mask_dialect("src/lib.rs")}
+    opener = raw[: raw.index('"')]
+    after = '; code(x.r#type); // a "note"\nlet b = "*/*"; more();'
+    code = "; code(x.r#type);" + " " * 12 + "\nlet b =      ; more();"
+    masked = mask_comments_and_strings(raw + after, **options)
+    assert masked == opener + " " * (len(raw) - len(opener)) + code
+    kept = mask_comments_and_strings(raw + after, strings=False, **options)
+    assert kept == raw + after.replace('// a "note"', " " * 11)
+
+
 def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:
     from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
     from repowise.core.analysis.security.scanner import scan_source
@@ -2723,9 +2806,13 @@ class TestValueNamesSomething:
             'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
             "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
             'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
+            'const TOKEN = "Acme\\\\QueryPlan\\\\Tokenizer\\\\AccessToken";\n',
             # A message and a slot a tool fills in.
             'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
             'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
+            # One grammar word is enough after an opener that says what went wrong.
+            'BAD_TOKEN = "unknown color variable or text style"\n',
+            'BAD_PASSWORD = "missing closing quote in string literal"\n',
             '<replacefilter token="#version#" value="1"/>\n',
             '<replacefilter token="&lt;!-- Insert resources here --&gt;" value="1"/>\n',
         ],
@@ -2752,8 +2839,13 @@ class TestValueNamesSomething:
             'PASSWORD = "p9!{salt}!q5"\n',
             'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
             'PASSWORD = "correct horse and battery staple pony"\n',
+            'PASSWORD = "unknown horse battery staple river pony"\n',
+            'PASSWORD = "unknown horse and battery staple"\n',
+            'PASSWORD = "correct horse and missing staple pony"\n',
             'API_TOKEN = "yirvkqzarvwtqkmwncxz+gqtmvrxzypqkdjcxmnpw"\n',
             'WEBHOOK_SECRET = "https://hooks.acme.dev/services/93570482/41862753"\n',
+            'PASSWORD = "Juniper\\\\Cobalt\\\\Otter"\n',
+            'API_TOKEN = "Kq7m\\\\Zx9v\\\\Lp4r"\n',
             'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
     )
@@ -2804,6 +2896,115 @@ class TestValueNamesSomething:
     def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
         # A nested repeat over letters made this take seconds.
         assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
+
+
+class TestDeclaredType:
+    """A type between a name and its value changes nothing about the value."""
+
+    # Built here, so the file holds no literal a push-protection scanner would stop.
+    _KEY = "Kq7mZ2xV9pL4" + "rT8wN3bY6cH1jF5d"
+
+    @staticmethod
+    def _found(path: str, source: str) -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source + "\n")]
+
+    @pytest.mark.parametrize(
+        ("path", "declaration"),
+        [
+            ("src/app.py", "API_TOKEN: str"),
+            ("src/app.py", "API_TOKEN: Final"),
+            ("src/app.py", "API_TOKEN: typing.Final[str]"),
+            ("src/app.py", "    api_token: ClassVar[Optional[str]]"),
+            ("src/app.py", "    api_token: str | None"),
+            ("src/app.py", "    api_token: None | str"),
+            ("src/app.ts", "const API_TOKEN: string"),
+            ("src/app.ts", "  private apiToken: string | undefined"),
+            ("src/app.rs", "const API_TOKEN: &str"),
+            ("src/app.rs", "static API_TOKEN: &'static str"),
+            ("src/app.go", "var apiToken string"),
+            ("src/App.kt", "val apiToken: String?"),
+            ("src/App.swift", "static let apiToken: String"),
+            ("src/App.scala", "val apiToken: java.lang.String"),
+            ("src/App.vb", "Const ApiToken As String"),
+            ("src/App.vb", "dim ApiToken as string"),
+            ("src/app.pas", "const ApiToken: STRING"),
+        ],
+    )
+    def test_a_typed_secret_is_reported_as_an_untyped_one(self, path: str, declaration: str) -> None:
+        assert self._found(path, f'{declaration} = "{self._KEY}"') == [("hardcoded_secret", "high")]
+        password = declaration.replace("API_TOKEN", "DB_PASSWORD")
+        password = password.replace("api_token", "db_password")
+        password = password.replace("apiToken", "dbPassword").replace("ApiToken", "DbPassword")
+        assert self._found(path, f'{password} = "{self._KEY}"') == [("hardcoded_password", "high")]
+
+    def test_a_typed_secret_is_masked(self) -> None:
+        (finding,) = scan_source("src/app.py", f'API_TOKEN: str = "{self._KEY}"\n')
+        _assert_no_raw(finding["snippet"], self._KEY)
+
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            # What excludes an untyped value excludes a typed one.
+            ("src/app.py", 'API_TOKEN: str = "your-key-here"'),
+            ("src/app.py", 'API_TOKEN: str = "short"'),
+            ("src/app.py", 'API_TOKEN: str = os.environ["API_TOKEN"]'),
+            ("src/app.py", 'ATTR_ACCESS_TOKEN: Final = "access_token"'),
+            ("src/app.py", 'S3_ACCESS_KEY: Final = "s3AccessKey"'),
+            ("src/app.py", 'BAD_TOKEN: str = "The access token has expired, sign in again"'),
+            ("src/app.py", '# API_TOKEN: str = "KEY"'),
+            ("src/app.ts", "const INVALID_PASSWORD: string = 'invalidPasswordMessage';"),
+            ("src/app.ts", 'const apiToken: string = "Bearer ${token}";'),
+            ("src/App.kt", 'const val DISCOVERY_TOKEN: String = "discoveryToken"'),
+            ("deploy/app.go", 'var apiToken string = "${API_TOKEN}"'),
+            # An object entry, a renamed key and a ternary declare no type.
+            ("src/app.ts", 'const o = { apiToken: "KEY" };'),
+            ("src/app.py", 'o = {"apiToken": "KEY"}'),
+            ("src/app.ts", 'const { apiToken: key = "KEY" } = options;'),
+            ("src/app.ts", 'ok ? token : (label = "KEY");'),
+        ],
+    )
+    def test_no_secret_is_read_from_a_type(self, path: str, source: str) -> None:
+        assert self._found(path, source.replace('"KEY"', f'"{self._KEY}"')) == []
+
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("src/app.py", 'def f(token: str = "", secret="KEY"): pass'),
+            ("src/app.py", 'def f(token="", secret="KEY"): pass'),
+            ("src/app.ts", 'const token: string = "your-key-here"; const secret = "KEY";'),
+        ],
+    )
+    def test_a_rejected_value_hides_no_later_one(self, path: str, source: str) -> None:
+        found = self._found(path, source.replace('"KEY"', f'"{self._KEY}"'))
+        assert found == [("hardcoded_secret", "high")]
+
+    def test_a_typed_public_env_secret_is_one_finding(self) -> None:
+        source = f'const NEXT_PUBLIC_API_KEY: string = "{self._KEY}";'
+        assert self._found("src/app.ts", source) == [("hardcoded_secret", "high")]
+        assert self._found("src/app.ts", 'const NEXT_PUBLIC_API_KEY: string = "";') == []
+
+    def test_a_typed_secret_in_a_test_file_is_low(self) -> None:
+        source = f'API_TOKEN: str = "{self._KEY}"'
+        assert self._found("tests/test_app.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
+        ("unit", "end"),
+        [
+            ("token: ", ""),
+            ("token: str | ", ""),
+            ("token:a[a[a|a|&'a ", ""),
+            ("token string ", ""),
+            ('token="",', ""),
+            ('token: str = "short", ', ""),
+            ("A", " token="),
+            ("A", " token: string = "),
+        ],
+    )
+    def test_a_long_line_is_read_in_linear_time(self, unit: str, end: str) -> None:
+        def line(units: int) -> str:
+            return unit * units + (f'{end}"{self._KEY}"' if end else "")
+
+        assert_linear_growth(lambda text: self._found("dist/app.js", text), line(2_500), line(10_000))
 
 
 class TestConstantCommands:

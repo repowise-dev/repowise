@@ -127,7 +127,6 @@ export const ContractLinksTable = memo(function ContractLinksTable({
       virtualize={{ estimateRowHeight: 56, estimateCardHeight: 120, maxHeight: 560 }}
       caption="Cross-repo contract links"
       stacked="md"
-      bare
     />
   );
 });

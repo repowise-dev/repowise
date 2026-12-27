@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { BookOpen, HeartPulse, Home, LayoutDashboard } from "lucide-react";
+import { LayoutDashboard } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { RouteNotFound } from "@repowise-dev/ui/shared/route-states";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export default function RepoNotFound() {
   const t = useTranslations("errors");
@@ -20,15 +21,15 @@ export default function RepoNotFound() {
         ...(base
           ? [
               <Link key="overview" href={`${base}/overview`}>
-                <Home aria-hidden />
+                <VIEW_ICONS.overview aria-hidden />
                 {t("repoOverview")}
               </Link>,
               <Link key="health" href={`${base}/code-health`}>
-                <HeartPulse aria-hidden />
+                <VIEW_ICONS.codeHealth aria-hidden />
                 {t("repoCodeHealth")}
               </Link>,
               <Link key="docs" href={`${base}/docs`}>
-                <BookOpen aria-hidden />
+                <VIEW_ICONS.docs aria-hidden />
                 {t("repoDocs")}
               </Link>,
             ]

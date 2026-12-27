@@ -129,3 +129,22 @@ def test_a_subtype_that_lists_the_interface_again_answers_for_it(tmp_path: Path)
         _plan, wrong, _moved = repo.update(version)
         assert not wrong
         assert _dispatch(repo) == expected
+
+
+def test_an_update_past_the_implementation_limit_keeps_the_edges_of_a_full_build(
+    tmp_path: Path,
+) -> None:
+    subs = [f"Sub{n}" for n in range(50)]
+    text = "class {0} extends Base {{\n  @Override int get() {{ return 2; }}\n}}\n"
+    files = {
+        "Base.java": "class Base {\n  int get() { return 1; }\n}\n",
+        "Subs.java": "".join(text.format(sub) for sub in subs),
+    }
+    repo = PatchedRepo(tmp_path, files)
+    every = {("Base::get", f"{sub}::get") for sub in subs}
+    assert _dispatch(repo) == every
+    # One more, and the base is too broad: none of its edges stay, old ones included.
+    for version, expected in (({**files, "More.java": text.format("More")}, set()), (files, every)):
+        _plan, wrong, _moved = repo.update(version)
+        assert not wrong
+        assert _dispatch(repo) == expected
