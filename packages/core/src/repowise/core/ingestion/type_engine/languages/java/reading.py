@@ -75,6 +75,8 @@ class Inferred:
     """An argument whose type arguments its place may still change."""
 
     type: Type
+    #: What each arm of a ``switch`` or a ``? :`` gives, where each has to fit by itself.
+    arms: tuple[Type, ...] = ()
 
 
 class Referred:
@@ -101,12 +103,7 @@ class JavaRelations(Relations):
 
     def unify(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
         if p is not None and p[0] == "w":
-            if p[2] == "super" and p[1] in bound:
-                # What takes an ``Object`` takes what is known of it already.
-                return
-            if a is not None and a[0] == "w" and a[2] != "raw":
-                a = handed(a) if p[2] == "extends" else bound_of(a)
-            return self.unify(p[1], a, owner, bound)
+            return self._unify_wildcard(p, a, owner, bound)
         if bound_of(a) is None or a == NULL:
             return
         if p is not None and p[0] == "v" and p[1] == owner:
@@ -116,6 +113,14 @@ class JavaRelations(Relations):
             bound[p] = a
             return
         super().unify(p, bound_of(a), owner, bound)
+
+    def _unify_wildcard(self, p: Any, a: Type, owner: str, bound: Bindings) -> None:
+        if p[2] == "super" and p[1] in bound:
+            # What takes an ``Object`` takes what is known of it already.
+            return
+        if a is not None and a[0] == "w" and a[2] != "raw":
+            a = handed(a) if p[2] == "extends" else bound_of(a)
+        self.unify(p[1], a, owner, bound)
 
 
 class JavaReader(Walker):
@@ -142,8 +147,10 @@ class JavaReader(Walker):
         return self.lang.joined(arms, self.index) or wanted
 
     def _read_choice(self, expr: Any, env: Env, wanted: Type) -> Value:
-        arms = [(self.given(arm, at, wanted), arm, at) for arm, at in self._arms_of(expr, env)]
-        return self._one_of(arms, wanted)
+        return self._one_of(self._given_by(expr, env, wanted), wanted)
+
+    def _given_by(self, expr: Any, env: Env, wanted: Type) -> list[tuple[Type, Any, Env]]:
+        return [(self.given(arm, at, wanted), arm, at) for arm, at in self._arms_of(expr, env)]
 
     def _arms_of(self, expr: Any, env: Env) -> list[tuple[Any, Env]]:
         """The arms of the ``? :`` *expr*, each with the scope it is read in."""
@@ -171,15 +178,17 @@ class JavaReader(Walker):
             return self._joined(types, wanted)
         narrow = [t for t in plain if t != _INT]
         small = _widest(narrow) if narrow and _INT in plain else None
-        if small in _NARROW:
-            # A constant that fits takes the type of the others.
-            low, high = _NARROW[small]
-            held = [self._constants.fold(e, at) if t == _INT else NOT_CONSTANT
-                    for t, e, at in arms if UNBOX.get(t, t) == _INT]  # fmt: skip
-            if any(v is NOT_CONSTANT or (v is not None and not low <= v[1] <= high) for v in held):
-                return _INT
-            return small if None not in held else None
-        return _widest(plain)
+        return self._with_constants(small, arms) if small in _NARROW else _widest(plain)
+
+    def _with_constants(self, small: Type, arms: list[tuple[Type, Any, Env]]) -> Type:
+        """The type of *arms* that are of the type *small* and ``int``: an ``int`` constant
+        that fits takes the type of the others."""
+        low, high = _NARROW[small]
+        ints = [(t, e, at) for t, e, at in arms if UNBOX.get(t, t) == _INT]
+        held = [self._constants.fold(e, at) if t == _INT else NOT_CONSTANT for t, e, at in ints]
+        if any(v is NOT_CONSTANT or (v is not None and not low <= v[1] <= high) for v in held):
+            return _INT
+        return small if None not in held else None
 
     # -- Conditions ------------------------------------------------------------
 
@@ -426,6 +435,11 @@ class JavaReader(Walker):
     # -- Statements ----------------------------------------------------------
 
     def _read_switch(self, expr: Any, env: Env, wanted: Type) -> Value:
+        gives = self._arms_of_switch(expr, env, wanted)
+        return self._one_of(gives, wanted) if gives else wanted
+
+    def _arms_of_switch(self, expr: Any, env: Env, wanted: Type) -> list[tuple[Type, Any, Env]]:
+        """What the arms of a ``switch`` give, all of it read."""
         t = self.value(expr[1], env)
         gives: list[tuple[Type, Any, Env]] = []
         self._arms.append((gives, wanted))
@@ -439,7 +453,7 @@ class JavaReader(Walker):
                 at.names.update(self._test(guard, at)[0])
             self.read(body, at)
         self._arms.pop()
-        return self._one_of(gives, wanted) if gives else wanted
+        return gives
 
     def _read_yield(self, expr: Any, env: Env, _wanted: Type) -> Value:
         if self._arms:
@@ -618,12 +632,25 @@ class JavaReader(Walker):
             call = self._select(expr, env) if form == "call" else self._make(expr, env)
             t = self._alone(call)
             return Pending(call, t)
-        t = self.type_of(self.read(expr, env))
-        return Inferred(t) if form in ("choice", "switch") else t
+        if form == "switch":
+            arms = self._arms_of_switch(expr, env, None)
+            return Inferred(self._one_of(arms, None), tuple(t for t, _, _ in arms))
+        if form == "choice":
+            arms = self._given_by(expr, env, None)
+            types = tuple(t for t, _, _ in arms)
+            # One of numbers has the type of both, whatever it is given to.
+            alone = any(UNBOX.get(t, t) in WIDER or UNBOX.get(t, t) == BOOLEAN for t in types)
+            return Inferred(self._one_of(arms, None), () if alone and NULL not in types else types)
+        return self.type_of(self.read(expr, env))
 
     def shallow(self, arg: Any) -> Type:
         """The type of an argument as far as it says it itself."""
         return arg.type if isinstance(arg, (Pending, Inferred)) else arg
+
+    def each_type(self, arg: Any) -> tuple[Type, ...]:
+        """The types that have to fit where *arg* is passed."""
+        arms = arg.arms if isinstance(arg, Inferred) else ()
+        return arms or (self.shallow(arg),)
 
     def is_inferred(self, arg: Any) -> bool:
         """Whether the place of *arg* has a say in its type arguments."""

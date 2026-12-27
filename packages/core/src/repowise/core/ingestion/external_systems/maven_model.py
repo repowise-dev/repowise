@@ -21,6 +21,7 @@ from repowise.core.ingestion.xml_lines import parse_with_lines
 _NS = re.compile(r"\{[^}]*\}")
 _PROP_RE = re.compile(r"\$\{([^}]+)\}")
 _MAX_PARENT_DEPTH = 16
+_MAX_POM_BYTES = 4_000_000
 _MAX_PROPERTY_PASSES = 8
 _WHOLE_PROP_RE = re.compile(r"\$\{([^}]+)\}")
 
@@ -370,6 +371,8 @@ def _parse_raw(
     diagnostics: list[MavenModelDiagnostic],
 ) -> _RawPom | None:
     try:
+        if manifest_path.stat().st_size > _MAX_POM_BYTES or b"<!ENTITY" in manifest_path.read_bytes():
+            raise ET.ParseError("too large, or one with entities")
         root, lines = parse_with_lines(manifest_path)
     except (ET.ParseError, OSError) as exc:
         diagnostics.append(

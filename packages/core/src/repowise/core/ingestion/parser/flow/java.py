@@ -140,12 +140,10 @@ class _File(BodyReader):
         if kind == "record":
             self._components(node, held)
         if kind == "enum":
-            array = ("arr", ("self",))
+            array, made = ("arr", ("self",)), ("public", "static", IMPLIED)
             text = (Param("name", named("java.lang.String")),)
-            held.members.append(Member("values", "method", ret=array, mods=("static", IMPLIED)))
-            held.members.append(
-                Member("valueOf", "method", text, ret=("self",), mods=("static", IMPLIED))
-            )
+            held.members.append(Member("values", "method", ret=array, mods=made))
+            held.members.append(Member("valueOf", "method", text, ret=("self",), mods=made))
         self._members(node.child_by_field_name("body") or node, held)
         self._open.pop()
         self.renamed.pop()

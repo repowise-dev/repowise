@@ -299,7 +299,7 @@ def test_type_arguments_do_not_refuse_the_only_method_that_fits() -> None:
 def test_the_type_of_a_conditional(first: str, second: str, expected: str) -> None:
     kinds = dict.fromkeys((expected, "Object", "Integer", "Boolean", "int", "long", "double"))
     methods = " ".join(f"void f({kind} a) {{}}" for kind in kinds)
-    for written in ("c ? a : b", "c ? b : a", "switch (n) { case 1 -> a; default -> b; }"):
+    for written in ("c ? a : b", "c ? b : a"):
         members = (
             f"{methods} void go(boolean c, int n, {first} a, {second} b) {{ «1»f({written}); }}"
         )
@@ -358,6 +358,84 @@ def test_a_constant_in_a_conditional(written: str, expected: str) -> None:
     members = f"{fields} {methods} {go}"
     found = _in(members, "")["1"]
     assert found == (expected if expected[0] == "?" else f"T.f#1({expected})")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Integer", "Integer", "Integer"),
+        ("int", "int", "int"),
+        ("int", "long", "long"),
+        ("Integer", "Long", "Object"),
+        ("Byte", "Short", "Object"),
+        ("Byte", "Character", "Object"),
+        ("Integer", "String", "Object"),
+        ("Boolean", "Boolean", "Boolean"),
+    ],
+)
+def test_each_arm_of_a_switch_has_to_fit(first: str, second: str, expected: str) -> None:
+    kinds = dict.fromkeys((expected, "Object", "int", "long", "short"))
+    methods = " ".join(f"void f({kind} a) {{}}" for kind in kinds)
+    for written in ("case 1 -> a; default -> b;", "case 1: yield b; default: yield a;"):
+        go = f"void go(int n, {first} a, {second} b) {{ «1»f(switch (n) {{ {written} }}); }}"
+        assert _in(f"{methods} {go}", "") == {"1": f"T.f#1({expected})"}, written
+
+
+def test_an_arm_of_a_library_nobody_read_leaves_the_others_to_count() -> None:
+    members = "void f(T a) {} void f(String a) {}"
+    assert _in(members, "«1»f(this == null ? lib.Outside.one() : new T());") == {"1": "T.f#1(T)"}
+
+
+def test_what_the_compiler_gives_an_enum_of_another_package() -> None:
+    files = {
+        "p/E.java": "package p; public enum E { A; public void me() {} }",
+        "q/U.java": """package q; import p.E; import java.util.*; class U {
+            void f(E e) {} void f(String e) {}
+            void s(String s) { «1»f(E.valueOf(s)); E.valueOf(s).«2»me(); for (E e : E.values()) «3»f(e);
+                Arrays.stream(E.values()).forEach(e -> e.«4»me()); Optional.of(s).map(E::valueOf).get().«5»me(); } }""",
+    }
+    assert _ask(files) == {"1": "U.f#1(E)", "2": "E.me", "3": "U.f#1(E)", "4": "E.me", "5": "E.me"}
+
+
+def test_a_raw_reference_does_not_take_the_type_of_the_next_lambda() -> None:
+    found = _one("""import java.util.*; import java.util.stream.*;
+class Dto { }
+class U { void to(Dto a) {} void to(String a) {} Dto dto(Object o) { return null; }
+    void go() { lib.Outside.all().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> dto(e)));
+        Map<String, Dto> m = lib.Outside.all().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> dto(e)));
+        m.forEach((k, v) -> «1»to(v)); m.keySet().forEach(k -> «2»to(k)); } }
+""")
+    assert found == {"1": "U.to#1(Dto)", "2": "U.to#1(String)"}
+
+
+def test_a_reference_given_to_a_mock_of_static_methods() -> None:
+    found = _one("""import org.mockito.MockedStatic;
+class Db { static Db get() { return null; } static Db get(boolean b) { return null; } }
+class Use { void t(MockedStatic<Db> db) { db.when(Db::«1»get).thenReturn(null); } }
+""")
+    assert found == {"1": "Db.get#0"}
+
+
+def test_a_catch_sees_no_resource() -> None:
+    found = _one("""class R implements AutoCloseable { void go() {} public void close() {} }
+class T { T x; void go() {}
+    void i() { try (R x = null) { x.«1»go(); } catch (Exception e) { x.«2»go(); } finally { x.«3»go(); } } }
+""")
+    assert found == {"1": "R.go", "2": "T.go", "3": "T.go"}
+
+
+def test_what_a_page_request_and_a_source_give() -> None:
+    found = _one("""import org.springframework.data.domain.*; import io.reactivex.rxjava3.core.*;
+class T { void f(PageRequest a) {} void f(Pageable a) {} void f(Page<T> a) {} void z() {}
+    void s(CompletableSource a) {} void s(int a) {}
+    void go(PageRequest p, PageImpl<String> i, Slice<T> l, Completable c, Single<T> n) {
+        «1»f(p.next()); «2»f(p.first()); «3»f(i.map(x -> new T())); l.filter(x -> true).forEach(x -> x.«4»z());
+        «5»s(o -> o.onComplete()); c.andThen(n).map(x -> x).subscribe(x -> x.«6»z()); } }
+""")
+    assert found == {
+        "1": "T.f#1(PageRequest)", "2": "T.f#1(PageRequest)", "3": "T.f#1(Page)",
+        "4": "T.z", "5": "T.s#1(CompletableSource)", "6": "T.z",
+    }  # fmt: skip
 
 
 def test_a_constructor_calls_another_and_that_of_its_superclass() -> None:
@@ -835,6 +913,71 @@ def test_the_fixtures_of_a_module_are_for_those_who_ask_for_them(
         (tmp_path / module / "build.gradle").write_text(text, encoding="utf-8")
     fits = {True: "Fix.h", False: "outside"}
     assert _ask(files, tmp_path) == {"main": fits[main], "test": fits[test]}
+
+
+@pytest.mark.parametrize(
+    ("needs", "main"),
+    [
+        ("implementation project(':core').sourceSets.test.output", True),
+        ('implementation(project(":core").sourceSets["test"].output)', True),
+        ("implementation project(path: ':core', configuration: 'testArtifacts')", True),
+        ("testImplementation project(':core').sourceSets.test.output", False),
+        ("implementation project(':core').sourceSets.main.output", False),
+        ("implementation project(':core')", False),
+    ],
+)
+def test_a_script_may_ask_for_the_tests_of_a_module(tmp_path: Path, needs: str, main: bool) -> None:
+    use = "package k; class {} {{ void go() {{ new p.Help().«{}»h(); }} }}"
+    files = {
+        "core/src/test/java/p/Help.java": "package p; public class Help { public void h() {} }",
+        "app/src/main/java/k/App.java": use.format("App", "main"),
+        "app/src/test/java/k/AppTest.java": use.format("AppTest", "test"),
+    }
+    _write(tmp_path, files, {})
+    (tmp_path / "app/build.gradle").write_text(f"dependencies {{ {needs} }}", encoding="utf-8")
+    assert _ask(files, tmp_path) == {"main": "Help.h" if main else "outside", "test": "Help.h"}
+
+
+def test_a_test_jar_reaches_what_is_built_on_it(tmp_path: Path) -> None:
+    jar = "<type>test-jar</type>"
+    up = "<parent><groupId>g</groupId><artifactId>up</artifactId></parent>"
+    poms = {
+        ".": "<properties><name>core</name></properties>",
+        "core": "",
+        "mid": _needs("core", jar),
+        "third": _needs("mid"),
+        "heir": up + _needs("${name}", jar),
+        "own": _needs("${its}", jar) + "<properties><its>core</its></properties>",
+        "lost": _needs("${nowhere}", jar),
+    }
+    files = {"core/src/test/java/p/Help.java": "package p; public class Help { public static void h() {} }"}
+    for name in ("third", "heir", "own", "lost"):
+        text = f"package k; class Kit {{ void go() {{ p.Help.«{name}»h(); }} }}"
+        files[f"{name}/src/main/java/k/Kit.java"] = text
+    files["mid/src/main/java/m/M.java"] = "package m; class M {}"
+    _write(tmp_path, files, poms)
+    found = _ask(files, tmp_path)
+    assert found == {"third": "Help.h", "heir": "Help.h", "own": "Help.h", "lost": "outside"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "<!DOCTYPE p [<!ENTITY a 'core'>]><project><groupId>g</groupId><artifactId>kit</artifactId>{}</project>",
+        "<project><parent><groupId>g</groupId><artifactId>kit</artifactId><relativePath>.</relativePath></parent>"
+        "<artifactId>kit</artifactId>{}</project>",
+        "<project><artifactId>",
+    ],
+)
+def test_a_pom_nobody_should_read_opens_nothing(tmp_path: Path, bad: str) -> None:
+    files = {
+        "core/src/test/java/p/Help.java": "package p; public class Help { public static void h() {} }",
+        "kit/src/main/java/k/Kit.java": "package k; class Kit { void go() { p.Help.«1»h(); } }",
+    }
+    _write(tmp_path, files, {"core": "", "kit": ""})
+    text = bad.replace("{}", _needs("core", "<type>test-jar</type>"))
+    (tmp_path / "kit/pom.xml").write_text(text, encoding="utf-8")
+    assert _ask(files, tmp_path) == {"1": "outside"}
 
 
 def test_a_module_only_the_tests_need_is_far_from_shipped_code(tmp_path: Path) -> None:

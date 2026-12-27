@@ -38,9 +38,8 @@ class Arguments:
         themselves, where a raw type is no other one."""
         if a is None or p is None or a == p:
             return False
-        if p[0] == "a":
-            simple = a[0] != "a" or a[1] in BOX or p[1] in BOX
-            return not simple and self.clash(a[1], p[1], inferred=inferred, inside=inside)
+        if p[0] == "a" == a[0] and not {a[1], p[1]} & BOX.keys():
+            return self.clash(a[1], p[1], inferred=inferred, inside=inside)
         if p[0] not in ("c", "x") or not p[2]:
             return False
         given = self._as(a, p)
@@ -80,16 +79,18 @@ class Arguments:
         g, w = boxed(bound_of(g)), boxed(bound_of(w))
         if not self._is_known(w):
             return False
+        if wanted == "exact" != given != "loose":
+            return True
+        # A ``? super A`` may be of any type above its bound, a ``? extends A`` of any below.
+        if (given, wanted) in (("extends", "super"), ("super", "extends")):
+            return wanted == "super" or w != OBJECT
+        if wanted == given == "exact":
+            return not self._same(g, w)
+        if not self._is_known(g):
+            return False
         if "loose" in (given, wanted):
-            return self._is_known(g) and self._is_no(g, w) and self._is_no(w, g)
-        if wanted == "exact":
-            return given != "exact" or not self._same(g, w)
-        if wanted == "super":
-            return given == "extends" or (self._is_known(g) and self._is_no(w, g))
-        if given == "super":
-            # It may be of any type above its bound.
-            return bool(w != OBJECT)
-        return self._is_known(g) and self._is_no(g, w)
+            return self._is_no(g, w) and self._is_no(w, g)
+        return self._is_no(w, g) if wanted == "super" else self._is_no(g, w)
 
     def _is_no(self, a: Any, p: Any, *, inferred: bool = False) -> bool:
         """Whether a value of the type *a* is surely none of the type *p*."""
@@ -110,10 +111,11 @@ class Arguments:
             return _how(g) == _how(w) and self._same(g[1], w[1])
         if not self._is_known(g) or not self._is_known(w):
             return True
-        if g in BOX or w in BOX or "v" in (g[0], w[0]):
-            return False
-        if "a" in (g[0], w[0]):
-            return g[0] == w[0] and self._same(g[1], w[1])
+        if g[0] != w[0] or g[0] == "v" or g in BOX or w in BOX:
+            # A type of a package may be written where this one was found.
+            return {g[0], w[0]} == {"c", "x"} and _full_name(g) == _full_name(w)
+        if g[0] == "a":
+            return self._same(g[1], w[1])
         return _full_name(g) == _full_name(w) and all(map(self._same, g[2], w[2]))
 
     def _is_known(self, t: Any) -> bool:

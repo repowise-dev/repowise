@@ -12,10 +12,14 @@ import java.util.concurrent.Callable;
 
 public abstract class Scheduler {}
 public enum BackpressureStrategy { MISSING, ERROR, BUFFER, DROP, LATEST }
-public interface ObservableSource<T> {}
-public interface MaybeSource<T> {}
-public interface SingleSource<T> {}
-public interface CompletableSource {}
+public interface Observer<T> { void onSubscribe(Disposable d); void onNext(T v); void onError(Throwable e); void onComplete(); }
+public interface MaybeObserver<T> { void onSubscribe(Disposable d); void onSuccess(T v); void onError(Throwable e); void onComplete(); }
+public interface SingleObserver<T> { void onSubscribe(Disposable d); void onSuccess(T v); void onError(Throwable e); }
+public interface CompletableObserver { void onSubscribe(Disposable d); void onComplete(); void onError(Throwable e); }
+public interface ObservableSource<T> { void subscribe(Observer<? super T> to); }
+public interface MaybeSource<T> { void subscribe(MaybeObserver<? super T> to); }
+public interface SingleSource<T> { void subscribe(SingleObserver<? super T> to); }
+public interface CompletableSource { void subscribe(CompletableObserver to); }
 public interface Emitter<T> { void onNext(T v); void onError(Throwable e); void onComplete(); }
 public interface ObservableEmitter<T> extends Emitter<T> { boolean isDisposed(); }
 public interface FlowableEmitter<T> extends Emitter<T> { boolean isCancelled(); }
@@ -148,6 +152,10 @@ public abstract class Completable implements CompletableSource {
   public final Completable doOnError(Consumer<? super Throwable> each);
   public final Completable doFinally(Action then);
   public final Completable andThen(CompletableSource next);
+  public final <T> Observable<T> andThen(ObservableSource<T> next);
+  public final <T> Flowable<T> andThen(org.reactivestreams.Publisher<T> next);
+  public final <T> Single<T> andThen(SingleSource<T> next);
+  public final <T> Maybe<T> andThen(MaybeSource<T> next);
   public final Disposable subscribe();
   public final Disposable subscribe(Action done);
   public final Disposable subscribe(Action done, Consumer<? super Throwable> error);

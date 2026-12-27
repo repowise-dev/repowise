@@ -504,6 +504,13 @@ class BodyReader(SyntaxReader):
         read = self.each(node.named_children)
         return ("block", read) if read else None
 
+    def _try(self, node: Any) -> Expr:
+        # A ``catch`` and a ``finally`` see none of the resources.
+        ended = ("catch_clause", "finally_clause")
+        inside = self.each([c for c in node.named_children if c.type not in ended])
+        read = self.each([c for c in node.named_children if c.type in ended])
+        return ("block", (("block", inside), *read)) if inside or read else None
+
     def _if(self, node: Any) -> Expr:
         # A ladder of ``else if`` is read in a loop.
         steps: list[tuple[Expr, Expr]] = []
@@ -741,7 +748,7 @@ _READERS: dict[str, Callable[[BodyReader, Any], Expr]] = {
     "for_statement": BodyReader._loop,
     "do_statement": BodyReader._loop,
     "try_statement": BodyReader._in_block,
-    "try_with_resources_statement": BodyReader._in_block,
+    "try_with_resources_statement": BodyReader._try,
     "while_statement": BodyReader._loop,
     "if_statement": BodyReader._if,
     "local_variable_declaration": BodyReader._declared,

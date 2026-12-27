@@ -1,11 +1,12 @@
 package org.springframework.data.domain;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
-import java.util.stream.Stream;
+import org.springframework.data.util.Streamable;
 
-public interface Slice<T> extends Iterable<T> {
+public interface Slice<T> extends Streamable<T> {
   int getNumber();
   int getSize();
   int getNumberOfElements();
@@ -20,9 +21,8 @@ public interface Slice<T> extends Iterable<T> {
   Pageable nextPageable();
   Pageable previousPageable();
   <U> Slice<U> map(Function<? super T, ? extends U> by);
-  Stream<T> stream();
-  List<T> toList();
-  boolean isEmpty();
+  default Pageable nextOrLastPageable();
+  default Pageable previousOrFirstPageable();
 }
 public interface Page<T> extends Slice<T> {
   static <T> Page<T> empty();
@@ -31,13 +31,14 @@ public interface Page<T> extends Slice<T> {
   long getTotalElements();
   <U> Page<U> map(Function<? super T, ? extends U> by);
 }
-public class SliceImpl<T> implements Slice<T> {
+public class SliceImpl<T> implements Slice<T>, Serializable {
   public SliceImpl(List<T> content, Pageable pageable, boolean more) {}
   public SliceImpl(List<T> content) {}
 }
-public class PageImpl<T> implements Page<T> {
+public class PageImpl<T> implements Page<T>, Serializable {
   public PageImpl(List<T> content, Pageable pageable, long total) {}
   public PageImpl(List<T> content) {}
+  public <U> Page<U> map(Function<? super T, ? extends U> by);
 }
 public interface Pageable {
   static Pageable unpaged();
@@ -56,15 +57,19 @@ public interface Pageable {
   boolean hasPrevious();
   Optional<Pageable> toOptional();
 }
-public class PageRequest implements Pageable {
+public class PageRequest implements Pageable, Serializable {
   public static PageRequest of(int number, int size);
   public static PageRequest of(int number, int size, Sort sort);
   public static PageRequest of(int number, int size, Sort.Direction direction, String... properties);
   public static PageRequest ofSize(int size);
   public PageRequest withSort(Sort sort);
+  public PageRequest withSort(Sort.Direction direction, String... properties);
+  public PageRequest next();
+  public PageRequest previous();
+  public PageRequest first();
   public PageRequest withPage(int number);
 }
-public class Sort implements Iterable<Sort.Order> {
+public class Sort implements Streamable<Sort.Order>, Serializable {
   public static Sort by(String... properties);
   public static Sort by(List<Order> orders);
   public static Sort by(Order... orders);
@@ -81,7 +86,7 @@ public class Sort implements Iterable<Sort.Order> {
     public boolean isAscending();
     public static Direction fromString(String value);
   }
-  public static class Order {
+  public static class Order implements Serializable {
     public Order(Direction direction, String property) {}
     public static Order by(String property);
     public static Order asc(String property);

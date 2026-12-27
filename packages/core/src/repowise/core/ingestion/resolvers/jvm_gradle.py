@@ -284,6 +284,11 @@ _ACCESSOR_RE = re.compile(r"\(\s*projects\.([\w.]+)")
 _CONFIGURATION_RE = re.compile(
     r"""(\w+)["']?(?:\s*[(,]\s*|[ \t]+)((?:(?:testFixtures|platform|enforcedPlatform)\s*\(\s*)*)\Z"""
 )
+# What stands behind one whose test classes are asked for: ``project(":a").sourceSets.test.output``
+# and ``project(path: ":a", configuration: "testArtifacts")``.
+_TEST_OUTPUT_RE = re.compile(
+    r"""\s*\)?\s*(?:\.\s*sourceSets\s*(?:\.\s*|\[\s*["'])test\b|,\s*configuration\s*[:=]\s*["']test(?!Fixtures))"""
+)
 _TEST_CONFIGURATION_RE = re.compile(r"^test|Test")
 
 # The default hierarchy template (Kotlin 1.9.20+): who each platform group sits under.
@@ -599,9 +604,10 @@ def _link_script(graph: SourceSetGraph, root: str, script: str, roots: Container
     if not (projects := _named_projects(script)):
         return
     graph.projects[root] = projects
-    shipped, lent = _shipped_projects(script)
+    shipped, lent, tests = _shipped_projects(script)
     graph.of_tests[root] = frozenset(projects) - shipped
-    for linked, names in ((graph.shipped, shipped), (graph.fixtures, lent)):
+    kinds = (graph.shipped, shipped), (graph.fixtures, lent), (graph.test_jars, tests)
+    for linked, names in kinds:
         above = [root[:i] for i in range(len(root) + 1) if root[i : i + 1] in ("", "/")]
         places = {f"{at}/{name}" for at in above for name in names} | names
         if found := frozenset(place for place in places if place in roots):
@@ -621,34 +627,37 @@ def _read_build_script(module_dir: Path) -> str:
     return "\n".join(texts)
 
 
-def _project_uses(script: str) -> Iterator[tuple[str, int]]:
+def _project_uses(script: str) -> Iterator[tuple[str, int, int]]:
     """Each module that a build *script* names, as a directory, and where that is written."""
     for match in _PROJECT_RE.finditer(script):
-        yield match.group(1).strip(":").replace(":", "/"), match.start()
+        yield match.group(1).strip(":").replace(":", "/"), match.start(), match.end()
     for match in _ACCESSOR_RE.finditer(script):
         dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
-        yield dashed.replace(".", "/"), match.start() + 1
+        yield dashed.replace(".", "/"), match.start() + 1, match.end()
 
 
 def _named_projects(script: str) -> tuple[str, ...]:
     """The modules a build *script* names, as directories: ``project(":a:b")``, and the
     accessor ``projects.a.bC`` for ``:a:b-c``. What they pass on (``api``) is not followed."""
-    return tuple(sorted({name for name, _ in _project_uses(script) if name}))
+    return tuple(sorted({name for name, _, _ in _project_uses(script) if name}))
 
 
-def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str]]:
+def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """The modules a build *script* names for more than its tests, and those of them whose
-    ``testFixtures`` it asks for."""
+    ``testFixtures`` and whose tests it asks for."""
     shipped: set[str] = set()
     lent: set[str] = set()
-    for name, at in _project_uses(script):
+    tests: set[str] = set()
+    for name, at, end in _project_uses(script):
         use = _CONFIGURATION_RE.search(script, max(0, at - 200), at)
         if not name or (use is not None and _TEST_CONFIGURATION_RE.search(use.group(1))):
             continue
         shipped.add(name)
         if use is not None and "testFixtures" in use.group(2):
             lent.add(name)
-    return frozenset(shipped), frozenset(lent)
+        if _TEST_OUTPUT_RE.match(script, end):
+            tests.add(name)
+    return frozenset(shipped), frozenset(lent), frozenset(tests)
 
 
 def build_script_facts(script_path: Path) -> list[Any]:

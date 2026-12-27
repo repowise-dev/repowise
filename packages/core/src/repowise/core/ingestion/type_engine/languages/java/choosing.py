@@ -8,7 +8,7 @@ never decides: where candidates differ there, the choice is refused.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -18,7 +18,7 @@ from ...relate import FREE, SAME
 from ...types import Type, agrees, substitute
 from ...values import Deferred, Hit
 from .arguments import Arguments
-from .known import BOX, BOXING, OBJECT, VOID
+from .known import BOX, BOXING, OBJECT, VOID, boxed
 
 if TYPE_CHECKING:
     from .frontend import Java
@@ -86,12 +86,12 @@ class Chooser:
         for arg, formal in zip(args, c.formals, strict=True):
             if formal is None or isinstance(arg, Deferred) or not (formal[0] == "a" or formal[2:3]):
                 continue
-            t, inferred = self._reader.shallow(arg), self._reader.is_inferred(arg)
+            inferred = self._reader.is_inferred(arg)
+            types = self._reader.each_type(arg)
             if self._reader.is_fixed(formal, c.member):
-                if not inferred and t is not None and t[0] in ("c", "a"):
+                if not inferred and types[0] is not None and types[0][0] in ("c", "a"):
                     return True
-                continue
-            if arguments.clash(t, formal, inferred=inferred):
+            elif any(arguments.clash(boxed(t), formal, inferred=inferred) for t in types):
                 return True
         return False
 
@@ -179,13 +179,11 @@ class Chooser:
             least = self._reader.least(arg)
             if least is not None:
                 return self._open_fits(least, formal)
-            return self._lang.passes(self._reader.shallow(arg), formal, self._index)
+            types = self._reader.each_type(arg)
+            return _worst(self._lang.passes(t, formal, self._index) for t in types)
         if arg.expr[0] not in ("lambda", "ref"):
             # A choice between open ones: each arm has to fit.
-            scores = [self.fits(arm, formal) for arm in self._reader.tried_arms(arg)]
-            return (
-                None if None in scores else max((s for s in scores if s is not None), default=FREE)
-            )
+            return _worst(self.fits(arm, formal) for arm in self._reader.tried_arms(arg))
         if formal is None or formal[0] in ("x", "v"):
             return FREE
         function = self._lang.function(formal, self._index)
@@ -359,6 +357,12 @@ class Chooser:
 def _takes_rest(hit: Hit) -> bool:
     params = hit.member.decl.params
     return bool(params) and params[-1].mode == REST
+
+
+def _worst(scores: Iterable[int | None]) -> int | None:
+    """The score of what fits only where each of its parts does."""
+    held = list(scores)
+    return None if None in held else max((s for s in held if s is not None), default=FREE)
 
 
 def _ends_as(expr: Any, void: bool) -> bool:
