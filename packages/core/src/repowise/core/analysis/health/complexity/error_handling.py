@@ -29,6 +29,14 @@ _EH_BLOCK_KINDS = frozenset({"block", "statement_block", "compound_statement"})
 _EH_TRIVIAL_STMT = frozenset(
     {"comment", "pass_statement", "line_comment", "block_comment", "multiline_comment"}
 )
+# Statements that raise, and the blocks one can follow a ``try`` in. Naming the
+# blocks keeps Kotlin's ``try { .. } catch (..) {} ?: throw ..`` out: there the
+# ``throw`` is an operand, which an empty handler does not reach.
+_EH_RAISE_KINDS = frozenset({"raise_statement", "throw_statement", "throw_expression"})
+_EH_SEQUENCE_KINDS = _EH_BLOCK_KINDS | {"module", "program"}
+_EH_FINALLY_KINDS = frozenset({"finally_clause", "finally_block"})
+# How a ``finally`` that leaves early is spelled, across grammars.
+_EH_LEAVES = ("return_", "break_", "continue_", "goto_", "jump_", "yield_", "labeled_")
 # Rust: each of these is a latent panic-on-error.
 _RUST_UNWRAP_METHODS = frozenset({"unwrap", "expect", "unwrap_unchecked"})
 #: Shared with the dataflow pass's error exits (``dataflow.raises``).
@@ -254,7 +262,46 @@ def _eh_body_ends_in_raise(block: Node | None, language: str) -> bool:
     """The handler's last real statement is a ``raise``: it cleans up or
     translates, then propagates, so nothing is swallowed however broad it is."""
     real = _eh_real_stmts(block, language) if block is not None else []
-    return bool(real) and real[-1].type == "raise_statement"
+    return bool(real) and _eh_is_raise(real[-1])
+
+
+def _eh_is_raise(stmt: Node) -> bool:
+    if stmt.type == "expression_statement" and _eh_named(stmt):
+        stmt = _eh_named(stmt)[0]  # PHP and Dart wrap ``throw`` in one
+    return stmt.type in _EH_RAISE_KINDS
+
+
+def _eh_may_leave(node: Node) -> bool:
+    """*node* holds a ``return``, ``break`` or the like at any depth."""
+    stack = _eh_named(node)
+    while stack:
+        cur = stack.pop()
+        if cur.type.startswith(_EH_LEAVES):
+            return True
+        # Kotlin's grammar reads its loop keywords as plain identifiers.
+        if cur.type == "identifier" and cur.text in (b"break", b"continue"):
+            return True
+        stack += _eh_named(cur)
+    return False
+
+
+def _eh_falls_into_raise(clause: Node, language: str) -> bool:
+    """The statement straight after the ``try`` raises, so an empty handler
+    ends in that error. Only the next statement of the same block counts, and
+    not when a ``finally`` may leave before it."""
+    if language == "csharp":
+        # Its ``#if`` lines are blanked before the parse, so a throw that may be
+        # compiled out looks like any other.
+        return False
+    stmt = clause.parent
+    if stmt is None or stmt.parent is None or stmt.parent.type not in _EH_SEQUENCE_KINDS:
+        return False
+    after = stmt.next_named_sibling
+    while after is not None and _eh_is_trivial_stmt(after, language):
+        after = after.next_named_sibling
+    if after is None or not _eh_is_raise(after):
+        return False
+    return not any(c.type in _EH_FINALLY_KINDS and _eh_may_leave(c) for c in stmt.children)
 
 
 def _eh_except_catch_all_name(clause: Node) -> tuple[bool, str | None]:
@@ -685,10 +732,12 @@ def _eh_catch_visit(node: Node, language: str, hits: list[ErrorHandlingHit]) -> 
     """Append the swallowed-catch and bare/broad-except hits of one catch clause."""
     noqa_codes = _eh_noqa_codes(node) if language == "python" else None
     block = _eh_find_body_block(node)
-    swallowed_unsuppressed = _eh_swallow_allowed(noqa_codes)
+    empty = _eh_handler_is_empty(node, language, block)
+    if empty and _eh_falls_into_raise(node, language):
+        return
     if (
-        _eh_handler_is_empty(node, language, block)
-        and swallowed_unsuppressed
+        empty
+        and _eh_swallow_allowed(noqa_codes)
         and not _eh_swallow_expected(node, language, block)
     ):
         hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
