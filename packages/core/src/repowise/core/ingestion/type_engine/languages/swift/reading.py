@@ -34,6 +34,7 @@ from .known import (
     optional,
     stripped,
 )
+from .names import names_a_type
 from .relations import common, starts_with_dot
 
 _NUMBERS = {"Int": INT, "Double": DOUBLE}
@@ -343,7 +344,10 @@ class SwiftReader(Caller):
         else:
             asked = wanted if starts_with_dot(callee) else None
             name, site = callee[2], callee[4]
+            # ``await a.f().g()`` is written for the last call: the first may be a plain one.
+            waits, self.waits = self.waits, False
             receiver = self.read(callee[1], env, asked)
+            self.waits = waits
         args = self.arguments_of(written, env)
         if isinstance(receiver, Namespace):
             return self.run(self._of_module(name, env), name, site, args, env, wanted)
@@ -366,15 +370,15 @@ class SwiftReader(Caller):
         env: Any,
         wanted: Type,
     ) -> Type:
-        levels = [self._level(self.members(t, name))]
+        levels = [*self._levels(self.members(t, name))]
         if isinstance(receiver, TypeName):
-            inner = self.program.inside(t, name, ()) if name[:1].isupper() else None
+            inner = self.program.inside(t, name, ()) if names_a_type(name) else None
             levels.append(Level(type=inner))
         elif t[0] == "t":
             levels.append(Level(values=(self._element(t, name),)))
         elif is_optional(t):
             # A function of the value itself, where the grammar lost its ``?``.
-            levels.append(self._level(self.members(stripped(t), name)))
+            levels += self._levels(self.members(stripped(t), name))
         return self.run(levels, name, site, args, env, wanted, on=t)
 
     def _of_module(self, name: str, env: Any) -> list[Level]:

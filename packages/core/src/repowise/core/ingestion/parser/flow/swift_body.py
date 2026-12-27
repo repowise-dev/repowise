@@ -190,6 +190,14 @@ def _function_type(node: Any) -> TRef:
     return ("fn", params, type_ref(held[1]))
 
 
+def takes_async(node: Any) -> bool:
+    """Whether the type *node* is an ``async`` function, or one that may be missing."""
+    while node is not None and node.type in ("optional_type", "tuple_type", "tuple_type_item"):
+        inside = [c for c in node.children if c.type in TYPE_NODES or c.type == "tuple_type_item"]
+        node = inside[0] if len(inside) == 1 else None
+    return node is not None and node.type == "function_type" and child(node, "async") is not None
+
+
 def written_type(node: Any) -> TRef:
     """The type of a ``: T`` that *node* is or holds."""
     held = node if node is None or node.type == "type_annotation" else child(node, "type_annotation")
@@ -239,6 +247,8 @@ class SwiftBody:
         self._depth = 0
         #: The highest ``$n`` in each closure around, -1 for none.
         self._numbered: list[int] = []
+        #: Whether each closure around waits for something.
+        self._awaits: list[bool] = []
         #: The operators whose last operand a chain is read on, see :meth:`_on_last`.
         self._opened: set[int] = set()
 
@@ -395,6 +405,8 @@ class SwiftBody:
         if node.type == "prefix_expression" and node.children[0].type != ".":
             made = self._on_last(node.children[-1], apply)
             return ("lit", BOOL) if made is None else self._prefixed(node, made)
+        if node.type == "await_expression":
+            return self._awaited(self._on_last(node.children[-1], apply))
         if node.type in _WAITING:
             return self._on_last(node.children[-1], apply)
         return apply(node)
@@ -413,7 +425,7 @@ class SwiftBody:
         if node.type in ("array_literal", "dictionary_literal"):
             written = as_type(node)
             first = _first_name(node)
-            if written is not None and first[:1].isupper():
+            if written is not None and first.lstrip("_")[:1].isupper():
                 return ("type", written)
         if node.type in TYPE_NODES:
             return ("type", type_ref(node))
@@ -422,6 +434,8 @@ class SwiftBody:
     def _link(self, node: Any) -> Expr:
         """*node* as a part of a longer chain, which alone says whether all is optional."""
         held = self.read(node)
+        if held is not None and held[0] == "await" and held[1] is not None:
+            return ("await", held[1][1]) if held[1][0] == "chain" else held
         return held[1] if held is not None and held[0] == "chain" else held
 
     def _navigation_expression(self, node: Any) -> Expr:
@@ -444,6 +458,8 @@ class SwiftBody:
 
     def _chained(self, node: Any, made: Expr) -> Expr:
         """*made*, read of *node*, marked as optional where a ``?`` in it may end it."""
+        if made is not None and made[0] == "await":
+            return ("await", self._chained(node, made[1]))
         if made is None or made[0] not in ("member", "call", "index") or not _is_optional(node):
             return made
         return ("chain", made)
@@ -657,7 +673,12 @@ class SwiftBody:
         return held
 
     def _await_expression(self, node: Any) -> Expr:
-        return ("await", self.read(node.children[-1]))
+        return self._awaited(self.read(node.children[-1]))
+
+    def _awaited(self, held: Expr) -> Expr:
+        if self._awaits:
+            self._awaits[-1] = True
+        return ("await", held)
 
     def _unsafe_expression(self, node: Any) -> Expr:
         return self.read(node.children[-1])
@@ -707,16 +728,17 @@ class SwiftBody:
                     params.append((simple(names[-1]) if names else "_", written))
         held = self._inside(node)
         self._numbered.append(-1)
+        self._awaits.append(head is not None and child(head, "async") is not None)
         single = len(held) == 1 and held[0].type not in _NO_VALUE
         body = self.read(held[0]) if single else self.statements(held)
-        numbered = self._numbered.pop()
+        numbered, waits = self._numbered.pop(), self._awaits.pop()
         if head is None:
             params = [(f"${i}", None) for i in range(numbered + 1)]
         if captured:
             body = ("block", (*captured, ("return", body) if single else body))
             single = False
         ends = None if single else _ends(held)
-        return ("lambda", tuple(params), body, not single, False, ends)
+        return ("lambda", tuple(params), body, not single, waits, ends)
 
     def _captured(self, node: Any) -> list[Expr]:
         made: list[Expr] = []

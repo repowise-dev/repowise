@@ -13,7 +13,7 @@ from ...types import Type
 from ...values import Value
 from . import relations as rules
 from .known import ANY, BOOL, VOID, optional, stripped
-from .names import Names, Rank
+from .names import ModuleOf, Names, Rank
 from .program import Program
 from .reading import SwiftReader
 
@@ -22,12 +22,16 @@ if TYPE_CHECKING:
 
 
 def swift_engine(
-    library: Header, files: Mapping[str, bytes], rank: Rank, modules: Iterable[str]
+    library: Header,
+    files: Mapping[str, bytes],
+    rank: Rank,
+    modules: Iterable[str],
+    module_of: ModuleOf,
 ) -> TypeEngine:
     """The engine of a repo's Swift *files*. *library* holds the bundled signatures."""
     # Every file keeps its own declarations: which of two of one name is meant is asked
     # where a name is read.
-    lang: Any = Swift(Names(rank, modules))
+    lang: Any = Swift(Names(rank, modules, module_of))
     return TypeEngine(lang, library, files.items(), lambda path: path)
 
 

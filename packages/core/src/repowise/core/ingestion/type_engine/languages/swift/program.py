@@ -138,10 +138,17 @@ class Program:
             if module == "Swift" or module in self.names.modules:
                 around = self.simple(module, (), at)
                 if around is None or around[0] == "x":
+                    held = self.names.of_module(name, module, self.index)
+                    if len(held) == 1:
+                        return self.expanded(held[0], targs, None)
                     return self._top(name, targs, at)
         around = self.index.resolve(before, at)
         if around is None:
             return None
+        info = self.index.info(around)
+        if info is not None and info.library:
+            # The stubs leave out most of what the library's types hold.
+            return self.inside(around, name, targs) or ("x", f"{info.name}.{name}", targs)
         if around[0] == "x":
             return self.inside(around, name, targs) or ("x", f"{around[1]}.{name}", targs)
         return self.inside(around, name, targs)
@@ -163,7 +170,7 @@ class Program:
 
     def _around(self, owner: TypeInfo, name: str, targs: tuple[Type, ...]) -> tuple[bool, Type]:
         """Whether *name* is a type parameter of *owner*, itself, or a type inside it."""
-        for p in self.index.parameters(owner) if owner.kind == "impl" else ():
+        for p in self.index.parameters(owner):
             if p is not None and p[2] == name:
                 return True, self._fixed(p) or p
         t = self.itself(owner)
@@ -276,9 +283,12 @@ class Program:
             held = self.index.bounds(t)
             info = self.index.types.get(owner)
             if info is not None and info.kind == "impl":
-                target = self.index.info(self.extended(info))
-                if target is not None:
-                    held += self.index.bounds(("v", target.key, name))
+                info = self.index.info(self.extended(info))
+                while info is not None:
+                    held += self.index.bounds(("v", info.key, name))
+                    if any(p is not None and p[2] == name for p in info.params):
+                        break
+                    info = info.outer
             return held
         base, name = t[1], t[3]
         if base is not None and base[0] == "v":

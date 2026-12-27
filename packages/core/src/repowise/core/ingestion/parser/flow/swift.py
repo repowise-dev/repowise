@@ -26,6 +26,7 @@ from .swift_body import (
     named,
     parameters_of,
     simple,
+    takes_async,
     text,
     type_ref,
     written_type,
@@ -42,6 +43,8 @@ LEFT_OUT = "left out"
 VARIADIC = "..."
 INOUT = "inout"
 AUTOCLOSURE = "auto"
+#: Of a parameter that takes an ``async`` function.
+ASYNC = "async"
 #: What stands in front of the name a constraint sets equal to its type.
 EQUAL = "="
 
@@ -71,7 +74,12 @@ def lower_swift(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
 def _modifiers(node: Any) -> tuple[str, ...]:
     held = child(node, "modifiers")
     parts = held.children if held is not None else ()
-    made = [text(p).partition("(")[0].strip() for p in parts if p.type != "attribute" and p.is_named]
+    # ``private(set)`` is about writing alone.
+    made = [
+        text(p).partition("(")[0].strip()
+        for p in parts
+        if p.type != "attribute" and p.is_named and not text(p).endswith("(set)")
+    ]
     if "class" in made:
         made.append("static")
     if child(node, "async") is not None:
@@ -472,6 +480,8 @@ def _parameter(node: Any, default: Any) -> Param:
         mode, ref = AUTOCLOSURE, ref[2]
     elif "inout" in modifiers:
         mode = INOUT
+    elif takes_async(written):
+        mode = ASYNC
     return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
 
 
@@ -569,4 +579,4 @@ def _sites_out(expr: Any) -> Any:
     return tuple(map(_sites_out, expr))
 
 
-__all__ = ["AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "VARIADIC", "library_type", "lower_swift"]
+__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "VARIADIC", "library_type", "lower_swift"]

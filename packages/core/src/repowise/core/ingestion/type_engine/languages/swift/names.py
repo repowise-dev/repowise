@@ -16,7 +16,18 @@ from ...index import Index, MemberInfo, TypeInfo
 #: not at all.
 Rank = Callable[[str, str], int | None]
 
+#: The rank of what a module declares that is not imported, behind the library's own names.
+FAR = 20
+
+#: The module a file is in, None where nothing says.
+ModuleOf = Callable[[str], str | None]
+
 _OF_FILE = frozenset({"private", "fileprivate"})
+
+
+def names_a_type(name: str) -> bool:
+    """Whether *name* is written as those of types are."""
+    return name.lstrip("_")[:1].isupper()
 
 
 def path_of(found: MemberInfo | TypeInfo) -> str:
@@ -24,8 +35,9 @@ def path_of(found: MemberInfo | TypeInfo) -> str:
 
 
 class Names:
-    def __init__(self, rank: Rank, modules: Iterable[str]) -> None:
+    def __init__(self, rank: Rank, modules: Iterable[str], module_of: ModuleOf) -> None:
         self._rank = rank
+        self._module_of = module_of
         self.modules = frozenset(modules)
         self._types: dict[str, list[TypeInfo]] | None = None
 
@@ -36,6 +48,17 @@ class Names:
             return 0 if other == path else 9
         mods = it.mods if isinstance(it, TypeInfo) else it.decl.mods
         return self._rank(path, other) if _OF_FILE.isdisjoint(mods) else None
+
+    def is_far(self, path: str, it: MemberInfo) -> bool:
+        """Whether *it* is of a module that the file *path* neither is in nor imports."""
+        rank = self.sees(path, it)
+        return rank is not None and rank >= FAR
+
+    def of_module(self, name: str, module: str, index: Index) -> tuple[TypeInfo, ...]:
+        """The types ``module.name``."""
+        index.log.ask(("type", name))
+        held = self._declared(index).get(name, ())
+        return tuple(t for t in held if self._module_of(path_of(t)) == module)
 
     def types(self, name: str, at: Place, index: Index) -> tuple[TypeInfo, ...]:
         """The types *name* that no other type holds, those the file sees best."""

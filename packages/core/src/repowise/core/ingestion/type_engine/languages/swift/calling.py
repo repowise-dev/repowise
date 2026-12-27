@@ -15,12 +15,13 @@ from ....parser.flow.swift import INIT
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
-from ...types import NULL, Type, substitute
+from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
 from .choosing import Chooser, Fit, Given
 from .known import is_optional, optional, stripped
 from .program import Program
+from .names import names_a_type
 from .relations import SwiftRelations, starts_with_dot
 
 if TYPE_CHECKING:
@@ -113,7 +114,7 @@ class Caller(Walker):
             if name == "self":
                 return ("y", receiver.type) if receiver.type is not None else None
             inner = self.program.inside(receiver.type, name, ()) if receiver.type else None
-            if inner is not None and name[:1].isupper():
+            if inner is not None and names_a_type(name):
                 return TypeName(inner)
             return self._member(receiver.type, name) or self._given_static(receiver.type, name)
         t = self.type_of(receiver)
@@ -183,7 +184,7 @@ class Caller(Walker):
             return TypeName(t)
         if name in self.program.names.modules:
             return Namespace(name)
-        return TypeName(t) if name[:1].isupper() else None
+        return TypeName(t) if names_a_type(name) else None
 
     def found_name(self, name: str, env: Env) -> Value:
         """What a free *name* that is no variable is."""
@@ -204,12 +205,22 @@ class Caller(Walker):
             else:
                 yield Level(values=(self.type_of(value),))
         for t in self._around(env):
-            yield self._level(self.members(t, name))
+            yield from self._levels(self.members(t, name))
         ranked = self.program.names.members(name, self.path, self.index)
         yield self._level([Hit(m, {}, rank) for rank, m in ranked])
         made = self.index.resolve(("n", name, (), None), env.at)
-        if made is not None and (made[0] != "x" or name[:1].isupper()):
+        if made is not None and (made[0] != "x" or names_a_type(name)):
             yield Level(type=made)
+
+    def _levels(self, hits: Sequence[Hit]) -> Iterator[Level]:
+        """The members *hits*, those of modules nobody imports behind the others."""
+        if len(hits) < 2:
+            yield self._level(hits)
+            return
+        far = [h for h in hits if self.program.names.is_far(self.path, h.member)]
+        yield self._level([h for h in hits if h not in far] if far else hits)
+        if far:
+            yield self._level(far)
 
     def _level(self, hits: Iterable[Hit]) -> Level:
         hits = list(hits)
@@ -423,7 +434,3 @@ def is_open_form(expr: Expr) -> bool:
     if form == "choice":
         return any(map(is_open_form, expr[2]))
     return form == "coalesce" and is_open_form(expr[2])
-
-
-def is_null(t: Type) -> bool:
-    return t == NULL

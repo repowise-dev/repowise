@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ....parser.flow.swift import INOUT, LEFT_OUT, VARIADIC
+from ....parser.flow.swift import ASYNC, INOUT, LEFT_OUT, VARIADIC
 from ....parser.flow.swift_body import BY_REFERENCE, TRAILING
 from ...facts import Param
 from ...index import MemberInfo
@@ -116,7 +116,7 @@ class Chooser:
             self._unify(ret, wanted, owners, said)
             for p, t in said.items():
                 bound.setdefault(p, t)
-        scores = self._scores(args, asked, owners, bound)
+        scores = self._scores(args, params, placed, asked, owners, bound)
         if scores is None or not self._keeps_bounds(member, fixed, bound):
             return None
         unfilled = len(params) - len(set(placed))
@@ -153,7 +153,13 @@ class Chooser:
         return self._program.reduced(t)
 
     def _scores(
-        self, args: Sequence[Given], asked: list[Type], owners: tuple[str, ...], bound: Bindings
+        self,
+        args: Sequence[Given],
+        params: Sequence[Param],
+        placed: Sequence[int],
+        asked: list[Type],
+        owners: tuple[str, ...],
+        bound: Bindings,
     ) -> list[int] | None:
         scores = [SAME] * len(args)
         for i, arg in enumerate(args):
@@ -167,9 +173,10 @@ class Chooser:
             if arg.open is None and not arg.functions:
                 continue
             opened = self._open_score(arg, asked[i], owners, bound)
-            if opened is None:
+            waits = _waits(arg, params[placed[i]])
+            if opened is None or waits is None:
                 return None
-            scores[i] = opened
+            scores[i] = max(opened, waits)
         return scores
 
     def _to(self, t: Type, bound: Bindings, owners: tuple[str, ...]) -> Type:
@@ -324,7 +331,7 @@ class Chooser:
         if p == q:
             return 0
         if p is None or q is None:
-            return 0 if arg.type is None else int(q is None) - int(p is None)
+            return 0 if arg.type is None else -1
         if agrees(p, q):
             return 0
         if arg.open is not None or arg.functions:
@@ -352,6 +359,19 @@ def takes_names(function: Any, count: int) -> bool:
         only = params[0]
         return only is None or only[0] in ("v", "p", "x") or (only[0] == "t" and len(only[1]) == count)
     return params == () and count == 0
+
+
+def _waits(arg: Given, param: Param) -> int | None:
+    """How well the closure *arg* goes to *param* as one that waits, or as one that does
+    not: that goes for an ``async`` function too, but for a plain one first."""
+    if arg.open is None or arg.open.expr[0] != "lambda":
+        return SAME
+    if not arg.open.expr[4]:
+        return SAME + 1 if param.mode == ASYNC else SAME
+    ref = param.type
+    while ref is not None and ref[0] == "opt":
+        ref = ref[1]
+    return None if ref is not None and ref[0] == "fn" and param.mode != ASYNC else SAME
 
 
 def _is_closure(param: Param) -> bool:

@@ -752,14 +752,38 @@ def prepare_cpp_source(source: bytes) -> bytes:
     return _blank_spans(source, spans)
 
 
-_SWIFT_OWNERSHIP_RE = re.compile(rb"\b__(?:owned|shared)\b(?=\s)")
+#: Words of Swift the grammar has no rule for, or a wrong one. Comments and strings are
+#: matched first and stay, but for a string that opens a comment in the grammar's eyes.
+_SWIFT_UNREAD_RE = re.compile(
+    rb'''"(?P<opener>/\*+!?|\*+/)"'''
+    rb'''|"""[\s\S]*?"""|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?\*/'''
+    # The type of the parameter, to the grammar.
+    rb"|(?P<owned>\b__(?:owned|shared|consuming)\b(?=\s))"
+    # The block behind ``if unsafe a.b {`` would be a closure that ``a.b`` is called with.
+    rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
+    rb"|@_?lifetime(?P<lifetime>\([^()]*\))"
+    # The parameters of the function type would be the arguments of the attribute.
+    rb"|(?P<attribute>@[A-Z]\w*(?=\s+(?:@escaping\s+)?\((?:[^()]|\([^()]*\))*\)\s*(?:async|throws|->)))"
+)
+_SWIFT_UNREAD_WORDS = (
+    b"__owned",
+    b"__shared",
+    b"__consuming",
+    b"unsafe ",
+    b"lifetime(",
+    b'"/*',
+    b'*/"',
+    b"@Sendable",
+    b"@MainActor",
+)
 
 
 def prepare_swift_source(source: bytes) -> bytes:
-    """Blank ``__owned`` and ``__shared``, which the grammar reads as the type of the parameter."""
-    if b"__owned" not in source and b"__shared" not in source:
+    """Blank the words of :data:`_SWIFT_UNREAD_RE` at the same offsets."""
+    if not any(word in source for word in _SWIFT_UNREAD_WORDS):
         return source
-    return _blank_matches(source, _SWIFT_OWNERSHIP_RE)
+    held = (m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None)
+    return _blank_spans(source, [m.span(m.lastgroup or 0) for m in held])
 
 
 def prepare_gdscript_source(source: bytes) -> bytes:

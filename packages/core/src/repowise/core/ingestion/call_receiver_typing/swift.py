@@ -11,11 +11,12 @@ from ..parser.flow import library_header
 from ..resolvers.swift_spm import parse_package_swift
 from ..type_engine.engine import TypeEngine
 from ..type_engine.languages.swift.frontend import swift_engine
+from ..type_engine.languages.swift.names import FAR
 
 _MANIFEST = "Package.swift"
-#: How directly a file sees one of its own module, of a module it imports, and of another
-#: that its build reaches. The library's own names come before the last.
-_OWN, _IMPORTED, _NEAR, _FAR = 1, 2, 3, 20
+#: How directly a file sees one of its own module, of a module it imports, and of one
+#: nothing is known of. What its build reaches otherwise is :data:`FAR`.
+_OWN, _IMPORTED, _NEAR = 1, 2, 3
 
 
 class SwiftTypes:
@@ -29,7 +30,11 @@ class SwiftTypes:
         modules = _Modules(self._swift_targets(files), files, self._in_reach_of_build)  # type: ignore[attr-defined]
         facts = {path: parsed.flow for path, parsed in files.items() if parsed.flow is not None}
         return swift_engine(
-            library_header("swift", "swift.swift"), facts, cache(modules.rank), modules.names
+            library_header("swift", "swift.swift"),
+            facts,
+            cache(modules.rank),
+            modules.names,
+            modules.of,
         )
 
     def _swift_targets(self, files: Iterable[str]) -> dict[str, str]:
@@ -54,16 +59,32 @@ class _Modules:
         files: Mapping[str, ParsedFile],
         in_reach: Callable[[str, str], bool],
     ) -> None:
-        self._homes = sorted(
-            ((f"{where}/", name) for name, where in targets.items()), key=lambda h: -len(h[0])
-        )
         self._in_reach = in_reach
         self._imports = {
             path: frozenset(i.module_path.partition(".")[0] for i in parsed.imports)
             for path, parsed in files.items()
         }
-        self._module = {path: self._module_of(path) for path in files}
         self.names = frozenset(targets).union(*self._imports.values())
+        homes = {**self._by_folder(files), **targets}
+        self._homes = sorted(
+            ((f"{where}/", name) for name, where in homes.items()), key=lambda h: -len(h[0])
+        )
+        self._module = {path: self._module_of(path) for path in files}
+
+    def _by_folder(self, files: Iterable[str]) -> dict[str, str]:
+        """Where the modules that some file imports stand, for a manifest that works its
+        targets out: in the folder of their name in ``Sources``."""
+        found: dict[str, str] = {}
+        for path in files:
+            before, _, inside = f"/{path}".rpartition("/Sources/")
+            name, _, rest = inside.partition("/")
+            if rest and name in self.names:
+                found.setdefault(name, f"{before}/Sources/{name}".strip("/"))
+        return found
+
+    def of(self, path: str) -> str | None:
+        """The module the file *path* is in, None where nothing says."""
+        return self._module.get(path)
 
     def _module_of(self, path: str) -> str | None:
         return next((name for where, name in self._homes if path.startswith(where)), None)
@@ -77,4 +98,4 @@ class _Modules:
             return _IMPORTED
         if not self._in_reach(importer, candidate):
             return None
-        return _NEAR if other is None else _FAR
+        return _NEAR if other is None else FAR

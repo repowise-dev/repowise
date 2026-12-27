@@ -35,6 +35,15 @@ FROM = library_key("PartialRangeFrom", 1)
 UP_TO = library_key("PartialRangeUpTo", 1)
 THROUGH = library_key("PartialRangeThrough", 1)
 
+RAW_POINTER = _plain("UnsafeRawPointer")
+#: The pointers that go as one that writes less, by their names.
+POINTERS = {
+    library_key("UnsafeMutablePointer", 1): library_key("UnsafePointer", 1),
+    library_key("UnsafeMutableRawPointer"): library_key("UnsafeRawPointer"),
+    library_key("UnsafeMutableBufferPointer", 1): library_key("UnsafeBufferPointer", 1),
+    library_key("UnsafeMutableRawBufferPointer"): library_key("UnsafeRawBufferPointer"),
+}
+
 #: The types whose values go where those of a wider element are wanted.
 COVARIANT = frozenset({ARRAY, SET, DICTIONARY, OPTIONAL})
 

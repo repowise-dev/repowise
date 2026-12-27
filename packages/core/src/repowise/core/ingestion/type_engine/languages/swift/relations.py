@@ -15,6 +15,8 @@ from .known import (
     ARRAY,
     COVARIANT,
     LITERALS,
+    POINTERS,
+    RAW_POINTER,
     SET,
     is_optional,
     stripped,
@@ -111,6 +113,10 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
             score = _worst(map(relations.converts, a[2], p[2]))
             return score if score is None else min(score, 2)
         return _worst(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))
+    if POINTERS.get(a[1]) == p[1]:
+        return _worst([1, *(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))])
+    if p == RAW_POINTER and (a[1] in POINTERS or a[1] in POINTERS.values()):
+        return 2
     wanted = relations.index.info(p)
     if wanted is None:
         return UNDECIDED
