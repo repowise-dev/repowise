@@ -103,3 +103,37 @@ def test_front_pages_stay_stale_until_they_are_rendered(
     _init(indexed, monkeypatch)
     assert _freshness(updated) == {"fresh"}
     assert _front_pages(updated) == _front_pages(indexed)
+
+
+def _file_pages(repo: Path) -> dict[str, tuple[str, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT id, content, freshness_status FROM wiki_pages"
+            " WHERE page_type = 'file_page' AND freshness_status != 'tombstone'"
+        ).fetchall()
+    return {page_id: (text, fresh) for page_id, text, fresh in rows}
+
+
+def test_a_rename_leaves_no_fresh_page_naming_the_old_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updated, indexed = tmp_path / "a" / "shop", tmp_path / "b" / "shop"
+    updated.mkdir(parents=True)
+    _git(updated, "init", "-q")
+    _commit(updated, _BEFORE)
+    _init(updated, monkeypatch)
+    assert "api/app.py" in _file_pages(updated)["file_page:core/db.py"][0]
+
+    _git(updated, "mv", "api/app.py", "api/items.py")
+    _git(updated, "commit", "-qm", "rename")
+    _run(updated, monkeypatch, "update", "--no-workspace")
+
+    shutil.copytree(updated, indexed, ignore=shutil.ignore_patterns(".repowise"))
+    _init(indexed, monkeypatch)
+    assert _file_pages(updated) == _file_pages(indexed)
+    with closing(sqlite3.connect(updated / ".repowise" / "wiki.db")) as db:
+        naming = db.execute(
+            "SELECT id FROM wiki_pages"
+            " WHERE freshness_status = 'fresh' AND content LIKE '%api/app.py%'"
+        ).fetchall()
+    assert naming == []
