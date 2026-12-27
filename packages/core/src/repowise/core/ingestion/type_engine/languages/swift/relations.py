@@ -116,12 +116,17 @@ def _written_as(base: Any, protocols: Any, p: Any, relations: Relations) -> int 
     return FREE if chain.unseen else None
 
 
-def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
-    if a[1] == p[1] and a[1] in COVARIANT:
+def _arguments(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
+    """How well the type arguments of one class go for each other."""
+    if a[1] in COVARIANT:
         score = _worst(map(relations.converts, a[2], p[2]))
         return score if score is None else min(score, 2)
+    return _worst(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))
+
+
+def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
     if a[1] == p[1]:
-        return _worst(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))
+        return _arguments(a, p, relations, program)
     if POINTERS.get(a[1]) == p[1]:
         return _worst([1, *(_same(x, y, relations, program) for x, y in zip(a[2], p[2], strict=False))])
     if p == RAW_POINTER and (a[1] in POINTERS or a[1] in POINTERS.values()):
@@ -131,7 +136,7 @@ def _class(a: Any, p: Any, relations: Relations, program: Program) -> int | None
         return UNDECIDED
     held = relations.index.ancestors(a)
     for found, _, depth in held.chain:
-        if found is not None and found[0] == "c" and found[1] == p[1]:
+        if found is not None and found[:2] == p[:2]:
             pairs = zip(found[2][1:], p[2][1:], strict=False) if wanted.kind == "protocol" else ()
             fits = [_same(program.reduced(x), y, relations, program) for x, y in pairs if y is not None]
             return None if None in fits else depth + 1
@@ -198,15 +203,14 @@ class SwiftRelations(Relations):
             a = a[1]
         if p[0] == "v" and p[1] == owner:
             return self._bind(p, self.program.reduced(a), bound)
-        if not mentions(p, owner):
+        if p[0] == "p" or not mentions(p, owner):
             return
-        if is_optional(p) and a is not None and not is_optional(a):
+        if is_optional(p) and not is_optional(a):
             return self.unify(stripped(p), a, owner, bound)
-        if p[0] == "y":
-            return self.unify(p[1], a[1], owner, bound) if a is not None and a[0] == "y" else None
-        if p[0] == "p":
-            return None
-        super().unify(p, a, owner, bound)
+        if p[0] != "y":
+            super().unify(p, a, owner, bound)
+        elif a is not None and a[0] == "y":
+            self.unify(p[1], a[1], owner, bound)
 
     def _bind(self, p: Any, a: Type, bound: Bindings) -> None:
         before = bound.get(p)

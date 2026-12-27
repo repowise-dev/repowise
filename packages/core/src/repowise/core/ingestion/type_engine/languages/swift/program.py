@@ -381,7 +381,8 @@ class Program:
                 level = [protocols.pop(0)]
             t, depth = level.pop(0)
             if t is None or t[0] not in ("c", "x"):
-                unseen, unknown = unseen or t is None, unknown or t is None
+                unseen |= t is None
+                unknown |= t is None
                 continue
             if t[1] in seen:
                 continue
@@ -389,12 +390,7 @@ class Program:
             info = self.index.info(t)
             if info is None:
                 unseen = True
-                chain.append(Ancestor(t, None, depth))
-                parts = [Ancestor(t, e, depth) for e in self._of_outside(t[1])]
-                chain += parts
-                # The protocols the repo makes it one of.
-                above = [(base, depth + 1) for part in parts for base in self.index.bases(part.info)]
-                protocols += [a for a in above if self._is_protocol(a[0])]
+                chain += self._line_outside(t, depth, protocols)
                 continue
             behind = 0
             if self._is_protocol(t):
@@ -403,8 +399,16 @@ class Program:
             parts = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
             # A type is asked for what it has, which hides what a protocol only requires.
             chain += [*parts, own] if behind and concrete else [own, *parts]
-            unseen = self._climb((own, *parts), depth + 1 + behind, level, protocols) or unseen
+            unseen |= self._climb((own, *parts), depth + 1 + behind, level, protocols)
         return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
+
+    def _line_outside(self, t: Any, depth: int, protocols: list[Any]) -> list[Ancestor]:
+        """The outside type *t* and the extensions of it. The protocols the repo makes it
+        one of go to *protocols*."""
+        extensions = self._of_outside(t[1])
+        above = [(base, depth + 1) for e in extensions for base in self.index.bases(e)]
+        protocols += [a for a in above if self._is_protocol(a[0])]
+        return [Ancestor(t, None, depth), *(Ancestor(t, e, depth) for e in extensions)]
 
     def _climb(
         self, parts: Iterable[Ancestor], depth: int, level: list[Any], protocols: list[Any]

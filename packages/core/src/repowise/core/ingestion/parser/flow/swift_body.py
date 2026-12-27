@@ -872,8 +872,7 @@ class SwiftBody:
         left = parts[:split]
         if first.type == "case":
             return (self._pattern_of(left[1:]), False, read)
-        at = next((p for p in left if p.type == "simple_identifier"), None)
-        name = simple(at) if at is not None else None
+        name = next((simple(p) for p in left if p.type == "simple_identifier"), None)
         bound: Any = ("bind", name) if name is not None else ("any",)
         written = written_type(next((p for p in left if p.type == "type_annotation"), None))
         if written is not None:
