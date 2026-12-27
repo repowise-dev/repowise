@@ -130,6 +130,33 @@ void Free() { }
         assert by_name["Free"].kind == "function"
         assert by_name["Free"].parent_name is None
 
+    @pytest.mark.parametrize("namespaces", ["", "a::", "a::b::", "a::b::c::"])
+    @pytest.mark.parametrize(
+        ("definition", "name"),
+        [
+            ("void {}recv() {{ }}", "recv"),
+            ("int* {}pointer() {{ return nullptr; }}", "pointer"),
+            ("char** {}lines() {{ return nullptr; }}", "lines"),
+            ("int& {}reference() {{ static int v; return v; }}", "reference"),
+            ("{}~Client() {{ }}", "~Client"),
+            ("bool {}operator==(const Client&) {{ return true; }}", "operator=="),
+            ("Client& {}operator=(const Client&) {{ return *this; }}", "operator="),
+            ("Client* {}operator->() {{ return this; }}", "operator->"),
+        ],
+    )
+    def test_definition_binds_to_innermost_qualifier(
+        self, parser: ASTParser, definition: str, name: str, namespaces: str
+    ) -> None:
+        src = definition.format(f"{namespaces}Client::").encode()
+        symbols = parser.parse_file(_file(), src).symbols
+        assert [(s.name, s.parent_name, s.kind) for s in symbols] == [(name, "Client", "method")]
+
+    def test_call_in_deeply_qualified_definition_has_its_caller(self, parser: ASTParser) -> None:
+        src = b"void helper() { }\nvoid app::core::Outer::Inner::run() { helper(); }\n"
+        result = parser.parse_file(_file(), src)
+        run = next(s for s in result.symbols if s.name == "run")
+        assert [c.caller_symbol_id for c in result.calls if c.target_name == "helper"] == [run.id]
+
     def test_qualified_definition_after_multibyte_text_binds_to_class(
         self, parser: ASTParser
     ) -> None:

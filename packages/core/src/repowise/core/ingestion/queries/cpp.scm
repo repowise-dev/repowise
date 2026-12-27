@@ -132,6 +132,23 @@
   )
 ) @symbol.def
 
+; Deeper qualifiers, up to four: ``void a::b::c::Client::send() { }``. The
+; one-level destructor and operator have their own patterns further down. A
+; definition with five or more qualifiers has no symbol.
+(function_definition
+  declarator: (function_declarator
+    declarator: [
+      (qualified_identifier name: (qualified_identifier
+        name: [(operator_name) (destructor_name)] @symbol.name))
+      (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+        name: [(identifier) (operator_name) (destructor_name)] @symbol.name)))
+      (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+        name: [(identifier) (operator_name) (destructor_name)] @symbol.name))))
+    ]
+    parameters: (parameter_list) @symbol.params
+  )
+) @symbol.def
+
 ; A definition returning a pointer or a reference wraps the function_declarator:
 ; ``Node *make(...)``, ``char **argv(...)``, ``Foo& Foo::operator=(...)``, and a
 ; function returning a function pointer, ``int (*handler(int k))(int)``.
@@ -149,6 +166,11 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name)))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name))))
           (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
@@ -161,6 +183,11 @@
             (qualified_identifier name: (identifier) @symbol.name)
             (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
             (qualified_identifier name: (operator_name) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name)))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name))))
             (operator_name) @symbol.name
           ]
           parameters: (parameter_list) @symbol.params)))
@@ -172,6 +199,11 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name)))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name))))
           (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
