@@ -666,3 +666,87 @@ def test_detect_clones_still_pairs_same_language_duplicates(tmp_path: Path):
     parsed = [_pf("a.py", str(a)), _pf("b.py", str(b))]
     report = detect_clones(parsed, {}, window_tokens=DEFAULT_WINDOW_TOKENS, min_lines=3)
     assert any({p.file_a, p.file_b} == {"a.py", "b.py"} for p in report.pairs)
+
+
+def test_tokenize_file_shell_keeps_only_command_and_function_words_as_names():
+    toks = tokenize_file("shell", b"run_job() {\n    local item=1\n    curl -s \"$item\"\n}\n")
+    names = [(t.kind, t.name) for t in toks if t.name]
+    assert names == [("ID", "run_job"), ("ID", "item"), ("ID", "curl"), ("ID", "item")]
+    assert "-s" in [t.kind for t in toks]
+
+
+@pytest.mark.parametrize(
+    ("language", "ext", "template", "same", "renamed"),
+    [
+        (
+            "php",
+            "php",
+            "<?php\n"
+            "function {fn}(${a}, ${b}) {{\n"
+            "    ${t} = 0;\n"
+            "    foreach (${a} as ${i}) {{\n"
+            "        if (${i} > 0) {{\n"
+            "            ${t} += ${i} * ${b};\n"
+            "        }} else {{\n"
+            "            ${t} -= ${b};\n"
+            "        }}\n"
+            "    }}\n"
+            "    return ${t} + ${b};\n"
+            "}}\n",
+            dict(fn="calcTotal", a="items", b="tax", t="sum", i="item"),
+            dict(fn="buildReport", a="rows", b="rate", t="acc", i="row"),
+        ),
+        (
+            "shell",
+            "sh",
+            "{fn}() {{\n"
+            "    local {t}=0\n"
+            "    for {i} in \"${{{a}[@]}}\"; do\n"
+            "        if [ \"${i}\" -gt \"${b}\" ]; then\n"
+            "            {t}=$(( {t} + {i} * {c} ))\n"
+            "        else\n"
+            "            {t}=$(( {t} - {b} ))\n"
+            "        fi\n"
+            "    done\n"
+            "    {cmd} \"${t}\"\n"
+            "}}\n",
+            dict(fn="calc_total", a="items", b="tax", c="scale", t="sum", i="item", cmd="echo"),
+            dict(fn="build_report", a="rows", b="rate", c="factor", t="acc", i="row", cmd="printf"),
+        ),
+        (
+            "swift",
+            "swift",
+            "func {fn}({a}: [{ty}], {b}: {ty}) -> {ty} {{\n"
+            "    var {t} = 0\n"
+            "    for {i} in {a} {{\n"
+            "        if {i} > {b} {{\n"
+            "            {t} += {i} * {b}\n"
+            "        }} else {{\n"
+            "            {t} -= {b}\n"
+            "        }}\n"
+            "    }}\n"
+            "    return {t} + {b}\n"
+            "}}\n",
+            dict(fn="calcTotal", a="items", b="tax", t="sum", i="item", ty="Int"),
+            dict(fn="buildReport", a="rows", b="rate", t="acc", i="row", ty="Double"),
+        ),
+    ],
+)
+def test_detect_clones_pairs_copies_but_not_renamed_lookalikes_by_language(
+    tmp_path: Path,
+    language: str,
+    ext: str,
+    template: str,
+    same: dict[str, str],
+    renamed: dict[str, str],
+):
+    a = _write(tmp_path, f"a.{ext}", template.format(**same))
+    b = _write(tmp_path, f"b.{ext}", template.format(**renamed))
+    c = _write(tmp_path, f"c.{ext}", template.format(**{**same, "fn": f"{same['fn']}_copy"}))
+    parsed = [
+        _pf(f"a.{ext}", str(a), language),
+        _pf(f"b.{ext}", str(b), language),
+        _pf(f"c.{ext}", str(c), language),
+    ]
+    report = detect_clones(parsed, window_tokens=20, min_lines=4)
+    assert {(p.file_a, p.file_b) for p in report.pairs} == {(f"a.{ext}", f"c.{ext}")}
