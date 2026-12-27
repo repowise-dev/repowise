@@ -108,12 +108,15 @@ def _meta_glob_import(stmt_node: Node, module_node: Node, raw: str, src: str) ->
     ]
 
 
+_PATH_START = ("./", "../", "/")
+
+
 def _template_paths(node: Node) -> tuple[str, ...]:
     """The paths a template can mean, with ``*`` for each ``${}``; none when it names no folder.
 
-    Webpack's inline loaders end in ``!``, which a file name may hold too. What
-    follows the last one is the path when it starts like one (``./``, ``../``,
-    ``/``); otherwise the path as written is read as well.
+    Webpack's inline loaders end in ``!``, which a file name or a query may hold
+    too. So what follows the last one is read, and also the path as written,
+    unless only what follows starts like a path (``./``, ``../``, ``/``).
     """
     text, start = node.text or b"", node.start_byte
     parts, at = [], 1
@@ -125,12 +128,10 @@ def _template_paths(node: Node) -> tuple[str, ...]:
         return ()
     whole = b"\0".join(parts).decode("utf-8", "replace")
     resource = whole.rpartition("!")[2]
-    paths = [_hole_path(resource)]
-    if not whole.startswith("!") and not resource.startswith(("./", "../", "/")):
-        written = _hole_path(whole)
-        if written and "!" in written:  # else the first ``?`` was a loader's
-            paths.append(written)
-    return tuple(p for p in paths if p)
+    paths = [resource]
+    if whole.startswith(_PATH_START) or not (whole[:1] == "!" or resource.startswith(_PATH_START)):
+        paths.append(whole)
+    return tuple(dict.fromkeys(p for text in paths if (p := _hole_path(text))))
 
 
 def _hole_path(path: str) -> str | None:
@@ -160,7 +161,7 @@ def _dynamic_import(
         if not paths:
             return []
         path = paths[-1]
-        if any("*" in p for p in paths):
+        if len(paths) > 1 or "*" in path:
             return [
                 GlobImport(
                     raw_statement=raw,

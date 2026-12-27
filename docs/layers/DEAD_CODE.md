@@ -218,7 +218,7 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   covers them.
 - Public methods and fields are not judged by any pass, except Apex methods and
   [C# methods](#c-methods).
-  Outside TypeScript and JavaScript the same holds for public constants.
+  Outside TypeScript, JavaScript and ArkTS the same holds for public constants.
 - Type aliases (TypeScript `export type X = ...`), Java, Kotlin and Scala
   interfaces, the exports of an entry-point file, and Rust items in a file
   another file declares with `mod` are not judged either.

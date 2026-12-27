@@ -82,6 +82,9 @@ def test_a_template_that_names_one_file_is_a_plain_import(argument: str, tmp_pat
         ("`../src/langs/hello!${code}.ts`", {"src/langs/hello!en.ts"}),
         ("`@/langs/hello!${code}.ts`", {"src/langs/hello!en.ts"}),
         ("`../src/langs/${name}!en.ts`", {"src/langs/hello!en.ts"}),
+        ("`../src/bang!/${code}.ts`", {"src/bang!/en.ts"}),
+        ("`../src/fonts/${name}/glyphs.ts?filter=!active`", _ONE_LEVEL),
+        ("`../src/langs/hello!en.ts?v=${stamp}`", {"src/langs/hello!en.ts"}),
         # A webpack loader, by name, by path and with a query of its own.
         ("`raw-loader!../src/fonts/${name}/glyphs.ts`", _ONE_LEVEL),
         ("`raw-loader!@/fonts/${name}/glyphs.ts`", _ONE_LEVEL),
@@ -93,7 +96,8 @@ def test_a_bang_in_a_template_path_is_a_loader_or_part_of_a_name(
     argument: str, loaded: set[str], tmp_path: Path
 ) -> None:
     loader = f"export const load = (name) => import({argument});\n"
-    files = {**_TREE, "src/langs/hello!en.ts": "export const hi = 1;\n", "tools/load.ts": loader}
+    bangs = dict.fromkeys(("src/langs/hello!en.ts", "src/bang!/en.ts"), "export const hi = 1;\n")
+    files = {**_TREE, **bangs, "tools/load.ts": loader}
     graph, _ = _build(tmp_path, files)
     assert set(_imports_from(graph, "tools/load.ts")) == loaded
 
