@@ -705,7 +705,7 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
     themes, what might break, the shape of the code and how much of the window
     was checked. Facts only: the model's prose is for people, so none is read
     or written here."""
-    from repowise.core.changes.briefing import Request, briefing
+    from repowise.core.changes.briefing import Request, briefing, listed_breaks
     from repowise.server.mcp_server._meta import served_root
 
     root = served_root(repository)
@@ -744,7 +744,9 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
             }
             for t in full["themes"][:BRIEFING_THEMES]
         ],
-        "might_break": [_briefing_break(r) for r in full["might_break"][:BRIEFING_BREAKING]],
+        "might_break": [
+            _briefing_break(r) for r in listed_breaks(full["might_break"], BRIEFING_BREAKING)
+        ],
         "shape": {
             "files": shape["files"],
             "dependencies": [

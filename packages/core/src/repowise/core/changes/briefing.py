@@ -410,6 +410,26 @@ def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[st
     return sorted(rows, key=lambda r: r["certainty"] != MEASURED)
 
 
+def listed_breaks(rows: Sequence[Mapping[str, Any]], cap: int) -> list[Mapping[str, Any]]:
+    """At most *cap* of *rows*, in the order given: components take turns, and
+    inside one its changes do, measured rows first. One change that removes a
+    module then never takes every place."""
+
+    def in_turns(picked: Iterable[Mapping[str, Any]], *keys: str) -> list[Mapping[str, Any]]:
+        seen: Counter[tuple[Any, ...]] = Counter()
+        turns = []
+        for r in picked:
+            who = tuple(r.get(k) for k in keys)
+            turns.append((seen[who], r))
+            seen[who] += 1
+        return [r for _, r in sorted(turns, key=lambda t: t[0])]
+
+    by_change = in_turns(rows, "component", "change_id")
+    by_change.sort(key=lambda r: certainty(r) != MEASURED)
+    kept = {id(r) for r in in_turns(by_change, "component")[:cap]}
+    return [r for r in rows if id(r) in kept]
+
+
 def break_groups(facts: WindowFacts, rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """How many of *rows* each component holds, most first: a total alone reads
     as one problem when most of it is one package's."""
@@ -481,6 +501,7 @@ def build_briefing(
     in_themes = {cid for rc in themes for cid in rc.changes}
     refs = _refs(facts)
     breaking = break_rows(facts, refs)
+    listed = listed_breaks(breaking, FACT_ROWS)
     production = sum(1 for c in facts.changes if any(v > 0 for v in c.lines.values()))
     # Inclusive: the newest change the window holds (rows are newest first).
     newest = facts.rows[0].merged_at if facts.rows else None
@@ -500,7 +521,7 @@ def build_briefing(
         "depth": depth,
         "stories": [_story(facts, s, refs) for s in window_stories(facts.changes)],
         "themes": [_theme(facts, rc, refs) for rc in themes],
-        "might_break": breaking[:FACT_ROWS],
+        "might_break": listed,
         "might_break_total": len(breaking),
         "might_break_groups": break_groups(facts, breaking),
         "might_break_measured": sum(r["certainty"] == MEASURED for r in breaking),
@@ -525,7 +546,7 @@ def build_briefing(
             None,
             refs,
             {cid for rc in themes for cid in rc.changes[:THEME_CHANGES]}
-            | {r["change_id"] for r in breaking[:FACT_ROWS]},
+            | {r["change_id"] for r in listed},
         ),
     }
 
@@ -924,8 +945,8 @@ def measured_breaks(
 
 
 def _row_list(rows: Sequence[Mapping[str, Any]], cap: int, rest: str) -> str:
-    """*rows* as cited bullets, the first *cap* of them, then how many more."""
-    lines = [f"- {_fact_text(r)} [{r['change_id']}]" for r in rows[:cap]]
+    """*rows* as cited bullets, *cap* of them at most, then how many more."""
+    lines = [f"- {_fact_text(r)} [{r['change_id']}]" for r in listed_breaks(rows, cap)]
     if len(rows) > cap:
         lines.append(f"- and {len(rows) - cap} {rest}")
     return "\n".join(lines)
@@ -1222,7 +1243,7 @@ class WindowBriefing:
     material: str
     #: :func:`window_key`: what the prose is kept under.
     key: str
-    #: Every might-break row; ``briefing["might_break"]`` lists the first 20,
+    #: Every might-break row; ``briefing["might_break"]`` lists 20 of them,
     #: and the prose's "Might break for you" is written from all of them.
     breaks: list[dict[str, Any]]
     #: The window's change ids: the only ones prose may cite.
@@ -1582,6 +1603,7 @@ __all__ = [
     "coverage_line",
     "format_cursor",
     "hold_prose",
+    "listed_breaks",
     "material",
     "no_breaks",
     "parse_cursor",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -824,6 +825,11 @@ def test_what_might_break_is_counted_by_component_over_every_row():
         {"ui": {"title": "UI kit", "root": "ui"}},
         {},
         Coverage(1, 0, 0),
+    assert Counter(r["component"] for r in built["might_break"]) == {
+        "ui": 17,
+        "(outside components)": 2,
+        "web": 1,
+    }
         interface=Interface(rows),
     )
     built = br.build_briefing(br.Window("7d", when, anchor=when), facts, [], "plain")
@@ -831,6 +837,48 @@ def test_what_might_break_is_counted_by_component_over_every_row():
     assert built["might_break_groups"] == [
         {"component": "ui", "title": "UI kit", "count": 30},
         {"component": "(outside components)", "title": None, "count": 2},
+def _break(component: str, change_id: str, n: int, certainty: str = "measured") -> list[dict]:
+    return [
+        {
+            "component": component,
+            "change_id": change_id,
+            "symbol": f"{change_id}-{i}",
+            "certainty": certainty,
+        }
+        for i in range(n)
+    ]
+
+
+def test_one_large_removal_leaves_room_for_the_other_components_and_changes():
+    rows = [
+        *_break("api", "pr-1", 96),
+        *_break("api", "pr-2", 3),
+        *_break("web", "pr-3", 2),
+        *_break("cli", "pr-4", 9, "uncertain"),
+    ]
+    listed = br.listed_breaks(rows, 20)
+    # A component with few rows lists them all; the rest of the places are shared.
+    assert Counter(r["change_id"] for r in listed) == {
+        "pr-1": 6,
+        "pr-2": 3,
+        "pr-3": 2,
+        "pr-4": 9,
+    }
+    assert listed == [r for r in rows if r in listed]  # the order given, measured first
+    # A shorter list cut from that one still names every component.
+    assert {r["component"] for r in br.listed_breaks(listed, 8)} == {"api", "web", "cli"}
+
+
+def test_rows_that_all_fit_are_all_listed_in_their_order():
+    rows = [*_break("api", "pr-1", 18), *_break("web", "pr-2", 2, "uncertain")]
+    assert br.listed_breaks(rows, 20) == rows
+
+
+def test_measured_rows_take_a_components_places_first():
+    rows = [*_break("api", "pr-1", 3), *_break("api", "pr-2", 30, "uncertain")]
+    assert br.listed_breaks(rows, 4) == rows[:4]
+
+
         {"component": "web", "title": None, "count": 1},
     ]
 
