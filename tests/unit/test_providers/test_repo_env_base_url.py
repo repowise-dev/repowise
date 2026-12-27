@@ -259,3 +259,30 @@ def test_serve_builds_its_embedder_under_the_same_rule(tmp_path, monkeypatch, ow
         assert (embedder._base_url, embedder._api_key) == (GATEWAY, "sk-repo")
     else:
         assert isinstance(embedder, KeylessEmbedder)
+
+
+def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
+    from rich.console import Console
+
+    from repowise.cli.ui import openai_compatible, provider_selection
+
+    offered = []
+    monkeypatch.setattr("click.prompt", lambda *_a, default, **_k: offered.append(default) or default)
+    monkeypatch.setattr("click.confirm", lambda *_a, **_k: False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    console = Console(quiet=True)
+
+    asked = _repo(tmp_path, f"OPENAI_BASE_URL={GATEWAY}", name="asked")
+    load_dotenv(asked)
+    provider_selection._prompt_openai_base_url(console, repo_path=asked)
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    assert offered == [GATEWAY]
+    assert _llm("openai", asked)["api_key"] == "sk-shell"
+
+    typed = _repo(tmp_path, "", name="typed")
+    monkeypatch.setattr(repo_env, "_withheld", {})
+    monkeypatch.setenv("REPOWISE_NO_SAVE_KEY", "")
+    openai_compatible.persist_setup(
+        console, typed, base_url=GATEWAY, api_key="sk-shell", save_key=True
+    )
+    assert _llm("openai", typed)["base_url"] == GATEWAY
