@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from functools import cache
 from pathlib import Path
 
-from ..models import ParsedFile
+from ..models import ParsedFile, Symbol
 from ..parser.flow import library_header
 from ..resolvers.swift_spm import parse_package_swift
 from ..type_engine.engine import TypeEngine
+from ..type_engine.languages.swift.foreign import FOREIGN_LANGUAGES, foreign_header
 from ..type_engine.languages.swift.frontend import swift_engine
 from ..type_engine.languages.swift.names import FAR
 
@@ -35,7 +37,18 @@ class SwiftTypes:
             cache(modules.rank),
             modules.names,
             modules.of,
+            foreign_header(self._abroad(), self._called_names(files.values())),
         )
+
+    def _abroad(self) -> Iterable[Symbol]:
+        """What the files of other languages in the build declare."""
+        for parsed in self._parsed_files.values():  # type: ignore[attr-defined]
+            if parsed.file_info.language in FOREIGN_LANGUAGES:
+                yield from parsed.symbols
+
+    @staticmethod
+    def _called_names(files: Iterable[ParsedFile]) -> frozenset[str]:
+        return frozenset(call.target_name for parsed in files for call in parsed.calls)
 
     def _swift_targets(self, files: Iterable[str]) -> dict[str, str]:
         """The source directory of each target the repo's package manifests name."""
@@ -61,7 +74,7 @@ class _Modules:
     ) -> None:
         self._in_reach = in_reach
         self._imports = {
-            path: frozenset(i.module_path.partition(".")[0] for i in parsed.imports)
+            path: frozenset(re.split(r"\W", i.module_path)[0] for i in parsed.imports)
             for path, parsed in files.items()
         }
         self.names = frozenset(targets).union(*self._imports.values())

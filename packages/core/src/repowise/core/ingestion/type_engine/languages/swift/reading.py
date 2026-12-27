@@ -382,8 +382,9 @@ class SwiftReader(Caller):
         return self.run(levels, name, site, args, env, wanted, on=t)
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
-        *_, free, made = [Level(), *self.levels(name, Env(env.at, env.function))][-3:]
-        return [free, made]
+        found = [Level(), *self.levels(name, Env(env.at, env.function))]
+        made = [found.pop()] if found[-1].type is not None else []
+        return [*found[-2:], *made]
 
     def _unread(self, name: str, site: int | None, args: list[Given]) -> Type:
         """A call on something nobody could type."""

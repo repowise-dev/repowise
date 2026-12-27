@@ -11,6 +11,7 @@ from typing import Any
 
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
+from .foreign import FOREIGN
 
 #: How directly the first path sees what the second one declares, lowest first, None for
 #: not at all.
@@ -18,6 +19,9 @@ Rank = Callable[[str, str], int | None]
 
 #: The rank of what a module declares that is not imported, behind the library's own names.
 FAR = 20
+
+#: The rank of what another language declares, behind everything of Swift.
+_ABROAD = 30
 
 #: The module a file is in, None where nothing says.
 ModuleOf = Callable[[str], str | None]
@@ -46,6 +50,8 @@ class Names:
         other = path_of(it)
         if other == path or it.library:
             return 0 if other == path else 9
+        if other == FOREIGN:
+            return _ABROAD
         mods = it.mods if isinstance(it, TypeInfo) else it.decl.mods
         if isinstance(it, MemberInfo) and it.owner is not None and it.owner.kind == "impl":
             mods = (*mods, *it.owner.mods)

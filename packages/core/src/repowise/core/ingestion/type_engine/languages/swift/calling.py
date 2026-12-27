@@ -20,8 +20,8 @@ from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
 from .choosing import Chooser, Fit, Given
 from .known import is_optional, optional, stripped
+from .names import FAR, names_a_type
 from .program import Program
-from .names import names_a_type
 from .relations import SwiftRelations, starts_with_dot
 
 if TYPE_CHECKING:
@@ -210,7 +210,8 @@ class Caller(Walker):
         for t in self._around(env):
             yield from self._levels(self.members(t, name))
         ranked = self.program.names.members(name, self.path, self.index)
-        yield self._level([Hit(m, {}, rank) for rank, m in ranked])
+        yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank <= FAR])
+        yield self._level([Hit(m, {}, rank) for rank, m in ranked if rank > FAR])
         made = self.index.resolve(("n", name, (), None), env.at)
         if made is not None and (made[0] != "x" or names_a_type(name)):
             yield Level(type=made)

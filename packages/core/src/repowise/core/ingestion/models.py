@@ -478,8 +478,6 @@ class CallSite:
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
-    # Swift: the argument labels written in parentheses, then those of the trailing closures.
-    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False

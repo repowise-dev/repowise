@@ -258,12 +258,17 @@ class SwiftBody:
         self._awaits: list[bool] = []
         #: The operators whose last operand a chain is read on, see :meth:`_on_last`.
         self._opened: set[int] = set()
+        #: The variable the next ``.name`` is written on, where the grammar takes its name
+        #: for a word of the language.
+        self._before_dot: str | None = None
 
     def site(self, name: Any, receiver: Any, count: int) -> int:
         """The number of the call of the node *name*, which is recorded as a call."""
         line = name.start_point[0] + 1
         self.sites.append((name.start_byte, line))
         written, before = _written_receiver(receiver)
+        if receiver is None and name.parent.type == "prefix_expression":
+            written, self._before_dot = self._before_dot, None
         self.file.calls.append(
             CallSite(
                 simple(name),
@@ -272,6 +277,7 @@ class SwiftBody:
                 line,
                 count,
                 receiver_call=before,
+                bare_name_fallback=receiver is not None and written is None and before is None,
                 start_byte=name.start_byte,
             )
         )
@@ -692,15 +698,17 @@ class SwiftBody:
             self._awaits[-1] = True
         return ("await", held)
 
-    def _unsafe_expression(self, node: Any) -> Expr:
-        return self.read(node.children[-1])
-
     def _consume_expression(self, node: Any) -> Expr:
         """``copy x``, or ``copy.f()``: a variable of that name in front of its member."""
         value = node.children[-1]
         if not _starts_with_dot(value):
             return self.read(value)
-        return self._behind(value, ("name", text(node.children[0]), (), None))
+        self._before_dot = text(node.children[0])
+        read = self._behind(value, ("name", self._before_dot, (), None))
+        self._before_dot = None
+        return read
+
+    _unsafe_expression = _consume_expression
 
     def _as_expression(self, node: Any) -> Expr:
         written = type_ref(child(node, *TYPE_NODES))
@@ -1128,6 +1136,9 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
     if node.type in _STRINGS:
         return STRING_LITERAL_RECEIVER, None
     if node.type == "call_expression":
+        if (listed := child(child(node, "call_suffix"), "value_arguments")) is not None:
+            if listed.children[0].type == "[":
+                return None, None
         callee = node.children[0]
         at = _selected_name(callee) if callee.type == "navigation_expression" else callee
         if at is not None and at.type == "simple_identifier":

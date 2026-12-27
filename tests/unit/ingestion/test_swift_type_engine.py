@@ -13,9 +13,11 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
-from repowise.core.ingestion.parser.flow import library_header
 
 _MARK = re.compile("«(\\w+)»")
+_LANGUAGES = {
+    ".swift": "swift", ".c": "c", ".h": "objectivec", ".m": "objectivec", ".kt": "kotlin",
+}
 
 
 def _parsed(root: Path, files: dict[str, str]) -> dict[str, ParsedFile]:
@@ -27,7 +29,7 @@ def _parsed(root: Path, files: dict[str, str]) -> dict[str, ParsedFile]:
         plain = _MARK.sub("", text)
         target.write_text(plain, encoding="utf-8")
         info = FileInfo(
-            path=path, abs_path=str(target), language="swift", size_bytes=len(plain),
+            path=path, abs_path=str(target), language=_LANGUAGES[target.suffix], size_bytes=len(plain),
             git_hash="", last_modified=datetime.now(), is_test=False, is_config=False,
             is_api_contract=False, is_entry_point=False,
         )
@@ -474,4 +476,29 @@ func run() {
         "own_module": "Other/Item.swift::Item::size", "imported": "Core/Item.swift::Item::size",
         "imported_function": "Core/Item.swift::shared", "its_result": "Core/More.swift::Item::more",
         "qualified": "Core/Item.swift::shared", "qualified_type": "Core/Item.swift::Item::size",
+    }
+
+
+def test_other_languages_of_the_build_answer_by_name(tmp_path: Path) -> None:
+    api = "@interface Api : NSObject\n- (void)fetch:(int)x then:(int)y;\n- (void)go;\n@end\n"
+    files = {
+        "Use.swift": """
+func size() -> Int { 0 }
+func run() {
+    var n = 1
+    «c_function»checksum(&n, 2); «swift_first»size(); «hidden»internal_only()
+    let api = Api(); api.«objc»go(); api.«selector»fetch(1, then: 2)
+    let c = Clock(); c.«kotlin»tick(); «objc_class»Api()
+}
+""",
+        "sum.h": "int checksum(int *a, int b);\nint size(void);\n",
+        "sum.c": "int checksum(int *a, int b) { return 1; }\nstatic int internal_only(void) { return 1; }\n",
+        "Api.h": api,
+        "Api.m": "@implementation Api\n- (void)fetch:(int)x then:(int)y { }\n- (void)go { }\n@end\n",
+        "Clock.kt": "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n",
+    }
+    assert _ask(tmp_path, files) == {
+        "c_function": "checksum", "swift_first": "size", "hidden": "outside",
+        "objc": "Api.go", "selector": "Api.fetch:then:", "kotlin": "Clock.tick",
+        "objc_class": "Api",
     }

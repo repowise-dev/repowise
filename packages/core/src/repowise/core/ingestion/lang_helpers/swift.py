@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -241,112 +241,6 @@ def spelled_parameters(signature: str) -> list[str]:
         f"{p.label or '_'}:{erased_type(p.type)}{'[]' if p.variadic else ''}"
         for p in parameters(signature) or ()
     ]
-
-
-def is_implicit_member(call: Node) -> bool:
-    """Is this ``.f(x)``, a static member of whatever type the context expects?"""
-    callee = call.children[0]
-    return callee.type == "prefix_expression" and callee.children[0].type == "."
-
-
-def runs_optional_closure(call: Node) -> bool:
-    """Is this ``f?(x)`` or ``self.f?(x)``? What may be missing is a value, never a function."""
-    callee = call.children[0]
-    own = callee.type == "simple_identifier" or (
-        callee.type == "navigation_expression" and callee.children[0].type == "self_expression"
-    )
-    return own and any(child.type == "?" for child in call.children)
-
-
-class Labels(NamedTuple):
-    """The argument labels of one call: those in parentheses, then its trailing closures'."""
-
-    listed: tuple[str | None, ...]
-    trailing: tuple[str | None, ...] = ()
-
-
-def call_labels(suffix: Node | None) -> Labels | None:
-    """The labels a ``call_suffix`` or ``constructor_suffix`` writes."""
-    if suffix is None:
-        return None
-    listed: list[str | None] = []
-    trailing: list[str | None] = []
-    label: str | None = None
-    for child in suffix.children:
-        if child.type == "value_arguments":
-            for argument in child.named_children:
-                if argument.type == "value_argument":
-                    name = argument.child_by_field_name("name")
-                    listed.append(_label_text(name) if name is not None else None)
-        elif child.type == "simple_identifier":
-            label = _label_text(child)
-        elif child.type == "lambda_literal":
-            trailing.append(label)
-            label = None
-    return Labels(tuple(listed), tuple(trailing))
-
-
-def _label_text(node: Node) -> str | None:
-    text = node.text.decode("utf-8", errors="replace").strip().strip("`")
-    return None if text == "_" else text
-
-
-def admits(declared: Sequence[Parameter], call: Labels) -> bool:
-    """Whether a function of these parameters can take a call written with these labels."""
-    at = _listed_end(declared, call.listed)
-    return at is not None and _trailing_fit(declared[at:], call.trailing)
-
-
-def _listed_end(declared: Sequence[Parameter], labels: Iterable[str | None]) -> int | None:
-    """The first parameter the listed arguments leave open; None when one fits nowhere."""
-    at = 0
-    in_variadic = False
-    for label in labels:
-        if in_variadic and label is None:
-            continue
-        in_variadic = False
-        while at < len(declared) and declared[at].label != label:
-            if not _may_be_left_out(declared[at]):
-                return None
-            at += 1
-        if at == len(declared):
-            return None
-        in_variadic = declared[at].variadic
-        at += 1
-    return at
-
-
-def _may_be_left_out(parameter: Parameter) -> bool:
-    return parameter.optional or parameter.variadic
-
-
-def _trailing_fit(left: Sequence[Parameter], closures: tuple[str | None, ...]) -> bool:
-    if not closures:
-        return all(map(_may_be_left_out, left))
-    first, *others = closures
-    for at, parameter in enumerate(left):
-        # The first closure drops its parameter's label; the ones after it keep theirs.
-        takes = not parameter.autoclosure and may_be_closure(parameter.type)
-        if (first is None or parameter.label == first) and takes:
-            end = _listed_end(left[at + 1 :], others)
-            if end is not None and all(map(_may_be_left_out, left[at + 1 + end :])):
-                return True
-        if not _may_be_left_out(parameter):
-            return False
-    return False
-
-
-# Types no closure literal converts to.
-_NO_CLOSURE = re.compile(
-    r"(?:Swift\.)?(?:U?Int(?:8|16|32|64)?|Double|Float|Bool|String|Substring|Character|Data|URL)\??"
-    r"|\[.*\]\??",
-    re.S,
-)
-
-
-def may_be_closure(written: str) -> bool:
-    """Whether a parameter of this type may take a closure: a named type may be an alias of one."""
-    return _NO_CLOSURE.fullmatch(_OWNERSHIP.sub("", written).strip()) is None
 
 
 def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:

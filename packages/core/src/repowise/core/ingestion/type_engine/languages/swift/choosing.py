@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ....parser.flow.swift import ASYNC, EQUAL, INOUT, LEFT_OUT, VARIADIC
 from ....parser.flow.swift_body import BY_REFERENCE, TRAILING
-from ...facts import Param
+from ...facts import REST, Param
 from ...index import MemberInfo
 from ...relate import FREE, SAME, Bindings
 from ...types import Type, agrees, erase, mentions, substitute
@@ -136,7 +136,8 @@ class Chooser:
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
         """Whether just what goes to an ``inout`` parameter is written with ``&``."""
         return all(
-            (params[i].mode == INOUT) == (arg.mode == BY_REFERENCE)
+            params[i].mode == REST
+            or (params[i].mode == INOUT) == (arg.mode == BY_REFERENCE)
             or (arg.mode == BY_REFERENCE and "Pointer" in str(params[i].type))
             for i, arg in zip(placed, args, strict=True)
         )
@@ -422,6 +423,8 @@ _NO_CLOSURE = frozenset(
 def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
     """The parameter each argument goes to, None where a label or the count does not fit.
     Arguments stand in the order of the parameters."""
+    if params and params[0].mode == REST:
+        return [0] * len(args)
     placed: list[int] = []
     at = 0
     listed = [arg for arg in args if arg.mode != TRAILING]
