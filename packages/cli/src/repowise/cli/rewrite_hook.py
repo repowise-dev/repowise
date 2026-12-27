@@ -655,8 +655,8 @@ _PATH_SEP_RE = re.compile(r"[\\/]")
 _PLAIN_ABSOLUTE_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?![\\/])[\w .+@()\\/-]*")
 # Flags that make a listing or search follow links, so a path in the repo no
 # longer bounds what it reads: `grep -R`, `find -L` or `-follow`,
-# `rg --follow`, `tree -l`.
-_FOLLOWS_LINKS_RE = re.compile(r"-[A-Za-z]*[RL]|--?(?:dereference|follow)")
+# `rg --follow`. `tree -l` is judged in `_follows_links`.
+_FOLLOWS_LINKS_RE = re.compile(r"-(?!-).*[RL]|--?(?:der|fol)")
 _GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
@@ -854,9 +854,11 @@ def _reaches_outside_repo(word: str) -> bool:
 
 def _follows_links(words: list[str]) -> bool:
     """Whether a flag in *words* sends a search or listing through links."""
-    return any(_FOLLOWS_LINKS_RE.match(word.strip("\"'")) for word in words[1:]) or (
-        words[:1] == ["tree"] and any(re.match(r"-[A-Za-z]*l", word) for word in words[1:])
-    )
+    # Quotes and escapes go first: the tool reads `-"R"` and `\\-R` as `-R`.
+    bare = [re.sub(r"[\"'\\]", "", word) for word in words]
+    if bare[:1] and bare[0].lower() == "tree" and any(re.match(r"-.*l", w) for w in bare[1:]):
+        return True
+    return any(_FOLLOWS_LINKS_RE.match(word) for word in bare[1:])
 
 
 def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
