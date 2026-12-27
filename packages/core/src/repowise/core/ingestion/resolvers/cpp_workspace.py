@@ -33,6 +33,7 @@ degrade gracefully.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -50,6 +51,7 @@ from ..external_systems.cmake import (
     discover_cmake_reactor,
     parse_cmake_file_api_reply,
 )
+from ..models import Import
 from ..source_text import decode_source
 
 # One list of C/C++ header extensions: the resolver's, so the fallback scan
@@ -57,6 +59,7 @@ from ..source_text import decode_source
 from .cpp import _HEADER_EXTS
 
 if TYPE_CHECKING:
+    from ..models import ParsedFile
     from .context import ResolverContext
 
 log = structlog.get_logger(__name__)
@@ -191,6 +194,9 @@ class CppWorkspaceIndex:
     target_include_search_dirs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """Per-target list of include-search-roots (repo-relative). Used as
     fallback when ``public_header_includes`` misses."""
+
+    precompiled_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """{C++ source: the repo's headers that the build puts in front of it}."""
 
     main_files: frozenset[str] = field(default_factory=frozenset)
     """Source files defining ``int main`` / ``WinMain`` / fuzzer entry.
@@ -374,6 +380,31 @@ def _register_target(index: CppWorkspaceIndex, t: CppTarget) -> None:
                 index.public_header_includes.setdefault(rel, hdr)
 
 
+def _register_precompiled(
+    index: CppWorkspaceIndex, targets: list[CMakeTarget], path_set: set[str]
+) -> None:
+    """Fill :attr:`CppWorkspaceIndex.precompiled_headers`: what each target says of itself, and
+    what the targets it links pass on."""
+    if not any(t.precompiled_headers or t.passed_precompiled_headers for t in targets):
+        return
+    # A file apart from the one that declares the target can add to it.
+    own: dict[str, list[str]] = {}
+    passed: dict[str, list[str]] = {}
+    for t in targets:
+        own.setdefault(t.name, []).extend(t.precompiled_headers)
+        passed.setdefault(t.name, []).extend(t.passed_precompiled_headers)
+    for t in targets:
+        own[t.name] += own.get(t.precompiled_from, ())
+        for linked in t.link_deps:
+            own[t.name] += passed.get(linked, ())
+    for t in targets:
+        headers = dict.fromkeys(h for h in own[t.name] if h in path_set)
+        for source in t.sources if headers else ():
+            if source in path_set and not source.endswith(".c"):
+                known = index.precompiled_headers.get(source, ())
+                index.precompiled_headers[source] = tuple(dict.fromkeys((*known, *headers)))
+
+
 _MAX_HEADER_CANDIDATES = 200
 
 
@@ -435,6 +466,7 @@ def build_cpp_workspace_index(ctx: ResolverContext) -> CppWorkspaceIndex:
                 if ct.kind == "unknown" and not ct.sources and not ct.public_headers:
                     continue
                 _register_target(index, _cmake_target_to_cpp(ct, path_set=path_set))
+        _register_precompiled(index, [ct for cf in cmake_files for ct in cf.targets], path_set)
 
     for bf in bazel_files:
         for bt in bf.targets:
@@ -491,6 +523,20 @@ def build_cpp_workspace_index(ctx: ResolverContext) -> CppWorkspaceIndex:
 
 
 _INDEX_KEY = "_cpp_workspace_index"
+
+
+def precompiled_imports(
+    parsed_files: Mapping[str, ParsedFile], ctx: ResolverContext
+) -> dict[str, list[Import]]:
+    """The includes that the build writes for each C++ source, its precompiled headers."""
+    index = getattr(ctx, _INDEX_KEY, None)
+    if index is None:
+        return {}
+    return {
+        path: [Import(f'#include "{header}"', header, ["*"], False, header) for header in headers]
+        for path, headers in index.precompiled_headers.items()
+        if path in parsed_files
+    }
 
 
 def get_or_build_cpp_index(ctx: ResolverContext) -> CppWorkspaceIndex:

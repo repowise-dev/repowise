@@ -2411,8 +2411,9 @@ class CallResolver(
         """
         reached = self._c_include_closure.get(file_path)
         if reached is None:
-            reached = self._c_include_closure[file_path] = set()
-            stack = [file_path]
+            # What the build includes in front of the file counts as written in it.
+            reached = self._c_include_closure[file_path] = set(self._cpp_precompiled(file_path))
+            stack = [file_path, *reached]
             while stack:
                 parsed = self._parsed_files.get(stack.pop())
                 imports = parsed.imports if parsed else ()

@@ -84,9 +84,9 @@ class CppTypes:
         found: dict[str, list[str]] = {}
         for path, parsed in self._parsed_files.items():  # type: ignore[attr-defined]
             if parsed.file_info.language in ("c", "cpp", "objectivec"):
-                for imp in parsed.imports:
-                    if imp.resolved_file:
-                        found.setdefault(imp.resolved_file, []).append(path)
+                written = [imp.resolved_file for imp in parsed.imports if imp.resolved_file]
+                for header in (*written, *self._cpp_precompiled(path)):  # type: ignore[attr-defined]
+                    found.setdefault(header, []).append(path)
         return found
 
     @cached_property

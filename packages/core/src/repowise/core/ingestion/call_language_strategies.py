@@ -779,6 +779,11 @@ class LanguageStrategiesMixin:
         self._cpp_index = build_cpp_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._cpp_index
 
+    def _cpp_precompiled(self, file_path: str) -> tuple[str, ...]:
+        """The repo's headers that the build puts in front of the C++ source *file_path*."""
+        index = self._get_cpp_index()
+        return index.precompiled_headers.get(file_path, ()) if index is not None else ()
+
     def _resolve_tcl_command(
         self,
         file_path: str,
