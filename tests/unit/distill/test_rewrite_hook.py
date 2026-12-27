@@ -1293,6 +1293,8 @@ class TestAbsolutePaths:
             "grep -5R x {root}",
             "grep {{-R,x}} {root}",
             "grep x * {root}",
+            "grep -* x {root}",
+            "grep -n? x {root}",
             "grep --deref x {root}",
             "cd {root} && grep -rnR x src",
             "cd {root}/src/a.py; cat src/a.py; git log",
