@@ -169,3 +169,65 @@ class View {
     func add(_ s: Selector) {}
 }
 """) == {"labels": "View.tap#2", "on_type": "View.tap#2"}
+
+
+# -- Extensions of outside types ---------------------------------------------
+
+
+def test_a_candidate_without_a_default_wins(one) -> None:
+    assert one("""
+struct A {
+    func show(_ a: Int, loud: Bool = false) {}
+    func show<T>(_ a: T) {}
+}
+extension UIViewController {
+    func present(_ other: UIViewController, quietly: Bool = true) {}
+    func attach(_ other: UIViewController, quietly: Bool = true) {}
+}
+func run(a: A, c: UIViewController) {
+    a.«exact»show("x"); c.«may_be_theirs»present(c); c.«given»present(c, quietly: false); c.«only_ours»attach(c)
+}
+""") == {
+        "exact": "A.show#1", "may_be_theirs": "?member", "given": "UIViewController.present",
+        "only_ours": "UIViewController.attach",
+    }
+
+
+def test_a_second_form_of_an_outside_function_needs_its_own_type(one) -> None:
+    assert one("""
+extension Defaults {
+    enum Key: String { case one }
+    func bool(forKey key: Key) -> Bool { bool(forKey: key.rawValue) }
+    func named(forKey key: Key) {}
+}
+func run(d: Defaults) {
+    d.«key»bool(forKey: .one); d.«unread»bool(forKey: someConstant); d.«text»bool(forKey: "a"); d.«ours»named(forKey: someConstant)
+}
+""") == {
+        "key": "Defaults.bool", "unread": "?member", "text": "outside", "ours": "Defaults.named",
+    }
+
+
+def test_an_extension_of_a_class_of_apple_holds_for_its_subclasses(one) -> None:
+    assert one("""
+extension UIView { func pin() {} ; class func load() -> Int { 0 } }
+extension UIColor { func image(size: Int) {} ; func dark() { resolvedColor(with: 1).«same_type»image(size: 1) } }
+class Cell: UITableViewCell { func go() { «inherited»pin() } }
+extension Index { func drop() {} }
+func run(l: UILabel, m: MKPlace) {
+    l.«label»pin(); Cell.«on_type»load(); m.«no_view»pin(); Index.default().«one_of_itself»drop()
+}
+""") == {
+        "same_type": "UIColor.image", "inherited": "UIView.pin", "label": "UIView.pin", "on_type": "UIView.load",
+        "no_view": "?member", "one_of_itself": "Index.drop",
+    }
+
+
+def test_an_implicit_member_is_that_of_the_only_type_that_has_it(one) -> None:
+    assert one("""
+struct Style { static func bold(_ a: Int) -> Style { Style() } ; static func both() -> Style { Style() } }
+struct Other { static func both() -> Other { Other() } }
+enum Choice { case picked(Int) }
+struct Third { static func picked(_ a: Int) -> Third { Third() } }
+func run(x: Unknown) { x.apply(.«only»bold(1)); x.apply(.«two»both()); x.apply(.«a_case»picked(1)) }
+""") == {"only": "Style.bold", "two": "?receiver", "a_case": "?receiver"}

@@ -25,6 +25,8 @@ from .known import (
     ERROR,
     FROM,
     INT,
+    LIKE_ITSELF,
+    ONE_OF_ITSELF,
     RANGE,
     STRING,
     THROUGH,
@@ -371,7 +373,11 @@ class SwiftReader(Caller):
         form = callee[0] if callee is not None else None
         if form == "name":
             args = self.arguments_of(written, env)
-            return self.run(self.levels(callee[1], env), callee[1], callee[3], args, env, wanted)
+            gives = self.run(self.levels(callee[1], env), callee[1], callee[3], args, env, wanted)
+            if gives is None and callee[1] in LIKE_ITSELF:
+                around = next(self._around(env), None)
+                return around if around is not None and around[0] == "x" else None
+            return gives
         if form in ("member", "dot"):
             return self._call_member(callee, written, env, wanted)
         if form == "type":
@@ -404,12 +410,16 @@ class SwiftReader(Caller):
             receiver = self.read(callee[1], env, asked)
             self.waits = waits
         args = self.arguments_of(written, env)
+        if callee[0] == "dot" and receiver is None and (t := self.implied(name, args)) is not None:
+            receiver = TypeName(t)
         if isinstance(receiver, Namespace):
             return self.run(self._of_module(name, env), name, site, args, env, wanted)
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
         if t is not None and t[0] == "y":
             receiver, t = TypeName(t[1]), t[1]
         if t == NULL or t is None:
+            if hits := self.of_protocol_around(name, env):
+                return self.run([Level(hits)], name, site, args, env, wanted)
             return self._unread(name, site, args)
         if name == INIT:
             return self.construct(t, site, args, env, wanted)
@@ -434,7 +444,13 @@ class SwiftReader(Caller):
         elif is_optional(t):
             # A function of the value itself, where the grammar lost its ``?``.
             levels += self._levels(self.members(stripped(t), name))
-        return self.run(levels, name, site, args, env, wanted, on=t)
+        if t[0] == "x" and not isinstance(receiver, TypeName):
+            levels.append(Level(self.of_protocol_around(name, env)))
+        gives = self.run(levels, name, site, args, env, wanted, on=t)
+        if gives is not None or t[0] != "x" or any(at.hits for at in levels):
+            return gives
+        # ``X.default()`` is that of a class of Objective-C.
+        return t if name in (ONE_OF_ITSELF if isinstance(receiver, TypeName) else LIKE_ITSELF) else None
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
         found = [Level(), *self.levels(name, Env(env.at, env.function))]

@@ -12,7 +12,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-from ....parser.flow.swift import INIT, LOCAL, SELF
+from ....parser.flow.swift import INIT, LOCAL, SELF, TWICE
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
@@ -20,7 +20,7 @@ from ...types import Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, Walker
 from .choosing import MANY, Chooser, Fit, Given, Overloads
-from .known import is_optional, optional, stripped
+from .known import ONE_OF_ITSELF, TWICE_NAMED, is_optional, optional, stripped
 from .names import FAR, names_a_type
 from .program import Program
 from .relations import SwiftRelations, starts_with_dot
@@ -194,6 +194,8 @@ class Caller(Walker):
 
     def _given_static(self, t: Type, name: str) -> Type:
         info = self.index.info(t)
+        if t is not None and t[0] == "x" and name in ONE_OF_ITSELF:
+            return t
         if info is None or info.kind != "enum" or name != "allCases":
             return None
         return self.index.resolve(("n", "Array", (("n", "Self", (), None),), None), self._inside(info))
@@ -312,6 +314,10 @@ class Caller(Walker):
                 fits = self.chooser.fitting(level.hits, args, (), wanted)
                 if fits:
                     best = self._best(fits, args, wanted)
+                    if self._may_be_outside(best, args):
+                        self.settle(args)
+                        self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
+                        return None
                     gives = self.settled(best, site, args)
                     return self._of_subclass(on, best) or gives
                 misfits += level.hits
@@ -333,6 +339,20 @@ class Caller(Walker):
         if wanted is not None and len(fits) > 1:
             fits = [f for f in fits if self._may_give(f.ret, wanted)] or fits
         return self.chooser.best(fits, args, waits=self.waits)
+
+    def _may_be_outside(self, best: list[Fit], args: Sequence[Given]) -> bool:
+        """Whether *best* are of an extension of an outside type that may have one of its own
+        for just these arguments, which would run instead: *best* leave out a parameter, or
+        nobody knows what an argument is."""
+        unread = {i for i, a in enumerate(args) if a.type is None and a.open is None and not a.functions}
+        return all(
+            (owner := fit.member.owner) is not None
+            and owner.kind == "impl"
+            and (t := self.program.extended(owner)) is not None
+            and t[0] == "x"
+            and _has_a_twin(fit, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            for fit in best
+        )
 
     def _may_give(self, ret: Type, wanted: Type) -> bool:
         return self.relations.converts(ret, wanted) is not None or (
@@ -368,6 +388,58 @@ class Caller(Walker):
         if fits:
             return True, self.settled(self._best(fits, args, wanted), site, args)
         return False, None
+
+    def implied(self, name: str, args: Sequence[Given]) -> Type:
+        """The type that ``.name(args)`` makes one of where nobody knows what its place asks
+        for: the only one of the repo's code with such a static function. None where a case
+        or the library may be meant."""
+        found: set[Type] = set()
+        for owner in self.index.declaring(name):
+            t = self.program.itself(owner)
+            for member in self.index.own(owner, name):
+                if member.decl.kind == "case":
+                    return None
+                gives = stripped(self.program.returned(member))
+                if (
+                    "static" in member.decl.mods
+                    and gives in (t, ("v", owner.key, "Self"))
+                    and self.is_visible(member)
+                    and self.chooser.placed(member, args) is not None
+                ):
+                    found.add(t)
+        return found.pop() if len(found) == 1 and name not in self._library_statics() else None
+
+    def _library_statics(self) -> frozenset[str]:
+        def compute() -> frozenset[str]:
+            return frozenset(
+                name
+                for info in self.index.types.values()
+                if info.library
+                for name, held in info.members.each()
+                if any(m.decl.kind == "case" or "static" in m.decl.mods for m in held)
+            )
+
+        return self.index.answer(("sw library statics",), compute, frozenset())
+
+    def of_protocol_around(self, name: str, env: Env) -> list[Hit]:
+        """The functions *name* the repo gives an outside protocol, if it gives them to
+        nothing else and the ``struct`` around the call is one: ``x.styled()`` in a view,
+        where nobody has read what the views of the library are."""
+        targets = {
+            self.program.extended(owner) if owner.kind == "impl" else None
+            for owner in self.index.declaring(name)
+        }
+        protocol = targets.pop() if len(targets) == 1 else None
+        if protocol is None or protocol[0] != "x":
+            return []
+        for around in self._around(env):
+            info = self.index.info(around)
+            if info is None or info.kind not in ("struct", "enum"):
+                continue
+            if any(t == protocol for t, _, _ in self.index.ancestors(around).chain):
+                held = (m for o in self.index.declaring(name) for m in self.index.own(o, name))
+                return self._seen(Hit(m, {}, 0) for m in held)
+        return []
 
     def _misfit(
         self, name: str, misfits: list[Hit], site: int | None, args: list[Given], on: Type
@@ -452,7 +524,10 @@ class Caller(Walker):
         fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
         best = self._best(fits, args) if fits else []
         made = [fit.member for fit in best] or [h.member for h in hits]
-        self.answer(site, self._made_by(t, info, made, bool(best)))
+        if best and self._may_be_outside(best, args):
+            self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
+        else:
+            self.answer(site, self._made_by(t, info, made, bool(best)))
         if not best:
             self.settle(args)
             return t
@@ -512,13 +587,20 @@ class Caller(Walker):
             self._recording = recording
 
 
-def _symbols(hits: list[Hit]) -> tuple[str, ...]:
+def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(s for h in hits if (s := h.member.decl.symbol_id) is not None))
 
 
 def _undecided(between: tuple[str, ...], on: Type) -> Answer:
     reason = "overload" if between else "member" if on is not None else "name"
     return Answer(unknown=reason, candidates=between)
+
+
+def _has_a_twin(fit: Fit, unread: bool) -> bool:
+    decl = fit.member.decl
+    if TWICE in decl.mods and (unread or fit.unfilled):
+        return True
+    return fit.unfilled > 0 and (decl.name == INIT or decl.name in TWICE_NAMED)
 
 
 def _is_static(hit: Hit) -> bool:

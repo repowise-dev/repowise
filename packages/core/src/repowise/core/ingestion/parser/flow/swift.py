@@ -9,6 +9,7 @@ property whose type is not written holds the expression that says it as its ``va
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -46,6 +47,9 @@ LEFT_OUT = "left out"
 LOCAL = "local"
 #: The mark of such a type in a block of the body: behind the block nobody sees it.
 IN_BLOCK = "in block"
+#: The mark of a function of an extension that calls one written like itself: the type has
+#: one of that name already.
+TWICE = "twice"
 #: The most different items of a literal that say what a property holds.
 _MAX_ITEMS = 256
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
@@ -319,7 +323,10 @@ class SwiftFile:
         if node.type == "deinit_declaration":
             self._keep(held, Member("deinit", "deinit"), lambda r: _plain(r.body(child(node, "function_body"))))
             return
-        self._keep(held, self.function(node), lambda r: r.function(node))
+        member = self.function(node)
+        if held.decl.kind == "impl" and member.kind == "function" and _calls_alike(node, member):
+            member = member._replace(mods=(*member.mods, TWICE))
+        self._keep(held, member, lambda r: r.function(node))
         for inside in _displaced(node):
             self._function(inside, held)
 
@@ -535,6 +542,14 @@ def _operator(node: Any) -> str:
 
 def _has_two_names(parameter: Any) -> bool:
     return sum(c.type == "simple_identifier" for c in parameter.children) > 1
+
+
+def _calls_alike(node: Any, member: Member) -> bool:
+    """Whether the body of *member* calls one of its own name and first label."""
+    label = member.params[0].name if member.params else ""
+    first = r"(?!\w+\s*:|\))" if label == "_" else rf"{label}\s*:" if label else r"\)"
+    call = rf"(?<![\w.])(?:self\.)?{re.escape(member.name)}\(\s*{first}"
+    return re.search(call, text(child(node, "function_body"))) is not None
 
 
 def _memberwise(members: list[Member]) -> Member:

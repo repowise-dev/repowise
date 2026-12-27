@@ -17,7 +17,7 @@ from ...frontend import Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
-from .known import is_optional
+from .known import ABOVE, is_optional
 from .names import Names
 
 if TYPE_CHECKING:
@@ -390,7 +390,7 @@ class Program:
             info = self.index.info(t)
             if info is None:
                 unseen = True
-                chain += self._line_outside(t, depth, protocols)
+                chain += self._line_outside(t, depth, level, protocols)
                 continue
             behind = 0
             if self._is_protocol(t):
@@ -406,9 +406,11 @@ class Program:
             unseen |= self._climb((own, *parts), depth + 1 + behind, level, protocols)
         return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
 
-    def _line_outside(self, t: Any, depth: int, protocols: list[Any]) -> list[Ancestor]:
-        """The outside type *t* and the extensions of it. The protocols the repo makes it
-        one of go to *protocols*."""
+    def _line_outside(
+        self, t: Any, depth: int, level: list[Any], protocols: list[Any]
+    ) -> list[Ancestor]:
+        """The outside type *t* and the extensions of it. The class it is known to derive
+        from goes to *level*, the protocols the repo makes it one of to *protocols*."""
         extensions = self._of_outside(t[1])
         above = [(base, depth + 1) for e in extensions for base in self.index.bases(e)]
         protocols += [a for a in above if self._is_protocol(a[0])]
@@ -419,6 +421,8 @@ class Program:
     ) -> bool:
         """Adds what *parts* derive from to *level* and *protocols*. Whether one of them
         has a raw type nobody knows."""
+        if t[1] in ABOVE:
+            level.append((("x", ABOVE[t[1]], ()), depth + 1))
         unseen = False
         for t, info, _ in parts:
             assert info is not None

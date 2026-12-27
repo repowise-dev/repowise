@@ -389,6 +389,8 @@ class Chooser:
             won = won or way > 0
         if won:
             return True
+        if (a.unfilled == 0) != (b.unfilled == 0):
+            return a.unfilled == 0
         one, two = a.member.decl, b.member.decl
         if bool(one.tparams) != bool(two.tparams):
             return not one.tparams

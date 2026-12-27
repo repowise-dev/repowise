@@ -71,6 +71,61 @@ LITERALS: dict[str, tuple[frozenset[Type], tuple[str, ...]]] = {
 }
 
 
+def _words(names: str) -> frozenset[str]:
+    return frozenset(names.split())
+
+
+def _above(**listed: str) -> dict[str, str]:
+    return {name: above for above, names in listed.items() for name in names.split()}
+
+
+#: What the classes of Apple's frameworks derive from that others extend most.
+ABOVE = _above(
+    UIResponder="UIView UIViewController UIApplication UIWindowScene",
+    UIView="UIControl UILabel UIImageView UIScrollView UIStackView UIWindow UITableViewCell"
+    " UITableViewHeaderFooterView UICollectionReusableView UIToolbar UINavigationBar UITabBar"
+    " UISearchBar UIProgressView UIActivityIndicatorView UIVisualEffectView UIPickerView"
+    " WKWebView MKMapView MKAnnotationView MTKView UIInputView",
+    UIControl="UIButton UITextField UISwitch UISlider UISegmentedControl UIStepper UIPageControl"
+    " UIDatePicker UIRefreshControl",
+    UIScrollView="UITableView UICollectionView UITextView",
+    UICollectionReusableView="UICollectionViewCell",
+    UICollectionViewCell="UICollectionViewListCell",
+    UITextField="UISearchTextField",
+    UIViewController="UINavigationController UITabBarController UISplitViewController"
+    " UITableViewController UICollectionViewController UIPageViewController UIAlertController"
+    " UISearchController UIActivityViewController UIHostingController UIInputViewController",
+    NSResponder="NSView NSViewController NSWindow NSWindowController NSApplication",
+    NSView="NSControl NSTextView NSScrollView NSStackView NSTableCellView NSVisualEffectView NSBox",
+    NSControl="NSButton NSTextField NSImageView NSTableView NSSlider NSSegmentedControl",
+    NSTableView="NSOutlineView",
+    NSViewController="NSSplitViewController NSTabViewController NSHostingController",
+    NSAttributedString="NSMutableAttributedString",
+    NSMutableAttributedString="NSTextStorage",
+    CALayer="CAShapeLayer CAGradientLayer CATextLayer CAMetalLayer",
+)
+#: The members of outside types that hold the one instance of the type.
+ONE_OF_ITSELF = frozenset({"default", "shared", "standard", "main", "current", "general"})
+#: The methods of outside types that give another one of the type.
+LIKE_ITSELF = _words(
+    "addingTimeInterval appendingPathComponent appendingPathExtension deletingLastPathComponent"
+    " deletingPathExtension resizableImage resolvedColor withAlphaComponent withConfiguration"
+    " withRenderingMode withSize withTintColor"
+)
+#: Methods of Apple's frameworks that repos give a second form with a parameter that can
+#: be left out: without it their own runs.
+TWICE_NAMED = _words(
+    "addSubview insertSubview addArrangedSubview addChild present dismiss show push pop"
+    " pushViewController popViewController popToRootViewController popToViewController setTitle"
+    " setImage setBackgroundImage setAttributedTitle setViewControllers reloadData reloadSections"
+    " reloadRows selectRow deselectRow scrollToRow scrollToItem scrollRectToVisible setContentOffset"
+    " dequeueReusableCell register addTarget addGestureRecognizer animate addObserver"
+    " removeObserver post data dataTask object set performSegue becomeFirstResponder"
+    " resignFirstResponder layoutIfNeeded setNeedsLayout draw save fetch perform padding frame"
+    " background overlay foregroundColor font onTapGesture onAppear sheet alert"
+)
+
+
 def optional(t: Type) -> Type:
     """A *t* that may be missing."""
     return t if is_optional(t) else ("c", OPTIONAL, (t,))
