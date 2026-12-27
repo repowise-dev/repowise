@@ -379,3 +379,29 @@ class TestTransports:
             _topic("audit", "consumer", "orders.*", "sub.go", kind="subject"),
         ]
         assert match_contracts(contracts) == []
+
+
+class TestCeleryMatching:
+    def test_delay_import_path_joins_explicit_task_name(self) -> None:
+        consumer = _topic(
+            "worker",
+            "consumer",
+            "billing.charge",
+            "demoapp/tasks.py",
+            kind="queue",
+            broker="celery",
+            task_path="demoapp.tasks.charge",
+        )
+        provider = _topic(
+            "web",
+            "provider",
+            "demoapp.tasks.charge",
+            "shop/views.py",
+            kind="queue",
+            broker="celery",
+        )
+        links = match_contracts([provider, consumer])
+        assert len(links) == 1
+        assert links[0].consumer_file == "demoapp/tasks.py"
+        assert links[0].provider_file == "shop/views.py"
+

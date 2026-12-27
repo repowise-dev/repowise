@@ -1952,3 +1952,191 @@ class TestAzureServiceBus:
     def test_client_calls_need_the_library_import(self, tmp_path: Path) -> None:
         src = 'var s = factory.CreateSender("orders");\nvar p = pool.CreateProcessor("jobs");\n'
         assert _extract(tmp_path, "Other.cs", src) == []
+
+
+class TestCloudStream:
+    def test_yaml_bindings_and_stream_bridge_pair(self, tmp_path: Path) -> None:
+        (tmp_path / "src/main/resources").mkdir(parents=True)
+        (tmp_path / "src/main/resources/application.yml").write_text(
+            "spring:\n"
+            "  cloud:\n"
+            "    stream:\n"
+            "      bindings:\n"
+            "        chargeOrder-in-0:\n"
+            "          destination: orders\n"
+            "        orderCreated-out-0:\n"
+            "          destination: orders\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "src/main/java/com/shop/orders").mkdir(parents=True)
+        (tmp_path / "src/main/java/com/shop/orders/OrderPublisher.java").write_text(
+            "class OrderPublisher {\n"
+            "    private StreamBridge streamBridge;\n"
+            "    void publish(Object e) {\n"
+            '        streamBridge.send("orderCreated-out-0", e);\n'
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rows = TopicExtractor().extract(tmp_path, "orders")
+        assert {(c.role, c.contract_id, c.meta["broker"], c.origin) for c in rows} == {
+            ("consumer", "topic::orders", "cloud_stream", ContractOrigin.ROUTE_REGISTRATION),
+            ("provider", "topic::orders", "cloud_stream", ContractOrigin.ROUTE_REGISTRATION),
+        }
+        bridge_rows = [c for c in rows if c.file_path.endswith("OrderPublisher.java")]
+        assert len(bridge_rows) == 1
+        assert bridge_rows[0].role == "provider"
+        assert bridge_rows[0].contract_id == "topic::orders"
+
+    def test_binding_without_destination_produces_no_contract(self, tmp_path: Path) -> None:
+        (tmp_path / "application.yml").write_text(
+            "spring:\n"
+            "  cloud:\n"
+            "    stream:\n"
+            "      bindings:\n"
+            "        chargeOrder-in-0:\n"
+            "          group: billing\n"
+            "        orderCreated-out-0:\n"
+            "          contentType: application/json\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "Publisher.java").write_text(
+            'class P { StreamBridge b; void f() { b.send("orderCreated-out-0", x); } }\n',
+            encoding="utf-8",
+        )
+        assert TopicExtractor().extract(tmp_path, "svc") == []
+
+    def test_commented_out_stream_bridge_call_is_not_read(self, tmp_path: Path) -> None:
+        (tmp_path / "application.yml").write_text(
+            "spring:\n"
+            "  cloud:\n"
+            "    stream:\n"
+            "      bindings:\n"
+            "        orderCreated-out-0:\n"
+            "          destination: orders\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "Publisher.java").write_text(
+            "class P {\n"
+            "    StreamBridge streamBridge;\n"
+            "    void f() {\n"
+            '        // streamBridge.send("orderCreated-out-0", x);\n'
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rows = TopicExtractor().extract(tmp_path, "svc")
+        assert [c for c in rows if c.file_path.endswith("Publisher.java")] == []
+
+
+class TestEventBridge:
+    def test_put_events_python_and_ts_pair_with_cdk_and_sam(self, tmp_path: Path) -> None:
+        (tmp_path / "publish.py").write_text(
+            "import boto3\n"
+            "eb = boto3.client('events')\n"
+            "eb.put_events(Entries=[{'Source': 'shop.orders', 'DetailType': 'OrderCreated', 'Detail': '{}'}])\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "publish.ts").write_text(
+            "import { PutEventsCommand } from '@aws-sdk/client-eventbridge';\n"
+            "await client.send(new PutEventsCommand({\n"
+            "  Entries: [{ Source: 'shop.orders', DetailType: 'OrderUpdated', Detail: '{}' }],\n"
+            "}));\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "billing-stack.ts").write_text(
+            "import * as events from 'aws-cdk-lib/aws-events';\n"
+            "new events.Rule(this, 'OrderRule', {\n"
+            "  eventPattern: {\n"
+            "    source: ['shop.orders'],\n"
+            "    detailType: ['OrderCreated'],\n"
+            "  },\n"
+            "});\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "template.yaml").write_text(
+            "Resources:\n"
+            "  OrderRule:\n"
+            "    Type: AWS::Events::Rule\n"
+            "    Properties:\n"
+            "      EventPattern:\n"
+            "        source:\n"
+            "          - shop.orders\n"
+            "        detail-type:\n"
+            "          - OrderUpdated\n"
+            "  OnOrder:\n"
+            "    Type: AWS::Serverless::Function\n"
+            "    Properties:\n"
+            "      Events:\n"
+            "        Created:\n"
+            "          Type: EventBridgeRule\n"
+            "          Properties:\n"
+            "            Pattern:\n"
+            "              source:\n"
+            "                - shop.orders\n"
+            "              detail-type:\n"
+            "                - OrderCreated\n",
+            encoding="utf-8",
+        )
+        rows = TopicExtractor().extract(tmp_path, "svc")
+        assert {(c.role, c.contract_id, c.meta["broker"], c.origin) for c in rows} == {
+            ("provider", "topic::shop.orders/ordercreated", "eventbridge", ContractOrigin.CLIENT_CALL),
+            ("provider", "topic::shop.orders/orderupdated", "eventbridge", ContractOrigin.CLIENT_CALL),
+            ("consumer", "topic::shop.orders/ordercreated", "eventbridge", ContractOrigin.ROUTE_REGISTRATION),
+            ("consumer", "topic::shop.orders/orderupdated", "eventbridge", ContractOrigin.ROUTE_REGISTRATION),
+        }
+
+    def test_commented_out_put_events_is_not_read(self, tmp_path: Path) -> None:
+        src = (
+            "import boto3\n"
+            "# eb.put_events(Entries=[{'Source': 'shop.orders', 'DetailType': 'Old'}])\n"
+        )
+        assert _extract(tmp_path, "old.py", src) == []
+
+
+class TestCelery:
+    def test_decorators_and_callers_pair(self, tmp_path: Path) -> None:
+        (tmp_path / "demoapp/tasks.py").parent.mkdir(parents=True)
+        (tmp_path / "demoapp/tasks.py").write_text(
+            "from celery import Celery, shared_task\n"
+            "app = Celery('demo')\n"
+            "@app.task(name='billing.charge')\n"
+            "def charge(order_id):\n"
+            "    pass\n"
+            "@shared_task\n"
+            "def send_receipt(order_id):\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "shop").mkdir(parents=True)
+        (tmp_path / "shop/views.py").write_text(
+            "from demoapp.tasks import charge, send_receipt\n"
+            "def checkout(req):\n"
+            "    charge.delay(1)\n"
+            "    send_receipt.apply_async(args=[1])\n"
+            "    app.send_task('billing.refund', args=[1])\n",
+            encoding="utf-8",
+        )
+        rows = TopicExtractor().extract(tmp_path, "svc")
+        assert {(c.role, c.contract_id, c.meta["broker"], c.origin) for c in rows} == {
+            ("consumer", "topic::billing.charge", "celery", ContractOrigin.ROUTE_REGISTRATION),
+            ("consumer", "topic::demoapp.tasks.send_receipt", "celery", ContractOrigin.NAME_CONVENTION),
+            ("provider", "topic::demoapp.tasks.charge", "celery", ContractOrigin.CLIENT_CALL),
+            ("provider", "topic::demoapp.tasks.send_receipt", "celery", ContractOrigin.CLIENT_CALL),
+            ("provider", "topic::billing.refund", "celery", ContractOrigin.CLIENT_CALL),
+        }
+        charge_consumer = next(c for c in rows if c.contract_id == "topic::billing.charge")
+        assert charge_consumer.meta["task_path"] == "demoapp.tasks.charge"
+
+    def test_commented_out_celery_call_is_not_read(self, tmp_path: Path) -> None:
+        src = (
+            "from demoapp.tasks import charge\n"
+            "# charge.delay(1)\n"
+            "# app.send_task('billing.charge')\n"
+        )
+        assert _extract(tmp_path, "views.py", src) == []
+
+    def test_unresolved_delay_call_is_not_read(self, tmp_path: Path) -> None:
+        src = "some_obj.delay(1)\n"
+        assert _extract(tmp_path, "other.py", src) == []
+

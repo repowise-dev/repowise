@@ -123,8 +123,13 @@ def _mqtt_matches(pattern: str, name: str) -> bool:
 
 
 def matching_keys(consumer: Contract, provider_index: dict[str, list[Contract]]) -> list[str]:
-    """The provider keys *consumer* reaches: its own id, and every name its pattern matches."""
+    """The provider keys *consumer* reaches: its own id, any task path alias, and pattern matches."""
     keys = find_matching_keys(consumer.contract_id, provider_index)
+    task_path = consumer.meta.get("task_path")
+    if isinstance(task_path, str) and task_path:
+        for k in find_matching_keys(f"{TOPIC_PREFIX}{task_path.lower()}", provider_index):
+            if k not in keys:
+                keys.append(k)
     syntax = consumer.meta.get(TOPIC_PATTERN)
     pattern = str(consumer.meta.get("topic", ""))
     if not syntax or not _WILDCARD_CHARS_RE.sub("", pattern):
