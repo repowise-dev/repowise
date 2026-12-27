@@ -33,7 +33,7 @@ from .npm import (
 )
 from .nuxt import NUXT, NUXT_CONFIGS, NUXT_I18N, nuxt_src_dir
 from .php import LARAVEL, PHP_FRAMEWORKS, SYMFONY, TYPO3, detect_php_framework
-from .platforms import ANDROID, HARMONYOS, LWC, SALESFORCE
+from .platforms import ANDROID, APPLE, HARMONYOS, LWC, SALESFORCE
 from .presence import (
     NPM_STACK_NAMES,
     convention_framework_names,
@@ -50,6 +50,7 @@ __all__ = [
     "ANDROID",
     "ANGULAR",
     "ANGULAR_WORKSPACE_FILES",
+    "APPLE",
     "ASTRO",
     "EXPO_ROUTER",
     "HARMONYOS",
