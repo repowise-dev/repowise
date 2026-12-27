@@ -164,8 +164,26 @@ class BodyReader(SyntaxReader):
             return ("path", path, self._site(name) if called else None)
         return self.read(node)
 
+    def _local_path(self, call: Any, function: Any) -> Any:
+        """Follow `let f = Type::method; f(x);` across adjacent statements only."""
+        statement = call.parent
+        if function.type != "identifier" or statement.type != "expression_statement":
+            return None
+        binding = statement.prev_named_sibling
+        if binding is None or binding.type != "let_declaration":
+            return None
+        pattern = binding.child_by_field_name("pattern")
+        value = binding.child_by_field_name("value")
+        if value is None or value.type != "scoped_identifier" or pattern is None:
+            return None
+        if pattern.type != "identifier" or self.text(pattern) != self.text(function):
+            return None
+        return self.path(value)
+
     def _call_expression(self, node: Any) -> Expr:
-        callee = self._callee(node.child_by_field_name("function"))
+        function = node.child_by_field_name("function")
+        path = self._local_path(node, function)
+        callee = ("path", path, self._site(function)) if path else self._callee(function)
         inside = named(node.child_by_field_name("arguments"))
         given = tuple(map(self._handed, inside))
         if given and callee is not None and callee[0] == "path":

@@ -462,6 +462,33 @@ class _Scopes(NamedTuple):
         return self.innermost[line] if line < len(self.innermost) else None
 
 
+def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
+    """Follow a local method value only into the immediately following call.
+
+    No control flow, reassignment, nested expression or intervening declaration
+    can change the binding. Keep the invocation's own position and arguments.
+    """
+    statement = site.parent
+    if statement is None or statement.type != "expression_statement":
+        return None
+    declaration = statement.prev_named_sibling
+    if declaration is None:
+        return None
+    if declaration.type != "short_var_declaration":
+        return None
+    left = declaration.child_by_field_name("left")
+    right = declaration.child_by_field_name("right")
+    if node_text(left, src) != name or right is None or right.named_child_count != 1:
+        return None
+    selector = right.named_children[0]
+    if selector.type != "selector_expression":
+        return None
+    owner = selector.child_by_field_name("operand")
+    if owner is None or owner.type != "identifier" or node_text(owner, src) == name:
+        return None
+    return node_text(selector.child_by_field_name("field"), src), node_text(owner, src)
+
+
 def _call_from_match(
     capture_dict: dict,
     config: LanguageConfig,
@@ -485,6 +512,12 @@ def _call_from_match(
     if names is None:
         return None
     target_name, receiver_name = names
+    if receiver_name is None and language == "go":
+        function = site_node.child_by_field_name("function")
+        if function is not None and function.type == "identifier":
+            names = _adjacent_method(site_node, target_name, src)
+            if names is not None:
+                target_name, receiver_name = names
     # F#: a dotted static path (``Path.Combine(a, b)``) is one identifier node,
     # so it splits on the text, after the builtin check above.
     if language == "fsharp" and receiver_name is None and "." in target_name:
