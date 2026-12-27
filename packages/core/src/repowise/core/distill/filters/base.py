@@ -28,7 +28,8 @@ ERROR_LINE_RE = re.compile(
     r"(?i)("
     r"\b(error|errors|failed|failure|failures|fatal|panic|panicked|exception|"
     r"traceback|assert|assertion|assertionerror|denied|refused|unreachable|"
-    r"undefined reference|unresolved external|multiple definition)\b"
+    r"undefined reference|unresolved external|multiple definition|"
+    r"no such file|no space left|command not found|cannot|could not|unable to)\b"
     r"|error\[E\d+\]"
     r"|--- FAIL"
     r"|\bFAIL\b"
@@ -43,7 +44,7 @@ ERROR_LINE_RE = re.compile(
 # `--> path:12:5`, a Python frame outside installed packages, terraform's
 # `on main.tf line 12`.
 _LOCATION_RE = re.compile(
-    r"^\s*(?:(?:❯ )?\S+\.\w{1,6}[(:]\d+[,:)]|--> \S|on \S+ line \d"
+    r"^\s*(?:(?:❯ )?\S+\.\w{1,6}[(:]\d+(?:[,:)]|\s*$)|--> \S|on \S+ line \d"
     r"|File \"(?![^\"]*(?:site|dist)-packages)[^\"]*\", line \d)"
 )
 

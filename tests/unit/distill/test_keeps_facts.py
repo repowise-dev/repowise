@@ -494,3 +494,20 @@ def test_a_very_long_line_is_filtered_in_linear_time(store, unit: str) -> None:
     for command in ("make", "git diff --stat", "ls -la", "grep x", "pytest", "eslint", "pip install"):
         distill_output(raw, command=command, store=store)
     assert time.perf_counter() - started < 20
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "src/foo.go:42",
+        "tee: build.log: No space left on device",
+        "make: ./gen.sh: No such file or directory",
+        "sh: 1: protoc: command not found",
+    ],
+)
+def test_a_lone_fact_between_progress_lines_stays(fact):
+    progress = [f"  Compiling part{i} v0.{i}" for i in range(60)]
+    text = "\n".join([*progress[:30], fact, *progress[30:]])
+    out = distill_output(text, command="make", exit_code=1).text
+    assert fact in out
+    assert len(out) < len(text)
