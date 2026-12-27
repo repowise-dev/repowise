@@ -126,7 +126,9 @@ def workspace_indexed(root: Path, repos: list[Any]) -> bool:
     try:
         config = WorkspaceConfig.load(root)
         members = {(root / entry.path).resolve() for entry in config.repos}
-        return all(r.path.resolve() in members and already_indexed(r.path) for r in repos)
+        return bool(repos) and all(
+            r.path.resolve() in members and already_indexed(r.path) for r in repos
+        )
     except Exception:  # no workspace yet, or a file the run itself will report on
         return False
 

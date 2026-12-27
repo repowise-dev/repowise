@@ -176,6 +176,7 @@ def test_a_workspace_is_already_indexed_once_every_picked_repo_is(
     (repos[1].path / ".repowise" / "wiki.db").unlink()  # a damaged store, moved away
     assert not workspace_indexed(tmp_path, repos[:2])
     assert not workspace_indexed(tmp_path, repos)  # new is not a member
+    assert not workspace_indexed(tmp_path, [])
 
 
 def test_the_workspace_screen_names_a_finished_index() -> None:
