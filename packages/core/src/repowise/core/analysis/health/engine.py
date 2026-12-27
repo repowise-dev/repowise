@@ -85,6 +85,9 @@ from .scope import scores_language
 from .scoring import compute_kpis
 from .source_reader import SourceReader, disk_source_reader
 from .sql_complexity import configured_sql_dialect, walks_statements
+
+# The version moved to its own module and is still importable from here.
+from .version import HEALTH_ANALYZER_VERSION  # noqa: F401 (re-export)
 from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
