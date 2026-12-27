@@ -62,6 +62,14 @@ MAX_BODY_BYTES = 8 * 1024 * 1024
 REST = "rest"
 
 
+def segments(ref: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+    """The names of the ``("n", ..)`` *ref*, the outermost first."""
+    held = [ref]
+    while (before := held[-1][3]) is not None:
+        held.append(before)
+    return held[::-1]
+
+
 class Param(NamedTuple):
     name: str
     type: TRef = None

@@ -43,25 +43,28 @@ class Arguments:
         if declared is None or declared[0] != p[0]:
             written = declared = None
         if p[0] == "a":
-            if a[0] != "a" or a[1] in BOX or p[1] in BOX:
-                return False
-            if written is None or written[0] != "arr" or declared is None:
-                return self.clash(a[1], p[1], inferred=inferred)
-            return self.clash(a[1], p[1], written[1], declared[1], inferred=inferred)
+            return self._elements_clash(a, p, written, declared, inferred)
         if p[0] not in ("c", "x") or not p[2]:
             return False
         given = self._as(a, p)
         if given is None or len(given[2]) != len(p[2]):
             return False
         count = len(p[2])
-        refs = written[2] if written is not None and written[0] == "n" else ()
-        # The arguments of the types around it stand in front and are not in *written*.
-        refs = (None,) * (count - len(refs)) + refs
+        refs = _written_arguments(written, count)
         open_ = declared[2] if declared is not None and len(declared[2]) == count else p[2]
         return any(
             self._apart(g, w, ref, d, inferred)
             for g, w, ref, d in zip(given[2], p[2], refs, open_, strict=False)
         )
+
+    def _elements_clash(
+        self, a: Any, p: Any, written: TRef, declared: Type, inferred: bool
+    ) -> bool:
+        if a[0] != "a" or a[1] in BOX or p[1] in BOX:
+            return False
+        if written is None or written[0] != "arr" or declared is None:
+            return self.clash(a[1], p[1], inferred=inferred)
+        return self.clash(a[1], p[1], written[1], declared[1], inferred=inferred)
 
     def _as(self, a: Any, p: Any) -> Any:
         """*a* as the class of *p* that it is or derives from."""
@@ -76,25 +79,25 @@ class Arguments:
 
     def _apart(self, g: Type, w: Type, ref: TRef, declared: Type, inferred: bool) -> bool:
         """Whether the argument *g* is surely not what the argument *w* asks for."""
-        if not _is_known(g) or not _is_known(w) or g == OBJECT:
-            # ``Object`` is also how a raw type and an open wildcard are read.
-            return False
         g, w = boxed(g), boxed(w)
-        if g == w:
+        # ``Object`` is also how a raw type and an open wildcard are read.
+        if g in (w, OBJECT) or not _is_known(g) or not _is_known(w):
             return False
         if declared is not None and declared[0] == "v":
             ref = declared = None
-        if inferred:
-            unrelated = self._is_class(g) and self._is_class(w) and self._unrelated(g, w)
-            return unrelated or self.clash(g, w, inferred=True)
-        if ref is None:
-            return self._unrelated(g, w) or self.clash(g, w, inferred=False)
-        if ref[0] == "wild":
-            if ref[2] == "super":
-                return self._lang.reference(w, g, self._index) is None
-            fits = self._lang.reference(g, w, self._index) is not None
-            return not fits or self.clash(g, w, ref[1], declared, inferred=False)
-        return self._differs(g, w) or self.clash(g, w, ref, declared, inferred=False)
+        if inferred or ref is None:
+            told = not inferred or (self._is_class(g) and self._is_class(w))
+            return (told and self._unrelated(g, w)) or self.clash(g, w, inferred=inferred)
+        return self._misses(g, w, ref, declared)
+
+    def _misses(self, g: Any, w: Any, ref: Any, declared: Type) -> bool:
+        """Whether *g* is not the *w* written as *ref*: another type, or outside the bound."""
+        if ref[0] != "wild":
+            return self._differs(g, w) or self.clash(g, w, ref, declared, inferred=False)
+        if ref[2] == "super":
+            return self._lang.reference(w, g, self._index) is None
+        fits = self._lang.reference(g, w, self._index) is not None
+        return not fits or self.clash(g, w, ref[1], declared, inferred=False)
 
     def _differs(self, g: Any, w: Any) -> bool:
         """Whether two arguments without a wildcard are of two classes."""
@@ -114,6 +117,14 @@ class Arguments:
         """Whether *t* is no interface: a value can be of two unrelated ones."""
         info = self._index.info(t)
         return t[0] == "a" or (info is not None and info.kind != "interface")
+
+
+def _written_arguments(written: TRef, count: int) -> tuple[TRef, ...]:
+    refs: tuple[TRef, ...] = ()
+    if written is not None and written[0] == "n":
+        refs = written[2]
+    # Those of the types around it stand in front and are not written.
+    return (None,) * (count - len(refs)) + refs
 
 
 def _is_known(t: Type) -> bool:

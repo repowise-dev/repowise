@@ -1814,17 +1814,9 @@ class CallResolver(
         # A parameter or local of that name hides every tier below.
         if self._shadowed_by_local(file_path, call, caller_id):
             return None
-        # A C++ class member hides a same-named function, so the caller's class
-        # and its bases answer ahead of the flat same-file table. A qualified
-        # ``ns::f()`` names its scope, not the caller's class.
-        if not call.receiver_name and not call.scope_name:
-            own = self._cpp_class_member_call(file_path, call, caller_id, bare=True)
-            if own is not None:
-                return own
-        elif not call.receiver_name:
-            handled, own = self._cpp_qualified_member_call(file_path, call, caller_id)
-            if handled:
-                return own
+        handled, own = self._cpp_own_scope_call(file_path, call, caller_id)
+        if handled:
+            return own
 
         # Tier 1: same-file
         handled, resolved = self._same_file_free_call(file_path, call, caller_id)
@@ -1856,14 +1848,7 @@ class CallResolver(
             return hit
         # A static import names one repo type's member, declared or inherited. When
         # that type has none, the name tiers below would find a nested type's.
-        if (
-            binding is not None
-            and binding.member_of
-            and binding.source_file
-            and not binding.source_file.startswith(_EXTERNAL_PREFIX)
-        ):
-            return None
-        if not declared:
+        if not declared or _names_repo_member(binding):
             return None
         handled, hit = self._named_import_call(file_path, call, caller_id, binding)
         if handled:
@@ -1871,6 +1856,19 @@ class CallResolver(
         return self._merged_import_call(file_path, call, caller_id) or self._repo_wide_free_call(
             file_path, call, caller_id
         )
+
+    def _cpp_own_scope_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """A C++ class member hides a same-named function, so the caller's class and its
+        bases answer ahead of the flat same-file table. A qualified ``ns::f()`` names its
+        scope, not the caller's class."""
+        if call.receiver_name:
+            return False, None
+        if call.scope_name:
+            return self._cpp_qualified_member_call(file_path, call, caller_id)
+        own = self._cpp_class_member_call(file_path, call, caller_id, bare=True)
+        return own is not None, own
 
     def _first_strategy_hit(
         self,
@@ -2760,6 +2758,16 @@ def _index_bare_name(
         file_syms[sym.name] = index_id
     if sym.parent_name is None:
         top_level[sym.name] = index_id
+
+
+def _names_repo_member(binding: NamedBinding | None) -> bool:
+    """Whether a static import brings the member of a type that the repo declares."""
+    return (
+        binding is not None
+        and bool(binding.member_of)
+        and bool(binding.source_file)
+        and not str(binding.source_file).startswith(_EXTERNAL_PREFIX)
+    )
 
 
 def _free_function_taking(symbol: Symbol | None, call: CallSite) -> bool:

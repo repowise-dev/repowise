@@ -217,16 +217,18 @@ class JavaReader(Walker):
         for hit in self.index.members(t, name).hits:
             if hit.member.is_value:
                 return self.index.value_of(hit)
-        if isinstance(receiver, TypeName):
-            info = self.index.info(t)
-            if info is not None:
-                inner = self.lang.names.inherited(info, name, self.index)
-                return TypeName(self.index.instance(inner)) if inner is not None else None
-            held = resource(t[1], name) if t[0] == "x" else None
-            if held is None and t[0] == "x" and name[:1].isupper() and not name.isupper():
-                return TypeName(("x", f"{t[1]}.{name}", ()))
-            return held
-        return None
+        return self._type_inside(t, name) if isinstance(receiver, TypeName) else None
+
+    def _type_inside(self, t: Any, name: str) -> Value:
+        """What ``T.name`` is when *t* has no such field: a type, or a resource."""
+        info = self.index.info(t)
+        if info is not None:
+            inner = self.lang.names.inherited(info, name, self.index)
+            return TypeName(self.index.instance(inner)) if inner is not None else None
+        held = resource(t[1], name) if t[0] == "x" else None
+        if held is None and t[0] == "x" and name[:1].isupper() and not name.isupper():
+            return TypeName(("x", f"{t[1]}.{name}", ()))
+        return held
 
     def type_of(self, value: Value) -> Type:
         if isinstance(value, Pending):
@@ -622,13 +624,25 @@ class JavaReader(Walker):
                 self._settled(self.argument(arm, arg.env), asked, formal, owners, bound)
             return
         function = self.lang.function(asked, self.index)
-        written = self.lang.function(formal, self.index) if owners else None
         if arg.expr[0] == "ref":
             takes, gives = self._refer(arg, function)
         else:
             takes = tuple(self.index.resolve(t, arg.env.at) for _, t in arg.expr[1])
             gives, _ = self._open_lambda(arg, function)
-        if written is None or bound is None:
+        if bound is not None and owners:
+            self._bind_function(formal, takes, gives, owners, bound)
+
+    def _bind_function(
+        self,
+        formal: Type,
+        takes: Sequence[Type],
+        gives: Type,
+        owners: Sequence[str],
+        bound: Bindings,
+    ) -> None:
+        """Binds what *formal* leaves open by a function that *takes* and *gives* these."""
+        written = self.lang.function(formal, self.index)
+        if written is None:
             return
         for owner in owners:
             for part, t in zip(written[1], takes, strict=False):
@@ -720,28 +734,39 @@ class JavaReader(Walker):
                 self._answer_type(site, info)
             return (), found.made
         targs = self._targs(written, arg.env)
-        if inputs is None:
-            own = self._chooser.not_overridden(hits)
-            candidates = [Candidate(hit, [], []) for hit in own] if len(own) == 1 else []
-        else:
-            # What a lambda's place gives may still be worked out.
-            given = [Inferred(t) for t in inputs]
-            candidates = self._chooser.choose(hits, given, targs)
-            if found.by_type and inputs:
-                on_first = self._chooser.choose(hits, given[1:], targs)
-                candidates = _of_either(candidates, on_first)
+        candidates = self._referred_by(found, inputs, targs)
         if not candidates:
             self.answer(site, Answer(unknown="overload", candidates=_symbols(hits)))
             return (), None
         self._answer_hits(site, [c.member for c in candidates])
         if len(candidates) > 1:
             return (), found.made
-        (one,) = candidates
+        return self._referred_type(found, candidates[0], inputs, targs, self._is_raw(target))
+
+    def _referred_by(
+        self, found: Referred, inputs: Any, targs: tuple[Type, ...]
+    ) -> list[Candidate]:
+        """The methods of *found* that take *inputs*, None where those are not known."""
+        if inputs is None:
+            own = self._chooser.not_overridden(found.hits)
+            return [Candidate(hit, [], []) for hit in own] if len(own) == 1 else []
+        # What a lambda's place gives may still be worked out.
+        given = [Inferred(t) for t in inputs]
+        candidates = self._chooser.choose(found.hits, given, targs)
+        if not found.by_type or not inputs:
+            return candidates
+        return _of_either(candidates, self._chooser.choose(found.hits, given[1:], targs))
+
+    def _referred_type(
+        self, found: Referred, one: Candidate, inputs: Any, targs: tuple[Type, ...], raw: bool
+    ) -> tuple[tuple[Type, ...], Type]:
+        """What a reference to the method *one* takes and gives. *raw*: its target is a
+        type written without its arguments."""
         takes = tuple(self._chooser.parameters(one.hit))
         if found.by_type and one.member.static is False:
             takes = (found.on, *takes)
         call = Selected([one], list((one.formals and inputs) or ()), targs, made=found.made)
-        if found.made is not None and not self._is_raw(target):
+        if found.made is not None and not raw:
             return takes, found.made
         if inputs is None or not one.formals:
             gives = self.index.value_of(one.hit) if found.made is None else found.made
@@ -921,10 +946,10 @@ def _operated(op: str, left: Type, right: Type) -> Type:
     a, b = UNBOX.get(left, left), UNBOX.get(right, right)
     if a == BOOLEAN or b == BOOLEAN:
         return BOOLEAN
-    if op not in _SHIFTS and (a in WIDER if b is None else a is None) and _DOUBLE in (a, b):
+    if op not in _SHIFTS and None in (a, b) and _DOUBLE in (a, b):
         # Whatever the other number is; with a plus it may be text.
         return _DOUBLE if op != "+" else None
-    if a is None or a not in WIDER:
+    if a not in WIDER:
         return None
     a = _wider(a, _INT)
     if op in _SHIFTS:

@@ -176,6 +176,9 @@ class Names:
         found = self.of_full_name(f"{space}.{name}" if space else name, path, index)
         if found is not None:
             return found
+        return self._by_wildcard(name, path, space, index)
+
+    def _by_wildcard(self, name: str, path: str, space: str, index: Index) -> TypeInfo | None:
         for around, static in (*self.imports(path, "*", index), (_LANGUAGE, False)):
             found = self.of_full_name(f"{around}.{name}", path, index)
             if found is None or not is_seen(found, space, None):

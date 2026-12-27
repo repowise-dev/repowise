@@ -12,7 +12,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ...facts import REST
+from ...facts import REST, TRef
 from ...index import Index, MemberInfo
 from ...relate import FREE, SAME
 from ...types import Type, agrees, substitute
@@ -85,22 +85,26 @@ class Chooser:
 
     def _clashes(self, c: Candidate, args: Sequence[Any]) -> bool:
         """Whether a type argument keeps one of *args* from its parameter."""
-        params, declared = c.member.decl.params, self._index.signature(c.member).params
-        # Kotlin and Scala write their wildcards elsewhere, so theirs is not what Java reads.
-        path = c.member.place.path
-        java = is_library(path) or path.endswith(".java")
         for i, (arg, formal) in enumerate(zip(args, c.formals, strict=True)):
             if formal is None or isinstance(arg, Deferred) or not (formal[0] == "a" or formal[2:3]):
                 continue
-            at = min(i, len(params) - 1)
-            ref, before = params[at].type if java else None, declared[at]
-            if c.spread and at == len(params) - 1:
-                ref = ref[1] if ref is not None and ref[0] == "arr" else None
-                before = before[1] if before is not None and before[0] == "a" else None
+            ref, before = self._declared(c, i)
             t, inferred = self._reader.shallow(arg), self._reader.is_inferred(arg)
             if self._arguments.clash(t, formal, ref, before, inferred=inferred):
                 return True
         return False
+
+    def _declared(self, c: Candidate, i: int) -> tuple[TRef, Type]:
+        """The parameter that the argument *i* goes to, as written and as declared."""
+        params = c.member.decl.params
+        at = min(i, len(params) - 1)
+        ref, declared = params[at].type, self._index.signature(c.member).params[at]
+        if c.spread and at == len(params) - 1:
+            ref = ref[1] if ref is not None and ref[0] == "arr" else None
+            declared = declared[1] if declared is not None and declared[0] == "a" else None
+        # Kotlin and Scala write their wildcards elsewhere, so theirs is not what Java reads.
+        path = c.member.place.path
+        return ref if is_library(path) or path.endswith(".java") else None, declared
 
     def by_count(self, hits: Sequence[Hit], count: int) -> Sequence[Hit]:
         """Those of *hits* that take *count* arguments."""
@@ -218,19 +222,11 @@ class Chooser:
         return self._index.ancestors(t).unseen
 
     def _lambda_fits(self, arg: Deferred, function: tuple[Any, ...]) -> int | None:
-        _, params, body, block, _, ends = arg.expr
-        if len(params) != len(function[1]):
-            return None
         void = function[2] == VOID
-        if block:
-            if ends != "never" and (ends == "value") == void:
-                return None
-        elif void and (body is None or body[0] not in _STATEMENTS):
+        if len(arg.expr[1]) != len(function[1]) or not _ends_as(arg.expr, void):
             return None
         shape = self.shape(arg, function)
-        if not shape.exact or ends == "never":
-            return 1
-        if void:
+        if not shape.exact or arg.expr[5] == "never" or void:
             return 1
         if shape.has_value is False:
             return None
@@ -281,8 +277,10 @@ class Chooser:
         others = [c for c in fits if c is not first]
         if all(self._beats(first, c, args) and not self._beats(c, first, args) for c in others):
             return [first]
-        if len(fits) > _COMPARED:
-            return fits
+        return fits if len(fits) > _COMPARED else self._unbeaten(fits, args)
+
+    def _unbeaten(self, fits: list[Candidate], args: Sequence[Any]) -> list[Candidate]:
+        """Those of *fits* that none of the others surely beats."""
         best = [c for c in fits if not any(o is not c and self._beats(o, c, args) for o in fits)]
         if not best:
             return fits
@@ -316,21 +314,10 @@ class Chooser:
         """Whether *a* is surely the more specific of two that take the arguments."""
         differs = False
         for i, arg in enumerate(args):
-            p, q = self._bound(a, i), self._bound(b, i)
-            if p == q and p is not None:
-                continue
-            if a.scores[i] == SAME and p is not None and not isinstance(arg, Deferred):
-                # What else takes this very type takes one it derives from.
-                differs = True
-                continue
-            if a.scores[i] == FREE or p is None or q is None:
+            better = self._better_at(a, b, i, arg)
+            if better is False:
                 return False
-            if self._more_specific(p, q):
-                differs = differs or not self._more_specific(q, p)
-            elif not isinstance(arg, Deferred) or not self._better_function(p, q, arg):
-                return False
-            else:
-                differs = True
+            differs = differs or better is True
         if differs:
             return True
         one, two = a.member.decl, b.member.decl
@@ -338,6 +325,21 @@ class Chooser:
             return not one.tparams
         # With an open list the one that writes more parameters in front of it.
         return len(one.params) > len(two.params)
+
+    def _better_at(self, a: Candidate, b: Candidate, i: int, arg: Any) -> bool | None:
+        """Whether the parameter of *a* for *arg* is the better one, None where the two
+        are as good."""
+        p, q = self._bound(a, i), self._bound(b, i)
+        if p == q and p is not None:
+            return None
+        if a.scores[i] == SAME and p is not None and not isinstance(arg, Deferred):
+            # What else takes this very type takes one it derives from.
+            return True
+        if a.scores[i] == FREE or p is None or q is None:
+            return False
+        if self._more_specific(p, q):
+            return None if self._more_specific(q, p) else True
+        return isinstance(arg, Deferred) and self._better_function(p, q, arg)
 
     def _bound(self, c: Candidate, i: int) -> Type:
         """The parameter's type, one of its own type parameters read as its bound."""
@@ -369,6 +371,15 @@ class Chooser:
 def _takes_rest(hit: Hit) -> bool:
     params = hit.member.decl.params
     return bool(params) and params[-1].mode == REST
+
+
+def _ends_as(expr: Any, void: bool) -> bool:
+    """Whether the body of the lambda *expr* ends as a function that gives nothing (*void*)
+    or a value has to."""
+    _, _, body, block, _, ends = expr
+    if block:
+        return ends == "never" or (ends == "value") != void
+    return not void or (body is not None and body[0] in _STATEMENTS)
 
 
 def _arms(expr: Any) -> Iterator[Any]:

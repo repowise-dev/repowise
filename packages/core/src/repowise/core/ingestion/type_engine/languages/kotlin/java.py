@@ -6,8 +6,9 @@ A type Kotlin sees as another one, or whose name nothing in the repo has, stays 
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Any
 
-from ...facts import REST, Bound, Header, Member, Param, TRef, TypeDecl
+from ...facts import REST, Bound, Header, Member, Param, TRef, TypeDecl, segments
 from ...neighbours import NEIGHBOUR
 
 _PRIMITIVES = {
@@ -127,35 +128,41 @@ class _Reader:
                 return f"kotlin.{known}"
         return _COLLECTIONS.get(full)
 
+    def _full_name(self, first: str) -> str:
+        full = self._imports.get(first, first)
+        if full == first and self._utilities and first not in self._declared:
+            return f"java.util.{first}"
+        return full
+
+    def _is_told(self, first: str, qualified: bool) -> bool:
+        """Whether something says what a type that begins with the name *first* is."""
+        return (
+            first in self._imports or first in self._declared or (qualified and first.islower())
+        )
+
+    def _other(self, t: Any, open_: frozenset[str]) -> TRef:
+        """A type that is no name: an array, or a wildcard, which is read as its bound."""
+        if t[0] == "arr":
+            return self._array(t[1], open_)
+        return self.ref(t[1], open_) if t[0] == "wild" else None
+
     def ref(self, t: TRef, open_: frozenset[str], *, base: bool = False) -> TRef:
         """*t* in Kotlin's words, None where they are not known. *base*: under its own
         full name then, since a type derives from it all the same."""
         if t is None or t[0] == "self":
             return t
-        if t[0] == "arr":
-            return self._array(t[1], open_)
-        if t[0] == "wild":
-            return self.ref(t[1], open_)
         if t[0] != "n":
-            return None
-        parts = [t]
-        while parts[0][3] is not None:
-            parts.insert(0, parts[0][3])
+            return self._other(t, open_)
+        parts = segments(t)
         first = parts[0][1]
         if len(parts) == 1 and first in open_:
             return t
-        full = self._imports.get(first, first)
-        if full == first and self._utilities and first not in self._declared:
-            full = f"java.util.{first}"
+        full = self._full_name(first)
         own = self._own_name(first, full) if len(parts) == 1 else None
         if own is not None:
             args = tuple(self.ref(a, open_) for a in t[2]) if full in _COLLECTIONS else ()
             return ("n", own, args, None)
-        if full.startswith(_SEEN_AS_OTHERS) or not (
-            first in self._imports
-            or first in self._declared
-            or (len(parts) > 1 and first.islower())
-        ):
+        if full.startswith(_SEEN_AS_OTHERS) or not self._is_told(first, len(parts) > 1):
             return ("n", full, (), None) if base else None
         made: TRef = None
         for _, name, args, _ in parts:

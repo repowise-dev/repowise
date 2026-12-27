@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator
+from typing import Any
 
-from ...facts import REST, Header, Member, Param, TRef, TypeDecl
+from ...facts import REST, Header, Member, Param, TRef, TypeDecl, segments
 from ...neighbours import EITHER
 
 _PRIMITIVES = {
@@ -172,30 +173,33 @@ class _Reader:
             return t
         if t[0] != "n":
             return None
-        parts = [t]
-        while parts[0][3] is not None:
-            parts.insert(0, parts[0][3])
+        parts = segments(t)
         first = parts[0][1]
-        if len(parts) == 1:
-            if first in open_:
-                return t
-            known = first.removeprefix("kotlin.").removeprefix("collections.")
-            if first not in self._imports and first not in self._declared:
-                if known in _PRIMITIVES:
-                    return ("n", _PRIMITIVES[known], (), None)
-                if known == "Array":
-                    return ("arr", self._argument(t[2][0], open_) if t[2] else None)
-                if known.endswith("Array") and known[:-5] in _PRIMITIVES:
-                    return ("arr", ("n", _PRIMITIVES[known[:-5]], (), None))
-                if known in _ALWAYS:
-                    return ("n", _ALWAYS[known], self._arguments(t, open_), None)
-        unknown = first not in self._imports and first not in self._declared
-        if unknown and (len(parts) == 1 or not first[:1].islower()):
-            return ("n", first, (), None) if base else None
+        if len(parts) == 1 and first in open_:
+            return t
+        if first not in self._imports and first not in self._declared:
+            built_in = self._built_in(t, open_) if len(parts) == 1 else None
+            if built_in is not None:
+                return built_in
+            if len(parts) == 1 or not first[:1].islower():
+                return ("n", first, (), None) if base else None
         made: TRef = None
         for part in parts:
             made = ("n", part[1], self._arguments(part, open_), made)
         return made
+
+    def _built_in(self, t: Any, open_: frozenset[str]) -> TRef:
+        """The type of Kotlin itself that *t* names, None when it is none of them."""
+        known = t[1].removeprefix("kotlin.").removeprefix("collections.")
+        if known in _PRIMITIVES:
+            return ("n", _PRIMITIVES[known], (), None)
+        if known == "Array":
+            return ("arr", self._argument(t[2][0], open_) if t[2] else None)
+        if known.endswith("Array") and known[:-5] in _PRIMITIVES:
+            return ("arr", ("n", _PRIMITIVES[known[:-5]], (), None))
+        if known in _ALWAYS:
+            return ("n", _ALWAYS[known], self._arguments(t, open_), None)
+        return None
 
     def _arguments(self, t: tuple, open_: frozenset[str]) -> tuple[TRef, ...]:
         return tuple(self._argument(a, open_) for a in t[2])

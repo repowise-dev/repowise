@@ -323,20 +323,26 @@ class Java:
         if a == p:
             return SAME
         if p[0] in ("v", "i"):
-            wanted = p[1] if p[0] == "i" else index.bounds(p)
-            scores = [self.reference(a, bound, index) for bound in wanted] or [TO_ROOT]
-            return None if None in scores else max(s for s in scores if s is not None)
+            return self._to_each(a, p, index)
         if p == OBJECT:
             return TO_ROOT
         if a[0] in ("v", "i"):
-            given = a[1] if a[0] == "i" else index.bounds(a)
-            fits = [s for bound in given if (s := self.reference(bound, p, index)) is not None]
-            return min(fits) + 1 if fits else None
+            return self._from_any(a, p, index)
         if a[0] == "a":
             return self._from_array(a, p, index)
         if a[0] == "x":
             return self._from_outside(a, p, index)
         return self._from_class(a, p, index) if a[0] == "c" else None
+
+    def _to_each(self, a: Any, p: Any, index: Index) -> int | None:
+        wanted = p[1] if p[0] == "i" else index.bounds(p)
+        scores = [self.reference(a, bound, index) for bound in wanted] or [TO_ROOT]
+        return None if None in scores else max(s for s in scores if s is not None)
+
+    def _from_any(self, a: Any, p: Any, index: Index) -> int | None:
+        given = a[1] if a[0] == "i" else index.bounds(a)
+        fits = [s for bound in given if (s := self.reference(bound, p, index)) is not None]
+        return min(fits) + 1 if fits else None
 
     def _from_array(self, a: Any, p: Any, index: Index) -> int | None:
         if p[0] != "a":
@@ -364,15 +370,9 @@ class Java:
 
     def _from_class(self, a: Any, p: Any, index: Index) -> int | None:
         chain, unseen, unknown, _ = index.ancestors(a)
-        name = p[1].partition("|")[2] if p[0] == "c" else ""
-        for found, _, depth in chain:
-            if found is None or found[0] != p[0]:
-                continue
-            if p[0] == "x" and _same_outside(found[1], p[1]):
-                return depth
-            # By full name: two modules can declare one type.
-            if p[0] == "c" and found[1].partition("|")[2] == name:
-                return depth
+        distance = _distance(chain, p)
+        if distance is not None:
+            return distance
         if unknown:
             return FREE
         if not unseen or p[0] == "a" or a[1] in FINAL:
@@ -424,7 +424,10 @@ class Java:
             score = self.passes(one, other, index)
             if score is not None and score != FREE and score < BOXING:
                 return other
-        a, b = BOX.get(a, a), BOX.get(b, b)
+        return self._shared(BOX.get(a, a), BOX.get(b, b), index)
+
+    def _shared(self, a: Type, b: Type, index: Index) -> Type:
+        """The nearest type above *a* that *b* is too."""
         for found, info, _ in index.ancestors(a).chain:
             if found is None or info is None:
                 return None
@@ -434,6 +437,20 @@ class Java:
             if score is not None and found != OBJECT:
                 return found
         return OBJECT
+
+
+def _distance(chain: Iterable[Any], p: Any) -> int | None:
+    """How far up *chain* the type *p* stands."""
+    name = p[1].partition("|")[2] if p[0] == "c" else ""
+    for found, _, depth in chain:
+        if found is None or found[0] != p[0]:
+            continue
+        if p[0] == "x" and _same_outside(found[1], p[1]):
+            return int(depth)
+        # By full name: two modules can declare one type.
+        if p[0] == "c" and found[1].partition("|")[2] == name:
+            return int(depth)
+    return None
 
 
 def _same_outside(a: str, b: str) -> bool:
