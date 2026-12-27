@@ -70,10 +70,8 @@ export function DocDriftDetailPanel({
       onOpenChange={onOpenChange}
       title={<FilePath path={finding.file_path} line={finding.line_number} mode="full" />}
       titleClassName="min-w-0 text-[var(--color-text-primary)]"
-      widthClassName="md:max-w-[620px]"
     >
-      {/* The floating Ask button covers the foot of a phone sheet, hence the padding. */}
-      <div className="flex flex-col gap-6 px-4 pt-5 pb-24 md:pb-5 text-[15px] leading-relaxed text-[var(--color-text-secondary)]">
+      <div className="flex flex-col gap-6 px-4 py-5 text-[15px] leading-relaxed text-[var(--color-text-secondary)]">
         <div className="flex flex-col gap-3">
           <p>
             <span className="text-[var(--color-text-primary)]">{l.line(finding.line_number)}</span>{" "}

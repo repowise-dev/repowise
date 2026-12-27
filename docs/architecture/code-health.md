@@ -509,6 +509,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- Tooling includes the code in a coding agent's folder (`.claude/`, `.agents/`, `.codex/`,
+  `.cursor/`, `.gemini/`, `.kiro/`, `.opencode/`, `.windsurf/`) at any depth: installed
+  skills, hooks and plugins. Test, example, build, vendored and generated files there keep
+  those labels, and prose is not affected. Source in `skills/` or `plugins/` outside such a folder stays production; a
+  repository that keeps its product only inside one reads as tooling.
 - A .NET project folder is a test project when a word after its first dot is a test
   suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
   `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
@@ -837,6 +842,13 @@ unchanged), other files are skipped, and KPIs are **not** recomputed (the dashbo
 derives them from merged rows). `update_cmd/` takes the set from
 `change_detector.get_changed_files()` and **upserts** (`upsert_health_metrics`,
 `upsert_health_findings`); full init deletes and inserts (`save_health_*`).
+
+`function_hotspot` judges by a bar over the whole repository, the 80th percentile of
+changes per function. `repositories.function_churn` keeps the counts of every file
+(`function_churn.py`, packed JSON). An update replaces the counts of the files it changed,
+drops those of deleted files, takes the percentile again and judges every file by it from
+the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
+until the next full index.
 
 ---
 

@@ -57,6 +57,10 @@ class UpdateRun:
     index_only: bool = False
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
+    # Git no longer has the synced commit: every file is read again (see lost_base.py).
+    index_lost: bool = False
+    # Git no longer has the commit the wiki was written at: the stored pages say what changed.
+    docs_base_lost: bool = False
     # What a stopped docs run left in the index that this run must re-read.
     index_ahead: IndexAhead | None = None
     defer_docs: bool = False
@@ -165,6 +169,7 @@ def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
         or run.extraction_changed
         or (run.renderer_changed and not defer_renderer)
         or run.wiki_rebuild
+        or run.docs_base_lost
         or run.history_stale
         or run.refresh_git
     )

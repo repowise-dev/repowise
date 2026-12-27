@@ -50,6 +50,7 @@ from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
     ROUTE_READS_FILENAME,
 )
+from repowise.core.workspace.kept_sites import SITE_READS_FILENAME
 from repowise.core.workspace.network_probe import PROBE_HITS_FILENAME
 
 __all__ = ["CARRIED_DIRS", "CARRIED_FILES", "CARRIED_GLOBS", "SEALED_FILES"]
@@ -75,6 +76,7 @@ SEALED_FILES: tuple[str, ...] = (
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,
+    SITE_READS_FILENAME,
 )
 
 #: Single files directly under ``.repowise/``. ``wiki.db`` is a live SQLite

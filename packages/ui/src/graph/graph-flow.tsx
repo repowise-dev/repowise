@@ -530,6 +530,10 @@ export function GraphFlow(props: GraphFlowProps) {
     for (const c of communities) m.set(c.community_id, c.label);
     return m;
   }, [communities]);
+  const communitySizes = useMemo(
+    () => (communities ? new Map(communities.map((c) => [c.community_id, c.member_count])) : undefined),
+    [communities],
+  );
 
   // Constellation legend data: label + member count per community, ranked by
   // size, sourced from the architecture payload (independent of /communities).
@@ -885,8 +889,8 @@ export function GraphFlow(props: GraphFlowProps) {
         title: `No ${kind} files in this repo`,
         description:
           kind === "dead"
-            ? "No open dead-code findings — nothing to overlay."
-            : "No files are flagged as hotspots — nothing to overlay.",
+            ? "No open dead-code findings, so nothing to overlay."
+            : "No files are flagged as hotspots, so nothing to overlay.",
       };
     }
     if (total != null && total > 0) {
@@ -1623,6 +1627,7 @@ export function GraphFlow(props: GraphFlowProps) {
             isConstellation || isEnteringCommunity ? constellationRingRadii : null
           }
           communityLabels={communityLabels}
+          communitySizes={communitySizes}
           activeCommunities={activeCommunities}
         />
       ) : !isLoading ? (

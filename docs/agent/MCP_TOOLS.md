@@ -237,7 +237,7 @@ get_symbol(symbol_id="repowise#a1b2c3d4e5f6", query="FAILED")
 
 ## `search_codebase`
 
-Hybrid search routed by query shape: identifiers hit the symbol index, paths resolve files, prose runs wiki-semantic search, and a grep pattern (`a|b|c` or a regex such as `enqueue\(`) serves the lines it matches. Use it for ranked hits, such as resolving an identifier to a `symbol_id`. For a question, use `get_answer`.
+Hybrid search routed by query shape: identifiers hit the symbol index, paths resolve files, prose runs wiki-semantic search, and a grep pattern (`a|b|c` or a regex such as `enqueue\(`) serves the lines it matches. A plain word (`routing`) with no symbol hits is answered from concept search, and `note` says so. A code-shaped miss (`foo_bar`) never falls back to pages. Use it for ranked hits, such as resolving an identifier to a `symbol_id`. For a question, use `get_answer`.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|

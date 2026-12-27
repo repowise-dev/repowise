@@ -508,7 +508,14 @@ def _rust_modules(parsed: Any) -> Counter[tuple]:
 
 
 def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -> str | None:
+    from repowise.core.ingestion.framework_facts.nuxt import NUXT_CONFIGS
     from repowise.core.ingestion.resolvers.typescript import detect_platform_files
+
+    def nuxt_folders(paths: frozenset[str]) -> set[str]:
+        # The two folders whose presence picks a Nuxt app's source folder.
+        apps = [p.rpartition("/")[0] for p in paths if p.rpartition("/")[2] in NUXT_CONFIGS]
+        folders = [f"{app}/{name}/".lstrip("/") for app in apps for name in ("app", "pages")]
+        return {f for f in folders if any(p.startswith(f) for p in paths)}
 
     def has_sfc(paths: frozenset[str]) -> bool:
         return any(p.endswith((".vue", ".svelte", ".astro")) for p in paths)
@@ -517,6 +524,8 @@ def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -
         return "a single-file component appeared or disappeared"
     if detect_platform_files(current) != detect_platform_files(previous):
         return "platform-specific files appeared or disappeared"
+    if nuxt_folders(current) != nuxt_folders(previous):
+        return "the source folder of a Nuxt app may have moved"
     return None
 
 

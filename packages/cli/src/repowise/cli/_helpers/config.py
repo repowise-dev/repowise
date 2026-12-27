@@ -235,6 +235,18 @@ def save_config(
         _persist_provider_key(repo_path, provider)
 
 
+def save_model_choice(repo_path: Path, provider: str, model: str) -> None:
+    """Record the model a run is about to write with, so ``init --resume`` keeps it.
+
+    :func:`save_config` records it too, but only once the run has finished.
+    """
+    from repowise.core.providers.llm.resolve import record_index_selection
+    from repowise.core.repo_config import save_repo_config
+
+    config = load_config_for_write(repo_path)
+    save_repo_config(repo_path, record_index_selection(config, repo_path, provider, model))
+
+
 def _trust_configured_base_url(repo_path: Path, config: dict[str, Any], provider: str) -> None:
     """Record ``<provider>.base_url`` as confirmed: this init run chose to use it.
 

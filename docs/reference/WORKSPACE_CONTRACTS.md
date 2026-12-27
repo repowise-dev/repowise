@@ -246,7 +246,7 @@ The other workspace results have routes too:
 |---|---|
 | Counts | Providers and consumers per repo, by contract type |
 | `unmatched_consumers` | One row per file, contract id and [reason](../scale/WORKSPACES.md#extraction-diagnostics). `sites` counts the places in the file that make the call |
-| `unmatched_counts` | The figure the CLI, the Contracts page and the estate report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
+| `unmatched_counts` | The figure the CLI, the Contracts page and the Workspace report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
 | `in_service_consumers` | Calls whose only provider is in the same service (`internal_only`). They are served, so they are counted apart |
 | `orphan_providers` | Endpoints no repo consumes |
 | `weak_link_count` | Links with a confidence of 0.4 or less |
@@ -295,6 +295,7 @@ The [breaking-change guard](../scale/WORKSPACES.md#breaking-change-guard) report
 
 - Fields are compared for proto, for typed signatures and for OpenAPI `3.0.x` to `3.2.x` within the boundary below.
 - Only repos read in both runs are compared. A repo whose index is missing or cannot be opened is left out with a warning in the log, not reported as removed.
+- The first update after an upgrade that reads contracts in a new way reports nothing for a repo still at the same commit with no uncommitted change. In a repo with changes it reports removed routes, methods and topics, and does not compare fields.
 - A widened request enum is compatible and stays quiet. A rename reads as a removal and an addition.
 - `GET /api/workspace/breaking-changes` takes `repo` and `severity`.
 

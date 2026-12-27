@@ -60,6 +60,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -89,6 +90,7 @@ from .java_queries import OTHER_JVM as _OTHER_JVM
 from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
 from .java_queries import SUFFIX as _JAVA_SUFFIX
 from .java_queries import read_java_sites
+from .kept_sites import SiteReads
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
@@ -2629,7 +2631,7 @@ def _read_python(
     sites.extend(django)
     if inputs is not None:
         _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
-    return sorted(set(sites), key=_site_order)
+    return _in_order(sites)
 
 
 def _record_inputs(
@@ -2708,6 +2710,22 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
     rel = s.relationship.key if s.relationship is not None else ""
     return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
+
+
+def _in_order(sites: Iterable[StatementSite]) -> list[StatementSite]:
+    """*sites*, each once, in one order whatever order they came in."""
+    out: list[StatementSite] = []
+    for _, tied in groupby(sorted(set(sites), key=_site_order), key=_site_order):
+        same = list(tied)
+        out.extend(sorted(same, key=_spelled) if len(same) > 1 else same)
+    return out
+
+
+def _spelled(s: StatementSite) -> str:
+    """The rest of *s*, for sites :func:`_site_order` does not tell apart."""
+    rest = (s.columns, s.filters, s.clauses, s.relationship)
+    said = [part.as_json() if part is not None else None for part in rest]
+    return json.dumps([s.name, s.verb, s.channel, s.schema, s.symbol_id, *said], sort_keys=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2825,6 +2843,7 @@ def read_sites(
     inputs: dict[str, list[str]] | None = None,
     graph: GraphCalls | None = None,
     origins: Mapping[str, str] | None = None,
+    reads: SiteReads | None = None,
 ) -> list[StatementSite]:
     """Code and schedule sites of *texts* (``rel path -> source``), no functions attached.
 
@@ -2832,7 +2851,8 @@ def read_sites(
     A file that cannot be read costs its own sites: it joins ``files``, so that its
     next change reads again, and ``unread`` under its reader. A reader that fails where
     no file explains it costs its own language, and joins ``given_up``. ``found_by``: the
-    readers that found a site.
+    readers that found a site. *reads*: what each file gave the last read, used again
+    where it stands; it keeps this one when nothing was left out.
     """
     unread: dict[str, UnreadFiles] = {}
     found_by: list[str] = []
@@ -2840,7 +2860,7 @@ def read_sites(
     sites: list[StatementSite] = []
     readers: dict[str, Callable[..., list[StatementSite]]] = {
         "python": partial(_read_python, graph=graph, origins=origins),
-        "prisma": read_prisma_sites,
+        "prisma": partial(read_prisma_sites, reads=reads),
         "typeorm": read_typeorm_sites,
         "go": read_go_sites,
         "java": read_java_sites,
@@ -2870,12 +2890,14 @@ def read_sites(
             len(left_out),
             ", ".join(left_out[:5]) + (", ..." if len(left_out) > 5 else ""),
         )
+    if reads is not None and (left_out or given_up):
+        reads.forget()
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *scheduled, *left_out})
         inputs["unread"] = {name: list(files) for name, files in unread.items() if list(files)}
         inputs["given_up"] = given_up
         inputs["found_by"] = found_by
-    return sorted(set(sites), key=_site_order)
+    return _in_order(sites)
 
 
 #: The files each reader's sites are in; the JavaScript readers share theirs.
@@ -2923,7 +2945,7 @@ def _with_stored(
         )
 
     inputs["found_by"] = sorted({*inputs["found_by"], *(lost.keys() - {"schedule"})})
-    return sorted([*sites, *(s for s in stored if kept(s))], key=_site_order)
+    return _in_order([*sites, *(s for s in stored if kept(s))])
 
 
 def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any]) -> bool:
@@ -3166,10 +3188,12 @@ async def read_statement_sites(
     inputs: dict[str, list[str]] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     run_origins: Mapping[str, str] | None = None,
+    reads: SiteReads | None = None,
 ) -> list[StatementSite]:
     """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
 
-    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*.
+    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*, *reads*
+    :func:`read_sites`'s.
     """
     import asyncio
 
@@ -3206,9 +3230,9 @@ async def read_statement_sites(
             )
         ).all()
     )
-    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
-    reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
-    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
+    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins, reads)
+    related = [s.relationship.reads or () for s in sites if s.relationship is not None]
+    files = sorted({s.file_path for s in sites} | {path for found in related for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -3290,7 +3314,10 @@ async def refresh_statement_sites(
                 return None
     inputs: dict[str, Any] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held, origins)
+        reads = SiteReads(repo_path / ".repowise")
+        sites = await read_statement_sites(
+            session, repo_id, repo_path, inputs, held, origins, reads
+        )
         if changed is not None and (inputs["unread"] or inputs["given_up"]):
             unread = {path for files in inputs["unread"].values() for path in files}
             few = None if inputs["given_up"] or len(unread) > 500 else sorted(unread)
@@ -3308,6 +3335,7 @@ async def refresh_statement_sites(
         async with session.begin_nested():
             await stamp_sites_fingerprint(session, repo_id, None)
         raise
+    reads.save()
     return len(sites)
 
 

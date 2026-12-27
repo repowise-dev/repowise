@@ -278,6 +278,16 @@ def _unmistakably_code(token: str) -> bool:
     return any(ch.islower() for ch in body) and any(ch.isupper() for ch in body[1:])
 
 
+def is_plain_word(query: str) -> bool:
+    """One word (``routing``, ``API``) that reads as a topic as much as a name.
+    ``foo_bar`` or ``getUser`` can only be a name."""
+    return (
+        _looks_like_exact_token(query)
+        and "_" not in query
+        and not _unmistakably_code(query.strip())
+    )
+
+
 _SENTENCE_END_RE = re.compile(r"(?<=[.?!])\s+|\n+")
 _ASKS_RE = re.compile(r"\b(?:what|how|where|when|why|who|which|does|do|is|are)\b", re.IGNORECASE)
 #: What brings a name in, before it: the name is not expected to exist yet.

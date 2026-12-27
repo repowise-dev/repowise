@@ -63,7 +63,7 @@ describe("PageStepBand", () => {
     expect(await screen.findByRole("region", { name: "Add a test coverage report" })).toBeTruthy();
     expect(screen.getByText("Add a coverage report to see what is tested, not guessed.")).toBeTruthy();
     expect(screen.queryByText(coverage.impact)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     const prompt = writeText.mock.calls[0]![0] as string;
     expect(prompt).toContain("repowise reports for acme: Add a test coverage report.");
     expect(prompt).toContain("`repowise coverage setup`");
@@ -142,7 +142,7 @@ describe("PageStepBand", () => {
       ],
     } as never);
     withSetup(<PageStepBand repoId="r1" view="repo.production" />, [postgres]);
-    fireEvent.click(await screen.findByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy prompt" }));
     const prompt = writeText.mock.calls[0]![0] as string;
     expect(prompt).toContain("repowise sources sync --source postgres");
     expect(prompt).toContain("I set REPOWISE_PLUGIN_POSTGRES_URL myself");

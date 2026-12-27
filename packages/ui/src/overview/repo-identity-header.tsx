@@ -42,6 +42,8 @@ export interface RepoIdentityHeaderProps {
   /** Git remote, used only to resolve a GitHub avatar. */
   remoteUrl?: string | null;
   meta?: RepoIdentityMeta[];
+  /** False for a header that is not one repository's, such as a workspace's. */
+  avatar?: boolean;
   /** Primary action plus an overflow trigger. One everyday action, not three
    *  equal buttons: sync is navigation, re-index is maintenance. */
   actions?: React.ReactNode;
@@ -64,16 +66,17 @@ export function RepoIdentityHeader({
   description,
   remoteUrl,
   meta = [],
+  avatar = true,
   actions,
   notice,
 }: RepoIdentityHeaderProps) {
   return (
     <header className="flex flex-col gap-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:gap-4">
-        <RepoAvatar name={name} remoteUrl={remoteUrl} size={40} className="hidden sm:inline-flex" />
+        {avatar && <RepoAvatar name={name} remoteUrl={remoteUrl} size={40} className="hidden sm:inline-flex" />}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3">
-            <RepoAvatar name={name} remoteUrl={remoteUrl} size={32} className="sm:hidden" />
+            {avatar && <RepoAvatar name={name} remoteUrl={remoteUrl} size={32} className="sm:hidden" />}
             <h1 className="min-w-0 text-xl font-semibold tracking-tight text-[var(--color-text-primary)] sm:text-2xl">
               {owner && (
                 <span className="font-normal text-[var(--color-text-tertiary)]">{owner} / </span>

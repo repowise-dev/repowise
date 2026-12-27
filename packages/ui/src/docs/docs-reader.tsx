@@ -24,6 +24,7 @@ import {
   getBacklinks,
   getRelatedPages,
   getWikiLinks,
+  linksByTitle,
   type RelatedReason,
 } from "../wiki/wiki-links-types";
 import { Breadcrumb } from "../shared/breadcrumb";
@@ -477,6 +478,8 @@ function DocsReaderBody({
     () => getWikiLinks(page.metadata).filter((link) => !removed.has(link.target_page_id)),
     [page.metadata, removed],
   );
+  // What the page stores wins over a title found here.
+  const proseLinks = useMemo(() => [...wikiLinks, ...linksByTitle(page, pages)], [wikiLinks, page, pages]);
 
   // A page with no model behind it. Structural pages are templates by design
   // and always will be; a model-written page that is still a template has
@@ -624,7 +627,7 @@ function DocsReaderBody({
     <article data-chat-selection="" className="max-w-none">
       <WikiMarkdown
         content={markdown}
-        wikiLinks={wikiLinks}
+        wikiLinks={proseLinks}
         buildHref={(pid) => buildPageHref(pid)}
         LinkComponent={WikiInlineLink}
         pages={pages}

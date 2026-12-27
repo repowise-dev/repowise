@@ -519,7 +519,7 @@ def test_unavailable_extractor_pool_does_not_run_plugin_in_parent(
     calls = tmp_path / "calls.txt"
     _register_spawn_extractor(monkeypatch, calls)
 
-    def unavailable(_workers):
+    def unavailable(*_args):
         raise RuntimeError("spawn unavailable")
 
     monkeypatch.setattr(parse_pool, "_new_pool", unavailable)

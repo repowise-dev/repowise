@@ -22,7 +22,6 @@ from repowise.cli.editor_setup import (
 )
 from repowise.cli.helpers import (
     console,
-    get_head_commit,
     load_config,
     load_state,
     run_async,
@@ -52,6 +51,7 @@ from .persistence import (
     keep_prior_documentation,
     persist_result,
     save_full_state_and_config,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_completion
@@ -170,7 +170,9 @@ def register_clients(run: InitRun) -> None:
         no_editor_setup=no_editor_setup,
     ):
         run.mcp_repointed = _mcp_entry_moves(run.repo_path)
-        register_editor_clients(console, run.repo_path, no_editor_setup=no_editor_setup)
+        run.files_written += register_editor_clients(
+            console, run.repo_path, no_editor_setup=no_editor_setup
+        )
 
     # Before the config fingerprint: left unwritten, the first update writes it,
     # sees a fingerprint change and re-scores every file.
@@ -195,7 +197,7 @@ def _docs_mode(run: InitRun) -> str:
     """``llm``, ``deterministic`` (templates) or ``none`` (fast mode)."""
     if run.opts.run_mode == "fast":
         return "none"
-    if not run.effective_index_only and run.provider is not None:
+    if run.keep_written_docs or (not run.effective_index_only and run.provider is not None):
         return "llm"
     return "deterministic"
 
@@ -284,7 +286,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     repo_path = run.repo_path
     result = run.result
     run_mode = run.opts.run_mode
-    head = get_head_commit(repo_path)
+    head = run.indexed_commit
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
     from repowise.core.pipeline.incremental.prune import clear_prune_refusal
@@ -309,7 +311,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     mining_state.record_extraction_report(
         base_state, getattr(result, "decision_report", None), head
     )
-    keep_prior_documentation(base_state, prior_state, run_mode)
+    keep_prior_documentation(base_state, prior_state, run_mode, kept=run.keep_written_docs)
     base_state["include_submodules"] = run.opts.include_submodules
     from repowise.core.pipeline.incremental.feature import stamp_graph_update
 
@@ -345,8 +347,12 @@ def _save_index_only_state(run: InitRun, base_state: dict[str, Any]) -> None:
         else None,
     )
     # After the config writes, so the first update doesn't false-positive.
+    prior_state = load_state(repo_path)
     stamp_fresh_index(base_state, repo_path, run.result)
-    save_state(repo_path, base_state, full_index=True)
+    if run.keep_written_docs:
+        save_kept_documentation_state(repo_path, base_state, prior_state)
+    else:
+        save_state(repo_path, base_state, full_index=True)
 
 
 def write_run_state(run: InitRun) -> None:
@@ -361,6 +367,7 @@ def write_run_state(run: InitRun) -> None:
     if not run.effective_index_only and run.provider:
         opts = run.opts
         save_full_state_and_config(
+            indexed_commit=run.indexed_commit,
             repo_path=run.repo_path,
             result=run.result,
             provider=run.provider,
@@ -380,7 +387,8 @@ def write_run_state(run: InitRun) -> None:
 
     if run.content_snapshot is None:
         drop_baseline(run.repo_path)
-    else:
+    elif not run.keep_written_docs:
+        # Kept pages describe the older files, so an update still diffs against those.
         save_baseline(run.repo_path, run.content_snapshot)
 
 
@@ -408,10 +416,9 @@ def _record_init_outcome(run: InitRun) -> None:
             top_language = max(lang_dist.items(), key=lambda kv: kv[1])[0]
 
         pages = getattr(result, "generated_pages", None) or []
-        if not run.effective_index_only and run.provider is not None:
-            docs_mode = "llm"
-        else:
-            docs_mode = "deterministic" if pages else "none"
+        docs_mode = _docs_mode(run)
+        if docs_mode == "deterministic" and not pages:
+            docs_mode = "none"
         buckets = {
             "file_count": getattr(result, "file_count", 0) or 0,
             "symbol_count": getattr(result, "symbol_count", 0) or 0,
@@ -567,7 +574,11 @@ def _record_setup_answer(repo_path: Path) -> None:
 
 
 def complete_setup(run: InitRun) -> None:
-    """State, read views and editor files, hook offers, then the completion panel."""
+    """State, read views, editor files and the sync hook, then the completion panel.
+
+    The rewrite hook comes after the panel, so its question never stands
+    between a finished run and its result.
+    """
     opts = run.opts
     repo_path = run.repo_path
     # The prompts below cannot run under a live display, so it closes first.
@@ -580,7 +591,8 @@ def complete_setup(run: InitRun) -> None:
     _record_init_outcome(run)
     _record_setup_answer(repo_path)
 
-    offer_hook_install(
+    run.files_written += files_written
+    run.files_written += offer_hook_install(
         console,
         [repo_path],
         flag=opts.hook,
@@ -588,20 +600,9 @@ def complete_setup(run: InitRun) -> None:
         no_editor_setup=not opts.editor_setup,
     )
 
-    offer_distill_rewrite_hook(
-        console,
-        [repo_path],
-        opts.distill_hook,
-        yes=opts.yes,
-        no_editor_setup=not opts.editor_setup,
-    )
-    warn_unresolved_hooks(console, [repo_path], no_editor_setup=not opts.editor_setup)
-
-    # Last, so the panel reflects what setup did. `interactive` mirrors the
-    # offers' gate: when they were skipped the panel names their hooks.
+    # After registration and the sync hook, so the panel reflects what setup did.
     from repowise.cli.editor_setup import detect_editor_setup_outcome
 
-    run.files_written = files_written
     run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
         repo_path,
         interactive=(sys.stdin.isatty() and not opts.yes),
@@ -615,6 +616,7 @@ def complete_setup(run: InitRun) -> None:
         result=run.result,
         start=run.start,
         effective_index_only=run.effective_index_only,
+        kept_docs=run.keep_written_docs,
         run_mode=opts.run_mode,
         provider=run.provider,
         setup=setup_outcome,
@@ -631,6 +633,15 @@ def complete_setup(run: InitRun) -> None:
     from repowise.cli.providers.vector_store import warn_truncated_embed_pages
 
     warn_truncated_embed_pages()
+
+    run.files_written += offer_distill_rewrite_hook(
+        console,
+        [repo_path],
+        opts.distill_hook,
+        yes=opts.yes,
+        no_editor_setup=not opts.editor_setup,
+    )
+    warn_unresolved_hooks(console, [repo_path], no_editor_setup=not opts.editor_setup)
 
 
 def _gaps(run: InitRun) -> list[str]:

@@ -57,10 +57,16 @@ from repowise.cli.helpers import (
     resolve_reasoning,
     run_async,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import is_free_embedder
 from repowise.core.decision_lanes import plan_decision_lanes
-from repowise.core.index_scope import FAST_TO_FULL_COMMAND, file_page_scope
+from repowise.core.index_scope import (
+    FAST_TO_FULL_COMMAND,
+    file_page_scope,
+    withdraw_model_claim,
+)
 from repowise.core.settings.model import flag
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 
@@ -504,9 +510,8 @@ async def _open_repository(repo_path: Path) -> tuple[Any, Any, Any]:
     await init_db(engine)
     sf = create_session_factory(engine)
     async with get_session(sf) as session:
-        repo = await upsert_repository(
-            session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-        )
+        # Not a sync: the graph is reused, so the row keeps its indexed commit.
+        repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
         repo_id = repo.id
     return engine, sf, repo_id
 
@@ -774,6 +779,7 @@ def upgrade_to_full(
     pages. With no model configured the documentation is built from code: no
     model calls and no spend.
     """
+    from repowise.cli.commands.update_cmd.persistence import no_model_page
     from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.cli.ui import load_dotenv
     from repowise.core.generation import GenerationConfig
@@ -790,7 +796,7 @@ def upgrade_to_full(
     head = get_head_commit(repo_path)
     start = time.monotonic()
 
-    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state)
+    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state, yes=yes)
     keyless = provider is None
 
     config = GenerationConfig.from_repo_config(
@@ -810,6 +816,10 @@ def upgrade_to_full(
     follow_renames = flag(cfg.get("follow_renames"), False)
 
     _announce_upgrade(repo_path, provider)
+    if provider is not None:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, config.reasoning, repo_path)
     embedder_name = (
         _keyless_embedder_name(cfg, repo_path=repo_path)
         if keyless
@@ -834,6 +844,8 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        # An update may have finished while the provider was checked: keep its record.
+        state = load_state(repo_path)
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:
@@ -879,13 +891,16 @@ def upgrade_to_full(
         _finish_upgrade_state(
             state,
             cfg,
-            head=head,
             config=config,
             commit_limit=commit_limit,
             total_pages=total_pages,
             outcome=outcome,
             provider_block=provider_block,
         )
+        # Without a failed page, a repo with no model page is one that has none to write.
+        nothing_written = bool(outcome.get("stub_fallbacks")) and run_async(no_model_page(repo_path))
+        if nothing_written:
+            withdraw_model_claim(state, cfg)
         if embedder_name and embedder_name != cfg.get("embedder"):
             from repowise.cli.helpers import save_config_partial
 
@@ -893,25 +908,63 @@ def upgrade_to_full(
             # passing `embedder` alone does not.
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
-        _stamp_upgrade_inputs(repo_path, state, head=head)
+        _stamp_upgrade_inputs(repo_path, state)
         # The graph is rehydrated, not re-read: an extractor change stays owed.
         save_state(repo_path, state, full_index=True, read_every_file=False)
 
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
+        if nothing_written:
+            raise reasoned_error(
+                "The model wrote no page: every one it was asked for failed.",
+                reason="all_pages_failed",
+            )
     finally:
         release_update_lock(repo_path)
 
 
+def unused_model_note(
+    provider_name: str | None, model: str | None, repo_path: Path, *, yes: bool
+) -> str | None:
+    """What to say when a run that cannot ask finds a key nobody chose, else ``None``."""
+    from repowise.cli.cost_gate import _is_noninteractive_stream
+
+    if not (yes or _is_noninteractive_stream()):
+        return None
+    found = unchosen_provider(repo_path, provider_name, model)
+    return None if found is None else unused_key_note(found, repo_path, FAST_TO_FULL_COMMAND)
+
+
+def written_by_a_model_error(note: str) -> click.ClickException:
+    """The refusal to touch a model's documentation without a chosen model."""
+    return reasoned_error(
+        f"This repo's documentation was written by a model. {note}",
+        reason="no_provider_configured",
+    )
+
+
 def _resolve_upgrade_provider(
-    provider_name: str | None, model: str | None, repo_path: Path, state: dict[str, Any]
+    provider_name: str | None,
+    model: str | None,
+    repo_path: Path,
+    state: dict[str, Any],
+    *,
+    yes: bool = False,
 ) -> Any | None:
     """The model to write with, or None to build the documentation from code.
 
     None only when nothing names a model and none is configured anywhere. A repo
     whose documentation a model wrote keeps the error instead: building from
-    code would replace that writing.
+    code would replace that writing. A run that cannot ask leaves a key it only
+    found alone, as ``init`` does.
     """
     from repowise.core.docs_mode import resolve_docs_mode
+
+    note = unused_model_note(provider_name, model, repo_path, yes=yes)
+    if note is not None:
+        if resolve_docs_mode(state) == "llm":
+            raise written_by_a_model_error(note)
+        console.print(note, soft_wrap=True)
+        return None
 
     try:
         return resolve_provider(provider_name, model, repo_path=repo_path)
@@ -997,12 +1050,13 @@ def _keyless_embedder_name(cfg: dict[str, Any], repo_path: Path | None = None) -
 def _report_upgrade(
     elapsed: float, generated_pages: list[Any], outcome: dict[str, Any], *, keyless: bool = False
 ) -> None:
+    failed = outcome.get("stub_fallbacks", 0)
     how = "built from code" if keyless else "written"
     console.print(
         f"[bold green]Upgrade complete[/bold green] in {elapsed:.1f} s: "
-        f"{len(generated_pages)} documentation pages {how}, full git history."
+        f"{len(generated_pages) - failed} documentation pages {how}, full git history."
     )
-    _report_placeholders(outcome.get("stub_fallbacks", 0), outcome.get("stub_reasons", []))
+    _report_placeholders(failed, outcome.get("stub_reasons", []))
     if outcome["search"]["semantic"] != "available":
         console.print(
             "[yellow]Semantic search is off.[/yellow] Run "

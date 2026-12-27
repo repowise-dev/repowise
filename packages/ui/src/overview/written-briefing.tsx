@@ -9,8 +9,8 @@
 
 import * as React from "react";
 import { cn } from "../lib/cn";
+import { AdaptivePanel } from "../shared/adaptive-panel";
 import { Markdown, type MarkdownLinkRenderer } from "../shared/markdown";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../ui/sheet";
 import {
   briefingSections,
   citedId,
@@ -178,58 +178,56 @@ function BriefingSheet({
     return () => cancelAnimationFrame(frame);
   }, [isOpen, open]);
   return (
-    <Sheet open={isOpen} onOpenChange={(next) => !next && onOpen(null)}>
-      <SheetContent
-        side="right"
-        closeLabel={text("closeBriefing")}
-        aria-describedby={undefined}
-        className="w-full max-w-full sm:w-[40rem]"
-        onCloseAutoFocus={(e) => {
-          const target = returnFocus();
-          if (target?.isConnected) {
-            e.preventDefault();
-            target.focus();
-          }
-        }}
-      >
-        <SheetHeader className="gap-2 border-b border-[var(--color-border-default)] px-6 pb-3 pr-14 pt-5">
-          <SheetTitle className="text-lg">{title}</SheetTitle>
-          <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{summary}</p>
-          <nav aria-label={text("sectionsNav")} className="flex flex-wrap gap-x-4 gap-y-1">
-            {sections.map((s) => (
-              <button
-                key={s.slug}
-                type="button"
-                onClick={() => onOpen(s.slug)}
-                aria-current={open === s.slug ? "location" : undefined}
-                className={cn(
-                  "text-xs hover:text-[var(--color-text-primary)]",
-                  FOCUS,
-                  open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]",
-                )}
-              >
+    <AdaptivePanel
+      open={isOpen}
+      onOpenChange={(next) => !next && onOpen(null)}
+      title={title}
+      titleClassName="mt-0.5 text-[18px] font-semibold leading-snug text-[var(--color-text-primary)]"
+      closeLabel={text("closeBriefing")}
+      onCloseAutoFocus={(e) => {
+        const target = returnFocus();
+        if (target?.isConnected) {
+          e.preventDefault();
+          target.focus();
+        }
+      }}
+    >
+      <div className="flex flex-col gap-2 border-b border-[var(--color-border-default)] px-4 py-3">
+        <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{summary}</p>
+        <nav aria-label={text("sectionsNav")} className="flex flex-wrap gap-x-4 gap-y-1">
+          {sections.map((s) => (
+            <button
+              key={s.slug}
+              type="button"
+              onClick={() => onOpen(s.slug)}
+              aria-current={open === s.slug ? "location" : undefined}
+              className={cn(
+                "text-xs hover:text-[var(--color-text-primary)]",
+                FOCUS,
+                open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]",
+              )}
+            >
+              {s.title ?? text("shortVersion")}
+            </button>
+          ))}
+        </nav>
+      </div>
+      <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-16 pt-5">
+        <div className="flex max-w-[70ch] flex-col gap-8">
+          {sections.map((s) => (
+            <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
+              <h3 tabIndex={-1} className="m-0 text-lg font-semibold text-[var(--color-text-primary)] focus:outline-none">
                 {s.title ?? text("shortVersion")}
-              </button>
-            ))}
-          </nav>
-        </SheetHeader>
-        <div ref={body} className="flex-1 overflow-y-auto overscroll-contain px-6 pb-16 pt-5">
-          <div className="flex max-w-[70ch] flex-col gap-8">
-            {sections.map((s) => (
-              <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
-                <h3 tabIndex={-1} className="m-0 text-lg font-semibold text-[var(--color-text-primary)] focus:outline-none">
-                  {s.title ?? text("shortVersion")}
-                </h3>
-                <SheetSection section={s} />
-              </section>
-            ))}
-            <p className="m-0 border-t border-[var(--color-border-default)] pt-4 text-[11px] text-[var(--color-text-tertiary)]">
-              {text("writtenByModel")}
-            </p>
-          </div>
+              </h3>
+              <SheetSection section={s} />
+            </section>
+          ))}
+          <p className="m-0 border-t border-[var(--color-border-default)] pt-4 text-[11px] text-[var(--color-text-tertiary)]">
+            {text("writtenByModel")}
+          </p>
         </div>
-      </SheetContent>
-    </Sheet>
+      </div>
+    </AdaptivePanel>
   );
 }
 

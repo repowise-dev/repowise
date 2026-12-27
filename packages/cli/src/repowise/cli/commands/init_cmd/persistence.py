@@ -677,24 +677,30 @@ _DOCS_SCOPE_KEYS = ("content_provenance", "file_pages", "provider", "search")
 
 
 def keep_prior_documentation(
-    state: dict[str, Any], prior_state: dict[str, Any], run_mode: str
+    state: dict[str, Any], prior_state: dict[str, Any], run_mode: str, *, kept: bool = False
 ) -> None:
-    """Restore the documentation stamps a fast run would otherwise clear from *state*.
+    """Restore the documentation stamps a run that wrote no pages would clear from *state*.
 
     Fast mode writes and removes no pages, so over an index that has them the
     pages stay and so must what state says about them. The git tier stays
-    this run's: fast re-indexed git at the essential tier.
+    this run's: fast re-indexed git at the essential tier. *kept* is a run,
+    fast or not, that left model-written pages alone.
     """
     from repowise.core.docs_mode import resolve_docs_mode
 
     prior_mode = resolve_docs_mode(prior_state)
-    if run_mode != "fast" or prior_mode == "none":
+    if not (kept or run_mode == "fast") or prior_mode == "none":
         return
     state.update(docs_mode_state_fields(prior_mode))
     state["total_pages"] = prior_state.get("total_pages", 0)
     for key in ("provider", "model"):
         if prior_state.get(key):
             state[key] = prior_state[key]
+    if kept:
+        # The pages still describe the older commit, so an update starts there.
+        state["last_docs_commit"] = prior_state.get("last_docs_commit") or prior_state.get(
+            "last_sync_commit"
+        )
     _restore_docs_scope(state["index_scope"], prior_state, prior_mode)
 
 
@@ -813,6 +819,7 @@ def _stamp_full_init_scope(
 
 def save_full_state_and_config(
     *,
+    indexed_commit: str | None,
     repo_path: Path,
     result: Any,
     provider: Any,
@@ -855,11 +862,10 @@ def save_full_state_and_config(
         await _engine.dispose()
         return count
 
-    head = get_head_commit(repo_path)
     state = load_state(repo_path)
     clear_prune_refusal(state, repo_path)
     clear_index_ahead(state)
-    state["last_sync_commit"] = head
+    state["last_sync_commit"] = indexed_commit
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
@@ -872,7 +878,9 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), indexed_commit
+    )
     _stamp_full_init_scope(
         state,
         result,
@@ -937,6 +945,34 @@ def save_full_state_and_config(
     # Re-save state with the fingerprint now that config.yaml is written.
     stamp_fresh_index(state, repo_path, result)
     save_state(repo_path, state, full_index=True)
+
+
+def save_kept_documentation_state(
+    repo_path: Path, state: dict[str, Any], prior_state: dict[str, Any]
+) -> None:
+    """Save a finished init's *state* when it left the model-written pages alone.
+
+    The index is new and the pages are not, so what they still owe stays owed, as
+    after an index-only update: the files an unfinished update names, a generation
+    setting, a renderer change and a wiki rebuild.
+    """
+    from repowise.cli.commands.update_cmd.config_changes import retain_stale_buckets
+    from repowise.core.pipeline.index_ahead import carry_index_ahead
+    from repowise.core.upgrade import STORE_FORMAT_VERSION_KEY, WIKI_REBUILT_VERSION_KEY
+
+    carry_index_ahead(state, prior_state)
+    before = prior_state.get("config_dependency_fingerprints")
+    if isinstance(before, dict):
+        state["config_dependency_fingerprints"] = retain_stale_buckets(
+            before, state["config_dependency_fingerprints"], ("generation",)
+        )
+    # The store version too: a full index would mark a wiki rebuild it owes as done.
+    for key in ("renderer_fingerprint", STORE_FORMAT_VERSION_KEY, WIKI_REBUILT_VERSION_KEY):
+        if key in prior_state:
+            state[key] = prior_state[key]
+        else:
+            state.pop(key, None)
+    save_state(repo_path, state, read_every_file=True)
 
 
 def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> None:

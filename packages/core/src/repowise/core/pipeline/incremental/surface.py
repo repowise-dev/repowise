@@ -37,6 +37,7 @@ from repowise.core.ingestion.type_engine.facts import Header, unpack_header, vis
 from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
+from .config_inputs import DATA_LANGUAGES
 from .moved_types import MovedTypes, moved_types
 
 # Body-only patching is enabled only for languages covered by the resolver
@@ -51,8 +52,9 @@ from .moved_types import MovedTypes, moved_types
 # imports resolve against the path set, and the only steps that read its text
 # (LWC and Salesforce flow framework edges) draw edges out of the page itself,
 # which the patch clears and re-derives. Template dialects (``{% extends %}``)
-# are not parsed, so no file resolves through one.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html"})
+# are not parsed, so no file resolves through one. SQL gives other files its
+# declared names, and to dbt models its path, both through the shared resolvers.
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -68,8 +70,10 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # patch. Each is covered by the patch-parity fixtures; expand together. C/C++
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
-# (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go", "rust"})
+# (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
+SURFACE_PATCH_LANGUAGES = frozenset(
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql"}
+)
 
 
 @dataclass(frozen=True)
@@ -110,6 +114,8 @@ class PatchPlan:
     or re-filed (``counted_names``, the types among them ``counted_types``).
     ``moved_types`` are the types a base or a type reference of an unedited file finds
     differently (:mod:`.moved_types`).
+    ``unindexed_moved`` says a file outside the index was added or removed: an
+    import of any language may resolve differently.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -119,6 +125,7 @@ class PatchPlan:
     reason: str | None = None
     removed: tuple[str, ...] = ()
     refresh: bool = False
+    unindexed_moved: bool = False
     names: frozenset[str] = frozenset()
     stems: frozenset[str] = frozenset()
     importers_of: tuple[str, ...] = ()
@@ -365,6 +372,14 @@ def _surface_patchable(parsed: Any) -> bool:
     )
 
 
+def _gives_its_path(parsed: Any) -> bool:
+    """Whether other files can only resolve to *parsed*, a data file, and read nothing in it.
+
+    One a step reads by name never gets here (:mod:`.config_inputs`).
+    """
+    return parsed.file_info.language in DATA_LANGUAGES and parse_is_empty(parsed)
+
+
 def _removal_plan(
     path: str, parse_cache: Any, traversed_paths: Collection[str]
 ) -> tuple[Any | None, str | None]:
@@ -372,7 +387,9 @@ def _removal_plan(
     if path in traversed_paths:
         return None, f"{path}: could not be parsed"
     before = parse_cache.previous_entry(path, exclude_hash="")
-    if before is None or not (is_inert(before) or _surface_patchable(before)):
+    if before is None or not (
+        is_inert(before) or _surface_patchable(before) or _gives_its_path(before)
+    ):
         return None, f"{path}: file removed"
     return before, None
 
@@ -450,7 +467,7 @@ def _classify_changes(
                 edits.surface[path] = (before, parsed)
         elif is_inert(parsed):
             edits.inert_added.append(path)
-        elif _surface_patchable(parsed):
+        elif _surface_patchable(parsed) or _gives_its_path(parsed):
             edits.surface[path] = (None, parsed)
         else:
             return f"{path}: file added"

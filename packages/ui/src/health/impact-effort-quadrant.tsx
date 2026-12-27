@@ -214,7 +214,7 @@ export function ImpactEffortQuadrant({
       <div className="space-y-1">
         <h3
           id="impact-effort-title"
-          className="text-sm font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]"
+          className="text-base font-semibold tracking-tight text-[var(--color-text-primary)]"
         >
           Impact and effort
         </h3>

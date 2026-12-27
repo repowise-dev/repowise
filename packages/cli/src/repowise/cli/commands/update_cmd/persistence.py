@@ -608,11 +608,34 @@ def _backfill_legacy_scope(
     return updates
 
 
+async def no_model_page(repo_path: Any) -> bool:
+    """Whether no model wrote any page; False when the store cannot say."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli._helpers.db import repo_index_session
+    from repowise.core.generation.scope import has_model_written_page
+
+    try:
+        async with repo_index_session(repo_path) as opened:
+            return opened is not None and not await has_model_written_page(*opened)
+    except SQLAlchemyError as exc:
+        log.debug("model_page_check_failed", error=str(exc))
+        return False
+
+
 def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> None:
     """Stamp the index scope, counting this run's failed steps as unavailable."""
-    from repowise.core.index_scope import resolve_index_scope, stamp_index_scope
+    from repowise.core.index_scope import (
+        resolve_index_scope,
+        stamp_index_scope,
+        withdraw_model_claim,
+    )
 
     config = load_config(repo_path)
+    # ``generate`` alone records "mixed", and once did so after every page failed.
+    provenance = resolve_index_scope(new_state, config)["content_provenance"]
+    if provenance == "mixed" and run_async(no_model_page(repo_path)):
+        withdraw_model_claim(new_state, config)
     scope = resolve_index_scope(new_state, config)
     coverage = new_state.get("git_history_coverage")
     updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
@@ -894,8 +917,8 @@ def _persist_index_only_update(
     )
     if require_config_rebuild_success and len(degraded) > degraded_before_persist:
         raise RuntimeError(
-            "Configuration rebuild did not update every dependent store; "
-            "the previous fingerprint was retained so the next update retries."
+            "The rebuild did not update every dependent store; "
+            "the previous state was retained so the next update retries."
         )
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import config_dependency_fingerprints

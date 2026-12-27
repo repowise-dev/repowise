@@ -1,6 +1,8 @@
 "use client";
 
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { SlashBreaks } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import type { CommitHealthFinding } from "@repowise-dev/types/git";
@@ -35,7 +37,7 @@ function basisNote(f: CommitHealthFinding, noun: string): string | null {
 
 function where(f: CommitHealthFinding): string {
   const at = f.line_start ? `:${f.line_start}` : "";
-  return f.symbol ? `${f.symbol} — ${f.path}${at}` : `${f.path}${at}`;
+  return f.symbol ? `${f.symbol} · ${f.path}${at}` : `${f.path}${at}`;
 }
 
 function columns(noun: string): ResponsiveColumn<CommitHealthFinding>[] {
@@ -63,7 +65,7 @@ function columns(noun: string): ResponsiveColumn<CommitHealthFinding>[] {
         const note = basisNote(f, noun);
         return (
           <span>
-            {f.reason}
+            {withInlineCode(f.reason)}
             {note && <span className="text-[var(--color-text-tertiary)]"> ({note})</span>}
           </span>
         );
@@ -72,9 +74,9 @@ function columns(noun: string): ResponsiveColumn<CommitHealthFinding>[] {
     {
       key: "where",
       header: "Where",
-      cellClassName: "font-mono text-[11px] [overflow-wrap:anywhere]",
+      cellClassName: "font-mono text-[11px] [overflow-wrap:break-word]",
       headerClassName: "w-64",
-      render: where,
+      render: (f) => <SlashBreaks text={where(f)} />,
     },
   ];
 }
@@ -97,7 +99,6 @@ export function CommitHealthTable({ findings, noun = "commit", className }: Comm
       rowKey={(f) => `${f.path}:${f.line_start ?? 0}:${f.biomarker_type}:${f.symbol ?? ""}`}
       caption={`Code-health findings this ${noun} introduced or made worse`}
       stacked="sm"
-      bare
     />
   );
 }

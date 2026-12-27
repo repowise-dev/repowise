@@ -1,32 +1,21 @@
 "use client";
 
 /**
- * The opportunity inspector, as a right-hand drawer.
+ * The opportunity inspector: a file's whole refactoring, its steps in
+ * dependency-safe order, and the evidence they rest on. One step alone opens
+ * in `refactoring-drawer.tsx`.
  *
- * The single-plan drawer next door still exists and is still the right surface
- * for one step, which is what a deep link from the performance queue and the
- * VS Code webview both carry. This one is the composed unit: a file's whole
- * refactoring, its steps in dependency-safe order, and the evidence they rest
- * on.
- *
- * Three things it says that a list of plans could not:
- *
- * - **Order matters, and one kind of step invalidates the next.** A step
- *   carrying `relocated_by` names an earlier step that moves its symbol to
- *   another file, so its own file and span describe where the symbol *was*.
- *   That is stated once at the top of the list and again on each affected step,
- *   because a reader who scrolls straight to step four would otherwise follow a
- *   line number into the wrong file.
- * - **Mechanical is not a synonym for safe-to-automate-later.** Each step says
- *   which it is and why, and names what the layer could not establish rather
- *   than leaving an unknown looking like a cleared check.
- * - **Evidence is not instruction.** Demoted clone groups and triggering
- *   findings sit under their own heading, worded as observations.
+ * - A step carrying `relocated_by` names an earlier step that moves its symbol,
+ *   so its own lines say where the symbol was. The list says so once and the
+ *   step says so again, for a reader who scrolls straight to it.
+ * - Each step says whether it is mechanical and what could not be established,
+ *   so an unknown never reads as a cleared check.
+ * - Evidence sits under its own heading, worded as observation, not work.
  */
 
 import * as React from "react";
-import { Layers, Terminal } from "lucide-react";
 import { AiPromptButton } from "../health/ai-prompt-button";
+import { AGENT_PROMPT_LABEL } from "../health/ai-prompt-action";
 
 import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
@@ -52,6 +41,7 @@ import {
   addressesPrimaryLabel,
   humanizeBiomarker,
   isRelocated,
+  stepSummary,
 } from "./opportunity";
 import type {
   GeneratedCode,
@@ -117,11 +107,7 @@ export function OpportunityDrawer({
   const resolved = detail?.found ? detail : null;
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        closeLabel="Close refactoring plan"
-        className="w-full max-w-[680px] sm:w-[92vw]"
-      >
+      <SheetContent side="right" closeLabel="Close refactoring plan">
         {resolved ? (
           <DrawerBody
             detail={resolved}
@@ -252,7 +238,7 @@ function DrawerBody({
   const facts: string[] = [
     `${EFFORT_LABEL[detail.effort_bucket]} effort`,
     `${CONFIDENCE_LABEL[detail.confidence]} confidence`,
-    `${detail.step_count} step${detail.step_count === 1 ? "" : "s"}, ${detail.mechanical_steps} mechanical`,
+    stepSummary(detail),
   ];
   if (detail.affected_files_total > 1) {
     facts.push(`${formatNumber(detail.affected_files_total)} files affected`);
@@ -286,7 +272,7 @@ function DrawerBody({
           <span key={f}>{f}</span>
         ))}
         {detail.recoverable_health > 0 ? (
-          <span className="font-medium tabular-nums text-[var(--color-success)]">
+          <span className="font-medium tabular-nums text-[var(--color-text-primary)]">
             +{detail.recoverable_health.toFixed(1)} health
           </span>
         ) : (
@@ -340,7 +326,7 @@ function DrawerBody({
               })}
             </div>
             <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">
-              Applies to all {detail.step_count} step{detail.step_count === 1 ? "" : "s"}.{" "}
+              {detail.step_count > 1 ? `Applies to all ${detail.step_count} steps. ` : ""}
               {status === "false_positive"
                 ? "A false positive is suppressed on every later analysis."
                 : "Currently " + STATUS_LABEL[status].toLowerCase() + "."}
@@ -361,7 +347,7 @@ function DrawerBody({
             The steps, in order
           </h4>
           {anyRelocated ? (
-            <p className="mb-3 rounded-md border border-[var(--color-caution)]/40 bg-[var(--color-caution)]/10 px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+            <p className="mb-3 text-xs text-[var(--color-text-secondary)]">
               {detail.ordering_note ?? ORDERING_NOTE}
             </p>
           ) : null}
@@ -371,12 +357,13 @@ function DrawerBody({
               plan could not be loaded. Try again shortly, or ask for it by id below.
             </p>
           ) : null}
-          <ol className="space-y-3">
+          <ol className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
             {detail.steps.map((step, i) => (
               <StepCard
                 key={step.plan_id}
                 step={step}
                 index={i}
+                leadFile={detail.file_path}
                 plan={plansById.get(step.plan_id)}
                 onOpenStep={onOpenStep}
                 fileHref={fileHref}
@@ -406,6 +393,7 @@ function DrawerBody({
                 <ValidationSummary
                   key={profile.id}
                   validation={profile}
+                  listed={detail.affected_files}
                   fileHref={(path) => fileHref?.(path, null)}
                 />
               ))}
@@ -462,12 +450,7 @@ function DrawerBody({
 
         {others.length > 0 ? (
           <CollapsibleSection
-            title={
-              <span className="flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                Also affected
-              </span>
-            }
+            title="Also affected"
             hint={formatNumber(others.length)}
           >
             <ul className="space-y-1">
@@ -494,20 +477,13 @@ function DrawerBody({
           </CollapsibleSection>
         ) : null}
 
-        <CollapsibleSection
-          title={
-            <span className="flex items-center gap-1.5">
-              <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-              Ask for this by id
-            </span>
-          }
-        >
+        <CollapsibleSection title="Ask for this by id">
           <p className="text-xs text-[var(--color-text-secondary)]">
             Copy the prompt with the Claude + MCP flavor and it carries this call, so the agent
             can pull the same record itself rather than working from the pasted copy. The other
             flavors inline the whole plan instead, because they have no tool that resolves an id.
           </p>
-          <p className="mt-1.5 break-all rounded bg-[var(--color-bg-inset)] px-2 py-1.5 font-mono text-xs text-[var(--color-text-primary)]">
+          <p className="mt-1.5 break-all font-mono text-xs text-[var(--color-text-primary)]">
             {opportunityHandoffCall(detail.opportunity_id)}
           </p>
         </CollapsibleSection>
@@ -516,11 +492,8 @@ function DrawerBody({
       {/* The prompt carries the ordered steps; without them it would hand an
           agent an empty plan. */}
       {onAiPrompt && !stepsUnavailable ? (
-        <div className="flex items-center gap-3 border-t border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-5 py-3.5">
-          <AiPromptButton onClick={() => onAiPrompt(detail)} />
-          <span className="hidden text-xs text-[var(--color-text-tertiary)] sm:block">
-            The ordered steps, the evidence, and the id to query it back.
-          </span>
+        <div className="border-t border-[var(--color-border-default)] px-5 py-3.5">
+          <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => onAiPrompt(detail)} />
         </div>
       ) : null}
     </>
@@ -530,6 +503,7 @@ function DrawerBody({
 function StepCard({
   step,
   index,
+  leadFile,
   plan,
   onOpenStep,
   fileHref,
@@ -539,6 +513,8 @@ function StepCard({
 }: {
   step: OpportunityStep;
   index: number;
+  /** The file the sheet is about; a step prints its own only when it differs. */
+  leadFile: string;
   /** The step's stored plan, when the detail carried it. */
   plan?: RefactoringPlan | undefined;
   onOpenStep?: ((planId: string) => void) | undefined;
@@ -553,30 +529,24 @@ function StepCard({
   const span = step.line_start
     ? `${step.line_start}${step.line_end ? `–${step.line_end}` : ""}`
     : null;
+  // The sheet's header names the file, so a step in it names only its lines.
+  const where =
+    step.file_path === leadFile ? (
+      span ? `Lines ${span}` : null
+    ) : (
+      <FilePath path={step.file_path} line={span} mode="full" />
+    );
 
   return (
-    <li className="rounded-lg border border-[var(--color-border-default)] px-3.5 py-3">
+    <li className="py-3.5">
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <span className="font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
           {String(index + 1).padStart(2, "0")}
         </span>
         <span className="text-xs text-[var(--color-text-secondary)]">{meta.label}</span>
-        {/* Not a colour-only mark: the word is the signal, and the tint only
-            reinforces it. */}
-        <span
-          className={`rounded px-1.5 py-0.5 text-xs font-medium ${
-            mechanical
-              ? "bg-[var(--color-success)]/12 text-[var(--color-success)]"
-              : "bg-[var(--color-bg-inset)] text-[var(--color-text-secondary)]"
-          }`}
-        >
+        <span className="text-xs text-[var(--color-text-tertiary)]">
           {mechanical ? "Mechanical" : "Judgment"}
         </span>
-        {isRelocated(step) ? (
-          <span className="rounded bg-[var(--color-caution)]/15 px-1.5 py-0.5 text-xs font-medium text-[var(--color-caution)]">
-            Moved by an earlier step
-          </span>
-        ) : null}
         <PreviewBadge note={plan?.preview} />
       </div>
 
@@ -586,23 +556,24 @@ function StepCard({
         disabled={!onOpenStep}
         className="mt-1 block break-all text-left font-mono text-sm font-medium text-[var(--color-text-primary)] enabled:hover:underline underline-offset-2"
       >
-        {step.target_symbol || meta.label}
+        {step.target_symbol?.split("::").pop() || meta.label}
       </button>
 
-      <p className="mt-0.5 text-[var(--color-text-tertiary)]">
-        {href ? (
-          <a href={href} className="underline-offset-2 hover:underline">
-            <FilePath path={step.file_path} line={span || null} mode="full" />
-          </a>
-        ) : (
-          <FilePath path={step.file_path} line={span || null} mode="full" />
-        )}
-      </p>
+      {where ? (
+        <p className="mt-0.5 text-xs tabular-nums text-[var(--color-text-tertiary)]">
+          {href ? (
+            <a href={href} className={ACTION_LINK}>
+              {where}
+            </a>
+          ) : (
+            where
+          )}
+        </p>
+      ) : null}
 
       {isRelocated(step) ? (
         <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]">
-          An earlier step moves this symbol out of that file, so the path and lines above say where
-          it was. Find it again before applying this one.
+          Moved by an earlier step, so the place above is where this symbol was. Find it again before applying this one.
         </p>
       ) : null}
 

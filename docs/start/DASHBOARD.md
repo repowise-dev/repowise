@@ -44,8 +44,8 @@ The landing view. It opens on the health score and band, hotspot health,
 security findings, test coverage, single-author files and documentation pages,
 each linking to its page, and one line on what moved in the last 7 days. While
 an essential setup step is open, a compact card names it. Then come **Since you
-looked**, **Do next** with its top three items, each with a "Copy prompt"
-button, and the ask box. When Do next holds something marked "Now", such as a
+looked**, **Do next** with its top three items, each opening to why it is
+listed and a "Copy prompt" button, and the ask box. When Do next holds something marked "Now", such as a
 live credential in the code, it comes first.
 
 **Since you looked** says what changed. It opens on the
@@ -66,9 +66,11 @@ release branch merged in).
 
 **Answers:** what does this change reach, and where should I look first?
 
-Pick uncommitted work, a branch or a commit. The page shows the code it reaches, the
-files to look at first, the tests to run, its health check and who to ask. A prompt
-hands the review to your agent.
+Pick uncommitted work, a branch or a commit. A map shows the modules it reaches, one
+column per import step: thicker lines carry more files, and red dots are files in poor
+health. Pick a module to list its files. Under the map are the tests to run, the files
+to look at first and who to ask. **Copy review prompt** and **Copy test prompt** hand
+the work to your agent, and the health check is under **More**.
 
 Reference: [Change risk](../layers/CHANGE_RISK.md).
 
@@ -116,9 +118,9 @@ to regenerate.
 
 Four tabs, with the view in `?view=`:
 
-- **Map** (default): the dependency graph. `?view=files` (default) draws every
-  file grouped into its community and `?view=communities` draws the
-  communities alone. `?signal=dead` or `?signal=hot` lights dead code or hot
+- **Map** (default): the dependency graph. `?view=files` (default) draws
+  each file grouped into its community and `?view=tree` lists the same files
+  as an outline. `?signal=dead` or `?signal=hot` lights dead code or hot
   files, and `?module=` or `?community=` narrows the file graph. Select a file
   to see what it imports and what imports it.
 - **Coupling** (`?view=coupling`): files that keep changing together without

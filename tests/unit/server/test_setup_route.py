@@ -475,7 +475,7 @@ async def test_an_indexed_commit_gone_from_history_is_reported_missing(
     app, local: AsyncClient, repo: dict, cli: FakeCli
 ) -> None:
     # A rebase leaves state.json naming a commit the history no longer has (#5238):
-    # the page must say so, since plain `repowise update` now refuses it.
+    # the page must say so, since `repowise update` then rebuilds the index.
     await _index_at(app, repo, "1234567812345678123456781234567812345678")
     index = (await local.get(f"/api/repos/{repo['id']}/setup")).json()["index"]
     assert (index["state"], index["indexed_commit_missing"]) == ("behind", True)

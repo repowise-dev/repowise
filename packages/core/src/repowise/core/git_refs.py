@@ -553,7 +553,7 @@ def find_path_removal(repo_path: str, path: str) -> PathRemoval | None:
     """
     if not path or path.startswith("/") or ".." in PurePosixPath(path).parts:
         return None
-    sha = _read(repo_path, ["log", "-1", "--diff-filter=D", "--format=%H", "--", path])
+    sha = _read(repo_path, ["log", "-1", "--diff-filter=D", "--format=%H", "--", f":(literal){path}"])
     if not sha:
         return None
 

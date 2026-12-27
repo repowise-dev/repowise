@@ -64,10 +64,12 @@ import { getFileContent } from "@/lib/api/files";
 import { getRelatedWork, relatedWorkHref } from "@/lib/api/related-work";
 import { providerSetupHref } from "@/lib/utils/page-href";
 
-const TYPE_VALUES = ["all", "structural", ...TYPE_ORDER] as const;
+// Performance plans open by id and never lead a row, so they have no tab.
+const LEAD_TYPES = TYPE_ORDER.filter((type) => type !== "performance_fix");
+const TYPE_VALUES = ["all", "structural", ...LEAD_TYPES] as const;
 type TypeFilter = (typeof TYPE_VALUES)[number];
 
-const PAGE_SIZE = 60;
+const PAGE_SIZE = 20;
 const STRUCTURAL_CSV = (STRUCTURAL_TYPES as readonly string[]).join(",");
 
 /** The list's type tab, as the one lead type or the structural set. */
@@ -172,7 +174,11 @@ export default function RefactoringPage({ params }: { params: Promise<{ id: stri
   const related = useRelatedWork(fetchRelated, [openFile]);
   const toRelated = useMemo(() => relatedWorkHref(repoId), [repoId]);
 
-  const { data: openPlan } = useSWR<RefactoringPlan>(
+  const {
+    data: openPlan,
+    error: planError,
+    isLoading: planLoading,
+  } = useSWR<RefactoringPlan>(
     openPlanId ? ["refactoring-plan", repoId, openPlanId] : null,
     () => getRefactoringPlan(repoId, openPlanId!),
     { revalidateOnFocus: false, shouldRetryOnError: false },
@@ -255,7 +261,7 @@ export default function RefactoringPage({ params }: { params: Promise<{ id: stri
     // and a bare 0 beside the lede's count reads as a contradiction.
     { id: "all" as const, label: t("tabAll"), ...(facetTotal > 0 ? { badge: facetTotal } : {}) },
     { id: "structural" as const, label: t("tabStructural"), badge: structuralCount },
-    ...TYPE_ORDER.filter((t) => t !== "performance_fix").map((t) => ({
+    ...LEAD_TYPES.map((t) => ({
       id: t,
       label: typeMeta(t).label,
       badge: facetCounts[t] ?? 0,
@@ -274,6 +280,7 @@ export default function RefactoringPage({ params }: { params: Promise<{ id: stri
     hidden: data?.hidden ?? null,
     counts: data?.counts ?? null,
     total: data?.total ?? 0,
+    pageSize: PAGE_SIZE,
     offset,
     nextOffset: data?.next_offset ?? null,
   };
@@ -399,6 +406,8 @@ export default function RefactoringPage({ params }: { params: Promise<{ id: stri
       <RefactoringDrawer
         plan={openPlan ?? null}
         open={openPlanId !== null}
+        loading={planLoading}
+        error={planError ? t("planLoadFailed") : undefined}
         onOpenChange={(open) => {
           if (!open) void setOpenPlanId(null);
         }}

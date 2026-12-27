@@ -39,6 +39,7 @@ export {
   breaksSummary,
   briefingEnglish,
   changesPending,
+  isOutsideComponents,
   noBreaksText,
   signalsText,
 } from "./change-briefing-model";

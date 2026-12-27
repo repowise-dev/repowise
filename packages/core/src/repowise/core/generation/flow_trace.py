@@ -3,10 +3,10 @@
 The walk keeps the callees that carry the operation and leaves out the ones
 that only present it:
 
-* **Skip filter.** A callee whose name or file says it prints, logs, styles
-  or hints (``output``, ``logger``, ``hint``, ``progress`` ...) is listed as
-  skipped, not traced, and so is a call made on a ``with`` line (a context
-  manager sets up, it does not do the work).
+* **Skip filter.** A callee whose name starts with a word for printing, logging,
+  styling or hinting (``print``, ``hint``, ``progress`` ...), whose name holds ``logging``
+  or its like, or whose file or a folder of its own is called so, is listed as skipped, not traced, and so is a
+  call made on a ``with`` line (a context manager sets up, it does not do the work).
 * **Branch discounts.** Each call is classed by the block around it: always,
   conditional, loop, early return, error handler or cleanup. A call under a branch
   weighs less than one on the main path, and the discount passes to its
@@ -31,6 +31,7 @@ import heapq
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import takewhile
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -71,10 +72,12 @@ BRANCH_DISCOUNT = {
 }
 
 # Callees that present, log or hint rather than do the operation's work.
-# Matched against name tokens and path segments: generic words only.
+# Matched against the first word of a name, a file's words and folders: generic words only.
 _PLUMBING = frozenset(
-    ["output", "outputs", "logger", "logging", "ui", "console", "print", "echo", "hint", "hints", "mascot", "progress", "spinner", "banner", "emoji", "width", "color", "colour", "telemetry", "tip", "tips", "display", "panel", "notice", "notices", "announce"]
+    ["output", "outputs", "ui", "console", "print", "echo", "hint", "hints", "progress", "banner", "emoji", "width", "color", "colour", "tip", "tips", "display", "panel", "notice", "notices", "announce"]
 )
+# These say it wherever they stand in a name: ``setup_logging``, ``getLogger``.
+_PLUMBING_ANYWHERE = frozenset(["logger", "logging", "mascot", "spinner", "telemetry"])
 _TOKEN_SPLIT = re.compile(r"[_\W]+|(?<=[a-z])(?=[A-Z])")
 
 
@@ -137,8 +140,8 @@ def reached_by_calls(steps: Sequence[FlowStep]) -> set[int]:
     return reached
 
 
-def _tokens(text: str) -> set[str]:
-    return {t for t in _TOKEN_SPLIT.split(text.lower()) if t}
+def _tokens(text: str) -> list[str]:
+    return [t.lower() for t in _TOKEN_SPLIT.split(text) if t]
 
 
 def _discount(site: CallSite) -> float:
@@ -146,12 +149,19 @@ def _discount(site: CallSite) -> float:
     return BRANCH_DISCOUNT.get(site.context, 1.0) * given
 
 
-def is_plumbing(attrs: dict, node: str) -> bool:
-    """Whether a callee presents or logs rather than works, by its name or file."""
+def is_plumbing(attrs: dict, node: str, home: Sequence[str] = ()) -> bool:
+    """Whether a callee presents or logs rather than works: what its name says, or its file.
+
+    *home* is the path of the file the flow starts in. The folders both share say where
+    the application lives, not what the callee does: ``ui/`` may hold all of a frontend.
+    """
     name = attrs.get("name") or node.rsplit("::", 1)[-1]
-    path = PurePosixPath(attrs.get("file_path") or "")
-    words = _tokens(name) | _tokens(path.stem) | {s.lower() for s in path.parts[:-1]}
-    return bool(words & _PLUMBING)
+    parts = PurePosixPath(attrs.get("file_path") or "").parts
+    shared = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(parts, home, strict=False)))
+    words, anywhere = set(_tokens(name)[:1]), set(_tokens(name))
+    if own := parts[shared:]:
+        words.update(_tokens(PurePosixPath(own[-1]).stem), (folder.lower() for folder in own[:-1]))
+    return bool(words & _PLUMBING or (words | anywhere) & _PLUMBING_ANYWHERE)
 
 
 def _overload(node: str) -> str:
@@ -181,6 +191,8 @@ class _Walk:
     index: Any
     weight: Callable[[str], float]
     read: LineReader | None
+    # The path of the file the flow starts in.
+    home: tuple[str, ...]
     kept: dict[str, list[str]] = field(default_factory=dict)
     sites: dict[str, CallSite] = field(default_factory=dict)
     one_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -189,6 +201,9 @@ class _Walk:
     other_calls: dict[str, list[int]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     source: dict[str, list[str]] = field(default_factory=dict)
+
+    def _is_plumbing(self, node: str) -> bool:
+        return is_plumbing(self.index.attrs(node), node, self.home)
 
     def _lines(self, node: str) -> list[str]:
         attrs = self.index.attrs(node)
@@ -272,7 +287,7 @@ class _Walk:
             if self._placed(callee) or callee == node or self._declares(node, callee):
                 continue
             site = self._site(node, callee)
-            if site.context == "with" or is_plumbing(self.index.attrs(callee), callee):
+            if site.context == "with" or self._is_plumbing(callee):
                 self._skip(callee)
                 continue
             runs = callee if site.on_base else self.answer(callee)
@@ -295,7 +310,7 @@ class _Walk:
             if callee == node or callee in self.kept or callee in called:
                 continue
             own = self.index.attrs(callee)
-            if is_plumbing(own, callee) or is_read(self._lines(callee), own.get("start_line")):
+            if self._is_plumbing(callee) or is_read(self._lines(callee), own.get("start_line")):
                 continue
             if code is None:
                 code = body_code(lines, start, attrs.get("end_line"))
@@ -312,7 +327,7 @@ class _Walk:
         """
         own = [m for m in self.index.methods(root) if m not in taken]
         public = [m for m in own if self.index.attrs(m).get("visibility") in (None, "public")]
-        methods = [m for m in public or own if not is_plumbing(self.index.attrs(m), m)]
+        methods = [m for m in public or own if not self._is_plumbing(m)]
         at = [self.index.attrs(m).get("start_line") or 0 for m in methods]
         return [
             (m, CallSite(None, order=(1, line, 0), relation="has_method"))
@@ -411,7 +426,8 @@ def trace(
     in the order they run, so step N's caller is always an earlier step and the
     list reads like the code runs.
     """
-    walk = _Walk(index, weight, read)
+    home = PurePosixPath(index.attrs(root).get("file_path") or "").parts
+    walk = _Walk(index, weight, read, home)
     walk.expand(root)
     steps: list[FlowStep] = []
 

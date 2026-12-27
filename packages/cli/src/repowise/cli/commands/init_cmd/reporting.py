@@ -134,6 +134,7 @@ def show_completion(
     verbose: bool = False,
     owl: str = mascot.DONE,
     first_look: FirstLook | None = None,
+    kept_docs: bool = False,
 ) -> Completion:
     """Render the one finish panel and return what it showed; generation checks only under ``-v``.
 
@@ -143,17 +144,21 @@ def show_completion(
     snapshot and *files_written* what editor setup put in the working tree,
     so the panel reports what setup actually did. Its ``first_index`` also
     keeps the ``init_success`` hint off a first index. *first_look* is the
-    first-look report this run wrote.
+    first-look report this run wrote. *kept_docs* is a run that left the pages
+    a model already wrote alone.
     """
     from repowise.core.agent_prompts import first_prompt
     from repowise.core.index_scope import resolve_index_scope
 
     repo_path = Path(repo_path)
-    scope = resolve_index_scope(load_state(repo_path), load_config(repo_path))
+    state = load_state(repo_path)
+    scope = resolve_index_scope(state, load_config(repo_path))
     # A most-committed file is only worth naming when git analysis calls it a hotspot.
     hotspot = _top_hotspot(result) if _hotspots(result) else None
     stood_out = _stood_out(result, repo_path, hotspot)
     documentation, spend = _template_pages(result) if effective_index_only else _model_pages(result)
+    if kept_docs:
+        documentation = f"{pages(state.get('total_pages') or 0)} kept as written"
     facts = FinishFacts(
         scope=scope,
         files=result.file_count,
@@ -231,16 +236,15 @@ def _unsynced(repo_path: Path) -> tuple[str, ...]:
 def _top_hotspot(result: Any) -> tuple[str, int] | None:
     """The most-committed production file git analysis calls a hotspot, and its commit
     count, for the findings and the first question; None when there is none."""
-    from repowise.core.code_origin import path_origin
+    from repowise.core.persistence.crud.history import pick_hotspot
 
     metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
     origins = {m.file_path: m.code_origin for m in metrics}
-    hotspots = [
-        (path, int(meta.get("commit_count_total") or 0))
+    return pick_hotspot(
+        (path, meta.get("commit_count_total"), origins.get(path))
         for path, meta in (result.git_meta_map or {}).items()
-        if meta.get("is_hotspot") and (origins.get(path) or path_origin(path)) == "production"
-    ]
-    return max(hotspots, key=lambda hit: hit[1]) if hotspots else None
+        if meta.get("is_hotspot")
+    )
 
 
 def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:
@@ -390,7 +394,6 @@ def show_workspace_completion(
     total_symbols: int,
     primary_alias: str,
     elapsed: float,
-    index_only: bool,
     provider: Any,
     docs_outcomes: dict[str, tuple[int, str | None]],
     dry_run: bool = False,
@@ -420,7 +423,7 @@ def show_workspace_completion(
         dry_run=dry_run,
         elapsed=format_elapsed(elapsed),
         provider=None
-        if index_only or provider is None
+        if provider is None
         else provider_model(provider.provider_name, provider.model_name),
         cross_repo=cross_repo,
     )

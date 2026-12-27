@@ -119,7 +119,7 @@ export function ModuleMinimap({ nodes, edges, repoId, linkPrefix }: ModuleMinima
             Architecture
           </span>
           <a
-            href={`${prefix}/architecture?view=communities`}
+            href={`${prefix}/architecture`}
             className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             Full graph

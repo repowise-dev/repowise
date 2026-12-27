@@ -77,7 +77,7 @@ describe("OpportunityDrawer steps unavailable", () => {
     expect(screen.getByText(/The 7 steps for this refactoring plan could not be loaded/)).toBeTruthy();
     expect(screen.queryByText(/Showing 0 of/)).toBeNull();
     // The prompt is built from the steps, so it is not offered without them.
-    expect(screen.queryByRole("button", { name: /Agent prompt/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy prompt/ })).toBeNull();
   });
 
   it("says nothing about missing steps when they loaded", () => {
@@ -85,7 +85,7 @@ describe("OpportunityDrawer steps unavailable", () => {
 
     expect(screen.queryByText(/could not be loaded/)).toBeNull();
     expect(screen.getByText("Showing 0 of 12 steps.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Agent prompt/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy prompt/ })).toBeTruthy();
   });
 });
 
@@ -120,6 +120,33 @@ const PLAN = {
   source_biomarker: "complex_method",
   rank_score: 1,
 } as RefactoringPlan;
+
+describe("OpportunityDrawer paths", () => {
+  it("prints the file once: a step in it names only its lines", () => {
+    renderDrawer(detail({ steps: [STEP], steps_emitted: 1, plans: [PLAN] }));
+    // `FilePath` splits a path over several nodes, so read the text.
+    expect(document.body.textContent?.match(/packages\/core\/src\/big\.py/g)).toHaveLength(1);
+    expect(screen.getByText("Lines 3–4")).toBeTruthy();
+  });
+
+  it("names the file of a step in another one", () => {
+    renderDrawer(
+      detail({ steps: [{ ...STEP, file_path: "pkg/other.py" }], steps_emitted: 1, plans: [PLAN] }),
+    );
+    expect(document.body.textContent).toContain("pkg/other.py");
+  });
+
+  it("titles a plan with its symbol, not the path in front of it", () => {
+    render(
+      <RefactoringDrawer
+        plan={{ ...PLAN, target_symbol: "packages/core/src/big.py::quick_repo_scan" }}
+        open
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "quick_repo_scan" })).toBeTruthy();
+  });
+});
 
 describe("OpportunityDrawer reach, verification and code", () => {
   it("states the blast radius for every type, importers included when stored", () => {

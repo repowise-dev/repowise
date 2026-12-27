@@ -81,7 +81,6 @@ export function DocDriftUnavailableState({
   };
   return (
     <EmptyState
-      bare
       icon={<FileQuestion className="h-6 w-6" />}
       title={copy.title}
       description={copy.description}

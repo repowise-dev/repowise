@@ -24,11 +24,21 @@ Everything Repowise knows about your repository, created at the repo root by
 └── .env                 # API keys (gitignored automatically)
 ```
 
-`.repowise/` is a local cache that `init` can rebuild. Add it to your
-`.gitignore` if you like (Repowise does not edit that file). Only
-[`decisions.yaml`](#repowisedecisionsyaml) is meant to be committed. The secrets
-`.env` and `events.key` are ignored by `.repowise/.gitignore`, so they stay out
-of git even where `.repowise/` is committed.
+The index is a local cache that `init` can rebuild, and Repowise keeps it out of
+git: `init` writes `.repowise/.gitignore`, which ignores everything in the
+folder, the secrets `.env` and `events.key` included, except the files a team
+shares:
+
+- `config.yaml`, `components.yaml`, `teams.yaml`, `policies.yaml`,
+  `health-rules.json`
+- [`decisions.yaml`](#repowisedecisionsyaml) and `security-dismissals.yaml`
+- your own wiki styles under `styles/`
+
+Commit the ones you want to share, or add `.repowise/` to the root `.gitignore`
+to share none. A repository whose own rules already ignore the index gets no
+`.repowise/.gitignore`. An index made by an earlier version gets it on its next
+`init` or `update`. One you edited is left as it is, and a file git already
+tracks stays tracked.
 
 ## `config.yaml`
 
@@ -1319,6 +1329,11 @@ model and base URL the same way; first match wins:
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
 5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
 
+- `init` uses a provider from step 5 only with `--prose`. `update --full` does
+  the same with `--yes` or no terminal, where `--provider` turns the model on.
+  An ordinary `update` of pages a model wrote uses such a key too.
+  Change summaries, briefing texts and the server's sync jobs use such a key
+  only when that provider already wrote the repo's documentation.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1528,7 +1543,7 @@ and carries on.
   override exceeds the model's native width.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 10 seconds, and for `ollama` 30 seconds
   plus 2 ms per input character. Raise it for a slow local endpoint, where a
-  timed-out batch shows as `N/N items failed to embed`.
+  timed-out batch shows as `Embedding failed for N page(s)` with a timeout error.
 - The first vector query after a start can take much longer than later ones.
   Raise `REPOWISE_VECTOR_SEARCH_TIMEOUT_S` on a slow disk or large wiki. A
   timeout drops semantic results with a warning and keeps full-text hits.
@@ -1759,7 +1774,8 @@ OPENBLAS_NUM_THREADS=4 repowise init   # 4 BLAS threads instead of 1
 
 ### Cache integrity key
 
-repowise integrity-checks its on-disk caches with a machine-local key.
+repowise integrity-checks its on-disk caches with a machine-local key. Both
+variables are read from the process environment only, never from a `.env` file.
 
 | Variable | Description |
 |----------|-------------|

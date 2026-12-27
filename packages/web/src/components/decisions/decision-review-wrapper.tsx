@@ -24,7 +24,7 @@ import {
   setDecisionPinned,
 } from "@/lib/api/decisions";
 import { reviewEach } from "@repowise-dev/ui/decisions";
-import { DecisionRecordPrompts, useDecisionAgentPrompt } from "./add-decision-button";
+import { useDecisionAgentPrompt } from "./add-decision-button";
 import { useTranslations } from "next-intl";
 import { formatNumber, stripMarkdown } from "@repowise-dev/ui/lib/format";
 import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
@@ -149,7 +149,7 @@ export function DecisionsBoard({
         ungovernedHotspots={health?.ungoverned_hotspots}
         ungovernedAction={
           add?.text ? (
-            <AiPromptButton variant="ghost" copyText={() => add.text} label={t("hero.recordMissed")} />
+            <AiPromptButton variant="link" copyText={() => add.text} label={t("hero.recordMissed")} />
           ) : undefined
         }
         recent={recent}
@@ -293,7 +293,6 @@ function DecisionReviewWrapper({
         onDismiss={(d) => void review(d, "dismiss")}
         onReaffirm={(d) => void review(d, "reaffirm")}
         onPin={(d, pinned) => void review(d, pinned ? "pin" : "unpin")}
-        recordPrompts={(d) => <DecisionRecordPrompts repoId={repoId} decision={d} />}
         loadRecordPrompt={loadRecordPrompt}
         onDismissMany={dismissMany}
         {...(movedOnly

@@ -22,11 +22,22 @@ import type {
 } from "@repowise-dev/types/actions";
 
 import type { AiPromptFlavor } from "../health/ai-prompt-builder";
-import { RowPromptAction } from "../health/row-prompt-action";
-import { renderActionTitle, useActionPrompt } from "../overview/next-actions";
+import {
+  ACTION_LIST,
+  ActionItem,
+  ActionMark,
+  NEXT_ACTIONS_COPY,
+  actionEffort,
+  actionLocation,
+  renderActionTitle,
+  useActionPrompt,
+  type NextActionsCopy,
+} from "../overview/next-actions";
+import { OverviewSection } from "../overview/section";
+import { ACTION_LINK } from "../shared/link-styles";
 import { Segmented } from "../shared/segmented";
 import { formatNumber } from "../lib/format";
-import { INK_LINK, NAME_LINK, PageSection } from "./page-section";
+import { NAME_LINK } from "./page-section";
 
 export interface WorkspaceNextActionsProps {
   data: WorkspaceActionsResponse;
@@ -68,11 +79,15 @@ export interface WorkspaceNextActionsCopy {
   showAll: string;
   hideAll: string;
   allIn: (count: number, alias: string) => string;
+  /** Lists the repositories past the first ones. */
+  moreRepos: (count: number) => string;
   /** For a repository with more work than its Overview lists: names where it goes, not a count it cannot show. */
   openIn: (alias: string) => string;
   clearNote: string;
   /** `list` is "alias (reason), alias (reason)". */
   notIncluded: (list: string) => string;
+  /** The rows' own words, shared with a repository's list. */
+  rows?: Partial<NextActionsCopy> | undefined;
 }
 
 // Named as the tabs read. The line names the time frame, not where the work came
@@ -98,6 +113,7 @@ export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   hideAll: "Show fewer",
   allIn: (count, alias) => `All ${formatNumber(count)} in ${alias}`,
   openIn: (alias) => `Open Do next in ${alias}`,
+  moreRepos: (count) => `Show ${plural(count, "more repository", "more repositories")}`,
   clearNote: "Each repository's own Overview lists what it checked and why nothing came up.",
   notIncluded: (list) => `Not included: ${list}.`,
 };
@@ -135,6 +151,9 @@ function plural(n: number, noun: string, nouns = `${noun}s`): string {
 /** Rows shown before the full list. */
 const PREVIEW = 3;
 
+/** Repositories the full list opens on, the ones with urgent work first. */
+const REPOS = 10;
+
 export type WorkspaceStep =
   | { kind: "cross"; key: string; action: WorkspaceCrossRepoAction }
   | { kind: "repo"; key: string; alias: string; repoId: string; action: NextAction };
@@ -155,7 +174,7 @@ function reposWithWork(data: WorkspaceActionsResponse, horizon: ActionHorizonKey
     );
 }
 
-const LIST_HEAD = "text-[13px] font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]";
+const LIST_HEAD = "text-xs font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]";
 
 const crossStep = (action: WorkspaceCrossRepoAction): WorkspaceStep => ({ kind: "cross", key: action.kind, action });
 
@@ -203,29 +222,24 @@ function firstReason(impact: string): string {
   return cut === impact ? impact : `${cut}.`;
 }
 
-/** One step: what to do, why, and whose it is. */
+/** One step as the workspace report prints it: what to do, why, and whose it is. */
 export function WorkspaceStepRow({
   step,
   href,
   LinkComponent,
   footer,
-  onPrompt,
-  full = false,
 }: {
   step: WorkspaceStep;
   href: string | null;
   LinkComponent?: ElementType | undefined;
   /** The repositories it belongs to, or its owner. */
   footer: ReactNode;
-  onPrompt?: (() => void) | undefined;
-  /** Give every reason, not the first alone. */
-  full?: boolean;
 }) {
   const Link = LinkComponent ?? "a";
   const Icon = step.kind === "cross" ? Link2 : (SURFACE_ICON[step.action.surface] ?? ListChecks);
   const title = renderActionTitle(step.action.title);
   return (
-    <li className="group/row grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 border-b border-[var(--color-border-default)] py-3">
+    <li className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 border-b border-[var(--color-border-default)] py-3">
       <Icon aria-hidden className="mt-0.5 size-[18px] text-[var(--color-text-secondary)]" strokeWidth={1.75} />
       <div className="min-w-0 [overflow-wrap:anywhere]">
         <h3 className="text-[15px] font-semibold leading-snug text-[var(--color-text-primary)]">
@@ -238,20 +252,16 @@ export function WorkspaceStepRow({
           )}
         </h3>
         <p className="mt-0.5 text-[13.5px] leading-relaxed text-[var(--color-text-secondary)]">
-          {renderActionTitle(full ? step.action.impact : firstReason(step.action.impact))}
+          {renderActionTitle(firstReason(step.action.impact))}
         </p>
-        <div className="mt-1 flex min-h-6 flex-wrap items-center justify-between gap-x-3 text-xs text-[var(--color-text-primary)]">
-          <span>{footer}</span>
-          {onPrompt && (
-            <span className="print:hidden">
-              <RowPromptAction subject={step.action.title.replace(/`/g, "")} onClick={onPrompt} />
-            </span>
-          )}
-        </div>
+        <div className="mt-1 text-xs text-[var(--color-text-primary)]">{footer}</div>
       </div>
     </li>
   );
 }
+
+const FOCUS =
+  "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /**
  * "Do next" for the whole workspace: three steps, and one disclosure for the
@@ -268,11 +278,13 @@ export function WorkspaceNextActions({
   copy,
 }: WorkspaceNextActionsProps) {
   const c = { ...WORKSPACE_NEXT_ACTIONS_COPY, ...copy };
+  const rowCopy = { ...NEXT_ACTIONS_COPY, ...c.rows };
   const lead = leadHorizon(data);
   const steps = leadSteps(data, lead);
   // The full list's own time frame; the first steps stay as they were read.
   const [horizon, setHorizon] = useState<ActionHorizonKey>(lead);
   const [showAll, setShowAll] = useState(false);
+  const [everyRepo, setEveryRepo] = useState(false);
   const Link = LinkComponent ?? "a";
   const { openActionPrompt, promptModal } = useActionPrompt();
   const promptFor = loadPrompt
@@ -300,44 +312,52 @@ export function WorkspaceNextActions({
     ) : (
       alias
     );
-  /** `inList`: under its repository's name, so its last line says which file, and it gives every reason. */
+  /** `inList`: under its repository's name, so the row does not say it again. */
   const row = (step: WorkspaceStep, inList = false) =>
     step.kind === "cross" ? (
-      <WorkspaceStepRow
+      <ActionItem
         key={step.key}
-        step={step}
-        href={contractsHref}
-        LinkComponent={LinkComponent}
-        footer={step.action.repos.map((alias, i) => (
+        title={step.action.title}
+        impact={step.action.impact}
+        owner={step.action.repos.map((alias, i) => (
           <span key={alias}>
             {i > 0 && ", "}
             {repoLink(alias, idOf.get(alias))}
           </span>
         ))}
+        detailsHref={contractsHref}
+        LinkComponent={LinkComponent}
+        copy={rowCopy}
       />
     ) : (
-      <WorkspaceStepRow
+      <ActionItem
         key={step.key}
-        step={step}
-        href={hrefFor(step.repoId, step.action)}
-        LinkComponent={LinkComponent}
-        full={inList}
-        footer={inList ? step.action.target.path : repoLink(step.alias, step.repoId)}
+        title={step.action.title}
+        impact={step.action.impact}
+        mark={step.action.tier === "act_now" ? <ActionMark action={step.action} copy={rowCopy} /> : null}
+        owner={inList ? null : repoLink(step.alias, step.repoId)}
+        path={actionLocation(step.action)}
+        effort={actionEffort(step.action, rowCopy)}
+        detailsHref={hrefFor(step.repoId, step.action)}
         onPrompt={promptFor ? () => promptFor(step.action, step.repoId) : undefined}
+        LinkComponent={LinkComponent}
+        copy={rowCopy}
       />
     );
   const listId = useId();
-  const quiet = "mt-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]";
 
   return (
-    <PageSection id="workspace-do-next" icon={ListChecks} title={c.title}>
-      {lead === "quarter" && steps.some((s) => s.kind === "repo") && <p className={quiet}>{c.fromQuarter}</p>}
+    <OverviewSection
+      id="workspace-do-next"
+      title={c.title}
+      {...(lead === "quarter" && steps.some((s) => s.kind === "repo") ? { description: c.fromQuarter } : {})}
+    >
       {steps.length > 0 ? (
-        <ul className="m-0 list-none p-0">
+        <ul className={ACTION_LIST}>
           {steps.map((step) => row(step))}
         </ul>
       ) : (
-        <p className="mt-3 text-[13.5px] leading-relaxed text-[var(--color-text-secondary)]">
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">
           {nothingIn(lead)}
           {checked > 0 && unavailable.length === 0 && ` ${c.clearNote}`}
         </p>
@@ -349,17 +369,16 @@ export function WorkspaceNextActions({
           aria-expanded={showAll}
           aria-controls={listId}
           onClick={() => setShowAll((v) => !v)}
-          className={`${INK_LINK} mt-2.5 text-[13px]`}
+          className={`self-start text-xs ${FOCUS} ${ACTION_LINK}`}
         >
           {showAll ? c.hideAll : c.showAll}
         </button>
       )}
 
-      <div id={listId} hidden={!showAll} className="mt-4 flex flex-col gap-5">
+      <div id={listId} hidden={!showAll} className="flex flex-col gap-5">
         {showAll && (
           <>
             <Segmented
-              variant="plain"
               label={c.timeFrame}
               value={horizon}
               options={[
@@ -369,35 +388,44 @@ export function WorkspaceNextActions({
               onChange={setHorizon}
             />
             {listed.length === 0 && data.cross_repo.length === 0 && (
-              <p className="text-[13.5px] text-[var(--color-text-secondary)]">{nothingIn(horizon)}</p>
+              <p className="m-0 text-sm text-[var(--color-text-secondary)]">{nothingIn(horizon)}</p>
             )}
             {data.cross_repo.length > 0 && (
               <div>
-                <h3 className={LIST_HEAD}>{c.acrossRepositories}</h3>
-                <ul className="m-0 list-none p-0">{data.cross_repo.map((x) => row(crossStep(x)))}</ul>
+                <h3 className={`mb-1 ${LIST_HEAD}`}>{c.acrossRepositories}</h3>
+                <ul className={ACTION_LIST}>{data.cross_repo.map((x) => row(crossStep(x)))}</ul>
               </div>
             )}
-            {listed.map((repo) => (
+            {(everyRepo ? listed : listed.slice(0, REPOS)).map((repo) => (
               <div key={repo.alias}>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                  <h3 className={LIST_HEAD}>{repo.alias}</h3>
+                  <h3 className={`mb-1 ${LIST_HEAD}`}>{repo.alias}</h3>
                   {repo.repo_id && (
-                    <Link href={repoHref(repo.repo_id, horizon)} className={`${INK_LINK} text-xs`}>
+                    <Link href={repoHref(repo.repo_id, horizon)} className={`text-xs ${FOCUS} ${ACTION_LINK}`}>
                       {work(repo, horizon) <= REPO_LIST_CAP
                         ? c.allIn(work(repo, horizon), repo.alias)
                         : c.openIn(repo.alias)}
                     </Link>
                   )}
                 </div>
-                <ul className="m-0 list-none p-0">{repoSteps(repo, horizon).map((step) => row(step, true))}</ul>
+                <ul className={ACTION_LIST}>{repoSteps(repo, horizon).map((step) => row(step, true))}</ul>
               </div>
             ))}
+            {!everyRepo && listed.length > REPOS && (
+              <button
+                type="button"
+                onClick={() => setEveryRepo(true)}
+                className={`self-start text-xs ${FOCUS} ${ACTION_LINK}`}
+              >
+                {c.moreRepos(listed.length - REPOS)}
+              </button>
+            )}
           </>
         )}
       </div>
 
       {unavailable.length > 0 && (
-        <p className={quiet}>
+        <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
           {c.notIncluded(
             unavailable
               .map((r) => `${r.alias} (${r.reason.replace(/\.$/, "").toLowerCase()})`)
@@ -407,6 +435,6 @@ export function WorkspaceNextActions({
       )}
 
       {promptModal}
-    </PageSection>
+    </OverviewSection>
   );
 }

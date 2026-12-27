@@ -219,7 +219,13 @@ async def upsert_decisions(ctx: DocsSave) -> None:
         touched_ids = await bulk_upsert_decisions(
             session, repo_id, decision_dicts, vector_store=ctx.decision_vector_store
         )
-        if touched_ids and ctx.decision_vector_store is not None:
+        if ctx.decision_vector_store is None:
+            from repowise.core.analysis.decision_semantic_match import DECISION_VECTOR_PREFIX
+
+            from .owed_vectors import owe_ids
+
+            owe_ids(Path(ctx.repo_path), [f"{DECISION_VECTOR_PREFIX}{key}" for key in touched_ids])
+        elif touched_ids:
             from repowise.core.analysis.decision_evolution import (
                 detect_supersessions_and_conflicts,
             )
@@ -410,6 +416,11 @@ async def delete_vectors(ctx: DocsSave) -> None:
 async def embed_doc_sections(ctx: DocsSave) -> None:
     from repowise.core.ingestion.document_sections import embed_section_pages
 
+    if ctx.decision_vector_store is None:
+        from .owed_vectors import owe_ids
+
+        owe_ids(Path(ctx.repo_path), [page.id for page in ctx.new_doc_pages])
+        return
     with timed(ctx.timings, "persist.vectors"):
         await embed_section_pages(ctx.decision_vector_store, ctx.new_doc_pages)
 
@@ -450,7 +461,7 @@ DOCS_CLEANUP: tuple[Step, ...] = (
     Step(
         "Document sections vector embedding",
         embed_doc_sections,
-        when=lambda ctx: bool(ctx.new_doc_pages) and ctx.decision_vector_store is not None,
+        when=lambda ctx: bool(ctx.new_doc_pages),
     ),
 )
 

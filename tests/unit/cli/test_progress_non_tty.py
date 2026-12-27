@@ -97,7 +97,6 @@ def test_degraded_run_is_recorded_in_state_json(tmp_path: Path, monkeypatch) -> 
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -114,6 +113,7 @@ def test_degraded_run_is_recorded_in_state_json(tmp_path: Path, monkeypatch) -> 
         health_report = None
 
     persistence.save_full_state_and_config(
+        indexed_commit="abc123",
         repo_path=tmp_path,
         result=_Result(),
         provider=_Provider(),
@@ -135,7 +135,6 @@ def test_a_clean_run_records_no_degraded_key(tmp_path: Path, monkeypatch) -> Non
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -152,6 +151,7 @@ def test_a_clean_run_records_no_degraded_key(tmp_path: Path, monkeypatch) -> Non
         health_report = None
 
     persistence.save_full_state_and_config(
+        indexed_commit="abc123",
         repo_path=tmp_path,
         result=_Result(),
         provider=_Provider(),
@@ -179,7 +179,6 @@ def test_a_clean_rerun_clears_a_previous_runs_degradation(tmp_path: Path, monkey
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -197,6 +196,7 @@ def test_a_clean_rerun_clears_a_previous_runs_degradation(tmp_path: Path, monkey
 
     def _save(degraded: list[str]) -> dict:
         persistence.save_full_state_and_config(
+            indexed_commit="abc123",
             repo_path=tmp_path,
             result=_Result(),
             provider=_Provider(),

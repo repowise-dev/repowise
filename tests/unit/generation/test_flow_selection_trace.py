@@ -8,7 +8,7 @@ import networkx as nx
 import pytest
 
 from repowise.core.entries.declared import declared_entries
-from repowise.core.entries.model import CLI, KIND_LABELS, TOOL, Entry
+from repowise.core.entries.model import CLI, KIND_LABELS, ROUTE, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
@@ -61,6 +61,18 @@ def test_a_declared_command_is_picked_even_when_production_code_calls_it():
     assert init.kind == CLI
     assert init.public == "tool init"
     assert init.title == "How tool init works"
+
+
+def test_one_function_serving_two_methods_is_named_with_both():
+    g = nx.DiGraph()
+    _add(g, "app/auth.py::register", 1, 40)
+    _wide(g, "app/auth.py::register", "engine")
+    names = ["GET /register", "POST /register", "GET /signup"]
+    entries = [Entry("app/auth.py::register", ROUTE, name) for name in names]
+    (plan,) = select_flow_plans(g, entries=entries)
+    assert plan.names == ("GET /register", "POST /register")
+    assert plan.public == "GET or POST /register"
+    assert plan.title == "How a request to GET or POST /register is handled"
 
 
 def test_documented_entries_outrank_bigger_undocumented_ones():
@@ -204,6 +216,42 @@ def test_the_trace_skips_presentation_and_context_managers_and_classes_each_call
     recover = plan.steps.index(by_name["recover"])
     assert not any(s.parent == recover for s in plan.steps)
     assert len(plan.steps) <= 20
+
+
+def _kept(root: str, *callees: str) -> set[str]:
+    """Names of the *callees* that become steps of a flow starting at *root*."""
+    g = nx.DiGraph()
+    _add(g, root, 1, 9)
+    for line, node in enumerate(callees, 2):
+        _add(g, node, 1, 20)
+        _call(g, root, node, line)
+        for i in range(3):
+            leaf = f"lib/{node.rpartition('::')[2]}/{i}.py::helper{i}"
+            _add(g, leaf, 1, 2)
+            _call(g, node, leaf, 3 + i)
+    (plan,) = select_flow_plans(g, entries=[Entry(root, CLI, "run")])
+    return {s.name for s in plan.steps} & {c.rpartition("::")[2] for c in callees}
+
+
+def test_a_folder_the_flow_starts_in_says_nothing_about_its_callees():
+    store, notice = "ui/src/store/orders.ts::saveOrder", "ui/src/notices/bar.ts::openBar"
+    assert _kept("ui/src/views/app.ts::run", store, notice) == {"saveOrder"}
+    # From outside, the folder is what sets the callee apart.
+    assert _kept("cmd/app.ts::run", store, "db/orders.ts::insert") == {"insert"}
+
+
+def test_a_name_presents_by_its_first_word_only():
+    names = [
+        "validate_hex_color",
+        "print_summary",
+        "_echo_line",
+        "store_print_job",
+        "_setup_logging",
+        "setupLogging",
+        "printSummary",
+    ]
+    kept = _kept("app/run.py::run", *(f"app/m{i}.py::{name}" for i, name in enumerate(names)))
+    assert kept == {"validate_hex_color", "store_print_job"}
 
 
 def test_call_context_reads_the_enclosing_block():

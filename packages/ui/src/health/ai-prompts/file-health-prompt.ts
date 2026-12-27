@@ -1,3 +1,4 @@
+import { formatScore } from "@repowise-dev/types/health";
 import type { PerformanceOpportunity } from "@repowise-dev/types/health";
 
 import { biomarkerInfo, CATEGORY_LABEL, splitByOrigin } from "../biomarker-glossary";
@@ -136,12 +137,12 @@ function openFindings(findings: FileHealthPromptFinding[]) {
 
 function scoredDimensions(file: FileHealthPromptInput): string {
   return bulletList([
-    file.defect_score != null ? `Code health: **${file.defect_score.toFixed(1)}/10**` : null,
+    file.defect_score != null ? `Code health: **${formatScore(file.defect_score)}/10**` : null,
     file.maintainability_score != null
-      ? `Maintainability: **${file.maintainability_score.toFixed(1)}/10**`
+      ? `Maintainability: **${formatScore(file.maintainability_score)}/10**`
       : null,
     file.performance_score != null
-      ? `Performance: **${file.performance_score.toFixed(1)}/10**`
+      ? `Performance: **${formatScore(file.performance_score)}/10**`
       : null,
   ]);
 }
@@ -168,7 +169,7 @@ function healthSnapshot(
   return bulletList([
     file.score == null
       ? "Health score: not analysed (no health support for this language yet)"
-      : `Health score: **${file.score.toFixed(1)}/10** (lower is worse; 10.0 is clean)`,
+      : `Health score: **${formatScore(file.score)}/10** (lower is worse; 10.0 is clean)`,
     deductionLine(file.total_deduction, categoryCount),
     trendLine(trendDelta),
     file.nloc != null ? `Size: ${file.nloc} NLOC` : null,
