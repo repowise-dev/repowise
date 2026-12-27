@@ -31,6 +31,8 @@ _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SPLIT = re.compile(r"[/\\._\-\s]+")
 #: A path-like token with an extension; URLs and absolute paths keep their tail.
 _PATH_TOKEN = re.compile(r"[\w@~.\-/\\]*[\w\-]\.[A-Za-z][\w]{0,7}\b")
+#: ``load`` in ``async Store.load [as fetch]``, ``app::store::load`` and ``main.(*Store).load``.
+_BARE_NAME = re.compile(r"[\w$]+(?= \[as |$)")
 _MAX_EVIDENCE = 5
 #: Words that match nearly every change, so they say nothing as evidence.
 _EVIDENCE_STOPWORDS = frozenset(
@@ -242,9 +244,11 @@ class TraceSignal:
         # A frame resolved to its symbol is matched in its own file only; the
         # rest match on the bare function name, as git's hunk headers give it.
         functions = {
-            f.function.rsplit(".", 1)[-1]
+            m.group()
             for i, f in enumerate(symptom.frames)
-            if f.function and i not in symptom.resolved_frames
+            if f.function
+            and i not in symptom.resolved_frames
+            and (m := _BARE_NAME.search(f.function))
         }
         out: dict[str, Hit] = {}
         for c in candidates:
