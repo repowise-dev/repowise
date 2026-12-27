@@ -1649,3 +1649,45 @@ class TestAzureServiceBus:
     def test_client_calls_need_the_library_import(self, tmp_path: Path) -> None:
         src = 'var s = factory.CreateSender("orders");\nvar p = pool.CreateProcessor("jobs");\n'
         assert _extract(tmp_path, "Other.cs", src) == []
+
+    def test_js_ts_sender_and_receiver_quotes_and_subscriptions(self, tmp_path: Path) -> None:
+        js_src = (
+            "import { ServiceBusClient } from '@azure/service-bus';\n"
+            "const s1 = client.createSender('orders');\n"
+            'const r1 = client.createReceiver("orders");\n'
+            "const r2 = client.createReceiver('events', 'billing');\n"
+            'const r3 = client.createReceiver("audit", { receiveMode: "peekLock" });\n'
+            "const dyn = client.createSender(process.env.QUEUE_NAME);\n"
+        )
+        rows = _extract(tmp_path, "worker.ts", js_src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::orders", "azure_servicebus", "queue"),
+            ("consumer", "topic::orders", "azure_servicebus", "queue"),
+            ("consumer", "topic::events", "azure_servicebus", "topic"),
+            ("consumer", "topic::audit", "azure_servicebus", "queue"),
+        }
+
+    def test_js_ts_requires_azure_service_bus_import(self, tmp_path: Path) -> None:
+        src = 'const s = client.createSender("orders");\nconst r = client.createReceiver("orders");\n'
+        assert _extract(tmp_path, "other.js", src) == []
+
+    def test_python_queue_and_topic_calls(self, tmp_path: Path) -> None:
+        py_src = (
+            "from azure.servicebus import ServiceBusClient\n"
+            'qs = client.get_queue_sender(queue_name="orders")\n'
+            "qr = client.get_queue_receiver('orders')\n"
+            'ts = client.get_topic_sender(topic_name="events")\n'
+            'sr = client.get_subscription_receiver(topic_name="events", subscription_name="billing")\n'
+            "dyn = client.get_queue_sender(queue_name=os.environ['Q'])\n"
+        )
+        rows = _extract(tmp_path, "worker.py", py_src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::orders", "azure_servicebus", "queue"),
+            ("consumer", "topic::orders", "azure_servicebus", "queue"),
+            ("provider", "topic::events", "azure_servicebus", "topic"),
+            ("consumer", "topic::events", "azure_servicebus", "topic"),
+        }
+
+    def test_python_requires_azure_servicebus_import(self, tmp_path: Path) -> None:
+        src = 'client.get_queue_sender("orders")\nclient.get_topic_sender("events")\n'
+        assert _extract(tmp_path, "other.py", src) == []
