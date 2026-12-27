@@ -132,6 +132,32 @@ def test_a_held_lock_defers_the_whole_catch_up(monkeypatch, tmp_path) -> None:
     assert [name for name, _ in rec.events] == ["update"]
 
 
+@pytest.mark.parametrize(
+    ("state", "passes"),
+    [({"last_sync_commit": "old"}, 1), ({"last_sync_commit": "head"}, 0), ({}, 0)],
+    ids=["behind", "at-head", "no-sync-commit"],
+)
+def test_an_upgrade_first_indexes_the_commits_it_is_behind(
+    monkeypatch, tmp_path, state, passes
+) -> None:
+    rec = _Recorder(monkeypatch, {}, update_cmd.UpdateOutcome.DEFERRED)
+    monkeypatch.setattr(catch_up_mod, "get_head_commit", lambda _p: "head")
+    upgraded: list[Any] = []
+    monkeypatch.setattr(
+        "repowise.cli.commands.upgrade_flow.upgrade_to_full",
+        lambda *a, **_k: upgraded.append(a),
+    )
+    monkeypatch.setattr(update_cmd, "_emit_done", lambda run, outcome, **_k: outcome)
+    repo = _repo(tmp_path, docs_mode="none", git_tier="essential", run_mode="fast", **state)
+    update_cmd._full_upgrade(_opts(), SimpleNamespace(repo_path=repo, emitter=None))
+
+    assert len(rec.events) == passes
+    if passes:
+        assert rec.events[0][1]["index_only"] is True
+    # A deferred pass left the commits out, so the upgrade waits as well.
+    assert len(upgraded) == 1 - passes
+
+
 def test_unproduced_stale_pages_are_retired(tmp_path) -> None:
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import upsert_page, upsert_repository

@@ -26,7 +26,6 @@ from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
-    get_head_commit,
     load_config,
     load_state,
     resolve_max_file_pages,
@@ -788,6 +787,8 @@ def _write_state(
     upgrade leaves a mixed wiki, so it keeps its current mode rather than
     over-claiming that everything is written. A run in which the model wrote
     nothing leaves the recorded author alone, or removes it when no page has one.
+    ``last_sync_commit`` stays: the run reuses the stored graph, so commits made
+    since the last sync are still the next update's to bring in.
     """
     from repowise.core.index_scope import stamp_index_scope, withdraw_model_claim
 
@@ -802,9 +803,6 @@ def _write_state(
             withdraw_model_claim(state, load_config(repo_path))
         save_state(repo_path, state)
         return
-    head = get_head_commit(repo_path)
-    if head is not None:
-        state["last_sync_commit"] = head
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
     if flipped:

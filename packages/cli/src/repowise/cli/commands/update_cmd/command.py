@@ -970,7 +970,7 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
 
 def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """``--full``: catch a full index up, or upgrade a lesser one from the persisted graph."""
-    from .catch_up import catch_up, is_full_index
+    from .catch_up import bring_commits_in, catch_up, is_full_index
 
     if is_full_index(run.repo_path):
         return catch_up(opts, run.repo_path)
@@ -987,8 +987,11 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
     from repowise.cli.commands.upgrade_flow import upgrade_to_full
 
-    _stage(run, "full_upgrade")
     with _errors_reported(run):
+        outcome = bring_commits_in(opts, run.repo_path)
+        if outcome in (UpdateOutcome.DEFERRED, UpdateOutcome.PRUNE_REFUSED):
+            return _emit_done(run, outcome)
+        _stage(run, "full_upgrade")
         upgrade_to_full(
             run.repo_path,
             provider_name=opts.provider_name,

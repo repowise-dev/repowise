@@ -247,7 +247,7 @@ on your machine, and the model you configured gets short quotes from them ([deta
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.
 `--dry-run` prints the plan and the priced rewrite.
 
-**`--full` on a fast index.** Upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
+**`--full` on a fast index.** Indexes the commits since the last sync, then upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
 missing docs, rebuilds search, embeds pages and recomputes health. A failure leaves the index truthful and retryable. No
 key is needed: without a model the docs come from code.
 
@@ -285,6 +285,7 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 - The first `generate` on a keyless or `--no-prose` index also reads decisions from PRs, git history and comments, priced on its own line.
 - Once there is something to write and the cost is accepted, one tiny model call checks the key, as `init` does. A refused key stops the run before any page is touched.
 - When every page fails, the run exits 1, records no model and `status` keeps saying "Built from code".
+- It writes from the files as they are and reuses the stored graph. Commits made since the last sync stay for the next `repowise update`.
 - Over `embedder: mock` it picks a real embedder from the environment and re-embeds the whole wiki (no LLM).
 
 ---
@@ -309,6 +310,7 @@ repowise restyle tutorial
 | `--yes` / `-y` | Skip the confirmation. | off |
 
 - Needs a provider and a wiki.
+- Commits made since the last sync stay for the next `repowise update`, as with `generate`.
 - On an `--index-only` (template) repo it upgrades every page after a spend warning. For part of the wiki, use [`repowise generate`](#repowise-generate-path).
 - Styles change voice and density, not headings, so search and cross-links keep working. See [WIKI.md](../layers/WIKI.md#styles).
 
