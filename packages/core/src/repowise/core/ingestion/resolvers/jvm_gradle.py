@@ -280,10 +280,15 @@ _HELPER_RE = re.compile(
 # ``project(":core:util")`` and ``(projects.core.util)``.
 _PROJECT_RE = re.compile(r"""\bproject\s*\(\s*(?:path\s*[=:]\s*)?["'](:[^"']+)["']""")
 _ACCESSOR_RE = re.compile(r"\(\s*projects\.([\w.]+)")
-# What stands before one: ``testImplementation(``, ``"api"(testFixtures(``, ``implementation ``.
+# How a statement that names one starts: ``testImplementation(files(``, ``"api"(``, ``implementation ``,
+# ``add("testImplementation", ``.
 _CONFIGURATION_RE = re.compile(
-    r"""(\w+)["']?(?:\s*[(,]\s*|[ \t]+)((?:(?:testFixtures|platform|enforcedPlatform)\s*\(\s*)*)\Z"""
+    r"""\s*(?:else\b\s*)?(?:if\s*\((?:[^()\n]|\([^()\n]*\))*\)\s*)?(?:\w+\s*\.\s*)*"""
+    r"""(?:add(?:\s*\(\s*|\s+)["'](\w+)["']\s*,|["'`]?(\w+)["'`]?\s*[(\s])"""
 )
+_FIXTURES_RE = re.compile(r"\btestFixtures\s*\(\s*(?:(?:platform|enforcedPlatform)\s*\(\s*)*\Z")
+#: How far back the start of a statement is looked for.
+_STATEMENT_LENGTH = 4000
 # What stands behind one whose test classes are asked for: ``project(":a").sourceSets.test.output``
 # and ``project(path: ":a", configuration: "testArtifacts")``.
 _TEST_OUTPUT_RE = re.compile(
@@ -642,6 +647,26 @@ def _named_projects(script: str) -> tuple[str, ...]:
     return tuple(sorted({name for name, _, _ in _project_uses(script) if name}))
 
 
+def _statement_before(script: str, at: int) -> str:
+    """The text from the start of the statement around *at* up to there. A line goes on
+    after an open bracket or a comma."""
+    depth = 0
+    i = at
+    first = max(0, at - _STATEMENT_LENGTH)
+    while i > first:
+        char = script[i - 1]
+        if char in ")]":
+            depth += 1
+        elif char in "([":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (
+            char in "{};" or (char == "\n" and script[first : i - 1].rstrip()[-1:] not in tuple("([,"))
+        ):
+            break
+        i -= 1
+    return script[i:at]
+
+
 def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """The modules a build *script* names for more than its tests, and those of them whose
     ``testFixtures`` and whose tests it asks for."""
@@ -649,11 +674,12 @@ def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str], froz
     lent: set[str] = set()
     tests: set[str] = set()
     for name, at, end in _project_uses(script):
-        use = _CONFIGURATION_RE.search(script, max(0, at - 200), at)
-        if not name or (use is not None and _TEST_CONFIGURATION_RE.search(use.group(1))):
+        before = _statement_before(script, at)
+        use = _CONFIGURATION_RE.match(before)
+        if not name or (use and _TEST_CONFIGURATION_RE.search(use.group(1) or use.group(2))):
             continue
         shipped.add(name)
-        if use is not None and "testFixtures" in use.group(2):
+        if _FIXTURES_RE.search(before):
             lent.add(name)
         if _TEST_OUTPUT_RE.match(script, end):
             tests.add(name)

@@ -232,7 +232,9 @@ class BodyReader(SyntaxReader):
             if reader is not None:
                 return reader(self, node)
             if node.type in _LITERALS:
-                return ("lit", named(_LITERALS[node.type]))
+                t = named(_LITERALS[node.type])
+                truth = {"true": 1, "false": 0}.get(node.type)
+                return ("lit", t) if truth is None else ("lit", t, truth)
             if node.type in _INTEGERS:
                 return self._integer(self.text(node).replace("_", ""))
             if node.type == "character_literal":

@@ -22,7 +22,9 @@ _NS = re.compile(r"\{[^}]*\}")
 _PROP_RE = re.compile(r"\$\{([^}]+)\}")
 _MAX_PARENT_DEPTH = 16
 _MAX_POM_BYTES = 4_000_000
-_MAX_PROPERTY_PASSES = 8
+_MAX_PROPERTY_DEPTH = 32
+#: Ids, versions and paths are short; a longer value is one that references blew up.
+_MAX_VALUE_LENGTH = 4096
 _WHOLE_PROP_RE = re.compile(r"\$\{([^}]+)\}")
 
 # Where a POM sets the Java language level, strongest first: the compiler
@@ -465,30 +467,42 @@ def _relative(path: Path, repo_root: Path) -> str:
     return repo_relative(path, repo_root, resolve=True) or path.name
 
 
-def _resolve(value: str, properties: dict[str, str]) -> str:
-    current = value
-    for _ in range(_MAX_PROPERTY_PASSES):
-        resolved = _PROP_RE.sub(
-            lambda match: properties.get(match.group(1), match.group(0)), current
-        )
-        if resolved == current:
-            break
-        current = resolved
-    return current
+def _resolve(
+    value: str, properties: dict[str, str], inside: str = "", known: dict[str, str] | None = None
+) -> str:
+    """*value* with its ``${property}`` references replaced, *inside* the property of that name.
+
+    A reference that leads back to itself, that nobody defines or whose value would be too
+    long stays as it is written. *known* keeps what each one stands for between calls.
+    """
+    known = {} if known is None else known
+
+    def expand(text: str, opened: tuple[str, ...]) -> str:
+        made: list[str] = []
+        at = length = 0
+        for match in _PROP_RE.finditer(text):
+            made += (text[at : match.start()], replaced(match, opened))
+            length += len(made[-2]) + len(made[-1])
+            at = match.end()
+            if length > _MAX_VALUE_LENGTH:
+                return text
+        return "".join((*made, text[at:]))
+
+    def replaced(match: re.Match[str], opened: tuple[str, ...]) -> str:
+        name = match.group(1)
+        if name not in properties or name in opened or len(opened) > _MAX_PROPERTY_DEPTH:
+            return match.group(0)
+        if name not in known:
+            text = expand(properties[name], (*opened, name))
+            known[name] = text if len(text) <= _MAX_VALUE_LENGTH else match.group(0)
+        return known[name]
+
+    return expand(value, (inside,))
 
 
 def _resolve_properties(properties: dict[str, str]) -> dict[str, str]:
-    resolved = dict(properties)
-    for _ in range(_MAX_PROPERTY_PASSES):
-        changed = False
-        for key, value in tuple(resolved.items()):
-            new_value = _resolve(value, resolved)
-            if new_value != value:
-                resolved[key] = new_value
-                changed = True
-        if not changed:
-            break
-    return resolved
+    known: dict[str, str] = {}
+    return {name: _resolve(value, properties, name, known) for name, value in properties.items()}
 
 
 def _manage_scope(
@@ -552,7 +566,7 @@ def _declared(
     model never guesses a value it cannot read.
     """
     value = value.strip()
-    for _ in range(_MAX_PROPERTY_PASSES):
+    for _ in range(_MAX_PROPERTY_DEPTH):
         match = _WHOLE_PROP_RE.fullmatch(value)
         if match is None or match.group(1) not in scope.raw_properties:
             break

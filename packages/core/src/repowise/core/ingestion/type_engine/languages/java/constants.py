@@ -6,6 +6,8 @@ One that fits in a ``char`` takes that type beside another ``char``, so the over
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final
 
 from ...evaluate import Evaluator
@@ -20,11 +22,20 @@ if TYPE_CHECKING:
 
 #: What an expression is that is surely no constant one. None: nobody could tell.
 NOT_CONSTANT: Final = ("not constant", 0)
-#: A number, and which of the primitive types it is of.
+#: A number, and which of the primitive types it is of. A ``boolean`` is 0 or 1.
 Number = tuple[str, int]
 
 _BITS = {"byte": 8, "short": 16, "char": 16, "int": 32, "long": 64}
-_NAMES = {library(name): name for name in _BITS}
+_NAMES = {library(name): name for name in (*_BITS, "boolean")}
+_COMPARED: dict[str, Callable[[int, int], bool]] = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+_OF_BOOLEANS = {"&&": "&", "||": "|", "&": "&", "|": "|", "^": "^", "==": "==", "!=": "!="}
 #: How many constants in a row are followed, each written with the next.
 _FOLLOWED = 40
 
@@ -67,8 +78,7 @@ class Constants:
                 held = _calculated(op, held, self.fold(written, env))
             return held
         if form == "choice":
-            read = [self.fold(e, env) for e in (expr[1], *expr[2])]
-            return NOT_CONSTANT if NOT_CONSTANT in read else None
+            return _chosen(*(self.fold(e, env) for e in (expr[1], *expr[2])))
         return NOT_CONSTANT
 
     def _named(self, name: str, env: Env) -> Number | None:
@@ -110,6 +120,8 @@ class Constants:
 
 def _wrapped(name: str, value: int) -> Number:
     """*value* as the type *name* holds it."""
+    if name == "boolean":
+        return name, value
     bits = _BITS[name]
     value &= (1 << bits) - 1
     if name != "char" and value >> (bits - 1):
@@ -124,12 +136,38 @@ def _as_declared(held: Number | None, t: Type) -> Number | None:
         return NOT_CONSTANT
     if held is None or held is NOT_CONSTANT or t is None:
         return held
-    return _wrapped(_NAMES[t], held[1]) if t in _NAMES else None
+    if t not in _NAMES or (_NAMES[t] == "boolean") != (held[0] == "boolean"):
+        return None
+    return _wrapped(_NAMES[t], held[1])
+
+
+def _chosen(test: Number | None, yes: Number | None, no: Number | None) -> Number | None:
+    """What the constant ``test ? yes : no`` is."""
+    if NOT_CONSTANT in (test, yes, no):
+        return NOT_CONSTANT
+    if test is None or yes is None or no is None:
+        return None
+    value = (yes if test[1] else no)[1]
+    names = {yes[0], no[0]}
+    if len(names) == 1:
+        return yes[0], value
+    if "boolean" in names:
+        return None
+    if names == {"byte", "short"}:
+        return "short", value
+    if "int" in names and "long" not in names:
+        # An ``int`` that fits takes the type of the other.
+        whole, small = (yes, no) if yes[0] == "int" else (no, yes)
+        if _wrapped(small[0], whole[1])[1] == whole[1]:
+            return small[0], value
+    return "long" if "long" in names else "int", value
 
 
 def _signed(op: str, held: Number | None) -> Number | None:
     if held is None or held is NOT_CONSTANT:
         return held
+    if held[0] == "boolean":
+        return ("boolean", 1 - held[1]) if op == "!" else None
     name = "long" if held[0] == "long" else "int"
     value = held[1]
     signed = {"-": -value, "+": value, "~": ~value}.get(op)
@@ -142,6 +180,14 @@ def _calculated(op: str, a: Number | None, b: Number | None) -> Number | None:
     if a is None or b is None:
         return None
     x, y = a[1], b[1]
+    if "boolean" in (a[0], b[0]):
+        if a[0] != b[0] or op not in _OF_BOOLEANS:
+            return None
+        op = _OF_BOOLEANS[op]
+        if op in "&|^":
+            return "boolean", {"&": x & y, "|": x | y, "^": x ^ y}[op]
+    if op in _COMPARED:
+        return "boolean", int(_COMPARED[op](x, y))
     if op in ("<<", ">>", ">>>"):
         name = "long" if a[0] == "long" else "int"
         y &= _BITS[name] - 1
