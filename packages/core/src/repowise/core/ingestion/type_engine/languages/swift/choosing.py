@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ....parser.flow.swift import ASYNC, INOUT, LEFT_OUT, VARIADIC
+from ....parser.flow.swift import ASYNC, EQUAL, INOUT, LEFT_OUT, VARIADIC
 from ....parser.flow.swift_body import BY_REFERENCE, TRAILING
 from ...facts import Param
 from ...index import MemberInfo
@@ -110,6 +110,7 @@ class Chooser:
         for arg, to in zip(args, asked, strict=True):
             if arg.open is None and not arg.functions:
                 self._unify(to, arg.type, owners, bound)
+        self._equate(member, fixed, owners, bound)
         ret = self._seen(self._program.returned(member), fixed)
         if wanted is not None:
             said: Bindings = {}
@@ -117,6 +118,7 @@ class Chooser:
             for p, t in said.items():
                 bound.setdefault(p, t)
         scores = self._scores(args, params, placed, asked, owners, bound)
+        self._equate(member, fixed, owners, bound)
         if scores is None or not self._keeps_bounds(member, fixed, bound):
             return None
         unfilled = len(params) - len(set(placed))
@@ -145,6 +147,27 @@ class Chooser:
     def _unify(self, p: Type, a: Type, owners: tuple[str, ...], bound: Bindings) -> None:
         for owner in owners:
             self._relate.unify(p, a, owner, bound)
+
+    def _equate(
+        self, member: MemberInfo, fixed: Any, owners: tuple[str, ...], bound: Bindings
+    ) -> None:
+        """Bind what the ``==`` of the ``where`` clause of *member* says of its type
+        parameters."""
+        around = self._index.parameters(member.owner) if member.owner is not None else ()
+        held = (*member.params, *around)
+        said = (b.param for b in member.decl.bounds if b.param.startswith(EQUAL))
+        for name in dict.fromkeys(said):
+            first, *rest = name.removeprefix(EQUAL).split(".")
+            p = next((p for p in held if p is not None and p[2] == first), None)
+            left = bound.get(p) or fixed.get(p)
+            for part in rest:
+                left = self._program.associated(left, part)
+            known = left is not None and not any(mentions(left, owner) for owner in owners)
+            for right in self._index.bounds(("v", member.id, name)):
+                if known:
+                    self._unify(right, left, owners, bound)
+                elif p is not None and not rest:
+                    self._unify(p, self._closed(right, bound, owners), owners, bound)
 
     def _closed(self, t: Type, bound: Bindings, owners: tuple[str, ...]) -> Type:
         t = substitute(t, bound)

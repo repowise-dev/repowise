@@ -151,7 +151,11 @@ class Program:
             return self.inside(around, name, targs) or ("x", f"{info.name}.{name}", targs)
         if around[0] == "x":
             return self.inside(around, name, targs) or ("x", f"{around[1]}.{name}", targs)
-        return self.inside(around, name, targs)
+        held = self.inside(around, name, targs)
+        if held is None and around[0] in ("v", "p"):
+            # The bound that has it may be one nobody wrote here.
+            return self.associated(around, name)
+        return held
 
     def simple(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
         """The type a *name* without a dot means at *at*."""
@@ -173,31 +177,30 @@ class Program:
         for p in self.index.parameters(owner):
             if p is not None and p[2] == name:
                 return True, self._fixed(p) or p
-        t = self.itself(owner)
         target = self.index.info(self.extended(owner)) if owner.kind == "impl" else owner
         if target is None:
-            held = self.inside(t, name, targs)
+            held = self.inside(self.itself(owner), name, targs)
             return held is not None, held
         if target.name == name and target.kind != "protocol":
-            return True, self.applied(target, targs) if targs else t
+            return True, self.applied(target, targs) if targs else self.itself(owner)
         own = self._nested(target, name)
         if own is not None:
-            return True, self.expanded(own, targs, t)
-        if t is not None and t[0] == "v" and not self._holds_type(target, name):
+            return True, self.expanded(own, targs, self.itself(owner))
+        if not self._holds_type(target, name):
             return False, None
-        held = self.inside(t, name, targs, own=False)
+        held = self.inside(self.itself(owner), name, targs, own=False)
         return held is not None, held
 
-    def _holds_type(self, protocol: TypeInfo, name: str) -> bool:
-        """Whether *protocol* or one above it has a type *name*. Its ``Self`` cannot be
-        asked while the ``where`` clause that says what it is is being read."""
+    def _holds_type(self, info: TypeInfo, name: str) -> bool:
+        """Whether *info* or a type above it has a type *name*. What ``Self`` is in an
+        extension cannot be asked here: its ``where`` clause may be what is being read."""
         return any(
             above is not None
             and (
                 any(p is not None and p[2] == name for p in above.params)
                 or any(held == name for held, _ in above.nested)
             )
-            for _, above, _ in self.index.ancestors(self.index.instance(protocol)).chain
+            for _, above, _ in self.index.ancestors(self.index.instance(info)).chain
         )
 
     def _nested(self, info: TypeInfo, name: str) -> TypeInfo | None:

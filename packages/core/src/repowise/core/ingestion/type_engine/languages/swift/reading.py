@@ -210,7 +210,7 @@ class SwiftReader(Caller):
         if not fits:
             self.settle(args)
             return None
-        return self.settled(self._best(fits, args), None, args)
+        return self.settled(self._best(fits, args, wanted), None, args)
 
     # -- Literals and operators --------------------------------------------
 

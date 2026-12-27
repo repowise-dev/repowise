@@ -416,9 +416,9 @@ public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral
   public typealias Values = [Value]
   public init()
   public init(minimumCapacity: Int)
-  public init<S: Sequence>(uniqueKeysWithValues keysAndValues: S)
-  public init<S: Sequence>(_ keysAndValues: S, uniquingKeysWith combine: (Value, Value) throws -> Value)
-  public init<S: Sequence>(grouping values: S, by keyForValue: (S.Element) throws -> Key)
+  public init<S: Sequence>(uniqueKeysWithValues keysAndValues: S) where S.Element == (Key, Value)
+  public init<S: Sequence>(_ keysAndValues: S, uniquingKeysWith combine: (Value, Value) throws -> Value) where S.Element == (Key, Value)
+  public init<S: Sequence>(grouping values: S, by keyForValue: (S.Element) throws -> Key) where Value == [S.Element]
   public var capacity: Int { get }
   public var keys: Set<Key> { get }
   public var values: [Value] { get }

@@ -59,7 +59,7 @@ _FUNCTIONS = frozenset(
 )
 _PROPERTIES = frozenset({"property_declaration", "protocol_property_declaration"})
 _TYPES = frozenset({"class_declaration", "protocol_declaration", "typealias_declaration"})
-_SELF: TRef = ("n", "Self", (), None)
+SELF: TRef = ("n", "Self", (), None)
 
 
 def lower_swift(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
@@ -255,7 +255,7 @@ class SwiftFile:
         mods = _modifiers(node)
         line = node.start_point[0] + 1
         if node.type == "init_declaration":
-            made: TRef = ("opt", _SELF) if child(node, "?") is not None else _SELF
+            made: TRef = ("opt", SELF) if child(node, "?") is not None else SELF
             return Member(INIT, "constructor", params, names, bounds, made, mods, line=line)
         returned = VOID
         behind = False
@@ -344,9 +344,9 @@ class SwiftFile:
         for part in node.children:
             if part.type == "simple_identifier":
                 name = simple(part)
-                held.members.append(Member(name, "property", ret=_SELF, mods=("static", "case")))
+                held.members.append(Member(name, "property", ret=SELF, mods=("static", "case")))
             elif part.type == "enum_type_parameters" and name:
-                held.members[-1] = Member(name, "case", _case_values(part), ret=_SELF, mods=("static",))
+                held.members[-1] = Member(name, "case", _case_values(part), ret=SELF, mods=("static",))
 
 
 _SKIPPED = frozenset(
@@ -496,7 +496,7 @@ def _memberwise(members: list[Member]) -> Member:
         for m in members
         if m.kind == "property" and not {"static", "computed"} & set(m.mods)
     )
-    return Member(INIT, "constructor", params, ret=_SELF, mods=("memberwise",))
+    return Member(INIT, "constructor", params, ret=SELF, mods=("memberwise",))
 
 
 def _case_values(node: Any) -> tuple[Param, ...]:
@@ -579,4 +579,4 @@ def _sites_out(expr: Any) -> Any:
     return tuple(map(_sites_out, expr))
 
 
-__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "VARIADIC", "library_type", "lower_swift"]
+__all__ = ["ASYNC", "AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "LEFT_OUT", "SELF", "VARIADIC", "library_type", "lower_swift"]

@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ....parser.flow.swift import INIT
+from ....parser.flow.swift import INIT, SELF
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
@@ -98,9 +98,12 @@ class Caller(Walker):
         if name == INIT:
             return True
         hits = self.index.members(t, name).hits
-        if any(called or h.member.is_value for h in hits):
-            return True
-        if any(h.member.decl.kind == "case" for h in hits):
+        for hit in hits:
+            # A case with a value of its own is always called, one without never.
+            plain = "case" in hit.member.decl.mods
+            if not plain if called else hit.member.decl.kind != "case":
+                return True
+        if any("case" in (h.member.decl.kind, *h.member.decl.mods) for h in hits):
             return False
         chain = self.index.ancestors(t)
         library = any(info is not None and info.library for _, info, _ in chain.chain)
@@ -260,7 +263,9 @@ class Caller(Walker):
                 self.spend(len(level.hits))
                 fits = self.chooser.fitting(level.hits, args, (), wanted)
                 if fits:
-                    return self.settled(self._best(fits, args), site, args)
+                    best = self._best(fits, args, wanted)
+                    gives = self.settled(best, site, args)
+                    return self._of_subclass(on, best) or gives
                 misfits += level.hits
             for t in level.values:
                 done, gives = self._run_value(t, site, args, env, wanted)
@@ -276,8 +281,23 @@ class Caller(Walker):
             return None
         return self._misfit(name, misfits, site, args, on)
 
-    def _best(self, fits: list[Fit], args: list[Given]) -> list[Fit]:
+    def _best(self, fits: list[Fit], args: list[Given], wanted: Type = None) -> list[Fit]:
+        if wanted is not None and len(fits) > 1:
+            fits = [f for f in fits if self._may_give(f.ret, wanted)] or fits
         return self.chooser.best(fits, args, waits=self.waits)
+
+    def _may_give(self, ret: Type, wanted: Type) -> bool:
+        return self.relations.converts(ret, wanted) is not None or (
+            is_optional(ret) and self.relations.converts(stripped(ret), wanted) is not None
+        )
+
+    def _of_subclass(self, on: Type, best: list[Fit]) -> Type:
+        """What a function a class declares to give ``Self`` gives on an *on*."""
+        info = self.index.info(on)
+        if info is None or info.kind != "class":
+            return None
+        rets = {fit.member.decl.ret for fit in best}
+        return on if rets == {SELF} else optional(on) if rets == {("opt", SELF)} else None
 
     def _run_value(
         self, t: Type, site: int | None, args: list[Given], env: Env, wanted: Type
@@ -298,7 +318,7 @@ class Caller(Walker):
         hits = [h for h in self.members(t, "callAsFunction") if h.member.is_function]
         fits = self.chooser.fitting(hits, args, (), wanted) if hits else []
         if fits:
-            return True, self.settled(self._best(fits, args), site, args)
+            return True, self.settled(self._best(fits, args, wanted), site, args)
         return False, None
 
     def _misfit(

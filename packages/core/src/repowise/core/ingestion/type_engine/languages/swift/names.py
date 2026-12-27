@@ -47,6 +47,8 @@ class Names:
         if other == path or it.library:
             return 0 if other == path else 9
         mods = it.mods if isinstance(it, TypeInfo) else it.decl.mods
+        if isinstance(it, MemberInfo) and it.owner is not None and it.owner.kind == "impl":
+            mods = (*mods, *it.owner.mods)
         return self._rank(path, other) if _OF_FILE.isdisjoint(mods) else None
 
     def is_far(self, path: str, it: MemberInfo) -> bool:
