@@ -357,6 +357,7 @@ def _render(raw_lines: list[str], diags: list[_Diag], trailing: list[str]) -> st
         if d.file_header and d.file_header != last_header:
             out.append(d.file_header)
             last_header = d.file_header
+            seen = {}  # the same row in another file is another error
         for ln in d.lines:
             if len(d.lines) == 1 and ln in seen:
                 repeats[seen[ln]] = repeats.get(seen[ln], 0) + 1

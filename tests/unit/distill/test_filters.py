@@ -406,6 +406,13 @@ def test_eslint_parse_error_keeps_its_file() -> None:
     assert "/app/src/b.js\n  3:12  error  Parsing error: Unexpected token )" in distilled
 
 
+def test_eslint_same_error_in_two_files_is_shown_under_each() -> None:
+    row = "  3:12  error  Parsing error: Unexpected token )"
+    raw = "\n".join(["/app/a.js", row, row, "", "/app/b.js", row, "", "✖ 3 problems (3 errors)"])
+    distilled = filter_registry.get("lint_output").distill(raw, command="npm run lint")
+    assert f"/app/a.js\n{row}  (×2)\n/app/b.js\n{row}\n" in distilled
+
+
 def test_clippy_error_block_survives_warnings_group(load_fixture) -> None:
     raw, distilled = _distill(load_fixture, "clippy_warnings.txt", "lint_output", "cargo clippy")
     # The compile error block is verbatim, frame included.
