@@ -537,7 +537,7 @@ def _call_from_match(
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
         argument_types=_written_types(language, site_node, arguments, src),
-        argument_names=_argument_names(arguments, src, language) if arguments else None,
+        argument_names=_argument_names(arguments, src) if arguments else None,
         scope_name=(
             _written_scope(scope_nodes[0], language, src) if scope_nodes else (perl_scope or qualifier)
         ),

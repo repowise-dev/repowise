@@ -147,7 +147,7 @@ class TestClassAwareTier:
         assert [e[1].split("::")[-2:] for e in hits] == [["A", "helper"]], (
             f"helper() inside A.run must reach A::helper, not B's; edges: {edges}"
         )
-        assert hits[0][2:] == (0.95, "enclosing_class")
+        assert hits[0][2:] == (0.93, "type_engine")
 
     def test_recursion_does_not_reach_another_class(self, tmp_path: Path) -> None:
         """The caller's own class's `helper` IS the caller: a self edge, never B's."""
