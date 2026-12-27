@@ -650,22 +650,12 @@ _TSC_WRITE_FLAGS = frozenset(
 _OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
 _PATH_SEP_RE = re.compile(r"[\\/]")
 
-# An absolute path the shell hands to the tool as it is spelled: no glob, brace,
-# escape or list character, and no quote except one pair around the whole word.
-_PLAIN_ABSOLUTE_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?![\\/])[\w .+@()\\/-]*")
-# Flags that make a listing or search follow links, so a path in the repo no
-# longer bounds what it reads: `grep -R`, `find -L` or `-follow`,
-# `rg --follow`. `tree -l` is judged in `_follows_links`.
-_FOLLOWS_LINKS_RE = re.compile(r"-(?!-).*[RL]|--?(?:der|fol)")
-_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
-
 
 def auto_approvable(
     command: str,
     cwd: str = "",
     repo_root: str = "",
     allowed: Callable[[list[str]], bool] | None = None,
-    shell: str = SHELL_POSIX,
 ) -> bool:
     """Whether a rewrite of *command* may carry ``allow``.
 
@@ -682,9 +672,7 @@ def auto_approvable(
     Given *cwd*, every relative path is also resolved, following symlinks and
     any ``cd`` earlier in the chain, and must land inside *repo_root* (or
     *cwd*, for a worktree that borrows another checkout's index): a committed
-    symlink to ``~`` is a path outside the repo too. An absolute path that
-    certainly names an existing file or folder in there (:func:`_real_path_inside`)
-    is judged as the relative path it stands for; every other one is outside.
+    symlink to ``~`` is a path outside the repo too.
 
     *allowed*, when given, says whether the user's own allow rules cover one
     segment as written. Such a segment passes without the read-only checks,
@@ -700,17 +688,11 @@ def auto_approvable(
         return False
     boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
     base = cwd
-    follows_links = any(_follows_links(words) for words, _piped in segments)
     for words, piped in segments:
-        inside = [
-            None if follows_links else _real_path_inside(word, boundary, shell) for word in words
-        ]
-        if words[:1] == ["cd"] and inside[-1] and not os.path.isdir(inside[-1]):
-            return False  # the `cd` fails, and later paths count from the old folder
-        if not _segment_passes(words, piped, base, boundary, allowed, inside):
+        if not _segment_passes(words, piped, base, boundary, allowed):
             return False
         if base and words and words[0] == "cd":
-            base = inside[1] or os.path.join(base, words[1].strip("\"'"))
+            base = os.path.join(base, words[1].strip("\"'"))
     return True
 
 
@@ -720,19 +702,10 @@ def _segment_passes(
     base: str,
     boundary: str,
     allowed: Callable[[list[str]], bool] | None,
-    inside: list[str | None],
 ) -> bool:
-    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here.
-
-    *inside* holds, per word, the real path of one that names a place in *boundary*.
-    """
+    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here."""
     if allowed is not None and words and words[0] != "cd" and allowed(words):
         return True
-    # The tool itself stays as written: one run by path is not the vetted tool.
-    words = words[:1] + [
-        word if real is None else _relative_word(real, boundary)
-        for word, real in zip(words[1:], inside[1:], strict=True)
-    ]
     if not _segment_approvable(words, piped):
         return False
     return not base or all(_resolves_within(word, base, boundary) for word in words[1:])
@@ -850,82 +823,6 @@ def _reaches_outside_repo(word: str) -> bool:
     if not value:
         return False
     return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
-
-
-def _follows_links(words: list[str]) -> bool:
-    """Whether a flag in *words* sends a search or listing through links.
-
-    A word an unquoted glob or brace can turn into such a flag counts too:
-    ``{-R,x}``, or ``-*`` beside a file named ``-R``. ``--include=*.py`` cannot.
-    """
-    # Quotes and escapes go first: the tool reads `-"R"` and `\\-R` as `-R`.
-    bare = [re.sub(r"[\"'\\]", "", word) for word in words]
-    if bare[:1] and bare[0].lower() == "tree" and any(re.match(r"-.*l", w) for w in bare[1:]):
-        return True
-    for word, plain in zip(words[1:], bare[1:], strict=True):
-        whole_quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
-        if _FOLLOWS_LINKS_RE.match(plain):
-            return True
-        if not whole_quoted and re.match(r"(?:-[^=]*)?[*?\[{]", plain):
-            return True
-    return False
-
-
-def _real_path_inside(word: str, boundary: str, shell: str) -> str | None:
-    """The real path of *word* when it is an absolute path inside *boundary*, else None.
-
-    None for anything not certain, which leaves the word outside: a path that
-    does not exist, and whatever :func:`_plain_absolute` turns down.
-    """
-    value = _plain_absolute(word, shell) if boundary else None
-    if value is None:
-        return None
-    try:
-        real, top = os.path.realpath(value, strict=True), os.path.realpath(boundary)
-    except (OSError, ValueError):
-        return None
-    # Compared as the disk spells them: two folders may differ only in case.
-    return real if real == top or real.startswith(top.rstrip(os.sep) + os.sep) else None
-
-
-def _plain_absolute(word: str, shell: str) -> str | None:
-    """The absolute path *word* spells when nothing in it could mean more, else None.
-
-    Not a ``..``, a character the shell or the tool could read as more than a
-    path, or a path given as a flag's value.
-    """
-    quoted = len(word) > 1 and word[0] == word[-1] and word[0] in "\"'"
-    value = word[1:-1] if quoted else word
-    if not _PLAIN_ABSOLUTE_RE.fullmatch(value):
-        return None
-    if not quoted and ("(" in value or ")" in value):
-        return None  # PowerShell runs what is inside
-    # Windows drops trailing dots and spaces, so `.. ` climbs like `..` does.
-    if any(part != part.rstrip(" .") for part in _PATH_SEP_RE.split(value)):
-        return None
-    if os.name == "nt":
-        return _windows_absolute(value, quoted, shell)
-    # Here `C:/x` is a relative path, and a backslash an escape or a letter.
-    return value if value.startswith("/") and "\\" not in value else None
-
-
-def _windows_absolute(value: str, quoted: bool, shell: str) -> str | None:
-    """*value* with its drive, or None when what it names depends on the shell.
-
-    ``/tmp`` is wherever Git Bash mounts it, and ``/c/x`` in PowerShell is a
-    folder named ``c``. An unquoted backslash is an escape in Bash.
-    """
-    if shell != SHELL_POWERSHELL:
-        if "\\" in value and not quoted:
-            return None
-        value = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", value)
-    return value if os.path.splitdrive(value)[0] else None
-
-
-def _relative_word(real: str, boundary: str) -> str:
-    """*real* as the relative argument it stands for, quoted when it needs to be."""
-    relative = "./" + os.path.relpath(real, os.path.realpath(boundary)).replace(os.sep, "/")
-    return f'"{relative}"' if " " in relative else relative
 
 
 def _resolves_within(word: str, base: str, boundary: str) -> bool:
@@ -1092,7 +989,7 @@ def _repo_posture(repo_root: str, family: str, touched: tuple[str, ...]) -> tupl
     return None, "ask" in (permission, families.get(family))
 
 
-def _unruled_permission(command: str, cwd: str, repo_root: str, shell: str) -> str:
+def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     """The posture for a command no user rule covers.
 
     ``allow`` when every segment is read-only by construction
@@ -1105,13 +1002,13 @@ def _unruled_permission(command: str, cwd: str, repo_root: str, shell: str) -> s
     allow rule covers it or it is read-only. In a mode that never prompts,
     :func:`_ask_under_mode` turns that ``ask`` into what the mode allows.
     """
-    if auto_approvable(command, cwd, repo_root, shell=shell):
+    if auto_approvable(command, cwd, repo_root):
         return "allow"
     # Only a command that needs it pays for reading the rules a second time.
     from repowise.cli.claude_rules import allowed_segment_matcher
 
     allowed = allowed_segment_matcher(cwd, repo_root)
-    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed, shell):
+    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed):
         return "allow"
     return "ask"
 
@@ -1379,9 +1276,7 @@ def _decide(
     rule = user_rule_for(command, cwd, repo_root)
     if rule in ("deny", "ask"):
         return None, BAIL_USER_RULE, repo_root
-    permission = (
-        "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root, shell)
-    )
+    permission = "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root)
     if repo_asks:
         permission = "ask"
     if permission == "ask":

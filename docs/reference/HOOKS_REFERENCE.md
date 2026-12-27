@@ -76,8 +76,7 @@ write files. They are still rewritten, and the agent asks first. Codex and Curso
 cannot show that prompt, so there only commands that run without one are rewritten. A read-only
 command asks too when it does any of these:
 
-- names a path outside the repo. An absolute path counts as inside when it is an
-  existing file or folder there after links are resolved
+- names a path outside the repo
 - runs through an environment prefix, a path or a wrapper (`FOO=1 git log`, `npx tsc`)
 - redirects to a file
 - carries a flag that writes or runs a program (`git diff --ext-diff`, `rg --pre`,
