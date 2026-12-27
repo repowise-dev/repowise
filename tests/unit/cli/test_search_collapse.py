@@ -93,8 +93,8 @@ SYMBOL_MISS_PAYLOAD = {
     "mode": "symbol",
     "exact_match": False,
     "note": (
-        "No indexed symbol exactly matches 'reslove_width'. The results are fuzzy "
-        "neighbours ranked by token overlap — confirm a hit names what you meant."
+        "No indexed symbol is named 'reslove_width', so no symbol is returned for it. "
+        "Recheck the spelling, or search a shorter part of the name."
     ),
     # Taken from the server rather than hand-written: a fixture that spells the
     # hint itself is one more copy of a wording the tools keep in one place, and
@@ -546,7 +546,7 @@ def test_the_table_path_prints_the_note_and_the_grep_hint(monkeypatch, repo):
     a trimmed projection, and the one a projection test cannot see."""
     result = _search(monkeypatch, ["reslove_width", "--mode", "symbol"], repo,
                      SYMBOL_MISS_PAYLOAD)
-    assert "No indexed symbol exactly matches" in result.output
+    assert "No indexed symbol is named" in result.output
     assert "Retry with" in result.output
 
 
@@ -689,6 +689,32 @@ def test_the_fan_out_tags_every_row_with_its_repo(monkeypatch, tmp_path, capsys)
         "api",
         "web",
     ]
+
+
+def _word_replies() -> tuple[dict, dict, dict]:
+    """One word's reply from a repo with symbols, one with only pages, one with nothing."""
+    symbols = {"results": [dict(SYMBOL_HIT)], "mode": "symbol", "exact_match": False, "note": "other symbols"}
+    pages = {"results": [_hit("b.py", 9.0)], "mode": "concept", "exact_match": False, "note": "pages"}
+    nothing = {"results": [], "mode": "symbol", "exact_match": False, "note": "nothing"}
+    return symbols, pages, nothing
+
+
+def test_the_fan_out_leaves_out_pages_when_a_repo_has_symbols(monkeypatch, tmp_path, capsys):
+    symbols, pages, nothing = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": nothing, "b": pages, "c": symbols}, fmt="json")
+
+    out = json.loads(capsys.readouterr().out)
+    assert [(r["type"], r["repo"]) for r in out["results"]] == [("symbol", "c")]
+    assert (out["mode"], out["note"]) == ("symbol", "other symbols")
+
+
+def test_the_fan_out_shows_pages_when_no_repo_has_symbols(monkeypatch, tmp_path, capsys):
+    _, pages, nothing = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": nothing, "b": pages}, fmt="json")
+
+    out = json.loads(capsys.readouterr().out)
+    assert [(r["type"], r["repo"]) for r in out["results"]] == [("page", "b")]
+    assert (out["mode"], out["note"]) == ("concept", "pages")
 
 
 def test_the_fan_out_honours_the_limit_across_repos(monkeypatch, tmp_path, capsys):

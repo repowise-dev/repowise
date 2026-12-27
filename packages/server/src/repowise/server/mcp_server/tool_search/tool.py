@@ -37,13 +37,14 @@ from repowise.server.mcp_server._query_shape import (
     _fetch_limit_for,
     _resolve_mode,
     declared_name,
+    is_plain_word,
     query_pattern,
 )
 from repowise.server.mcp_server._retrieval_rank import (
     boost_named_paths,
     rerank_pages_first,
 )
-from repowise.server.mcp_server._search_scope import searched, searching_in
+from repowise.server.mcp_server._search_scope import scope_phrase, searched, searching_in
 from repowise.server.mcp_server.tool_search_symbols import (
     IssueFiles,
     file_path_index,
@@ -78,7 +79,7 @@ from .serve import (
     _serve_snippets,
     _slim_served_rows,
 )
-from .structured import _structured_search
+from .structured import _structured_search, kind_phrase
 
 if TYPE_CHECKING:
     from repowise.server.mcp_server.tool_answer.scope import ScopeResolution
@@ -356,6 +357,8 @@ async def _search(
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
+        if mode == "auto" and resolved_mode == "symbol" and not (symbol_kind or query.strip() in names):
+            await _fall_back_to_pages(structured, query, limit, page_type, kind, repo, issue, fed)
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
 
@@ -383,6 +386,42 @@ async def _search(
         await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
+
+
+async def _fall_back_to_pages(
+    response: dict,
+    query: str,
+    limit: int,
+    page_type: str | None,
+    kind: str | None,
+    repo: str | None,
+    issue: IssueFiles | None,
+    fed: Federation | None,
+) -> None:
+    """Fill an empty symbol search for a plain word from concept search, and say so.
+
+    A name that can only be code stays empty: loose pages would hide that it
+    does not exist.
+    """
+    if response["results"] or response.get("exact_match") is not False:
+        return
+    if not is_plain_word(query):
+        return
+    if fed is not None:
+        found = await _federated_search(query, limit, page_type, kind, fed)
+    else:
+        found, ctx = await _concept_search(query, limit, page_type, kind, repo, issue, None)
+        _slim_served_rows(found["results"], {None: _page_language(ctx)})
+        _serve_snippets(found["results"])
+    if not found["results"]:
+        return
+    response.pop("grep_hint", None)
+    response.update(found, mode="concept")
+    lines = ", and `lines` are where the text occurs" if response.get("lines") else ""
+    response["note"] = (
+        f"No indexed symbol{scope_phrase()}{kind_phrase(kind)} is named {query.strip()!r}: "
+        f"the results are pages from a concept search{lines}."
+    )
 
 
 # Similar names kept beside the lines of a name defined outside the index.

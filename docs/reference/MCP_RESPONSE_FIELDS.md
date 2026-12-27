@@ -353,6 +353,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 |-------|---------|
 | `results` | Ranked symbol, file and concept rows |
 | `candidates` | Up to `limit` distinct openable file paths, best first. Read these before a Read |
+| `mode` | `symbol`, `path` or `hybrid`, and `concept` when a plain word named no symbol and concept search answered instead. Absent on a plain concept search |
+| `exact_match`, `note` | Whether an indexed symbol has the name asked for. When none has, `note` says so and what the results are instead |
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
