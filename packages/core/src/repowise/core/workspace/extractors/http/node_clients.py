@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
-from ..calls import Call, call_sites, file_strings, receiver_at
+from ..calls import Call, call_arguments_uncommented, call_sites, file_strings, receiver_at
 from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     NAME_RE,
@@ -475,7 +475,7 @@ def _file_clients(
             or m.group("factory") not in parent.library.factories
         ):
             continue
-        args = call_arguments(content, m.end() - 1)
+        args = call_arguments_uncommented(ctx, m.end() - 1)
         binding = _match_factory_binding(content, m.start()) if args is not None else None
         if args is None or binding is None:
             continue

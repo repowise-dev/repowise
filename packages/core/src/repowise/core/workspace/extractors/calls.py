@@ -150,6 +150,17 @@ def outside_comments(ctx: ScanContext, found: Iterable[_Located]) -> Iterator[_L
             yield item
 
 
+def call_arguments_uncommented(ctx: ScanContext, paren: int) -> list[str] | None:
+    """The arguments of the call opening at *paren*, read with its comments blanked.
+
+    The blanked text keeps every offset, so the scan sees the same call. A mask
+    that takes ``//`` in JSX text for a comment can cost an argument, so the raw
+    text is read when the blanked one yields nothing.
+    """
+    args = call_arguments(ctx.uncommented, paren)
+    return args if args is not None else call_arguments(ctx.content, paren)
+
+
 def call_sites(
     ctx: ScanContext,
     calls: Iterable[CallShape],
@@ -173,15 +184,15 @@ def call_sites(
     is still read when the blanked one yields no arguments, so a mask that
     takes ``//`` in JSX text for a comment costs nothing.
     """
-    code = ctx.uncommented if uncommented else None
     for call in calls:
         if ctx.suffix not in call.extensions:
             continue
         if call.requires and not ctx.has_any(call.requires):
             continue
         for m in code_matches(ctx, call.head):
-            args = call_arguments(code, m.end() - 1) if code is not None else None
-            if args is None:
+            if uncommented:
+                args = call_arguments_uncommented(ctx, m.end() - 1)
+            else:
                 args = call_arguments(ctx.content, m.end() - 1)
             if args is None or not (args or empty):
                 continue
