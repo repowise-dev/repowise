@@ -99,10 +99,11 @@ class TestGo:
         }
         assert _callees(tmp_path, files, "go", caller) == set()
 
-    def test_local_type_stops_at_the_end_of_its_block(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("header", ["func run()", "var run = func()"])
+    def test_local_type_stops_at_the_end_of_its_block(self, tmp_path: Path, header: str) -> None:
         files = {
             "api.go": (
-                "package p\nfunc run() {\n"
+                f"package p\n{header} {{\n"
                 "    { type add int; _ = add(3) }\n"
                 "    add(4)\n}\n"
             ),
