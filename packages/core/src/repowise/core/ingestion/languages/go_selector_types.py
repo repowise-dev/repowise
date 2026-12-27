@@ -327,13 +327,7 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
         if kind in ("var_spec", "short_var_declaration"):
             for i, (name, spec) in enumerate(var_spec_values(node)):
                 add(name, spec, node, _called(node) if spec is None and i == 0 else None)
-                if (
-                    i == 0
-                    and kind == "short_var_declaration"
-                    and spec is None
-                    and (head := _indexed_name(node))
-                ):
-                    lookups.append((name, head))
+                _record_lookup(node, i, name, spec, lookups)
         elif kind in ("type_spec", "type_alias"):
             # A local type starts at its name, so T(x) is a conversion.
             for name_node in node.children_by_field_name("name"):
@@ -349,14 +343,7 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
                 written = None
             for name_node in node.children_by_field_name("name"):
                 add(_text(name_node), None, node, VarSpec(written=written) if written else None)
-                if (
-                    kind == "parameter_declaration"
-                    and type_node is not None
-                    and type_node.type == "map_type"
-                ):
-                    value = type_node.child_by_field_name("value")
-                    if value is not None and (element := written_type(value)):
-                        maps[_text(name_node)] = element
+                _record_map(node, name_node, type_node, parameters, maps)
         elif kind in _BINDING_LEFT and any(c.type == ":=" for c in node.children):
             left = node.child_by_field_name(_BINDING_LEFT[kind])
             if left is None:
@@ -367,13 +354,32 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
             for ident in idents:
                 if ident.type == "identifier":
                     add(_text(ident), None, guard or node)
-    _apply_map_lookups(bound, parameters, maps, lookups)
+    _apply_map_lookups(bound, maps, lookups)
     return bound
+
+
+def _record_lookup(
+    node: Node, index: int, name: str, spec: VarSpec | None, lookups: list[tuple[str, str]]
+) -> None:
+    if index == 0 and node.type == "short_var_declaration" and spec is None:
+        head = _indexed_name(node)
+        if head:
+            lookups.append((name, head))
+
+
+def _record_map(
+    node: Node, name: Node, typ: Node | None, parameters: set[str], maps: dict[str, WrittenType]
+) -> None:
+    if node.type != "parameter_declaration" or typ is None or typ.type != "map_type":
+        return
+    value = typ.child_by_field_name("value")
+    element = written_type(value) if value is not None else None
+    if element and (element[0] is not None or element[1] not in parameters):
+        maps[_text(name)] = element
 
 
 def _apply_map_lookups(
     bound: dict[str, list[Binding]],
-    parameters: set[str],
     maps: dict[str, WrittenType],
     lookups: list[tuple[str, str]],
 ) -> None:
@@ -381,7 +387,7 @@ def _apply_map_lookups(
     # declaration can reuse an existing name in a comma-ok assignment.
     for name, head in lookups:
         element = maps.get(head)
-        if element is None or (element[0] is None and element[1] in parameters):
+        if element is None:
             continue
         if len(bound.get(head, ())) != 1 or len(bound[name]) != 1:
             continue
