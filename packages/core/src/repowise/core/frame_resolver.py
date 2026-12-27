@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol
 
 FrameLanguage = Literal[
-    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp"
+    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp", "php"
 ]
 
 #: JVM frames: no file of their own, placed by class name (:func:`place_jvm_frames`).
@@ -277,7 +277,9 @@ def resolve_frames(
     ``fn`` of that name. C and C++ need the demangled name
     (``ns::Class::method``, with or without template arguments and
     parameters) to agree with the innermost function at its line, and for a
-    method its class. A frame is never put on one overload of several by
+    method its class. PHP needs ``Class::method`` (optional namespace stripped)
+    or a bare function name (case-insensitive) to agree with the innermost
+    function at its line. A frame is never put on one overload of several by
     name alone.
 
     Folding, when the frame's own function has no symbol: a Go closure
@@ -288,7 +290,10 @@ def resolve_frames(
     function, or that its arrow returns on its first line
     (``const wrap = (fn) => (req, res) => ...``); a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
     ``{async_block#0}``) whose enclosing name matches, or one outside any
-    function into the file; a C++ lambda or a method of a class local to a
+    function into the file; a PHP closure (``{closure}``,
+    ``Class::{closure}``, ``Class::method::{closure}``) folded into the
+    enclosing method/function (or the file at top level), and ``{main}`` to
+    the file; a C++ lambda or a method of a class local to a
     function (``Outer::run()::Visitor::visit``) whose enclosing function is
     the symbol at its line; a Pascal nested routine declared inside the symbol
     above the frame's line. Module bodies (Python ``<module>``, the Go package
@@ -654,6 +659,7 @@ def _resolve(
         "pascal",
         "c",
         "cpp",
+        "php",
         *_BY_NAME,
     ):
         if jinja[0] and _is_jinja_frame(frame):
@@ -716,6 +722,8 @@ def _by_language(
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
         outcome = _cpp(frame, symbols, lines)
+    elif frame.language == "php":
+        outcome = _php(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
     return outcome
@@ -2346,6 +2354,48 @@ def _pascal(
     if any(declared.match(line) for line in text[symbol.start_line : frame.line]):
         return (symbol, True)
     return "second_signal_mismatch"
+
+
+# -- PHP -----------------------------------------------------------------------
+
+_PHP_CLOSURE_RE = re.compile(r"\{closure(?::[^}]*)?\}$", re.IGNORECASE)
+
+
+def _php(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A PHP frame joined by line span and ``Class::method`` or bare function name."""
+    name = frame.function.strip()
+    if not name:
+        return "no_second_signal"
+    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), frame.line)
+    closure = _PHP_CLOSURE_RE.search(name)
+    if symbol is None:
+        if closure is not None:
+            return (None, True)
+        if name.casefold() == "{main}":
+            return (None, False)
+        return "no_span"
+    if closure is None:
+        return (symbol, False) if _php_name_agrees(name, symbol) else "second_signal_mismatch"
+    prefix = name[: closure.start()].rstrip(":").strip()
+    if not prefix:
+        return (symbol, True)
+    if "::" in prefix:
+        return (symbol, True) if _php_name_agrees(prefix, symbol) else "second_signal_mismatch"
+    owner = prefix.rsplit("\\", 1)[-1].casefold()
+    qualified = symbol.qualified_name.casefold()
+    if _qualname_tail(owner, qualified) or qualified.endswith(f".{owner}.{symbol.name.casefold()}"):
+        return (symbol, True)
+    return "second_signal_mismatch"
+
+
+def _php_name_agrees(name: str, symbol: IndexedSymbol) -> bool:
+    """Whether PHP *name* (``Ns\\Class::method`` or ``fn``) matches *symbol*."""
+    qualified = symbol.qualified_name.casefold()
+    if "::" in name:
+        cls_part, _, method = name.rpartition("::")
+        cls = cls_part.rsplit("\\", 1)[-1]
+        return _qualname_tail(f"{cls}.{method}".casefold(), qualified)
+    return _qualname_tail(name.rsplit("\\", 1)[-1].casefold(), qualified)
 
 
 # -- C and C++ -----------------------------------------------------------------
