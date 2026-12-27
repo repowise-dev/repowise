@@ -106,7 +106,8 @@ class OmissionStore:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path, isolation_level=None)
         try:
-            apply_sqlite_pragmas(self._conn, busy_timeout_ms or _BUSY_TIMEOUT_MS)
+            wait_ms = _BUSY_TIMEOUT_MS if busy_timeout_ms is None else busy_timeout_ms
+            apply_sqlite_pragmas(self._conn, wait_ms)
             savings_schema.initialize_savings_schema(self._conn)
         except BaseException:
             # A corrupt file fails here; the caller never gets a store to close.
