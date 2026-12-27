@@ -817,9 +817,7 @@ class JavaReader(Walker):
     ) -> None:
         """Binds the type parameters open in *ret* by the type its place asks for. *above*:
         only by what they surely are or stand above, which no ``? extends A`` says."""
-        if above and wanted is not None and wanted[0] == "w" and wanted[2] != "super":
-            return
-        wanted = boxed(bound_of(wanted))
+        wanted = None if above and _is_below(wanted) else boxed(bound_of(wanted))
         if ret is None or wanted is None:
             return
         if ret[0] == "v":
@@ -831,8 +829,7 @@ class JavaReader(Walker):
         if seen is None or seen[0] is None:
             return
         for part, asked in zip(seen[0][2], wanted[2], strict=False):
-            if asked is not None:
-                self._from_wanted(part, asked, bound, above=above)
+            self._from_wanted(part, asked, bound, above=above)
 
     def _settled(
         self,
@@ -928,13 +925,7 @@ class JavaReader(Walker):
         if t is None:
             return None
         if name == "new":
-            info = self.index.info(t)
-            if t[0] == "a" or info is None:
-                return None
-            if self._is_raw(target):
-                # As in `new X<>(..)`.
-                t = self.index.instance(info)
-            return Referred(self._made_by(t, arg.env), False, t, t)
+            return self._referred_new(t, self._is_raw(target), arg.env)
         if t[0] in ("x", "a"):
             return None
         if by_type and t[0] == "c" and (target[0] != "type" or self._is_raw(target)):
@@ -944,6 +935,15 @@ class JavaReader(Walker):
         if not hits and self.lang.is_universal(name):
             hits, _ = self._methods(OBJECT, name, arg.env)
         return Referred(hits, by_type, t, None) if hits else None
+
+    def _referred_new(self, t: Type, raw: bool, env: Env) -> Referred | None:
+        info = self.index.info(t)
+        if t is None or t[0] == "a" or info is None:
+            return None
+        if raw:
+            # As in `new X<>(..)`.
+            t = self.index.instance(info)
+        return Referred(self._made_by(t, env), False, t, t)
 
     def reference_shape(self, arg: Deferred, _count: int) -> Shape:
         found = self.referred(arg)
@@ -1158,6 +1158,11 @@ def _handed_by(t: Type, bindings: Mapping[Any, Type]) -> Type:
     if t is not None and t[0] == "v":
         return handed(bindings.get(t, t))
     return substitute(t, bindings)
+
+
+def _is_below(t: Type) -> bool:
+    """Whether the type argument *t* only says what stands above it."""
+    return t is not None and t[0] == "w" and t[2] != "super"
 
 
 def _is_inherited(hit: Hit) -> bool:
