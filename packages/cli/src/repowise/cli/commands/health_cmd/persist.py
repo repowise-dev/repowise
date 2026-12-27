@@ -13,8 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import click
-
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, run_async
 
@@ -208,19 +206,6 @@ def _load_evidence_freshness(repo_path: object) -> dict[str, Any] | None:
         return stored_freshness(Path(str(repo_path)))
     except Exception:
         return None
-
-
-def no_index_error(repo_path: object, *, recomputes: bool = True) -> click.ClickException:
-    """What a view of the stored analysis says when there is no index.
-
-    ``recomputes=False`` is for a view that ``--recompute`` cannot fill.
-    """
-    otherwise = ", or pass --recompute to analyze without an index" if recomputes else ""
-    return reasoned_error(
-        f"{repo_path} has no repowise index, here or in a folder above it. Run "
-        f"`repowise init` at the repository root{otherwise}.",
-        reason="no_index",
-    )
 
 
 def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str]] | None:

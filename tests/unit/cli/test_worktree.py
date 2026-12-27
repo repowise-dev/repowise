@@ -374,7 +374,7 @@ def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) ->
     repo = tmp_path / "wt"
     repo.mkdir()
 
-    _prepare_repo(repo)
+    _prepare_repo(repo, creates=False)
 
     assert calls and calls[0]["require_ancestor"] is False
 
