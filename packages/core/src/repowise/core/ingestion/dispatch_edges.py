@@ -75,7 +75,7 @@ _WHOLE_CHAIN = 100
 # not. Refused whole rather than truncated, so the cap cannot be mistaken for
 # a complete answer. Classes local to a Python function do not count: only that
 # function can name them, so they never cost the base its other implementations.
-_MAX_IMPLEMENTATIONS = 24
+_MAX_IMPLEMENTATIONS = 50
 
 # Name-matched, no signature compared, so the relation is a possible dispatch
 # target rather than a proven override. Sits at the confidence the resolver

@@ -47,7 +47,6 @@ def _select(parsed, pagerank, betweenness, community):
             betweenness=betweenness,
             community=community,
             community_info=None,
-            sccs=[],
             git_meta_map=None,
             config=cfg,
         )

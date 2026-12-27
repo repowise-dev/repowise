@@ -31,6 +31,7 @@ describe("RouteNotFound", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back" })).toBeInTheDocument();
     expect(screen.getByText("404")).toBeInTheDocument();
+    expect(screen.queryByText("Loading")).not.toBeInTheDocument();
   });
 });
 

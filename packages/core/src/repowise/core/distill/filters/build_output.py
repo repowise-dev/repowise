@@ -1,7 +1,7 @@
 """Compaction of build/compile output (npm, tsc, cargo, go, bundlers).
 
 One line-classifying pass works across toolchains: errors and warnings are
-kept verbatim (with file-location lines), progress spam collapses to verb
+kept verbatim (with file locations and the lines that explain an error), progress spam collapses to verb
 counts, asset/route tables are capped, and the head/tail anchors preserve
 the banner and the summary. Errors-first, same as test output.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, is_error_line
+from repowise.core.distill.filters.base import OutputFilter, explains_failure, is_failure_line
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
@@ -33,11 +33,8 @@ _PROGRESS_RE = re.compile(
 # Warnings are kept (deduped); is_error_line covers errors.
 _WARNING_RE = re.compile(r"(?i)\bwarn(ing)?\b")
 
-# file(line,col) / file:line:col locations attached to diagnostics.
-_LOCATION_RE = re.compile(r"^\s*\S+\.\w{1,4}[(:]\d+[,:)]")
-
 # Asset/route table rows (bundler output): sizes, tree glyphs, pipes.
-_TABLE_RE = re.compile(r"(│|├|└|┌|\|\s*$|\d+(\.\d+)?\s*(B|kB|KB|MB|kb)\b)")
+_TABLE_RE = re.compile(r"(│|├|└|┌|\|\s*$|(?<!\d)\d+(\.\d+)?\s*(B|kB|KB|MB|kb)\b)")
 
 _MAX_TABLE_ROWS = 10
 _HEAD_ANCHOR = 4
@@ -88,9 +85,9 @@ class BuildOutputFilter(OutputFilter):
                 out[-1] = f"{out[-1]}  (x{repeats + 1})"
                 repeats = 0
 
-        for i, line in enumerate(lines):
+        for i, (line, explains) in enumerate(zip(lines, explains_failure(lines), strict=True)):
             anchored = i < head_end or i >= tail_start
-            if is_error_line(line) or _WARNING_RE.search(line) or _LOCATION_RE.match(line):
+            if is_failure_line(line) or _WARNING_RE.search(line):
                 emit(line)
             elif m := _PROGRESS_RE.match(line):
                 verb = m.group("verb")
@@ -100,6 +97,8 @@ class BuildOutputFilter(OutputFilter):
                     last_emitted = None
                     progress_first[verb] = len(out)
                     out.append(line)  # placeholder; annotated with count below
+            elif explains:
+                emit(line)
             elif _TABLE_RE.search(line) and line.strip():
                 table_rows += 1
                 if table_rows <= _MAX_TABLE_ROWS or anchored:

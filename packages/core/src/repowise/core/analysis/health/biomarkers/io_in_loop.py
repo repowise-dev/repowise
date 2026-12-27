@@ -49,10 +49,14 @@ _BOUNDARY_PHRASING: dict[str, str] = {
 }
 
 
-def _shape(boundary_kind: str) -> str:
-    """ "N+1" names a query per row, so it needs a database boundary; any other
+def _shape(hit: PerfHit) -> tuple[str, str]:
+    """``(how often, shape)``. "N+1" names a query per row, so it needs a database
+    boundary and a loop that does not already walk its rows in batches; any other
     boundary is only an I/O call inside a loop."""
-    return "N+1 query" if boundary_kind == "db" else "I/O call inside a loop"
+    if hit.loop is not None and hit.loop.chunked:
+        return "once per batch", "batched call"
+    shape = "N+1 query" if hit.detail == "db" else "I/O call inside a loop"
+    return "once per loop iteration", shape
 
 
 class IoInLoopDetector:
@@ -65,6 +69,7 @@ class IoInLoopDetector:
             if hit.kind != _KIND:
                 continue
             phrasing = _BOUNDARY_PHRASING.get(hit.detail, "an I/O call")
+            often, shape = _shape(hit)
             if hit.path:
                 out.append(self._cross_function(hit, phrasing))
             else:
@@ -80,7 +85,7 @@ class IoInLoopDetector:
                             "cross_function": False,
                             **hit.loop_facts(),
                         },
-                        reason=f"{phrasing} runs once per loop iteration ({_shape(hit.detail)})",
+                        reason=f"{phrasing} runs {often} ({shape})",
                     )
                 )
         return out
@@ -91,6 +96,7 @@ class IoInLoopDetector:
         # function names for the reason, and keep the full path in details.
         names = [seg.rsplit("::", 1)[-1] for seg in hit.path]
         chain = " -> ".join(names)
+        often, shape = _shape(hit)
         return BiomarkerResult(
             biomarker_type=_KIND,
             severity=Severity.MEDIUM,
@@ -105,8 +111,7 @@ class IoInLoopDetector:
                 **hit.loop_facts(),
             },
             reason=(
-                f"{phrasing} is reached once per loop iteration through "
-                f"{chain} (cross-function {_shape(hit.detail)})"
+                f"{phrasing} is reached {often} through {chain} (cross-function {shape})"
             ),
         )
 

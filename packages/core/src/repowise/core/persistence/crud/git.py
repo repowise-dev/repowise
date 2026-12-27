@@ -186,13 +186,15 @@ async def get_short_history_paths(session: AsyncSession, repository_id: str) -> 
     return {row.file_path for row in result.all() if _history_basis(row)}
 
 
-#: The only git fields dead-code confidence is scored from
-#: (``analyzer._make_unreachable_finding`` and its sibling detectors).
+#: The git fields dead-code confidence is scored from
+#: (``analyzer._make_unreachable_finding`` and its sibling detectors), and the
+#: hotspot verdict the untested markers read (``analysis.health.neighbours``).
 _DEAD_CODE_GIT_FIELDS = (
     "commit_count_90d",
     "last_commit_at",
     "age_days",
     "primary_owner_name",
+    "is_hotspot",
 )
 
 
@@ -228,14 +230,13 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     branch of the confidence ladder (0.7) however
     actively the file is committed to. This supplies the stored value instead.
 
-    Deliberately four narrow columns rather than ``get_all_git_metadata``'s
+    Deliberately a few narrow columns rather than ``get_all_git_metadata``'s
     whole ORM rows: this runs on every update over every file in the repo, and
-    hydrating 60k full rows to read four fields is the cost that was just taken
+    hydrating 60k full rows to read these is the cost that was just taken
     out of ``backfill_related_pages``.
 
-    The values are one update-interval stale for idle files, whose time-decayed
-    windows are rewritten later in the same run, after analysis. That is
-    strictly closer to the truth than the empty dict it replaces.
+    For idle files the values are the last run's: this run's are stored after
+    analysis, so the caller lays them over these (``git_decay_map``).
 
     ``last_commit_at`` comes back tz-aware. SQLite drops the offset from
     ``DateTime(timezone=True)``, and the analyzer merges these rows with freshly
@@ -246,21 +247,37 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     and every finding kept its previous verdict. Normalizing at the read is what
     keeps that from reaching either site.
     """
-    rows = (
-        await session.execute(
-            select(
-                GitMetadata.file_path,
-                *(getattr(GitMetadata, f) for f in _DEAD_CODE_GIT_FIELDS),
-            ).where(GitMetadata.repository_id == repository_id)
+    rows = await _git_fields(session, repository_id, _DEAD_CODE_GIT_FIELDS)
+    for row in rows.values():
+        row["last_commit_at"] = _as_aware_utc(row["last_commit_at"])
+    return rows
+
+
+async def _git_fields(
+    session: AsyncSession, repository_id: str, fields: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
+    rows = await session.execute(
+        select(GitMetadata.file_path, *(getattr(GitMetadata, f) for f in fields)).where(
+            GitMetadata.repository_id == repository_id
         )
-    ).all()
-    return {
-        r[0]: {
-            f: _as_aware_utc(v) if f == "last_commit_at" else v
-            for f, v in zip(_DEAD_CODE_GIT_FIELDS, r[1:], strict=True)
-        }
-        for r in rows
-    }
+    )
+    return {path: dict(zip(fields, values, strict=True)) for path, *values in rows}
+
+
+#: What ``git_indexer.enrich.compute_percentiles`` ranks a file by.
+_RANKED_GIT_FIELDS = (
+    "temporal_hotspot_score",
+    "commit_count_90d",
+    "history_only",
+    "change_entropy",
+    "co_change_mass",
+    "prior_defect_count",
+)
+
+
+async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> dict[str, dict]:
+    """``{file_path: {field: value}}``: what files are ranked by, and the last hotspot flag."""
+    return await _git_fields(session, repository_id, (*_RANKED_GIT_FIELDS, "is_hotspot"))
 
 
 # Repo-wide-walk signals (co-change pairs, Hassan entropy). A pass that did

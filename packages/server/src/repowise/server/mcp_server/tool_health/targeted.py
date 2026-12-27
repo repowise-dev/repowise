@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,7 +58,7 @@ def build_targeted(
             cap=req.targeted_findings_cap,
         ),
         "findings_total": findings_total,
-        **_findings_hidden(data),
+        **_findings_hidden(data, req),
         # Which reading the scores are on; last, so identity keys lead.
         "scope": pop.reported_scope,
         "counts": pop.reported_counts,
@@ -87,22 +89,38 @@ def build_targeted(
     )
 
 
-def _findings_hidden(data: HealthData) -> dict[str, str]:
-    """One line beside ``findings`` naming what the holds kept off it and the
-    points those rows still deduct, so the list is never read as the whole
-    deduction. Absent when nothing was held."""
+def _findings_hidden(data: HealthData, req: HealthRequest) -> dict[str, str]:
+    """One line beside ``findings`` naming what was kept off it: rows a hold
+    keeps back, with the points they still deduct, and rows of the dimensions
+    that cost none. The list is then never read as the whole. Absent when
+    nothing was left out."""
     held = data.findings.held_rows
-    if not held:
-        return {}
-    _, by_hold = split_held("health", held, data.pop.files, kind="biomarker_type")
-    kinds = ", ".join(f"{key} {n}" for key, n in sorted(by_hold.items()))
-    points = sum(float(f.health_impact or 0.0) for f in held)
-    return {
-        "findings_hidden": (
-            f"{len(held)} held-back findings ({kinds}) carry {points:.2f} points of total_deduction "
-            'not listed here; include=["unverified"] lists them.'
+    asked = sorted(req.dimension_filter)
+    parts = []
+    if held:
+        points = sum(float(f.health_impact or 0.0) for f in held)
+        parts.append(
+            f"{len(held)} held-back findings ({_tally(_holds(held, data))}) carry {points:.2f} "
+            'points of total_deduction not listed here; '
+            f'include={json.dumps([*asked, "unverified"])} lists them.'
         )
-    }
+    if unranked := data.findings.unranked_rows:
+        dimensions = Counter(f.dimension for f in unranked)
+        # A held row needs both words before the call lists it.
+        both = req.include_unverified or _holds(unranked, data)
+        include = json.dumps([*sorted(dimensions), *(["unverified"] if both else [])])
+        parts.append(
+            f"Not listed, as they cost no points: {_tally(dimensions)}; include={include} lists them."
+        )
+    return {"findings_hidden": " ".join(parts)} if parts else {}
+
+
+def _holds(rows: list[Any], data: HealthData) -> dict[str, int]:
+    return split_held("health", rows, data.pop.files, kind="biomarker_type")[1]
+
+
+def _tally(counts: dict[str, int]) -> str:
+    return ", ".join(f"{key} {n}" for key, n in sorted(counts.items()))
 
 
 def _targeted_module_rollups(
@@ -179,3 +197,5 @@ def _defer_to_secondary_rankings(
     for block in ("findings", "trends"):
         result.pop(block, None)
         result.pop(f"{block}_total", None)
+    # It describes the list the call above opens.
+    result.pop("findings_hidden", None)

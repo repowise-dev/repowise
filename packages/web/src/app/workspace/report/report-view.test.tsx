@@ -121,7 +121,7 @@ describe("the workspace report", () => {
       "Next:",
       "1. Break up run (api · Owner: Ada)",
     ]);
-    expect(message.split("\n")[0]).toMatch(/^Shop, December 10\D+17, 2026$/);
+    expect(message.split("\n")[0]).toBe("Shop, December 10 – 17, 2026");
   });
 
   it("says when copying is refused", async () => {

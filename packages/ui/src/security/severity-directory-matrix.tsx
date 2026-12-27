@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { cn } from "../lib/cn";
+import { SlashBreaks } from "../shared/file-path";
+import { TABLE_HEAD } from "../shared/table-styles";
 import type { SecurityFinding } from "./findings-table";
 import { securityLevel, type SecurityLevel } from "./posture";
 
@@ -51,23 +53,20 @@ export function SeverityDirectoryMatrix({
 
   return (
     <div
-      className={cn(
-        "overflow-x-auto rounded-md border border-[var(--color-border-default)]",
-        className,
-      )}
+      className={cn("overflow-x-auto border-y border-[var(--color-border-default)]", className)}
     >
       <table className="w-full border-collapse text-xs">
         <thead>
-          <tr className="text-2xs uppercase tracking-wider text-[var(--color-text-tertiary)]">
-            <th scope="col" className="px-3 py-2 text-left font-medium">
+          <tr className={TABLE_HEAD}>
+            <th scope="col" className="px-3 py-2 text-left font-normal">
               Directory
             </th>
             {SEVERITY_ORDER.map((s) => (
-              <th key={s} scope="col" className="px-3 py-2 text-right font-medium">
+              <th key={s} scope="col" className="px-3 py-2 text-right font-normal">
                 {SEVERITY_LABEL[s]}
               </th>
             ))}
-            <th scope="col" className="px-3 py-2 text-right font-medium">
+            <th scope="col" className="px-3 py-2 text-right font-normal">
               Total
             </th>
           </tr>
@@ -77,9 +76,9 @@ export function SeverityDirectoryMatrix({
             <tr key={r.dir} className="border-t border-[var(--color-table-divider)]">
               <th
                 scope="row"
-                className="min-w-[10rem] break-all px-3 py-2 text-left font-mono font-normal text-[var(--color-text-secondary)]"
+                className="min-w-[10rem] px-3 py-2 text-left font-mono font-normal text-[var(--color-text-secondary)]"
               >
-                {r.dir}
+                <SlashBreaks text={r.dir} />
               </th>
               {SEVERITY_ORDER.map((s) => {
                 const c = r.counts[s];

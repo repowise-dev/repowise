@@ -21,6 +21,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import structlog
 
@@ -33,6 +34,7 @@ __all__ = [
     "save_baseline",
     "snapshot",
     "snapshot_digest",
+    "syncs_by_content",
 ]
 
 _FILENAME = "content_baseline.json"
@@ -84,6 +86,14 @@ def snapshot_digest(files: dict[str, str]) -> str:
 
 def _path(repo_path: Path) -> Path:
     return Path(repo_path) / ".repowise" / _FILENAME
+
+
+def syncs_by_content(state: dict[str, Any]) -> bool:
+    """Whether *state* records an index built where there was no commit: a null sync commit.
+
+    A missing key is a state file that records no sync at all.
+    """
+    return "last_sync_commit" in state and state["last_sync_commit"] is None
 
 
 def load_baseline(repo_path: Path) -> dict[str, str] | None:

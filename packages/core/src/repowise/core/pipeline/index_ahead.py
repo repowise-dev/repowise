@@ -77,5 +77,12 @@ def settle_index_ahead(state: dict[str, Any]) -> None:
         state[_KEY] = {**record, "settled": True}
 
 
+def carry_index_ahead(state: dict[str, Any], prior_state: dict[str, Any]) -> None:
+    """A full index that left the pages alone settles *prior_state*'s record in *state*."""
+    if _KEY in prior_state:
+        state[_KEY] = prior_state[_KEY]
+        settle_index_ahead(state)
+
+
 def clear_index_ahead(state: dict[str, Any]) -> None:
     state.pop(_KEY, None)

@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import _state
@@ -39,13 +37,14 @@ from repowise.server.mcp_server._query_shape import (
     _fetch_limit_for,
     _resolve_mode,
     declared_name,
+    is_plain_word,
     query_pattern,
 )
 from repowise.server.mcp_server._retrieval_rank import (
     boost_named_paths,
     rerank_pages_first,
 )
-from repowise.server.mcp_server._search_scope import searched, searching_in
+from repowise.server.mcp_server._search_scope import scope_phrase, searched, searching_in
 from repowise.server.mcp_server.tool_search_symbols import (
     IssueFiles,
     file_path_index,
@@ -80,7 +79,7 @@ from .serve import (
     _serve_snippets,
     _slim_served_rows,
 )
-from .structured import _structured_search
+from .structured import _structured_search, kind_phrase
 
 if TYPE_CHECKING:
     from repowise.server.mcp_server.tool_answer.scope import ScopeResolution
@@ -130,13 +129,13 @@ def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
 def _resolve_kind_and_mode(
     kind: str | None, mode: str, ignored: list[dict[str, Any]]
 ) -> tuple[str | None, str]:
-    """Validate ``kind`` and ``mode``; an unknown value is dropped and reported."""
+    """Validate ``kind`` and ``mode``; an unknown value is reported and read as the default."""
     kind = resolve_enum_argument(kind, _VALID_KINDS, argument="kind", ignored=ignored)
     # Modes are case-insensitive; only a genuine miss is dropped, under its own spelling.
     if mode is not None and mode.lower() in _VALID_MODES:
         mode = mode.lower()
     mode = resolve_enum_argument(mode, _VALID_MODES, argument="mode", ignored=ignored)
-    return kind, mode
+    return kind, mode or "auto"
 
 
 async def _indexed_names(repo: str | None, fed: Federation | None, query: str) -> set[str]:
@@ -266,19 +265,6 @@ async def _resolve_search_scope(
     return ScopeResolution(None, missing, list(nearest)[:_NEAREST_SHOWN])
 
 
-@mcp.tool(
-    surface_order=40,
-    artifact_type="search_results",
-    presentation="search_results",
-    evidence_basis="inferred",
-    recipes=(
-        ToolRecipe(
-            "find_raw_hits",
-            'search_codebase(query="identifier or path", mode="auto")',
-            ("search_codebase",),
-        ),
-    ),
-)
 async def search_codebase(
     query: str = "",
     limit: int = DEFAULT_LIMIT,
@@ -290,27 +276,7 @@ async def search_codebase(
     pattern: str | None = None,
     scope: str | None = None,
 ) -> dict:
-    """Find code by concept, symbol, or path: hybrid codebase search.
-
-    For a how/where/why question call get_answer. Use this to enumerate
-    matches, resolve an identifier to a symbol_id, or find files for
-    get_context. Identifier, literal, `a|b|c` or regex queries return
-    `lines` (path, line, kind, text; definitions first, one group per
-    alternative; `in` names the enclosing symbol until it changes) read
-    from live files; when `complete` is true they are every match, so no
-    grep is needed. `candidates` lists distinct files to Read, best first.
-
-    Args:
-        query: Identifier, `a|b` alternation, regex, path, or natural language.
-        limit: Max results, up to 20.
-        mode: auto | symbol | path | concept | hybrid.
-        kind: implementation | test | config | doc.
-        symbol_kind: function | class | method | ...
-        page_type: file_page | module_page.
-        repo: Alias, or "all" for workspace-wide.
-        scope: Path prefix to search under; several, comma-separated.
-        pattern: Alias for query.
-    """
+    """Answer ``search_codebase``. Agents read the signature and text in ``_declared.tool_search``."""
     ignored: list[dict[str, Any]] = []
     query = _query_from_pattern(query, pattern, ignored)
     if not query.strip():
@@ -391,6 +357,11 @@ async def _search(
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
+        if mode == "auto" and resolved_mode == "symbol" and not symbol_kind:
+            hidden = query.strip() in names
+            await _fall_back_to_pages(
+                structured, query, limit, page_type, kind, repo, issue, fed, hidden=hidden
+            )
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
 
@@ -418,6 +389,51 @@ async def _search(
         await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
+
+
+async def _fall_back_to_pages(
+    response: dict,
+    query: str,
+    limit: int,
+    page_type: str | None,
+    kind: str | None,
+    repo: str | None,
+    issue: IssueFiles | None,
+    fed: Federation | None,
+    *,
+    hidden: bool,
+) -> None:
+    """Fill an empty symbol search for a plain word from concept search, and say so.
+
+    ``hidden`` says a symbol has the name but a filter or the scope left it out.
+    ``fallback`` marks the reply: a caller merging repos cannot tell it from an
+    ordinary concept search otherwise.
+
+    A name that can only be code stays empty: loose pages would hide that it
+    does not exist.
+    """
+    if response["results"] or response.get("exact_match") is not False:
+        return
+    if not is_plain_word(query):
+        return
+    if fed is not None:
+        found = await _federated_search(query, limit, page_type, kind, fed)
+    else:
+        found, ctx = await _concept_search(query, limit, page_type, kind, repo, issue, None)
+        _slim_served_rows(found["results"], {None: _page_language(ctx)})
+        _serve_snippets(found["results"])
+    if not found["results"]:
+        return
+    response.pop("grep_hint", None)
+    response.update(found, mode="concept", fallback=True)
+    lines = ", and `lines` are where the text occurs" if response.get("lines") else ""
+    name, where = repr(query.strip()), f"{scope_phrase()}{kind_phrase(kind)}"
+    verdict = (
+        f"{name} is an indexed symbol, but not{where}"
+        if hidden and where
+        else f"No indexed symbol{where} is named {name}"
+    )
+    response["note"] = f"{verdict}: the results are pages from a concept search{lines}."
 
 
 # Similar names kept beside the lines of a name defined outside the index.

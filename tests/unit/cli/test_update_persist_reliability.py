@@ -454,7 +454,7 @@ def test_update_decay_paths_use_cascade_dependents(
                 for page_id, page_type, target in [
                     ("file_page:src/a.py", "file_page", "src/a.py"),
                     ("module_page:pkg", "module_page", "pkg"),
-                    ("scc_page:cycle", "scc_page", "cycle"),
+                    ("flow_page:a.py::run", "flow_page", "a.py::run"),
                     ("repo_overview:repo", "repo_overview", "repo"),
                 ]:
                     now = datetime.now(UTC)
@@ -486,7 +486,7 @@ def test_update_decay_paths_use_cascade_dependents(
 
         def containers_of(self, path: str) -> set[str]:
             recorded["container_lookup"] = path
-            return {"module_page:pkg", "scc_page:cycle"}
+            return {"module_page:pkg", "flow_page:a.py::run"}
 
     from repowise.core.pipeline.scoped_generation import _load_page_rows as _real_load_page_rows
 
@@ -512,7 +512,7 @@ def test_update_decay_paths_use_cascade_dependents(
 
         class _Result:
             def __init__(self):
-                self.stale_ids = {"module_page:pkg", "scc_page:cycle", "repo_overview:repo"}
+                self.stale_ids = {"module_page:pkg", "flow_page:a.py::run", "repo_overview:repo"}
 
         return _Result()
 
@@ -542,10 +542,10 @@ def test_update_decay_paths_use_cascade_dependents(
         write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
-            # The SCC was recovered deterministically in this same update. It
+            # The flow page was recovered deterministically in this same update. It
             # appears in the cascade's stale dependents, but the final decay
             # must not undo the fresh upsert.
-            generated_pages=[_page("file_page:a.py"), _page("scc_page:cycle")],
+            generated_pages=[_page("file_page:a.py"), _page("flow_page:a.py::run")],
             file_diffs=[],
             git_meta_map={},
             new_decision_markers=[],
@@ -916,3 +916,32 @@ def test_checkpointer_failure_degrades_without_hanging(tmp_path: Path) -> None:
     cp = asyncio.run(asyncio.wait_for(_run(), timeout=30))
     assert cp.failure is not None
     assert cp.persisted == 0
+
+
+@pytest.mark.parametrize("no_model_page", [True, False])
+def test_an_update_takes_back_a_claim_that_a_model_wrote_the_pages(
+    tmp_path, monkeypatch, no_model_page
+) -> None:
+    from repowise.cli.commands.update_cmd import persistence
+    from repowise.core.index_scope import resolve_index_scope
+
+    async def answer(_repo):
+        return no_model_page
+
+    monkeypatch.setattr(persistence, "no_model_page", answer)
+    state = {
+        "docs_mode": "deterministic",
+        "provider": "openai",
+        "run_mode": "standard",
+        "git_tier": "full",
+        "index_scope": {
+            "content_provenance": "mixed",
+            "provider": {"name": "openai", "model": "m"},
+            "search": {"full_text": "available"},
+        },
+    }
+    persistence._stamp_scope(tmp_path, state, [])
+    scope = resolve_index_scope(state)
+    assert scope["content_provenance"] == ("template" if no_model_page else "mixed")
+    assert scope["provider"]["name"] == (None if no_model_page else "openai")
+    assert ("provider" in state) is not no_model_page

@@ -39,7 +39,6 @@ from .contexts import (
     InfraPageContext,
     ModulePageContext,
     RepoOverviewContext,
-    SccPageContext,
     SymbolSpotlightContext,
     _TopFile,
 )
@@ -50,10 +49,11 @@ from .graph_intelligence import (
     extract_heritage,
 )
 from .include_guard import mark_include_guard
-from .module_excerpts import module_excerpts
+from .module_excerpts import ModuleExcerpts, module_excerpts
 from .module_facts import (
     ModuleBudget,
     build_module_facts,
+    files_not_read,
     git_activity,
     importing_tests,
     module_base,
@@ -251,7 +251,8 @@ def _own_excerpts(
     source_map: dict[str, bytes],
     budget: ModuleBudget,
     weight: dict[str, int],
-) -> tuple[Any, list[str]]:
+    listed: set[str],
+) -> ModuleExcerpts:
     """Code excerpts from the files the page owns, heaviest symbols first."""
     return module_excerpts(
         [e for e in public_api if e.get("file") in own],
@@ -261,6 +262,7 @@ def _own_excerpts(
         budget.excerpt_tokens,
         weight=weight,
         per_file=budget.per_file,
+        listed=listed,
     )
 
 
@@ -373,6 +375,8 @@ class ContextAssembler:
         # page lists (and caps at 25) importers in this order.
         in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
+        importers = file_dependency_neighbors(graph, path, incoming=True, imports_only=True)
+        imported = file_dependency_neighbors(graph, path, incoming=False, imports_only=True)
 
         # Decoded to derive the vocabulary below, and deliberately not carried on
         # the returned context. The context used to hold a ``file_source_snippet``
@@ -430,6 +434,8 @@ class ContextAssembler:
             community_id=community.get(path, 0),
             dependents=in_edges,
             dependencies=out_edges,
+            dependents_not_importing=frozenset(in_edges).difference(importers),
+            dependencies_not_imported=frozenset(out_edges).difference(imported),
             is_api_contract=parsed.file_info.is_api_contract,
             is_entry_point=parsed.file_info.is_entry_point,
             is_test=parsed.file_info.is_test,
@@ -655,7 +661,7 @@ class ContextAssembler:
             excerpt_tokens=self._config.material_budget(cap, cap + _MODULE_FRAME_TOKENS)
         )
         api_rows, api_cost = self._excerpt_public_api(public_api or [], budget.excerpt_tokens)
-        excerpts, declared_files = _own_excerpts(
+        excerpts = _own_excerpts(
             own,
             public_api or [],
             parsed_files or {},
@@ -663,8 +669,10 @@ class ContextAssembler:
             source_map or {},
             budget._replace(excerpt_tokens=max(0, budget.excerpt_tokens - api_cost)),
             symbol_weight(graph, own, execution_flows, symbol_index),
+            {row["id"] for row in api_rows if row.get("id")},
         )
 
+        unread, unread_omitted = files_not_read(self._repo_path, files)
         ctx = ModulePageContext(
             title=title,
             directories=directories,
@@ -699,9 +707,13 @@ class ContextAssembler:
                     "truncated": item.truncated,
                     "code": item.text,
                 }
-                for item in excerpts.included
+                for item in excerpts.selection.included
             ],
-            declared_files=declared_files,
+            declared_files=excerpts.declared,
+            unshown_symbols=excerpts.unshown,
+            unshown_symbols_omitted=excerpts.unshown_omitted,
+            files_not_read=unread,
+            files_not_read_omitted=unread_omitted,
             hotspot_count=hotspot_count,
             stable_count=stable_count,
             single_owner_files=single_owner_files,
@@ -825,43 +837,6 @@ class ContextAssembler:
         )
 
     # ------------------------------------------------------------------
-    # SCC page
-    # ------------------------------------------------------------------
-
-    def assemble_scc_page(
-        self,
-        scc_id: str,
-        scc_files: list[str],
-        file_contexts: list[FilePageContext],
-    ) -> SccPageContext:
-        """Assemble context for the scc_page template."""
-        cycle_parts = " → ".join(scc_files)
-        cycle_description = f"Static import cycle: {cycle_parts}"
-        total_symbols = sum(len(fc.symbols) for fc in file_contexts)
-
-        scc_set = set(scc_files)
-        member_symbols = []
-        for fc in file_contexts:
-            pub = [s for s in fc.symbols if s.get("visibility") == "public"][:5]
-            member_symbols.append({"file_path": fc.file_path, "symbols": pub})
-
-        cross_imports = [
-            {"from": fc.file_path, "to": dep}
-            for fc in file_contexts
-            for dep in fc.dependencies
-            if dep in scc_set and dep != fc.file_path
-        ]
-
-        return SccPageContext(
-            scc_id=scc_id,
-            files=scc_files,
-            cycle_description=cycle_description,
-            total_symbols=total_symbols,
-            member_symbols=member_symbols,
-            cross_imports=cross_imports,
-        )
-
-    # ------------------------------------------------------------------
     # Repo overview
     # ------------------------------------------------------------------
 
@@ -953,6 +928,7 @@ class ContextAssembler:
         self,
         parsed: ParsedFile,
         source_bytes: bytes,
+        routes: Sequence[tuple[str, str]] = (),
     ) -> ApiContractContext:
         """Assemble context for the api_contract template."""
         source_text = source_bytes.decode("utf-8", errors="replace")
@@ -974,6 +950,7 @@ class ContextAssembler:
             raw_content=raw_content,
             endpoints=endpoints,
             schemas=schemas,
+            routes=list(routes),
         )
 
     # ------------------------------------------------------------------

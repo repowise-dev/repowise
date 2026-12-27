@@ -128,7 +128,6 @@ export const ContractsTable = memo(function ContractsTable({
       rowKey={(c) => c._key}
       caption="Detected contracts"
       stacked="md"
-      bare
     />
   );
 });

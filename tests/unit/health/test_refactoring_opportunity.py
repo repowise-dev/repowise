@@ -287,6 +287,17 @@ def test_steps_after_a_relocation_say_they_must_be_located_again() -> None:
     assert steps[1].relocated_by == steps[0].plan_id
 
 
+def test_a_finding_that_cost_no_points_is_still_the_problem_a_plan_addresses() -> None:
+    from types import SimpleNamespace
+
+    finding = SimpleNamespace(
+        file_path="svc/orders.py", biomarker_type="complex_method", health_impact=0.0
+    )
+    leads = primary_biomarker_by_file([finding])
+    (opportunity,) = compose_opportunities([plan("extract_method")], primary_biomarker_by_file=leads)
+    assert opportunity.addresses_primary_problem is True
+
+
 def test_no_relocation_leaves_every_step_addressable_as_written() -> None:
     steps = compose_opportunities([plan("extract_method"), plan("extract_method", "x")])[0].steps
     assert all(step.relocated_by is None for step in steps)

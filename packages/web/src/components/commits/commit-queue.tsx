@@ -119,6 +119,7 @@ export function CommitQueue({
           onLoadMore={pages.loadMore}
           healthLabels={healthLabels}
           hotspotLabel={t("hotspotMark")}
+          fixLabel={t("fixMark")}
           emptyWindow={
             windowOnly
               ? {

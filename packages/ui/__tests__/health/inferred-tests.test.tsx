@@ -477,7 +477,7 @@ describe("TestsReachingList", () => {
     await waitFor(() =>
       expect(screen.getByText("124 test files")).toBeInTheDocument(),
     );
-    expect(screen.getByText(/listing 2 of 124/)).toBeInTheDocument();
+    expect(screen.getByText("2 of 124 listed")).toBeInTheDocument();
   });
 
   it("renders nothing when the host has not wired the endpoint", () => {

@@ -126,6 +126,7 @@
     "./shared/virtualized-table": "./src/shared/virtualized-table/index.ts",
     "./shared/context-drawer": "./src/shared/context-drawer/index.ts",
     "./shared/file-card": "./src/shared/file-card/index.ts",
+    "./shared/link-styles": "./src/shared/link-styles.ts",
     "./shared/series": "./src/shared/series.ts",
     "./shared/*": "./src/shared/*.tsx",
     "./hooks": "./src/hooks/index.ts",

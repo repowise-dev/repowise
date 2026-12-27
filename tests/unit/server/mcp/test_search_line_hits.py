@@ -1129,7 +1129,6 @@ def test_the_small_set_bound_is_inclusive(tmp_path):
 
 
 def test_oversized_text_is_streamed_for_its_lines(tmp_path, monkeypatch):
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     lines = [f"let row{i} = {i}" for i in range(200_000)]
     lines[150_000] = 'let banner = "section1234"'
     (tmp_path / "Big.swift").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1187,6 +1186,19 @@ async def test_an_alternation_names_the_parts_that_match_nowhere(tree):
     assert [r[0] for r in _rows(out)] == ["pkg/catalog.py", "app/widget.py", "app/widget.py"]
     assert out["unmatched"] == ["nowhere_at_all"]
     assert out["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["authSERVICE", "authSERVICE|GREETING"])
+async def test_a_name_spelled_in_another_case_is_not_complete(tree, query):
+    """The symbol stage finds it case-blind while no line spells it so."""
+    out = await search_codebase(query)
+
+    assert "AuthService" in {r.get("name") for r in out["results"]}
+    assert out["complete"] is False
+    assert out["reasons"] == [
+        "authSERVICE is spelled AuthService in the index, and lines match case: search that"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1634,7 +1646,6 @@ def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, mo
         return real(root, rel)
 
     monkeypatch.setattr(_line_hits, "_load", slow)
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
     assert [r["path"] for r in rows] == names
     assert reasons == []

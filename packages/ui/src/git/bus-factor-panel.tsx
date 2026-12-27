@@ -12,6 +12,7 @@ import { Users } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { truncatePath } from "../lib/format";
 import type { Hotspot } from "@repowise-dev/types/git";
+import { ACTION_LINK } from "../shared/link-styles";
 
 interface BusFactorPanelProps {
   hotspots: Hotspot[];
@@ -116,7 +117,7 @@ export function BusFactorPanel({ hotspots, riskPreviewCount = 5 }: BusFactorPane
             <button
               type="button"
               onClick={() => setShowAllRisk((v) => !v)}
-              className="mt-2 text-[10px] text-[var(--color-accent-primary)] hover:underline"
+              className={`mt-2 text-[10px] ${ACTION_LINK}`}
             >
               {showAllRisk ? "Show fewer" : `Show ${hiddenRisk} more`}
             </button>

@@ -128,7 +128,7 @@ describe("WorkspaceWelcomeDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next: ask it" }));
     expect(screen.getByText(/It asks across these repos/)).toBeTruthy();
     expect(
-      screen.getByText(/show me how payments-api, web-checkout and ledger-worker depend on each other/),
+      screen.getByText(/tell me how payments-api, web-checkout and ledger-worker connect/),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "Finish in Setup" }).getAttribute("href")).toBe("/workspace/setup");
   });

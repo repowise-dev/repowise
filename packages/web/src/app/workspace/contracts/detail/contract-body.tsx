@@ -28,6 +28,7 @@ import {
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { ContractPromptButton } from "@repowise-dev/ui/workspace/contract-prompt-button";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * One contract, read top to bottom.
@@ -64,7 +65,7 @@ export async function ContractBody({ detail, repoIds, testImpact, testImpactErro
     <div className="mx-auto w-full max-w-[1280px] p-[var(--page-pad)]">
       <Link
         href="/workspace/contracts"
-        className="text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+        className="text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
       >
         <span aria-hidden>&larr;</span> {t("detail.back")}
       </Link>
@@ -622,7 +623,7 @@ async function FileRef({
       {repoId ? (
         <Link
           href={fileEntityPath(`/repos/${repoId}`, path)}
-          className="text-[var(--color-accent-primary)] hover:underline"
+          className={INLINE_LINK}
         >
           {text}
         </Link>

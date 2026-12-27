@@ -20,9 +20,15 @@ from repowise.core.changes.briefing import (
     signals_text,
 )
 from repowise.core.changes.structure import UNCERTAIN
+from repowise.core.ci.markdown import plural
 
 #: ``href(kind, item) -> url | None``.
 Href = Callable[[str, Mapping[str, Any]], str | None]
+
+#: Components named with their share of the breaking rows.
+GROUPS_NAMED = 5
+#: Changes named beside each story.
+STORY_REFS = 5
 
 
 def _link(text: str, kind: str, item: Mapping[str, Any], href: Href | None) -> str:
@@ -54,6 +60,16 @@ def theme_lines(themes: list[dict], plain: bool, href: Href | None = None) -> li
     return lines
 
 
+def story_lines(stories: list[dict], href: Href | None = None) -> list[str]:
+    lines = []
+    for s in stories:
+        refs = ", ".join(_ref(c, href) for c in s["changes"][:STORY_REFS])
+        more = s["change_count"] - STORY_REFS
+        rest = f" and {more} more" if more > 0 else ""
+        lines.append(f"  {s['title']}: {s['why'].rstrip('.')} ({refs}{rest})")
+    return ["Main stories:", *lines] if lines else []
+
+
 def break_lines(
     rows: list[dict], href: Href | None = None, coverage: dict | None = None
 ) -> list[str]:
@@ -73,6 +89,14 @@ def break_lines(
     return lines if rows else [*lines, f"     {no_breaks(coverage)}"]
 
 
+def break_groups_line(groups: list[dict]) -> str:
+    """``ui 364, core 40 and 25 in 6 more``."""
+    named = ", ".join(f"{g['component']} {g['count']}" for g in groups[:GROUPS_NAMED])
+    if rest := groups[GROUPS_NAMED:]:
+        named += f" and {sum(g['count'] for g in rest)} in {len(rest)} more"
+    return named
+
+
 def coverage_lines(coverage: dict) -> list[str]:
     """What the shape and break lines above did not read yet, as the web briefing says it.
 
@@ -84,12 +108,12 @@ def coverage_lines(coverage: dict) -> list[str]:
     pending = coverage.get("structure_pending", 0) - bool(coverage.get("api_pending"))
     if pending > 0:
         lines.append(
-            f"The structure of {pending} larger change(s) is not read yet, "
+            f"The structure of {plural(pending, 'larger change')} is not read yet, "
             "so these counts may grow."
         )
     if (failed := coverage.get("structure_failed")) and "api_eligible" not in coverage:
         lines.append(
-            f"The structure of {failed} change(s) could not be read, so its facts are unknown."
+            f"The structure of {plural(failed, 'change')} could not be read, so its facts are unknown."
         )
     return lines
 
@@ -102,8 +126,8 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     else:
         span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
     lines = [
-        f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
-        f" code, {w['components_touched']} component(s).",
+        f"What changed {span}: {plural(w['changes'], 'change')}, {w['production_changes']} to production"
+        f" code, {plural(w['components_touched'], 'component')}.",
     ]
     # The reader's place: lost to a rebuilt store, or moved by rewritten history.
     if w.get("history_rebuilt"):
@@ -115,6 +139,7 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
         lines.append(
             "History was rewritten since the last visit: this is the changes stored since."
         )
+    lines += story_lines(out.get("stories") or [], href)
     lines += theme_lines(out["themes"], out["depth"] == "plain", href)
     shape = out["shape"]
     # Scoped to the changes read for structure, as the web and the prose say it.
@@ -125,10 +150,12 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     lines += break_lines(out["might_break"], href, out.get("coverage"))
     if (more := out.get("might_break_total", 0) - len(out["might_break"])) > 0:
         lines.append(f"     and {more} more")
+        if len(groups := out.get("might_break_groups") or []) > 1:
+            lines.append(f"     By component: {break_groups_line(groups)}")
     if "api_eligible" in (out.get("coverage") or {}):
         lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:
-        lines.append(f"{out['other_changes']} other change(s).")
+        lines.append(f"{plural(out['other_changes'], 'other change')}.")
     return lines + coverage_lines(out.get("coverage") or {})
 
 
@@ -146,4 +173,4 @@ def show_refs(prose: str, refs: Mapping[str, str], href: Href | None = None) -> 
     return _CITATION.sub(one, prose)
 
 
-__all__ = ["Href", "break_lines", "brief_lines", "coverage_lines", "show_refs", "theme_lines"]
+__all__ = ["Href", "break_lines", "brief_lines", "coverage_lines", "show_refs", "story_lines", "theme_lines"]

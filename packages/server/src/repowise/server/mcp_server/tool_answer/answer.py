@@ -58,8 +58,6 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._answer_context import (
     _MAX_CHARS_PER_HIT_EXCERPT,
 )
@@ -172,6 +170,10 @@ from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
     _cache_disabled,
     _symbol_agreement_enabled,
 )
+from repowise.server.mcp_server.tool_answer.covering_tests import (
+    asks_for_tests,
+    covering_tests,
+)
 from repowise.server.mcp_server.tool_answer.cut_off import answer_cut_off
 from repowise.server.mcp_server.tool_answer.data_shape import (
     _is_data_shape_question,
@@ -246,6 +248,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    has_small_window,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -552,7 +555,7 @@ async def _run_retrieval_pipeline(
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
                 await _hydrate_candidate_defines(
-                    session, repo_id, resolved_pool, question_ids=question_ids
+                    session, repo_id, resolved_pool, question_ids=question_ids, question=question
                 )
     return _Retrieved(
         hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope
@@ -699,6 +702,20 @@ async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
     except Exception:
         _log.warning("get_answer: graph caller lookup failed", exc_info=True)
         return NO_EVIDENCE
+
+
+async def _covering_tests(ask: _Ask, question_ids: set[str]) -> str | None:
+    """What the test map says for a question asking which tests cover a symbol."""
+    if not asks_for_tests(ask.question, question_ids):
+        return None
+    try:
+        async with get_session(ask.ctx.session_factory) as session:
+            return await covering_tests(
+                session, ask.repo_id, ask.question, question_ids, ask.exclude_spec
+            )
+    except Exception:
+        _log.warning("get_answer: test map lookup failed", exc_info=True)
+        return None
 
 
 def _agreement(hits: list[dict]) -> bool:
@@ -885,14 +902,25 @@ async def _gated_reply(
 
 
 async def _user_prompt(
-    ask: _Ask, hits: list[dict], graph_callers, other_repo_lines: list[dict]
+    ask: _Ask,
+    hits: list[dict],
+    graph_callers,
+    other_repo_lines: list[dict],
+    tests: str | None = None,
+    *,
+    related: bool = True,
 ) -> str:
-    """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
+    """The synthesis prompt; decisions (why questions) and prelude drop out when empty.
+
+    *related* also shows the definitions that share words with the question.
+    """
     # Prompt-only material, so it is fetched here and not in retrieval: a
     # keyless reply never pays for it.
     try:
         async with get_session(ask.ctx.session_factory) as session:
-            await attach_grounding_bodies(session, ask.repo_id, hits, ask.ctx, ask.question)
+            await attach_grounding_bodies(
+                session, ask.repo_id, hits, ask.ctx, ask.question, related=related
+            )
     except Exception:
         _log.warning("get_answer: grounding body lookup failed", exc_info=True)
     top_paths = [h["target_path"] for h in hits if h.get("target_path")]
@@ -912,6 +940,7 @@ async def _user_prompt(
     blocks = (
         prelude,
         _prompt_block("Callers from the call graph", caller_lines(graph_callers.rows)),
+        _prompt_block("Tests from the stored test map", [tests] if tests else []),
         _prompt_block(
             "Bug-fix history from the index",
             [line for h in hits for line in h.get("_fix_history") or ()],
@@ -1229,6 +1258,7 @@ async def get_answer(
     resolved_pool = retrieved.resolved_pool
     fix_history = await _named_fix_history(ask, hits)
     graph_callers = await _graph_callers(ask, retrieved)
+    tests = await _covering_tests(ask, retrieved.question_ids)
     # Impact questions the caller lookup left unanswered get the users of the
     # file the answer leads with, once that file is known.
     _neighbors = functools.partial(
@@ -1251,6 +1281,8 @@ async def get_answer(
         _with_scan_gaps(payload, retrieved.homonyms)
         if fix_history:
             payload["fix_history"] = fix_history
+        if tests:
+            payload["covering_tests"] = tests
         _with_scope_note(payload, scoped)
         if retrieved.other_repo_lines:
             payload["other_repo_lines"] = retrieved.other_repo_lines
@@ -1302,6 +1334,7 @@ async def get_answer(
             agreement_dominant=agreement_dominant,
             resolved_pool=resolved_pool,
             graph_callers=graph_callers,
+            absent_names=retrieved.homonyms.get("absent", ()),
         )
         payload = await _neighbors(payload)
         degraded_legs = _degraded_legs(_retrieval_legs())
@@ -1325,7 +1358,14 @@ async def get_answer(
             _NO_SYNTHESIS_NOTE,
         )
 
-    prompt = await _user_prompt(ask, hits, graph_callers, retrieved.other_repo_lines)
+    prompt = await _user_prompt(
+        ask,
+        hits,
+        graph_callers,
+        retrieved.other_repo_lines,
+        tests,
+        related=not await asyncio.to_thread(has_small_window, provider),
+    )
     # The episode check's git queries run while the model writes.
     episode_verdicts = _prefetch_episodes(ask, hits, fallback_targets)
     clock.mark("prepare")
@@ -1350,7 +1390,8 @@ async def get_answer(
     if grade.off_topic:
         # Nothing retrieved is worth reading for it either.
         fallback_targets = []
-    attach_graph_callers(payload, graph_callers)
+    # Prose states no unresolved calls, so its rows make no room for them.
+    attach_graph_callers(payload, graph_callers._replace(unresolved=NO_EVIDENCE.unresolved))
     await _neighbors(payload)
     if retrieved.flow_paths:
         payload["flow_path"] = [" -> ".join(p) for p in retrieved.flow_paths[:2]]
@@ -1379,18 +1420,6 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(
-    surface_order=10,
-    artifact_type="answer",
-    presentation="answer",
-    recipes=(
-        ToolRecipe(
-            "answer_question",
-            'get_answer(question="how does X work?")',
-            ("get_answer",),
-        ),
-    ),
-)
 async def get_answer(
     question: str,
     scope: str | None = None,
@@ -1398,23 +1427,13 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call.
-
-    High confidence may be used directly; medium and low lead with the
-    evidence to verify. `candidate_files` ranks files worth opening that
-    the citations do not name.
-
-    Args:
-        question: One question about one subject; split a multi-part task.
-        scope: Repository-relative path prefix; several, comma-separated, search their union.
-        repo: Usually omitted.
-        include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
-    """
-    return await _projected_get_answer(
-        question=question,
-        scope=scope,
-        repo=repo,
-        include=include,
-        identifiers=identifiers,
-    )
+    """Answer ``get_answer``. Agents read the signature and text in ``_declared.tool_answer``."""
+    # One memo for the whole call: retrieval and the projection grep the same tree.
+    with line_read_memo():
+        return await _projected_get_answer(
+            question=question,
+            scope=scope,
+            repo=repo,
+            include=include,
+            identifiers=identifiers,
+        )

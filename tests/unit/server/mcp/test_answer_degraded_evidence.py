@@ -17,10 +17,12 @@ resulting hint from advertising an id ``get_symbol`` cannot answer.
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
+from repowise.server.mcp_server._query_shape import asks_about_name
 from repowise.server.mcp_server.tool_answer import symbols as symbols_mod
 from repowise.server.mcp_server.tool_answer.answer import (
     _degraded_payload,
@@ -1187,3 +1189,101 @@ async def test_a_call_path_that_replaces_the_lifting_body_drops_its_lift(
 def test_a_degraded_grade_names_what_decided_it(reason, quality, flags, expected):
     assert _degraded_grade(reason, quality, **flags) == expected
     assert _degraded_confidence(reason, quality, **flags) == expected[0]
+
+
+def test_a_name_that_is_nowhere_outranks_every_lift():
+    lifts = {"graph_answered": True, "body_answered": True}
+    grade = _degraded_grade("no-llm-provider", "high", name_absent=True, **lifts)
+    assert grade == ("low", "absent_name")
+
+
+def _git_repo(root, files: dict[str, str]):
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    return SimpleNamespace(path=str(root))
+
+
+@pytest.mark.parametrize(
+    ("files", "missing"),
+    [
+        ({"a.py": "x = 1\n"}, True),
+        ({"a.py": "x = 1  # like a FileTree\n"}, False),
+        ({"docs/a.md": "The FileTree view.\n"}, False),
+        ({"web/file-tree.ts": "export const outline = 1\n"}, False),
+        ({"a.py": "file_tree = 1\n"}, False),
+    ],
+)
+async def test_a_name_no_file_holds_is_said_first(tmp_path, files, missing):
+    """A comment, a page or a file of that name is something to point at."""
+    payload = await _degraded_payload(
+        reason="no-llm-provider",
+        note="",
+        question="how does FileTree work",
+        hits=_scored(9.0, 1.0),
+        fallback_targets=[],
+        repository=None,
+        t0=0.0,
+        ctx=_git_repo(tmp_path, files),
+        question_ids={"FileTree"},
+        absent_names=["FileTree"],
+    )
+    said = "Not found in the index or in the code searched: `FileTree`. "
+    assert _answer(payload).startswith(said) is missing
+
+
+def test_a_plural_or_another_spelling_is_not_missing(tmp_path):
+    _git_repo(tmp_path, {"a.py": "class RetryPolicy: ...\nsearch_index = user_id = 1\nclass RowIndex(LogService): MAX_RETRY = TreeLeaf\n"})
+    asked = ["RetryPolicies", "SearchIndexes", "user_ids", "userIDs", "retry_policy", "RowIndices", "LogServices", "MAX_RETRIES", "TreeLeaves", "ROW_INDICES", "HTTPRetry", "RowLedger2", "RowMatrices"]
+    missing = symbols_mod.names_no_file_mentions(tmp_path, asked)
+    assert missing == ("HTTPRetry", "RowLedger2", "RowMatrices")
+
+
+async def test_no_git_to_ask_claims_nothing_missing(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    assert symbols_mod.names_no_file_mentions(tmp_path, ["FileTree"]) == ()
+    assert symbols_mod.names_no_file_mentions(None, ["FileTree"]) == ()
+
+
+async def test_get_answer_says_the_name_it_did_not_find(setup_mcp, tmp_path, monkeypatch):
+    from repowise.server.mcp_server import get_answer
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+
+    _git_repo(tmp_path, {"notes.txt": "nothing\n"})
+    monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _path: None)
+    reply = await get_answer("How does LoginLedger authenticate a user?")
+    assert reply["answer"].startswith(
+        "Not found in the index or in the code searched: `LoginLedger`."
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "name", "asked"),
+    [
+        ("How does QueryCache.get() expire rows?", "QueryCache", False),  # a member, not the name alone
+        ("How does QueryCache expire rows?", "QueryCache", True),
+        ("Reset fails. When do we run `is_link_up()` or whatever its called now?", "is_link_up", True),
+        ("What does the RowSweeper's timer do", "RowSweeper", True),
+        ("Should we add sync_status to the reply, and where is it built?", "sync_status", False),
+        ("bump the testTimeout, which is too short on my laptop", "testTimeout", False),
+        ("Why does this fail?\nparse /home/x/build_cache/a8064d08c: no such file", "build_cache", False),
+        ("What is the cause? expected value at column 3\\nByte at column 3", "nByte", False),
+        ("Where does the panic at a8064d08c come from?", "a8064d08c", False),
+        ("Why does the build fail at commit aBcd1234?", "aBcd1234", False),
+        ("Why does it fail with `error: conn_reset by peer`?", "conn_reset", False),
+        ("How do I define RetryQueue for failed jobs?", "RetryQueue", False),
+        ("What about introducing a RetryQueue here?", "RetryQueue", False),
+        ("How should RetryQueue be implemented?", "RetryQueue", False),
+        ("Where is RetryQueue implemented?", "RetryQueue", True),
+        ("Where is the definition of RetryQueue?", "RetryQueue", True),
+        ("Which makefile target builds RetryQueue?", "RetryQueue", False),
+        ("How do I register RetryQueue as a handler?", "RetryQueue", False),
+        ("Which namespace holds RetryQueue?", "RetryQueue", True),
+        ("Does `foo` call RetryQueue in `bar`?", "RetryQueue", True),
+        ("What is the restored state for <REDACTED_EMAIL>?", "REDACTED_EMAIL", False),
+    ],
+)
+def test_only_a_name_the_question_asks_about_is_called_missing(question, name, asked):
+    assert asks_about_name(question, name) is asked

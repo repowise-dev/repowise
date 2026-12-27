@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter
+from repowise.core.distill.filters.base import OutputFilter, is_failure_line
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
@@ -53,7 +53,7 @@ class LogsFilter(OutputFilter):
         lines = output.splitlines()
         kept: list[tuple[int, str]] = []  # (original index, line)
         counts: dict[str, int] = {}
-        first_idx: dict[str, int] = {}  # template -> position in kept
+        template_at: dict[int, str] = {}  # position in kept -> template
         severe = 0
 
         for i, line in enumerate(lines):
@@ -68,7 +68,7 @@ class LogsFilter(OutputFilter):
                 counts[template] += 1
             else:
                 counts[template] = 1
-                first_idx[template] = len(kept)
+                template_at[len(kept)] = template
                 kept.append((i, line))
 
         if severe == 0 and len(counts) == len([ln for ln in lines if ln.strip()]):
@@ -77,17 +77,14 @@ class LogsFilter(OutputFilter):
 
         rendered: list[str] = []
         for pos, (_, line) in enumerate(kept):
-            template_hits = [t for t, p in first_idx.items() if p == pos]
-            if template_hits and counts[template_hits[0]] > 1:
-                rendered.append(f"{line}  (x{counts[template_hits[0]]} similar)")
-            else:
-                rendered.append(line)
+            similar = counts.get(template_at.get(pos, ""), 1)
+            rendered.append(f"{line}  (x{similar} similar)" if similar > 1 else line)
 
         if len(rendered) > _MAX_LINES:
-            # Keep head/tail plus every severe line in between.
+            # Keep head/tail plus every line about a failure in between.
             head, tail = 30, 40
             middle = rendered[head:-tail]
-            severe_middle = [ln for ln in middle if _SEVERE_RE.search(ln)]
+            severe_middle = [ln for ln in middle if _SEVERE_RE.search(ln) or is_failure_line(ln)]
             elided = len(middle) - len(severe_middle)
             rendered = (
                 rendered[:head]

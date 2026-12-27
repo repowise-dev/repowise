@@ -14,6 +14,7 @@ prose never names its collaborators is still connected to them.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
@@ -42,20 +43,29 @@ def _co_change_partners(git_meta: dict | None) -> list[tuple[str, float]]:
 
 
 def _module_siblings(
-    module_groups: list[Any] | None,
+    module_groups: list[Any] | None, members: Iterable[list[str]]
 ) -> dict[str, list[str]]:
-    """``path -> ordered sibling paths`` from the selected module groups."""
+    """``path -> the ordered files of its module``, itself included.
+
+    From the module groups, or without them from *members*. The files of one
+    module share one list, as a module can hold thousands.
+    """
     siblings: dict[str, list[str]] = {}
-    for group in module_groups or []:
-        paths = list(getattr(group, "file_paths", ()) or ())
-        for path in paths:
+    groups = (
+        members
+        if module_groups is None
+        else [getattr(group, "file_paths", ()) or () for group in module_groups]
+    )
+    for paths in groups:
+        shared = list(paths)
+        for path in shared:
             # First group wins. The concept partition is disjoint, so this
             # only matters if a caller ever passes overlapping groups.
-            siblings.setdefault(path, [p for p in paths if p != path])
+            siblings.setdefault(path, shared)
     return siblings
 
 
-def _module_of_path(pages: list[Any]) -> dict[str, str]:
+def _module_of_path(module_files: dict[str, list[str]]) -> dict[str, str]:
     """``file path -> the module page id that documents it``.
 
     Read from the pages' own recorded membership rather than from the run's
@@ -68,16 +78,53 @@ def _module_of_path(pages: list[Any]) -> dict[str, str]:
     disagreed would put a page's neighbours somewhere its children are not.
     """
     out: dict[str, str] = {}
-    for page in pages:
-        if getattr(page, "page_type", "") != "module_page":
-            continue
-        for member in page.metadata.get("file_paths") or []:
-            if not isinstance(member, str):
-                continue
-            current = out.get(member)
-            if current is None or page.page_id < current:
-                out[member] = page.page_id
+    for page_id, members in module_files.items():
+        for member in members:
+            out.setdefault(member, page_id)
     return out
+
+
+def module_members(pages: list[Any]) -> dict[str, list[str]]:
+    """``module page id -> the files it records``, lowest page id first."""
+    return {
+        page.page_id: [p for p in members if isinstance(p, str)]
+        for page in sorted(pages, key=lambda p: p.page_id)
+        if page.page_type == "module_page" and (members := page.metadata.get("file_paths"))
+    }
+
+
+def place_unlisted_files(
+    members: dict[str, list[str]],
+    files: set[str],
+    *,
+    layer_of_file: dict[str, str],
+    package_roots: Iterable[str],
+) -> tuple[dict[str, list[str]], list[list[str]]]:
+    """Where a full index would put the code files that no module page lists.
+
+    *files* are all the files a full index groups. An update leaves the module
+    pages as they are, so none lists a file it added.
+    Returns *members* with each file that a full grouping only adds to one of them,
+    and the groups that hold unlisted files alone. A file whose group would move
+    others too is in neither: it has no module until the module pages are written
+    again.
+    """
+    from .concept_tree.grouping import group_files
+
+    live = {pid: [p for p in paths if p in files] for pid, paths in members.items()}
+    module_with = {frozenset(paths): pid for pid, paths in live.items() if paths}
+    unlisted = files.difference(*live.values())
+    placed = dict(members)
+    apart: list[list[str]] = []
+    for group in group_files(files, layer_of_file=layer_of_file, package_roots=package_roots):
+        if unlisted.isdisjoint(group.members):
+            continue
+        listed = frozenset(group.members) - unlisted
+        if not listed:
+            apart.append(list(group.members))
+        elif page_id := module_with.get(listed):
+            placed[page_id] = list(group.members)
+    return placed, apart
 
 
 def _module_adjacency(
@@ -120,6 +167,15 @@ def _module_adjacency(
     return out
 
 
+def _strongest_first(weighted: Iterable[tuple[str, float]]) -> list[tuple[str, float]]:
+    """By falling weight, then by name.
+
+    An update's rank can differ from a full index's in the last bit, which must
+    not decide which of two equal targets is kept.
+    """
+    return sorted(weighted, key=lambda t: (-round(t[1], 12), t[0]))
+
+
 def _inherit_subtree_neighbours(
     pages: list[Any], adjacency: dict[str, dict[str, Counter]]
 ) -> None:
@@ -133,7 +189,9 @@ def _inherit_subtree_neighbours(
     it already links down to is not news.
 
     Mutates *adjacency* in place. Only chapters with no members of their own
-    are filled; one that documents loose files has real edges already.
+    are filled; one that documents loose files has real edges already. Read from
+    the edges the pages own, not from a chapter filled before: that would count
+    the pages below both twice.
     """
     targets = {
         page.page_id: page.target_path
@@ -147,6 +205,7 @@ def _inherit_subtree_neighbours(
         and not (page.metadata.get("file_paths") or [])
         and page.target_path
     ]
+    filled: dict[str, dict[str, Counter]] = {}
     for page in empty:
         prefix = page.target_path + "/"
         inside = {
@@ -160,7 +219,8 @@ def _inherit_subtree_neighbours(
                     if target not in inside:
                         bucket[target] += n
         if merged:
-            adjacency[page.page_id] = merged
+            filled[page.page_id] = merged
+    adjacency.update(filled)
 
 
 def attach_related_pages(
@@ -169,6 +229,8 @@ def attach_related_pages(
     import_edges: list[tuple[str, str]] | None = None,
     git_meta_map: dict[str, dict] | None = None,
     module_groups: list[Any] | None = None,
+    members: dict[str, list[str]] | None = None,
+    apart: Iterable[list[str]] = (),
     pagerank: dict[str, float] | None = None,
     prior_page_ids: Any = None,
 ) -> None:
@@ -182,6 +244,11 @@ def attach_related_pages(
     ``FILE_BACKED_PAGE_TYPES``, which left the pages that most need to name
     their collaborators as the only ones that never did: a reader on a
     subsystem page could reach its files and its parent, and nothing across.
+
+    Without ``module_groups`` (they exist only during a full generation), a
+    file's siblings are the members its module page records, or those of
+    *members* (``module page id -> files``) and *apart* (modules without a page),
+    which an update hands over (:func:`place_unlisted_files`).
 
     ``prior_page_ids`` widens resolution beyond this run's page set: on an
     incremental update only the affected pages are regenerated, so without
@@ -209,12 +276,14 @@ def attach_related_pages(
         imports_of.setdefault(src, []).append(dst)
         imported_by.setdefault(dst, []).append(src)
 
-    siblings = _module_siblings(module_groups)
+    if members is None:
+        members = module_members(pages)
+    siblings = _module_siblings(module_groups, [*members.values(), *apart])
 
     # Module neighbours, computed once over the whole page set rather than per
     # page. Skipped entirely when no module page is present, which is the
     # common case on a scoped file-page run.
-    module_of = _module_of_path(pages)
+    module_of = _module_of_path(members)
     module_adj = (
         _module_adjacency(module_of, import_edges, git_meta_map) if module_of else {}
     )
@@ -234,6 +303,7 @@ def attach_related_pages(
             link.get("target_page_id") for link in page.metadata.get("wiki_links") or []
         }
 
+        candidates: dict[str, Iterable[tuple[str, float]]]
         if is_module:
             by_reason = module_adj.get(page.page_id, {})
             candidates = {
@@ -241,7 +311,7 @@ def attach_related_pages(
                 # the number of edges crossing the boundary.
                 reason: [
                     (target, float(n))
-                    for target, n in by_reason.get(reason, Counter()).most_common()
+                    for target, n in _strongest_first(by_reason.get(reason, Counter()).items())
                 ]
                 # ``same-module`` is meaningless for a module: it *is* the
                 # module. Left out rather than emitted empty, so the reason
@@ -253,16 +323,15 @@ def attach_related_pages(
             candidates = {
                 # Order within a reason: strongest evidence first. Import edges
                 # carry no weight of their own, so central targets go first.
-                "imports": sorted(
-                    ((p, pr.get(p, 0.0)) for p in imports_of.get(path, ())),
-                    key=lambda t: -t[1],
+                "imports": _strongest_first(
+                    (p, pr.get(p, 0.0)) for p in imports_of.get(path, ())
                 ),
-                "imported-by": sorted(
-                    ((p, pr.get(p, 0.0)) for p in imported_by.get(path, ())),
-                    key=lambda t: -t[1],
+                "imported-by": _strongest_first(
+                    (p, pr.get(p, 0.0)) for p in imported_by.get(path, ())
                 ),
                 "co-changes-with": _co_change_partners((git_meta_map or {}).get(path)),
-                "same-module": [(p, 0.0) for p in siblings.get(path, ())],
+                # Read up to the cap only: the list is the whole module's.
+                "same-module": ((p, 0.0) for p in siblings.get(path, ()) if p != path),
             }
 
         seen: set[str] = {page.page_id} | prose_targets
@@ -301,19 +370,14 @@ def attach_related_pages(
 
 
 def file_import_edges(graph_builder: Any) -> list[tuple[str, str]]:
-    """``(src, dst)`` import edges between file nodes (src imports dst).
+    """``(src, dst)`` import edges of the graph (src imports dst).
 
-    Shared by the persistence-layer backfill call sites; mirrors the
-    orchestrator's ``_GenerationRun._file_import_edges``.
+    Imports only, as a full generation reads them: the graph also holds calls,
+    co-changes and what each file contains.
     """
-    edges: list[tuple[str, str]] = []
-    try:
-        for src, dst in graph_builder.graph().edges():
-            if isinstance(src, str) and isinstance(dst, str):
-                edges.append((src, dst))
-    except Exception:
-        pass
-    return edges
+    from ..analysis.kg_inputs import _file_import_edges
+
+    return _file_import_edges(graph_builder)
 
 
 __all__ = ["attach_related_pages", "file_import_edges"]
