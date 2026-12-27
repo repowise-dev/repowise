@@ -242,15 +242,16 @@ struct A {
     func show(_ a: Int, loud: Bool = false) {}
     func show<T>(_ a: T) {}
 }
+extension String { func hasPrefix(_ v: String, loose: Bool = false) -> Bool { true } }
 extension UIViewController {
     func present(_ other: UIViewController, quietly: Bool = true) {}
     func attach(_ other: UIViewController, quietly: Bool = true) {}
 }
 func run(a: A, c: UIViewController) {
-    a.«exact»show("x"); c.«may_be_theirs»present(c); c.«given»present(c, quietly: false); c.«only_ours»attach(c)
+    "a".«library»hasPrefix("b"); a.«exact»show("x"); c.«may_be_theirs»present(c); c.«given»present(c, quietly: false); c.«only_ours»attach(c)
 }
 """) == {
-        "exact": "A.show#1", "may_be_theirs": "?member", "given": "UIViewController.present",
+        "library": "outside", "exact": "A.show#1", "may_be_theirs": "?member", "given": "UIViewController.present",
         "only_ours": "UIViewController.attach",
     }
 

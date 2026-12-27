@@ -563,6 +563,10 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public struct UTF8View: BidirectionalCollection { public typealias Element = UInt8; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF8View; public typealias Iterator = IndexingIterator<String.UTF8View> }
   public struct UTF16View: BidirectionalCollection { public typealias Element = UInt16; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF16View; public typealias Iterator = IndexingIterator<String.UTF16View> }
   public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Substring.UnicodeScalarView; public typealias Iterator = IndexingIterator<String.UnicodeScalarView> }
+  public func hasPrefix(_ prefix: String) -> Bool {}
+  public func hasSuffix(_ suffix: String) -> Bool {}
+  public func lowercased() -> String {}
+  public func uppercased() -> String {}
   public init()
   public init(_ c: Character)
   public init(_ c: Unicode.Scalar)
