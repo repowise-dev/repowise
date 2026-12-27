@@ -32,6 +32,10 @@ _COMMENTS: tuple[tuple[bytes, bytes], ...] = (
     (b"@*", b"*@"),
 )
 _PROPERTIES_COMMENT_RE = re.compile(rb"^[ \t]*[#!].*$", re.MULTILINE)
+#: Flask's ``url_for('static', filename='js/site.js')`` names a file in ``static/``.
+_STATIC_SCRIPT_RE = re.compile(
+    rb"""url_for\(\s*['"]static['"]\s*,\s*filename\s*=\s*['"]([^'"{}]+\.m?js)['"]"""
+)
 _SCRIPT_END_RE = re.compile(rb"\.m?js(?![\w-]|\.\w)")
 _PATH_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@+~/"
 #: How far back from ``.js`` a path may start; longer than any real one.
@@ -116,6 +120,7 @@ def page_loads(text: bytes) -> TextLoads:
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
     loads.paths.update(_faces_resource_scripts(text))
+    loads.paths.update("static/" + m.decode("ascii").lstrip("/") for m in _STATIC_SCRIPT_RE.findall(text))
     return loads
 
 
