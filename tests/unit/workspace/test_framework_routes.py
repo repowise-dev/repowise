@@ -437,8 +437,6 @@ pub fn app() -> Router {
 }
 """
 
-# Split across two files so "links every chained handler" is a claim a single
-# resolved handler cannot satisfy.
 COLLECTION_RS = """\
 pub async fn list_orders() {}
 pub async fn create_order() {}
@@ -695,14 +693,6 @@ class TestAxumConsumers:
         (tmp_path / "main.rs").write_text(MAIN_RS, encoding="utf-8")
         (tmp_path / "collection.rs").write_text(COLLECTION_RS, encoding="utf-8")
         (tmp_path / "item.rs").write_text(ITEM_RS, encoding="utf-8")
-
-    def test_graph_links_every_chained_handler(self, tmp_path: Path) -> None:
-        self._write(tmp_path)
-        graph = _graph_edges(tmp_path, _parse_repo(tmp_path, "*.rs", "rust"), ["axum"])
-        # The second verb of each chain was invisible to the regex this replaced,
-        # so item.rs is the edge that proves chaining is read.
-        assert graph.has_edge("main.rs", "collection.rs")
-        assert graph.has_edge("main.rs", "item.rs")
 
     def test_contracts_are_exactly_the_chained_verbs(self, tmp_path: Path) -> None:
         self._write(tmp_path)

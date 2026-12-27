@@ -1101,7 +1101,12 @@ def _rust_route_calls(
             yield head, content[head.end() : close]
 
 
-def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMatch:
+def _rust_route(
+    head: re.Match[str], verb: str, call: re.Match[str] | None
+) -> RouteMatch:
+    """The route of *head*, served by the ``handler`` that *call*, a match in the text
+    after *head*, names."""
+    handler = call.group("handler") if call else None
     return RouteMatch(
         verb=verb.upper(),
         path=head.groupdict().get("path"),
@@ -1109,6 +1114,7 @@ def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMat
         handler=handler,
         offset=head.start(),
         paren_offset=head.start("paren"),
+        handler_offset=head.end() + call.start("handler") if call and handler else None,
     )
 
 
@@ -1129,7 +1135,7 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
             m = _AXUM_METHOD_RE.match(region, i)
             if m is None:
                 continue
-            yield _rust_route(head, m.group("verb"), m.group("handler"))
+            yield _rust_route(head, m.group("verb"), m)
 
 
 def actix_routes(content: str) -> Iterator[RouteMatch]:
@@ -1146,7 +1152,7 @@ def actix_routes(content: str) -> Iterator[RouteMatch]:
             elif to := _ACTIX_TO_RE.match(region, i):
                 break
         if verb is not None:
-            yield _rust_route(head, verb.group("verb"), to.group("handler") if to else None)
+            yield _rust_route(head, verb.group("verb"), to)
 
 
 # ---------------------------------------------------------------------------
