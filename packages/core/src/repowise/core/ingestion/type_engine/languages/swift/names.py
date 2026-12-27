@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from ....parser.flow.swift import IN_BLOCK, LOCAL
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo, TypeInfo
+from .foreign import FOREIGN
 
 #: How directly the first path sees what the second one declares, lowest first, None for
 #: not at all.
@@ -20,16 +21,17 @@ Rank = Callable[[str, str], int | None]
 #: The rank of what a module declares that is not imported, behind the library's own names.
 FAR = 20
 
-#: The rank of what another language declares, behind everything of Swift.
-ABROAD = 30
+#: The rank of a file nobody knows the target of, and of what another language declares:
+#: that a bridging header or the like hands to the file, and that an import brings.
+NEAR, BRIDGED, ABROAD = 3, 10, 30
 
 
 class Modules(Protocol):
     #: The names of the repo's modules and of all that are imported.
     names: frozenset[str]
 
-    def of(self, path: str) -> str | None:
-        """The name of the module a file is in, None where nothing says."""
+    def is_of(self, path: str, name: str) -> bool:
+        """Whether a file is in a module *name*."""
 
     def is_shown(self, importer: str, candidate: str, mods: Iterable[str]) -> bool:
         """Whether the module of the file *candidate* shows *importer* what it declares
@@ -42,6 +44,16 @@ _OF_FILE = frozenset({"private", "fileprivate"})
 def names_a_type(name: str) -> bool:
     """Whether *name* is written as those of types are."""
     return name.lstrip("_")[:1].isupper()
+
+
+def shared_folders(one: str, other: str) -> int:
+    """How many folders two paths start with together."""
+    count = 0
+    for a, b in zip(one.split("/"), other.split("/"), strict=False):
+        if a != b:
+            break
+        count += 1
+    return count
 
 
 def path_of(found: MemberInfo | TypeInfo) -> str:
@@ -95,7 +107,7 @@ class Names:
         """The types ``module.name`` as the file *path* writes it."""
         index.log.ask(("type", name))
         held = self._declared(index).get(name, ())
-        return self._nearest((t for t in held if self._modules.of(path_of(t)) == module), path)
+        return self._nearest((t for t in held if self._modules.is_of(path_of(t), module)), path)
 
     def types(self, name: str, at: Place, index: Index) -> tuple[TypeInfo, ...]:
         """The types *name* that no other type holds, those the file sees best."""
@@ -126,6 +138,12 @@ class Names:
             return tuple(t for t in held if t.library)
         ranked = [(rank, t) for t in held if (rank := self.sees(path, t)) is not None]
         best = min((rank for rank, _ in ranked), default=0)
+        if best == NEAR:
+            # A class a header hands over from beside the file, or one of Swift further off.
+            near = [(shared_folders(path, path_of(t).removeprefix(f"{FOREIGN}/")), t) for r, t in ranked if r in (NEAR, BRIDGED)]
+            most = max(shared for shared, _ in near)
+            if all(r == BRIDGED for r, t in ranked if (most, t) in near):
+                best = BRIDGED
         return tuple(t for rank, t in ranked if rank == best)
 
     def _declared(self, index: Index) -> dict[str, list[TypeInfo]]:

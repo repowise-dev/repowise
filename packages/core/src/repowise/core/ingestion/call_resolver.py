@@ -2409,9 +2409,14 @@ class CallResolver(
         spec's ``map``). Origins come from the path, as ``path_origin`` gives
         them, plus the traverser's test flag.
         """
+        return self._ships_into_unshipped_file(
+            file_path, self._symbol_paths_by_id.get(candidate, "")
+        )
+
+    def _ships_into_unshipped_file(self, file_path: str, target: str) -> bool:
+        """:meth:`_ships_into_unshipped` for any declaration of the file *target*."""
         if self._is_test_code(file_path) or path_origin(file_path) != "production":
             return False
-        target = self._symbol_paths_by_id.get(candidate, "")
         return self._is_test_code(target) or path_origin(target) in _NOT_CALLED_BY_SHIPPED_CODE
 
     def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:

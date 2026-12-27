@@ -1,20 +1,21 @@
 """What Swift sees of the other languages in its build: the functions of C, the classes of
 Objective-C and what a Kotlin framework declares.
 
-They enter the index by name alone: nothing is known of what they take or give, so they
-answer a call only where no Swift declaration does. Which file sees which module of them
-is for who builds the engine to say.
+They enter the index by name: nothing is known of what they take, and what they give only
+where a header of Objective-C writes it, so they answer a call only where no Swift
+declaration does. Which file sees which header is for who builds the engine to say.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+import re
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import PurePosixPath
 
 from ....models import Symbol
-from ....parser.flow.swift import FILE
+from ....parser.flow.swift import FILE, SELF
 from ....symbol_identity import file_of_symbol
-from ...facts import REST, Header, Member, Param, TypeDecl
+from ...facts import REST, Header, Member, Param, TRef, TypeDecl
 
 #: What the paths of their modules start with. A module is one file to the index: one class
 #: can be declared in one file and written in another.
@@ -26,28 +27,59 @@ FOREIGN_LANGUAGES = C_LANGUAGES | {"kotlin"}
 _TYPES = frozenset({"class", "struct", "interface", "enum"})
 _MEMBERS = {"method": "function", "function": "function", "property": "property", "variable": "property"}
 _ANY = (Param("arguments", None, REST),)
+_RESULT = re.compile(
+    r"(?P<sign>[-+])\s*\((?P<method>[^()]*)\)"
+    r"|@property\s*(?:\((?P<attributes>[^()]*)\))?\s*(?P<property>[^;=]*?)\s*\b\w+\s*;?\s*$"
+)
+_QUALIFIERS = re.compile(
+    r"\b(?:nullable|nonnull|null_unspecified|_Nullable|_Nonnull|_Null_unspecified|__kindof|const"
+    r"|__strong|__weak|__autoreleasing|IBOutlet)\b|<[^<>]*(?:<[^<>]*>[^<>]*)*>"
+)
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9_]+|[^A-Za-z]")
+_PREPOSITIONS = frozenset(
+    ("about", "after", "at", "before", "by", "for", "from", "in", "into", "of", "on", "onto")
+    + ("over", "to", "toward", "under", "using", "via", "with")
+)
+_POINTER = re.compile(r"(\w+)\s*\*")
+_BRIDGED = {"BOOL": "Bool", "bool": "Bool", "NSInteger": "Int", "NSString *": "String", "NSString*": "String"}
 
 
-def foreign_header(symbols: Iterable[Symbol], called: Collection[str]) -> Header:
-    """The types among *symbols*, and the functions of a name in *called*."""
+def foreign_header(
+    declared: Iterable[tuple[Symbol, tuple[Symbol, ...]]],
+    bases: Mapping[str, tuple[str, ...]],
+    called: Collection[str],
+) -> Header:
+    """The types that are *declared*, each symbol with where it is written out, and the
+    functions of a name in *called*. A category is an extension."""
     types: dict[str, list[Symbol]] = {}
-    members: dict[str, dict[str, list[Symbol]]] = {}
-    for symbol in filter(_is_seen, symbols):
+    members: dict[str, dict[tuple[str, str], Member]] = {}
+    for symbol, written in declared:
+        if not _is_seen(symbol):
+            continue
         owner = _owner(symbol)
         # ``fetch:then:`` is ``fetch(_:then:)`` in Swift.
         name = symbol.name.partition(":")[0]
         if owner is not None:
             if symbol.kind in _MEMBERS and (owner != FILE or name in called):
-                members.setdefault(owner, {}).setdefault(name, []).append(symbol)
+                held = members.setdefault(owner, {})
+                for one in written or (symbol,):
+                    for shown in _swift_names(symbol, name):
+                        held.setdefault((shown, one.id), _member(shown, symbol, one.id))
             if symbol.parent_name is None and owner != FILE:
                 types.setdefault(owner, [])
         elif symbol.kind in _TYPES and symbol.language not in _FUNCTIONS_ONLY and "(" not in name:
-            types.setdefault(name, []).append(symbol)
-    free = members.get(FILE, {})
-    made = [TypeDecl(FILE, "package", members=_members(free))]
+            types.setdefault(name, []).extend(written or (symbol,))
+    made = [TypeDecl(FILE, "package", members=tuple(members.get(FILE, {}).values()))]
     for name, found in types.items():
-        held = _members(members.get(name, {}))
-        made.append(TypeDecl(name, "class", members=held, symbol_id=_written(found)[0].id if found else None))
+        above = tuple(("n", base, (), None) for base in bases.get(name, ()))
+        own = tuple(members.get(name, {}).values())
+        id_ = found[0].id if found else None
+        made.append(TypeDecl(name, "class", bases=above, members=own, symbol_id=id_))
+    for owner, held in members.items():
+        extended, category, _ = owner.partition("(")
+        if category:
+            target = ("n", extended, (), None)
+            made.append(TypeDecl(f"<{owner}>", "impl", members=tuple(held.values()), target=target))
     return Header(tuple(made))
 
 
@@ -60,8 +92,7 @@ def _owner(symbol: Symbol) -> str | None:
     """The type Swift finds *symbol* in, :data:`FILE` for a function outside of any. None for
     what is no member and for what Swift does not see."""
     if symbol.parent_name is not None:
-        # The members of a category are those of its class.
-        return None if symbol.language in _FUNCTIONS_ONLY else symbol.parent_name.partition("(")[0]
+        return None if symbol.language in _FUNCTIONS_ONLY else symbol.parent_name
     if symbol.kind != "function":
         return None
     if symbol.language != "kotlin":
@@ -71,19 +102,48 @@ def _owner(symbol: Symbol) -> str | None:
     return f"{stem[:1].upper()}{stem[1:]}Kt"
 
 
-def _written(found: list[Symbol]) -> list[Symbol]:
-    """Those of *found* that are more than a line in a header, where there are any."""
-    return [s for s in found if not (s.is_declaration or _in_header(s))] or found
-
-
 def _in_header(symbol: Symbol) -> bool:
     return file_of_symbol(symbol.id).endswith(".h")
 
 
-def _members(named: dict[str, list[Symbol]]) -> tuple[Member, ...]:
-    return tuple(
-        Member(name, kind, _ANY if kind == "function" else (), symbol_id=symbol.id)
-        for name, found in named.items()
-        for symbol in _written(found)
-        for kind in (_MEMBERS[symbol.kind],)
-    )
+def _swift_names(symbol: Symbol, name: str) -> list[str]:
+    """What Swift may call the method *name* of Objective-C: it takes ``SimperiumKey`` of
+    ``noteWithSimperiumKey:`` as a label, and leaves the ``Manager`` out of a
+    ``sharedManager`` that gives an ``SPManager``."""
+    if symbol.language != "objectivec" or symbol.kind != "method":
+        return [name]
+    words = _WORDS.findall(name)
+    if ":" in symbol.name:
+        at = max((i for i, w in enumerate(words) if w.lower() in _PREPOSITIONS), default=0)
+        return [name, "".join(words[:at])] if at else [name]
+    given, _ = _result(symbol)
+    of_type = _WORDS.findall(given[1]) if given is not None and given[0] == "n" else []
+    same = 0
+    while same < min(len(words) - 1, len(of_type)) and words[-1 - same] == of_type[-1 - same]:
+        same += 1
+    return [name, "".join(words[:-same])] if same else [name]
+
+
+def _member(name: str, symbol: Symbol, id_: str) -> Member:
+    kind = _MEMBERS[symbol.kind]
+    written, static = _result(symbol)
+    mods = ("static",) if static else ()
+    return Member(name, kind, _ANY if kind == "function" else (), ret=written, mods=mods, symbol_id=id_)
+
+
+def _result(symbol: Symbol) -> tuple[TRef, bool]:
+    """The type a declaration of Objective-C gives, None where Swift has another one for
+    it, and whether the class itself has it."""
+    if symbol.language != "objectivec":
+        return None, False
+    found = _RESULT.match(symbol.signature or "")
+    if found is None:
+        return None, False
+    static = found["sign"] == "+" or "class" in re.findall(r"\w+", found["attributes"] or "")
+    written = _QUALIFIERS.sub("", found["method"] or found["property"] or "").strip()
+    if written == "instancetype":
+        return SELF, static
+    if written in _BRIDGED:
+        return ("n", _BRIDGED[written], (), None), static
+    name = _POINTER.fullmatch(written)
+    return (("n", name[1], (), None) if name is not None else None), static

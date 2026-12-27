@@ -1,0 +1,212 @@
+"""The targets of an Xcode project: the files each compiles and its bridging headers.
+
+``project.pbxproj`` is one table of objects that name each other by id. Settings come from
+the project, the target and the ``.xcconfig`` files behind either. What cannot be followed
+is left out: a target without files says nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator, Mapping
+from posixpath import normpath
+from typing import Any, NamedTuple
+
+_TOKEN_RE = re.compile(r'/\*.*?\*/|//[^\n]*|"((?:\\.|[^"\\])*)"|([{}()=;,])|([^\s"{}()=;,]+)', re.DOTALL)
+_XCCONFIG_RE = re.compile(
+    r'^[ \t]*(?:#include\??[ \t]*"([^"\n]+)"|(\w+)(?:\[[^\]\n]*\])*[ \t]*=[ \t]*([^\n]*))', re.MULTILINE
+)
+_VARIABLE_RE = re.compile(r"\$(?:\((\w+)(?::\w+)*\)|\{(\w+)(?::\w+)*\})")
+BRIDGING_HEADER = "SWIFT_OBJC_BRIDGING_HEADER"
+#: How deep groups, settings and files that include each other are followed.
+_MAX_DEPTH = 32
+
+Read = Callable[[str], str]
+
+
+class XcodeTarget(NamedTuple):
+    name: str
+    #: The files it compiles, and the folders whose files it takes in as they are.
+    files: frozenset[str]
+    folders: tuple[str, ...]
+    #: What a folder holds that the target does not take in.
+    left_out: frozenset[str]
+    bridging_headers: tuple[str, ...]
+
+    def compiles(self, path: str) -> bool:
+        if path in self.files:
+            return True
+        return path not in self.left_out and any(path.startswith(f"{f}/") for f in self.folders)
+
+
+def joined(folder: str, inside: str) -> str:
+    made = normpath(f"{folder}/{inside}" if folder else inside)
+    return "" if made == "." else made
+
+
+def parse_plist(text: str) -> Any:
+    """The value an old-style property list writes, None where it is broken."""
+    tokens = [m for m in _TOKEN_RE.finditer(text) if m.lastindex is not None]
+    holder: list[Any] = []
+    stack: list[Any] = [holder]
+    keys: list[str | None] = [None]
+    for m in tokens:
+        mark = m[2]
+        if mark in ("{", "("):
+            made: Any = {} if mark == "{" else []
+            if not _put(stack[-1], keys, made):
+                return None
+            stack.append(made)
+            keys.append(None)
+        elif mark in ("}", ")"):
+            if len(stack) == 1:
+                return None
+            stack.pop()
+            keys.pop()
+        elif mark is None:
+            word = m[1] if m[1] is not None else m[3]
+            if isinstance(stack[-1], dict) and keys[-1] is None:
+                keys[-1] = word
+            elif not _put(stack[-1], keys, word):
+                return None
+    return holder[0] if holder and len(stack) == 1 else None
+
+
+def _put(around: Any, keys: list[str | None], value: Any) -> bool:
+    if isinstance(around, list):
+        around.append(value)
+        return True
+    key, keys[-1] = keys[-1], None
+    if key is None:
+        return False
+    around[key] = value
+    return True
+
+
+def read_xcconfig(path: str, read: Read, depth: int = 0) -> dict[str, str]:
+    """The settings of the ``.xcconfig`` file *path* and of those it includes."""
+    found: dict[str, str] = {}
+    if depth > _MAX_DEPTH:
+        return found
+    for other, key, value in _XCCONFIG_RE.findall(read(path)):
+        if other:
+            found |= read_xcconfig(joined(path.rpartition("/")[0], other), read, depth + 1)
+        else:
+            found[key] = value.partition("//")[0].strip().strip('"')
+    return found
+
+
+def read_targets(project: str, read: Read) -> list[XcodeTarget]:
+    """The targets of the ``.xcodeproj`` folder *project*. *read* gives the text of a file."""
+    table = parse_plist(read(f"{project}/project.pbxproj"))
+    objects = table.get("objects") if isinstance(table, dict) else None
+    if not isinstance(objects, dict):
+        return []
+    held = {key: value for key, value in objects.items() if isinstance(value, dict)}
+    root = held.get(str(table.get("rootObject")))
+    return list(_Project(project, held, root, read).targets()) if root is not None else []
+
+
+class _Project:
+    def __init__(
+        self, project: str, objects: Mapping[str, dict[str, Any]], root: dict[str, Any], read: Read
+    ) -> None:
+        folder, _, name = project.rpartition("/")
+        self._objects = objects
+        self._root = root
+        self._read = read
+        self._folder = folder
+        self._given = {
+            "SRCROOT": ".",
+            "PROJECT_DIR": ".",
+            "SOURCE_ROOT": ".",
+            "PROJECT_NAME": name.removesuffix(".xcodeproj"),
+        }
+        self._paths: dict[str, str] = {}
+        base = joined(folder, str(root.get("projectDirPath") or "."))
+        self._place(str(root.get("mainGroup")), base, 0)
+
+    def _listed(self, held: Mapping[str, Any], key: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        ids = held.get(key)
+        for one in ids if isinstance(ids, list) else ():
+            if isinstance(one, str) and one in self._objects:
+                yield one, self._objects[one]
+
+    def _place(self, id_: str, around: str, depth: int) -> None:
+        """Note the path of the group or file *id_* and of all it holds."""
+        held = self._objects.get(id_)
+        if held is None or depth > _MAX_DEPTH or id_ in self._paths:
+            return
+        tree = held.get("sourceTree", "<group>")
+        if tree not in ("<group>", "SOURCE_ROOT"):
+            return
+        base = around if tree == "<group>" else self._folder
+        self._paths[id_] = path = joined(base, str(held.get("path") or "."))
+        for child, _ in self._listed(held, "children"):
+            self._place(child, path, depth + 1)
+
+    def targets(self) -> Iterator[XcodeTarget]:
+        shared = self._settings(self._root)
+        for id_, target in self._listed(self._root, "targets"):
+            files = {
+                path
+                for _, phase in self._listed(target, "buildPhases")
+                for _, entry in self._listed(phase, "files")
+                if (path := self._paths.get(str(entry.get("fileRef")))) is not None
+            }
+            folders: list[str] = []
+            left_out: set[str] = set()
+            for group, held in self._listed(target, "fileSystemSynchronizedGroups"):
+                if group in self._paths:
+                    folders.append(self._paths[group])
+                    left_out.update(self._exceptions(self._paths[group], held, id_))
+            name = str(target.get("name", ""))
+            headers = dict.fromkeys(self._bridging(target, shared, name))
+            yield XcodeTarget(name, frozenset(files), tuple(folders), frozenset(left_out), tuple(headers))
+
+    def _exceptions(self, folder: str, group: Mapping[str, Any], target: str) -> Iterator[str]:
+        for _, held in self._listed(group, "exceptions"):
+            if held.get("target") == target:
+                for path in held.get("membershipExceptions") or ():
+                    yield joined(folder, str(path))
+
+    # -- Settings ----------------------------------------------------------
+
+    def _settings(self, held: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+        """The settings of a target or of the project by the name of the configuration."""
+        made: dict[str, dict[str, str]] = {}
+        listed = self._objects.get(str(held.get("buildConfigurationList")), {})
+        for _, config in self._listed(listed, "buildConfigurations"):
+            base = self._paths.get(str(config.get("baseConfigurationReference")))
+            found = read_xcconfig(base, self._read) if base is not None else {}
+            for key, value in (config.get("buildSettings") or {}).items():
+                if isinstance(value, str):
+                    found[key.partition("[")[0]] = value
+            made[str(config.get("name"))] = found
+        return made
+
+    def _bridging(
+        self, target: Mapping[str, Any], shared: Mapping[str, dict[str, str]], name: str
+    ) -> Iterator[str]:
+        for config, own in self._settings(target).items():
+            named = {"TARGET_NAME": name, "TARGETNAME": name, "PRODUCT_NAME": name}
+            settings = {**named, **shared.get(config, {}), **own, **self._given}
+            written = settings.get(BRIDGING_HEADER)
+            if written:
+                header = _filled(written, settings)
+                if header is not None:
+                    yield joined(self._folder, header)
+
+
+def _filled(written: str, settings: Mapping[str, str]) -> str | None:
+    """*written* with its variables put in, None where one is not known."""
+    for _ in range(_MAX_DEPTH):
+        if "$" not in written:
+            return written
+        used = [one or other for one, other in _VARIABLE_RE.findall(written)]
+        if not used or any(name not in settings for name in used):
+            return None
+        written = _VARIABLE_RE.sub(lambda m: settings[m[1] or m[2]], written)
+        if len(written) > 1000:
+            return None
+    return None

@@ -11,7 +11,7 @@ from ..type_engine.engine import TypeEngine
 from ..type_engine.languages.swift.foreign import FOREIGN_LANGUAGES, foreign_header
 from ..type_engine.languages.swift.frontend import swift_engine
 from .swift_abroad import shown_to_swift
-from .swift_modules import Modules, Packages
+from .swift_modules import Modules, Packages, Projects
 
 
 class SwiftTypes:
@@ -25,15 +25,21 @@ class SwiftTypes:
         files, others = by_language[True], by_language[False]
         root = self._repo_path  # type: ignore[attr-defined]
         packages = Packages(root, files)
-        shown = shown_to_swift(root, others, packages)
-        modules = Modules(packages, files, [s.module for s in shown], self._in_reach_of_build)  # type: ignore[attr-defined]
+        projects = Projects(root, self._parsed_files)  # type: ignore[attr-defined]
+        abroad, shown = shown_to_swift(root, others, packages, projects)
+        modules = Modules(packages, projects, files, abroad, self._may_reach)
         called = _called_names(files.values())
         return swift_engine(
             library_header("swift", "swift.swift"),
             {path: parsed.flow for path, parsed in files.items() if parsed.flow is not None},
             cache(modules.rank),
             modules,
-            {s.module.id: foreign_header(s.symbols, called) for s in shown},
+            {s.id: foreign_header(s.symbols, s.bases, called) for s in shown},
+        )
+
+    def _may_reach(self, importer: str, candidate: str) -> bool:
+        return self._in_reach_of_build(importer, candidate) and not (  # type: ignore[attr-defined]
+            self._ships_into_unshipped_file(importer, candidate)  # type: ignore[attr-defined]
         )
 
 

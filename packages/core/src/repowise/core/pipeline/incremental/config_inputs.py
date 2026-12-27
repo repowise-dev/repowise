@@ -91,8 +91,8 @@ _READ_GLOBS = (
     "playwright.config.*", "*.mdx",
     "*.vbproj", "*.fsproj", "*.sln", "*.props", "*.targets",
     "*.gemspec", "phpstan*.neon", "phpstan*.neon.dist", "*.tf",
-    # what the C headers of a repo are called in Swift
-    "*.modulemap",
+    # what the C headers of a repo are called in Swift, and the header a target names
+    "*.modulemap", "*.xcconfig",
     "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl", "*.build.cs",
     "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr", "*.lpk",
     # response files a compile_commands.json entry names with ``@``

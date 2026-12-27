@@ -10,49 +10,55 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
 from typing import NamedTuple
 
 from ..models import ParsedFile, Symbol
 from ..resolvers.jvm_gradle import framework_names
+from ..resolvers.xcode_project import XcodeTarget
 from ..symbol_identity import file_of_symbol
 from ..type_engine.languages.swift.foreign import C_LANGUAGES, FOREIGN
+from ..type_engine.languages.swift.names import shared_folders
 from ..type_names import strip_call_arguments
-from .swift_modules import Module, Packages, folders_above
+from .swift_modules import Module, Packages, Projects, folders_above
 
 _HEADERS = (".h", ".hh", ".hpp")
 #: The folders inside a module that hold its headers or its settings.
-_INNER = frozenset({"include", "headers", "public", "modules", "supporting files", "sources", "source"})
+_INNER = frozenset({"include", "headers", "public", "modules", "support", "supporting files", "sources", "source"})
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _MAP_PART = re.compile(
     r"(?P<open>\{)|(?P<close>\})|\b(?P<extern>extern\s+)?module\s+\"?(?P<name>[\w.]+)\"?"
     r"|(?P<kind>(?:\w+\s+)*)header\s+\"(?P<header>[^\"]+)\"|umbrella\s+\"(?P<folder>[^\"]+)\""
 )
 _BRIDGING = re.compile(r"bridging[-_ ]?header\.h$", re.IGNORECASE)
-_BRIDGING_SETTING = re.compile(
-    r"""\bSWIFT_OBJC_BRIDGING_HEADER(?:\[[^\]\n]*\])*"?\s*=\s*(?:"([^"\n]*)"|([^";\s]+))\s*;"""
-)
-_PROJECT_DIR = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR)[)}]/+")
 #: The source sets of a Kotlin module that no Apple framework is made of.
 _NOT_FOR_APPLE = re.compile(r"/src/(?:(?:main|test|android|jvm|js|wasm)\w*|\w*Test)/")
 
 
 class Shown(NamedTuple):
-    """A module of another language with what it declares."""
+    """What one header or one Kotlin framework declares. Everybody who sees it, through
+    whatever module, sees the same types."""
 
-    module: Module
-    symbols: tuple[Symbol, ...]
+    #: Its path in the index.
+    id: str
+    #: Each declaration, with where it is written out if that is elsewhere.
+    symbols: tuple[tuple[Symbol, tuple[Symbol, ...]], ...]
+    #: What each class derives from.
+    bases: Mapping[str, tuple[str, ...]] = {}
 
 
 def shown_to_swift(
-    root: str | None, files: Mapping[str, ParsedFile], packages: Packages
-) -> list[Shown]:
-    """What the *files* that are not Swift show to those that are."""
+    root: str | None, files: Mapping[str, ParsedFile], packages: Packages, projects: Projects
+) -> tuple[list[Module], list[Shown]]:
+    """The modules that the *files* that are not Swift make for those that are, and what
+    these show."""
     headers = _Headers(root, {p: f for p, f in files.items() if f.file_info.language in C_LANGUAGES})
     kotlin = {p: f for p, f in files.items() if f.file_info.language == "kotlin"}
-    return [*headers.modules(packages), *_kotlin(root, kotlin)]
+    frameworks = list(_kotlin(root, kotlin))
+    modules = [*headers.modules(packages, projects), *(module for module, _ in frameworks)]
+    return modules, [*headers.shown(modules), *(shown for _, shown in frameworks)]
 
 
 class _Headers:
@@ -66,7 +72,7 @@ class _Headers:
         for path in self._headers:
             self._by_name.setdefault(PurePosixPath(path).name, []).append(path)
         self._folders = {folder for path in self._headers for folder in folders_above(path)}
-        self._made: dict[tuple[str, str], Shown] = {}
+        self._made: dict[tuple[str, str], Module] = {}
         #: What is written out behind the headers, by the type around it and its name.
         self._written: defaultdict[tuple[str, str], list[Symbol]] = defaultdict(list)
         for path in sorted(files) if self._headers else ():
@@ -75,11 +81,10 @@ class _Headers:
                 if not (symbol.is_declaration or symbol.visibility == "private" or "(" in symbol.name):
                     self._written[_name(symbol)].append(symbol)
 
-    def modules(self, packages: Packages) -> list[Shown]:
+    def modules(self, packages: Packages, projects: Projects) -> list[Module]:
         if not self._headers:
             return []
-        maps, projects = self._settings()
-        for path in maps:
+        for path in self._maps():
             self._of_map(path, packages)
         for package, targets in packages.targets.items():
             for name, folder in targets.items():
@@ -88,9 +93,17 @@ class _Headers:
                 self._add(name, folder, package, public or inside)
         for path in self._headers:
             self._of_framework(path)
-        for header, folder in self._bridging(projects):
-            self._add("", header, folder, [header], (folder,))
+        self._bridging(projects)
         return list(self._made.values())
+
+    def shown(self, modules: Iterable[Module]) -> list[Shown]:
+        """What the headers behind *modules* declare."""
+        ids = {id_ for module in modules for id_ in module.shows}
+        return [
+            Shown(_unit(path), self._declared(path), _bases(self._files[path]))
+            for path in self._headers
+            if _unit(path) in ids
+        ]
 
     def _add(
         self,
@@ -99,21 +112,21 @@ class _Headers:
         package: str,
         headers: Iterable[str],
         seen_in: tuple[str, ...] = (),
+        target: XcodeTarget | None = None,
     ) -> None:
         # A module that a map describes is not made again from its folder.
         if any(n == name and _is_in(f, folder) for n, f in self._made if name):
             return
-        symbols = self._declared(self._included(headers))
-        if symbols:
-            module = Module(name, f"{FOREIGN}/{name}/{folder}", package, seen_in)
-            self._made[name, folder] = Shown(module, symbols)
+        shows = frozenset(_unit(h) for h in self._included(headers) if self._files[h].symbols)
+        if shows:
+            id_ = f"{FOREIGN}/{name}/{folder}"
+            self._made[name, folder] = Module(name, id_, package, seen_in, shows, target)
 
     # -- What hands a header to Swift --------------------------------------
 
-    def _settings(self) -> tuple[list[str], list[str]]:
-        """The module maps and the Xcode projects in the folders around the headers."""
+    def _maps(self) -> list[str]:
+        """The module maps in the folders around the headers."""
         maps: list[str] = []
-        projects: list[str] = []
         for folder in sorted(self._folders) if self._root is not None else ():
             try:
                 names = sorted(os.listdir(Path(str(self._root)) / folder))
@@ -121,8 +134,7 @@ class _Headers:
                 continue
             before = f"{folder}/" if folder else ""
             maps += [before + n for n in names if n.endswith(".modulemap")]
-            projects += [before + n for n in names if n.endswith(".xcodeproj")]
-        return maps, projects
+        return maps
 
     def _text(self, path: str) -> str:
         try:
@@ -155,26 +167,29 @@ class _Headers:
         """``Kit/Kit.h`` is what the framework ``Kit`` shows. Its own Swift files see that
         too where it lists the framework's other headers."""
         pure = PurePosixPath(path)
-        folder = next((f for f in folders_above(path) if _last(f).lower() not in _INNER), "")
+        folder = _outer(path)
         if _last(folder) != pure.stem:
             return
         lists = any(i.module_path.startswith(f"<{pure.stem}/") for i in self._files[path].imports)
         self._add(pure.stem, folder, folder.rpartition("/")[0], [path], (folder,) if lists else ())
 
-    def _bridging(self, projects: Sequence[str]) -> Iterator[tuple[str, str]]:
-        """The bridging headers, each with the folder of the Swift files it is for."""
+    def _bridging(self, projects: Projects) -> None:
+        """The bridging headers, each for the target that names it, else for the files in
+        the folders of the setting and of the header."""
         said: set[str] = set()
-        for project in projects:
-            around = project.rpartition("/")[0]
-            for quoted, bare in _BRIDGING_SETTING.findall(self._text(f"{project}/project.pbxproj")):
-                written = _PROJECT_DIR.sub("", quoted or bare)
-                header = normpath(f"{around}/{written}" if around else written)
-                if header in self._files and header not in said:
+        for target in projects.targets:
+            for header in target.bridging_headers:
+                if header in self._files and (target.files or target.folders):
                     said.add(header)
-                    yield header, around
+                    self._add("", f"{header}:{target.name}", "", [header], target=target)
+        for written, around in projects.written_headers():
+            for header in self._headers:
+                if header not in said and written.fullmatch(header):
+                    said.add(header)
+                    self._add("", header, "", [header], (around, _outer(header)))
         for path in self._headers:
             if path not in said and _BRIDGING.search(path):
-                yield path, path.rpartition("/")[0]
+                self._add("", path, "", [path], (_outer(path),))
 
     # -- What a header declares --------------------------------------------
 
@@ -207,23 +222,18 @@ class _Headers:
                     pending.append(header)
         return list(found)
 
-    def _declared(self, headers: Iterable[str]) -> tuple[Symbol, ...]:
-        """What *headers* declare, with where it is written out: of several places the
+    def _declared(self, header: str) -> tuple[tuple[Symbol, tuple[Symbol, ...]], ...]:
+        """What *header* declares, with where it is written out: of several places the
         nearest to the header, as an unrelated one may use the name too."""
-        said: dict[tuple[str, str], dict[str, list[Symbol]]] = {}
-        for header in headers:
-            for symbol in self._files[header].symbols:
-                said.setdefault(_name(symbol), {}).setdefault(header, []).append(symbol)
-        found: list[Symbol] = []
-        for name, by_header in said.items():
-            found += [s for held in by_header.values() for s in held]
-            near = [(_shared(by_header, file_of_symbol(s.id)), s) for s in self._written[name]]
+        found: list[tuple[Symbol, tuple[Symbol, ...]]] = []
+        for symbol in self._files[header].symbols:
+            near = [(shared_folders(header, file_of_symbol(s.id)), s) for s in self._written[_name(symbol)]]
             most = max((shared for shared, _ in near), default=0)
-            found += [s for shared, s in near if shared == most]
+            found.append((symbol, tuple(s for shared, s in near if shared == most)))
         return tuple(found)
 
 
-def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[Shown]:
+def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[tuple[Module, Shown]]:
     """The Kotlin modules a Swift file may import as a framework."""
     held: dict[str, list[Symbol]] = {}
     for path in sorted(files):
@@ -232,14 +242,26 @@ def _kotlin(root: str | None, files: Mapping[str, ParsedFile]) -> Iterator[Shown
             held.setdefault(folder.strip("/"), []).extend(files[path].symbols)
     for folder, symbols in held.items():
         for name in framework_names(Path(str(root)) / folder) if root else ():
-            around = folder.rpartition("/")[0]
-            yield Shown(Module(name, f"{FOREIGN}/{name}/{folder}", around), tuple(symbols))
+            id_ = f"{FOREIGN}/{name}/{folder}"
+            module = Module(name, id_, folder.rpartition("/")[0], shows=frozenset({id_}))
+            yield module, Shown(id_, tuple((s, ()) for s in symbols))
 
 
-def _shared(headers: Iterable[str], path: str) -> int:
-    """How many folders *path* has in common with the one of *headers* it is nearest to."""
-    folders = path.split("/")[:-1]
-    return max(len(os.path.commonprefix([h.split("/")[:-1], folders])) for h in headers)
+def _unit(header: str) -> str:
+    return f"{FOREIGN}/{header}"
+
+
+def _bases(parsed: ParsedFile) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    for one in parsed.heritage:
+        if one.kind == "extends":
+            found[one.child_name] = (*found.get(one.child_name, ()), one.parent_name)
+    return found
+
+
+def _outer(path: str) -> str:
+    """The folder of the module that *path* stands in."""
+    return next((f for f in folders_above(path) if _last(f).lower() not in _INNER), "")
 
 
 def _name(symbol: Symbol) -> tuple[str, str]:

@@ -597,3 +597,19 @@ class TestObjectiveCConditionalCompilation:
         }
         call = next(c for c in result.calls if c.target_name == "sharedManager")
         assert call.caller_symbol_id == "Manager.m::Manager::initWithConfiguration:"
+
+
+class TestObjectiveCSignatures:
+    def test_a_method_and_a_property_show_their_type(self, parser: ASTParser) -> None:
+        src = b"""\
+@interface Manager : NSObject
+@property (nonatomic, strong, nullable) Note *last;
++ (Manager *)sharedManager;
+- (nullable Note *)noteWithKey:(NSString *)key;
+@end
+"""
+        result = parser.parse_file(_objc("Manager.h"), src)
+        shown = {s.name: s.signature for s in result.symbols}
+        assert shown["last"] == "@property (nonatomic, strong, nullable) Note *last;"
+        assert shown["sharedManager"] == "+ (Manager *)sharedManager"
+        assert shown["noteWithKey:"].startswith("- (nullable Note *)noteWithKey:")

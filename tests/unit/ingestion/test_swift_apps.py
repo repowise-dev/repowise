@@ -1,0 +1,149 @@
+"""Apps of Swift and Objective-C: Xcode targets, bridging headers and the types of Apple."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.unit.ingestion.test_swift_type_engine import _ask
+
+_NOTE = "@interface Note : NSObject\n- (void)save;\n+ (Note *)sharedNote;\n@end\n"
+_NOTE_BODY = '#import "Note.h"\n@implementation Note\n- (void)save { }\n+ (Note *)sharedNote { return nil; }\n@end\n'
+
+
+def _write(root: Path, path: str, text: str) -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def one(tmp_path: Path):
+    return lambda text: _ask(tmp_path, {"M.swift": text})
+
+
+def _project(*targets: tuple[str, list[str], str]) -> str:
+    """An Xcode project of *targets*: the name of each, its files and its bridging header."""
+    objects, listed, files = [], [], {}
+    for n, (name, paths, header) in enumerate(targets):
+        for path in paths:
+            files.setdefault(path, f"F{len(files)}")
+        builds = [f"B{n}{files[path]}" for path in paths]
+        objects += [
+            f"{build} = {{isa = PBXBuildFile; fileRef = {files[path]}; }};"
+            for build, path in zip(builds, paths, strict=True)
+        ]
+        objects += [
+            f"T{n} = {{isa = PBXNativeTarget; name = {name}; buildConfigurationList = L{n}; buildPhases = (P{n}, ); }};",
+            f"P{n} = {{isa = PBXSourcesBuildPhase; files = ({', '.join(builds)}, ); }};",
+            f"L{n} = {{isa = XCConfigurationList; buildConfigurations = (C{n}, ); }};",
+            f'C{n} = {{isa = XCBuildConfiguration; name = Debug; buildSettings = {{ SWIFT_OBJC_BRIDGING_HEADER = "{header}"; }}; }};',
+        ]
+        listed.append(f"T{n}")
+    objects += [f'{id_} = {{isa = PBXFileReference; path = "{path}"; sourceTree = "<group>"; }};' for path, id_ in files.items()]
+    objects.append(f'G = {{isa = PBXGroup; children = ({", ".join(files.values())}, ); sourceTree = "<group>"; }};')
+    objects.append(f"R = {{isa = PBXProject; mainGroup = G; targets = ({', '.join(listed)}, ); }};")
+    return "// !$*UTF8*$!\n{ objects = {\n" + "\n".join(objects) + "\n}; rootObject = R; }\n"
+
+
+# -- Bridging headers and targets --------------------------------------------
+
+
+def test_two_targets_that_bridge_one_header_see_one_class(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App/App-Bridging-Header.h": '#import "../Shared/Note.h"\n',
+        "Widget/Widget-Bridging-Header.h": '#import "../Shared/Note.h"\n',
+        "Shared/Note.h": _NOTE, "Shared/Note.m": _NOTE_BODY,
+        "App/A.swift": "func a(n: Note) { n.«app»save() }\n",
+        "Widget/W.swift": "func w(n: Note) { n.«widget»save() }\n",
+    })
+    assert found == {"app": "Note.save", "widget": "Note.save"}
+
+
+@pytest.mark.parametrize("header", ["$(SRCROOT)/App/$(TARGET_NAME).h", "App/App.h", "${PROJECT_DIR}/App/App.h"])
+def test_a_header_belongs_to_the_target_that_names_it(tmp_path: Path, header: str) -> None:
+    _write(tmp_path, "All.xcodeproj/project.pbxproj", _project(
+        ("App", ["App/A.swift", "App/Note.m"], header), ("Widget", ["App/W.swift", "Widget/Note.swift"], ""),
+    ))
+    found = _ask(tmp_path, {
+        "App/App.h": '#import "Note.h"\n', "App/Note.h": _NOTE, "App/Note.m": _NOTE_BODY,
+        "App/A.swift": "func a(n: Note) { n.«app»save(); n.«not_of_app»draw() }\n",
+        "App/W.swift": "func w(n: Note) { n.«not_of_widget»save(); n.«widget»draw() }\n",
+        "Widget/Note.swift": "class Note { func draw() {} }\n",
+    })
+    assert found["app"] == "Note.save"
+    assert found["widget"] == "Note.draw"
+    assert not {found["not_of_app"], found["not_of_widget"]} & {"Note.save", "Note.draw"}
+
+
+def test_a_settings_file_names_a_header_outside_the_project_folder(tmp_path: Path) -> None:
+    _write(tmp_path, "Proj/App.xcodeproj/project.pbxproj", "{ broken")
+    _write(tmp_path, "Proj/Config/App.xcconfig", "SWIFT_OBJC_BRIDGING_HEADER = $(SRCROOT)/../Code/Shown.h // here\n")
+    found = _ask(tmp_path, {
+        "Code/Shown.h": '#import "Note.h"\n', "Code/Note.h": _NOTE, "Code/Note.m": _NOTE_BODY,
+        "Code/A.swift": "func a(n: Note) { n.«shown»save() }\n",
+    })
+    assert found == {"shown": "Note.save"}
+
+
+def test_without_a_project_the_nearer_of_two_classes_is_meant(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App/App-Bridging-Header.h": '#import "Note.h"\n',
+        "App/Note.h": _NOTE, "App/Note.m": _NOTE_BODY,
+        "App/A.swift": "func a(n: Note) { n.«app»save() }\n",
+        "Widget/Note.swift": "class Note { func draw() {} }\nfunc w(n: Note) { n.«widget»draw() }\n",
+    })
+    assert found == {"app": "Note.save", "widget": "Note.draw"}
+
+
+def test_what_ships_reaches_nothing_that_only_tests_declare(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App/V.swift": "func a() { «shipped»Row(); «own»Cell() }\nstruct Cell {}\n",
+        "AppTests/F.swift": "struct Row {}\nfunc t() { «test»Row(); «tested»Cell() }\n",
+    })
+    assert found == {"shipped": "outside", "own": "Cell", "test": "Row", "tested": "Cell"}
+
+
+# -- Objective-C as Swift reads it -------------------------------------------
+
+
+def test_a_method_of_objective_c_gives_what_its_header_says(tmp_path: Path) -> None:
+    found = _ask(tmp_path, {
+        "App-Bridging-Header.h": '#import "Manager.h"\n',
+        "Note.h": _NOTE, "Note.m": _NOTE_BODY,
+        "Manager.h": """
+#import "Note.h"
+@interface Manager : NSObject
+@property (nonatomic, strong, nullable) Note *last;
++ (Manager *)sharedManager;
+- (nullable Note *)noteWithKey:(NSString *)key;
+@end
+@interface Manager (More)
+- (void)more;
+@end
+""",
+        "Manager.m": """
+#import "Manager.h"
+@implementation Manager
++ (Manager *)sharedManager { return nil; }
+- (Note *)noteWithKey:(NSString *)key { return nil; }
+@end
+@implementation Manager (More)
+- (void)more { }
+@end
+""",
+        "M.swift": """
+func run() {
+    let m = Manager.«shared»shared()
+    m.last?.«property»save()
+    m.note(withKey: "a")?.«returned»save()
+    m.«category»more()
+}
+extension Manager { func swifty() { «extension»more(); last?.«inside»save() } }
+""",
+    })
+    assert found == {
+        "shared": "Manager.sharedManager", "property": "Note.save", "returned": "Note.save",
+        "category": "Manager(More).more", "extension": "Manager(More).more", "inside": "Note.save",
+    }

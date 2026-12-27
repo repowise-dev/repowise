@@ -21,6 +21,17 @@ def _type_parameter_decl(def_node: Node, src: str) -> str:
     return ""
 
 
+def _objc_member(node_type: str, name: str, def_node: Node, src: str) -> str | None:
+    """A method or a property as Objective-C declares it, with its type."""
+    if node_type == "property_declaration":
+        return " ".join(node_text(def_node, src).split())
+    if node_type not in ("method_declaration", "method_definition"):
+        return None
+    given = next((c for c in def_node.children if c.type == "method_type"), None)
+    shown = " ".join(node_text(given, src).split()) if given is not None else ""
+    return f"{node_text(def_node.children[0], src)} {shown}{name}"
+
+
 def build_signature(
     node_type: str,
     name: str,
@@ -55,6 +66,8 @@ def build_signature(
     ):
         return member
 
+    if language == "objectivec" and (shown := _objc_member(node_type, name, def_node, src)) is not None:
+        return shown
     if language == "swift" and node_type in swift.CALLABLE_NODES:
         keyword = "" if node_type == "subscript_declaration" else "function "
         shown = swift.returned_type(def_node, written)

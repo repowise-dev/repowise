@@ -7,6 +7,7 @@ What another language declares is a module too (:mod:`.swift_abroad`).
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -15,12 +16,17 @@ from typing import NamedTuple
 
 from ..models import Import, ParsedFile
 from ..resolvers.swift_spm import parse_package_manifest, parse_package_swift
-from ..type_engine.languages.swift.names import ABROAD, FAR
+from ..resolvers.xcode_project import BRIDGING_HEADER, XcodeTarget, read_targets
+from ..type_engine.languages.swift.names import ABROAD, BRIDGED, FAR, NEAR, shared_folders
 
 _MANIFEST = "Package.swift"
-#: How directly a file sees one of its own module, of a module it imports, and of one
-#: nothing is known of. What its build reaches otherwise is :data:`FAR`.
-_OWN, _IMPORTED, _NEAR = 1, 2, 3
+_BRIDGING_SETTING = re.compile(
+    rf"""\b{BRIDGING_HEADER}(?:\[[^\]\n]*\])*"?[ \t]*=[ \t]*(?:"([^"\n]*)"|([^";\n]+))"""
+)
+_PROJECT_DIR = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR)[)}]/+")
+#: How directly a file sees one of its own module and of a module it imports. What its
+#: build reaches otherwise is :data:`FAR`.
+_OWN, _IMPORTED = 1, 2
 #: The words that let another module see a declaration.
 _OPEN = frozenset({"public", "open", "package", "exported"})
 
@@ -33,6 +39,16 @@ class Module(NamedTuple):
     package: str
     #: The folders whose files see it without an import.
     seen_in: tuple[str, ...] = ()
+    #: The paths in the index of what a module of another language shows.
+    shows: frozenset[str] = frozenset()
+    #: The target whose files see it without an import.
+    target: XcodeTarget | None = None
+
+    def is_around(self, path: str) -> bool:
+        """Whether the file *path* sees it without an import."""
+        if self.target is not None:
+            return self.target.compiles(path)
+        return bool(self.seen_in) and any(f in self.seen_in for f in folders_above(path))
 
 
 def folders_above(path: str) -> Iterator[str]:
@@ -45,16 +61,6 @@ def folders_above(path: str) -> Iterator[str]:
 def _joined(folder: str, inside: str) -> str:
     made = normpath(f"{folder}/{inside}" if folder else inside)
     return "" if made == "." else made
-
-
-def _shared(one: str, other: str) -> int:
-    """How many folders two paths start with together."""
-    count = 0
-    for a, b in zip(one.split("/"), other.split("/"), strict=False):
-        if a != b:
-            break
-        count += 1
-    return count
 
 
 class Packages:
@@ -90,6 +96,70 @@ class Packages:
         return frozenset(found)
 
 
+class Projects:
+    """The Xcode projects of the repo."""
+
+    def __init__(self, root: str | None, files: Iterable[str]) -> None:
+        self._root = Path(str(root)) if root else None
+        self._projects: list[str] = []
+        folders = {f for path in files for f in folders_above(path)}
+        for folder in sorted(folders.union(self._folders_in(""))):
+            self._projects += self._named(folder, ".xcodeproj")
+        self.targets = [t for project in self._projects for t in read_targets(project, self._text)]
+        self._of: dict[str, frozenset[int]] = {}
+
+    def _named(self, folder: str, ending: str) -> list[str]:
+        """The paths in *folder* that end in *ending*."""
+        try:
+            names = sorted(os.listdir(self._root / folder)) if self._root is not None else []
+        except OSError:
+            return []
+        return [f"{folder}/{n}" if folder else n for n in names if n.endswith(ending)]
+
+    def _text(self, path: str) -> str:
+        try:
+            return (Path(str(self._root)) / path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return ""
+
+    def rank(self, importer: str, candidate: str, imports: frozenset[str]) -> int:
+        """How directly *importer* sees *candidate*, as far as the targets tell."""
+        own, other = self._targets_of(importer), self._targets_of(candidate)
+        if not own or not other:
+            return NEAR
+        if not own.isdisjoint(other):
+            return _OWN
+        names = {re.sub(r"\W", "_", self.targets[i].name) for i in other}
+        return _IMPORTED if not names.isdisjoint(imports) else FAR
+
+    def _targets_of(self, path: str) -> frozenset[int]:
+        if path not in self._of:
+            self._of[path] = frozenset(i for i, t in enumerate(self.targets) if t.compiles(path))
+        return self._of[path]
+
+    def written_headers(self) -> Iterator[tuple[re.Pattern[str], str]]:
+        """The bridging headers any setting writes, for a project whose targets cannot be
+        read, with the folder of the project. A variable stands for any one folder."""
+        for project in self._projects or [""]:
+            around = project.rpartition("/")[0]
+            texts = [self._text(f"{project}/project.pbxproj")] if project else []
+            for folder in (around, *self._folders_in(around)):
+                texts += [self._text(path) for path in self._named(folder, ".xcconfig")]
+            for quoted, bare in (pair for text in texts for pair in _BRIDGING_SETTING.findall(text)):
+                path = quoted or bare.partition("//")[0].strip()
+                written = _joined(around, _PROJECT_DIR.sub("", path))
+                parts = re.split(r"\$[({][\w:]+[)}]", written)
+                yield re.compile("[^/]+".join(map(re.escape, parts))), around
+
+    def _folders_in(self, folder: str) -> list[str]:
+        try:
+            with os.scandir(Path(str(self._root)) / folder) as held:
+                names = sorted(e.name for e in held if e.is_dir() and not e.name.startswith("."))
+        except OSError:
+            return []
+        return [f"{folder}/{n}" if folder else n for n in names]
+
+
 def _module_names(imports: Iterable[Import]) -> frozenset[str]:
     return frozenset(re.split(r"\W", i.module_path)[0] for i in imports)
 
@@ -100,11 +170,13 @@ class Modules:
     def __init__(
         self,
         packages: Packages,
+        projects: Projects,
         files: Mapping[str, ParsedFile],
         abroad: Sequence[Module],
         in_reach: Callable[[str, str], bool],
     ) -> None:
         self._packages = packages
+        self._projects = projects
         self._in_reach = in_reach
         self._names = {path: _module_names(parsed.imports) for path, parsed in files.items()}
         self._tested = {path: _marked(parsed, "@testable") for path, parsed in files.items()}
@@ -126,7 +198,10 @@ class Modules:
             passed_on = _marked(parsed, "@_exported")
             if home is not None and passed_on:
                 self._exported.setdefault(home.id, set()).update(self._meant(path, passed_on))
-        self._around = [module for module in abroad if module.seen_in]
+        self._showing: dict[str, list[Module]] = {}
+        for module in abroad:
+            for id_ in module.shows:
+                self._showing.setdefault(id_, []).append(module)
         self._reached: dict[str, frozenset[str]] = {}
 
     def _listed(self) -> Iterator[Module]:
@@ -159,7 +234,7 @@ class Modules:
                 near = [m for m in held if m.package == package]
                 held = near or [m for m in held if m.package in taken] or held
             if len(held) > 1:
-                shared = [_shared(path, m.package) for m in held]
+                shared = [shared_folders(path, m.package) for m in held]
                 held = [m for m, count in zip(held, shared, strict=True) if count == max(shared)]
             yield from (m.id for m in held)
 
@@ -178,19 +253,22 @@ class Modules:
             self._reached[path] = frozenset(found)
         return self._reached[path]
 
-    def of(self, path: str) -> str | None:
-        """The name of the module the file *path* is in, None where nothing says."""
-        held = self._module.get(path) or self._by_id.get(path)
-        return held.name if held is not None else None
+    def is_of(self, path: str, name: str) -> bool:
+        """Whether the file *path* is in a module *name*."""
+        held = self._module.get(path)
+        modules = [held] if held is not None else self._showing.get(path, ())
+        return any(module.name == name for module in modules)
 
     def rank(self, importer: str, candidate: str) -> int | None:
         """How directly *importer* sees a declaration of *candidate*, a file or the id of a
         module of another language. None for not at all."""
-        if candidate in self._by_id:
-            return self._rank_abroad(importer, self._by_id[candidate])
+        if candidate in self._showing or importer in self._showing:
+            return self._rank_abroad(importer, self._showing.get(candidate, ()))
         own, other = self._module.get(importer), self._module.get(candidate)
         if other is None:
-            return _NEAR if self._in_reach(importer, candidate) else None
+            if not self._in_reach(importer, candidate):
+                return None
+            return self._projects.rank(importer, candidate, self._names.get(importer, frozenset()))
         if own is not None and own.id == other.id:
             return _OWN
         if other.id in self._imported(importer):
@@ -200,11 +278,12 @@ class Modules:
             return None
         return FAR if self._in_reach(importer, candidate) else None
 
-    def _rank_abroad(self, importer: str, module: Module) -> int | None:
-        if module.id in self._imported(importer):
-            return ABROAD + 1
-        around = module in self._around and any(f in module.seen_in for f in folders_above(importer))
-        return ABROAD if around else None
+    def _rank_abroad(self, importer: str, modules: Sequence[Module]) -> int | None:
+        """The rank of what *modules* show. Headers see those handed over with them."""
+        if any(importer in module.shows or module.is_around(importer) for module in modules):
+            return BRIDGED
+        imported = self._imported(importer) if modules else frozenset()
+        return ABROAD if any(module.id in imported for module in modules) else None
 
     def is_shown(self, importer: str, candidate: str, mods: Iterable[str]) -> bool:
         """Whether a declaration of *candidate* with the modifiers *mods* is for others than
