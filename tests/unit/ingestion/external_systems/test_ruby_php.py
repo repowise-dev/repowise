@@ -186,6 +186,17 @@ def test_a_gemspec_rubygems_generated(tmp_path):
     ]
 
 
+def test_a_gemspec_list_with_a_constant_has_no_version(tmp_path):
+    text = (
+        "Gem::Specification.new do |s|\n"
+        '  s.add_dependency "json", [">= 1.0", JSON_UPPER]\n'
+        '  s.add_dependency "rack", [">= 2.0", "< 4"]\n'
+        "end\n"
+    )
+    records = gem.parse(_write(tmp_path, "acme.gemspec", text), tmp_path)
+    assert [(r.name, r.version) for r in records] == [("json", None), ("rack", ">= 2.0, < 4")]
+
+
 def test_a_gem_declared_for_dev_and_to_run_is_runtime(tmp_path):
     text = (
         "Gem::Specification.new do |s|\n"
