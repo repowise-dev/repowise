@@ -167,8 +167,12 @@ class Names:
                 found.append(Hit(member, {}, 0))
         if found or depth > _MAX_USING:
             return tuple(found)
-        for opened in self._opened(space, at.path):
-            found += self._from_space(opened, name, at, kinds, depth + 1)
+        all_opened = self._opened(space, at.path)
+        # Hundreds may be open: only those that have the name or open more are asked.
+        having = (self._spaced(name), self._spaced("*")) if all_opened else ()
+        for opened in all_opened:
+            if any(opened in held for held in having) or f"{LIBRARY}|{opened}" in self.index.types:
+                found += self._from_space(opened, name, at, kinds, depth + 1)
         return _once(found)
 
     def _opened(self, space: str, path: str) -> tuple[str, ...]:
@@ -223,11 +227,9 @@ class Names:
             # A namespace that a macro opens is no node: what is in it reads as global.
             hits = self._from_space(GLOBAL, name, at, kinds, depth)
         if not hits and kinds is TYPES:
-            hits = self._anywhere(self._spaced(name).get(scope[1], ()), name)
+            hits = self._defined((scope[1],), name) if self._ahead((scope[1],), name, at) else ()
         elif not hits and scope[1] != GLOBAL:
-            # A header may count on what is included before it.
-            held = [m for i in self._spaced(name).get(scope[1], ()) for m in self.index.own(i, name)]
-            hits = tuple(Hit(m, {}, 0) for m in held if m.decl.kind in FUNCTIONS & kinds)
+            hits = self._by_header((scope[1],), name, at)
         return Found(hits)
 
     def _from_ending(self, scope: TRef, name: str, at: Place, kinds: frozenset[str]) -> tuple[Hit, ...]:
@@ -338,17 +340,16 @@ class Names:
         if found:
             return ()
         if kinds is not TYPES:
-            return self._by_header(name, at)
-        if self._space(name, at) is not None:
+            return self._by_header(self.spaces(at), name, at) or self._by_includer(held, name, at)
+        if self._space(name, at) is not None or not self._ahead(held, name, at):
             return ()
-        around_it = (self._anywhere(held.get(space, ()), name) for space in self.spaces(at))
-        everywhere = [info for infos in held.values() for info in infos]
-        return next(filter(None, around_it), ()) or self._anywhere(everywhere, name)
+        around_it = (self._defined((space,), name) for space in self.spaces(at))
+        return next(filter(None, around_it), ()) or self._defined(held, name)
 
-    def _by_header(self, name: str, at: Place) -> tuple[Hit, ...]:
+    def _by_header(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
         """The function *name* that a source file defines whose header *at* includes, where
         that header declares it in a way nobody could read."""
-        for space in self.spaces(at):
+        for space in spaces:
             held = [
                 m
                 for info in self._spaced(name).get(space, ())
@@ -358,23 +359,14 @@ class Names:
             files = {m.place.path for m in held}
             if len(files) == 1 and self._shares_header(files.pop(), at.path):
                 return tuple(Hit(m, {}, 0) for m in held)
-        return self._before(name, at)
+        return ()
 
-    def _before(self, name: str, at: Place) -> tuple[Hit, ...]:
-        """The macro or global function *name* where nothing else in the repo has that name.
-        A header counts on what its users include before it, and an include may lead
-        nowhere as only the build knows its folder."""
-        held = self._spaced(name)
-        if set(held) != {GLOBAL}:
-            return ()
-        found = [m for info in held[GLOBAL] for m in self.index.own(info, name)]
-        alone = len({m.place.path for m in found}) == 1
-        told = alone and all(
-            m.decl.kind == "macro"
-            or (m.decl.kind == "function" and ("static" not in m.decl.mods or _is_header(m.place.path)))
-            for m in found
-        )
-        return tuple(Hit(m, {}, 0) for m in found) if told else ()
+    def _by_includer(self, spaces: Iterable[str], name: str, at: Place) -> tuple[Hit, ...]:
+        """The macro or function *name* of the one file that has it and includes *at*, as
+        the user of a table of macro calls does."""
+        held = [m for s in spaces for i in self._spaced(name).get(s, ()) for m in self.index.own(i, name)]
+        found = [m for m in held if m.decl.kind in ("macro", "function") and self.sees(m.place.path, at.path)]
+        return tuple(Hit(m, {}, 0) for m in found) if len({m.place.path for m in found}) == 1 else ()
 
     def _shares_header(self, source: str, path: str) -> bool:
         stem = PurePosixPath(source).stem
@@ -385,22 +377,35 @@ class Names:
         """The specialisation ``name<args>`` of a template that is declared, but not defined."""
         if args is None:
             return None
-        for space in spaces:
+
+        def compute(space: str) -> dict[tuple[Type, ...], str]:
+            found: dict[tuple[Type, ...], str] = {}
             for member in self.in_space(space, name, at.path):
                 if member.decl.kind != "special" or member.decl.value is None or member.owner is None:
                     continue
-                key = f"{member.owner.key}.{member.decl.value[0]}"
-                info = self.index.types.get(key)
+                info = self.index.types.get(f"{member.owner.key}.{member.decl.value[0]}")
                 if info is None or info.all_params:
                     continue
-                target = info.fragments[0].decl.target
-                if target is not None and self._arguments(target[2], at) == self._arguments(args, at):
-                    return ("c", key, ())
+                path, line, decl = info.fragments[0]
+                if decl.target is not None:
+                    given = self._arguments(decl.target[2], self.index._inside(info, path, line))
+                    found.setdefault(given, info.key)
+            return found
+
+        for space in spaces:
+            key = ("only", at.path, space, name)
+            held = self.index.answer_in(at.path, key, lambda space=space: compute(space), {})
+            if held and (made := held.get(self._arguments(args, at))) is not None:
+                return ("c", made, ())
         return None
 
-    def _anywhere(self, infos: Iterable[TypeInfo], name: str) -> tuple[Hit, ...]:
-        """The one type *name* that the namespaces *infos* hold: a file that only declares
-        a class ahead does not include its definition."""
+    def _ahead(self, spaces: Iterable[str], name: str, at: Place) -> bool:
+        """Whether *at* sees ``class name;`` in one of *spaces*, without what defines it."""
+        return any(m.decl.kind == "forward" for s in spaces for m in self.in_space(s, name, at.path))
+
+    def _defined(self, spaces: Iterable[str], name: str) -> tuple[Hit, ...]:
+        """The one type *name* that *spaces* hold in any file."""
+        infos = [i for space in spaces for i in self._spaced(name).get(space, ())]
         held = [m for i in infos for m in self.index.own(i, name) if m.decl.kind in ("type", "alias")]
         return (Hit(held[0], {}, 0),) if len(held) == 1 else ()
 
@@ -493,6 +498,15 @@ class Names:
 
     def _meant(self, hits: tuple[Hit, ...], name: str, args: Any, at: Place) -> Type:
         """The one type among *hits*."""
+        if len(hits) < 2 or args is not None or any(h.bindings for h in hits):
+            return self._picked(hits, name, args, at)
+        owner = at.owner.key if at.owner is not None else None
+        key = ("meant", at.path, owner, tuple(h.member.id for h in hits))
+        # ``False`` stands for none: an answer of None would be worked out again.
+        found = self.index.answer_in(at.path, key, lambda: self._picked(hits, name, None, at) or False, False)
+        return found or None
+
+    def _picked(self, hits: tuple[Hit, ...], name: str, args: Any, at: Place) -> Type:
         if len(hits) > 1:
             own = [h for h in hits if h.member.place.path == at.path]
             hits = tuple(own) or hits
@@ -683,6 +697,9 @@ class Names:
             for holder in holders:
                 for member in self.index.own(holder, plain):
                     if member.decl.kind == "special" and member.decl.value is not None:
+                        if not info.library and not self.sees(member.place.path, info.fragments[0].path):
+                            # One of a template of the same name in another program.
+                            continue
                         name, arity = member.decl.value
                         made = self.index.types.get(f"{holder.key}.{name}" + (f"`{arity}" if arity else ""))
                         found += [made] if made is not None else []
@@ -690,18 +707,32 @@ class Names:
 
         return self.index.answer(("specials", info.key), compute, ()) if info.params else ()
 
+    def _whole(self, info: TypeInfo, special: tuple[TypeInfo, ...]) -> dict[tuple[Type, ...], TypeInfo]:
+        """The ones of *special* without a parameter of their own, by what they are for."""
+        found: dict[tuple[Type, ...], TypeInfo] = {}
+        for one in special:
+            if not one.all_params:
+                wanted = self._wanted(info, one)
+                found.setdefault(tuple(wanted.get(p) for p in info.params), one)
+        return found
+
+    def _wanted(self, info: TypeInfo, one: TypeInfo) -> dict[Any, Type]:
+        """What the specialisation *one* stands for in the place of the parameters of *info*."""
+        path, line, decl = one.fragments[0]
+        at = self.index._inside(one, path, line)
+        assert decl.target is not None
+        written = decl.target[2]
+        return self._filled(info.params, info.fragments[0].decl.bounds, self._arguments(written, at), written, at)
+
     def _fitting(self, t: tuple[Any, ...], special: tuple[TypeInfo, ...]) -> Any:
         best: tuple[int, Shape] | None = None
         info = self.index.types[t[1]]
         given = t[2][len(info.all_params) - len(info.params) :]
+        whole = self.index.answer(("whole", info.key), lambda: self._whole(info, special), {}).get(given)
+        if whole is not None and None not in given:
+            return Shape(whole, {})
         for one in special:
-            path, line, decl = one.fragments[0]
-            at = self.index._inside(one, path, line)
-            assert decl.target is not None
-            wanted = self._filled(
-                info.params, info.fragments[0].decl.bounds, self._arguments(decl.target[2], at),
-                decl.target[2], at,
-            )  # fmt: skip
+            wanted = self._wanted(info, one)
             bindings: dict[Any, Type] = {}
             fits: bool | None = True
             weight = 0
@@ -780,7 +811,7 @@ class Names:
                 above += [self.applied(b, shape.bindings) for b in self._bases(shape.info)]
             level = above
             depth += 1
-        return Ancestors(tuple(chain), unseen)
+        return Ancestors(tuple(chain), unseen or bool(level))
 
     def _bases(self, info: TypeInfo) -> tuple[Type, ...]:
         def compute() -> tuple[Type, ...]:
@@ -942,10 +973,6 @@ class Names:
             seeing = [(m, f) for m, f in same if self.sees(m.place.path, path)]
             same = [(m, f) for m, f in seeing if m.place.path == path or "static" not in m.decl.mods]
         return tuple(m for m, _ in same)
-
-
-def _is_header(path: str) -> bool:
-    return PurePosixPath(path).suffix.lower().startswith((".h", ".i", ".t"))
 
 
 def _last(ref: TRef) -> TRef:

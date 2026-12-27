@@ -35,6 +35,10 @@ _SMALL = frozenset({"bool", "char", "signed char", "unsigned char", "short", "un
 _WHOLE = _SMALL | {"int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long"}
 _BROKEN = frozenset({"float", "double", "long double"})
 NUMBERS = _WHOLE | _BROKEN
+#: From this many functions of one name, those that take just what is given go first.
+_MANY = 12
+#: More that are left are not weighed against each other.
+_TOO_MANY = 100
 
 
 class Argument(NamedTuple):
@@ -75,6 +79,36 @@ class Chooser:
     ) -> Choice:  # fmt: skip
         """The function of *hits* that runs with *args*, None for a number nobody knows.
         *on* is the object it is called on."""
+        if len(hits) >= _MANY and args is not None:
+            if not args and not any(h.bindings for h in hits):
+                key = ("chosen", tuple(h.member.id for h in hits), targs, on)
+                return self._index.answer(key, lambda: self._choose(hits, args, targs, on), Choice(None))
+            if exact := self._taking(hits, args):
+                choice = self._choose(exact, args, targs, on)
+                if choice.fit is not None and all(rank[0] == EXACT for rank in choice.fit.ranks):
+                    return choice
+        return self._choose(hits, args, targs, on)
+
+    def _taking(self, hits: Sequence[Hit], args: Sequence[Argument]) -> list[Hit]:
+        """Those of *hits* whose parameters have the types of *args*."""
+
+        def compute() -> dict[tuple[Type, ...], list[Hit]]:
+            found: dict[tuple[Type, ...], list[Hit]] = {}
+            for hit in hits:
+                if not hit.member.decl.tparams and not hit.bindings:
+                    params = self._names.signature(hit.member)[0]
+                    found.setdefault(tuple(map(bare, params)), []).append(hit)
+            return found
+
+        given = tuple(bare(a.type) for a in args)
+        if None in given or any(a.form for a in args):
+            return []
+        key = ("taking", tuple(h.member.id for h in hits))
+        return self._index.answer(key, compute, {}).get(given, [])
+
+    def _choose(
+        self, hits: Sequence[Hit], args: Sequence[Argument] | None, targs: tuple[Type, ...] | None, on: Type
+    ) -> Choice:
         fits = [f for f in (self._fit(h, args, targs, on) for h in hits) if f is not None]
         if args is not None and any(is_loose(a.type) for a in args) and len(fits) > 1:
             # Decided where the template around the call is used.
@@ -89,9 +123,14 @@ class Chooser:
             counted = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
             counted = self._distinct(counted) if len(counted) > 1 else counted
             return Choice(counted[0] if len(counted) == 1 else None, tuple(f.hit.member for f in counted))
+        first = fits[0]
         for fit in fits:
-            if all(other is fit or self._better(fit, other) for other in fits):
-                return Choice(fit)
+            if self._better(fit, first):
+                first = fit
+        if all(other is first or self._better(first, other) for other in fits):
+            return Choice(first)
+        if len(fits) > _TOO_MANY:
+            return Choice(None, tuple(f.hit.member for f in fits))
         best = [f for f in fits if not any(o is not f and self._better(o, f) for o in fits)]
         return Choice(None, tuple(f.hit.member for f in best or fits))
 
@@ -428,6 +467,14 @@ class Chooser:
 
     def _distinct(self, fits: list[Fit]) -> list[Fit]:
         """*fits* without a declaration of a function another of them is."""
+        if len(fits) < _MANY:
+            return self._apart(fits)
+        # Asked again for each call with an argument nobody can type.
+        key = ("distinct", tuple(f.hit.member.id for f in fits))
+        apart = self._index.answer(key, lambda: {f.hit.member.id for f in self._apart(fits)}, set())
+        return [f for f in fits if f.hit.member.id in apart]
+
+    def _apart(self, fits: list[Fit]) -> list[Fit]:
         kept: list[Fit] = []
         for fit in fits:
             for i, other in enumerate(kept):

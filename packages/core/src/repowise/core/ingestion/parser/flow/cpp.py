@@ -16,7 +16,7 @@ kind            what the member holds
 ``inline``      an inline namespace in this one
 ``macro``       in ``::``, as a macro has no scope
 ``type``        ``value``: ``(name, arity)`` of a type declared here
-``forward``     a nested type declared here and defined outside, in an ``impl``
+``forward``     a type declared here and defined elsewhere: a nested one in an ``impl``
 ``special``     the same of a specialisation of the template of that name
 ``init``        what a file runs outside any function
 ==============  ====================================================================
@@ -136,6 +136,8 @@ class _File(BodyReader):
         self._hidden = False
         #: ``if X`` or ``if !X`` for each ``#ifdef X`` around, as a mod of a type.
         self._arms: tuple[str, ...] = ()
+        #: What :meth:`ahead` has noted.
+        self._ahead: set[tuple[str, str]] = set()
 
     def scope(self, space: str) -> _Scope:
         return self._namespaces.setdefault(space, _Scope(space))
@@ -180,7 +182,7 @@ class _File(BodyReader):
             if read is not None:
                 read(self, node, at, templates)
             elif kind in _KINDS:
-                if at.number is not None and node.child_by_field_name("body") is None:
+                if node.child_by_field_name("body") is None and not self._inside:
                     at.members.append(Member(text(node.child_by_field_name("name")), "forward"))
                 self.based_on(node, templates)
             elif kind in _CONTAINERS:
@@ -240,6 +242,12 @@ class _File(BodyReader):
         )
 
     # -- Types -----------------------------------------------------------------
+
+    def ahead(self, node: Any) -> None:
+        name = text(node.child_by_field_name("name"))
+        if not self._inside and not self._bare(node) and (self._at.space, name) not in self._ahead:
+            self._ahead.add((self._at.space, name))
+            self.scope(self._at.space).members.append(Member(name, "forward"))
 
     def defined(self, node: Any, name: str | None = None) -> TRef:
         return self.based_on(node, (), name)
@@ -410,7 +418,7 @@ class _File(BodyReader):
         base = self._typed(node, written, templates)
         mods = self._mods(node)
         declarators = node.children_by_field_name("declarator")
-        if not declarators and at.number is not None and base is not None and base[0] == "n":
+        if not declarators and not self._inside and base is not None and base[0] == "n":
             # ``class Node;``
             at.members.append(Member(base[1], "forward"))
         for declarator in declarators:

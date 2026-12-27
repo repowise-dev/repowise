@@ -120,6 +120,9 @@ class SyntaxReader:
     def expression(self, node: Any) -> Any:
         raise NotImplementedError
 
+    def ahead(self, node: Any) -> None:
+        """Take note of ``class T`` written where a type is, which may be what declares it."""
+
     def defined(self, node: Any, name: str | None = None) -> TRef:
         """The type that the specifier *node* defines."""
         raise NotImplementedError
@@ -221,6 +224,7 @@ class SyntaxReader:
         if kind in SPECIFIERS:
             if node.child_by_field_name("body") is not None:
                 return self.defined(node)
+            self.ahead(node)
             return self.ref(node.child_by_field_name("name"))
         if kind == "decltype":
             inner = first(node)

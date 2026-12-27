@@ -94,16 +94,17 @@ class TestAliasReceivers:
         ("directive", "expected"),
         [("", {"core/vec.h::Vec::Dot"}), ("using namespace shade;\n", {"core/vec.h::Vec::Dot"})],
     )
-    def test_an_alias_in_a_header_with_no_includes_reads_the_namespace(
+    def test_an_alias_reads_the_namespace_before_what_it_opens(
         self, tmp_path: Path, directive: str, expected: set[str]
     ) -> None:
-        """Nothing includes the header, so only the namespace tells the two ``Vec`` apart. What
-        ``using namespace`` opens is behind what the namespace itself has."""
+        """Only the namespace tells the two ``Vec`` apart. What ``using namespace`` opens is
+        behind what the namespace itself has."""
         _math_repo(
             tmp_path,
             {
                 "shader/shader.h": _SHADER_H,
-                "phys/helpers.h": f"#pragma once\nnamespace m {{\n{directive}"
+                "phys/helpers.h": '#pragma once\n#include "../core/all.h"\n#include "../shader/shader.h"\n'
+                f"namespace m {{\n{directive}"
                 "inline float Len(VecArg v) { return v.Dot(v); }\n}\n",
             },
         )

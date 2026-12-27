@@ -459,3 +459,99 @@ float ask(Real value) { return value./*a*/size(); }
         entry = {"directory": ".", "arguments": ["c++", *flags, "-c", "main.cpp"], "file": "main.cpp"}
         files["compile_commands.json"] = json.dumps([entry])
     assert asked(files) == {"a": answer}
+
+
+def test_a_name_alone_leads_into_no_other_program(asked: Asked) -> None:
+    other = """int close(int file) { return 0; }
+class Session { public: Session(); void open(); };
+Session::Session() {}
+void Session::open() {}
+namespace net { void go(int to) {} }
+#define CHECK_IT(x) x
+"""
+    calls = """void run() {
+  /*close*/close(1);
+  /*made*/Session();
+  Session s;
+  s./*open*/open();
+  net::/*go*/go(1);
+  /*macro*/CHECK_IT(1);
+}
+"""
+    found = asked({"vendor/other.cpp": other, "main.cpp": "#include <sdk.h>\n" + calls})
+    assert found == {
+        "close": "?name", "made": "?name", "open": "?receiver", "go": "?receiver", "macro": "?name",
+    }  # fmt: skip
+
+
+def test_each_program_keeps_to_its_own_files_in_any_order(tmp_path: Path) -> None:
+    core = """#pragma once
+template <class T> struct Traits;
+class Core { public: Core(int size); void run(); };
+namespace util { void help(int times); }
+"""
+    body = """#include "core.h"
+Core::Core(int size) {}
+void Core::run() { util::help(1); }
+namespace util { void help(int times) {} }
+"""
+    traits = '#pragma once\n#include "core.h"\ntemplate <> struct Traits<int> { void go() {} };\n'
+    use = """#include "traits.h"
+void use(Traits<int> traits) {
+  Core core(1);
+  core.run();
+  util::help(2);
+  traits.go();
+}
+"""
+    files = {"core.h": core, "core.cpp": body, "traits.h": traits, "use.cpp": use}
+    for program in ("one", "two"):
+        (tmp_path / program).mkdir()
+        (tmp_path / program / "CMakeLists.txt").write_text("add_library(core core.cpp use.cpp)\n")
+        for path, text in files.items():
+            (tmp_path / program / path).write_text(text)
+    built = []
+    for step in (1, -1):
+        builder, parser = GraphBuilder(tmp_path), ASTParser()
+        for info in list(FileTraverser(tmp_path).traverse())[::step]:
+            builder.add_file(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+        graph = builder.build()
+        built.append({(a, b) for a, b, d in graph.edges(data=True) if d.get("edge_type") == "calls"})
+    assert built[0] == built[1]
+    used = {b for a, b in built[0] if a == "two/use.cpp::use"}
+    assert len(used) == 4 and all(b.startswith("two/") for b in used)
+
+
+def test_an_operator_gives_what_the_repo_says(asked: Asked) -> None:
+    found = asked("""struct Span { void show(); };
+struct Time { void show(); Time& operator+=(Span by); };
+struct Match { void show(); };
+Span operator-(Time a, Time b);
+Match operator==(Time a, Time b);
+struct Held { Match operator!(); Match* operator&(); Span operator+=(int by); };
+void take(Match m) {}
+void take(bool b) {}
+template <class T> void any(T t, Time at) {
+  (t - at)./*open*/show();
+}
+void run(Time a, Time b, Held held) {
+  (a - b)./*span*/show();
+  /*equal*/take(a == b);
+  /*other*/take(a != b);
+  /*unknown*/take(nobody == 3);
+  (!held)./*not*/show();
+  (&held)->/*address*/show();
+  (held += 1)./*add*/show();
+  (a += a - b)./*same*/show();
+}
+""")
+    assert found == {
+        "open": "?receiver", "span": "1", "equal": "7", "other": "8", "unknown": "?overload",
+        "not": "3", "address": "3", "add": "1", "same": "2",
+    }  # fmt: skip
+
+
+def test_what_a_base_past_the_limit_has_is_not_taken_for_missing(asked: Asked) -> None:
+    bases = "".join(f"struct B{i + 1} : B{i} {{}};\n" for i in range(90))
+    found = asked(f"struct B0 {{ void far(); }};\n{bases}void run(B90 d) {{ d./*far*/far(); }}\n")
+    assert found == {"far": "?receiver"}

@@ -210,7 +210,7 @@ class CppReader:
     def _cond(self, expr: Any) -> Type:
         self._read(expr[1])
         first, second = self._read(expr[2]), self._read(expr[3])
-        if first is None or first == NULL:
+        if first == NULL:
             return second
         if second is None or second == NULL or bare(first) == bare(second):
             return first
@@ -220,7 +220,10 @@ class CppReader:
 
     def _assign(self, expr: Any) -> Type:
         target = self._read(expr[2])
-        self._read(expr[3])
+        given = self._read(expr[3])
+        name = f"operator{expr[1]}"
+        if expr[1] != "=" and self._names.members(bare(target), name).hits:
+            return self._operated(name, target, (given,))
         return target
 
     # -- Operators -------------------------------------------------------------------
@@ -231,10 +234,12 @@ class CppReader:
         if op == "&":
             if t is not None and t[0] == "f":
                 return t
+            if self._names.members(bare(t), "operator&").hits:
+                return self._operated("operator&", t, ())
             return ("a", t[1] if t is not None and t[0] == "r" else t) if t is not None else None
-        if op in ("!", "not"):
-            return BOOL
         value = bare(t)
+        if op in ("!", "not"):
+            return self._truth("!", t, ())
         if op == "*":
             if value is not None and value[0] == "a":
                 return lvalue(value[1])
@@ -254,18 +259,16 @@ class CppReader:
 
     def _result(self, op: str, left: Type, right: Type) -> Type:
         a, b = bare(left), bare(right)
-        if (a is not None and a[0] == "c") or (b is not None and b[0] == "c"):
-            t = self._operated(f"operator{op}", left, (right,))
-            return BOOL if t is None and op in _TRUTH else t
         if op in _TRUTH:
-            return BOOL
+            return self._truth(op, left, (right,))
+        for one in (a, b):
+            if one is not None and one[0] in ("v", "p"):
+                # Not known before the template is used, as the operand is not.
+                return one
+        if (a is not None and a[0] == "c") or (b is not None and b[0] == "c"):
+            return self._operated(f"operator{op}", left, (right,))
         if a is None or b is None:
             return None
-        if a[0] in ("v", "p"):
-            # Not known before the template is used, as the operand is not.
-            return a
-        if b[0] in ("v", "p"):
-            return b
         if a[0] == "a":
             return ("x", "long", ()) if b[0] == "a" else a
         if b[0] == "a":
@@ -273,6 +276,21 @@ class CppReader:
         if op in ("<<", ">>"):
             return self._arithmetic(a, INT) if is_number(a) else None
         return self._arithmetic(a, b)
+
+    def _truth(self, op: str, on: Type, others: tuple[Type, ...]) -> Type:
+        """What a comparison gives: ``bool``, but where the repo says otherwise."""
+        op = {"and": "&&", "or": "||"}.get(op, op)
+        name = f"operator{op}"
+        kinds = {None if (t := bare(one)) is None else t[0] for one in (on, *others)}
+        found = self._operated(name, on, others) if "c" in kinds and kinds.isdisjoint("vp") else None
+        if found is not None or kinds <= {"x", "a"}:
+            return found or BOOL
+        return BOOL if self._index.answer(("truth", name), lambda: self._gives_truth(name), False) else None
+
+    def _gives_truth(self, name: str) -> bool:
+        """Whether each operator *name* of the repo returns a ``bool``."""
+        returned = [m.decl.ret for i in self._index.declaring(name) for m in self._index.own(i, name)]
+        return all(ref == ("prim", "bool") for ref in returned)
 
     @staticmethod
     def _arithmetic(a: Type, b: Type) -> Type:
@@ -298,7 +316,9 @@ class CppReader:
                         return self._agreed(choice.left, found.hits)
             args = [Argument(t) for t in (on, *others)]
             hits = self._beside(name, args, ())
-            hits += tuple(h for h in self._names.lookup(name, self._at, VALUES).hits if h not in hits)
+            beside = {h.member.id for h in hits}
+            found = self._names.lookup(name, self._at, VALUES)
+            hits += tuple(h for h in found.hits if h.member.id not in beside)
             return self._given(self._chooser.choose(hits, args, None)) if hits else None
 
         return self._index.answer_in(self._at.path, key, compute, None)
