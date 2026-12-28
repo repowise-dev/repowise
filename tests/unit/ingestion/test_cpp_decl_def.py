@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -646,6 +648,43 @@ class TestBodyOutsideItsNamespace:
         (tmp_path / "geo.cpp").write_text('#include "geo.h"\nint geo::Area() { return 1; }\n')
         (tmp_path / "vendor.cpp").write_text("namespace vendor { struct geo {}; }\n")
         assert _build(tmp_path).nodes["geo.h::Area"]["defined_by"] == "geo.cpp::geo::Area"
+
+    def test_a_using_behind_the_body_does_not_count(self, tmp_path: Path) -> None:
+        (tmp_path / "a.h").write_text("namespace a::inner { int f(); int g(); }\n")
+        (tmp_path / "b.h").write_text("namespace b::inner { int f(); int g(); }\n")
+        (tmp_path / "all.cpp").write_text(
+            '#include "a.h"\n#include "b.h"\nusing namespace a;\nint inner::f() { return 1; }\n'
+            "using namespace b;\nnamespace own = b::inner;\nint own::g() { return 1; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert nodes["a.h::f"]["defined_by"] == "all.cpp::inner::f"
+        assert "defined_by" not in nodes["b.h::f"]
+        assert nodes["b.h::g"]["defined_by"] == "all.cpp::own::g"
+
+    @pytest.mark.parametrize("bodies", [("uart",), ("gpio",), ("gpio", "uart")])
+    def test_two_functions_with_one_id_stay_open(self, tmp_path: Path, bodies: tuple[str, ...]) -> None:
+        (tmp_path / "drv.h").write_text(
+            "namespace gpio { int init(int); }\nnamespace uart { int init(int); }\n"
+        )
+        (tmp_path / "use.cpp").write_text(
+            '#include "drv.h"\nint g() { return gpio::init(1); }\nint u() { return uart::init(1); }\n'
+        )
+        for space in bodies:
+            (tmp_path / f"{space}.cpp").write_text(f'#include "drv.h"\nint {space}::init(int a) {{ return a; }}\n')
+        graph = _build(tmp_path)
+        assert "defined_by" not in graph.nodes["drv.h::init"]
+        for caller, space in (("g", "gpio"), ("u", "uart")):
+            wanted = f"{space}.cpp::{space}::init" if space in bodies else "drv.h::init"
+            assert graph.has_edge(f"use.cpp::{caller}", wanted)
+            other = "uart" if space == "gpio" else "gpio"
+            assert not graph.has_edge(f"use.cpp::{caller}", f"{other}.cpp::{other}::init")
+
+    def test_a_body_in_a_test_does_not_count_beside_the_shipped_one(self, tmp_path: Path) -> None:
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "p.h").write_text("namespace p { int look(int); }\n")
+        (tmp_path / "p1.cpp").write_text('#include "p.h"\nint p::look(int a) { return 1; }\n')
+        (tmp_path / "tests/stub.cpp").write_text('#include "../p.h"\nint p::look(int a) { return 2; }\n')
+        assert _build(tmp_path).nodes["p.h::look"]["defined_by"] == "p1.cpp::p::look"
 
     def test_the_namespace_is_named_in_another_way(self, tmp_path: Path) -> None:
         (tmp_path / "geo.h").write_text(

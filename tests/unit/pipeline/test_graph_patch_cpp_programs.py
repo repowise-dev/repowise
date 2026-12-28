@@ -100,12 +100,13 @@ def test_a_function_defined_outside_its_namespace_is_paired_again(repo: PatchedR
     for changed in (
         {}, renamed, {}, {"all.h": "#pragma once\n"}, {},
         {"geo.cpp": files["geo.cpp"].replace("all.h", "api.h")}, {},
-        {"geo.cpp": "int nothing;\n"}, {},
+        {"geo.cpp": "int nothing;\n"}, {}, {"tests/stub.cpp": '#include "../geo.h"\nint a::geo::area() { return 2; }\n'}, {},
+        {"geo.h": files["geo.h"] + "namespace b { int area(); }\n"}, {},
     ):  # fmt: skip
         _, wrong, _ = repo.update({**files, **changed})
         assert not wrong, "\n".join(wrong)
         paired.append("defined_by" in dict(repo.full[0]["geo.h::area"]))
-    assert paired == [True, False, True, False, True, False, True, False, True]
+    assert paired == [True, False, True, False, True, False, True, False, True, True, True, False, True]
 
 
 def test_a_macro_that_names_a_type_in_a_class_changes(repo: PatchedRepo) -> None:

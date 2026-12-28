@@ -85,22 +85,28 @@ class NamespaceBodies:
             flow = self._parsed_files[path].flow
             types = unpack_header(flow).types if flow is not None else ()
             brought = _brought(types)
-            scopes = self._scopes[path] = {
-                m.symbol_id: scope
-                for t in types
-                if (scope := _scope(t, brought)) is not None
-                for m in t.members
-                if m.symbol_id is not None
-            }
+            scopes = self._scopes[path] = {}
+            for t, m in _written_in_spaces(types):
+                scope = _scope(t, m.line, brought)
+                # Two namespaces of a file can declare functions that share an id.
+                known = scopes.setdefault(m.symbol_id, scope)
+                scopes[m.symbol_id] = scope if known == scope else _GLOBAL
         return scopes.get(symbol_id, _GLOBAL)
 
 
-def _brought(types: Iterable[TypeDecl]) -> dict[str, list[tuple[str, str]]]:
-    """``{namespace: [(alias, what it names)]}`` for the ``namespace x = a::b;`` in each, with an
-    empty alias for a ``using namespace a::b;``."""
+def _written_in_spaces(types: Iterable[TypeDecl]) -> Iterator[tuple[TypeDecl, Any]]:
+    """The symbols of namespaces and of what is defined outside its scope."""
+    for t in types:
+        if t.kind in ("namespace", "impl"):
+            yield from ((t, m) for m in t.members if m.symbol_id is not None)
+
+
+def _brought(types: Iterable[TypeDecl]) -> dict[str, list[tuple[int, str, str]]]:
+    """``{namespace: [(line, alias, what it names)]}`` for the ``namespace x = a::b;`` in each,
+    with an empty alias for a ``using namespace a::b;``."""
     return {
         _path(t.name): [
-            ("" if m.kind == "using" else m.name, written)
+            (m.line, "" if m.kind == "using" else m.name, written)
             for m in t.members
             if (m.kind == "alias" or (m.kind == "using" and m.name == "*"))
             and (written := _written(m.ret))
@@ -110,18 +116,17 @@ def _brought(types: Iterable[TypeDecl]) -> dict[str, list[tuple[str, str]]]:
     }
 
 
-def _scope(t: TypeDecl, brought: Mapping[str, list[tuple[str, str]]]) -> _Scope | None:
+def _scope(t: TypeDecl, line: int, brought: Mapping[str, list[tuple[int, str, str]]]) -> _Scope:
+    """Where a member of *t* at *line* is written: what is brought in behind it does not count."""
     if t.kind == "namespace":
         return _Scope(_path(t.name))
-    if t.kind != "impl":
-        return None
     space, written = _path(t.space), _written(t.target)
     if not written:
         return _Scope(space)
     named = {
         _joined(place, name)
         for outer in _enclosing(space)
-        for name in _meant(written, brought.get(outer, ()))
+        for name in _meant(written, [b[1:] for b in brought.get(outer, ()) if b[0] <= line])
         for place in _enclosing(outer)
     }
     return _Scope(space, frozenset(named))

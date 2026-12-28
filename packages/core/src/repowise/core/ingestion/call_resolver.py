@@ -872,7 +872,9 @@ class CallResolver(
         for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
-                rows = [*rows, *outside.of(decl_file, decl)]
+                bodies = outside.of(decl_file, decl)
+                shipped = [row for row in bodies if not self._built_apart(decl_file, row[0])]
+                rows = [*rows, *(shipped or bodies)]
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
                 if target is not None:
                     redirects[decl.id] = target

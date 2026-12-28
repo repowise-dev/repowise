@@ -998,12 +998,12 @@ class _File(BodyReader):
         name = "*" if read[0] == "usens" else read[1][1]
         if name != "*" and read[1][3] is not None and read[1][3][0] == "n" and read[1][3][1] == name:
             name = ".ctor"
-        at.members.append(Member(name, "using", ret=read[1]))
+        at.members.append(Member(name, "using", ret=read[1], line=node.start_point[0] + 1))
 
     def _renamed(self, node: Any, at: _Scope, _templates: tuple[Any, ...]) -> None:
         read = self._namespace_alias(node)
         assert read is not None
-        at.members.append(Member(read[1], "alias", ret=read[3]))
+        at.members.append(Member(read[1], "alias", ret=read[3], line=node.start_point[0] + 1))
 
     def _friend(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         """A function a class defines as its friend belongs to the namespace around."""
