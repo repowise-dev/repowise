@@ -11,6 +11,10 @@ _LOOKUP_ENV = {"PYTHONSAFEPATH": "1"}
 if os.name == "nt":
     _LOOKUP_ENV["NoDefaultCurrentDirectoryInExePath"] = "1"
 
+#: Git uses a bare repository only when it is named (``--git-dir``, ``GIT_DIR``), not
+#: because it was started in a folder that looks like one. Git before 2.38 ignores it.
+_GIT_SETTING = ("safe.bareRepository", "explicit")
+
 #: What :func:`look_outside_the_working_folder` set, with the value the user had, if any.
 _users: dict[str, str | None] = {}
 
@@ -19,12 +23,33 @@ def look_outside_the_working_folder() -> None:
     """Make this process and its children find programs and modules by PATH and installation.
 
     A command runs in the folder of the repository it reads, which can hold files of
-    the same names.
+    the same names. Git in turn reads the repository that folder belongs to, not one
+    that is among its files.
     """
     for name, value in _LOOKUP_ENV.items():
         if not os.environ.get(name):
-            _users[os.path.normcase(name)] = os.environ.get(name)
-            os.environ[name] = value
+            _set(name, value)
+    _add_git_setting(*_GIT_SETTING)
+
+
+def _set(name: str, value: str) -> None:
+    _users[os.path.normcase(name)] = os.environ.get(name)
+    os.environ[name] = value
+
+
+def _add_git_setting(key: str, value: str) -> None:
+    """Put *key* after the settings the user has in ``GIT_CONFIG_*``, unless it is one of them."""
+    try:
+        count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        if any(os.environ[f"GIT_CONFIG_KEY_{i}"].lower() == key.lower() for i in range(count)):
+            return
+    except (ValueError, KeyError):  # git itself reports a list like that and stops
+        return
+    if count < 0:
+        return
+    _set(f"GIT_CONFIG_KEY_{count}", key)
+    _set(f"GIT_CONFIG_VALUE_{count}", value)
+    _set("GIT_CONFIG_COUNT", str(count + 1))
 
 
 def user_environ() -> dict[str, str]:

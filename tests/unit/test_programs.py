@@ -62,8 +62,9 @@ def test_the_answer_of_which_is_kept(monkeypatch) -> None:
 def lookups(monkeypatch):
     """The lookup variables as a user has them: unset, and put back afterwards."""
     monkeypatch.setattr(programs, "_users", {})
-    for name in ("PYTHONSAFEPATH", "NoDefaultCurrentDirectoryInExePath"):
-        monkeypatch.setenv(name, "")
+    names = [f"GIT_CONFIG_{part}_{i}" for part in ("KEY", "VALUE") for i in range(9)]
+    for name in ("PYTHONSAFEPATH", "NoDefaultCurrentDirectoryInExePath", "GIT_CONFIG_COUNT", *names):
+        monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
 
 
@@ -118,3 +119,57 @@ def test_programs_and_modules_come_from_path_and_the_installation(
         [sys.executable, str(script)], cwd=checkout, capture_output=True, text=True, timeout=120
     )
     assert run.stdout.strip() == "['A'] True", run.stderr[-2000:]
+
+
+def _git_settings() -> list[tuple[str, str]]:
+    count = int(os.environ["GIT_CONFIG_COUNT"])
+    pairs = [(f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}") for i in range(count)]
+    return [(os.environ[key], os.environ[value]) for key, value in pairs]
+
+
+def test_the_git_setting_comes_after_those_of_the_user(lookups, monkeypatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "ignore")
+    before = dict(os.environ)
+    programs.look_outside_the_working_folder()
+    programs.look_outside_the_working_folder()  # the server app does it again
+    assert _git_settings() == [
+        ("core.excludesFile", "ignore"),
+        ("safe.bareRepository", "explicit"),
+    ]
+    assert programs.user_environ() == before
+
+
+def test_the_users_own_choice_of_the_git_setting_stays(lookups, monkeypatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.barerepository")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "all")
+    programs.look_outside_the_working_folder()
+    assert _git_settings() == [("safe.barerepository", "all")]
+
+
+@pytest.mark.parametrize("count", ["many", "-1", "2"])
+def test_a_list_git_cannot_read_is_left_alone(lookups, monkeypatch, count) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", count)
+    programs.look_outside_the_working_folder()
+    assert os.environ["GIT_CONFIG_COUNT"] == count
+
+
+def test_git_uses_a_bare_repository_only_when_it_is_named(lookups, tmp_path) -> None:
+    def git(*args: str, cwd: Path = tmp_path) -> int:
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True).returncode
+
+    assert git("init", "-q", "tree") == 0
+    tree, store = tmp_path / "tree", tmp_path / "store.git"
+    assert git("commit", "-q", "--allow-empty", "-m", "a", cwd=tree) == 0
+    assert git("clone", "-q", "--bare", "tree", "store.git") == 0
+    assert git("--git-dir=store.git", "worktree", "add", "-q", "linked") == 0
+    programs.look_outside_the_working_folder()
+    version = subprocess.run(["git", "version"], capture_output=True, text=True).stdout
+    if tuple(int(part) for part in version.split()[2].split(".")[:2]) >= (2, 38):
+        assert git("rev-parse", "HEAD", cwd=store) != 0
+    assert git("--git-dir=store.git", "rev-parse", "HEAD") == 0
+    assert git("rev-parse", "HEAD", cwd=tmp_path / "linked") == 0
+    assert git("clone", "-q", "store.git", "copy") == 0
+    assert git("fetch", "-q", cwd=tmp_path / "copy") == 0
