@@ -173,3 +173,98 @@ struct Host { HOLDS(Host); HELD(Host); };
 void use(Host::Held h, Host::Ptr p) { h->/*either*/go(); p->/*undefined*/go(); }
 """)
     assert found["either"].startswith("?") and found["undefined"].startswith("?")
+
+
+def test_a_text_of_qt_picks_the_overload(asked: Asked) -> None:
+    found = asked("""struct Own {};
+class Song {
+  void set(const QString& a);
+  void set(const TagLib::String& a);
+  void put(QLatin1String a);
+  void put(int a);
+  void own(const QString& a);
+  void own(const Own& a);
+  void run();
+};
+void Song::run() {
+  /*literal*/set(u"x"_s); /*macro*/set(QStringLiteral("x")); /*tr*/set(QObject::tr("x")); /*made*/set(QString());
+  /*latin*/put(QLatin1String("x")); /*short*/put("x"_L1); /*other*/own(tr("x"));
+  /*either*/set("x"_L1);
+}
+""")
+    assert found.pop("either").startswith("?")
+    assert found == {
+        "literal": "3", "macro": "3", "tr": "3", "made": "3", "latin": "5", "short": "5", "other": "7",
+    }  # fmt: skip
+
+
+def test_a_text_of_qt_goes_to_a_view_but_first_to_its_own_type(asked: Asked) -> None:
+    found = asked("""class Song {
+  void own(const QString& a);
+  void own(QStringView a);
+  void view(QStringView a);
+  void view(int a);
+  void latin(QLatin1StringView a);
+  void latin(const QString& a);
+  void open(QStringView a);
+  void open(QByteArray a);
+  void run();
+};
+void Song::run() {
+  /*own*/own(u"x"_s); /*view*/view(u"x"_s); /*latin*/latin("x"_L1); /*open*/open(u"x"_s);
+  /*renamed*/latin(QLatin1String("x"));
+}
+""")
+    assert found.pop("open").startswith("?")
+    assert found == {"own": "2", "view": "4", "latin": "6", "renamed": "6"}
+
+
+def test_a_number_with_the_suffix_of_a_text_is_no_text(asked: Asked) -> None:
+    found = asked("""void wait(long a);
+void wait(const std::string& a);
+void run() { /*number*/wait(5_s); /*latin*/wait(5_L1); /*letter*/wait('x'_s); }
+""")
+    assert all(target.startswith("?") for target in found.values()) and len(found) == 3
+
+
+def test_a_suffix_the_repo_declares_out_of_reach_is_not_that_of_qt(asked: Asked) -> None:
+    found = asked({
+        "inc/lit.h": """struct Own {};
+Own operator""_s(const char* a, unsigned long n);
+""",
+        "main.cpp": """#include <mylib/lit.h>
+void g(const Own& a);
+void g(const QString& a);
+void run() { /*own*/g("x"_s); /*other*/g("x"_L1); }
+""",
+    })  # fmt: skip
+    assert found["own"].startswith("?")
+
+
+def test_a_view_of_a_text_does_not_make_another_class(asked: Asked) -> None:
+    found = asked("""struct Viewy { Viewy(QStringView s); };
+void k(const Viewy& o);
+void k(...);
+void run() { /*it*/k(tr("x")); }
+""")
+    assert found == {"it": "3"}
+
+
+def test_a_function_named_tr_gives_what_it_says(asked: Asked) -> None:
+    # Guards the order of the rules: what the repo declares goes before what Qt means by it.
+    found = asked("""struct Own {};
+Own tr(const char* a);
+void set(const QString& a);
+void set(const Own& a);
+void run() { /*it*/set(tr("x")); }
+""")
+    assert found == {"it": "4"}
+
+
+def test_a_null_pointer_compared_beside_the_repos_own_equals_is_read(asked: Asked) -> None:
+    found = asked("""struct Text { Text(char c); Text(QStringView s); };
+bool operator==(const Text& a, const Text& b);
+void after();
+void run(std::unique_ptr<int> p) { if (p == nullptr) return; /*after*/after(); }
+""")
+    assert found == {"after": "3"}

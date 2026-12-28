@@ -55,6 +55,9 @@ _WHOLE_CLASSES = frozenset({"__string", "__view", "vector", "deque", "list", "fo
                            | {"map", "multimap", "unordered_map", "unordered_multimap"}
                            | {"set", "multiset", "unordered_set", "unordered_multiset"}
                            | {"shared_ptr", "unique_ptr"})  # fmt: skip
+#: The texts of Qt, which are no number, and what a ``QString`` becomes unasked.
+_QT_TEXTS = frozenset({"?QString", "?QLatin1String"})
+_QT_VIEWS = frozenset({"?QStringView", "?QAnyStringView"})
 #: From this many functions of one name, those that take just what is given go first.
 _MANY = 12
 #: More that are left are not weighed against each other.
@@ -571,7 +574,7 @@ class Chooser:
         if a[0] in ("a", "f"):
             return (CONVERTED, 60, 0) if p[1] == "bool" else None
         if a[0] != "c":
-            return None if a == ("x", "void", ()) else _OPEN
+            return None if a[0] == "x" and (a[1] == "void" or a[1] in _QT_TEXTS) else _OPEN
         info = self._index.info(a)
         is_enum = info is not None and info.kind == "enum"
         return _enum_to_number(info, p) if is_enum else self._from_class(a, p)
@@ -643,7 +646,8 @@ class Chooser:
         rank = self._as_class(a, wanted, p) if wanted[0] == "c" else self.converts(a, wanted)
         if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
             return (MADE, 0, 0), True
-        return rank, False
+        # A value is converted by one class alone.
+        return None if rank is not None and rank[0] == MADE else rank, False
 
     def _may_deduce(self, wanted: Type, a: Type, owner: str) -> Rank | None:
         """Whether the template *owner* may take an *a* as its *wanted*: what its parameters are
@@ -784,6 +788,8 @@ def _to_library(a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
     """How an *a* becomes the type *p* of a library, of which only the name is known."""
     if a[0] == "x" and a[1] not in NUMBERS and is_open(a) and a[1] == p[1]:
         return _OPEN
+    if a[0] == "x" and a[1] == "?QString" and p[1] in _QT_VIEWS:
+        return (MADE, 0, 0)
     # Of ``nullptr`` only the word becomes one.
     return None if p[1] in ("void", "va_list", "FILE", "nullptr_t") else _OPEN
 
