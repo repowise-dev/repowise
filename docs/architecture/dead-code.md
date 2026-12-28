@@ -149,8 +149,9 @@ written elsewhere in the repository (`name_occurrences.py`, including
 non-code files; also applied when the search could not run), and the name
 appearing in a source file that was skipped during indexing. Caps to `0.60`: a
 path risk factor, a dynamic marker in the directory, marks that could not be
-read. Deletion-ready
-only at `>= 0.7` with no risk factor.
+read, a name only its own file writes again, in a comment or an export list
+(`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`).
+Deletion-ready only at `>= 0.7` with no risk factor.
 
 ### Language rescues
 

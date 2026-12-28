@@ -64,6 +64,7 @@ class Doubt(Enum):
     CONTRACT_METHOD = auto()
     PROP_GUARD = auto()
     NAMED_ELSEWHERE = auto()  # or its name could not be searched for
+    PUBLISHED_BESIDE = auto()  # its own file writes it again, only to comment on or export it
     EXPORT_ONLY = auto()  # used in its own file: only the ``export`` is unneeded
     SERVER_TEMPLATE = auto()
     PLATFORM_DECLARATION = auto()  # a Kotlin ``expect``
@@ -97,6 +98,7 @@ class Doubt(Enum):
 # what an analysis keeps by default.
 DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.UNPROVEN_ABSENCE: WEAK_DOUBT_CONFIDENCE,
+    Doubt.PUBLISHED_BESIDE: WEAK_DOUBT_CONFIDENCE,
     Doubt.NAMESPACE_IMPORT: WEAK_DOUBT_CONFIDENCE,
     Doubt.RUNTIME_FOLDER: WEAK_DOUBT_CONFIDENCE,
     Doubt.RUNTIME_PATH: WEAK_DOUBT_CONFIDENCE,

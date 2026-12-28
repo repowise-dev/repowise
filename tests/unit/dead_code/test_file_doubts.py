@@ -277,3 +277,66 @@ def test_the_summary_counts_from_the_floor_of_the_list(tmp_path):
     listed.confidence = RISK_CAP_CONFIDENCE
     report = DeadCodeReport.from_findings([listed])
     assert report.confidence_summary == {"high": 0, "medium": 0, "low": 1}
+
+
+# -- the name in its own file ----------------------------------------------------
+
+_BESIDE = "its own file only comments on it or exports it"
+_PY_CORE = {"app/main.py": "from app.core import run\nrun()\n"}
+
+
+def _core(tmp_path: Path, rel: str, text: str, user: dict[str, str]) -> Found:
+    return _analyze(tmp_path, {**user, rel: text})
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("app/core.py", "# lonely_one is old\ndef run(): ...\n\ndef lonely_one(): ...\n"),
+        ("app/core.py", '__all__ = ["run", "lonely_one"]\ndef run(): ...\ndef lonely_one(): ...\n'),
+        ("app/core.py", "def run(): ...\ndef lonely_one(): ...\n__all__ += (\n  'lonely_one',\n)\n"),
+        ("src/core.ts", "export const run = 1;\nconst lonely_one = 2;\nexport { lonely_one };\n"),
+        ("src/core.ts", "// lonely_one\nexport const run = 1;\nexport const lonely_one = 2;\n"),
+        ("src/core.js", "const run = 1;\nconst lonely_one = 2;\nmodule.exports = { run, lonely_one };\n"),
+        ("core/core.go", "package core\n\nfunc Run() {}\n\n// lonely_one is old\n\nfunc lonely_one() {}\n"),
+    ],
+)
+def test_a_name_its_own_file_only_comments_on_or_exports_is_a_weak_doubt(tmp_path, rel, text):
+    text = text.replace("lonely_one", "Lonely_one")
+    user = {
+        "app/core.py": _PY_CORE,
+        "src/core.ts": {"src/main.ts": 'import { run } from "./core";\nconsole.log(run);\n'},
+        "src/core.js": {"src/main.js": 'const { run } = require("./core");\nconsole.log(run);\n'},
+        "core/core.go": {
+            "go.mod": "module demo\n",
+            "main.go": 'package main\n\nimport "demo/core"\n\nfunc main() { core.Run() }\n',
+        },
+    }[rel]
+    found = _core(tmp_path, rel, text, user)[rel, "Lonely_one"]
+    assert _says(found, _BESIDE)
+    assert found.confidence == WEAK_DOUBT_CONFIDENCE
+    assert not found.safe_to_delete
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("app/core.py", 'def run(): ...\ndef lonely_one(): ...\nHANDLERS = ["lonely_one"]\n'),
+        ("src/core.ts", 'export const run = 1;\nexport const lonely_one = 2;\nadd("lonely_one");\n'),
+    ],
+)
+def test_a_string_in_its_own_file_may_look_the_name_up(tmp_path, rel, text):
+    user = (
+        _PY_CORE
+        if rel.endswith(".py")
+        else {"src/main.ts": 'import { run } from "./core";\nconsole.log(run);\n'}
+    )
+    found = _core(tmp_path, rel, text, user)[rel, "lonely_one"]
+    assert not _says(found, _BESIDE)
+    assert found.confidence == RISK_CAP_CONFIDENCE
+
+
+def test_a_name_another_file_writes_too_stays_in_doubt(tmp_path):
+    text = "# lonely_one is old\ndef run(): ...\n\ndef lonely_one(): ...\n"
+    found = _core(tmp_path, "app/core.py", text, {**_PY_CORE, "README.md": "Call `lonely_one`.\n"})
+    assert found["app/core.py", "lonely_one"].confidence == RISK_CAP_CONFIDENCE

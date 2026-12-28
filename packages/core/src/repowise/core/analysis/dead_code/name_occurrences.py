@@ -67,6 +67,7 @@ from ...ingestion.languages.js_config_values import (
 from ...ingestion.languages.registry import REGISTRY
 from ...ingestion.source_mask import can_mask, mask_source
 from ...ingestion.ts_declarations import declaration_stem
+from ..security.masking import mask_comments_and_strings, mask_dialect
 from .constants import (
     _BARE_NAME_USE_LANGUAGES,
     _NON_CODE_LANGUAGES,
@@ -113,6 +114,8 @@ class _Verdict:
     used_at: str | None = None
     # ``used_at`` is a code file, not documentation or config.
     in_code: bool = False
+    # ``used_at`` is a line of the symbol's own file: no other file writes the name.
+    own_file: bool = False
 
 
 _NOT_SEARCHABLE = _Verdict(_Answer.NOT_SEARCHABLE)
@@ -180,7 +183,9 @@ def _uses_in_own_file(
                     continue
                 if lineno in headers[token]:
                     continue  # a sibling declaration of the same name
-                out[id(finding)] = _Verdict(_Answer.USED, f"{path}:{lineno}", in_code=True)
+                out[id(finding)] = _Verdict(
+                    _Answer.USED, f"{path}:{lineno}", in_code=True, own_file=True
+                )
     return out
 
 
@@ -244,20 +249,56 @@ def demote_exports_used_in_own_code(
 
 
 #: Statements that only publish a name the file declares, never use it.
-_EXPORT_CLAUSES = (_TS_EXPORT_LIST_SOURCE_RE, _TS_EXPORT_DEFAULT_NAME_RE, _TS_EXPORT_ASSIGN_RE)
+_EXPORT_CLAUSES = (
+    _TS_EXPORT_LIST_SOURCE_RE,
+    _TS_EXPORT_DEFAULT_NAME_RE,
+    _TS_EXPORT_ASSIGN_RE,
+    re.compile(r"\bmodule\.exports\s*=\s*\{[\w$\s,]*\}"),
+)
+_PY_ALL_RE = re.compile(r"^__all__\b[^=\n]*=\s*(?:\[[^\]]*\]|\([^)]*\))", re.MULTILINE)
 
 
-def _own_code(path: str, blob: bytes) -> bytes:
-    """*blob*'s code with comments, string bodies and JS/TS export clauses blanked.
+#: Languages :func:`mask_source` does not read, whose comments are ``//`` and ``/* */``.
+_SLASH_COMMENT_LANGUAGES = frozenset(
+    {"c", "cpp", "csharp", "dart", "go", "java", "kotlin", "rust", "scala"}
+)
 
-    Lines are kept, so a match still reports its real line number.
+
+def _own_code(path: str, blob: bytes, *, strings: bool = True) -> bytes:
+    """*blob*'s code with comments, string bodies (if *strings*) and export lists blanked.
+
+    Lines are kept, so a match still reports its real line number. A language whose
+    comments are not read comes back as it is.
     """
     suffix = PurePosixPath(path).suffix
-    text = mask_source(blob.decode("utf-8", "replace"), suffix, strings=True)
-    if suffix.lower() != ".py":
-        for clause in _EXPORT_CLAUSES:
+    text = blob.decode("utf-8", "replace")
+    if can_mask(suffix):
+        text = mask_source(text, suffix, strings=strings)
+        for clause in (_PY_ALL_RE,) if suffix.lower() == ".py" else _EXPORT_CLAUSES:
             text = clause.sub(_blank, text)
+    elif _language(path) in _SLASH_COMMENT_LANGUAGES:
+        text = mask_comments_and_strings(
+            text, strings=strings, hash_comments=False, **mask_dialect(path)
+        )
     return text.encode("utf-8")
+
+
+def _only_published_beside(
+    findings: Iterable[DeadCodeFindingData], source_map: dict[str, bytes]
+) -> set[int]:
+    """The ids of *findings* whose own file writes them again only to comment on or export them.
+
+    A string stays a mention: it can register the name, or look it up.
+    """
+    by_file: dict[str, list[DeadCodeFindingData]] = {}
+    for finding in findings:
+        by_file.setdefault(finding.file_path, []).append(finding)
+    out: set[int] = set()
+    for path, pending in by_file.items():
+        code = _own_code(path, source_map[path], strings=False)
+        verdicts = _uses_in_own_file({path: code}, path, pending)
+        out.update(key for key, verdict in verdicts.items() if verdict.answer is _Answer.ABSENT)
+    return out
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -360,7 +401,8 @@ def clamp_unverified_absence(
     """Cap findings whose symbol the repository names somewhere else.
 
     Mutates in place and returns the same list, matching the sibling clamp in
-    the analyzer. Never raises a confidence and never drops a finding.
+    the analyzer. Never raises a confidence and never drops a finding. A name
+    only its own file writes again, in a comment or an export list, is a weak doubt.
 
     Scoped to unused *exports*, the one pass that promotes on import absence.
     Unused internals are settled by :func:`drop_internals_used_in_own_file`,
@@ -383,6 +425,9 @@ def clamp_unverified_absence(
         return findings
 
     verdicts = _verdicts(mentions, candidates)
+    beside = _only_published_beside(
+        (f for f in candidates if verdicts[id(f)].own_file), mentions.source_map
+    )
     # Keyed by identity, so a findings list that happens to hold one object
     # twice does not collect the same evidence line twice.
     for finding in {id(f): f for f in candidates}.values():
@@ -390,6 +435,13 @@ def clamp_unverified_absence(
         if verdict.answer is _Answer.ABSENT:
             continue
         name = finding.symbol_name
+        if id(finding) in beside:
+            finding.doubt(
+                Doubt.PUBLISHED_BESIDE,
+                f"'{name}' is written again at {verdict.used_at}, but its own file only "
+                "comments on it or exports it",
+            )
+            continue
         # ``reason`` carries this, not only ``evidence``: every surface renders
         # it, and "has no importers" is the very inference this check declines
         # to make. A reason an earlier step gave says more, so it stays.

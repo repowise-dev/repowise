@@ -611,13 +611,13 @@
         "symbol_name": "formatNumber",
         "symbol_kind": "function",
         "confidence": 0.3,
-        "reason": "'formatNumber' is not imported, but is named elsewhere in the repo",
+        "reason": "Public symbol 'formatNumber' has no importers",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 6,
         "evidence": [
           "No file imports symbol 'formatNumber' from utils.ts",
-          "'formatNumber' is written at typescript_pkg/src/utils.ts:109, so the absence of an import does not establish disuse",
+          "'formatNumber' is written again at typescript_pkg/src/utils.ts:109, but its own file only comments on it or exports it",
           "Public API of the published package 'sample-typescript-pkg': code outside this repository can use it"
         ],
         "safe_to_delete": false,
@@ -1922,13 +1922,13 @@
         "symbol_name": "formatNumber",
         "symbol_kind": "function",
         "confidence": 0.3,
-        "reason": "'formatNumber' is not imported, but is named elsewhere in the repo",
+        "reason": "Public symbol 'formatNumber' has no importers",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 6,
         "evidence": [
           "No file imports symbol 'formatNumber' from utils.ts",
-          "'formatNumber' is written at typescript_pkg/src/utils.ts:109, so the absence of an import does not establish disuse",
+          "'formatNumber' is written again at typescript_pkg/src/utils.ts:109, but its own file only comments on it or exports it",
           "Public API of the published package 'sample-typescript-pkg': code outside this repository can use it"
         ],
         "safe_to_delete": false,

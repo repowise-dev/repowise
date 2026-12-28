@@ -67,7 +67,9 @@ line saying why:
   enough (PHP, Ruby, Swift and those without full import support). An unused
   export also needs a look when its whole file does for its path, folder or marks.
 - **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
-  like config, a script or a served asset.
+  like config, a script or a served asset, or when only its own file writes its
+  name again, in a comment or an export list. A string there is a real doubt:
+  it may register the name or look it up.
 
 How long ago a file was changed does not count, in either direction. The exact numbers are in
 [unreachable files](../architecture/dead-code.md#unreachable-files) and
