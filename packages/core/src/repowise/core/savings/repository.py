@@ -428,6 +428,7 @@ class SavingsRepository:
         *,
         as_of: datetime,
         days: int | None = None,
+        since: datetime | None = None,
         max_breakdowns: int = 100,
         fallback_rate: FallbackRate | None = None,
     ) -> SavingsReport:
@@ -441,10 +442,12 @@ class SavingsRepository:
             raise ValueError("as_of must include a timezone")
         if days is not None and days < 0:
             raise ValueError("days cannot be negative")
+        if days is not None and since is not None:
+            raise ValueError("days and since are mutually exclusive")
         where = "repository_id = ? AND occurred_at <= ?"
         params: list[Any] = [repository_id, utc_text(as_of)]
-        if days is not None:
-            cutoff = as_of - timedelta(days=days)
+        cutoff = as_of - timedelta(days=days) if days is not None else since
+        if cutoff is not None:
             where += " AND occurred_at >= ?"
             params.append(utc_text(cutoff))
         den = REDUCTION_DENOMINATOR_SQL
