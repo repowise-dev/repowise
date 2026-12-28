@@ -48,6 +48,7 @@
     "updateBannerCurrent": "（当前 v{current}）",
     "updateBannerCommand": "运行 <code>{command}</code> 升级。",
     "updateBannerHighlights": "repowise <b>v{latest}</b> 新增{titles}",
+    "newMark": "新",
     "updatedLabel": "已更新",
     "updatedNotice": "repowise 已更新到 <b>v{version}</b>。",
     "seeWhatChanged": "查看更新内容",
