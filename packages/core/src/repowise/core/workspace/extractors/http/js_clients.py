@@ -78,7 +78,11 @@ _FETCH_RE = re.compile(
 # What may stand before `fetch` in a call of it: nothing (the name stands
 # alone), ofetch's `ofetch` / `$fetch`, or the global's own (`window.fetch`).
 # `prefetch(`, `refetch(` and `obj.fetch(` are other functions.
-_FETCH_PREFIX_RE = re.compile(r"(?<![\w$.])(?:[o$]|(?:window|globalThis|self)\.)\Z")
+_FETCH_PREFIX_RE = re.compile(
+    r"(?<![\w$.])(?:[o$]|(?:window|globalThis|global|self)\s*(?:\?\s*)?\.\s*)\Z"
+)
+# The apostrophe of a word in JSX text (`Don't`), which opens no string.
+_CONTRACTION_RE = re.compile(r"(?<=[A-Za-z])'(?=(?:t|s|re|ll|ve|d|m)\b(?!'))")
 # What follows a literal joined to something, a comment between them or not.
 _JOINED_RE = re.compile(r"\s*(?:\+|/[/*])")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
@@ -263,9 +267,10 @@ def _enclosing_paren(content: str, before: int) -> int:
 
 def _is_fetch_callee(content: str, start: int) -> bool:
     """Whether the ``fetch`` at *start* is the function, not the tail of another name."""
-    if not start or not (content[start - 1].isalnum() or content[start - 1] in "_$."):
+    before = content[max(0, start - 80) : start]
+    if not before.rstrip().endswith(".") and not re.search(r"[\w$]\Z", before):
         return True
-    return _FETCH_PREFIX_RE.search(content, max(0, start - 11), start) is not None
+    return _FETCH_PREFIX_RE.search(before) is not None
 
 
 def _url_argument(
@@ -318,7 +323,7 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
         if not _is_fetch_callee(content, start):
             continue
         if code is None:
-            code = mask_source(content, ".js", strings=True)
+            code = mask_source(_CONTRACTION_RE.sub(" ", content), ".js", strings=True)
         if code[start] != content[start]:
             continue
         url = _url_argument(content, m)

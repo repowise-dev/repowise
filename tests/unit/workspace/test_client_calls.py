@@ -324,6 +324,9 @@ class TestFetchCallee:
             "prefetch('/api/x');",
             "refetch('/api/x');",
             "router.fetch('/api/x');",
+            "router\n  .fetch('/api/x');",
+            "router.\n  fetch('/api/x');",
+            "it('doesn\\'t', () => 'Failed to fetch (' + ')');",
         ],
     )
     def test_text_that_only_looks_like_a_fetch_call_is_not_read(self, content):
@@ -338,6 +341,11 @@ class TestFetchCallee:
             ("await fetch(`/x`);", "`/x`"),
             ("window.fetch('/x');", "'/x'"),
             ("globalThis.fetch('/x');", "'/x'"),
+            ("window\n  .fetch('/x');", "'/x'"),
+            ("window?.fetch('/x');", "'/x'"),
+            ("return fetch('/x');", "'/x'"),
+            ("<p>Don't</p>\n<a onClick={() => fetch('/x')} />", "'/x'"),
+            ("<p>Don't wait</p><a onClick={() => fetch('/x')} />", "'/x'"),
             ("ofetch('/x');", "'/x'"),
             ("$fetch('/x');", "'/x'"),
             ("const a = `${await fetch('/x')}`;", "'/x'"),
