@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from repowise.core.providers.llm import opencode
+from repowise.core.providers.llm import agent_cli, opencode
 from repowise.core.providers.llm.base import ProviderError
 from repowise.core.providers.llm.opencode import OpenCodeProvider
 
@@ -48,6 +50,7 @@ def _fake_opencode(monkeypatch, version, config=""):
 
     def run(args, **kwargs):
         calls.append((args[1:], {**kwargs, "files": os.listdir(kwargs["cwd"])}))
+        time.sleep(0.02)  # long enough for the other pages to ask too
         out = version if "--version" in args else config
         if isinstance(out, Exception):
             raise out
@@ -132,8 +135,8 @@ def test_opencode_is_asked_once_and_never_from_the_repo(monkeypatch, tmp_path):
     (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     calls = _fake_opencode(monkeypatch, V2, V2_CONFIG)
-    _page(tmp_path)
-    _page(tmp_path)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _n: _page(tmp_path), range(8)))
     opencode._load_opencode_model_catalog("opencode")
 
     assert [args for args, _ in calls] == [
@@ -142,6 +145,17 @@ def test_opencode_is_asked_once_and_never_from_the_repo(monkeypatch, tmp_path):
         ["models"],
     ]
     assert all(kwargs["files"] == [] for _, kwargs in calls)
+    # Nor from the folders above: the empty folder lies under the home folder on Windows.
+    # The model lists keep the plain environment, as a v2 server they start keeps it.
+    assert [
+        (kwargs["env"] or {}).get("OPENCODE_DISABLE_PROJECT_CONFIG") for _, kwargs in calls
+    ] == ["true", "true", None]
+
+
+def test_a_page_keeps_the_variant_of_the_default_agent(monkeypatch, tmp_path):
+    _fake_opencode(monkeypatch, V1, {"agent": {"build": {"model": "corp/m", "variant": "high"}}})
+    agent = _page(tmp_path)[1]["agent"]["repowise-page"]
+    assert (agent["model"], agent["variant"]) == ("corp/m", "high")
 
 
 def test_a_version_that_cannot_list_its_config_still_gets_no_tools(monkeypatch, tmp_path):
@@ -165,6 +179,16 @@ def test_a_version_that_cannot_list_its_config_still_gets_no_tools(monkeypatch, 
     ids=["no version", "version timeout", "config error", "v1 exit", "v2 exit", "text", "null"],
 )
 def test_a_failed_query_stops_the_page(monkeypatch, tmp_path, version, config):
-    _fake_opencode(monkeypatch, version, config)
-    with pytest.raises(ProviderError, match=r"opencode (--version|debug config)"):
-        _page(tmp_path)
+    calls = _fake_opencode(monkeypatch, version, config)
+
+    def page() -> None:
+        with pytest.raises(ProviderError, match=r"opencode (--version|debug config)"):
+            _page(tmp_path)
+
+    page()
+    asked = len(calls)
+    page()
+    assert len(calls) == asked  # the next page does not wait for the same failure
+    monkeypatch.setattr(agent_cli, "SETUP_RETRY_SECONDS", 0)
+    page()
+    assert len(calls) > asked
