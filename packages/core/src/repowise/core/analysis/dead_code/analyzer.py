@@ -664,8 +664,9 @@ class DeadCodeAnalyzer:
         """The unindexed Cython files, taken over as texts that write names like indexed code.
 
         Cython uses a Python module by import and a C header by path, so what it
-        writes speaks for whole files too, not for symbols alone. Without the
-        other sources nothing is searched, and they stay with the unread files.
+        writes speaks for whole files too, not for symbols alone. They have a read
+        budget of their own. Without the other sources nothing is searched, and
+        they stay with the unread files.
         """
         everything = self._unindexed_source_files
         cython = [f for f in everything if f[0].lower().endswith(tuple(CYTHON_EXTENSIONS))]

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, analyzer
 from repowise.core.analysis.dead_code.c_name_uses import _pasted_affixes
 from repowise.core.analysis.dead_code.decorator_rules import written_marks
 from repowise.core.analysis.dead_code.mentions import Mentions, any_casing
@@ -282,6 +282,24 @@ def test_a_python_file_that_cython_imports_is_in_doubt(tmp_path, suffix):
     assert _says(file, f"Its name 'lonely' is written in fast/loop.{suffix}")
     assert _says(export, f"'solitary' is written at fast/loop.{suffix}")
     assert found["app/other.py", None].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+@pytest.mark.parametrize("cython", ["a/loop.pyx", "z/loop.pyx"])
+@pytest.mark.parametrize("limit", ["files", "bytes"])
+def test_cython_takes_no_room_from_the_other_unread_files(tmp_path, monkeypatch, cython, limit):
+    """500 exports, each named in one ``.xml`` file alone: as many files as the walk keeps."""
+    names = [f"lonely_{n:03}" for n in range(500)]
+    texts = {f"m/{name}.xml": f'<bean class="{name}"/>' for name in names}
+    if limit == "bytes":
+        size = sum(map(len, texts.values()))
+        monkeypatch.setattr(analyzer, "_UNINDEXED_SCAN_TOTAL_BYTES", size)
+    core = "def run(): ...\n" + "".join(f"def {name}(): ...\n" for name in names)
+    found = _analyze(
+        tmp_path, {**_APP, "app/core.py": core, **texts, cython: "cdef int unrelated_one\n" * 99}
+    )
+    rows = [found["app/core.py", name] for name in names]
+    assert {row.confidence for row in rows} == {RISK_CAP_CONFIDENCE}
+    assert not any(row.safe_to_delete for row in rows)
 
 
 def test_a_c_header_that_cython_declares_from_is_used(tmp_path):
