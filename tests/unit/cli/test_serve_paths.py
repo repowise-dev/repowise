@@ -986,7 +986,7 @@ def test_serve_web_ui_skips_the_api_port(serve, monkeypatch, busy, ports) -> Non
 
     assert result.exit_code == 0, result.output
     assert (serve["lock"]["port"], serve["lock"]["ui_port"]) == ports
-    assert f"Port 3000 for web UI is in use, using {ports[1]} instead." in result.output
+    assert f"Port 3000 for web UI is taken, using {ports[1]} instead." in result.output
 
 
 def test_serve_without_node_skips_ui(serve) -> None:

@@ -118,7 +118,7 @@ def _find_free_port(
             break
         if candidate != exclude and _is_port_free(host, candidate):
             console.print(
-                f"[yellow]Port {preferred} for {label} is in use, using {candidate} instead.[/yellow]"
+                f"[yellow]Port {preferred} for {label} is taken, using {candidate} instead.[/yellow]"
             )
             return candidate
 
