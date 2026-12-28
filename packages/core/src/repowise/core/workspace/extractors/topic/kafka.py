@@ -133,6 +133,15 @@ KAFKA = TopicDialect(
             requires=("producer",),
         ),
         TopicCall(
+            # producer.sendBatch({topicMessages: [{topic, messages}, ...]}): one literal per topic.
+            head=re.compile(r"\{(?=\s*topic\s*:[^{}]*\bmessages\b)"),
+            role="provider",
+            label="producer.sendBatch({topic})",
+            extensions=JS_TS,
+            name=_TOPIC,
+            requires=("topicMessages",),
+        ),
+        TopicCall(
             head=re.compile(r"consumer\.subscribe\s*\("),
             role="consumer",
             label="consumer.subscribe({topic})",

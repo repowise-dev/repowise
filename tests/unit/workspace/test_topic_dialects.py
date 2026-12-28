@@ -58,6 +58,22 @@ class TestKafka:
         )
         assert c.contract_id == "topic::payments"
 
+    def test_kafkajs_send_batch_reads_every_topic(self, tmp_path: Path) -> None:
+        rows = _extract(
+            tmp_path,
+            "producer.ts",
+            "await producer.sendBatch({\n"
+            "  topicMessages: [\n"
+            "    { topic: 'orders', messages: [{ key: 'topic', value }] },\n"
+            "    { topic: 'payments', messages },\n"
+            "  ],\n"
+            "});\n",
+        )
+        assert sorted((c.contract_id, c.role) for c in rows) == [
+            ("topic::orders", "provider"),
+            ("topic::payments", "provider"),
+        ]
+
     def test_kafkajs_subscribe_reads_a_topics_array(self, tmp_path: Path) -> None:
         rows = _extract(
             tmp_path,
