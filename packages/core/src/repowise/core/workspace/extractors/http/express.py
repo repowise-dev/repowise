@@ -35,6 +35,7 @@ from repowise.core.ingestion.framework_routes import (
     match_paren,
 )
 from repowise.core.ingestion.framework_routes_js import (
+    call_arg_spans,
     chain_head,
     js_bindings,
     module_key,
@@ -78,6 +79,11 @@ _APP_USE_RE = re.compile(
     r"""\.use\s*\(\s*['"]([^'"]+)['"]\s*,\s*"""
     r"""(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$.]+?)"""
     r"""(?:\.routes\s*\(\s*\)|(?![\w$.]|\s*\())"""
+)
+# app.use('/prefix', auth, router): the router can follow its middleware.
+_USE_PATH_RE = re.compile(r"""\.use\s*(\()\s*['"]([^'"]+)['"]\s*,""")
+_ROUTER_ARG_RE = re.compile(
+    r"""\s*(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$.]+?)(?:\.routes\s*\(\s*\))?\s*"""
 )
 # app.use(router): a router mounted with no path, serving at its parent's prefix.
 # One bare name or inline `require('./x')`, nothing else: `app.use(cors())` and
@@ -158,6 +164,12 @@ class _File:
         for m in code_matches(ctx, _APP_USE_RE):
             receiver = self._receiver(ctx.content, m.start())
             self._mount(ctx, receiver, m.group(1), m.group(2), m.start())
+        for m in code_matches(ctx, _USE_PATH_RE):
+            receiver = self._receiver(ctx.content, m.start())
+            for start, end in (call_arg_spans(ctx.content, m.start(1)) or [])[2:]:
+                target = _ROUTER_ARG_RE.fullmatch(ctx.content, start, end)
+                if target:
+                    self._mount(ctx, receiver, m.group(2), target.group(1), m.start())
         if path_origin(ctx.rel_path) == "production":
             self._read_pathless_mounts(ctx)
         # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.

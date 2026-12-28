@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion.framework_edges import add_framework_edges
 from repowise.core.ingestion.framework_routes import (
@@ -390,6 +391,29 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    @pytest.mark.parametrize("middleware", ["auth", "express.json()", "auth, limit({ max: 5 })"])
+    def test_a_router_mounted_behind_middleware_keeps_its_prefix(
+        self, tmp_path: Path, middleware: str
+    ) -> None:
+        (tmp_path / "app.js").write_text(
+            "const express = require('express');\n"
+            "const users = require('./users');\n"
+            "const app = express();\n"
+            "const carts = express.Router();\n"
+            "carts.get('/all', list);\n"
+            f"app.use('/users', {middleware}, users);\n"
+            f"app.use('/carts', {middleware}, carts);\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "users.js").write_text(
+            "const express = require('express');\n"
+            "const router = express.Router();\n"
+            "router.get('/me', me);\n"
+            "module.exports = router;\n",
+            encoding="utf-8",
+        )
+        assert set(_providers(tmp_path)) == {"http::GET::/users/me", "http::GET::/carts/all"}
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.
