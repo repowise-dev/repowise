@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -37,7 +38,10 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
 
 def _start(code: str, repo: Path) -> subprocess.Popen:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
-    return subprocess.Popen([sys.executable, "-c", code, str(repo)], env=env)
+    job = subprocess.Popen([sys.executable, "-c", code, str(repo)], env=env)
+    # Collected when it ends, as ``spawn_detached`` does: a zombie reads as alive on macOS.
+    threading.Thread(target=job.wait, daemon=True).start()
+    return job
 
 
 def _until(check, seconds: float = 30.0) -> None:
