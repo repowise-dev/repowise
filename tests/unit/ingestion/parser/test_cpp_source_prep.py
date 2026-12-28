@@ -455,3 +455,84 @@ class TestFunctionHeadMacro:
         started = time.perf_counter()
         prepare_cpp_source(b"API Vec<T\n" * 8000)
         assert time.perf_counter() - started < 1.0
+
+
+def test_a_function_template_instantiated_elsewhere_is_blanked() -> None:
+    source = b"""extern template class Row<int>;
+  extern template int read<int>(const Row&,
+      int) noexcept;
+extern template <class T> void odd();
+template int read<char>(int);
+"""
+    kept = prepare_cpp_source(source).splitlines()
+    assert kept[0] == b"extern template class Row<int>;"
+    assert not kept[1].strip() and not kept[2].strip()
+    assert kept[3:] == source.splitlines()[3:]
+
+
+def test_a_comment_inside_a_macro_is_blanked() -> None:
+    source = b"""#define CLOSE(x) \\
+  shut(x); /* who cares */ \\
+  x = 0; /* last */
+#define TEXT "/* text */" + 1
+#define MID 1 /* a */ + 2
+int a; /* code */ int b;
+"""
+    kept = prepare_cpp_source(source)
+    assert b"who cares" not in kept and b"/* a */" not in kept
+    assert all(text in kept for text in (b"/* last */", b"/* text */", b"/* code */"))
+    assert len(kept) == len(source)
+
+
+def test_a_type_as_the_first_argument_of_a_macro_reads_as_a_name() -> None:
+    source = b"""struct RGB {
+  RGB(int, int);
+};
+static void
+OLD(int, Row);
+void f() {
+  // Twice.
+  SAME(int, a, b);
+  SAME(auto, a, b); OTHER(int);
+}
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"SAME(int", b"SAME(_nt").replace(b"SAME(auto", b"SAME(_uto")
+
+
+def test_a_macro_ahead_of_extern_is_no_type() -> None:
+    source = b"""APP_API extern Handler handler;
+APP_API extern const char *name;
+UINT static count;
+UINT static const other = 1;
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"APP_API", b"       ")
+
+
+@pytest.mark.parametrize(
+    ("code", "handles"),
+    [
+        ("void f(int a, int b) { go(a^b); int c = a^b; c = (a) ^b; return a^b; }", 0),
+        ("int f(int a) { return go(1, a^a) + a * go(a^a); }", 0),
+        ("void f(const String ^name, List<int>^ all) { Object^ o; }", 3),
+        ("void f() { try { } catch (Exception^ e) { } }", 1),
+        ("Text* f(Map<Key^, Value^>^ all);", 3),
+        ("//! It's a text; (or none\n#pragma once\nText f(T^ e) {}", 1),
+    ],
+)
+def test_an_exclusive_or_of_managed_code_stays(code: str, handles: int) -> None:
+    kept = prepare_cpp_source(f"#ifdef _MANAGED\n{code}\n#endif\n".encode()).decode()
+    assert code.count("^") - kept.count("^") == handles
+    apart = f"#if !defined(_MANAGED)\n{code}\n#endif\n#ifndef _MANAGED\n{code}\n#endif\n"
+    assert prepare_cpp_source(apart.encode()).decode() == apart
+
+
+def test_a_handle_of_managed_code_is_blanked_in_its_arm_only() -> None:
+    source = b"""#if defined(_MANAGED)
+template <typename T> std::string show(T^ e) { return Maker<T^>::make(e); }
+#endif
+int f(int a, int b) { return g(a^ b); }
+"""
+    kept = prepare_cpp_source(source)
+    assert kept == source.replace(b"T^", b"T ")

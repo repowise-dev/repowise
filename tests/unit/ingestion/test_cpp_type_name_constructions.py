@@ -55,14 +55,15 @@ def test_one_argument_construction_binds_the_constructor_that_fits(tmp_path: Pat
     assert _callee_lines(graph, "slot.h::Slot::Make") == {("method", 3)}
 
 
-def test_a_tie_between_constructors_of_one_arity_draws_no_edge(tmp_path: Path) -> None:
+def test_an_argument_nobody_knows_leaves_the_constructors_a_tie(tmp_path: Path) -> None:
     (tmp_path / "piece.h").write_text(_PIECE)
-    # A call's result is of unread type, so argument types leave the tie.
     (tmp_path / "graph.cc").write_text(
-        "const char* Name();\nvoid Use() { Piece a = Piece(Name()); }\n"
+        '#include "piece.h"\nconst char* Name();\n'
+        "void Known() { Piece a = Piece(Name()); }\nvoid Use() { Piece a = Piece(Other()); }\n"
     )
     graph = _build(tmp_path)
-    assert _callees_of(graph, "graph.cc::Use") - {"graph.cc::Name"} == set()
+    assert _callee_lines(graph, "graph.cc::Known") == {("function", 2), ("method", 6)}
+    assert _callees_of(graph, "graph.cc::Use") == set()
 
 
 def test_argument_types_break_a_constructor_tie(tmp_path: Path) -> None:
@@ -171,7 +172,7 @@ def test_a_name_local_to_another_files_function_is_no_rival(tmp_path: Path) -> N
     (tmp_path / "other_test.cc").write_text(
         "void Case() {\n  struct local {\n    using view = int;\n  };\n}\n"
     )
-    (tmp_path / "use.cc").write_text("void Show() { auto v = view(); }\n")
+    (tmp_path / "use.cc").write_text('#include "view.h"\nvoid Show() { auto v = view(); }\n')
     graph = _build(tmp_path)
     assert _callees_of(graph, "use.cc::Show") == {"view.h::view"}
 
@@ -241,16 +242,15 @@ def test_a_class_local_to_a_member_body_lends_no_constructor(tmp_path: Path) -> 
     assert _callee_lines(graph, "use.cc::Make") == {("method", 8)}
 
 
-def test_constructions_through_the_repo_wide_tier_bind_by_argument_count(tmp_path: Path) -> None:
-    # The out-of-line definition makes the repo-wide tier see several
-    # constructor ids, so it used to answer with the class itself.
+def test_constructions_bind_by_argument_count_past_a_body_in_a_fragment(tmp_path: Path) -> None:
     (tmp_path / "vec.h").write_text(
         "#pragma once\nclass Vec {\n public:\n  Vec() = default;\n"
         "  Vec(const Vec& o) = default;\n  Vec(float x, float y, float z);\n};\n"
         "struct Pair { int a; int b; };\n"
     )
-    (tmp_path / "vec.inl").write_text("Vec::Vec(float x, float y, float z) {}\n")
+    (tmp_path / "vec.inl").write_text('#include "vec.h"\nVec::Vec(float x, float y, float z) {}\n')
     (tmp_path / "use.cc").write_text(
+        '#include "vec.h"\n'
         "Vec Make(float a) { return Vec(a, a, a); }\n"
         "Vec Zero() { return Vec(); }\n"
         "Pair Two() { return Pair(1, 2); }\n"
@@ -354,7 +354,7 @@ def test_brace_construction_of_an_aggregate_names_its_class(tmp_path: Path) -> N
     assert _callee_lines(graph, "use.cc::Temp") == {("method", 6)}
 
 
-def test_templates_builtins_auto_and_aliases_draw_no_construction_edge(tmp_path: Path) -> None:
+def test_templates_builtins_and_auto_draw_no_construction_edge(tmp_path: Path) -> None:
     (tmp_path / "lock.h").write_text(_LOCK)
     (tmp_path / "use.cc").write_text(
         '#include "lock.h"\n'
@@ -366,8 +366,10 @@ def test_templates_builtins_auto_and_aliases_draw_no_construction_edge(tmp_path:
         "}\n"
     )
     graph = _build(tmp_path)
-    for fn in ("Tmpl", "Builtin", "Deduced", "Aliased"):
+    for fn in ("Tmpl", "Builtin", "Deduced"):
         assert _callees_of(graph, f"use.cc::{fn}") == set(), fn
+    # An alias of a class makes one of the class.
+    assert _callee_lines(graph, "use.cc::Aliased") == {("method", 6)}
 
 
 def test_a_declaration_whose_type_names_a_function_draws_no_edge(tmp_path: Path) -> None:

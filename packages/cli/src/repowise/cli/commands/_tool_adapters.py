@@ -105,8 +105,9 @@ def resolve_indexed_target(
     repo_path = target.narrow(_notices(fmt), command=command)
 
     from repowise.cli.helpers import REPOWISE_DIR
+    from repowise.core.persistence.database import has_db_store
 
-    if not (repo_path / REPOWISE_DIR).is_dir():
+    if not (repo_path / REPOWISE_DIR).is_dir() and not has_db_store(repo_path):
         from repowise.cli.errors import no_index_error
 
         raise no_index_error(repo_path, otherwise="pass --path <indexed repo>")

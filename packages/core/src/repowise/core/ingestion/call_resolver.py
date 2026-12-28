@@ -43,9 +43,7 @@ from .call_barrel_forwarding import (  # noqa: F401
     _renames_on_the_way,
 )
 from .call_cobol import CobolCallsMixin
-from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
-from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
 from .call_go_build_variants import GoBuildVariantsMixin
 from .call_inheritance import (  # noqa: F401
@@ -63,7 +61,6 @@ from .call_language_strategies import LanguageStrategiesMixin
 from .call_overload_selection import (
     C_LINKAGE_LANGUAGES,
     OverloadSelectionMixin,
-    _could_recurse,
     is_cpp_header,
 )
 from .call_receiver_typing import (
@@ -73,6 +70,7 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_receiver_typing.cpp_types import C_FAMILY
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -103,7 +101,9 @@ from .return_types import (
     signature_parameter_count,
 )
 from .symbol_identity import (
+    file_of_symbol,
     id_segment_name,
+    may_define,
     module_symbol_id,
     outer_scope,
     same_parameters,
@@ -239,10 +239,6 @@ def _overload_return_types(
     return found
 
 
-def _admitted_cpp_chain(type_name: str, method_name: str) -> bool:
-    return type_name == "future" and method_name == "get"
-
-
 def _has_internal_linkage(path: str, sym: Symbol) -> bool:
     """Is *sym* a C/C++ free symbol only its own translation unit can name?
 
@@ -331,10 +327,8 @@ class CallResolver(
     GoBuildVariantsMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
-    CppOverloadTypesMixin,
     BarrelForwardingMixin,
     InheritanceMixin,
-    CppClassScopeMixin,
     CppConstructionMixin,
     ExternalCallsMixin,
 ):
@@ -391,17 +385,12 @@ class CallResolver(
             else return_type_chain_languages
         )
         self._ancestors: dict[str, tuple[str, ...]] = {}
-        # C++: {file: files its includes reach}, {class id: template parameter names}.
+        # C and C++: {file: files its includes reach}.
         self._cpp_include_closures: dict[str, frozenset[str]] = {}
         # The same for headers, with what every unit including them reaches.
         self._cpp_context_closures: dict[str, frozenset[str]] = {}
         self._cpp_includer_map: dict[str, list[str]] | None = None
-        self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
-        self._cpp_namespace_directives: dict[tuple[str, str], bool] = {}
-        self._cpp_template_names: dict[str, frozenset[str]] = {}
-        self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
-        self._cpp_va_lists: dict[tuple[str, str], frozenset[str]] = {}
         # {C++ type alias id: whether it names a repository class}, {file: ids in function bodies}.
         self._cpp_alias_classes: dict[str, bool] = {}
         self._cpp_function_local_ids: dict[str, frozenset[str]] = {}
@@ -413,8 +402,6 @@ class CallResolver(
         # C++ constructors no construction can run: deleted, or private to a class with no friend.
         self._cpp_deleted_constructors: set[str] = set()
         self._cpp_private_constructors: set[str] = set()
-        # {member function name: the C++ classes declaring one}, built on first use.
-        self._cpp_member_owners: dict[str, frozenset[str]] | None = None
         self._mros: dict[str, tuple[str, ...] | None] = {}
         # {type name: [(file, identity, arity)]}, filled by ``_declared_types_named``.
         self._declared_types: dict[str, list[tuple[str, tuple[str, ...], int]]] = {}
@@ -509,9 +496,9 @@ class CallResolver(
         self._c_include_macros: dict[str, frozenset[str]] = {}
         # What a C or C++ file's includes answer, by the name called: every call
         # of a name asks again, and the name may have thousands of definitions.
-        self._cpp_reachable: dict[tuple[str, str, str | None], dict[str, str]] = {}
+        self._cpp_reachable: dict[tuple[str, str], dict[str, str]] = {}
         self._cpp_declared_in_includes: dict[tuple[str, str], bool] = {}
-        self._c_prototype_bodies: dict[tuple[str, bool], tuple[str, ...]] = {}
+        self._c_prototype_bodies: dict[tuple[str, int], tuple[str, ...]] = {}
         self._cpp_takes: dict[tuple[str, int], bool] = {}
         self._test_paths: dict[str, bool] = {}
 
@@ -562,9 +549,6 @@ class CallResolver(
         # function calls through the same receiver many times, and each answer
         # reads the whole caller body. Cleared per file, like the chain memo.
         self._site_memo: dict[tuple[str, str, str], Any] = {}
-        self._cpp_source_bytes: dict[str, bytes] = {}
-        self._cpp_handles: dict[str, bool] = {}
-        self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
         self._barrel_origins: dict[str, dict[str, str]] = defaultdict(dict)
@@ -964,6 +948,7 @@ class CallResolver(
             for def_file, index_id, sym in rows
             if index_id != decl_index
             and (def_file == decl_file or index_id not in self._tu_local_ids)
+            and (def_file == decl_file or not decl.is_declaration or may_define(decl, sym))
         ]
         rows = [row for row in rows if not _generator_template(row[0], self._parsed_files)]
         candidates = self._signature_candidates(decl_file, decl, rows)
@@ -1013,7 +998,7 @@ class CallResolver(
         widens; a file that includes it walks its written includes.
         Ceiling: what every unit includes after the header counts too.
         """
-        own = super()._cpp_include_closure(file_path)
+        own = self._cpp_written_closure(file_path)
         if not is_cpp_header(file_path, self._language_of(file_path)):
             return own
         found = self._cpp_context_closures.get(file_path)
@@ -1022,10 +1007,23 @@ class CallResolver(
             includers = self._cpp_includers()
             for unit in including_units(file_path, includers, self._is_test_code):
                 # The unit's own declarations follow its includes, out of the header's sight.
-                closure = super()._cpp_include_closure(unit) - {unit}
+                closure = self._cpp_written_closure(unit) - {unit}
                 shared = closure if shared is None else shared & closure
             found = self._cpp_context_closures[file_path] = own | shared if shared else own
         return found
+
+    def _cpp_written_closure(self, file_path: str) -> frozenset[str]:
+        """*file_path* and every repository file the includes written in it reach."""
+        closure = self._cpp_include_closures.get(file_path)
+        if closure is None:
+            seen, pending = {file_path}, [file_path]
+            while pending:
+                fresh = set(self._import_targets.get(pending.pop(), ())) - seen
+                fresh &= self._parsed_files.keys()
+                seen |= fresh
+                pending.extend(fresh)
+            closure = self._cpp_include_closures[file_path] = frozenset(seen)
+        return closure
 
     def _is_test_code(self, path: str) -> bool:
         found = self._test_paths.get(path)
@@ -1034,13 +1032,16 @@ class CallResolver(
         return found
 
     def _cpp_includers(self) -> dict[str, list[str]]:
-        """``{file: the repository files whose import targets hold it}``, built once."""
+        """``{file: the C and C++ files with an ``#include`` of it}``, built once.
+
+        A file that only uses a type of a header is not compiled with it.
+        """
         if self._cpp_includer_map is None:
             includers: dict[str, list[str]] = defaultdict(list)
-            for path, targets in self._import_targets.items():
-                for target in targets:
-                    if target != path and target in self._parsed_files:
-                        includers[target].append(path)
+            sources = [p for p, parsed in self._parsed_files.items() if parsed.file_info.language in C_FAMILY]
+            for path in sources:
+                for target in self._parsed_files.keys() & set(self._cpp_written_includes(path)) - {path}:
+                    includers[target].append(path)
             self._cpp_includer_map = includers
         return self._cpp_includer_map
 
@@ -1067,6 +1068,8 @@ class CallResolver(
         while target not in visited:
             visited.add(target)
             next_target = self._decl_to_def.get(target)
+            if next_target is not None and self._stands_in(resolved.caller_id, target, next_target):
+                break
             if next_target is None:
                 next_target = self._alias_to_target.get(target)
             if next_target is None:
@@ -1091,6 +1094,16 @@ class CallResolver(
             resolved.confidence,
             resolved.line,
             resolved.origin,
+        )
+
+    def _stands_in(self, caller_id: str, declared: str, body: str) -> bool:
+        """Is *body* a mock of the C or C++ function that shipped *caller_id* calls?"""
+        path = self._symbol_paths_by_id.get(body, "")
+        if self._language_of(path) not in C_LINKAGE_LANGUAGES:
+            return False
+        caller = file_of_symbol(caller_id)
+        return self._built_apart(caller, path) and not self._built_apart(
+            caller, self._symbol_paths_by_id.get(declared, "")
         )
 
     def _function_body(self, resolved: ResolvedCall) -> ResolvedCall | None:
@@ -1239,14 +1252,16 @@ class CallResolver(
             library = False
             if engine is not None:
                 answered = engine.edges(file_path, call)
+                why = engine.undecided(file_path, call)
+                # A callee of an open answer is the declaration of several bodies, and stays.
                 hits = tuple(
                     hit
-                    for hit in map(self._function_body, answered)
+                    for hit in (h if why else self._engine_callee(file_path, h) for h in answered)
                     # One definition of a shared id may run the other: no recursion.
                     if hit is not None
                     and (hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids)
                 )
-                why = engine.undecided(file_path, call)
+                why = why or self._left_to_a_build(file_path, hits)
                 if answered and not hits:
                     why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
@@ -1436,10 +1451,6 @@ class CallResolver(
             return None
         if hit is not None and self._cpp_names_no_repo_member(file_path, call, hit.callee_id):
             return self._cpp_free_rival(file_path, call, caller_id)
-        if hit is not None and self._cpp_chain_is_guess(file_path, call, hit.callee_id):
-            return None
-        if self._cpp_names_repo_namespace(file_path, call):
-            hit = self._cpp_namespace_function(file_path, call, caller_id, hit)
         callee = self._symbols_by_id.get(hit.callee_id) if hit is not None else None
         if hit is not None and call.receiver_call is not None:
             # ``Path(p).resolve()``: a library call or a constructor returns a
@@ -1508,8 +1519,6 @@ class CallResolver(
             return False, None
 
         found = self._typed_receiver_target(file_path, call, caller_id, type_name)
-        if language == "cpp" and not _admitted_cpp_chain(type_name, call.target_name):
-            return self._cpp_typed_chain(file_path, call, caller_id, type_name, found, inner_callee)
         if found is None or (found[1] == "global" and language in _BOUND_CHAIN_LANGUAGES):
             return self._chain_refusal_is_proven(language, type_name), None
 
@@ -1524,14 +1533,6 @@ class CallResolver(
             # declared here or not, leaves nothing for the bare name to find.
             return True
         return type_name in self._known_type_names
-
-    def _lineage_is_in_repo(self, class_id: str) -> bool:
-        """Does every base of *class_id* and of its ancestors resolve to a repository type?"""
-        for type_id in (class_id, *self._ancestors_of(class_id)):
-            bases = self._declared_bases(type_id)
-            if bases is None or any(base.startswith(_EXTERNAL_PREFIX) for base in bases):
-                return False
-        return True
 
     def _unique_type_id(self, type_name: str, language: str) -> str | None:
         """The one *language* type *type_name* (``IFoo`1`` or ``IFoo``) names repo-wide, or None."""
@@ -1630,8 +1631,6 @@ class CallResolver(
             resolved = self._resolve_one(file_path, inner_call)
         finally:
             self._chain_links_in_flight.discard(link)
-        if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):
-            resolved = None
         if self._chain_cycle_hits == cycles:
             self._chain_inner_resolved[(*link, inner.argument_count, caller_id)] = resolved
         return resolved
@@ -1645,12 +1644,8 @@ class CallResolver(
         caller_id: str,
         language: str,
     ) -> str | None:
-        if language == "cpp":
-            held = self._cpp_chain_held(file_path, call, inner, callee_id, caller_id)
-            if held is not None:
-                return held
         if callee_id is None:
-            return self._cpp_chain_head_class(file_path, inner) if language == "cpp" else None
+            return None
         return self._callee_return_type(callee_id, inner.argument_count, language)
 
     def _chained_sites_for(
@@ -1660,10 +1655,8 @@ class CallResolver(
         if sites is None:
             parsed = self._parsed_files.get(file_path)
             sites = {}
-            # A C++ chain's first link is a site of its own, chained or not.
-            every = self._language_of(file_path) == "cpp"
             for c in parsed.calls if parsed else ():
-                if c.receiver_call is not None or every:
+                if c.receiver_call is not None:
                     sites.setdefault((c.line, c.receiver_name, c.target_name), []).append(c)
             _store_capped(self._chained_sites, file_path, sites, _SOURCE_CACHE_FILES)
         return sites
@@ -1677,7 +1670,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "dart", "go"):
+        if language not in ("apex", "dart", "go"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -1685,8 +1678,6 @@ class CallResolver(
         if not matches:
             return None
         candidates = [c for c in matches if c.start_byte < call.start_byte]
-        if language == "cpp":
-            candidates = [c for c in candidates if self._cpp_closes_onto(file_path, c, call)]
         for c in reversed(candidates):
             if inner.argument_count is None or c.argument_count == inner.argument_count:
                 return c
@@ -1696,8 +1687,6 @@ class CallResolver(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
         """The type a call to *callee_id* yields, unless its overloads disagree."""
-        if language == "cpp":
-            return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
         if symbol is None:
             return None
@@ -1800,10 +1789,6 @@ class CallResolver(
         # A parameter or local of that name hides every tier below.
         if self._shadowed_by_local(file_path, call, caller_id):
             return None
-        handled, own = self._cpp_own_scope_call(file_path, call, caller_id)
-        if handled:
-            return own
-
         # Tier 1: same-file
         handled, resolved = self._same_file_free_call(file_path, call, caller_id)
         if handled:
@@ -1842,19 +1827,6 @@ class CallResolver(
         return self._merged_import_call(file_path, call, caller_id) or self._repo_wide_free_call(
             file_path, call, caller_id
         )
-
-    def _cpp_own_scope_call(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> tuple[bool, ResolvedCall | None]:
-        """A C++ class member hides a same-named function, so the caller's class and its
-        bases answer ahead of the flat same-file table. A qualified ``ns::f()`` names its
-        scope, not the caller's class."""
-        if call.receiver_name:
-            return False, None
-        if call.scope_name:
-            return self._cpp_qualified_member_call(file_path, call, caller_id)
-        own = self._cpp_class_member_call(file_path, call, caller_id, bare=True)
-        return own is not None, own
 
     def _first_strategy_hit(
         self,
@@ -1931,19 +1903,14 @@ class CallResolver(
 
         Only where the site is written bare: the parser can lose a receiver or
         qualifier (``Outer.this.f()``, ``::f()``, ``a().f()``) that the source
-        line still shows, and in C++ where no free function of the name in
-        another namespace rivals it. Ceiling: a bare site on a line that also
-        writes the name qualified is taken as written bare.
+        line still shows. Ceiling: a bare site on a line that also writes the
+        name qualified is taken as written bare.
         """
         if self._refuses_recursion(caller_id, caller_id, call):
             return False
         if call.receiver_name or call.receiver_call is not None or call.scope_name:
             return False
-        language = self._language_of(file_path) or ""
-        caller = self._symbols_by_id[caller_id]
-        if language == "cpp" and self._namespace_rival(caller, call):
-            return False
-        return _written_bare(self._lines_of(file_path), caller, call)
+        return _written_bare(self._lines_of(file_path), self._symbols_by_id[caller_id], call)
 
     def _site_shows_recursion(self, call: CallSite) -> bool:
         """Does a call whose arguments pick its own caller read as a call to itself?
@@ -1957,20 +1924,6 @@ class CallResolver(
         caller_id = call.caller_symbol_id or ""
         file_path = self._symbol_paths_by_id.get(caller_id, "")
         return self._is_bare_recursion(file_path, call, caller_id)
-
-    def _namespace_rival(self, caller: Symbol, call: CallSite) -> bool:
-        """Does another C++ free function of the caller's name take the call's arguments?
-
-        Namespaces are on no symbol, so ``detail::f`` and ``fmt::f`` look alike
-        and argument lookup may pick either: the call is no proof of recursion.
-        """
-        if caller.parent_name is not None:
-            return False
-        return any(
-            self._decl_to_def.get(sym_id, sym_id) != caller.id
-            and _free_function_taking(self._symbols_by_id.get(sym_id), call)
-            for sym_id in self._global_symbols.get(call.target_name, ())
-        )
 
     def _is_constructible(self, sym_id: str | None) -> bool:
         """Is *sym_id* a type, a C# delegate or a constructor, what ``new X(..)`` reaches?"""
@@ -2324,8 +2277,9 @@ class CallResolver(
         """
         reached = self._c_include_closure.get(file_path)
         if reached is None:
-            reached = self._c_include_closure[file_path] = set()
-            stack = [file_path]
+            # What the build includes in front of the file counts as written in it.
+            reached = self._c_include_closure[file_path] = set(self._cpp_precompiled(file_path))
+            stack = [file_path, *reached]
             while stack:
                 parsed = self._parsed_files.get(stack.pop())
                 imports = parsed.imports if parsed else ()
@@ -2436,14 +2390,9 @@ class CallResolver(
     def _unindexed_callee_named(self, file_path: str, method_name: str) -> bool:
         """Whether a method ``_global_symbols`` leaves out can be the callee.
 
-        A Go interface method spec and a C++ pure virtual are what an
-        interface-typed receiver binds to. A C++ declaration nothing defines is
-        not, so only pure virtual names are admitted there.
+        A Go interface method spec is what an interface-typed receiver binds to.
         """
-        language = self._language_of(file_path)
-        if language == "go":
-            return method_name in self._method_names()
-        return language == "cpp" and method_name in self._pure_virtual_names()
+        return self._language_of(file_path) == "go" and method_name in self._method_names()
 
     def _go_receiver_is_variable(self, file_path: str, call: CallSite, caller_id: str) -> bool:
         """Whether a Go call's receiver is a typed local, parameter or ``var`` of the caller."""
@@ -2477,7 +2426,7 @@ class CallResolver(
         caller_id: str,
     ) -> ResolvedCall | None:
         """Strategies 1 and 1b: the receiver names an imported module."""
-        if self._language_of(file_path) in ("c", "cpp"):
+        if self._language_of(file_path) == "c":
             # An ``#include`` binds no name: a receiver spelled like a header's stem is a value.
             return None
         receiver_name = call.receiver_name
@@ -2615,10 +2564,6 @@ class CallResolver(
         """
         if call.receiver_name not in ("self", "this"):
             return None
-        if self._language_of(file_path) == "cpp":
-            if call.receiver_name != "this":
-                return None
-            return self._cpp_class_member_call(file_path, call, caller_id, bare=False)
         if self._language_of(file_path) not in _INHERITED_LANGUAGES:
             return None
         sym_id = self._inherited_method(caller_id, call.target_name)
@@ -2759,13 +2704,6 @@ def _names_repo_member(binding: NamedBinding | None) -> bool:
         and bool(binding.source_file)
         and not str(binding.source_file).startswith(_EXTERNAL_PREFIX)
     )
-
-
-def _free_function_taking(symbol: Symbol | None, call: CallSite) -> bool:
-    """Is *symbol* a free function that can take *call*'s arguments?"""
-    if symbol is None or symbol.kind not in _FUNCTION_KINDS or symbol.parent_name is not None:
-        return False
-    return _could_recurse(symbol, call.argument_count)
 
 
 def _shared_definition_ids(parsed_files: dict[str, ParsedFile]) -> frozenset[str]:

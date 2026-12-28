@@ -114,6 +114,8 @@ class PatchPlan:
     or re-filed (``counted_names``, the types among them ``counted_types``).
     ``moved_types`` are the types a base or a type reference of an unedited file finds
     differently (:mod:`.moved_types`).
+    ``engine_reads`` is what the last build saved of the typed calls, for the check on
+    moved includes (:mod:`.include_reach`).
     ``unindexed_moved`` says a file outside the index was added or removed: an
     import of any language may resolve differently.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
@@ -138,6 +140,7 @@ class PatchPlan:
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
+    engine_reads: bytes | None = None
     value_members: frozenset[str] = frozenset()
     languages: frozenset[str] = frozenset()
     counted_names: frozenset[str] = frozenset()
