@@ -68,6 +68,33 @@ def test_disfavored_overload_with_a_default_argument(tmp_path, reverse, attribut
     assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "run"} == {chosen}
 
 
+def test_disfavored_overload_with_an_inferred_enum_case(tmp_path):
+    source = """
+enum Visibility { case hidden }
+func pick(title: String = "", visibility: Visibility) -> Int { 1 }
+@_disfavoredOverload
+func pick(visibility: Visibility) -> Int { 2 }
+func run() -> Int { pick(visibility: .hidden) }
+"""
+    assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "run"} == {"pick#2"}
+
+
+def test_disfavored_overload_does_not_decide_an_unread_closure_result(tmp_path):
+    source = """
+struct Request {
+    @_disfavoredOverload
+    func send(_ handler: (Int) async -> Int) {}
+    func send(_ handler: (Int) async -> Void) {
+        send { value in
+            await handler(value)
+            return 1
+        }
+    }
+}
+"""
+    assert not any(a == b for a, b in _calls(tmp_path, {"F.swift": source}))
+
+
 # --- ids ---------------------------------------------------------------------
 
 

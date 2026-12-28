@@ -518,7 +518,10 @@ class Chooser:
         if won:
             return True
         one, two = a.member.decl, b.member.decl
-        if ("_disfavoredOverload" in one.mods) != ("_disfavoredOverload" in two.mods):
+        # A deferred closure can still rule out the preferred overload by its return type.
+        if ("_disfavoredOverload" in one.mods) != ("_disfavoredOverload" in two.mods) and not any(
+            arg.functions or (arg.open is not None and arg.open.expr[0] == "lambda") for arg in args
+        ):
             return "_disfavoredOverload" in two.mods
         if bool(one.tparams) != bool(two.tparams):
             return not one.tparams
