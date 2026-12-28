@@ -38,6 +38,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from repowise.core.source_checkout import checkout_root
+
 __all__ = [
     "EXTRAS",
     "Extra",
@@ -174,11 +176,8 @@ def requirements(extra: str) -> tuple[str, ...]:
 
 
 def _editable() -> bool:
-    """Whether ``repowise`` runs from a source checkout rather than an installed wheel.
-
-    Read from where the code lives, the rule ``repowise doctor``'s update
-    check uses: a wheel always lands under ``site-packages``/``dist-packages``.
-    """
+    """Whether ``repowise`` runs from outside ``site-packages``/``dist-packages``,
+    where a wheel lands: a source checkout, or a copy no installer manages."""
     import repowise.core
 
     parts = {part.lower() for part in Path(repowise.core.__file__).resolve().parts}
@@ -391,18 +390,11 @@ def plan_plugin(
     return replace(plan, keep=_uv_tool_keep(receipt, (*installed, package)))
 
 
-def _checkout_plugin(package: str, start: Path | None = None) -> Path | None:
-    """``plugins/<package>`` in the source checkout repowise runs from, None when absent.
-
-    Looked for in every directory above *start* (default this module's file),
-    so it is found from wherever the checkout sits.
-    """
-    here = (start or Path(__file__)).resolve()
-    for parent in here.parents:
-        candidate = parent / "plugins" / package
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
-    return None
+def _checkout_plugin(package: str) -> Path | None:
+    """``plugins/<package>`` in the source checkout repowise runs from, None when absent."""
+    root = checkout_root()
+    local = root / "plugins" / package if root else None
+    return local if local and (local / "pyproject.toml").is_file() else None
 
 
 def _checkout_requirements(local: Path) -> tuple[tuple[str, ...], bool]:

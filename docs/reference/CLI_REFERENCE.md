@@ -120,7 +120,7 @@ hooks (`--distill-hook`) comes after it.
 | `--max-file-pages` | File-page cap by importance. `0` gives every eligible file a page. Saved to `config.yaml`. | size policy (Page volume) |
 | `--folder-coverage` | `GLOB=PCT` file-page floor for a folder, repeatable (`src/core=1.0` gives every eligible file there a page). Saved as `folder_coverage`. | none |
 | `--test-run` | Model docs for the top 10 files by PageRank. Not with `--no-prose` or `--mode fast`. | off |
-| `--dry-run` | Plan and cost estimate, no wiki. | off |
+| `--dry-run` | Plan and cost estimate, no wiki and no model call. | off |
 | `--exclude` / `-x` | Gitignore-style pattern. Repeatable. | |
 | `--skip-tests` | No docs for test files. | off |
 | `--skip-infra` | No docs for infra (Dockerfiles, Makefiles, Terraform). | off |
@@ -129,7 +129,7 @@ hooks (`--distill-hook`) comes after it.
 | `--commit-limit` | Newest commits read for file history and co-change. Saved. | `5000` |
 | `--follow-renames` | Track renames via `git log --follow` (slower, more accurate). Saved. | off |
 | `--resume` | Continue an interrupted run: skips finished phases and writes only missing pages, never paying twice. | off |
-| `--force` | Re-index from scratch in the invoked mode. Never calls a model (`repowise update --full` does). | off |
+| `--force` | Re-index from scratch in the invoked mode. It does not turn a model on by itself; with one chosen, every written page and decision is made again. | off |
 | `--seed-from` | Explicit base checkout to seed from. Linked worktrees auto-seed, see [WORKTREES.md](../scale/WORKTREES.md). | auto-detected base |
 | `--no-seed` | Full init even in a linked worktree. | seeding on |
 
@@ -153,6 +153,8 @@ hooks (`--distill-hook`) comes after it.
 | `-v`, `--verbose` | Per-phase internals and debug logs. | off |
 
 - `--no-prose` leaves the model-written pages as stubs and skips decision extraction from PRs, commits and comments. [`repowise generate`](#repowise-generate-path) fills both later. Semantic search needs an embedder.
+- With a model, the plan prices the written pages and the decisions a model reads (PRs, history, comments, code markers) together. Both start after the price is shown, and after your yes when it is over $2. Before that, the only model call is a check of the connection: a few tokens, not made by `--dry-run`.
+- Running `init` again reads decisions with the model again only when their commits, PR texts, comments, markers or ADRs changed, or with `--force`. The plan then shows the price.
 - `--no-distill-hook`, `--no-claude-md` and `--no-agents` save to repo config, so they mean "never".
 - In a workspace, `--distill-hook` and `--hook` apply to every selected repo.
 
@@ -365,9 +367,10 @@ repowise serve --port 8080 --ui-port 8081
 | `--no-open` | Don't open the UI in a browser. It opens only in an interactive terminal outside CI. Env `REPOWISE_NO_OPEN`. | off |
 | `--refresh-ui` | Re-download the UI tarball. | off |
 
-The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
-(`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+The UI needs Node >= 20, else the server runs API-only. When repowise itself runs from its source checkout
+(`uv run repowise serve`), the UI is that checkout's build (`packages/web/.next/standalone/`), made with npm when it is
+missing or older than its sources. Without npm, when the build fails, and in every other install, it is a cached download
+in `~/.repowise/web/`, else a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
 it, or its URL on an internal mirror). Unset, it is the matching GitHub release. With `REPOWISE_OFFLINE` set, only a local
 tarball or folder is used.
 

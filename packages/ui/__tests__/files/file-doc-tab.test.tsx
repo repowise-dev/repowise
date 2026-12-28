@@ -2,9 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/wiki/mermaid-diagram", () => ({
-  MermaidDiagram: ({ securityLevel }: { securityLevel: string }) => (
-    <figure data-security={securityLevel} />
-  ),
+  MermaidDiagram: ({ chart }: { chart: string }) => <figure>{chart}</figure>,
 }));
 
 import { FileDocTab } from "../../src/files/file-doc-tab";
@@ -71,12 +69,12 @@ describe("FileDocTab", () => {
     );
   });
 
-  it("preserves plain fences, runs diagrams strict and shows image alt text", () => {
+  it("preserves plain fences, draws diagrams and shows image alt text", () => {
     const content = "~~~\na   b\n~~~\n\n~~~mermaid\ngraph LR\n~~~\n\n![Logo](logo.png)";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content={content} />} />);
     const article = screen.getByRole("article");
     expect(article.querySelector("pre code")?.textContent).toBe("a   b\n");
-    expect(article.querySelector("figure")?.dataset.security).toBe("strict");
+    expect(article.querySelector("figure")).toHaveTextContent("graph LR");
     expect(article.querySelector("img")).toBeNull();
     expect(screen.getByText("Logo")).toBeVisible();
   });
@@ -90,11 +88,11 @@ describe("FileDocTab", () => {
     expect(screen.getByRole("article").querySelector("pre code")?.textContent).toBe("x  y\n");
   });
 
-  it("draws generated pages with loose diagrams, and keeps the lines of a plain fence", () => {
+  it("draws the diagrams of generated pages, and keeps the lines of a plain fence", () => {
     const content = "~~~mermaid\ngraph LR\n~~~\n\n~~~\nplain\n~~~";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown content={content} />} />);
     const article = screen.getByRole("article");
-    expect(article.querySelector("figure")?.dataset.security).toBe("loose");
+    expect(article.querySelector("figure")).toHaveTextContent("graph LR");
     expect(article.querySelector("pre")).toHaveTextContent("plain");
   });
 

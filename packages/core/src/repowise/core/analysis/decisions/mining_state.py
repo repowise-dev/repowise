@@ -13,6 +13,7 @@ behaviour, so an older state file keeps working.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,7 +21,7 @@ from typing import Any
 DECISION_MINING_STATE_KEY = "decision_mining"
 
 
-def _entries(state: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+def _entries(state: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     raw = (state or {}).get(DECISION_MINING_STATE_KEY)
     if not isinstance(raw, dict):
         return {}
@@ -44,6 +45,12 @@ def source_base(state: dict[str, Any] | None, source: str, fallback: str | None)
     """The commit *source* should mine from, or *fallback* when it never succeeded."""
     commit = _entries(state).get(source, {}).get("last_success_commit")
     return commit if isinstance(commit, str) and commit else fallback
+
+
+def keep_ledger(state: dict[str, Any], prior: Mapping[str, Any]) -> None:
+    """Carry *prior*'s ledger into a fresh *state* whose run extracted nothing."""
+    if DECISION_MINING_STATE_KEY in prior:
+        state[DECISION_MINING_STATE_KEY] = prior[DECISION_MINING_STATE_KEY]
 
 
 def _stamp() -> str:

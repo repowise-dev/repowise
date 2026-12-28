@@ -120,6 +120,7 @@ from .tombstones import (
     mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
+    outside_link_candidates,
     reconcile_full_index_scope,
     sweep_expired_tombstones,
     tombstone_absent_file_pages,
