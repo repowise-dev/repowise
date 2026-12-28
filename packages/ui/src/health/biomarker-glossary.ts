@@ -188,7 +188,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.ownership_risk,
     category: "organizational",
     description:
-      "Many minor contributors with no dominant owner. Fragmented ownership is a calibrated defect predictor: nobody holds the full picture of the file.",
+      "Several people each made a small share of the commits, or no author made a large share. Ownership spread like this is a calibrated defect predictor.",
   },
   churn_risk: {
     label: BIOMARKER_LABELS.churn_risk,
@@ -212,7 +212,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.prior_defect,
     category: "organizational",
     description:
-      "Bug-fix commits touched this file repeatedly in the recent window. Recent defect history is the most cost-effective predictor of further defects.",
+      "At least one bug-fix commit touched this file in the recent window. Recent defect history is the most cost-effective predictor of further defects.",
   },
   large_assertion_block: {
     label: BIOMARKER_LABELS.large_assertion_block,
