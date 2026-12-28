@@ -37,6 +37,7 @@ def real_setup_queries(monkeypatch, tmp_path, no_codex_setup_queries):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
     _text_only_args.cache_clear()
+    monkeypatch.setattr(codex_cli, "_setup_failures", {})
 
 
 def _fake_codex(monkeypatch, *, features=FEATURES, servers=SERVERS, failing=()):
@@ -111,16 +112,30 @@ def test_codex_is_asked_once_until_a_config_changes(monkeypatch, tmp_path, confi
 
 
 @pytest.mark.parametrize("failing", ["features", "mcp"])
-def test_a_failed_query_stops_the_page(monkeypatch, tmp_path, failing):
-    _fake_codex(monkeypatch, failing=(failing,))
-    with pytest.raises(ProviderError, match="not available"):
-        CodexCliProvider(repo_path=tmp_path).build_command("sys", "auto")
+def test_a_failed_query_stops_the_pages_and_is_not_repeated_for_each(
+    monkeypatch, tmp_path, failing
+):
+    calls = _fake_codex(monkeypatch, failing=(failing,))
+    provider = CodexCliProvider(repo_path=tmp_path)
+
+    def page() -> None:
+        with pytest.raises(ProviderError, match="not available"):
+            provider.build_command("sys", "auto")
+
+    page()
+    asked = len(calls)
+    page()
+    assert len(calls) == asked
+    monkeypatch.setattr(codex_cli, "_SETUP_RETRY_SECONDS", 0)
+    page()
+    assert len(calls) == 2 * asked
 
 
 def test_an_unreadable_answer_stops_the_page(monkeypatch, tmp_path):
     _fake_codex(monkeypatch, features="")
     with pytest.raises(ProviderError, match="shell_tool"):
         CodexCliProvider(repo_path=tmp_path).build_command("sys", "auto")
+    codex_cli._setup_failures.clear()
     _fake_codex(monkeypatch, servers=[{"nope": 1}])
     with pytest.raises(ProviderError, match="mcp list"):
         CodexCliProvider(repo_path=tmp_path).build_command("sys", "auto")
