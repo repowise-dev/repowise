@@ -129,7 +129,7 @@ hooks (`--distill-hook`) comes after it.
 | `--commit-limit` | Newest commits read for file history and co-change. Saved. | `5000` |
 | `--follow-renames` | Track renames via `git log --follow` (slower, more accurate). Saved. | off |
 | `--resume` | Continue an interrupted run: skips finished phases and writes only missing pages, never paying twice. | off |
-| `--force` | Re-index from scratch in the invoked mode. Never calls a model (`repowise update --full` does). | off |
+| `--force` | Re-index from scratch in the invoked mode. It does not turn a model on by itself; with one chosen, every written page and decision is made again. | off |
 | `--seed-from` | Explicit base checkout to seed from. Linked worktrees auto-seed, see [WORKTREES.md](../scale/WORKTREES.md). | auto-detected base |
 | `--no-seed` | Full init even in a linked worktree. | seeding on |
 

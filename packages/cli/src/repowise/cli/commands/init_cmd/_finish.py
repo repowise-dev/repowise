@@ -394,7 +394,7 @@ def write_run_state(run: InitRun) -> None:
 
 
 def _stamp_model_run(run: InitRun) -> None:
-    """Record ``--test-run`` and the decisions read on the model path, which re-reads state from disk.
+    """Record ``--test-run`` and the decisions read, as the model path re-reads state from disk.
 
     Stamped every run, so a whole-repo init clears an earlier sample's mark.
     """

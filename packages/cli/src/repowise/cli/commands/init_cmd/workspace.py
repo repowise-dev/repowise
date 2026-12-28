@@ -817,7 +817,9 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    record_decision_lanes(state, repo_path, ran_with_model=index.decisions_read is not None or docs.by_model)
+    record_decision_lanes(
+        state, repo_path, ran_with_model=index.decisions_read is not None or docs.by_model
+    )
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,

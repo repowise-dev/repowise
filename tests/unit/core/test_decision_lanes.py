@@ -89,11 +89,13 @@ def test_planned_calls_count_marker_batches_and_unreadable_adrs(tmp_path: Path) 
     assert extractor.planned_model_calls(("adr",)) == 1
 
 
-def test_the_input_fingerprint_moves_only_with_what_a_model_reads(tmp_path: Path) -> None:
+def test_the_input_fingerprint_moves_only_with_what_a_model_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def fingerprint(code: str, sha: str = "a" * 40) -> str:
         commit = {"sha": sha, "message": "refactor: we decided to use ints instead of floats"}
         extractor = DecisionExtractor(repo_path=tmp_path, source_map={"a.py": code.encode()})
-        extractor._git_archaeology_candidates = lambda: ([commit], {})  # type: ignore[method-assign]
+        monkeypatch.setattr(extractor, "_git_archaeology_candidates", lambda: ([commit], {}))
         return extractor.input_fingerprint()
 
     first = fingerprint("# WHY: ints are exact\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nx = 1\n")
