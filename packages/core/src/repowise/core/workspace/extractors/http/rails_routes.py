@@ -94,9 +94,13 @@ class _Reading:
 
 
 def _parse_options(text: str) -> tuple[set[str] | None, set[str]]:
-    only_m = re.search(r"only:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')", text)
+    only_m = re.search(
+        r"(?:only:|:only\s*=>)\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')",
+        text,
+    )
     except_m = re.search(
-        r"except:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')", text
+        r"(?:except:|:except\s*=>)\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')",
+        text,
     )
     only: set[str] | None = None
     if only_m:

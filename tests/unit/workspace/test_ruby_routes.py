@@ -298,6 +298,26 @@ end
         assert "http::DELETE::/profile" not in ids
         assert "http::GET::/profile/status" in ids
 
+    def test_only_and_except_written_with_hash_rockets(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :photos, :only => [:index, :show]
+  resources :books, :only => :index
+  resource :profile, :except => [:new, :edit, :create, :destroy]
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/photos",
+            "http::GET::/photos/{param}",
+            "http::GET::/books",
+            "http::GET::/profile",
+            "http::PUT::/profile",
+            "http::PATCH::/profile",
+        }
+
 
 class TestSinatraRoutes:
     def test_basic_and_modular_sinatra(self, tmp_path: Path) -> None:
