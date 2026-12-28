@@ -36,3 +36,27 @@ def test_package_data_globs_reach_every_file_in_their_folders() -> None:
             present = {p for p in (base / folder).rglob(f"*{suffix}") if p.is_file()}
             missed += [p.relative_to(ROOT).as_posix() for p in sorted(present - shipped)]
     assert not missed, f"files a wheel built without MANIFEST.in would leave out: {missed}"
+
+
+def test_every_data_file_in_a_package_is_listed() -> None:
+    """A new data folder that no package-data entry names is missing from the wheel."""
+    setuptools = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "setuptools"
+    ]
+    package_dirs = setuptools["package-dir"]
+    shipped = {
+        path
+        for package, patterns in setuptools["package-data"].items()
+        for pattern in patterns
+        for path in _package_dir(package, package_dirs).glob(pattern)
+    }
+    present = {
+        path
+        for folder in package_dirs.values()
+        for path in (ROOT / folder).rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.suffix not in {".py", ".pyc", ".md"}
+    }
+    missed = sorted(p.relative_to(ROOT).as_posix() for p in present - shipped)
+    assert not missed, f"data files no package-data entry names: {missed}"
