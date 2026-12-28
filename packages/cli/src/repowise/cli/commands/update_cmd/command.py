@@ -365,17 +365,15 @@ def _surface_release_news(*, written_by: str | None) -> None:
     from repowise.cli.whats_new import (
         load_changelog_entries,
         render_update_advisory,
-        render_whats_new,
+        render_upgrade_summary,
     )
 
     if written_by and written_by != __version__:
-        entries = load_changelog_entries()
-        render_whats_new(
+        render_upgrade_summary(
             console,
-            entries,
+            load_changelog_entries(),
             since_version=written_by,
             up_to_version=__version__,
-            title=f"Upgraded to v{__version__} - what's new",
         )
     render_update_advisory(console, get_cli_update_check_cached())
 
