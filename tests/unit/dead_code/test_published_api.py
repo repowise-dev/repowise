@@ -8,12 +8,14 @@ import pytest
 
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.published_api import (
-    PUBLISHED_API_CONFIDENCE,
     BuildFacts,
     demote_published_api,
 )
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
 from repowise.core.analysis.published_packages import _python_package_dirs, jvm_published
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
+
+PUBLISHED_API_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.PUBLISHED_API]
 
 
 def _project(root: Path, rel: str, properties: str = "") -> None:

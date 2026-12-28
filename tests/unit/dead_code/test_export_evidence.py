@@ -14,10 +14,13 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import (
+    DOUBT_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
-    UNPROVEN_EXPORT_CONFIDENCE,
+    Doubt,
 )
 from tests.unit.dead_code._helpers import _build_graph
+
+UNPROVEN_EXPORT_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.UNPROVEN_ABSENCE]
 
 _EXPORTS_ONLY = {
     "detect_unreachable_files": False,

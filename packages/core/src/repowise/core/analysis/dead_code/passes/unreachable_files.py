@@ -21,8 +21,9 @@ from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, occurrence_files, searchable_token
 from ..risk_factors import (
+    DOUBT_CONFIDENCE,
     NO_GIT_SIGNAL_CONFIDENCE,
-    RISK_CAP_CONFIDENCE,
+    Doubt,
     path_risk_factors,
     risk_evidence,
 )
@@ -36,23 +37,6 @@ if TYPE_CHECKING:
 #: first. ``_is_old`` uses strict >, so days-1 gives >= semantics: a year or
 #: more untouched is 1.0, very likely dead.
 _GIT_AGE_RUNGS: tuple[tuple[int, float], ...] = ((364, 1.0), (179, 0.9), (89, 0.8))
-
-#: The ceiling for a file whose missing importer says little: its language's
-#: resolver misses common live shapes, or production code writes its name. Git
-#: age only says how long nobody touched the file, so it must not lift the file
-#: past this. The same weakest-evidence value as a file with no git row: below
-#: the deletion-ready threshold, still reported.
-UNPROVEN_FILE_CONFIDENCE = NO_GIT_SIGNAL_CONFIDENCE
-
-#: The ceiling for a C/C++ compilation unit no build file claims. Nothing ever
-#: includes a ``.c``/``.cpp``: the build compiles it, so an importer-less one says
-#: only that no build file the index reads (CMake, MSBuild, SCons, setuptools,
-#: an Unreal module) lists it. Low tier: a Makefile wildcard or a Bazel glob
-#: may still compile it. Deliberately under the default ``min_confidence``
-#: floor (``RISK_CAP_CONFIDENCE``): counted as hidden below the threshold and
-#: listed with ``min_confidence`` 0, since the guess is wrong for most builds
-#: the index cannot read.
-UNCLAIMED_COMPILATION_UNIT_CONFIDENCE = 0.3
 
 #: Languages where having no importer is weak evidence. Every language whose
 #: import support is not "full" (Elixir, Scala, F# and the regex-tier
@@ -214,83 +198,12 @@ class UnreachableFilePass:
             else self._git_age_confidence(commit_90d, last_commit, age_days)
         )
 
-        # The git-age rungs are an evidence scale and stay literal; the caps
-        # below are tier boundaries and read the constants.
-
-        # Reduce confidence when dynamic imports exist in the same package.
-        dynamic_package = self.ctx._in_dynamic_package(node)
-        if dynamic_package:
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
-
-        # Runtime-load risk factors (config, bootstrap, scripts, assets) make
-        # "in_degree=0" weak evidence: cap and say so in the evidence.
-        risk_factors = path_risk_factors(node)
-        if risk_factors:
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
-
-        # A namespace-imported file is reached without an edge (a same-namespace
-        # ``new T()``), so no edge says little and its age says nothing more.
-        namespace_imported = node_data.get("language") in _NAMESPACE_IMPORT_LANGUAGES
-        if namespace_imported:
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
-
-        # The same holds, less strongly, for a weak resolver or a file whose
-        # name production code writes: see UNPROVEN_FILE_CONFIDENCE. Said in
-        # the evidence only when it is what holds the confidence down.
-        unproven = confidence > UNPROVEN_FILE_CONFIDENCE
-        weak_resolver = unproven and node_data.get("language") in _WEAK_RESOLVER_LANGUAGES
-        mention = mention if unproven else None
-        if weak_resolver or mention:
-            confidence = UNPROVEN_FILE_CONFIDENCE
         # A compilation unit reaching here is one no build file claims (a
         # claimed one is rescued as build_listed).
         compilation_unit = is_cpp_source_path(node)
-        if compilation_unit:
-            confidence = min(confidence, UNCLAIMED_COMPILATION_UNIT_CONFIDENCE)
-
-        # A whole file is a review candidate, never deletion-ready: see
-        # ``REVIEW_ONLY_KINDS``. Confidence still ranks it.
-        safe = False
-
-        evidence = (
-            [
-                "No build file the index reads (CMake, MSBuild, SCons, setup.py, "
-                "an Unreal module) compiles this source file, and nothing includes "
-                "a compilation unit, so having no importer is weak evidence"
-            ]
-            if compilation_unit
-            else ["in_degree=0 (no files import this)"]
-        )
-        if no_git_signal:
-            evidence.append("No git history recorded for this file")
-        elif commit_90d == 0:
-            evidence.append("No commits in last 90 days")
-        elif commit_90d:
-            evidence.append("Changed in the last 90 days")
-        if dynamic_package and not compilation_unit:
-            evidence.append("Package uses dynamic imports or runtime-resolved edges")
-        risk_line = risk_evidence(risk_factors)
-        if risk_line:
-            evidence.append(risk_line)
-        if namespace_imported:
-            evidence.append(
-                "Imported by namespace, not by file, so having no importer is weak evidence"
-            )
-        if weak_resolver:
-            evidence.append(
-                f"Some {node_data.get('language')} references resolve to no file, "
-                "so having no importer is weak evidence"
-            )
-        if mention:
-            evidence.append(
-                f"Its name '{mention[1]}' is written in {mention[0]}, "
-                "which may use it without an import"
-            )
+        risk_factors = path_risk_factors(node)
         lines = self.ctx._file_line_count(node)
-        if lines is None:
-            evidence.append(_LINES_UNKNOWN)
-
-        return DeadCodeFindingData(
+        finding = DeadCodeFindingData(
             kind=DeadCodeKind.UNREACHABLE_FILE,
             file_path=node,
             symbol_name=None,
@@ -304,12 +217,71 @@ class UnreachableFilePass:
             last_commit_at=last_commit if isinstance(last_commit, datetime) else None,
             commit_count_90d=commit_90d,
             lines=lines,
-            evidence=evidence,
-            safe_to_delete=safe,
+            evidence=[
+                "No build file the index reads (CMake, MSBuild, SCons, setup.py, "
+                "an Unreal module) compiles this source file, and nothing includes "
+                "a compilation unit, so having no importer is weak evidence"
+                if compilation_unit
+                else "in_degree=0 (no files import this)"
+            ],
+            # A whole file is a review candidate, never deletion-ready: see
+            # ``REVIEW_ONLY_KINDS``. Confidence still ranks it.
+            safe_to_delete=False,
             primary_owner=primary_owner,
             age_days=age_days,
             risk_factors=list(risk_factors),
         )
+        if no_git_signal:
+            finding.evidence.append("No git history recorded for this file")
+        elif commit_90d == 0:
+            finding.evidence.append("No commits in last 90 days")
+        elif commit_90d:
+            finding.evidence.append("Changed in the last 90 days")
+        self._doubt_missing_importer(finding, node_data.get("language"), mention)
+        # Nothing ever includes a ``.c``/``.cpp``: the build compiles it, and a
+        # Makefile wildcard or a Bazel glob the index cannot read may list it.
+        # Its line opens the evidence, in place of the in-degree one.
+        if compilation_unit:
+            finding.doubt(Doubt.UNCLAIMED_UNIT)
+        if lines is None:
+            finding.evidence.append(_LINES_UNKNOWN)
+        return finding
+
+    def _doubt_missing_importer(
+        self,
+        finding: DeadCodeFindingData,
+        language: str | None,
+        mention: tuple[str, str] | None,
+    ) -> None:
+        """Raise each doubt that a missing importer means the file is unused."""
+        path = finding.file_path
+        if self.ctx._in_dynamic_package(path):
+            # A compilation unit is never imported, so the line says nothing about it.
+            line = "Package uses dynamic imports or runtime-resolved edges"
+            finding.doubt(Doubt.RUNTIME_FOLDER, None if is_cpp_source_path(path) else line)
+        if finding.risk_factors:
+            finding.doubt(Doubt.RUNTIME_PATH, risk_evidence(finding.risk_factors))
+        # Reached without an edge (a same-namespace ``new T()``).
+        if language in _NAMESPACE_IMPORT_LANGUAGES:
+            finding.doubt(
+                Doubt.NAMESPACE_IMPORT,
+                "Imported by namespace, not by file, so having no importer is weak evidence",
+            )
+        # The two below are said only where they hold the confidence down.
+        if finding.confidence <= DOUBT_CONFIDENCE[Doubt.WEAK_LANGUAGE]:
+            return
+        if language in _WEAK_RESOLVER_LANGUAGES:
+            finding.doubt(
+                Doubt.WEAK_LANGUAGE,
+                f"Some {language} references resolve to no file, "
+                "so having no importer is weak evidence",
+            )
+        if mention:
+            finding.doubt(
+                Doubt.NAMED_IN_PRODUCTION,
+                f"Its name '{mention[1]}' is written in {mention[0]}, "
+                "which may use it without an import",
+            )
 
     def _git_age_confidence(
         self, commit_90d: int, last_commit: Any, age_days: int | None
