@@ -30,13 +30,14 @@ import importlib
 import importlib.util
 import os
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from repowise.core.programs import find_program
 
 __all__ = [
     "EXTRAS",
@@ -240,7 +241,7 @@ def plan_packages(
     *,
     method: str | None = None,
     python: str | None = None,
-    which=shutil.which,
+    which=find_program,
     has_pip: bool | None = None,
     writable: bool | None = None,
     externally_managed: bool | None = None,

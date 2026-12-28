@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -490,3 +491,12 @@ def test_an_install_that_left_no_entry_point_is_a_failure(monkeypatch, tmp_path)
         extras.install_plugin(
             "sentry", "repowise-sentry", plan=plan, run=lambda *_a, **_k: _done(0)
         )
+
+
+def test_a_uv_in_the_working_folder_is_not_the_one_on_path(tmp_path, monkeypatch) -> None:
+    (tmp_path / ("uv.exe" if os.name == "nt" else "uv")).touch(mode=0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.curdir)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    plan = plan_packages("x", ("x",), method=UV_TOOL, python=PY)
+    assert plan.reason == "uv is not on PATH"
