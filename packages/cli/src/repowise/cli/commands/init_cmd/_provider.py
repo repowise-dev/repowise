@@ -255,7 +255,6 @@ def resolve_docs_provider(run: InitRun) -> None:
         provider=getattr(run.provider, "provider_name", None),
     )
     _print_provider_summary(run)
-    # Nothing to verify when there is no provider: this run renders from
-    # templates and never calls a model.
-    if run.provider is not None:
+    # Nothing to verify when no model is called: no provider, or a dry run.
+    if run.provider is not None and not run.opts.dry_run:
         verify_provider(run.provider, run.resolved_reasoning, run.repo_path)
