@@ -1202,7 +1202,7 @@ def test_opencode_keeps_a_sibling_server_and_a_user_environment_block(tmp_path: 
 
 
 def test_opencode_project_keeps_a_stored_bare_command_in_its_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repowise_on_path: Path
 ) -> None:
     from repowise.cli import mcp_config
 
