@@ -693,10 +693,18 @@ async def _recompute_full_tier_health(
     from repowise.core.persistence import get_session
 
     try:
+        from repowise.core.persistence.crud import (
+            recompute_git_percentiles,
+            replace_git_function_blame_for_files,
+            upsert_git_metadata_bulk,
+        )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
         from repowise.core.pipeline.persist import save_scores_and_findings
+        from repowise.core.pipeline.phases.git import label_co_change_structure
         from repowise.core.workspace.update import get_head_commit
 
+        # Hidden coupling counts only the partners the graph does not explain.
+        label_co_change_structure(graph_builder, git_meta_map)
         health_report = await _run_health_analysis(
             graph_builder,
             git_meta_map,
@@ -706,6 +714,12 @@ async def _recompute_full_tier_health(
         )
         if health_report is not None:
             async with get_session(sf) as session:
+                await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
+                await recompute_git_percentiles(session, repo_id)
+                # Before the findings: the queue composed from them reads the blame.
+                blame_rows = getattr(health_report, "function_blame_rows", None)
+                if blame_rows:
+                    await replace_git_function_blame_for_files(session, repo_id, blame_rows)
                 saved = await save_scores_and_findings(
                     session,
                     repo_id,
