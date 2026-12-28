@@ -964,3 +964,24 @@ def test_a_go_chain_that_starts_on_a_field_links_every_call(tmp_path: Path) -> N
         "query/query.go::Query::Limit",
         "query/query.go::Query::Run",
     }
+
+
+def test_a_go_chain_through_an_interface_follows_the_written_result(tmp_path: Path) -> None:
+    edges = _edges(tmp_path, {
+        "store/store.go": (
+            "go",
+            'package store\n\nimport "database/sql"\n\ntype Job struct{}\n\nfunc (j *Job) Run() {}\n\n'
+            "type Store interface {\n\tNew() *Job\n\tConn() *sql.DB\n}\n",
+        ),
+        "api/api.go": (
+            "go",
+            'package api\n\nimport "m/store"\n\ntype runner struct{}\n\n'
+            "func (r *runner) Run() {}\nfunc (r *runner) Close() {}\n\n"
+            "type handler struct{ store store.Store }\n\n"
+            "func (h *handler) field() {\n\th.store.New().Run()\n\th.store.Conn().Close()\n}\n"
+            "func given(s store.Store) {\n\ts.New().Run()\n\ts.Conn().Close()\n}\n",
+        ),
+    }, {"api/api.go": {"m/store": "store/store.go"}})  # fmt: skip
+    called = {"store/store.go::Store::New", "store/store.go::Store::Conn", "store/store.go::Job::Run"}
+    for name in ("field", "given"):
+        assert {callee for caller, callee, *_ in edges if caller.endswith(name)} == called
