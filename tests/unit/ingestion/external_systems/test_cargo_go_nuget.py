@@ -70,6 +70,72 @@ replace github.com/internal/lib => ../lib
     assert by_name["github.com/gin-gonic/gin"].version == "v1.10.0"
 
 
+def test_go_major_version_suffix_is_not_the_module_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/labstack/echo/v4 v4.12.0
+    github.com/jackc/pgx/v5 v5.6.0
+    github.com/go-resty/resty/v2 v2.13.1
+    gopkg.in/yaml.v3 v3.0.1
+    github.com/gin-gonic/gin v1.10.0
+)
+""",
+    )
+    records = go.parse(p, tmp_path)
+    assert [(r.name, r.display_name, r.category, r.io_kind) for r in records] == [
+        ("github.com/labstack/echo/v4", "Echo", "framework", None),
+        ("github.com/jackc/pgx/v5", "Pgx", "library", "db"),
+        ("github.com/go-resty/resty/v2", "Resty", "library", "network"),
+        ("gopkg.in/yaml.v3", "Yaml", "library", None),
+        ("github.com/gin-gonic/gin", "Gin", "framework", None),
+    ]
+
+
+def test_go_module_does_not_take_another_ecosystems_boundary(tmp_path):
+    # ``sh`` is a Python subprocess wrapper; Go's ``mvdan.cc/sh`` parses shell scripts.
+    p = _write(tmp_path, "go.mod", "module x\n\nrequire mvdan.cc/sh/v3 v3.8.0\n")
+    assert [(r.display_name, r.io_kind) for r in go.parse(p, tmp_path)] == [("Sh", None)]
+
+
+def test_go_module_is_not_network_for_an_npm_or_python_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/example/ws/v2 v2.0.0
+    github.com/example/request v1.0.0
+    google.golang.org/grpc v1.66.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == [None, None, "network"]
+
+
+def test_go_module_keeps_its_kind_for_a_name_go_also_uses(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/carlmjohnson/requests v0.24.0
+    github.com/headzoo/surf v1.0.0
+    example.com/acme/databases v1.0.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == ["network", "network", None]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,
