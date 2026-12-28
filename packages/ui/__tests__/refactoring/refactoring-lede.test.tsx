@@ -51,6 +51,18 @@ describe("RefactoringLede", () => {
     expect(onSeeStructural).toHaveBeenCalledOnce();
   });
 
+  it("names the steps left to a person only when there are some", () => {
+    const { container, rerender } = render(<RefactoringLede summary={summary} />);
+    expect(container.textContent).toContain("as written; the other 448 want a person's judgment first.");
+    rerender(
+      <RefactoringLede
+        summary={{ ...summary, steps_total: 6, mechanical_steps_total: 6, judgment_steps_total: 0 }}
+      />,
+    );
+    expect(container.textContent).toContain("6 of 6 steps are mechanical, ready to hand to an agent as written.");
+    expect(container.textContent).not.toContain("the other");
+  });
+
   it("marks Quick wins pressed while the list is narrowed to small effort", () => {
     render(
       <RefactoringLede
