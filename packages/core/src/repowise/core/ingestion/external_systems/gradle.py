@@ -46,7 +46,7 @@ except ModuleNotFoundError:  # pragma: no cover — Python <3.11
 from ...code_origin import _TOOLING_ROOT_DIRS
 from ...fs_walk import PRUNED_DIRS, iter_glob
 from ..declared_versions import DeclaredVersion, toml_key_line
-from ..resolvers.jvm_gradle import _GRADLE_BLOCK_COMMENT_RE, _GRADLE_LINE_COMMENT_RE
+from ..resolvers.jvm_gradle import strip_gradle_comments
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -116,10 +116,6 @@ def _is_dev(conf: str) -> bool:
         or low == "developmentonly"
         or low.endswith(_DEV_SUFFIXES)
     )
-
-
-def _strip_comments(text: str) -> str:
-    return _GRADLE_LINE_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", text))
 
 
 def _scan(text: str, start: int, stop: str) -> int:
@@ -270,7 +266,7 @@ def _is_build_logic(path: Path, repo_root: Path) -> bool:
 
 def _read(path: Path) -> str:
     try:
-        return _strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+        return strip_gradle_comments(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return ""
 
@@ -454,8 +450,7 @@ def _line_preserving_text(path: Path) -> str:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+    return strip_gradle_comments(text)
 
 
 def _without_subprojects(text: str) -> str:
