@@ -25,6 +25,7 @@ from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.code_origin import path_origin
+from repowise.core.test_paths import is_test_related_path
 
 Row = Mapping[str, Any]
 
@@ -660,6 +661,27 @@ def most_imported_file(
             "import_count": _int(c.get("in_degree")),
         }
     return None
+
+
+def is_test_checker(metrics: Iterable[Row]) -> Callable[[str], bool]:
+    """Whether a path is test code, for the records that skip it.
+
+    Health's stored ``is_test`` answers for the files it scored. It is NULL on
+    rows written before the column, and absent for unscored files; those fall
+    back to the shared path rules, cached per path.
+    """
+    flags = {m["file_path"]: m.get("is_test") for m in metrics}
+    cache: dict[str, bool] = {}
+
+    def check(path: str) -> bool:
+        flag = flags.get(path)
+        if flag is not None:
+            return bool(flag)
+        if path not in cache:
+            cache[path] = is_test_related_path(path)
+        return cache[path]
+
+    return check
 
 
 def symbol_shape(total: int, async_count: int, documented: int) -> dict[str, Any] | None:

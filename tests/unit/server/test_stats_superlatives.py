@@ -27,6 +27,7 @@ from repowise.core.stats_highlights import (
     build_file_records,
     build_function_records,
     build_scale,
+    is_test_checker,
     most_imported_file,
     most_patched_function,
     production_checker,
@@ -178,6 +179,14 @@ def test_file_records_rank_production_code_only() -> None:
     assert out["largest_file"] == {"path": "src/app.py", "nloc": 400}
     assert out["gnarliest_file"] == {"path": "src/app.py", "max_ccn": 12}
     assert out["most_changed_file"] == {"path": "src/app.py", "commit_count": 30}
+
+
+def test_is_test_checker_reads_the_stored_flag_then_the_path() -> None:
+    is_test = is_test_checker(
+        [{"file_path": "src/probe.py", "is_test": True}, {"file_path": "tests/a.py", "is_test": None}]
+    )
+    assert is_test("src/probe.py") and is_test("tests/a.py") and is_test("tests/unscored.py")
+    assert not is_test("app/proto/user_pb2.py")
 
 
 def test_function_records_rank_production_code_only() -> None:
