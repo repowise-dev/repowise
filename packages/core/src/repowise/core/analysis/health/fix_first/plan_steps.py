@@ -205,22 +205,18 @@ def _stage_one(line_text: str, body: Mapping[str, Any]) -> str:
 
 
 def _uncut_cycle_text(path: str, plan: Any) -> str:
-    """A cycle step with no import line to cut, labelled when it is idiomatic."""
-    if _plan_body(plan).get("idiom"):
-        return (
-            f"Optional: {text.basename(path)} is in an import cycle within one "
-            "directory, which is idiomatic in this language"
-        )
+    """A cycle step with no import line to cut, optional inside one folder."""
+    if _plan_body(plan).get("inside_folder"):
+        return f"Optional: {text.basename(path)} is in an import cycle inside one folder"
     return f"Break the import cycle at {text.basename(path)}"
 
 
 def _cut_edge(plan: Any) -> dict[str, Any] | None:
     """The first cut edge whose import line is stored.
 
-    An idiomatic cycle (one directory of a language that compiles mutual
-    references in one pass) has no edge to cut, so it never reads as a must-do.
+    A cycle inside one folder has no edge to cut, so it never reads as a must-do.
     """
-    if _plan_body(plan).get("idiom"):
+    if _plan_body(plan).get("inside_folder"):
         return None
     for edge in _plan_body(plan).get("cut_edges") or ():
         if isinstance(edge, dict) and edge.get("line") and edge.get("from") and edge.get("to"):

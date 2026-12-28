@@ -476,7 +476,7 @@ class UnusedExportPass:
             risk_line = risk_evidence(risk_factors)
             if risk_line:
                 evidence.append(risk_line)
-            if self.ctx._dynamic_import_files and confidence <= RISK_CAP_CONFIDENCE:
+            if self.ctx._in_dynamic_package(str(node)):
                 evidence.append(
                     "Package uses dynamic imports or runtime-resolved edges, "
                     "so the absence of a static reference does not establish disuse"
@@ -547,10 +547,7 @@ class UnusedExportPass:
         if risk_factors:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
-        if (
-            self.ctx._dynamic_import_dirs
-            and str(Path(node).parent) in self.ctx._dynamic_import_dirs
-        ):
+        if self.ctx._in_dynamic_package(str(node)):
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
         return confidence
 

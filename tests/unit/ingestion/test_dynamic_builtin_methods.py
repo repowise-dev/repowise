@@ -132,29 +132,29 @@ class TestABuiltinMethodNameIsNotAnswered:
 
 class TestProductionCodeDoesNotGuessIntoTests:
     _FILES: ClassVar[dict[str, tuple[str, str]]] = {
-        "client/cypress/integration/choropleth.spec.ts": (
-            "typescript",
-            "export function renderChoropleth(x: any) { return x; }\n",
+        "spec/integration/choropleth_spec.rb": (
+            "ruby",
+            "def render_choropleth(row)\n  row\nend\n",
         ),
-        "src/renderer.ts": (
-            "typescript",
-            "export function draw(row: any) { return renderChoropleth(row); }\n",
+        "src/renderer.rb": (
+            "ruby",
+            "def draw(row)\n  render_choropleth(row)\nend\n",
         ),
-        "tests/helper.spec.ts": (
-            "typescript",
-            "export function check(row: any) { return renderChoropleth(row); }\n",
+        "tests/helper_spec.rb": (
+            "ruby",
+            "def check(row)\n  render_choropleth(row)\nend\n",
         ),
     }
 
     def test_a_production_caller_gets_no_edge_into_a_test_file(self, tmp_path: Path) -> None:
         edges = _edges(_parse_all(tmp_path, self._FILES), tmp_path)
-        assert not [e for e in edges if e[0] == "src/renderer.ts::draw"]
+        assert not [e for e in edges if e[0] == "src/renderer.rb::draw"]
 
     def test_a_test_caller_still_gets_its_lead(self, tmp_path: Path) -> None:
         edges = _edges(_parse_all(tmp_path, self._FILES), tmp_path)
         assert (
-            "tests/helper.spec.ts::check",
-            "client/cypress/integration/choropleth.spec.ts::renderChoropleth",
+            "tests/helper_spec.rb::check",
+            "spec/integration/choropleth_spec.rb::render_choropleth",
             "global_unique",
         ) in edges
 
@@ -162,14 +162,14 @@ class TestProductionCodeDoesNotGuessIntoTests:
         parsed = _parse_all(
             tmp_path,
             {
-                "src/geo.ts": ("typescript", "export function project(x: any) { return x; }\n"),
-                "src/renderer.ts": (
-                    "typescript",
-                    "export function draw(row: any) { return project(row); }\n",
+                "src/geo.rb": ("ruby", "def project(row)\n  row\nend\n"),
+                "src/renderer.rb": (
+                    "ruby",
+                    "def draw(row)\n  project(row)\nend\n",
                 ),
             },
         )
-        assert ("src/renderer.ts::draw", "src/geo.ts::project", "global_unique") in (
+        assert ("src/renderer.rb::draw", "src/geo.rb::project", "global_unique") in (
             _edges(parsed, tmp_path)
         )
 

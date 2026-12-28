@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..dataflow.dialects.ts_js import union_arms
-from ..dataflow.span import exiting_guard, span_statements
+from ..dataflow.span import FunctionSpans, exiting_guard
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -57,8 +57,7 @@ class Narrowing:
 
 
 def narrowings(
-    fn_node: Node | None,
-    lmap: LanguageNodeMap,
+    spans: FunctionSpans,
     start: int,
     end: int,
     names: set[str],
@@ -69,9 +68,9 @@ def narrowings(
     ``if`` / ``while`` / ``switch`` holding them narrows too, to a type the
     declaration does not name."""
     out: dict[str, Narrowing] = {}
-    for sib in _statements_above(fn_node, lmap, start, end):
-        _add_guard(sib, lmap, end, names, def_lines, out)
-    for st, condition in _tests(fn_node, lmap, start, end, exiting=False):
+    for sib in _statements_above(spans, start, end):
+        _add_guard(sib, spans.lmap, end, names, def_lines, out)
+    for st, condition in _tests(spans, start, end, exiting=False):
         for name in _tested_names(condition):
             if name in names and name not in out and not _rebound(st, name, end, def_lines):
                 out[name] = Narrowing(st.start_point[0] + 1, None)
@@ -79,8 +78,7 @@ def narrowings(
 
 
 def property_narrowings(
-    fn_node: Node | None,
-    lmap: LanguageNodeMap,
+    spans: FunctionSpans,
     start: int,
     end: int,
     names: set[str],
@@ -90,9 +88,9 @@ def property_narrowings(
     properties for lines *start*..*end* (module docstring): an exiting guard
     above them, or a statement holding them. Nothing may rebind the name
     between the test and *end*."""
-    read = "\n".join(_text(st) for st in span_statements(fn_node, start, end, lmap))
+    read = "\n".join(_text(st) for st in spans.statements(start, end))
     out: dict[str, int] = {}
-    for st, condition in _tests(fn_node, lmap, start, end, exiting=True):
+    for st, condition in _tests(spans, start, end, exiting=True):
         for name, path in _property_tests(condition):
             if name not in names or name in out or (path and not _reads_path(read, path)):
                 continue
@@ -101,31 +99,31 @@ def property_narrowings(
     return out
 
 
-def span_guards(fn_node: Node | None, lmap: LanguageNodeMap, start: int, end: int) -> set[str]:
+def span_guards(spans: FunctionSpans, start: int, end: int) -> set[str]:
     """The names an ``assert(...)`` or a throwing guard among lines
     *start*..*end* tests, plain or by a property: lifted into a helper, the
     narrowing it gives the code after the lines is gone."""
     out: set[str] = set()
-    for st in span_statements(fn_node, start, end, lmap):
-        condition = _asserted(st) or exiting_guard(st, lmap, lmap.raise_kinds)
+    for st in spans.statements(start, end):
+        condition = _asserted(st) or exiting_guard(st, spans.lmap, spans.lmap.raise_kinds)
         if condition is not None:
             out |= _tested_names(condition) | {root for root, _ in _property_tests(condition)}
     return out
 
 
 def _tests(
-    fn_node: Node | None, lmap: LanguageNodeMap, start: int, end: int, *, exiting: bool
+    spans: FunctionSpans, start: int, end: int, *, exiting: bool
 ) -> list[tuple[Node, Node]]:
     """``(statement, condition)`` per test the span runs under, nearest first:
     an ``assert(...)`` above it, a statement holding it, and with *exiting* an
     exiting guard above it."""
     out = []
-    for sib in _statements_above(fn_node, lmap, start, end):
-        condition = _asserted(sib) or (exiting_guard(sib, lmap, _EXITS) if exiting else None)
+    for sib in _statements_above(spans, start, end):
+        condition = _asserted(sib) or (exiting_guard(sib, spans.lmap, _EXITS) if exiting else None)
         if condition is not None:
             out.append((sib, condition))
-    stmts = span_statements(fn_node, start, end, lmap)
-    out += [(h, c) for h in _holders(fn_node, stmts) if (c := _condition(h)) is not None]
+    stmts = spans.statements(start, end)
+    out += [(h, c) for h in _holders(spans.fn_node, stmts) if (c := _condition(h)) is not None]
     return sorted(out, key=lambda t: -t[0].start_point[0])
 
 
@@ -185,15 +183,13 @@ def _reads_path(text: str, path: str) -> bool:
     return re.search(rf"(?<![\w$.]){plain}(?![\w$])", text.replace("?.", ".")) is not None
 
 
-def _statements_above(
-    fn_node: Node | None, lmap: LanguageNodeMap, start: int, end: int
-) -> list[Node]:
+def _statements_above(spans: FunctionSpans, start: int, end: int) -> list[Node]:
     """The statements before the span in each block holding it, nearest first."""
-    stmts = span_statements(fn_node, start, end, lmap)
+    stmts = spans.statements(start, end)
     out: list[Node] = []
     node = stmts[0] if stmts else None
-    while node is not None and node.parent is not None and node is not fn_node:
-        if node.parent.type in lmap.block_kinds:
+    while node is not None and node.parent is not None and node is not spans.fn_node:
+        if node.parent.type in spans.lmap.block_kinds:
             sib = node.prev_named_sibling
             while sib is not None:
                 out.append(sib)

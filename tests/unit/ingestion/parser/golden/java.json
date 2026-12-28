@@ -564,8 +564,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -573,7 +572,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 7
       },
@@ -595,8 +593,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -604,7 +601,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 8
       },
@@ -626,8 +622,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -635,7 +630,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 9
       },
@@ -657,8 +651,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -666,7 +659,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -690,9 +682,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -710,9 +700,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -730,9 +718,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "call:java.nio.file.Path:of:1"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -750,9 +736,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "p"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -770,9 +754,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -807,9 +789,7 @@
         "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "String"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -827,9 +807,7 @@
         "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "String"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -848,9 +826,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -862,8 +838,7 @@
         "receiver_call": {
           "target_name": "matcher",
           "receiver_name": "p",
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 2421,
         "scope_name": null,
@@ -875,6 +850,24 @@
         "argument_types": null,
         "argument_names": null,
         "is_construction": false
+      },
+      {
+        "target_name": "FileInputStream",
+        "receiver_name": null,
+        "caller_symbol_id": "lang_samples/java/PerfIoInLoop.java::PerfIoInLoop::newStreamInLoop",
+        "line": 36,
+        "argument_count": 1,
+        "receiver_call": null,
+        "start_byte": 1335,
+        "scope_name": null,
+        "edge_type": "calls",
+        "supplied_props": null,
+        "bare_name_fallback": false,
+        "spawned": false,
+        "program_call": false,
+        "argument_types": null,
+        "argument_names": null,
+        "is_construction": true
       }
     ],
     "heritage": [],

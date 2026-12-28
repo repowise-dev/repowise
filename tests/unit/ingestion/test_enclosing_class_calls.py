@@ -23,6 +23,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
@@ -145,7 +147,7 @@ class TestClassAwareTier:
         assert [e[1].split("::")[-2:] for e in hits] == [["A", "helper"]], (
             f"helper() inside A.run must reach A::helper, not B's; edges: {edges}"
         )
-        assert hits[0][2:] == (0.95, "enclosing_class")
+        assert hits[0][2:] == (0.93, "type_engine")
 
     def test_recursion_does_not_reach_another_class(self, tmp_path: Path) -> None:
         """The caller's own class's `helper` IS the caller: a self edge, never B's."""
@@ -170,19 +172,11 @@ class TestClassAwareTier:
             f"Python bare call must not bind to the caller's class; edges: {edges}"
         )
 
-    def test_a_top_level_function_hit_is_left_alone(self, tmp_path: Path) -> None:
-        """Kotlin puts free functions beside classes, so the flat hit may be right.
-
-        Which of the two Kotlin would pick depends on the signatures, which the
-        `(class, method)` index does not carry — so the tier declines rather
-        than guessing.
-        """
+    def test_a_kotlin_member_comes_before_a_top_level_function(self, tmp_path: Path) -> None:
+        """Both take no argument, and `this` is the nearer scope."""
         parsed = _parse_all(tmp_path, {"src/A.kt": ("kotlin", KOTLIN_TOP_LEVEL_FN)})
         edges = _edges(parsed, tmp_path)
-        targets = _targets_of(edges, "::A::run")
-        assert targets and not any(t.endswith("::A::helper") for t in targets), (
-            f"the top-level helper must keep the edge; edges: {edges}"
-        )
+        assert _targets_of(edges, "::A::run") == ["src/A.kt::A::helper"]
 
     def test_a_construction_names_the_nested_type(self, tmp_path: Path) -> None:
         """`new Entry()` in `Holder` is its own nested `Entry`, not the file's other one."""
@@ -242,6 +236,73 @@ class Pool
   end
 end
 """
+
+
+RUBY_ROOM = """
+class Room
+  def join(user)
+    user
+  end
+end
+"""
+
+RUBY_STORE = """
+class Store
+  def dump(value)
+    value
+  end
+
+  def save(value)
+    CALL
+  end
+end
+"""
+
+
+def _save_targets(tmp_path: Path, call: str, extra: dict[str, str] | None = None) -> list[str]:
+    sources = {"lib/room.rb": RUBY_ROOM, "lib/store.rb": RUBY_STORE.replace("CALL", call)}
+    files = {path: ("ruby", source) for path, source in (sources | (extra or {})).items()}
+    return _targets_of(_edges(_parse_all(tmp_path, files), tmp_path), "::save")
+
+
+class TestRubyConstantReceiver:
+    """``File.join`` is an outside constant's method, never a same-named repo one."""
+
+    @pytest.mark.parametrize(
+        "call", ["File.join('a', 'b')", "Foo::File.join('a')", "Marshal.dump(value)"]
+    )
+    def test_an_outside_constant_gets_no_bare_name_edge(self, tmp_path: Path, call: str) -> None:
+        assert _save_targets(tmp_path, call) == []
+
+    @pytest.mark.parametrize(
+        "declaration",
+        [
+            "class File\nend\n",
+            "module File\nend\n",
+            "File = Struct.new(:x)\n",
+            "class ::File\n  def shred\n  end\nend\n",
+        ],
+    )
+    def test_a_declared_constant_keeps_the_bare_name(
+        self, tmp_path: Path, declaration: str
+    ) -> None:
+        targets = _save_targets(tmp_path, "File.join('a')", {"lib/file.rb": declaration})
+        assert targets == ["lib/room.rb::Room::join"]
+
+    def test_an_all_caps_constant_keeps_the_bare_name(self, tmp_path: Path) -> None:
+        targets = _save_targets(tmp_path, "LOBBY.join(1)", {"lib/lobby.rb": "LOBBY = Object.new\n"})
+        assert targets == ["lib/room.rb::Room::join"]
+
+    def test_a_type_of_another_language_does_not_declare_it(self, tmp_path: Path) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "lib/room.rb": ("ruby", RUBY_ROOM),
+                "lib/store.rb": ("ruby", RUBY_STORE.replace("CALL", "File.join('a')")),
+                "web/file.ts": ("typescript", "export class File {}\n"),
+            },
+        )
+        assert _targets_of(_edges(parsed, tmp_path), "::save") == []
 
 
 class TestReceiverlessTwin:

@@ -24,6 +24,10 @@ class WorkspaceRepoEntry(BaseModel):
     # Per-repo stats (populated from each repo's wiki.db)
     repo_id: str | None = None
     file_count: int = 0
+    top_language: str = "unknown"  # the most common one
+    # Whether a model wrote the repo's overview page. False: it was made from
+    # code alone. None: no overview page, or stats from before this field.
+    overview_written: bool | None = None
     symbol_count: int = 0
     page_count: int = 0
     # Pages whose freshness status is fresh, out of ``page_count``.
@@ -35,6 +39,9 @@ class WorkspaceRepoEntry(BaseModel):
     # metrics. Nullable rather than 0.0 so the UI can tell "not measured"
     # apart from "measured as zero".
     health_score: float | None = None
+    # The same score seven days ago, when asked for; None when the two do
+    # not compare.
+    health_week_ago: float | None = None
     # Lifecycle status — surfaced so the web UI can render "needs index"
     # or "missing directory" affordances instead of silently dropping the
     # repo from the sidebar.
@@ -70,6 +77,8 @@ class WorkspaceCrossRepoSummary(BaseModel):
 class WorkspaceContractSummary(BaseModel):
     total_contracts: int = 0
     total_links: int = 0
+    #: The links whose two ends are in different repositories.
+    links_between_repos: int = 0
     by_type: dict[str, int] = {}
 
 
@@ -183,6 +192,8 @@ class WorkspaceContractDetail(BaseModel):
     #: system graph's diagnostics.
     #: None for providers, for linked consumers, and when no graph is built.
     unmatched_reason: str | None = None
+    #: Set only when this call surely has no route.
+    missing_route: WorkspaceMissingRoute | None = None
 
 
 class WorkspaceCoChangeEvidence(BaseModel):
@@ -239,6 +250,11 @@ class WorkspaceServiceLinkEntry(BaseModel):
     #: when that end has no stored contract row or predates origins.
     provider_origin: str | None = None
     consumer_origin: str | None = None
+    #: The one line of each end's HTTP or gRPC contract. None when the file
+    #: holds it on more than one line or may do so, when the line was not
+    #: recorded, and for other kinds, which keep only a file's first site.
+    provider_line: int | None = None
+    consumer_line: int | None = None
     package_dep: WorkspacePackageDepEntry | None = None
     co_change: WorkspaceCoChangeEntry | None = None
 
@@ -342,6 +358,8 @@ class WorkspaceSystemNode(BaseModel):
     is_orphan_provider: bool = False
     is_orphan_consumer: bool = False
     is_isolated: bool = False
+    #: What it provides, by contract type. Empty in a graph an older release wrote.
+    provides: dict[str, int] = {}
     #: Id of the service group this node belongs to; None when ungrouped.
     group: str | None = None
 
@@ -391,12 +409,41 @@ class WorkspaceRepoDiagnostics(BaseModel):
     topic_names_unresolved: int = 0
 
 
+class WorkspaceMissingRoute(BaseModel):
+    """What is known of an HTTP call that surely has no route in the repo that should serve it."""
+
+    repo: str
+    #: The commit that repo's routes were read at.
+    commit: str | None = None
+    line: int | None = None
+    #: The function that makes the call.
+    function: str | None = None
+    usage: str = "unknown"  # unused | used | tests_only | unknown
+    #: Files outside tests that use the function.
+    used_in: list[str] = []
+
+
 class WorkspaceUnmatchedConsumer(BaseModel):
     repo: str
     file_path: str
     contract_id: str
     contract_type: str
     reason: str  # no_provider | internal_only | unlinked | external_host | ambiguous_provider
+    #: Places in the file that make this same call.
+    sites: int = 1
+    #: Set only when the call surely has no route; absent, it is only unmatched.
+    missing_route: WorkspaceMissingRoute | None = None
+    #: The HTTP path in the letter case the code writes, when the id lost it.
+    #: Read from the contract when the row is served, not stored with it.
+    path: str | None = None
+
+
+class WorkspaceUnmatchedCounts(BaseModel):
+    """Consumers that matched no provider; calls to outside hosts are counted apart."""
+
+    total: int = 0
+    by_type: dict[str, int] = {}
+    outside_hosts: int = 0
 
 
 class WorkspaceOrphanProvider(BaseModel):
@@ -460,6 +507,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     repo_breakdown: list[WorkspaceRepoDiagnostics] = []
     unmatched_consumers: list[WorkspaceUnmatchedConsumer] = []
     unmatched_by_reason: dict[str, int] = {}
+    #: ``None`` when a system graph stored before the count existed is served as it is.
+    unmatched_counts: WorkspaceUnmatchedCounts | None = None
     orphan_providers: list[WorkspaceOrphanProvider] = []
     #: Consumers served by their own repo + service, kept out of the unmatched list.
     in_service_consumers: list[WorkspaceUnmatchedConsumer] = []
@@ -484,6 +533,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     #: ``None`` on an artifact written before the count existed.
     unrecognised_message_files: dict[str, int] | None = None
     unrecognised_message_file_count: int | None = None
+    #: Per repo, routes located whose full path the source does not settle.
+    http_routes_unresolved: dict[str, int] = {}
 
     symbol_identity: dict[str, WorkspaceSymbolIdentity] = {}
     schema_coverage: WorkspaceSchemaCoverage = WorkspaceSchemaCoverage()
@@ -512,13 +563,38 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    #: What an architecture score rests on, in words, shown wherever the score is.
+    coverage: str = ""
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0
+    services_covered: int = 0
     runtime_edges: int = 0
     build_edges: int = 0
     providers: int = 0
     consumers: int = 0
+
+
+class WorkspacePackageDeclaration(BaseModel):
+    """A package whose manifest declares a dependency on another package of its repo.
+
+    Declared, not seen in use: for npm, shipped code also imports it.
+    """
+
+    repo: str
+    #: Id of the node of the package, None when the graph has none for it.
+    source: str | None
+    #: Id of the service, which a run view part has as its ``service_id``.
+    source_service: str
+    source_package: str
+    #: ``""`` for the repo root.
+    source_folder: str
+    target: str | None
+    target_service: str
+    target_package: str
+    target_folder: str
+    #: The file that declares it.
+    manifest: str
 
 
 class WorkspaceSystemGraphResponse(BaseModel):
@@ -529,6 +605,9 @@ class WorkspaceSystemGraphResponse(BaseModel):
     diagnostics: WorkspaceExtractionDiagnostics = WorkspaceExtractionDiagnostics()
     #: Service groups; empty when the estate is too small to group.
     groups: list[WorkspaceServiceGroup] = []
+    #: Dependencies between the packages inside each repo. They do not feed the score,
+    #: cycles, dependency rules or blast radius. Empty in a graph an older release wrote.
+    declared_packages: list[WorkspacePackageDeclaration] = []
 
 
 class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
@@ -539,6 +618,8 @@ class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
     contract_refs: list[str] | None = None
     #: Distinct refs the full edge keeps.
     ref_count: int = 0
+    #: The refs are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
 
 
 class WorkspaceSystemGraphMapResponse(BaseModel):
@@ -550,6 +631,9 @@ class WorkspaceSystemGraphMapResponse(BaseModel):
     edges: list[WorkspaceSystemMapEdge] = []
     #: Service groups; empty when the estate is too small to group.
     groups: list[WorkspaceServiceGroup] = []
+    #: Dependencies between the packages inside each repo. They do not feed the score,
+    #: cycles, dependency rules or blast radius. Empty in a graph an older release wrote.
+    declared_packages: list[WorkspacePackageDeclaration] = []
 
 
 # ---------------------------------------------------------------------------
@@ -668,6 +752,27 @@ class WorkspaceDependencyCycle(BaseModel):
     async_legs: int = 0
 
 
+class WorkspaceEmptyMatcher(BaseModel):
+    """A name in a dependency rule that matches no service, so the rule has no effect."""
+
+    #: The rule, as the CLI prints it.
+    where: str
+    matcher: str
+    suggestion: str | None = None
+
+
+class WorkspaceRenamedMatcher(BaseModel):
+    """A name in a dependency rule that a service had before it was renamed."""
+
+    where: str
+    matcher: str
+    #: What those services are called now.
+    suggestion: str
+    #: What the rule covers until the name is written out.
+    covers: Literal["earlier", "current", "both", "neither"]
+    message: str
+
+
 class WorkspaceConformanceResponse(BaseModel):
     version: int = 1
     #: ``None`` when the check has not run. Zero violations means "clean" only
@@ -689,6 +794,14 @@ class WorkspaceConformanceResponse(BaseModel):
     #: anything; ``None`` on a report written before evidence was recorded.
     cycles_determined: bool | None = None
     evidence: WorkspaceGraphEvidence | None = None
+    #: The names in the rules that are not what they seem, of the whole workspace also when
+    #: *repo* narrows the findings. ``None`` on a report written before they were looked for.
+    empty_matchers: list[WorkspaceEmptyMatcher] | None = None
+    #: Why a name that matches nothing could not be told from one of a repo not read.
+    matchers_not_checked: str | None = None
+    renamed_matchers: list[WorkspaceRenamedMatcher] | None = None
+    #: What patterns cover since the last update changed service names, one sentence each.
+    pattern_changes: list[str] = []
 
 
 class WorkspaceNodeArchitectureRole(BaseModel):
@@ -881,3 +994,75 @@ class WorkspaceEstateResponse(BaseModel):
     notice: str
     repos: list[WorkspaceEstateRepo] = []
     sections: list[WorkspaceEstateSection] = []
+
+
+class WorkspaceBriefingWindow(BaseModel):
+    """``7d`` and ``30d`` count back from the newest change of the whole
+    workspace, ``until``. All null when no repository has changes."""
+
+    kind: Literal["7d", "30d", "since"]
+    since: str | None = None
+    until: str | None = None
+    #: Send it back as ``after`` for "since last visit"; null while a
+    #: repository is being indexed.
+    cursor: str | None = None
+    #: A repository's history was rewritten or its index built afresh since ``after``.
+    history_reset: bool = False
+
+
+class WorkspaceBriefingRepo(BaseModel):
+    alias: str
+    #: What the repository is, from its overview page; empty when nothing says.
+    purpose: str
+    changes: int
+    #: How many of the changes have a written summary.
+    summaries: int
+    #: When its indexed history starts, if after the window's start.
+    history_from: str | None = None
+
+
+class WorkspaceBriefingLink(BaseModel):
+    """``source`` depends on ``target``; ``kind`` is a system graph edge kind."""
+
+    source: str
+    target: str
+    kind: str
+    count: int
+    #: The strongest link is equal table names alone: the tables may be in
+    #: separate databases.
+    same_name: bool = False
+
+
+class WorkspaceBriefingChange(BaseModel):
+    repo: str
+    id: str
+    #: As its forge names it (``#12``); null for a row stored before refs.
+    ref: str | None = None
+    title: str
+
+
+class WorkspaceBriefingWork(BaseModel):
+    """One piece of work, with its changes in two or more repositories."""
+
+    title: str
+    detail: str
+    changes: list[WorkspaceBriefingChange]
+
+
+class WorkspaceBriefingResponse(BaseModel):
+    """What the workspace's repositories are together, and the work that spanned
+    them in a window."""
+
+    window: WorkspaceBriefingWindow
+    repos: list[WorkspaceBriefingRepo]
+    links: list[WorkspaceBriefingLink]
+    #: Repositories whose index is missing or could not be read.
+    unread: list[str] = []
+    #: Written by the primary repository's model; null until written.
+    overview: str | None = None
+    #: Null until written; empty when no work spanned repositories.
+    changed: list[WorkspaceBriefingWork] | None = None
+    #: ``none``: the repositories have no links, so nothing is written.
+    #: ``off``: no model, offline or switched off. ``failed`` is tried again
+    #: after a wait. Kept text is served under every status.
+    prose_status: Literal["none", "off", "ready", "writing", "failed"]

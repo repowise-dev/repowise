@@ -32,11 +32,19 @@ describe("HostedNudge", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("keeps a neutral tip's link neutral, the accent only on the default tone", async () => {
-    render(<HostedNudge id="plugins" text="Connected from a card." href="https://repowise.dev/integrations" tone="neutral" />);
-    const link = await screen.findByRole("link", { name: "See how" });
-    expect(link.className).not.toContain("--color-accent-primary");
-    expect(link.className).toContain("--color-text-secondary");
+  it("draws the link in underlined ink on both tones", async () => {
+    render(
+      <>
+        <HostedNudge id="plugins" text="Connected from a card." href="https://repowise.dev/integrations" tone="neutral" />
+        <HostedNudge id="other" text="Another tip." href="https://repowise.dev/integrations" />
+      </>,
+    );
+    const links = await screen.findAllByRole("link", { name: "See how" });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.className).not.toContain("--color-accent-primary");
+      expect(link).toHaveClass("underline");
+    }
   });
 
   it("remembers a dismissal across mounts", async () => {

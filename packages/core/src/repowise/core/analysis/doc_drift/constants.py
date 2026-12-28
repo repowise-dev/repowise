@@ -178,7 +178,8 @@ SUGGESTION_BASIS_VALUES: frozenset[str] = frozenset(get_args(SuggestionBasis))
 #: mean shipping an untested extractor.
 MARKDOWN_SUFFIXES: frozenset[str] = REGISTRY.get("markdown").extensions
 
-#: Path segments holding code this repository did not write. Test and fixture
+#: Path segments holding code or prose this repository did not write, the reports
+#: Repowise leaves in its own directory included. Test and fixture
 #: trees are NOT listed here: they are recognised by
 #: :func:`repowise.core.test_paths.is_test_related_path`, the same helper that
 #: stamps ``FileInfo.is_test`` at ingestion, so this detector and the rest of
@@ -197,6 +198,7 @@ VENDORED_DIR_PARTS: frozenset[str] = frozenset(
         "venv",
         "dist",
         "build",
+        ".repowise",
     }
 )
 

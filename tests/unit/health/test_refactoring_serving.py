@@ -176,6 +176,9 @@ def test_summary_and_directive() -> None:
     assert payload["status"] == "available"
     assert payload["analyzed_commit"] == "c" * 40
     clear = directive_from_summary(_summary(None))
+    # Everything triaged since the index: nothing is open, in tests or not.
+    triaged = directive_from_summary(_summary(None), served_total=0)
+    assert (triaged["reason"], triaged["opportunities_total"]) == ("no_open_opportunities", 0)
     assert clear["status"] == "clear" and clear["opportunities_total"] == 3
     lead = {"opportunity_id": "refop1_a", "file_path": "a.py", "lead_biomarker": "god_class"}
     available = directive_from_summary(_summary({**lead, "addresses_primary_problem": True}))

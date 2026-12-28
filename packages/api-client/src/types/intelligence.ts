@@ -26,6 +26,8 @@ export interface CallerCalleeEntry {
   confidence: number;
   /** Which resolution strategy produced the edge. Absent on an older index. */
   resolution_origin?: string | null;
+  /** Matched by name alone. Absent from an older server. */
+  guess?: boolean;
 }
 
 export interface CallersCalleesResponse {

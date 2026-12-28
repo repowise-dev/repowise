@@ -51,8 +51,7 @@ def _leads_by_file(
         extra = {"withheld_deduction": withheld_points} if withheld_points else {}
         primary = primary_finding(fs)
         if primary is None:
-            if withheld_points:
-                leads[path] = {"total_deduction": total, **extra}
+            leads[path] = {"total_deduction": total, **extra}
             continue
         # No edit resolves a history marker, so ``actionable_*`` uses code shape
         # alone and ``watch_*`` carries history as context.

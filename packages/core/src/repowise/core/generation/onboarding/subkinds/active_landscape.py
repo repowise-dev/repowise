@@ -4,8 +4,9 @@ Where work is actually happening right now: the directories and files
 changing most in the last 90 days, which of them are hotspots, and dead code
 inside them, so a contributor knows which corners are moving before picking a
 task. Counted from git churn signals only, over the system's own code: tests,
-examples, documentation and configuration are left out, because a busy test
-suite or reference page says nothing about where the code is moving.
+examples, generated and vendored files, tooling, documentation and
+configuration are left out, because a busy test suite or reference page says
+nothing about where the code is moving.
 
 Gate: ≥ 50 commits in the last 90 days across the indexed corpus AND
 ≥ 10 distinct files touched. Without that floor the page reads like
@@ -24,8 +25,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from ....support_paths import file_population, is_support_path
-from ....test_paths import is_test_related_path
+from ....ingestion.git_indexer._constants import (
+    HOTSPOT_HIGH_COMMITS_90D,
+    HOTSPOT_MIN_COMMITS_90D,
+)
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals
 from ..slots import SLOT_ACTIVE_LANDSCAPE, SLOT_TITLES
@@ -63,9 +66,12 @@ class ActiveLandscapeContext:
     # Dead-code findings localized to currently-hot files. Often the most
     # actionable callout a reader can get on day one.
     dead_code_in_hot_files: list[dict] = field(default_factory=list)
-    stable_file_count: int = 0
+    #: Code files with no commit in the window.
+    unchanged_files: int = 0
     #: Date of the newest commit the counts include, ``""`` when unknown.
     as_of: str = ""
+    hotspot_min_commits: int = HOTSPOT_MIN_COMMITS_90D
+    hotspot_high_commits: int = HOTSPOT_HIGH_COMMITS_90D
 
 
 def _directory(path: str) -> str:
@@ -141,16 +147,14 @@ def _dead_code_in(hot_files: list[HotFile], signals: OnboardingSignals) -> list[
     return found[:_MAX_DEAD_CODE]
 
 
-def _is_code(path: str, tests: set[str]) -> bool:
-    """Whether *path* is the system's own code rather than tests, docs or examples."""
-    is_test = path in tests or is_test_related_path(path)
-    return file_population(path, is_test=is_test) == "production" and not is_support_path(path)
-
-
 def _build(signals: OnboardingSignals) -> ActiveLandscapeContext | None:
-    tests = {pf.file_info.path for pf in signals.parsed_files if pf.file_info.is_test}
+    indexed = {pf.file_info.path for pf in signals.parsed_files}
+    history = signals.git_meta_map or {}
+    # Indexed files only: git also has rows for the generated and excluded ones.
     git_meta_map = {
-        path: meta for path, meta in (signals.git_meta_map or {}).items() if _is_code(path, tests)
+        path: meta
+        for path, meta in history.items()
+        if path in indexed and not meta.get("history_only") and signals.ships(path)
     }
     hot_all = _hot_files(git_meta_map)
     total_commits_90d = sum(h.commit_count_90d for h in hot_all)
@@ -164,8 +168,9 @@ def _build(signals: OnboardingSignals) -> ActiveLandscapeContext | None:
         hot_files=hot_files,
         hot_dirs=_hot_dirs(hot_all),
         dead_code_in_hot_files=_dead_code_in(hot_files, signals),
-        stable_file_count=sum(1 for m in git_meta_map.values() if m.get("is_stable")),
-        as_of=_latest_commit_date(git_meta_map),
+        unchanged_files=len(git_meta_map) - len(hot_all),
+        # The window ends at the newest commit of any file, code or not.
+        as_of=_latest_commit_date(history),
     )
 
 
@@ -176,5 +181,6 @@ register(
         template="active_landscape.j2",
         build_context=_build,
         deterministic=True,
+        needs_git_history=True,
     )
 )

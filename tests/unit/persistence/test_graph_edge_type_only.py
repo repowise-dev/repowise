@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from repowise.core.analysis.health.refactoring.graph_signals import build_file_scc_index
+from repowise.core.ingestion.cycles import cycle_graph
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.persistence.crud import (
     batch_upsert_graph_edges,
@@ -51,7 +52,7 @@ async def test_graph_edge_type_only_round_trips_through_database(async_session) 
     rehydrated = GraphBuilder.from_persisted(loaded_nodes, loaded_edges)
     assert rehydrated.graph()["a.ts"]["b.ts"]["type_only"] is True
     assert rehydrated.graph()["b.ts"]["a.ts"]["type_only"] is True
-    assert rehydrated.cycle_subgraph().number_of_edges() == 0
+    assert cycle_graph(rehydrated.graph()).number_of_edges() == 0
     assert build_file_scc_index(rehydrated.graph()) == {}
 
 

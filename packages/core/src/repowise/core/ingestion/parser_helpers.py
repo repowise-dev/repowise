@@ -404,55 +404,6 @@ def python_import_scope(stmt_node: Node) -> tuple[tuple[int, int], ...] | None:
     return None
 
 
-def python_bound_module_name(module_node: Node, src: str) -> str:
-    """The name ``import a.b`` binds (``a``), or its alias (``import a.b as c``)."""
-    parent = module_node.parent
-    if parent is not None and parent.type == "aliased_import":
-        alias = parent.child_by_field_name("alias")
-        if alias is not None:
-            return node_text(alias, src)
-    # ``dotted_name`` holds one identifier per segment; the first is bound.
-    first = module_node.named_children[0] if module_node.named_children else module_node
-    return node_text(first, src)
-
-
-_PY_IMPORT_STATEMENTS = frozenset(
-    {"import_statement", "import_from_statement", "future_import_statement"}
-)
-
-
-def python_load_time_names(root: Node, src: str) -> frozenset[str]:
-    """Every identifier a Python module mentions while it loads.
-
-    Module and class bodies, decorators, default values, annotations and base
-    classes run at import; function and lambda bodies do not, so they are
-    skipped, as are import statements, the ``.attr`` half of an attribute and
-    a keyword argument's name. Ceiling: any load-time mention counts, an
-    assignment or an ``if __name__ == "__main__":`` body included, so an
-    import stays in the ordinary cycle tier when in doubt.
-    """
-    names: set[str] = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        kind = node.type
-        if kind == "identifier":
-            names.add(node_text(node, src))
-        elif kind == "attribute":
-            stack.extend(c for c in (node.child_by_field_name("object"),) if c is not None)
-        elif kind == "keyword_argument":
-            stack.extend(c for c in (node.child_by_field_name("value"),) if c is not None)
-        elif kind not in _PY_IMPORT_STATEMENTS:
-            body = (
-                node.child_by_field_name("body")
-                if kind in ("function_definition", "lambda")
-                else None
-            )
-            inner = node.named_children
-            stack += inner if body is None else [c for c in inner if c != body]
-    return frozenset(names)
-
-
 # Handlers that let a module survive its import failing. A broader handler
 # (``Exception``, ``BaseException``, bare ``except:``) usually guards the code
 # after the import too, so it is not read as an import guard.
@@ -822,10 +773,6 @@ def _kotlin_receiver_fields(def_node: Node, params: list[Node], language: str, n
 
 # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
 _LIST_SIGNS = frozenset({"(", ")", ",", "[", "]", "{", "}"})
-# The argument lists a Kotlin trailing lambda can stand behind.
-_LAMBDA_FOLLOWS = frozenset({"value_arguments", "parenthesized_expression"})
-
-
 def _count_arguments(arg_node: Node) -> int:
     """Count the number of arguments in an argument/argument_list node.
 
@@ -834,48 +781,11 @@ def _count_arguments(arg_node: Node) -> int:
     ways (``comment``, ``line_comment``, ``block_comment``), hence the
     substring test rather than a fixed set.
     """
-    if arg_node.type in ("annotated_lambda", "generator_expression"):
-        # Kotlin ``foo { .. }``, Python ``foo(x for x in xs)``: the only argument.
+    if arg_node.type == "generator_expression":
+        # Python ``foo(x for x in xs)``: the only argument.
         return 1
     types = [child.type for child in arg_node.children]
-    listed = sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
-    if arg_node.type not in _LAMBDA_FOLLOWS:
-        return listed
-    return listed + _kotlin_trailing_lambda(arg_node)
-
-
-def _kotlin_trailing_lambda(arg_node: Node) -> int:
-    """1 when a Kotlin call passes a trailing lambda, ``f(a) { .. }``, else 0.
-
-    The grammar hangs the lambda off an outer ``call_expression`` wrapping the
-    call, outside the argument list.
-    """
-    call = arg_node.parent
-    outer = call.parent if call is not None else None
-    if outer is None or outer.type != "call_expression" or outer.child(0) != call:
-        return 0
-    return int(any(child.type == "annotated_lambda" for child in outer.children))
-
-
-# Java literal nodes and the type each one has, for the overload tie-break.
-_JAVA_LITERAL_TYPES = {
-    "true": "boolean",
-    "false": "boolean",
-    "character_literal": "char",
-    "string_literal": "String",
-    "null_literal": "null",
-}
-_JAVA_INTEGER_LITERALS = frozenset(
-    {
-        "decimal_integer_literal",
-        "hex_integer_literal",
-        "octal_integer_literal",
-        "binary_integer_literal",
-    }
-)
-_JAVA_FLOATING_LITERALS = frozenset(
-    {"decimal_floating_point_literal", "hex_floating_point_literal"}
-)
+    return sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
 
 
 # Apex literal nodes and the type each one has; ``null`` matches no exact type.
@@ -887,86 +797,17 @@ _APEX_LITERAL_TYPES = {
 
 
 def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
-    """A call's argument expressions, for a language whose overloads read them (Java, Apex, Kotlin, C++).
+    """A call's argument expressions, for a language whose overloads read them (Apex, C++).
 
     Read from the argument list already in hand, the way ``_count_arguments``
     counts it.
     """
-    if language == "kotlin":
-        return _kotlin_positional_arguments(arg_nodes)
-    if language not in ("java", "apex", "cpp") or not arg_nodes:
+    if language not in ("apex", "cpp") or not arg_nodes:
         return []
     skip_types = frozenset({"(", ")", ",", "{", "}"})
     return [
         c for c in arg_nodes[0].children if c.type not in skip_types and "comment" not in c.type
     ]
-
-
-def _kotlin_positional_arguments(arg_nodes: list[Node]) -> list[Node]:
-    """Each Kotlin argument's expression, in order, or none at all.
-
-    A named or spread argument, or a trailing lambda, takes a parameter its
-    position does not say, so such a call is not read.
-    """
-    arguments = arg_nodes[0] if arg_nodes else None
-    if (
-        arguments is None
-        or arguments.type != "value_arguments"
-        or _kotlin_trailing_lambda(arguments)
-    ):
-        return []
-    found = []
-    for argument in arguments.named_children:
-        if argument.type != "value_argument":
-            continue
-        parts = argument.named_children
-        if len(parts) != 1 or parts[0].type == "spread_expression":
-            return []
-        found.append(parts[0])
-    return found
-
-
-# Kotlin literals whose type no expected type changes; an unsuffixed integer
-# is an ``Int`` only where an ``Int`` overload exists, which is the one asked.
-_KOTLIN_LITERAL_TYPES = {"string_literal": "String", "character_literal": "Char"}
-_KOTLIN_BOOLEANS = frozenset({"true", "false"})
-# Kotlin's grammar reads these keywords as identifiers; they name no variable.
-_NOT_NAMES = frozenset({b"true", b"false", b"null", b"this"})
-
-
-def _kotlin_literal_type(node: Node, src: str) -> str | None:
-    text = node_text(node, src)
-    if node.type == "identifier":
-        return "Boolean" if text in _KOTLIN_BOOLEANS else None
-    if node.type != "number_literal":
-        return _KOTLIN_LITERAL_TYPES.get(node.type)
-    return _kotlin_number_type(text.lower().replace("_", ""))
-
-
-def _kotlin_number_type(lowered: str) -> str | None:
-    """``Long``, ``Int``, ``Float`` or ``Double`` for a lowercased number.
-
-    None when unsigned, and for an unsuffixed integer past ``Int``'s range,
-    which Kotlin types as a ``Long`` only where no ``Int`` is expected.
-    """
-    if lowered.endswith(("u", "ul")):
-        return None
-    if lowered.endswith("l"):
-        return "Long"
-    base = {"0x": 16, "0b": 2}.get(lowered[:2], 10)
-    if base == 10 and (fraction := _kotlin_fraction_type(lowered)) is not None:
-        return fraction
-    try:
-        value = int(lowered[2:] if base != 10 else lowered, base)
-    except ValueError:
-        return None
-    return "Int" if value < 2**31 else None
-
-
-def _kotlin_fraction_type(lowered: str) -> str | None:
-    if lowered.endswith("f"):
-        return "Float"
-    return "Double" if "." in lowered or "e" in lowered else None
 
 
 # C++ literal nodes, none of them a ``va_list``.
@@ -1096,7 +937,7 @@ def _cpp_number_type(lowered: str) -> str | None:
 
 
 def _argument_literal_types(
-    arguments: list[Node], src: str, language: str = "java"
+    arguments: list[Node], src: str, language: str
 ) -> tuple[str | None, ...] | None:
     """The type of each literal argument, None where an argument is no literal.
 
@@ -1106,163 +947,17 @@ def _argument_literal_types(
     if language == "cpp":
         marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
         return marks if any(marks) else None
-    literal_type = {
-        "apex": _apex_literal_type,
-        "kotlin": _kotlin_literal_type,
-    }.get(language, _java_literal_type)
-    types = tuple(literal_type(argument, src) for argument in arguments)
+    types = tuple(_apex_literal_type(argument, src) for argument in arguments)
     return types if any(types) else None
 
 
-def _argument_name(node: Node, src: str, language: str | None = None) -> str | None:
-    if node.type == "identifier" and node.text not in _NOT_NAMES:
-        return node_text(node, src)
-    if language == "java":
-        return _java_argument_name(node, src)
-    return None
-
-
-def _java_argument_name(node: Node, src: str) -> str | None:
-    if node.type == "field_access":
-        owner = node.child_by_field_name("object")
-        field = node.child_by_field_name("field")
-        if owner is not None and node_text(owner, src) == "this" and field is not None:
-            return f"this.{node_text(field, src)}"
-    elif node.type == "method_invocation":
-        return _java_call_argument(node, src)
-    return None
-
-
-def _java_call_argument(node: Node, src: str) -> str | None:
-    target = node.child_by_field_name("name")
-    if target is None:
-        return None
-    owner = node.child_by_field_name("object")
-    args = node.child_by_field_name("arguments")
-    receiver = node_text(owner, src) if owner is not None else ""
-    count = _count_arguments(args) if args is not None else 0
-    return f"call:{receiver}:{node_text(target, src)}:{count}"
-
-
-def _argument_names(
-    arguments: list[Node], src: str, language: str | None = None
-) -> tuple[str | None, ...] | None:
-    """Each argument that is a bare name (a local, parameter or field) or ``this.field``, else None.
+def _argument_names(arguments: list[Node], src: str) -> tuple[str | None, ...] | None:
+    """Each argument that is a bare name (a local, parameter or field), else None.
 
     None overall when no argument is one. The resolver reads their declared types.
     """
-    names = tuple(_argument_name(a, src, language) for a in arguments)
+    names = tuple(node_text(a, src) if a.type == "identifier" else None for a in arguments)
     return names if any(names) else None
-
-
-# A unary operator on a literal, by operand type: ``-'a'`` promotes to int.
-_JAVA_SIGN_TYPES = {
-    "char": "int",
-    "int": "int",
-    "long": "long",
-    "float": "float",
-    "double": "double",
-}
-_JAVA_UNARY_TYPES: dict[str, dict[str, str]] = {
-    "-": _JAVA_SIGN_TYPES,
-    "+": _JAVA_SIGN_TYPES,
-    "~": {"char": "int", "int": "int", "long": "long"},
-    "!": {"boolean": "boolean"},
-}
-
-
-def _java_literal_type(node: Node, src: str) -> str | None:
-    if node.type == "unary_expression":
-        operator = node.child_by_field_name("operator")
-        operand = node.child_by_field_name("operand")
-        if operator is None or operand is None:
-            return None
-        literal = _java_literal_type(operand, src)
-        return _JAVA_UNARY_TYPES.get(node_text(operator, src), {}).get(literal or "")
-    if node.type in _JAVA_INTEGER_LITERALS:
-        return "long" if node_text(node, src).endswith(("l", "L")) else "int"
-    if node.type in _JAVA_FLOATING_LITERALS:
-        return "float" if node_text(node, src).endswith(("f", "F")) else "double"
-    return _java_expression_type(node, src)
-
-
-def _java_expression_type(node: Node, src: str) -> str | None:
-    """A class literal, a String concatenation or a lambda's shape; else a plain literal."""
-    if node.type == "class_literal":
-        return "Class"
-    if node.type == "binary_expression":
-        return _java_concatenation_type(node, src)
-    if node.type == "lambda_expression":
-        return _java_lambda_shape(node)
-    return _JAVA_LITERAL_TYPES.get(node.type)
-
-
-def _java_concatenation_type(node: Node, src: str) -> str | None:
-    """``"id " + id`` is a String: a ``+`` with a String literal operand."""
-    operator = node.child_by_field_name("operator")
-    if operator is None or node_text(operator, src) != "+":
-        return None
-    operands = (node.child_by_field_name("left"), node.child_by_field_name("right"))
-    if any(o is not None and _java_literal_type(o, src) == "String" for o in operands):
-        return "String"
-    return None
-
-
-# Expression bodies that suit a void and a value-returning interface alike.
-_JAVA_EITHER_BODIES = frozenset(
-    {"assignment_expression", "update_expression", "object_creation_expression"}
-)
-
-
-def _java_lambda_shape(node: Node) -> str | None:
-    """A lambda as ``->N:value``, ``->N:void`` or ``->N:either``, N its parameter count.
-
-    Read by overload choice against functional interfaces (``Runnable`` vs
-    ``Supplier``). A body that is a bare method call may or may not yield a
-    value, and a block ending in a throw fits both, so neither is judged.
-    """
-    body = node.child_by_field_name("body")
-    if body is None or body.type == "method_invocation":
-        return None
-    count = _lambda_parameter_count(node)
-    if body.type in _JAVA_EITHER_BODIES:
-        return f"->{count}:either"
-    if body.type != "block":
-        return f"->{count}:value"
-    returns = _block_returns(body)
-    if not returns and _ends_in_throw(body):
-        return None
-    return f"->{count}:{'value' if any(returns) else 'void'}"
-
-
-def _lambda_parameter_count(node: Node) -> int:
-    params = node.child_by_field_name("parameters")
-    if params is None:
-        return 0
-    if params.type == "identifier":
-        return 1
-    return sum(1 for c in params.named_children if "comment" not in c.type)
-
-
-def _ends_in_throw(block: Node) -> bool:
-    statements = [c for c in block.named_children if "comment" not in c.type]
-    return bool(statements) and statements[-1].type == "throw_statement"
-
-
-def _block_returns(block: Node) -> list[bool]:
-    """Whether each ``return`` in a lambda's own block carries a value.
-
-    A nested lambda's or class body's returns belong to it, not this lambda.
-    """
-    found: list[bool] = []
-    stack = list(block.named_children)
-    while stack:
-        node = stack.pop()
-        if node.type == "return_statement":
-            found.append(node.named_child_count > 0)
-        elif node.type not in ("lambda_expression", "class_body"):
-            stack.extend(node.named_children)
-    return found
 
 
 def _apex_literal_type(node: Node, src: str) -> str | None:

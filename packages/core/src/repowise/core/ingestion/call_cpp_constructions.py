@@ -12,7 +12,8 @@ an alias) draws no edge. Two rules settle a call:
   the way any overload set is (an exact arity first, then defaults). A tie the
   overload phases cannot break, or no constructor that fits, draws no edge:
   neither the class node nor a constructor of another arity is what the call
-  ran. A class that declares no constructor at all (value-initialisation,
+  ran. ``T<int>(x)`` names the class template: which constructors it has is its
+  specialization's. A class that declares no constructor at all (value-initialisation,
   an aggregate) is named by the class node.
 - ``Alias(x)`` through a ``using``/``typedef`` of a non-class type
   (``using size_type = uint32_t``), of a library type (``std::pair<..>``) or of
@@ -106,6 +107,14 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
+        if call.argument_types == ():
+            # ``T<int>(x)``: a specialization may hold other constructors than those read here.
+            class_id = (
+                callee.id
+                if callee.kind in _CONSTRUCTIBLE_KINDS
+                else self._cpp_constructed_class(callee)
+            )
+            return replace(resolved, callee_id=class_id) if class_id else None
         copied = self._cpp_implicitly_copied(resolved, callee, members, call)
         if copied is not None:
             return replace(resolved, callee_id=copied)

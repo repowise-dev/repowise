@@ -148,9 +148,7 @@ def _alias_prefix(alias: str, depth: int) -> tuple[str, str] | None:
     return key, alias[tokens[0].start() : tokens[depth - 1].end()]
 
 
-def _families_at(
-    pool: list[SystemNode], depth: int
-) -> dict[str, tuple[str, list[SystemNode]]]:
+def _families_at(pool: list[SystemNode], depth: int) -> dict[str, tuple[str, list[SystemNode]]]:
     """Split *pool* by the first *depth* alias tokens: ``{key: (label, members)}``."""
     families: dict[str, tuple[str, list[SystemNode]]] = {}
     for node in pool:
@@ -210,7 +208,8 @@ def _communities(pair_weight: dict[tuple[str, str], int]) -> list[set[str]]:
 def _by_linkage(nodes: list[SystemNode], edges: list[SystemEdge]) -> list[_Found]:
     """Linked communities of 2+ services.
 
-    Each is labelled by its most-called member, and its id names its smallest
+    Each is labelled by its most-called member, under its repo (module names
+    such as ``api`` repeat across an estate), and its id names its smallest
     member id: the label may move as callers change, the id only when the
     smallest member leaves the community.
     """
@@ -229,8 +228,14 @@ def _by_linkage(nodes: list[SystemNode], edges: list[SystemEdge]) -> list[_Found
     for community in communities:
         members = [by_id[nid] for nid in sorted(community)]
         anchor = min(members, key=lambda m: (-fan_in.get(m.id, 0), m.name, m.id))
-        found.append((f"linked:{members[0].id}", anchor.name, members))
+        found.append((f"linked:{members[0].id}", _anchor_label(anchor), members))
     return found
+
+
+def _anchor_label(node: SystemNode) -> str:
+    if node.service_path is None:
+        return node.repo
+    return f"{node.repo} / {node.name}"
 
 
 def _fan_in(edges: list[SystemEdge]) -> dict[str, int]:

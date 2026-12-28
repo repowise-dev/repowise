@@ -51,6 +51,18 @@ describe("RefactoringLede", () => {
     expect(onSeeStructural).toHaveBeenCalledOnce();
   });
 
+  it("names the steps left to a person only when there are some", () => {
+    const { container, rerender } = render(<RefactoringLede summary={summary} />);
+    expect(container.textContent).toContain("as written; the other 448 want a person's judgment first.");
+    rerender(
+      <RefactoringLede
+        summary={{ ...summary, steps_total: 6, mechanical_steps_total: 6, judgment_steps_total: 0 }}
+      />,
+    );
+    expect(container.textContent).toContain("6 of 6 steps are mechanical, ready to hand to an agent as written.");
+    expect(container.textContent).not.toContain("the other");
+  });
+
   it("marks Quick wins pressed while the list is narrowed to small effort", () => {
     render(
       <RefactoringLede
@@ -75,6 +87,16 @@ describe("RefactoringLede", () => {
     );
     expect(screen.getByText("All of it is local.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /structural/ })).toBeNull();
+  });
+
+  it("names the default list's count as the list does, not as the Fix first queue", () => {
+    // Eligible and not due: the list shows 1, the Fix first queue shows none.
+    const counts = {
+      inventory: 669, in_scope: 669, eligible: 1, due: 0, shown: 1, excluded: {}, gated: 0,
+    };
+    render(<RefactoringLede summary={summary} counts={counts} />);
+    expect(screen.getByText("one per file, across 669 files; 1 worth doing")).toBeTruthy();
+    expect(screen.queryByText(/Fix first/)).toBeNull();
   });
 
   it("drops the chips without facets", () => {

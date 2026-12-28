@@ -24,7 +24,8 @@ the other facts resolving another file reads from its source
 
 Beside the files it keeps what the typed calls of each file rest on
 (:mod:`repowise.core.ingestion.type_engine.stored_reads`), which is only true
-of the import targets of the same build.
+of the import targets of the same build, and which files outside the parses the
+build opened (:mod:`repowise.core.ingestion.build_reads`).
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from repowise.core.ingestion.type_engine.stored_reads import Rows, pack_rows, un
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 7
+_VERSION = 8
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -115,6 +116,8 @@ class SavedBuild(NamedTuple):
     config_inputs: dict[str, Any] | None = None
     #: Per file of an engine's language, what its typed calls rest on, packed.
     engine_reads: bytes | None = None
+    #: The repository files it opened or tried to.
+    build_reads: frozenset[str] = frozenset()
 
 
 def _snapshot(
@@ -148,6 +151,7 @@ def save_resolutions(
     source_map: dict[str, bytes] | None = None,
     config_inputs: dict[str, Any] | None = None,
     engine_reads: Rows | None = None,
+    build_reads: Collection[str] = (),
 ) -> None:
     """Write the resolved imports and class field types of every built file. Best effort.
 
@@ -157,6 +161,9 @@ def save_resolutions(
 
     *engine_reads* are the rows of the files this build resolved; an unchanged
     file it did not resolve keeps the row it had.
+
+    *build_reads* are added to the ones already saved: a patch opens only what
+    its files need, and a reader that caches by path skips a file it knows.
 
     *import_targets* is the build's ``{path: targets of each import}``; a
     file missing from it is left out, so the next patch falls back for it.
@@ -189,6 +196,7 @@ def save_resolutions(
             "files": files,
             "config_inputs": config_inputs,
             "engine_reads": pack_rows(_merged_rows(engine_reads or {}, last, files)),
+            "build_reads": last.build_reads.union(build_reads),
         }
         dump_sealed_pickle(Path(index_dir) / _FILENAME, payload, domain=_FILENAME)
     except Exception as exc:
@@ -238,7 +246,10 @@ def load_cache(index_dir: Path) -> SavedBuild:
     if payload is None:
         return SavedBuild()
     return SavedBuild(
-        payload.get("files"), payload.get("config_inputs"), payload.get("engine_reads")
+        payload.get("files"),
+        payload.get("config_inputs"),
+        payload.get("engine_reads"),
+        payload["build_reads"],
     )
 
 

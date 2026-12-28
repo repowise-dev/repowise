@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ...ingestion.barrels import BARREL_FILENAMES
@@ -100,7 +100,7 @@ def clean_summary(text: str, limit: int = _SUMMARY_CHARS) -> str:
 #: The shapes a structure-only module page summary takes: a path followed by
 #: what it defines or imports, or a coverage count. Not a description.
 _CODE_BUILT = re.compile(
-    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis imported by\b|\bCovers the \d+|"
+    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis imported by\b|\bis used by \d+ files? outside it\b|\bCovers the \d+|"
     r"belongs to the \w+ layer|\*\*Language:\*\*"
 )
 #: Files that stand for their package: the barrels, plus Go's package comment
@@ -233,13 +233,15 @@ def run_journeys(run: Any) -> list[Journey]:
     prior = getattr(run.gen, "_prior_pages", {}) or {}
     written = getattr(run, "flow_page_contents", {}) or {}
     out: list[Journey] = []
-    for plan in run.flow_plans():
+    for plan in run.titled_flow_plans():
         stored = prior.get(plan.page_id)
         if stored is not None and stored.provider_name == "template":
             stored = None  # a keyless stub lists steps; it tells no journey
         content = written.get(plan.page_id) or getattr(stored, "content", "")
         if content:
-            out.append(journey(plan.title, content))
+            # The page's title, not its own first heading: a reused page keeps the
+            # heading of an older title, and a name nothing has links nowhere.
+            out.append(replace(journey(plan.title, content), title=plan.title))
     return out[:_MAX_JOURNEYS]
 
 

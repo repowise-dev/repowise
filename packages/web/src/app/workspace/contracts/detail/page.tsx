@@ -21,7 +21,7 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
   if (!repo || !file || !id) return { title: "Contract" };
   try {
     const detail = await getWorkspaceContractDetail({ repo, file, id });
-    return { title: `${contractHeading(detail.contract)} | Contract` };
+    return { title: `${contractHeading(detail.contract)} · Contract` };
   } catch {
     return { title: "Contract" };
   }

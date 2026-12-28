@@ -262,7 +262,7 @@ describe("DocsTree", () => {
       cycle,
     ]);
     fireEvent.click(screen.getByText("Reference"));
-    const folders = ["API", "Files", "Infrastructure", "Static import cycles"].map((name) =>
+    const folders = ["API", "Files", "Infrastructure"].map((name) =>
       rowLabels().findIndex((l) => l.startsWith(name)),
     );
     expect(folders.every((i) => i >= 0)).toBe(true);
@@ -272,11 +272,37 @@ describe("DocsTree", () => {
     expect(screen.getByText("routers/pages")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Infrastructure"));
     expect(screen.getByText("docker/Dockerfile")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Static import cycles"));
-    expect(screen.getByText("Pipeline Persist")).toBeInTheDocument();
+    // An older wiki still stores a page per import loop; it has no row.
+    expect(screen.queryByText(/Pipeline Persist/)).toBeNull();
   });
 
-  it("puts walkthroughs after the sections, numbered as one more section", () => {
+  it("lists walkthroughs open under How It Works", () => {
+    const how = makePage({
+      id: "onboarding:onboarding/how_it_works",
+      page_type: "onboarding",
+      title: "How It Works",
+      target_path: "onboarding/how_it_works",
+      parent_page_id: ROOT.id,
+      display_order: 1,
+      section_number: "2",
+    });
+    const flow = makePage({
+      id: "flow_page:cli/main.py::init",
+      page_type: "flow_page",
+      title: "How app init works",
+      target_path: "cli/main.py::init",
+      parent_page_id: how.id,
+      display_order: 1,
+      section_number: "2.1",
+    });
+    renderTree([flow, how, ...OUTLINE]);
+    expect(rowLabels()[indexOfRow("How It Works") + 1]).toBe("2.1How app init works");
+    expect(screen.queryByText("Walkthroughs (1)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("How It Works"));
+    expect(screen.getByText("How app init works")).toBeInTheDocument();
+  });
+
+  it("puts walkthroughs after the sections when no How It Works holds them", () => {
     const flow = makePage({
       id: "flow_page:cli/main.py::main",
       page_type: "flow_page",

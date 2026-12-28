@@ -51,6 +51,45 @@ class TestDirectCalls:
             ("axios", "GET", "/api/ping", ""),
         }
 
+    def test_a_comment_in_the_options_keeps_the_verb(self, tmp_path: Path) -> None:
+        # An apostrophe in a comment opened a string the argument scan never closed,
+        # and a comment in front of ``method`` hid the verb behind it.
+        text = (
+            "import axios from 'axios';\n"
+            "export function del(id) {\n"
+            "  return axios('/orders', { // don't cache\n"
+            "    method: 'DELETE',\n"
+            "  });\n"
+            "}\n"
+            "export function del2(id) {\n"
+            "  return axios('/orders2', { // no cache\n"
+            "    method: 'DELETE',\n"
+            "  });\n"
+            "}\n"
+        )
+        assert _calls(_write(tmp_path, {"a.ts": text})) == {
+            ("axios", "DELETE", "/orders", ""),
+            ("axios", "DELETE", "/orders2", ""),
+        }
+
+    def test_a_comment_in_the_factory_options_keeps_the_base(self, tmp_path: Path) -> None:
+        # The same comment blind spot sat on the factory's own arguments, which
+        # took the instance's base URL with it.
+        text = (
+            "import axios from 'axios';\n"
+            "const client = axios.create({ // base path\n"
+            "  baseURL: '/v2'\n"
+            "});\n"
+            "client('/orders', { // don't cache\n"
+            "  method: 'DELETE',\n"
+            "});\n"
+            "client.get('/reports');\n"
+        )
+        assert _calls(_write(tmp_path, {"a.ts": text})) == {
+            ("axios", "DELETE", "/v2/orders", ""),
+            ("axios", "GET", "/v2/reports", ""),
+        }
+
     def test_ky_and_got_need_their_import(self, tmp_path: Path) -> None:
         text = (
             "import ky from 'ky';\nimport got from 'got';\n"
@@ -122,6 +161,64 @@ class TestInstances:
         assert _calls(repo) == {
             ("axios", "GET", "/api/keys", "VITE_BACKEND_HOST"),
             ("axios", "POST", "/api/conversations/{param}/start", "VITE_BACKEND_HOST"),
+        }
+
+    _CLIENT = (
+        "import axios from 'axios';\nimport { ENDPOINT as host } from './config';\n"
+        "const apiBase = host ? `${host}/shop/api` : '/shop/api';\n"
+        "const client = axios.create({ baseURL: apiBase });\nexport default client;\n"
+    )
+
+    def test_a_base_that_is_a_condition_on_an_imported_setting(self, tmp_path: Path) -> None:
+        files = {
+            "package.json": "{}",
+            "src/config/env.ts": "const ENDPOINT = process.env.API ?? '';\nexport { ENDPOINT };\n",
+            "src/config/index.ts": "export { ENDPOINT } from './env';\n",
+            "src/lib/client.ts": self._CLIENT.replace("'./", "'@/") + "client.get('/health');\n",
+            "src/orders.ts": "import client from '@/lib/client';\nclient.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/health", "API"),
+            ("axios", "GET", "/shop/api/orders", "API"),
+        }
+
+    def test_two_apps_with_one_client_module_each_read_their_own_setting(
+        self, tmp_path: Path
+    ) -> None:
+        files = {}
+        for app in "ab":
+            host = f"const host = process.env.{app.upper()}_URL;\n"
+            imported = "import { ENDPOINT as host } from './config';\n"
+            files[f"{app}/lib/client.ts"] = self._CLIENT.replace(imported, host)
+            files[f"{app}/orders.ts"] = "import c from './lib/client';\nc.get('/orders');\n"
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/orders", "A_URL"),
+            ("axios", "GET", "/shop/api/orders", "B_URL"),
+        }
+
+    def test_a_base_on_an_imported_setting_in_the_file_of_the_call(self, tmp_path: Path) -> None:
+        text = (
+            "import axios from 'axios';\nimport { ENDPOINT } from './config';\n"
+            "const shop = axios.create({ baseURL: `${ENDPOINT}/shop` });\nshop.get('/orders');\n"
+            "const carts = axios.create({ baseURL: ENDPOINT });\ncarts.get('/carts');\n"
+            "axios.get('/items', { baseURL: ENDPOINT ? `${ENDPOINT}/shop` : '/shop' });\n"
+        )
+        files = {"config.ts": "export const ENDPOINT = process.env.API_ENDPOINT;\n", "a.ts": text}
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/orders", "API_ENDPOINT"),
+            ("axios", "GET", "/carts", "API_ENDPOINT"),
+            ("axios", "GET", "/shop/items", "API_ENDPOINT"),
+        }
+
+    def test_a_condition_on_an_imported_url_keeps_its_name(self, tmp_path: Path) -> None:
+        files = {
+            "config.ts": "export const ENDPOINT = 'https://h.example.com';\n",
+            "client.ts": self._CLIENT + "client.get('/own');\n",
+            "orders.ts": "import c from './client';\nc.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/orders", "apiBase"),
+            ("axios", "GET", "/own", "apiBase"),
         }
 
     def test_got_extend_ofetch_create_and_class_fields(self, tmp_path: Path) -> None:
@@ -376,6 +473,7 @@ class TestRequestSuperagentNeedleAndHttp:
             ({"cfg/index.js": _ENV, "prod.js": _LOCAL}, "api", "BILLING"),
             # Each form below may give the member another value: the token stays its name.
             ({"cfg.js": _OF(_E + " || '/x'")}, "api", "api"),
+            ({"cfg.js": _OF("api: process.env.NODE_ENV")}, "api", "api"),
             ({"cfg.js": _ENV + "process.env.BILLING = '/x';"}, "api", "api"),
             ({"cfg.js": _ENV + "process['env'].BILLING = '/x';"}, "api", "api"),
             ({"cfg.js": _ENV + "const s = module.exports;\ns.api = '/x';"}, "api", "api"),
@@ -410,6 +508,12 @@ class TestRequestSuperagentNeedleAndHttp:
         )
         repo = _write(tmp_path, {**files, "billing.js": billing})
         assert _calls(repo) == {("axios", "POST", "/charges", token)}
+
+    def test_a_required_member_written_as_a_condition_on_a_setting(self, tmp_path: Path) -> None:
+        config = "module.exports = { base: process.env.H ? `${process.env.H}/api` : '/api' };\n"
+        text = "const cfg = require('./config');\nconst axios = require('axios');\n"
+        files = {"config.js": config, "a.js": text + "axios.get(`${cfg.base}/users`);\n"}
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/users", "H")}
 
     def test_superagent_and_needle(self, tmp_path: Path) -> None:
         text = (

@@ -3,6 +3,7 @@ and says which definitions each one runs."""
 
 from __future__ import annotations
 
+import gc
 import random
 import re
 from datetime import datetime
@@ -10,11 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion import FileTraverser
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
+from repowise.core.ingestion.type_engine.index import MemberInfo
+from repowise.core.ingestion.type_engine.languages.python.operations import Operations
 
 _MARK = re.compile("«(\\w+)»")
 
@@ -303,7 +307,7 @@ def go(both: Both, late: Late, early: Early):
 """)
     assert found == {
         "above": "Left.a", "skipped": "Right.b", "diamond": "Right.b",
-        "behind_unread": "?receiver", "before_unread": "Base.a", "unread": "outside",
+        "behind_unread": "Base.a", "before_unread": "Base.a", "unread": "outside",
     }
 
 
@@ -501,6 +505,8 @@ def test_a_miss_is_recorded_so_that_adding_the_name_reaches_the_file(tmp_path: P
     assert engine.reads.reach([("member", base, "missing")]) == {"use.py"}
     assert "use.py" in engine.reads.reach([("export", "pkg/models.py", "User")])
     assert "other.py" not in engine.reads.reach([("export", "pkg/models.py", "User")])
+    assert ("member", base, "missing") in engine.take_reads("use.py")
+    assert "use.py" not in engine.reads.reads  # given once, the row is kept elsewhere
 
 
 def test_an_expression_nested_too_deep_costs_its_own_calls_alone(one) -> None:
@@ -936,8 +942,7 @@ class Open(models.Model):
         ("d.owner.group.«2»label()", "?receiver"),
         ("d.owner.group.«2»rename()", "outside"),
         ("d.«2»save()", "Doc.save"),
-        # A class behind the outside one has the name too: either may answer.
-        ("d.«2»label()", "?receiver"),
+        ("d.«2»label()", "Base.label"),
         ("o.«2»delete()", "?receiver"),
         ("Doc.objects.first().«2»save()", "?receiver"),
     ],
@@ -1046,6 +1051,109 @@ def test_an_object_another_package_keeps_is_not_known(tmp_path: Path) -> None:
         "    current.«own»needed()\n",
     }
     assert _ask(tmp_path, files) == {"kept": "?receiver", "own": "outside"}
+
+
+_BEHIND = """from django.forms import ModelForm
+from django.test import TestCase
+from django.views import View
+from django.views.generic import RedirectView
+from rest_framework.views import APIView
+from rest_framework.viewsets import ModelViewSet
+from shelf import Shelf, make_base
+
+class Mixin:
+    fixed = 1
+    def make(self): ...
+    def both(self): ...
+    def setUp(self): ...
+    def dispatch(self): ...
+    def assertTrue(self): ...
+    def get(self): ...
+    def perform_create(self): ...
+    def save(self): ...
+    def get_permissions(self): ...
+    def __len__(self): ...
+    @classmethod
+    def build(cls): ...
+    @property
+    def size(self): ...
+class Second:
+    def both(self): ...
+class Unread(Shelf):
+    def own(self): ...
+    def both(self): ...
+
+"""
+
+
+@pytest.mark.parametrize(
+    ("bases", "call", "runs"),
+    [
+        pytest.param("TestCase, Mixin", "self.«1»make()", "Mixin.make", id="library base first"),
+        pytest.param("Mixin, TestCase", "self.«1»setUp()", "Mixin.setUp", id="mixin first"),
+        pytest.param("Shelf, Mixin", "self.«1»make()", "Mixin.make", id="library class of no known kind"),
+        pytest.param("Shelf, Mixin", "self.«1»setUp()", "Mixin.setUp", id="the name is another library's"),
+        pytest.param("TestCase, Mixin", "type(self).«1»build()", "Mixin.build", id="on the class"),
+        pytest.param("TestCase, Mixin, Second", "self.«1»both()", "?receiver", id="two mixins have it"),
+        pytest.param("TestCase, Mixin", "self.«1»setUp()", "?receiver", id="known to be a TestCase's"),
+        pytest.param("TestCase, Mixin", "self.«1»assertTrue()", "?receiver", id="an assertion of a TestCase"),
+        pytest.param("View, Mixin", "self.«1»dispatch()", "?receiver", id="known to be a View's"),
+        pytest.param("RedirectView, Mixin", "self.«1»get()", "?receiver", id="known to be a RedirectView's"),
+        pytest.param("ModelViewSet, Mixin", "self.«1»perform_create()", "?receiver", id="a view set's"),
+        pytest.param("ModelForm, Mixin", "self.«1»save()", "?receiver", id="a model form's"),
+        pytest.param("View, Mixin", "self.«1»save()", "Mixin.save", id="the name is another class's"),
+        pytest.param("APIView, Mixin", "self.«1»get_permissions()", "?receiver", id="an API view's"),
+        pytest.param("TestCase, Mixin", "self.«1»__len__()", "?receiver", id="dunder"),
+        pytest.param("TestCase, Mixin", "self.«1»size()", "?receiver", id="a property is not what runs"),
+        pytest.param("TestCase, Mixin", "self.«1»fixed()", "?receiver", id="a value is not what runs"),
+        pytest.param("TestCase, Mixin", "super().«1»make()", "?receiver", id="super"),
+        pytest.param("Unread, Mixin", "self.«1»make()", "Mixin.make", id="own base with an unread parent"),
+        pytest.param("Unread, Mixin", "self.«1»own()", "Unread.own", id="the own base has it"),
+        pytest.param("Unread, Mixin", "self.«1»both()", "Unread.both", id="the own base has it before the mixin"),
+        pytest.param("dict, Shelf, Mixin", "self.«1»keys()", "outside", id="a library class that was read"),
+        pytest.param("make_base(), Mixin", "self.«1»make()", "?receiver", id="any class may be the base"),
+        pytest.param("Mixin, make_base()", "self.«1»make()", "Mixin.make", id="any class after the mixin"),
+    ],
+)
+def test_a_method_behind_a_library_class_nobody_read(one, bases: str, call: str, runs: str) -> None:
+    text = f"class Case({bases}):\n    def test(self):\n        {call}\n"
+    assert one(_BEHIND + text) == {"1": runs}
+
+
+def test_a_line_of_classes_too_long_to_follow_leaves_the_call_open(one, monkeypatch) -> None:
+    def too_long(*_):
+        raise evaluate.LimitError
+
+    monkeypatch.setattr(Operations, "behind_unread", too_long)
+    text = "class Case(TestCase, Mixin):\n    def test(self):\n        self.«1»make()\n"
+    assert one(_BEHIND + text) == {"1": "?receiver"}
+
+
+def test_a_callback_that_is_held_names_no_function(one) -> None:
+    """The protocol says what fits, not what runs."""
+    assert one("""from typing import Protocol
+from unittest import TestCase
+class Act(Protocol):
+    def __call__(self): ...
+class Held:
+    def __init__(self, act: Act):
+        self.act = act
+    def test(self):
+        self.«own»act()
+class Case(TestCase, Held):
+    def test(self):
+        self.«held»act()
+""") == {"own": "?receiver", "held": "?receiver"}
+
+
+def test_a_link_past_a_library_class_says_so(tmp_path: Path) -> None:
+    text = "class Case(TestCase, Mixin):\n    def own(self): ...\n    def test(self):\n        self.make()\n        self.own()\n"
+    parsed = _parsed(tmp_path, {"m.py": _BEHIND + text})
+    calls = [call for call in parsed["m.py"].calls if call.target_name in ("make", "own")]
+    found = _resolver(parsed).resolve_file("m.py", calls)
+    assert {(c.callee_id.rpartition("::")[2], c.confidence, c.origin) for c in found} == {
+        ("make", 0.90, "self_inherited"), ("own", 0.93, "type_engine"),
+    }
 
 
 def test_a_class_beside_an_outside_base_may_have_the_name(one) -> None:
@@ -1439,3 +1547,200 @@ def go(sink: Sink, xs):
     «plain»total(«inner»cost(x) for x in xs)
     sink.«method»take(x for x in xs)
 """) == {"plain": "total", "inner": "cost", "method": "Sink.take"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = «n»make() if a \\\n        else 2",
+        "x = 1 if a \\\n        else «n»make()",
+        "x = a \\\n        and «n»make()",
+        "x = a \\\n        < «n»make()",
+        "x = a + \\\n        «n»make()",
+        "x = not \\\n        «n»make()",
+        "x = print(a, \\\n        «n»make())",
+        "x = [«n»make() \\\n        for _ in a if \\\n        a]",
+        "x = {1: \\\n        «n»make()}",
+        "x = a[\\\n        «n»make()]",
+        "x = lambda: \\\n        «n»make()",
+        "x: \\\n        int = «n»make()",
+        "assert a, \\\n        «n»make()",
+        "return \\\n        «n»make()",
+        "with a as b, \\\n        «n»make() as c: pass",
+        "del a, \\\n        b; «n»make()",
+    ],
+)
+def test_a_line_broken_by_a_backslash_keeps_the_calls_of_its_file(one, line: str) -> None:
+    found = one(f"def make(): return 1\ndef run(a, b):\n    {line}\ndef other(): «o»make()\n")
+    assert found == {"n": "make", "o": "make"}
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    ["T: abc.ABC", "T: abc.ABC | Shop", "T: (abc.ABC, Shop)", "T: Shop", "T", "*T", "**T"],
+)
+def test_a_type_parameter_keeps_the_calls_of_its_file(one, parameters: str) -> None:
+    """Its bound is read in the methods too, where the names of the file have other numbers."""
+    before = "".join(f"n{i} = {i}\n" for i in range(40))
+    found = one(f"""{before}import abc
+class Shop:
+    def open(self): ...
+class Pool[{parameters}]:
+    def __init__(self, first: Shop) -> None:
+        self.free: list[tuple[T, Shop]] = []
+        self.first: Shop = first
+    def get(self, one: T) -> T:
+        self.first.«a»open()
+        return one
+def pick[{parameters}](given: list[T], shop: Shop) -> T:
+    held: list[T] = given
+    shop.«b»open()
+    return held[0]
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+def test_a_value_of_a_bounded_type_parameter_has_the_members_of_its_bound(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+class Pool[T: Shop]:
+    def __init__(self, item: T) -> None:
+        self.item: T = item
+    def run(self):
+        self.item.«a»open()
+def go[T: Shop](item: T):
+    item.«b»open()
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+@pytest.mark.parametrize("bound", ["abc.ABC", "(abc.ABC, Shop)", "Shop"])
+def test_a_bound_is_read_in_a_body_with_few_names(one, bound: str) -> None:
+    found = one(f"""import abc
+from typing import cast
+class Shop:
+    def open(self): ...
+def go[T: {bound}](shop: Shop):
+    items: list[T] = []
+    shop.«a»open()
+    return items
+def cut[T: {bound}](shop: Shop):
+    shop.«b»open()
+    return cast(list[T], [])
+class Pool:
+    @staticmethod
+    def make[T: {bound}](shop: Shop) -> list[T]:
+        items: list[T] = []
+        shop.«c»open()
+        return items
+""")
+    assert found == dict.fromkeys("abc", "Shop.open")
+
+
+def test_an_argument_named_as_a_form_of_the_facts_is_an_argument(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+def same(slice): return slice
+shop = Shop()
+kept = same(slice=shop)
+def go():
+    kept.«a»open()
+""")
+    assert found == {"a": "Shop.open"}
+
+
+def test_an_engine_is_let_go_after_the_last_file_that_needs_it(tmp_path: Path) -> None:
+    files = {"a.py": "def f(): pass\nf()\n", "b.py": "from a import f\nf()\n"}
+    parsed = _parsed(tmp_path, files)
+    for later in ((), ("a.py",)):
+        resolver = CallResolver(parsed, {path: set() for path in parsed})
+        resolver.hold_engines_for(files, later=later)
+        held = []
+        for path in files:
+            assert resolver.resolve_file(path, parsed[path].calls)
+            resolver.file_done(path)
+            held.append(bool(resolver._engines))
+        assert held == [True, bool(later)]
+        assert ("export", "a.py", "f") in (resolver.engine_reads("b.py") or ())
+
+
+def test_what_an_engine_held_goes_without_a_collection(tmp_path: Path) -> None:
+    files = {"a.py": "class Held:\n    def run(self): pass\n\nHeld().run()\n"}
+    parsed = _parsed(tmp_path, files)
+    resolver = CallResolver(parsed, {"a.py": set()})
+    resolver.hold_engines_for(files, later=())
+
+    def held() -> int:
+        return sum(type(o) is MemberInfo and o.place.path == "a.py" for o in gc.get_objects())
+
+    gc.collect()
+    gc.disable()
+    try:
+        assert resolver.resolve_file("a.py", parsed["a.py"].calls)
+        assert held()
+        resolver.file_done("a.py")
+        assert not held()
+    finally:
+        gc.enable()
+
+
+def test_a_build_makes_each_engine_once_and_lets_it_go(tmp_path: Path, monkeypatch) -> None:
+    files = {
+        "a/rules.py": "RULES = []\ndef rule(fn):\n    RULES.append(fn)\n    return fn\n",
+        "b/one.js": "export function f() {}\nf();\n",
+        "c/two.py": "from a.rules import rule\n\n@rule\ndef check(): pass\n",
+        "d/three.ts": "import { f } from '../b/one.js';\nf();\n",
+        "e/four.py": "from c.two import check\nTABLE = [check]\n",
+        "f/five.ts": "import { f } from '../b/one.js';\nexport const table = [f];\n",
+    }
+    made: list[str] = []
+    done: list[tuple[str, list[str]]] = []
+    for name in ("_python_engine", "_typescript_engine"):
+        build = getattr(CallResolver, name)
+        monkeypatch.setattr(
+            CallResolver, name, lambda self, build=build, name=name: made.append(name) or build(self)
+        )
+    file_done = CallResolver.file_done
+
+    def noted(self: CallResolver, path: str) -> None:
+        file_done(self, path)
+        done.append((path, sorted(self._engines)))
+
+    monkeypatch.setattr(CallResolver, "file_done", noted)
+    builder = GraphBuilder(tmp_path)
+    for path, text in files.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(ASTParser().parse_file(info, Path(info.abs_path).read_bytes()))
+    graph = builder.build()
+    assert graph.has_edge("c/two.py::check", "a/rules.py::rule") or graph.has_edge(
+        "a/rules.py::rule", "c/two.py::check"
+    )
+    assert sorted(made) == ["_python_engine", "_typescript_engine"]
+    # The registration of ``check`` still needs the engine of Python.
+    assert done[-1] == ("f/five.ts", ["_python_engine"])
+
+
+def test_a_yield_fixture_with_a_plain_return_type_types_the_test(tmp_path: Path) -> None:
+    conftest = (
+        "import pytest\n\n"
+        "class Shop:\n"
+        "    def open(self):\n"
+        "        return True\n\n"
+        "@pytest.fixture\n"
+        "def shop(){suffix}:\n"
+        "    yield Shop()\n"
+    )
+    cases = [("unannotated", ""), ("plain", " -> Shop"), ("iterator", " -> Iterator[Shop]")]
+    for label, suffix in cases:
+        header = "from collections.abc import Iterator\n" if label == "iterator" else ""
+        found = _ask(
+            tmp_path / label,
+            {
+                "conftest.py": header + conftest.format(suffix=suffix),
+                "test_a.py": "def test_a(shop):\n    shop.«a»open()\n",
+            },
+        )
+        assert found == {"a": "Shop.open"}, label

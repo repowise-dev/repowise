@@ -14,10 +14,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type {
-  ArchitectureGraph,
   CommunitySlice,
   CommunitySummaryItem,
-  ExecutionFlows,
   GraphExport,
   GraphPopulation,
 } from "@repowise-dev/types/graph";
@@ -102,19 +100,15 @@ export interface ArchitectureDataInput {
   narrowingPopulation: GraphPopulation | undefined;
   activeCommunity: number | null;
   graphLimit: number | undefined;
-  /** Latched once the flows panel opens; traces are never fetched unasked. */
-  flowsRequested: boolean;
 }
 
 export interface ArchitectureData {
   fullGraph: QueryState<GraphExportResponse>;
-  constellationGraph: QueryState<ArchitectureGraph>;
   deadCodeGraph: QueryState<GraphExport>;
   hotFilesGraph: QueryState<GraphExport>;
   communitySlice: QueryState<CommunitySlice>;
   communities: QueryState<CommunitySummaryItem[]>;
   narrowingCommunities: QueryState<CommunitySummaryItem[]>;
-  executionFlows: QueryState<ExecutionFlows>;
   /** First error among the slices the active scope draws, already presentable. */
   error: string | null;
 }
@@ -131,16 +125,11 @@ export function sliceKeys(input: ArchitectureDataInput) {
       tree || viewMode === "full" || viewMode === "unified"
         ? `full:${graphLimit ?? "default"}`
         : null,
-    constellation: canvas(viewMode === "architecture", `constellation:${pop}`),
     dead: canvas(viewMode === "dead", "dead"),
     hot: canvas(viewMode === "hotfiles", "hot"),
-    slice: canvas(
-      viewMode !== "architecture" && activeCommunity != null,
-      `slice:${activeCommunity}:${pop}`,
-    ),
+    slice: canvas(activeCommunity != null, `slice:${activeCommunity}:${pop}`),
     communities: canvas(true, `communities:${pop}`),
     narrowing: canvas(true, `communities:${populationKey(narrowingPopulation)}`),
-    flows: canvas(input.flowsRequested && viewMode !== "architecture", "flows"),
   };
 }
 
@@ -159,11 +148,6 @@ export function useArchitectureData(
   const api = host.api;
 
   const fullGraph = useHostQuery(keys.full, () => api.fullGraph(graphLimit), refreshToken);
-  const constellationGraph = useHostQuery(
-    keys.constellation,
-    () => api.architectureCommunityGraph(population) as Promise<ArchitectureGraph>,
-    refreshToken,
-  );
   const deadCodeGraph = useHostQuery(
     keys.dead,
     () => api.deadCodeGraph() as Promise<GraphExport>,
@@ -189,21 +173,14 @@ export function useArchitectureData(
     () => api.communities(narrowingPopulation),
     refreshToken,
   );
-  const executionFlows = useHostQuery(
-    keys.flows,
-    () => api.executionFlows() as Promise<ExecutionFlows>,
-    refreshToken,
-  );
 
   return {
     fullGraph,
-    constellationGraph,
     deadCodeGraph,
     hotFilesGraph,
     communitySlice,
     communities,
     narrowingCommunities,
-    executionFlows,
-    error: firstError(fullGraph, constellationGraph, deadCodeGraph, hotFilesGraph, communitySlice),
+    error: firstError(fullGraph, deadCodeGraph, hotFilesGraph, communitySlice),
   };
 }

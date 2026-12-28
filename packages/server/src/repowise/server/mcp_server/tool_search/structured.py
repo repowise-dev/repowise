@@ -19,6 +19,7 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._page_paths import (
     file_candidates,
     hit_file_path,
+    scope_label,
 )
 from repowise.server.mcp_server._query_shape import (
     NOT_THE_NAMED_SYMBOL,
@@ -32,6 +33,7 @@ from repowise.server.mcp_server._query_shape import (
     _names_a_path,
 )
 from repowise.server.mcp_server._query_terms import content_terms
+from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import (
     _MAX_CANDIDATES,
     ALTERNATIVE,
@@ -171,7 +173,8 @@ async def _search_one_repo(
     if plan.mode == "path":
         f = await search_paths_single(ctx, plan.query, plan.limit)
         async with get_session(ctx.session_factory) as session:
-            paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
+            index = await file_path_index(session, (await _get_repo(session)).id)
+        paths = [p for p in index.paths if searched(p)]
     if plan.mode == "hybrid":
         # With an exact name hit in hand, a vector store still loading is not
         # waited for (up to 30 s): its pages only add context to that answer.
@@ -332,7 +335,8 @@ def _directory_action(plan: _SearchPlan, pools: _Pools) -> str | None:
     """The directory a path query names, else None."""
     if plan.mode != "path" or plan.multi:
         return None
-    return _named_directory(plan.query, pools.indexed_paths)
+    folder = _named_directory(plan.query, pools.indexed_paths)
+    return folder if folder and searched(folder) else None
 
 
 def _add_directory_hit(response: dict, folder: str, limit: int) -> None:
@@ -352,7 +356,8 @@ async def attach_directory_hit(response: dict, query: str, repo: str | None, lim
     ctx = await _pkg._resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
-    if folder := _named_directory(q, list(paths)):
+    folder = _named_directory(q, [p for p in paths if searched(p)])
+    if folder and searched(folder):
         _add_directory_hit(response, folder, limit)
 
 
@@ -372,16 +377,35 @@ def _filter_note(filtered: tuple[str, list[str]]) -> str:
     return f"{shown} {verb} indexed but not as {label}; drop that filter to see {them}."
 
 
-def _missing_note(missing: list[str], has_results: bool, grep_hint: str | None) -> str:
+def kind_phrase(kind: str | None, symbol_kind: str | None = None) -> str:
+    """The kind filters as a note names them (`` with kind=test``), else ``""``."""
+    given = [f"{k}={v}" for k, v in (("kind", kind), ("symbol_kind", symbol_kind)) if v]
+    return f" with {', '.join(given)}" if given else ""
+
+
+def _missing_note(
+    missing: list[str], has_results: bool, grep_hint: str | None, kinds: str = ""
+) -> str:
     """Names no indexed symbol carries."""
     shown = ", ".join(repr(c) for c in missing[:3])
     # An empty window's grep_hint already carries the sweep advice.
     pages = f" Any page here is {NOT_THE_NAMED_SYMBOL}." if has_results else ""
     sweep = "" if (grep_hint and not has_results) else " " + EXHAUSTIVE_SWEEP_HINT
     return (
-        f"No indexed symbol is named {shown}, so no symbol is returned "
+        f"No indexed symbol{scope_phrase()}{kinds} is named {shown}, so no symbol is returned "
         f"for it.{pages} Recheck the spelling, or search a shorter part "
         f"of the name.{sweep}"
+    )
+
+
+def _fuzzy_note(candidates: list[str]) -> str:
+    """Rows served for a name none of them has."""
+    shown = ", ".join(repr(c) for c in candidates[:3])
+    return (
+        f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
+        "fuzzy neighbours ranked by token overlap — confirm a hit names "
+        "what you meant before relying on it. If you expected an exact "
+        "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
     )
 
 
@@ -393,10 +417,12 @@ def _exact_match_note(
     has_results: bool,
     grep_hint: str | None,
     filtered: tuple[str, list[str]] | None = None,
+    kinds: str = "",
 ) -> str | None:
     """The note qualifying an identifier query's results, if one is owed.
 
-    *filtered* is the call's filter and the named symbols it removed.
+    *filtered* is the call's filter and the named symbols it removed; *kinds*
+    is its kind filters, as :func:`kind_phrase` words them.
     """
     hidden = filtered[1] if filtered else []
     notes = [_filter_note(filtered)] if filtered and hidden else []
@@ -405,12 +431,10 @@ def _exact_match_note(
         notes.append(_missing_note(missing, has_results, grep_hint))
     # Rows served beside a hidden name are other symbols of the filtered kind.
     elif not exact and candidates and (has_results or not hidden):
-        shown = ", ".join(repr(c) for c in candidates[:3])
         notes.append(
-            f"No indexed symbol exactly matches {shown}. The results are "
-            "fuzzy neighbours ranked by token overlap — confirm a hit names "
-            "what you meant before relying on it. If you expected an exact "
-            "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
+            _fuzzy_note(candidates)
+            if has_results
+            else _missing_note(candidates, False, grep_hint, kinds)
         )
     elif fuzzy_omitted and not hidden:
         notes.append(
@@ -440,11 +464,16 @@ def _match_named(
 def _filtered_names(
     plan: _SearchPlan, pools: _Pools, candidates: list[str]
 ) -> tuple[str, list[str]] | None:
-    """The call's kind filter and the named symbols it removed: indexed names
+    """The call's kind and scope filters and the named symbols they removed: indexed names
     no returned symbol matches. None without a filter or such a name."""
+    scope = search_scope()
     label = ", ".join(
         f"{arg}={value}"
-        for arg, value in (("kind", plan.kind), ("symbol_kind", plan.symbol_kind))
+        for arg, value in (
+            ("kind", plan.kind),
+            ("symbol_kind", plan.symbol_kind),
+            ("scope", scope_label(scope) if scope else None),
+        )
         if value
     )
     if not label or plan.names is None:
@@ -464,6 +493,7 @@ def _attach_match_notes(
     missing: list[str],
     grep_hint: str | None,
     filtered: tuple[str, list[str]] | None = None,
+    kinds: str = "",
 ) -> None:
     """Exact-match flag, its note, and the grep fallback for an empty window."""
     results = response["results"]
@@ -478,6 +508,7 @@ def _attach_match_notes(
             bool(results),
             grep_hint,
             filtered,
+            kinds,
         )
         if note:
             response["note"] = note
@@ -548,7 +579,13 @@ async def _structured_search(
     if named != candidates:
         exact = _has_exact_symbol(named, pools.symbols)
     _attach_match_notes(
-        response, named, exact, missing, grep_hint, _filtered_names(plan, pools, named)
+        response,
+        named,
+        exact,
+        missing,
+        grep_hint,
+        _filtered_names(plan, pools, named),
+        kind_phrase(kind, symbol_kind),
     )
     # Symbol mode ranks every candidate, so its pool can tell one definition
     # from two; hybrid fetches a window and cannot.

@@ -1,5 +1,5 @@
 ; =============================================================================
-; repowise — Swift symbol, import, and call queries
+; repowise — Swift symbol and import queries. Calls are read by parser/flow/swift.py
 ; tree-sitter-swift
 ; =============================================================================
 
@@ -59,6 +59,23 @@
   "subscript" @symbol.name
 ) @symbol.def
 
+; Initialisers and deinitialisers have no name of their own; the keyword is
+; the name, as for subscripts. `init?` and `init!` are the same node.
+(init_declaration
+  (modifiers)? @symbol.modifiers
+  "init" @symbol.name
+) @symbol.def
+
+(deinit_declaration
+  "deinit" @symbol.name
+) @symbol.def
+
+; typealias Id = Int
+(typealias_declaration
+  (modifiers)? @symbol.modifiers
+  name: (type_identifier) @symbol.name
+) @symbol.def
+
 ; ---------------------------------------------------------------------------
 ; Imports
 ; ---------------------------------------------------------------------------
@@ -66,85 +83,3 @@
 (import_declaration
   (identifier) @import.module
 ) @import.statement
-
-; ---------------------------------------------------------------------------
-; Calls
-; ---------------------------------------------------------------------------
-
-; Simple call: foo(args) and trailing-closure call: List { ... }
-; The "(" child is load-bearing: a subscript read ``items[0]`` parses as a
-; call_expression too, with "[" in its value_arguments, and is not a call.
-(call_expression
-  (simple_identifier) @call.target
-  (call_suffix
-    [
-      (value_arguments "(")
-      (lambda_literal)
-    ] @call.arguments
-  )
-) @call.site
-
-; Member call: obj.method(args), self.method(args), Repository.shared.fetchAll(),
-; and trailing-closure member calls such as obj.onAppear { ... }.
-; Swift spells it ``self``, which the resolver treats identically to ``this``.
-; See typescript.scm for why this is an alternation rather than a second pattern.
-; ``self.field.method()`` captures the field, as java.scm does; any other dotted
-; receiver is kept as a plain path and validated by _PATH_RECEIVERS.
-(call_expression
-  (navigation_expression
-    [
-      (simple_identifier) @call.receiver
-      (self_expression) @call.receiver
-      (navigation_expression
-        (self_expression)
-        (navigation_suffix (simple_identifier) @call.receiver))
-      ((navigation_expression) @call.receiver
-        (#not-match? @call.receiver "^self[.][A-Za-z_][A-Za-z0-9_]*$"))
-    ]
-    (navigation_suffix
-      (simple_identifier) @call.target
-    )
-  )
-  (call_suffix
-    [
-      (value_arguments "(")
-      (lambda_literal)
-    ] @call.arguments
-  )
-) @call.site
-
-; Call chained on another call: RowView(item: x).cardStyle(), RowView(item: x).onAppear { }.
-(call_expression
-  (navigation_expression
-    (call_expression) @call.receiver_call
-    (navigation_suffix
-      (simple_identifier) @call.target
-    )
-  )
-  (call_suffix
-    [
-      (value_arguments "(")
-      (lambda_literal)
-    ] @call.arguments
-  )
-) @call.site
-
-; Member call on a variable named ``copy``, ``consume`` or ``unsafe``: the
-; grammar reads ``copy.remove(at: i)`` as the ``copy`` operator applied to an
-; implicit member call ``.remove(at: i)``, the same tree as ``copy .remove(at: i)``.
-; Read as the member call, the common case. The second branch is the first hop
-; of a chain (``copy.remove(at: i).foo()``); like ``x.remove(at: i).foo()``, only
-; that hop is a call site.
-(_
-  ["copy" "consume" "unsafe"] @call.receiver
-  [
-    (call_expression
-      (prefix_expression "." (simple_identifier) @call.target)
-      (call_suffix (value_arguments "(") @call.arguments)) @call.site
-    (call_expression
-      (navigation_expression
-        (call_expression
-          (prefix_expression "." (simple_identifier) @call.target)
-          (call_suffix (value_arguments "(") @call.arguments)) @call.site))
-  ]
-)

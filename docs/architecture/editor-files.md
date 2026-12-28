@@ -111,7 +111,7 @@ naming the tool for each question kind:
 
 - `AGENTS.md`, and the shared instruction block Cursor, Copilot, Kiro, opencode
   and Hermes receive (`agent_targets/instructions.py`), lead with
-  `AGENT_STEER`: call a Repowise tool first for any question about the
+  `AGENT_STEER`: call a Repowise MCP tool first for any question about the
   codebase.
 - `CLAUDE.md`, the workspace `CLAUDE.md` and the Claude Code session-start hook
   lead with `AGENT_STEER_DEFERRED`. Claude Code defers MCP tool schemas, so
@@ -242,7 +242,8 @@ and the root `.mcp.json` are always written.
 
 Only the Claude integration implements `register_client`. Codex and VS Code
 read project-local config. The distill rewrite hook is machine-wide too, and
-`offer_distill_rewrite_hook` asks about it separately (on by default).
+`offer_distill_rewrite_hook` asks about it separately, after the finish panel (on
+by default).
 
 `--no-editor-setup` turns off both groups. Only `.repowise/` is written,
 including `.repowise/mcp.json`, which no editor reads unless pointed at it and

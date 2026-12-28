@@ -16,6 +16,7 @@ from ..cobol_paragraphs import unreachable_paragraph_findings
 from ..constants import _UNJUDGED_INTERNAL_LANGUAGES, _is_fixture_path
 from ..contract_methods import is_contract_method
 from ..decorator_rules import _declared_deliberately_unused, _is_framework_registered
+from ..entry_shape import _JS_FAMILY
 from ..finding_helpers import _symbol_span
 from ..godot_scripts import run_by_engine
 from ..models import DeadCodeFindingData, DeadCodeKind
@@ -151,10 +152,23 @@ class UnusedInternalPass:
         around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
         return self.graph.nodes.get(around, {}).get("kind") == "class"
 
+    def _is_reached_as_a_value(self, node_data: dict) -> bool:
+        """Whether code gets at a TypeScript function without its name: one its function
+        returns (the only local ones that are symbols), or one kept in an object."""
+        if LOCAL in (node_data.get("modifiers") or ()):
+            return True
+        parent = node_data.get("parent_name")
+        if parent is None or node_data.get("kind") != "method":
+            return False
+        around = self.graph.nodes.get(make_symbol_id(node_data["file_path"], parent), {})
+        return around.get("kind") not in ("class", "function")
+
     def _is_judgeable_internal(self, node_data: dict, dynamic_patterns: tuple[str, ...]) -> bool:
         """Whether a missing call edge says anything about this private symbol."""
         sym_name = node_data.get("name", "")
         if not _is_judgeable_name(sym_name) or self._is_member_of_local_class(node_data):
+            return False
+        if node_data.get("language") in _JS_FAMILY and self._is_reached_as_a_value(node_data):
             return False
         # No source declares a generator's output, as in the export pass.
         if node_data.get("is_synthesized"):

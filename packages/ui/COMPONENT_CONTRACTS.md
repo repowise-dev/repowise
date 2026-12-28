@@ -753,7 +753,7 @@ wires the four action callbacks.
 ### `graph/graph-toolbar` — `GraphToolbar`
 
 Top-right toolbar exposing view mode, color mode, hide-tests toggle,
-fit-view, path-finder toggle, flows toggle, and a search input. Also
+fit-view, path-finder toggle, and a search input. Also
 exports the `ColorMode` (`language` / `community` / `risk`) and
 `ViewMode` (`module` / `full` / `architecture` / `dead` / `hotfiles`)
 unions consumed by `GraphLegend` and the host.
@@ -765,7 +765,6 @@ unions consumed by `GraphLegend` and the host.
 | `hideTests` / `onHideTestsChange` | `boolean` / `(v) => void` | yes |
 | `onFitView` | `() => void` | yes |
 | `showPathFinder` / `onTogglePathFinder` | `boolean` / `() => void` | yes |
-| `showFlows` / `onToggleFlows` | `boolean` / `() => void` | yes |
 | `searchQuery` / `onSearchChange` | `string` / `(q) => void` | yes |
 
 ### `graph/graph-legend` — `GraphLegend`
@@ -839,6 +838,24 @@ deps, contract links, and contract count.
 |------|------|----------|
 | `crossRepo` | `WorkspaceCrossRepoSummary \| null` | yes |
 | `contracts` | `WorkspaceContractSummary \| null` | yes |
+
+---
+
+## `overview/written-briefing` — `ChangeBriefing`
+
+The body of the "What changed" card. A written briefing leads when there is
+one; otherwise up to three stories (or the largest changes), what might break per
+component, and the rest behind one disclosure. The host keeps the window
+controls, notes, polling and routes.
+
+| Prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `briefing` | `Briefing` | yes | `ChangeBriefingResponse`, with `stories` and `might_break_groups` when the server sends them. |
+| `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
+| `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
+| `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
+| `LinkComponent` | `ElementType` | no | Defaults to `a`. |
 
 ---
 
@@ -988,16 +1005,6 @@ available.
 |------|------|----------|
 | `moduleGraph` | `ModuleGraph` (`@repowise-dev/types/graph`) | yes |
 
-### `dashboard/execution-flows-panel` — `ExecutionFlowsPanel`
-
-Top-8 execution flows with collapsible call traces. `repoId` is
-accepted for parity with other dashboard tiles but currently unused.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `flows` | `ExecutionFlowEntry[]` (`@repowise-dev/types/graph`) | yes |
-| `repoId` | `string` | yes |
-
 ### `dashboard/health-score-ring` — `HealthScoreRing`
 
 Animated `framer-motion` SVG ring showing 0–100 score with text label.
@@ -1130,88 +1137,6 @@ slugged heading anchors, copy-on-hover code blocks, and inline
 | `content` | `string` | yes |
 
 ---
-
-## `blast-radius/*` — PR impact analysis shells
-
-Pure presentational shells for the blast-radius view. Data fetching,
-input form, and SWR hotspot suggestions stay in the consumer page;
-these components only render `BlastRadiusResponse` (from
-`@repowise-dev/types/blast-radius`).
-
-### `blast-radius/table-section` — `TableSection`
-
-Card wrapper with title and "empty" placeholder.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `title` | `string` | yes |
-| `empty` | `boolean` | yes |
-| `emptyLabel` | `string` (defaults to "None") | no |
-| `children` | `ReactNode` | yes |
-
-### `blast-radius/direct-risks-table` — `DirectRisksTable`
-
-Renders `DirectRiskEntry[]`. `structural_score` is the raw, unbounded
-pagerank-weighted-hotspot heuristic and is displayed in those units. Bars use
-within-change relative share only; they do not invent a 0–10 scale.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `DirectRiskEntry[]` | yes |
-
-### `blast-radius/transitive-table` — `TransitiveTable`
-
-Two-column path + dependency depth.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `TransitiveEntry[]` | yes |
-
-### `blast-radius/cochange-table` — `CochangeTable`
-
-Three-column changed file / missing partner / score.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `CochangeWarning[]` | yes |
-
-### `blast-radius/reviewers-table` — `ReviewersTable`
-
-Email + files-owned + percent ownership. `ownership_pct` is 0–1.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `ReviewerEntry[]` | yes |
-
-### `blast-radius/test-gaps-list` — `TestGapsList`
-
-Compatibility list of file-level test gaps. It is not a measured-coverage
-claim; consumers use `result.test_impact` for typed recommendations, evidence
-basis, and coverage availability.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `gaps` | `string[]` | yes |
-
-### `blast-radius/blast-radius-summary` — `BlastRadiusSummary`
-
-Four-stat card (Direct Risks / Transitive Files / Co-change Warnings /
-Test Gaps).
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
-
-### `blast-radius/blast-radius-results` — `BlastRadiusResults`
-
-Composes the full results stack: gauge, summary, impact map, typed test
-recommendations with measured/inferred basis, explicit unavailable-analysis
-copy, and the compatibility tables. `test_impact` is optional in the shared
-TypeScript contract so the component remains compatible with older servers.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
 
 ## Phase 2C — dashboard wrappers + settings shells
 
@@ -1461,7 +1386,7 @@ Also exported: `buildCodeGraphTree(nodes, links)` (the pure builder),
 
 The full graph canvas. Presentational shell over Sigma that handles
 view-mode, drill-down, search, hover/selection, context menu,
-execution-flow highlighting, constellation hubs, and layout. The
+constellation hubs, and layout. The
 consumer supplies every dataset (one per view mode) and renders the
 data-coupled child panels (path-finder, community-panel) via slot
 render props. The component does NOT read `window.location` — initial
@@ -1481,7 +1406,6 @@ URL-derived state arrives via `initialViewMode` / `initialColorMode` /
 | `hotFilesGraph` | `GraphExport \| undefined` | yes | Hot-files-only graph. |
 | `isLoadingHotFilesGraph` | `boolean` | yes | |
 | `communities` | `CommunitySummaryItem[]` | no | Used for the legend's community labels. |
-| `executionFlows` | `ExecutionFlows` | no | Backs the flows side panel + trace highlighting. |
 | `constellationGraph` / `constellationSlices` / `onExpandedHubsChange` | see types | no | Radial Knowledge-Graph scope: community super-graph, expanded-hub member slices, and the fetch trigger. |
 | `initialViewMode` | `ViewMode` | no | Initial scope (incl. `dead` / `hotfiles` / `unified`, which seed the signal overlays). |
 | `initialColorMode` | `ColorMode` | no | Initial node color mode; hosts derive it from their URL state. |

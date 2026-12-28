@@ -59,6 +59,7 @@ const ALL_ORIGINS: ResolutionOrigin[] = [
   "self_inherited",
   "enclosing_inherited",
   "type_engine",
+  "pascal_property_accessor",
 ];
 
 const ALL_TERMINATIONS: FlowTermination[] = [
