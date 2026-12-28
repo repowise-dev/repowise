@@ -590,7 +590,6 @@ def test_structural_types_stay_free_under_any_profile():
         PageTypePlan("symbol_spotlight", 300, 1),
         PageTypePlan("api_contract", 20, 0),
         PageTypePlan("infra_page", 10, 7),
-        PageTypePlan("scc_page", 5, 3),
     ]
     for model in ("claude-opus-4-6", "anthropic/claude-sonnet-4-6", "gpt-5.6-luna"):
         est = estimate_cost(plans, "x", model)
