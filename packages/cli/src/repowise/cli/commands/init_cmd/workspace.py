@@ -83,6 +83,7 @@ from repowise.core.decision_lanes import record_decision_lanes, record_decisions
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.redaction import redact_secrets
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
@@ -1443,7 +1444,7 @@ def _resolve_repo_model(
         if answers.provider_name is not None:
             raise
         model.index_only = True
-        return model, f"  [{WARN}]Provider setup failed ({escape(str(exc))}); going on without a model.[/]"
+        return model, f"  [{WARN}]Provider setup failed ({escape(redact_secrets(str(exc)))}); going on without a model.[/]"
     model.provider = provider
     lines = (
         f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"

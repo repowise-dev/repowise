@@ -12,6 +12,7 @@ from typing import Any
 
 from repowise.cli.helpers import console, run_async
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.redaction import redact_secrets
 
 
 def _build_update_vector_store(
@@ -45,7 +46,7 @@ def _build_update_vector_store(
         return build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
         if degraded is not None:
-            degraded.append(f"Decision vector store: {type(exc).__name__}: {exc}")
+            degraded.append(f"Decision vector store: {type(exc).__name__}: {redact_secrets(str(exc))}")
         if required:
             raise
         return None

@@ -67,6 +67,7 @@ from repowise.core.index_scope import (
     file_page_scope,
     withdraw_model_claim,
 )
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 
@@ -554,8 +555,8 @@ def _upgrade_embedding(
         embedder = build_embedder(resolve_embedder(embedder_name, repo_path=repo_path), repo_path)
         vector_store = build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
-        embedding_error = str(exc)
-        console.print(f"[yellow]Embedding skipped: {exc}[/yellow]")
+        embedding_error = redact_secrets(str(exc))
+        console.print(f"[yellow]Embedding skipped: {redact_secrets(str(exc))}[/yellow]")
     return embedder, vector_store, embedding_error
 
 

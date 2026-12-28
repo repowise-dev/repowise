@@ -96,3 +96,12 @@ def test_a_stub_for_a_rejected_key_carries_the_hint():
 
     assert page.metadata[STUB_FALLBACK_HINT]["kind"] == "auth"
     assert STUB_FALLBACK_HINT not in plain.metadata
+
+
+def test_a_stub_stores_the_error_without_a_key_cut_in_half():
+    from repowise.core.generation.page_generator.pertype import _stub_fallback
+
+    key = "sk" + "-" + "Ab3dEf6hIj9kLm2nOp5q"
+    page = _stub_fallback(_page("a"), "module_page", ValueError("x" * 489 + f" {key}"))
+
+    assert page.metadata[STUB_FALLBACK_ERROR] == "x" * 489 + " [redacted]"

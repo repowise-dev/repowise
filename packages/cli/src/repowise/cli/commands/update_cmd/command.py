@@ -90,6 +90,7 @@ from repowise.core.pipeline.index_ahead import (
     record_index_ahead,
 )
 from repowise.core.reasoning import REASONING_MODES
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 
 from .config_changes import classify_config_changes, retain_stale_buckets
@@ -222,8 +223,8 @@ def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> N
         try:
             outcome = embed_owed_pages(repo_path, embedder)
         except Exception as exc:
-            log.debug("owed_vectors_failed", error=str(exc))
-            message = f"Pages an earlier run left out of semantic search were not embedded: {exc}"
+            log.debug("owed_vectors_failed", error=redact_secrets(str(exc)))
+            message = f"Pages an earlier run left out of semantic search were not embedded: {redact_secrets(str(exc))}"
             warn(escape(message))
             run.degraded.append(message)
             return

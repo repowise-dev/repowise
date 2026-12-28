@@ -23,6 +23,7 @@ from repowise.cli.helpers import console, resolve_max_file_pages, run_async
 from repowise.core.persistence import (
     load_stale_structural_file_paths as load_stale_structural_file_paths,
 )
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 
 
@@ -419,7 +420,7 @@ def _render_pages(
                 if left_to_other_model(repo_path, resolved_vector_store):
                     resolved_vector_store = None
             except Exception as exc:  # embedding is optional; FTS still indexes
-                degraded.append(f"Page embedding: {exc}")
+                degraded.append(f"Page embedding: {redact_secrets(str(exc))}")
 
         generator = PageGenerator(
             TemplateProvider(),
