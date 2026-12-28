@@ -767,6 +767,25 @@ async def me(): ...
         (route,) = HttpExtractor().extract(tmp_path, "rust-svc")
         assert (route.contract_id, route.meta["framework"]) == ("http::GET::/x", framework)
 
+    def test_fastapi_path_passed_by_keyword(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "app.py", """
+            from fastapi import FastAPI
+            app = FastAPI()
+
+            @app.post(path="/orders", status_code=201)
+            def create(): ...
+
+            @app.get(
+                path="/orders/{order_id}",
+            )
+            def read(order_id: int): ...
+        """)
+        contracts = HttpExtractor().extract(tmp_path, "api")
+        assert {c.contract_id for c in contracts} == {
+            "http::POST::/orders",
+            "http::GET::/orders/{param}",
+        }
+
     def test_rust_reqwest_literal_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/client.rs", """
             let resp = client.post("http://backend:8000/api/data").send().await?;
