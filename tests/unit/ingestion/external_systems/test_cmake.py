@@ -167,6 +167,26 @@ def test_find_package_emits_external_record(tmp_path):
     assert boost.ecosystem == "cmake"
 
 
+def test_hash_inside_string_is_not_a_comment(tmp_path):
+    cml = _write(tmp_path, "CMakeLists.txt", """
+        message(STATUS "issue #12 (see docs)")
+        find_package(Boost 1.74 REQUIRED)  # a "quoted" word
+        find_package(OpenSSL REQUIRED)
+    """)
+    assert [r.name for r in cmake.parse(cml, tmp_path)] == ["Boost", "OpenSSL"]
+
+
+def test_bracket_comments_of_any_length_are_skipped(tmp_path):
+    cml = _write(tmp_path, "CMakeLists.txt", """
+        #[[ find_package(Boost) ]] find_package(ZLIB)
+        #[==[
+        find_package(OpenSSL) ]]
+        find_package(CURL)
+        ]==]
+    """)
+    assert [r.name for r in cmake.parse(cml, tmp_path)] == ["ZLIB"]
+
+
 def test_set_expansion(tmp_path):
     _write(tmp_path, "CMakeLists.txt", """
         set(LIB_SRC a.cc b.cc)

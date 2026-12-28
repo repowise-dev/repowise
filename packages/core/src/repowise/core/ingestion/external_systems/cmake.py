@@ -95,11 +95,11 @@ class CMakeFile:
 # Tokenising / command extraction
 # ---------------------------------------------------------------------------
 
-# Strip CMake comments (``# ...`` to end-of-line, NOT inside strings) and
-# bracket comments ``#[[ ... ]]``. The bracket form is rare; handle the
-# simple ``#[[…]]`` pattern only.
-_BRACKET_COMMENT_RE = re.compile(r"#\[\[.*?]]", re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"#[^\n]*")
+# A quoted string, or a CMake comment outside one: a bracket comment
+# (``#[[ ... ]]``, ``#[=[ ... ]=]``) or ``# ...`` to end-of-line.
+_STRING_OR_COMMENT_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|#\[(=*)\[.*?\]\1\]|#[^\n]*', re.DOTALL
+)
 
 # Command extractor: NAME ( ARGS )  — CMake commands are case-insensitive.
 _COMMAND_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE)
@@ -129,8 +129,7 @@ _SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", "
 
 
 def _strip_comments(text: str) -> str:
-    text = _BRACKET_COMMENT_RE.sub("", text)
-    return _LINE_COMMENT_RE.sub("", text)
+    return _STRING_OR_COMMENT_RE.sub(lambda m: "" if m.group(0)[0] == "#" else m.group(0), text)
 
 
 def _split_args(args_text: str) -> list[str]:
