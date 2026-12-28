@@ -345,10 +345,12 @@ def _persist_health(repo_path: object, *, report: object) -> None:
 
     Mirrors what ``pipeline/persist.py`` does for ``repowise init``:
     overwrite the health tables for this repo with the freshly computed
-    values. Coverage tables are left untouched (owned by ``coverage add``).
+    values, and the queues and read views built from them. Coverage tables are
+    left untouched (owned by ``coverage add``).
     Best-effort — a missing repo row or a DB error logs to stderr and
     returns; the CLI does not crash.
     """
+    from repowise.cli.commands._index_outcome import refresh_read_snapshots
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
     from repowise.core.persistence import (
         create_engine,
@@ -359,7 +361,7 @@ def _persist_health(repo_path: object, *, report: object) -> None:
     from repowise.core.pipeline.persist import save_scores_and_findings
     from repowise.core.workspace.update import get_head_commit
 
-    async def _do() -> None:
+    async def _do() -> bool:
         url = get_db_url_for_repo(repo_path)
         await reconcile_schema_best_effort(url)
         engine = create_engine(url)
@@ -371,7 +373,7 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                     "[yellow]No repository row yet. Run `repowise init` once "
                     "before persisting health updates.[/yellow]"
                 )
-                return
+                return False
             saved = await save_scores_and_findings(
                 session,
                 repo.id,
@@ -383,8 +385,10 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                 console.print("[yellow]No file was scored, so stored results stay.[/yellow]")
 
             await session.commit()
+            return saved
 
     try:
-        run_async(_do())
+        if run_async(_do()):
+            refresh_read_snapshots(repo_path)
     except Exception as exc:
         console.print(f"[red]Could not persist health to DB: {exc}[/red]")
