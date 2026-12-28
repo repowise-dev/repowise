@@ -27,14 +27,15 @@ true finding. That is the direction precision asks for.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from ...ingestion.languages.registry import REGISTRY
 from .constants import _NON_CODE_LANGUAGES, _PREPROCESSED_LANGUAGES
+from .mentions import IDENTIFIER_RE, Mentions, searchable_token
 from .models import DeadCodeFindingData, drop_used
-from .name_occurrences import IDENTIFIER_RE, file_identifiers, occurrence_files
 from .token_cache import scanned
 
 #: Kinds a C/C++ type declaration's finding can carry.
@@ -70,12 +71,18 @@ def is_preprocessed(path: str) -> bool:
     return REGISTRY.from_extension(PurePosixPath(path).suffix) in _PREPROCESSED_LANGUAGES
 
 
+@lru_cache(maxsize=1)
+def _lines(blob: bytes) -> list[bytes]:
+    """Split once for the many findings of one header, which come in a row."""
+    return blob.split(b"\n")
+
+
 def declared_names(finding: DeadCodeFindingData, blob: bytes) -> list[str]:
     """The finding's name plus the tag, typedef aliases and enumerators it adds."""
     names = [finding.symbol_name or ""]
     if finding.symbol_kind not in TYPE_KINDS or finding.start_line is None:
         return names
-    lines = blob.split(b"\n")[finding.start_line - 1 : (finding.end_line or 0) + _TAIL_LINES]
+    lines = _lines(blob)[finding.start_line - 1 : (finding.end_line or 0) + _TAIL_LINES]
     text = _COMMENT.sub(" ", b"\n".join(lines).decode("utf-8", "ignore"))
     text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
     open_at = text.find("{")
@@ -132,41 +139,14 @@ def _blank_prose(match: re.Match[bytes]) -> bytes:
     return _NOT_NEWLINE.sub(b" ", text)
 
 
-class _CodeOnly(Mapping[str, bytes]):
-    """The code files of *source_map*, with C-family comments and prose blanked.
+def _is_code(path: str) -> bool:
+    """Not documentation: a README naming a function does not call it."""
+    return REGISTRY.from_extension(PurePosixPath(path).suffix) not in _NON_CODE_LANGUAGES
 
-    Documentation is left out: a README naming a function does not call it.
-    Line breaks are kept so line numbers still hold.
-    """
 
-    def __init__(self, source_map: Mapping[str, bytes]) -> None:
-        self._source = source_map
-        self._paths = [
-            path
-            for path in source_map
-            if REGISTRY.from_extension(PurePosixPath(path).suffix) not in _NON_CODE_LANGUAGES
-        ]
-
-    def __getitem__(self, path: str) -> bytes:
-        blob = self._source[path]
-        return _COMMENT_OR_STRING.sub(_blank_prose, blob) if is_preprocessed(path) else blob
-
-    def identifiers(self, path: str) -> frozenset[bytes]:
-        """The identifiers of the code-only text of *path*, without blanking a cached file."""
-        blob = self._source[path]
-        if not is_preprocessed(path):
-            return file_identifiers(blob)
-        return scanned(
-            "code_identifiers",
-            blob,
-            lambda: IDENTIFIER_RE.findall(_COMMENT_OR_STRING.sub(_blank_prose, blob)),
-        )
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._paths)
-
-    def __len__(self) -> int:
-        return len(self._paths)
+def _code_text(path: str, blob: bytes) -> bytes:
+    """*blob* with C-family comments and prose blanked. Line numbers still hold."""
+    return _COMMENT_OR_STRING.sub(_blank_prose, blob) if is_preprocessed(path) else blob
 
 
 def _name_lines(blob: bytes, wanted: set[bytes]) -> dict[bytes, list[int]]:
@@ -182,18 +162,18 @@ def _name_lines(blob: bytes, wanted: set[bytes]) -> dict[bytes, list[int]]:
 class _UseIndex:
     """Where the candidate names are written, and where they are declared.
 
-    The repository is scanned once for which files write a name; a file is
-    read line by line only when it also declares that name, to tell its
+    A C-family file that writes a name is read again without its comments and
+    prose, and line by line when it also declares that name, to tell its
     declaration lines apart from its uses.
     """
 
     def __init__(
-        self, source_map: Mapping[str, bytes], wanted: set[bytes], declarations: DeclarationSites
+        self, mentions: Mentions, wanted: set[bytes], declarations: DeclarationSites
     ) -> None:
-        self._source = _CodeOnly(source_map)
+        self._source = mentions.source_map
         self._wanted = wanted
         self._declarations = declarations
-        self._writers = occurrence_files(self._source, wanted, self._source.identifiers)
+        self._writers = mentions.writers(wanted, parts=True)
         self._lines: dict[str, dict[bytes, list[int]]] = {}
 
     def written_outside_declarations(self, finding: DeadCodeFindingData, name: str) -> bool:
@@ -204,6 +184,8 @@ class _UseIndex:
             (finding.file_path, finding.start_line or 0, finding.end_line or 0),
         ]
         for path in self._writers.get(token, ()):
+            if not _is_code(path) or token not in self._code_identifiers(path):
+                continue
             spans = [(start, end) for site, start, end in sites if site == path]
             if not spans or any(
                 not any(start <= line <= end for start, end in spans)
@@ -212,15 +194,24 @@ class _UseIndex:
                 return True
         return False
 
+    def _code_identifiers(self, path: str) -> AbstractSet[bytes]:
+        """Those a C-family file writes in code; every wanted name for another file."""
+        if not is_preprocessed(path):
+            return self._wanted
+        blob = self._source[path]
+        return scanned(
+            "code_identifiers", blob, lambda: IDENTIFIER_RE.findall(_code_text(path, blob))
+        )
+
     def _lines_of(self, path: str) -> dict[bytes, list[int]]:
         if path not in self._lines:
-            self._lines[path] = _name_lines(self._source.get(path, b""), self._wanted)
+            self._lines[path] = _name_lines(_code_text(path, self._source[path]), self._wanted)
         return self._lines[path]
 
 
 def drop_preprocessed_named_elsewhere(
     findings: list[DeadCodeFindingData],
-    source_map: Mapping[str, bytes],
+    mentions: Mentions,
     declarations: DeclarationSites,
     unread_tokens: AbstractSet[str] = frozenset(),
 ) -> list[DeadCodeFindingData]:
@@ -231,11 +222,13 @@ def drop_preprocessed_named_elsewhere(
     ``.def`` EXPORTS list), any of which is a use. Returns a new list.
     """
     candidates = [f for f in findings if f.is_spanned_symbol and is_preprocessed(f.file_path)]
-    if not candidates or not source_map:
+    if not candidates or not mentions.source_map:
         return findings
-    names = {id(f): declared_names(f, source_map.get(f.file_path, b"")) for f in candidates}
-    wanted = {n.encode() for group in names.values() for n in group if n.isascii()}
-    uses = _UseIndex(source_map, wanted, declarations)
+    names = {
+        id(f): declared_names(f, mentions.source_map.get(f.file_path, b"")) for f in candidates
+    }
+    wanted = {searchable_token(n) for group in names.values() for n in group}
+    uses = _UseIndex(mentions, wanted, declarations)
 
     def is_used(finding: DeadCodeFindingData) -> bool:
         own = names[id(finding)]

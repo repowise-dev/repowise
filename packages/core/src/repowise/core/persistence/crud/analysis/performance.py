@@ -22,11 +22,11 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
+from sqlalchemy import case, false, func, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....utc import as_utc
-from ...batches import chunked
+from ...batches import chunked, scalars_in
 from ...models import (
     HealthFileMetric,
     HealthFinding,
@@ -37,7 +37,7 @@ from ...models import (
     _now_utc,
 )
 from ...sql import json_text, order_by, rule_predicate
-from .refactoring import _refactoring_row_kwargs
+from .refactoring import finalize_refactoring_suggestions, plan_is_gone
 from .shown import gated_counts, ungated
 
 if TYPE_CHECKING:
@@ -317,7 +317,7 @@ async def finalize_performance_opportunities(
         statement_rows=await _statement_led_rows(session, repository_id),
     )
 
-    plan_states, plans = await _replace_plans(session, repository_id, opportunities, policy)
+    plan_states, plans = await _reconcile_plans(session, repository_id, opportunities, policy)
     verdicts = await _reconcile_opportunities(
         session, repository_id, opportunities, plan_states, analyzed_commit, plans
     )
@@ -574,42 +574,40 @@ async def _restamp_findings(
         )
 
 
-async def _replace_plans(
+async def _reconcile_plans(
     session: AsyncSession,
     repository_id: str,
     opportunities: list[OpportunityModel],
     policy: PerformancePlanPolicy,
 ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-    """Write the authoritative plans; report each opportunity's plan state and facts.
+    """Reconcile the authoritative plans; report each opportunity's plan state and facts.
 
     Plans are generated here rather than from an analysis report because the
     report sees one run's findings while this sees the merged stored set, and a
-    partial run must not be allowed to publish a plan built from a subset.
+    partial run must not be allowed to publish a plan built from a subset. The
+    writer every plan type shares stores them, so what a person decided about a
+    plan is kept here too. The state says that a plan exists, not what was
+    decided about it.
     """
 
     from ....analysis.health.refactoring.performance_fix import performance_fix_suggestions
 
-    await session.execute(
-        delete(RefactoringSuggestion).where(
-            RefactoringSuggestion.repository_id == repository_id,
-            RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
-        )
+    suggestions = (
+        performance_fix_suggestions(opportunities, min_confidence=policy.min_confidence)
+        if policy.enabled
+        else []
+    )
+    await finalize_refactoring_suggestions(
+        session, repository_id, suggestions, refactoring_type=_PLAN_TYPE
     )
     states = {
         item.opportunity_id: ("no_safe_plan" if item.fix is None else "not_persisted")
         for item in opportunities
     }
-    if not policy.enabled:
-        return states, {}
-
-    suggestions = performance_fix_suggestions(opportunities, min_confidence=policy.min_confidence)
-    rows = []
-    for suggestion in suggestions:
-        row = RefactoringSuggestion(**_refactoring_row_kwargs(suggestion, repository_id))
-        session.add(row)
-        rows.append(row)
-        states[suggestion.plan["opportunity_id"]] = "available"
-    await session.flush()
+    planned = [suggestion.plan["opportunity_id"] for suggestion in suggestions]
+    states.update(dict.fromkeys(planned, "available"))
+    stored = await get_performance_plan_rows(session, repository_id, planned)
+    rows = [stored[opportunity_id] for opportunity_id in planned]
     return states, await _plan_facts(session, repository_id, rows)
 
 
@@ -1229,31 +1227,23 @@ async def performance_file_rollups(
 async def get_performance_plan_rows(
     session: AsyncSession, repository_id: str, opportunity_ids: list[str]
 ) -> dict[str, RefactoringSuggestion]:
-    """The plans for one page of opportunities, in one indexed batch."""
-    if not opportunity_ids:
-        return {}
-    rows = (
-        (
-            await session.execute(
-                select(RefactoringSuggestion).where(
-                    RefactoringSuggestion.repository_id == repository_id,
-                    RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
-                    RefactoringSuggestion.opportunity_id.in_(opportunity_ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    """The plans the last analysis built for these opportunities, whatever a
+    person decided about them, in one indexed batch per id chunk."""
+    rows = await scalars_in(
+        session,
+        select(RefactoringSuggestion).where(
+            RefactoringSuggestion.repository_id == repository_id,
+            RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
+        ),
+        RefactoringSuggestion.opportunity_id,
+        opportunity_ids,
     )
     matches: dict[str, RefactoringSuggestion] = {}
-    for row in rows:
-        # The writer replaces every plan for the repository, so one per cause is
-        # what a store this writer produced holds. Choosing deterministically
-        # keeps a store an older writer left with two from returning a different
-        # plan on every read.
-        key = row.opportunity_id
-        if key and (key not in matches or row.id < matches[key].id):
-            matches[key] = row
+    # A plan someone decided under an older plan model stays stored beside the
+    # current one; the newest model's row is the plan.
+    for row in sorted(rows, key=lambda row: (row.model_version, row.id)):
+        if not plan_is_gone(row.status, row.status_reason):
+            matches[row.opportunity_id] = row
     return matches
 
 

@@ -19,16 +19,14 @@ are right. Another file's sites read its includes in these ways:
   declaration from any file that includes the header lands on that
   definition. A file entering or leaving the includes that declares a
   ``(parent, name)`` this file defines is refused.
-- A class's bases bind through its file's includes and are filtered by its
-  reach (``_cpp_followed_parents``); an inherited-member call in any file
-  walks them. Refused when this file's ``extends``/``implements`` edges
+- A class's bases bind through its file's includes; an inherited-member call in
+  any file walks them. Refused when this file's ``extends``/``implements`` edges
   changed or one of them lands in a file entering or leaving the reach.
 - A site elsewhere that resolved to a symbol of this file can read this
-  file's context for what comes next: the return type of a definition, for
-  ``auto x = f()`` and chained calls (``_written_returned_class``), read
-  with this file's includes and its class scope. The type is read before
-  overload selection settles the edge, so a site whose edge went to another
-  symbol of the same ``(parent, name)`` counts too. Those sites' files are
+  file's context for what comes next: the type a function returns is looked up
+  with this file's includes. The type is read before the overload is chosen,
+  so a site whose edge went to another symbol of the same
+  ``(parent, name)`` counts too. Those sites' files are
   named in :attr:`ReachVerdict.widen`, and the caller patches again with
   them in scope, so they are re-resolved against the new includes.
 
@@ -38,6 +36,12 @@ move the context of the headers it reaches. Such a header's own sites, the
 files that reach it (they read its context for a receiver declared there)
 and its symbols' users are named in :attr:`ReachVerdict.widen`; a base of its
 classes that can be followed differently is refused, as for the file itself.
+
+The type engine of C++ also reads the reach of a file that declares what a call
+goes through, wherever it is. It logs that (``("reach", path)``), and the files
+whose answers rest on a reach that moved are named in :attr:`ReachVerdict.widen`.
+Where it asked what is included together with a file (``("with", path)``), any includer
+of that file whose reach moved counts.
 
 Every other reader (receiver typing, alias chains and free-function rivals
 from the caller, the import-merged name views) is keyed by the file being
@@ -55,7 +59,9 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from repowise.core.ingestion.cpp_namespace_bodies import declared_keys
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
+from repowise.core.ingestion.type_engine.stored_reads import Rows, readers, unpack_rows
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -67,11 +73,13 @@ class ReachVerdict:
     """What a moved include reach asks of the patch.
 
     ``refusal`` names why only a full build is safe; otherwise ``widen`` are
-    the files to re-resolve beside the patch's scope (empty: keep the patch).
+    the files to re-resolve beside the patch's scope (empty: keep the patch) and
+    ``moved`` those whose own reach moved.
     """
 
     refusal: str | None = None
     widen: frozenset[str] = frozenset()
+    moved: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -79,6 +87,8 @@ class _Scan:
     """One graph's reach edges, heritage edges, and symbol uses across files."""
 
     reach: dict[str, set[str]]
+    #: The part of :attr:`reach` that is written as an ``#include``.
+    written: dict[str, set[str]]
     bases: dict[str, set[tuple[str, str, str]]]
     users: dict[str, set[str]]
     key_users: dict[tuple[str | None, str | None], set[str]]
@@ -116,13 +126,15 @@ def _scan(
     edges: Iterable[tuple[str, str, Mapping[str, Any]]],
     attrs_of: Callable[[str], Mapping[str, Any]],
 ) -> _Scan:
-    scan = _Scan({}, {}, {}, {})
+    scan = _Scan({}, {}, {}, {}, {})
     reach_types = _reach_edge_types()
     derived_types = _derived_edge_types()
     for source, target, attrs in edges:
         edge_type = attrs.get("edge_type")
         if edge_type in reach_types and source != target and _carries_reach(attrs):
             scan.reach.setdefault(source, set()).add(target)
+            if edge_type != "type_use":
+                scan.written.setdefault(source, set()).add(target)
             continue
         if edge_type in CONTAINMENT_EDGE_TYPES or "::" not in target:
             continue
@@ -143,8 +155,13 @@ def _was_a_file(node: str) -> bool:
 
 
 def _reach(start: str, adjacency: Mapping[str, set[str]]) -> set[str]:
+    return _reach_of([start], adjacency)
+
+
+def _reach_of(starts: Iterable[str], adjacency: Mapping[str, set[str]]) -> set[str]:
+    """What any of *starts* leads to, in one walk: a header that all of them share is read once."""
     seen: set[str] = set()
-    pending = [start]
+    pending = list(starts)
     while pending:
         fresh = adjacency.get(pending.pop(), set()) - seen
         seen |= fresh
@@ -162,7 +179,7 @@ def _reached_by_another(path: str, adjacencies: Iterable[Mapping[str, set[str]]]
 
 def _pairing_moves(parsed: Any, moved: Collection[str], parsed_files: Mapping[str, Any]) -> bool:
     """Does a file in *moved* declare a ``(parent, name)`` that *parsed* defines?"""
-    defined = {(s.parent_name, s.name) for s in parsed.symbols if not s.is_declaration}
+    defined = {key for s in parsed.symbols if not s.is_declaration for key in declared_keys(s)}
     return bool(defined) and any(
         s.is_declaration and (s.parent_name, s.name) in defined
         for path in moved
@@ -196,7 +213,7 @@ def _verdict_for(
     if _bases_move(path, moved, before, after):
         return ReachVerdict(f"{path}: a base of its classes can bind or be followed differently")
     users = _users_of(path, parsed_files, before, after)
-    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})))
+    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})), moved=frozenset({path}))
 
 
 def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> set[str]:
@@ -204,9 +221,19 @@ def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: 
     users = before.users.get(path, set()) | after.users.get(path, set())
     for symbol in parsed_files[path].symbols:
         if symbol.kind in _FUNCTION_KINDS and not symbol.is_declaration:
-            key = (symbol.parent_name, symbol.name)
-            users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
+            for key in declared_keys(symbol):
+                users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
     return users
+
+
+def _changed_sources(before: _Scan, after: _Scan) -> set[str]:
+    """The files that lead to other ones now, or that include one they only used a type of."""
+    return {
+        source
+        for old, new in ((before.reach, after.reach), (before.written, after.written))
+        for source in old.keys() | new.keys()
+        if old.get(source, set()) != new.get(source, set())
+    }
 
 
 def _reversed(adjacency: Mapping[str, set[str]]) -> dict[str, set[str]]:
@@ -223,13 +250,14 @@ class _Contexts:
 
     scan: _Scan
     includers: dict[str, set[str]]
+    written_includers: dict[str, set[str]]
     is_test: Callable[[str], bool]
     reached: dict[str, set[str]]
 
     def units(self, header: str) -> list[str]:
         from repowise.core.ingestion.call_resolver import including_units
 
-        return including_units(header, self.includers, self.is_test)
+        return including_units(header, self.written_includers, self.is_test)
 
 
 def _unit_context(header: str, contexts: _Contexts) -> set[str]:
@@ -248,11 +276,7 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
     """What moved includes ask for the headers whose units' context they change."""
     from repowise.core.ingestion.call_resolver import is_test_code
 
-    moved = {
-        source
-        for source in before.reach.keys() | after.reach.keys()
-        if before.reach.get(source, set()) != after.reach.get(source, set())
-    }
+    moved = _changed_sources(before, after)
     gone = _deleted_units(moved, parsed_files)
     if gone:
         # Whether the unit was test code, which lends no context, is no longer known.
@@ -262,21 +286,23 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
         return is_test_code(path, parsed_files.get(path))
 
     graphs = (
-        _Contexts(before, _reversed(before.reach), is_test, {}),
-        _Contexts(after, _reversed(after.reach), is_test, {}),
+        _Contexts(before, _reversed(before.reach), _reversed(before.written), is_test, {}),
+        _Contexts(after, _reversed(after.reach), _reversed(after.written), is_test, {}),
     )
     widen: set[str] = set()
+    changed: set[str] = set()
     for header in _context_candidates(moved, parsed_files, graphs):
         old, new = _unit_context(header, graphs[0]), _unit_context(header, graphs[1])
         if old == new:
             continue
+        changed.add(header)
         if _bases_move(header, old ^ new, before, after):
             return ReachVerdict(f"{header}: a base of its classes can be followed differently")
         found = _context_readers(header, parsed_files, graphs)
         if found is None:
             return ReachVerdict(f"{header}: the files that can read its context are too many")
         widen |= found
-    return ReachVerdict(widen=frozenset(widen & parsed_files.keys()))
+    return ReachVerdict(widen=frozenset(widen & parsed_files.keys()), moved=frozenset(changed))
 
 
 def _deleted_units(moved: Collection[str], parsed_files: Mapping[str, Any]) -> list[str]:
@@ -361,16 +387,42 @@ def _sharing_headers(
     }
 
 
+def _included_anew(rows: Rows, before: _Scan, after: _Scan) -> set[str]:
+    """The files that an answer asked the includers of, and that a file whose includes moved
+    leads to."""
+    asked = {key[1] for row in rows.values() for key in row if key[0] == "with"}
+    if not asked:
+        return set()
+    direct = _changed_sources(before, after)
+    found: set[str] = set()
+    for scan in (before, after):
+        units = direct | _reach_of(direct, _reversed(scan.reach))
+        found |= units | _reach_of(units, scan.reach)
+    return asked & found
+
+
+def _stand_ins_moved(seed_nodes: Mapping[str, Any], c_files: Collection[str]) -> list[str]:
+    """The files that a file added or removed made a mock by their name, or no longer one."""
+    from repowise.core.ingestion.call_receiver_typing.cpp_types import stand_ins
+
+    known = {p for p, node in seed_nodes.items() if _was_a_file(p) and node.get("language") in _C_LANGUAGES}
+    if known == c_files:
+        return []
+    return sorted((stand_ins(known) ^ stand_ins(c_files)) & known & set(c_files))
+
+
 def include_reach_verdict(
     graph: Any,
     seed: Mapping[str, Any],
     parsed_files: Mapping[str, Any],
     scope: Collection[str] = (),
+    engine_reads: bytes | None = None,
 ) -> ReachVerdict:
     """What the patched *graph* needs to equal a full build.
 
-    *seed* is the snapshot the patch started from and *scope* the files the
-    patch re-resolved; ``widen`` holds only files outside it. Only C, C++ and
+    *seed* is the snapshot the patch started from, *scope* the files the
+    patch re-resolved and *engine_reads* what the last build saved of the
+    typed calls; ``widen`` holds only files outside the scope. Only C, C++ and
     Objective-C files are compared: no other resolver follows includes
     transitively (an Objective-C++ definition pairs with a header it reaches). A reach is
     compared over repository files, a deleted one included. A file whose includes moved
@@ -383,16 +435,26 @@ def include_reach_verdict(
     if not c_files:
         return ReachVerdict()
     seed_nodes = dict(seed.get("nodes", ()))
+    if renamed := _stand_ins_moved(seed_nodes, c_files):
+        return ReachVerdict(f"{renamed[0]}: it became a mock of another file, or is none now")
     before = _scan(seed.get("edges", ()), lambda node: seed_nodes.get(node, {}))
     after = _scan(graph.edges(data=True), lambda node: graph.nodes[node])
     known = seed_nodes.keys()
     widen: set[str] = set()
+    moved: set[str] = set()
     for path in sorted(c_files & known):
         verdict = _verdict_for(path, parsed_files, before, after)
         if verdict.refusal is not None:
             return verdict
         widen |= verdict.widen
+        moved |= verdict.moved
     verdict = _context_verdict(parsed_files, before, after)
     if verdict.refusal is not None:
         return verdict
+    moved |= verdict.moved
+    if engine_reads:
+        rows = unpack_rows(engine_reads)
+        asked = {("reach", path) for path in moved}
+        asked |= {("with", path) for path in _included_anew(rows, before, after)}
+        widen |= readers(rows, asked) & parsed_files.keys()
     return ReachVerdict(widen=frozenset((widen | verdict.widen) - set(scope)))

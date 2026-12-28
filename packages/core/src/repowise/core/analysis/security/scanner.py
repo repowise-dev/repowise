@@ -10,6 +10,7 @@ from typing import Any
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
 from repowise.core.code_origin import code_origin
 from repowise.core.one_file import only_this_file
+from repowise.core.rust_test_code import in_test_lines, rust_test_line_ranges
 
 from .calls import _call_findings, _is_native_declaration, _tls_verify_off_lines
 from .credentials import (
@@ -34,6 +35,7 @@ from .paths import (
     _is_low_for_path,
     _is_low_severity_path,
     _is_med_for_path,
+    _source_language,
     is_public_client_key,
 )
 from .patterns import (
@@ -54,6 +56,7 @@ from .refinements import (
     _interpolates_sql_value,
     _is_html_type_annotation,
     _lower_committed_keystore_passwords,
+    _match_keyword_secret,
     _match_starting_in,
     _match_untagged_template,
     _weak_hash_is_an_id,
@@ -218,7 +221,7 @@ def scan_source(
                         match = None
             elif kind in _KEYWORD_KINDS:
                 # ``password = "..."`` in a comment or docstring is an example.
-                match = _match_starting_in(pattern, line, masked_line(lineno, line))
+                match = _match_keyword_secret(pattern, kind, line, masked_line(lineno, line))
             elif kind == "public_env_secret":
                 # A comment naming the variable is not code reading it. Comments
                 # alone: the name is often quoted (``ENV["NEXT_PUBLIC_KEY"]``).
@@ -326,13 +329,20 @@ def scan_source(
         if finding["line"] in pem_body_lines:
             finding["snippet"] = _redaction(lines[finding["line"] - 1].strip())
 
+    # Rust keeps tests beside the code: a finding there is rated as in a test file.
+    is_rust = bool(findings) and _source_language(file_path) == "rust"
+    test_lines = rust_test_line_ranges(source) if is_rust else []
     for finding in findings:
-        if _is_low_for_path(finding["kind"], is_low_sev_file, origin, file_path) or (
+        in_test = in_test_lines(finding["line"], test_lines)
+        line_origin = "test" if in_test else origin
+        if _is_low_for_path(
+            finding["kind"], in_test or is_low_sev_file, line_origin, file_path
+        ) or (
             finding["kind"] == "google_api_key"
             and is_public_client_key(file_path, _around(lines, finding["line"]))
         ):
             finding["severity"] = "low"
-        elif finding["severity"] == "high" and _is_med_for_path(finding["kind"], origin):
+        elif finding["severity"] == "high" and _is_med_for_path(finding["kind"], line_origin):
             finding["severity"] = "med"
     _lower_committed_keystore_passwords(
         findings, file_path, lines, lambda: mask()[1], repo_root

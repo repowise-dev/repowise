@@ -41,15 +41,16 @@ In the dashboard, open **Code Health**, then the **Dead code** tab.
 | `unused_export` | A public, top-level symbol that no import, call, inheritance or type reference reaches. | Yes |
 | `zombie_package` | A top-level package that no other package in the repository imports or declares as a build dependency. | Yes |
 | `unused_method` | A C# method, private ones included, whose every user is itself unused. | Yes |
-| `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
+| `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, command line only |
 
 Methods, fields, properties and enum members are never reported as unused
 exports, because they are reached through their container. Apex methods are
 the exception, see [Salesforce Apex](#salesforce-apex). C# methods have a kind
 of their own, see [C# methods](#c-methods). `unused_internal`
-is withheld from the dashboard and default MCP responses because its precision
-is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
-for it with `--include-internals` or `include_internals=True`.
+is withheld from the dashboard and from MCP responses because its precision
+is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)).
+`repowise dead-code --include-internals` lists it. `include_internals=True` on
+the MCP tool does not, and `summary.withheld_types` counts what was held back.
 
 ### Confidence
 
@@ -91,7 +92,11 @@ evidence line.
   a JS framework loads from (Next.js, Nuxt, Astro and others).
 - **It is docs or example code**, which a docs build can include by path.
 - **Its own file uses it**, so only the `export` is unneeded.
-- **The graph is weak there:** import support for the language is not full, or
+- **It carries a mark we do not know to be harmless.** Something may look for an
+  attribute, annotation or decorator on it or on one of its members, such as a
+  route, a plugin or a serializer.
+- **The graph is weak there:** import support for the language is not full, the
+  language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.
 
 A file that a page, template or config names by path is not reported at all.
@@ -217,9 +222,13 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   covers them.
 - Public methods and fields are not judged by any pass, except Apex methods and
   [C# methods](#c-methods).
-  Outside TypeScript and JavaScript the same holds for public constants.
-  `get_dead_code` says so in `coverage`, and `repowise dead-code` and the
-  assessment report print the same line.
+  Outside TypeScript, JavaScript and ArkTS the same holds for public constants.
+- Type aliases (TypeScript `export type X = ...`), Java, Kotlin and Scala
+  interfaces, the exports of an entry-point file, and Rust items in a file
+  another file declares with `mod` are not judged either.
+- `get_dead_code` says what is not judged in `coverage`, and
+  `repowise dead-code`, the assessment report and the REST summary give the
+  same line.
 - Languages marked `dead_code_exempt` are not judged at all (see
   [Languages no pass judges](#languages-no-pass-judges)).
 - The name search that caps unused exports counts a name written only in a

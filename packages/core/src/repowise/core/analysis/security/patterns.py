@@ -29,7 +29,9 @@ import re
 # Java and C# gain SQL, command, deserialization and TLS rules read from the
 # syntax tree.
 #
-# 12 (0.66): a file in an example folder below the root is rated as an example's.
+# 12 (0.66): a file in an example folder below the root is rated as an example's,
+# and Rust test code inside a source file as a test's. An SQL statement is no
+# hard-coded credential.
 SECURITY_SCANNER_VERSION = 12
 
 
@@ -63,6 +65,25 @@ _CALL_PATTERNS: list[tuple[re.Pattern, str, str]] = [
 ]
 _CALL_KINDS = frozenset(kind for _, kind, _ in _CALL_PATTERNS)
 
+# The text type a declaration may put between a name and its ``=``: ``: str``,
+# ``: Final[str]``, ``: string | null``, ``: &'static str``, or without a colon in
+# Go and VB (``token string``, ``Token As String``). Only a text type: any other
+# word there may be a ternary's branch or a renamed key. Repeats are bounded, so
+# a long line costs no more than its length.
+_TEXT_TYPE = r"(?:[A-Za-z_]\w{0,30}\.){0,3}(?:str|(?i:string))\b"
+_DECLARED_TYPE = (
+    r"(?:\s*:\s*(?:(?:typing\.)?Final|"
+    r"(?:[A-Za-z_][\w.]{0,40}\[){0,2}(?:\w{1,20}\s*\|\s*){0,2}(?:&(?:'\w{1,20}\s+)?)?"
+    rf"{_TEXT_TYPE}(?:\s*\|\s*\w{{1,20}}){{0,2}}\]{{0,2}}[?!]?)"
+    r"|\s+(?:(?i:as)\s+)?(?i:string))"
+)
+
+
+# How an SQL statement opens, up to the word that no other text has in that place.
+_SQL_OPENING = (
+    r"\s*\(?\s*(?:SELECT\b.*\bFROM|INSERT\s+INTO|UPDATE\b.*\bSET|DELETE\s+FROM|MERGE\s+INTO"
+    r"|REPLACE\s+INTO|WITH\b.*\bSELECT)"
+)
 
 _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     *_CALL_PATTERNS,
@@ -81,9 +102,15 @@ _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     # concatenating these patterns' *source text*, which drops per-pattern
     # flags. A flag here would leave the prefilter case-sensitive and it would
     # reject the line before the pattern ever ran.
-    (re.compile(r"(?i:password)\s*=\s*['\"]([^'\"]*)"), "hardcoded_password", "high"),
     (
-        re.compile(r"(?i:api_?key|secret|token|access_?key)\s*=\s*['\"]([^'\"]*)"),
+        re.compile(rf"(?i:password)(?:{_DECLARED_TYPE})?\s*=\s*['\"]([^'\"]*)"),
+        "hardcoded_password",
+        "high",
+    ),
+    (
+        re.compile(
+            rf"(?i:api_?key|secret|token|access_?key)(?:{_DECLARED_TYPE})?\s*=\s*['\"]([^'\"]*)"
+        ),
         "hardcoded_secret",
         "high",
     ),

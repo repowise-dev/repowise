@@ -91,6 +91,7 @@ def test_no_editor_setup_flag_keeps_the_hook_off(repo: Path, editor_setup_on) ->
 
 def test_interactive_run_still_asks(repo: Path, editor_setup_on, monkeypatch) -> None:
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
     monkeypatch.setattr(click, "confirm", lambda *_a, **_k: False)
     console = _Console()
     offer_hook_install(console, [repo])

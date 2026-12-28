@@ -79,10 +79,10 @@ class TestLiteralsAndLocals:
         assert _callees(edges, "run.cc::Local") == {"Swap#1(unsigned_int*)"}
         assert _callees(edges, "run.cc::Field") == {"Swap#1(float*)"}
 
-    def test_an_unread_argument_keeps_the_first_member(self, tmp_path: Path) -> None:
+    def test_an_argument_that_fits_two_members_alike_picks_none(self, tmp_path: Path) -> None:
         run = '#include "s.h"\nint Other();\nvoid Run() { Digits(Other() + 1); }\n'
         edges = _edges(tmp_path, {"s.h": _SCALARS, "run.cc": run})
-        assert _callees(edges, "run.cc::Run") - {"Other"} == {"Digits#1(uint32_t)"}
+        assert _callees(edges, "run.cc::Run") - {"Other"} == set()
 
     def test_later_declarators_are_typed(self, tmp_path: Path) -> None:
         run = '#include "s.h"\nvoid Run() {\n  float a, b = 0, *c;\n  F(b);\n  Swap(c);\n}\n'
@@ -100,17 +100,19 @@ class TestLiteralsAndLocals:
         assert _callees(edges, "run.cc::Run") == {"Scale#1(Vec3Arg)"}
 
     @pytest.mark.parametrize(
-        "shadow",
+        ("shadow", "members"),
         [
-            "{ auto x = Other(); F(x); }",
-            "auto g = [&](double x) { F(x); };",
-            "auto [x, y] = Pair(); F(x);",
+            ("{ auto x = Other(); F(x); }", {"F#1(double)"}),
+            ("auto g = [&](short x) { F(x); };", {"F#1(short)"}),
+            ("auto [x, y] = Pair(); F(x);", set()),
         ],
     )
-    def test_a_shadow_of_unread_type_types_nothing(self, tmp_path: Path, shadow: str) -> None:
-        run = f'#include "s.h"\nint Other();\nvoid Run(int x) {{\n  {shadow}\n}}\n'
+    def test_a_shadow_has_a_type_of_its_own(
+        self, tmp_path: Path, shadow: str, members: set[str]
+    ) -> None:
+        run = f'#include "s.h"\ndouble Other();\nvoid Run(int x) {{\n  {shadow}\n}}\n'
         edges = _edges(tmp_path, {"s.h": _SCALARS, "run.cc": run})
-        assert _callees(edges, "run.cc::Run") & {"F#1(short)", "F#1(int)"} == {"F#1(short)"}
+        assert _callees(edges, "run.cc::Run") - {"Other"} == members
 
     def test_a_temporary_is_not_ranked_on_a_reference_it_may_not_bind(self, tmp_path: Path) -> None:
         # ``f(int&)`` cannot take ``1``; erased, it reads as ``f(const int&)``, which can.
@@ -208,7 +210,7 @@ class TestTemplatesAndReferences:
         assert _callees(edges, "array.h::Grow") == {"Array::push_back#1(T&&)", "Item"}
         assert _callees(edges, "array.h::Hand") == {"Array::push_back#1(T&&)"}
 
-    def test_a_call_may_return_a_reference_and_is_not_ranked(self, tmp_path: Path) -> None:
+    def test_a_call_that_returns_a_reference_takes_the_const_one(self, tmp_path: Path) -> None:
         array = (
             "template <class T> class Array {\n"
             " public:\n"
@@ -220,7 +222,7 @@ class TestTemplatesAndReferences:
             "void Fill(Array<Item>& items) {\n  items.push_back(Kept());\n}\n"
         )
         edges = _edges(tmp_path, {"array.h": array})
-        assert _callees(edges, "array.h::Fill") - {"Kept"} == {"Array::push_back#1(T&&)"}
+        assert _callees(edges, "array.h::Fill") - {"Kept"} == {"Array::push_back#1(T&)"}
 
 
 @pytest.mark.parametrize(

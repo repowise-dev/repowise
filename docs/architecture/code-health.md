@@ -509,6 +509,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- Tooling includes the code in a coding agent's folder (`.claude/`, `.agents/`, `.codex/`,
+  `.cursor/`, `.gemini/`, `.kiro/`, `.opencode/`, `.windsurf/`) at any depth: installed
+  skills, hooks and plugins. Test, example, build, vendored and generated files there keep
+  those labels, and prose is not affected. Source in `skills/` or `plugins/` outside such a folder stays production; a
+  repository that keeps its product only inside one reads as tooling.
 - A .NET project folder is a test project when a word after its first dot is a test
   suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
   `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
@@ -651,7 +656,8 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   (`<file>::__module__` for top-level code); members are sinks, call sites and
   same-family co-signals (`io_in_loop` with `nested_loop_with_io`), keyed by the sink's
   line. All-cold groups (`perf/cold_paths.py`) are `expected`/`cold_path` with or without a strategy; `gated_off`
-  wins. `execution_context` stays path-only.
+  wins. `execution_context` comes from the path, except that Rust test code inside a
+  source file (`test_code` on the finding) is `test`.
 - **Queue.** Ranked by `rank_score`, exclusions counted in `default_queue`. Fix first, Do
   next and the lead take only queued `plan_ready` causes
   `queue.eligibility.perf_confident_verdict` confirms (`growth_source = loop`); advisory

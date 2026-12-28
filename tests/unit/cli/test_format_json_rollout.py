@@ -32,6 +32,7 @@ from repowise.cli.output import (
     notice_console,
     resolve_format,
 )
+from tests.unit._cli_runner import split_runner
 
 # (import path, attribute) for every command that gained --format in phase 2,
 # plus the three that had a legacy spelling folded onto it.
@@ -74,22 +75,6 @@ def _load(module: str, attr: str):
 
 def _params(cmd) -> dict[str, click.Parameter]:
     return {opt: p for p in cmd.params for opt in p.opts}
-
-
-def _split_runner() -> CliRunner:
-    """A runner that keeps stderr out of ``result.stdout``.
-
-    The whole point of the notice diversion is that the two streams are
-    separate, so a runner that merges them cannot see whether it worked.
-    ``mix_stderr`` exists on click 8.1 and was removed in 8.2, where the
-    streams are already separate — hence the signature check rather than a
-    version comparison.
-    """
-    import inspect
-
-    if "mix_stderr" in inspect.signature(CliRunner.__init__).parameters:
-        return CliRunner(mix_stderr=False)
-    return CliRunner()
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +126,7 @@ def test_legacy_alias_actually_selects_json(module: str, attr: str, args, tmp_pa
     contract rather than a populated payload.
     """
     cmd = _load(module, attr)
-    runner = _split_runner()
+    runner = split_runner()
     with runner.isolated_filesystem(temp_dir=tmp_path):
         result = runner.invoke(cmd, args)
     if result.exit_code == 0 and result.stdout.strip():
@@ -270,7 +255,7 @@ def test_status_json_reports_absence_rather_than_only_a_notice(tmp_path) -> None
     """
     from repowise.cli.commands.status_cmd import status_command
 
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         status_command, [str(tmp_path), "--no-workspace", "--format", "json"]
     )
     assert result.exit_code == 0
@@ -298,7 +283,7 @@ def test_corrections_json_write_does_not_prune_when_the_scan_found_nothing(
         corrections_cmd, "_write_managed_blocks", lambda *a, **k: wrote.append(a)
     )
 
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         corrections_cmd.corrections_command,
         [str(tmp_path), "--write", "--format", "json"],
     )
@@ -408,7 +393,7 @@ def test_security_scan_json_without_history_still_emits_a_document() -> None:
     """And the human notice that accompanies it is on stderr, not in the payload."""
     from repowise.cli.commands.security_cmd import security_scan
 
-    result = _split_runner().invoke(security_scan, ["--format", "json"])
+    result = split_runner().invoke(security_scan, ["--format", "json"])
     assert result.exit_code == 0
     assert json.loads(result.stdout) == {
         "scanned": False,

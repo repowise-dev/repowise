@@ -19,12 +19,20 @@ Two entry points share one predicate (:func:`_blockers`):
 from __future__ import annotations
 
 import os
+from bisect import bisect_left
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...code_origin import code_origin, path_origin
 from ...ingestion.symbol_identity import file_of_symbol
+from .constants import _WEAK_RESOLVER_LANGUAGES
+from .decorator_rules import unknown_mark, written_marks
+from .dynamic_markers import read_source_text
 from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
 
 if TYPE_CHECKING:
@@ -66,19 +74,23 @@ class GateFacts:
     convention_loaded: Mapping[str, str] = field(default_factory=dict)
     #: ``{(file path, symbol name, first line): why an open call may run it}``.
     maybe_called: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
+    #: ``{(file path, symbol name, first line): what its unknown mark says}``.
+    marked: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
 
     @classmethod
     def from_graph(
         cls,
         graph: Any,
-        paths: Iterable[str],
+        ready: list[Any],
         repo_root: Any | None = None,
         open_calls: OpenCalls | None = None,
+        source_map: dict[str, bytes] | None = None,
+        looked_for: AbstractSet[str] = frozenset(),
     ) -> GateFacts:
-        """Facts for the files at *paths* (the findings still deletion-ready)."""
+        """Facts for the findings in *ready* (those still deletion-ready)."""
         file_languages = {
             path: (graph.nodes[path].get("language") or "") if graph.has_node(path) else ""
-            for path in paths
+            for path in {f.file_path for f in ready}
         }
         # Deferred: the ingestion package imports analysis modules at load time.
         from ...ingestion.framework_facts import convention_load_reasons
@@ -94,6 +106,7 @@ class GateFacts:
                 else {}
             ),
             maybe_called=_maybe_called(graph, file_languages, open_calls),
+            marked=_marked(graph, ready, file_languages, source_map, repo_root, looked_for),
         )
 
 
@@ -171,6 +184,102 @@ def _open_call_reason(view: FindingView, facts: GateFacts) -> str | None:
     return facts.maybe_called.get((view.file_path, view.symbol_name or "", view.start_line))
 
 
+def _mark_reason(view: FindingView, facts: GateFacts) -> str | None:
+    return facts.marked.get((view.file_path, view.symbol_name or "", view.start_line))
+
+
+def _marked(
+    graph: Any,
+    ready: list[Any],
+    languages: Mapping[str, str],
+    source_map: dict[str, bytes] | None,
+    repo_root: Any | None,
+    looked_for: AbstractSet[str],
+) -> dict[tuple[str, str, int | None], str]:
+    """The *ready* findings that carry, or have a member that carries, a mark not known inert."""
+    by_file: dict[str, list[Any]] = defaultdict(list)
+    for finding in ready:
+        by_file[finding.file_path].append(finding)
+    fragments = _partial_marks(graph, ready)
+    found: dict[tuple[str, str, int | None], str] = {}
+    for path, findings in by_file.items():
+        symbols = [graph.nodes[node] for node in graph.successors(path)] if path in graph else []
+        placed = [(d.get("start_line") or 0, m) for d in symbols for m in d.get("decorators") or ()]
+        read = partial(read_source_text, path, str(Path(repo_root or "") / path), source_map)
+        try:
+            placed += written_marks(path, languages[path], read)
+            unread = None
+        except OSError:
+            unread = "Its source could not be read, so what marks it carries is unknown"
+        file_marks = _PlacedMarks(symbols, placed)
+        for finding in findings:
+            name = finding.symbol_name or ""
+            marks = file_marks.carried_by(name, finding.start_line, finding.end_line)
+            marks += fragments.get(name, ())
+            mark = unknown_mark(languages[path], marks, looked_for)
+            line = f"Carries {mark}, which something may look for" if mark else unread
+            if line:
+                found[path, name, finding.start_line] = line
+    return found
+
+
+class _PlacedMarks:
+    """The ``(line, mark)`` pairs of one file, and which of them a declaration carries."""
+
+    def __init__(self, symbols: list[dict], placed: list[tuple[int, str]]) -> None:
+        self._placed = sorted(placed)
+        self._edges = [0]
+        self._members: dict[str, list[tuple[int | None, int | None]]] = defaultdict(list)
+        for data in symbols:
+            span = data.get("start_line"), data.get("end_line")
+            self._edges += [line for line in span if line]
+            self._members[data.get("parent_name") or ""].append(span)
+        self._edges.sort()
+
+    def carried_by(self, name: str, first: int | None, last: int | None) -> list[str]:
+        """The marks on *name*, declared at *first* to *last*, or on one of its members."""
+        reaches = {self._reach(first, last)}
+        # A member can stand elsewhere: in a Rust ``impl``, or below a C++ class.
+        reaches.update(
+            self._reach(*span)
+            for span in self._members.get(name, ())
+            if None in (first, last, *span) or not first <= span[0] <= span[1] <= last
+        )
+        return [
+            mark
+            for start, end in reaches
+            for _line, mark in self._placed[
+                bisect_left(self._placed, (start, "")) : bisect_left(self._placed, (end + 1, ""))
+            ]
+        ]
+
+    def _reach(self, first: int | None, last: int | None) -> tuple[int, float]:
+        """The lines a mark of the declaration at *first* to *last*, or inside it, stands on.
+
+        Some parsers start a declaration below its marks, so the reach begins where the symbol
+        before it ends, or the one around it begins.
+        """
+        if first is None or last is None:
+            return 1, float("inf")
+        return self._edges[max(bisect_left(self._edges, first) - 1, 0)] + 1, last
+
+
+def _partial_marks(graph: Any, ready: list[Any]) -> dict[str, list[str]]:
+    """``{type name: marks}`` over every fragment of the .NET partial types in *ready*.
+
+    By name alone, wherever the files are: too wide a type only withholds.
+    """
+    names = {f.symbol_name for f in ready if f.file_path.endswith((".cs", ".vb"))}
+    marks: dict[str, list[str]] = defaultdict(list)
+    split: set[str] = set()
+    for _, data in graph.nodes(data=True) if names else ():
+        for name in names.intersection((data.get("name"), data.get("parent_name"))):
+            marks[name] += data.get("decorators") or ()
+        if data.get("name") in names and "partial" in (data.get("modifiers") or ()):
+            split.add(data["name"])
+    return {name: marks[name] for name in split}
+
+
 def _maybe_called(
     graph: Any, paths: Iterable[str], open_calls: OpenCalls | None
 ) -> dict[tuple[str, str, int | None], str]:
@@ -205,6 +314,7 @@ _BLOCKERS: tuple[Blocker, ...] = (
     _docs_example_reason,
     _export_only_reason,
     _load_time_reason,
+    _mark_reason,
     _convention_load_reason,
     _weak_language_reason,
     _open_call_reason,
@@ -235,10 +345,10 @@ def effective_safe_to_delete(
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
     """Languages whose import or call resolution in this repo is weak evidence.
 
-    Two sources, both already reported elsewhere: the resolver's capability
-    table (``LanguageSpec.import_support``; anything short of ``full`` has
-    known gaps) and this repo's call-resolution basis, the per-language call
-    edges and guessed share ``get_dead_code`` reports as
+    Two sources, both already reported elsewhere: the languages the file pass
+    holds weak (``_WEAK_RESOLVER_LANGUAGES``: import support short of ``full``,
+    or file edges that miss common shapes) and this repo's call-resolution
+    basis, the per-language call edges and guessed share ``get_dead_code`` reports as
     ``call_resolution_basis``, computed here over edges whose origin is
     recorded. Fails closed: a language with no such edge is unknown, so weak.
     """
@@ -264,6 +374,8 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
             f"Imports in {language} are resolved with known gaps "
             f"(import support: {support}), so no importer is not proof of disuse"
         )
+    if language in _WEAK_RESOLVER_LANGUAGES:
+        return f"Imports in {language} miss common live shapes, so no importer is not proof of disuse"
     if share is None:
         return (
             f"No {language} call edge in this repository has a recorded resolution, "
@@ -282,8 +394,12 @@ def apply_deletion_gate(
     graph: Any,
     repo_root: Any | None = None,
     open_calls: OpenCalls | None = None,
+    source_map: dict[str, bytes] | None = None,
+    looked_for: AbstractSet[str] = frozenset(),
 ) -> list[Any]:
     """Withhold ``safe_to_delete`` from every finding a reason blocks.
+
+    *looked_for* names marks this repository's own scans read, inert elsewhere.
 
     Each withheld finding gets the reasons as evidence lines. The repository
     facts are built only when some finding is still deletion-ready. Mutates
@@ -292,7 +408,7 @@ def apply_deletion_gate(
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, {f.file_path for f in ready}, repo_root, open_calls)
+    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls, source_map, looked_for)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:

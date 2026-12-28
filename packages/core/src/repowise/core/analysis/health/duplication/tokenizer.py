@@ -59,11 +59,21 @@ _IDENTIFIER_KINDS = frozenset(
         "shorthand_property_identifier",
         "type_identifier",
         "scoped_identifier",
+        # PHP
+        "name",
+        # Swift
+        "simple_identifier",
+        # Shell
+        "variable_name",
         # COBOL: a data or procedure name, and a data entry's name.
         "WORD",
         "entry_name",
     }
 )
+
+# Shell ``word`` covers flags and arguments as well as names; only a ``word``
+# naming a command or function definition is an identifier.
+_WORD_NAME_PARENTS = frozenset({"command_name", "function_definition"})
 
 _LITERAL_KINDS = frozenset(
     {
@@ -233,7 +243,11 @@ def token_rows(
                 start_byte = node.start_byte
                 end_byte = node.end_byte
                 name = ""
-                if ntype in _IDENTIFIER_KINDS:
+                if ntype in _IDENTIFIER_KINDS or (
+                    ntype == "word"
+                    and node.parent is not None
+                    and node.parent.type in _WORD_NAME_PARENTS
+                ):
                     kind = "ID"
                     name = intern(source[start_byte:end_byte].decode("utf-8", errors="replace"))
                 elif ntype in _LITERAL_KINDS:

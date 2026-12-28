@@ -223,7 +223,7 @@ async def test_symbol_detail_carries_the_origin(client: AsyncClient, app) -> Non
     ("caller", "origin", "guess"),
     [
         ("src/a.py::run", "receiver_global", True),
-        ("Sources/A.swift::A::run", "receiver_global", False),
+        ("Sources/A.swift::A::run", "receiver_global", True),
         ("Sources/A.swift::A::run", "global_unique", True),
         ("src/a.py::run", "import_scoped", False),
         ("src/a.py::run", None, False),

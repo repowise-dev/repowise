@@ -90,10 +90,11 @@ def test_the_read_models_import_without_the_heavy_layers(module: str) -> None:
 
 def test_the_engine_is_still_reachable_from_the_package() -> None:
     """Deferring the import must not remove the export."""
-    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, HealthAnalyzer
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, HealthAnalyzer, engine
 
     assert HealthAnalyzer.__name__ == "HealthAnalyzer"
     assert isinstance(HEALTH_ANALYZER_VERSION, int)
+    assert engine.HEALTH_ANALYZER_VERSION is HEALTH_ANALYZER_VERSION
 
 
 def test_an_unknown_package_attribute_still_raises_attribute_error() -> None:

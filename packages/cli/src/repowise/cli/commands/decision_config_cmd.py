@@ -451,7 +451,7 @@ def config_discovery(
 
 @config_group.command("agent-acceptance")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Let agents accept.")
+@click.option("--on/--off", "enabled", required=True, help="Let agents accept.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def config_agent_acceptance(
@@ -472,7 +472,7 @@ def config_agent_acceptance(
 @config_group.command("approval")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Make new decisions wait."
+    "--on/--off", "enabled", required=True, help="Make new decisions wait."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -492,7 +492,7 @@ def config_approval(path: str | None, enabled: bool | None, dry_run: bool, fmt: 
 
 @config_group.command("sync")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Sync during update.")
+@click.option("--on/--off", "enabled", required=True, help="Sync during update.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def config_sync(path: str | None, enabled: bool | None, dry_run: bool, fmt: str) -> None:
@@ -512,7 +512,7 @@ def config_sync(path: str | None, enabled: bool | None, dry_run: bool, fmt: str)
 @config_group.command("update-mining")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Mine new history on update."
+    "--on/--off", "enabled", required=True, help="Mine new history on update."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -533,7 +533,7 @@ def config_update_mining(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("session-start")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Show decisions at session start."
+    "--on/--off", "enabled", required=True, help="Show decisions at session start."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -554,7 +554,7 @@ def config_session_start(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("upkeep-prompt")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Ask the agent to settle them."
+    "--on/--off", "enabled", required=True, help="Ask the agent to settle them."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -582,7 +582,7 @@ def config_upkeep_prompt(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("capture-prompt")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Ask the agent to record."
+    "--on/--off", "enabled", required=True, help="Ask the agent to record."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -705,7 +705,7 @@ def source_set(
 
 @click.command("llm")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Master LLM switch.")
+@click.option("--on/--off", "enabled", required=True, help="Master LLM switch.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def llm_command(path: str | None, enabled: bool | None, dry_run: bool, fmt: str) -> None:

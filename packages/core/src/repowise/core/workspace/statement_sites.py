@@ -56,6 +56,7 @@ import json
 import logging
 import posixpath
 import re
+import sys
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -2709,7 +2710,10 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
     rel = s.relationship.key if s.relationship is not None else ""
-    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
+    # The other fields as JSON: it lists sets in order, and None sorts beside a value.
+    parts = [p and p.as_json() for p in (s.columns, s.filters, s.clauses, s.relationship)]
+    rest = json.dumps([s.channel, s.name, s.verb, s.symbol_id, s.schema, *parts], sort_keys=True)
+    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel, rest)
 
 
 def _in_order(sites: Iterable[StatementSite]) -> list[StatementSite]:
@@ -2838,6 +2842,18 @@ def _holding(spans: Mapping[str, list[tuple[int, int, str]]], path: str, line: i
     return held.symbol_id if held is not None else None
 
 
+def _warn_skipped(paths: Collection[str], reason: str) -> None:
+    """Say once which files' database statements are missing, and why."""
+    if paths:
+        shown = ", ".join(sorted(paths)[:5]) + (", ..." if len(paths) > 5 else "")
+        _log.warning(
+            "Some database queries in %d file(s) may be missing, because %s: %s",
+            len(paths),
+            reason,
+            shown,
+        )
+
+
 def read_sites(
     texts: Mapping[str, str],
     inputs: dict[str, list[str]] | None = None,
@@ -2885,11 +2901,10 @@ def read_sites(
             except Exception:
                 files.failed.add(path)
     if left_out := sorted({path for files in unread.values() for path in files}):
-        _log.warning(
-            "statement sites: %d file(s) could not be read: %s",
-            len(left_out),
-            ", ".join(left_out[:5]) + (", ..." if len(left_out) > 5 else ""),
-        )
+        unparsed = {path for files in unread.values() for path in files.unparsed}
+        version = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+        _warn_skipped(unparsed, f"{version}, which runs repowise, cannot parse them")
+        _warn_skipped(set(left_out) - unparsed, "reading them failed")
     if reads is not None and (left_out or given_up):
         reads.forget()
     if inputs is not None:

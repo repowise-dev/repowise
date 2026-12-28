@@ -380,13 +380,16 @@ class Import:
 
 @dataclass(slots=True)
 class GlobImport(Import):
-    """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
+    """An import by pattern: a Vite ``import.meta.glob`` call, or a template path.
 
     ``module_path`` is the first pattern; ``glob_patterns`` holds all of them in
-    order, ``!`` negations included.
+    order, ``!`` negations included. ``computed`` marks a template path
+    (``import(`./langs/${code}.ts`)``, one ``*`` per hole): it says which files
+    may load, not that each one does.
     """
 
     glob_patterns: tuple[str, ...] = ()
+    computed: bool = False
 
 
 @dataclass(slots=True)
@@ -400,9 +403,6 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
-    # that resolves it is still no bare ``m()``.
-    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -466,17 +466,14 @@ class CallSite:
     spawned: bool = False
     # COBOL ``CALL`` / ``LINK`` / ``XCTL``: names a PROGRAM-ID, never a paragraph.
     program_call: bool = False
-    # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
-    # ``"null"``), a class literal (``"Class"``), a String concatenation or a
-    # lambda (``"->0:value"``), else None; None overall when no argument is one.
+    # Apex, C++: each argument's type where it is a literal (``"String"``), else
+    # None; None overall when no argument is one.
     # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
-    # Java: each argument that is a bare name (``start``), else None; None overall
+    # Apex, C++: each argument that is a bare name (``start``), else None; None overall
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
-    # Swift: the argument labels written in parentheses, then those of the trailing closures.
-    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
@@ -485,8 +482,7 @@ class CallSite:
     def on_unnamed_object(self) -> bool:
         """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds a Java one, and only the object's type a
-        C# one. A call with a receiver never is one.
+        Only the object's type binds one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
@@ -618,12 +614,11 @@ ResolutionOrigin = Literal[
     "crate_root",  # 0.88 — Rust crate-scoped reference
     "receiver_import",  # 0.88 — receiver class found in an imported file
     "import_merged",  # 0.85 — in *some* imported file; which one is unattributed
-    # 0.93 — C/C++ `Qualifier::name()`. The class is written at the call
-    # site and declares the method, so nothing is inferred; it ranks with
-    # `receiver_same_file` because both rest on a class NAME matching, and
-    # two namespaces may spell one class name.
+    # 0.93 — Tcl and Perl `Qualifier::name`. The namespace or package is written
+    # at the call site and declares the name, so nothing is inferred; it ranks
+    # with `receiver_same_file` because both rest on a NAME matching.
     "scoped_name",
-    "same_target",  # 0.85 — C/C++ sibling TU of the same build target
+    "same_target",  # 0.85 — C sibling TU of the same build target
     # 0.75 — the (class, method) pair exists somewhere in the repo. The member
     # analogue of `global_unique`, and no more than that: the strategy is
     # named for Rust trait impls but is gated on no language.

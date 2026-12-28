@@ -30,7 +30,7 @@ import dynamic from "next/dynamic";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
-import { HeartPulse, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ReleaseNotice } from "@repowise-dev/ui/shared/release-notice";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
@@ -73,6 +73,7 @@ import {
   resolveCodeHealthTab,
   type CodeHealthTabId,
 } from "./tabs";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 // The tabs render one at a time behind `?tab=` and the Map is the default, so
 // the others are split out: landing here downloads the Map chunk only.
@@ -331,7 +332,7 @@ export function CodeHealthView() {
   return (
     <PageShell
       title={t("title")}
-      icon={<HeartPulse />}
+      icon={<VIEW_ICONS.codeHealth />}
       // What the page is for; the lede below says what the score is built from.
       description={t("description")}
       // "wide" rather than the style's usual 1280 — a deliberate divergence. At

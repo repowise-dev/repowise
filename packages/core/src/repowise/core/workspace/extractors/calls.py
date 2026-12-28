@@ -150,12 +150,24 @@ def outside_comments(ctx: ScanContext, found: Iterable[_Located]) -> Iterator[_L
             yield item
 
 
+def call_arguments_uncommented(ctx: ScanContext, paren: int) -> list[str] | None:
+    """The arguments of the call opening at *paren*, read with its comments blanked.
+
+    The blanked text keeps every offset, so the scan sees the same call. A mask
+    that takes ``//`` in JSX text for a comment can cost an argument, so the raw
+    text is read when the blanked one yields nothing.
+    """
+    args = call_arguments(ctx.uncommented, paren)
+    return args if args is not None else call_arguments(ctx.content, paren)
+
+
 def call_sites(
     ctx: ScanContext,
     calls: Iterable[CallShape],
     strings: FileStrings | None = None,
     *,
     empty: bool = False,
+    uncommented: bool = False,
 ) -> Iterator[tuple[CallShape, list[str], re.Match[str], FileStrings]]:
     """Each call in *ctx* one of *calls* recognises, with its argument list.
 
@@ -165,6 +177,12 @@ def call_sites(
     set: for a decorator such as ``@Get()`` the missing argument is the
     answer. Pass *strings* when the caller already holds the file's, so its
     constants are read once. The strings given back are those :meth:`FileStrings.at` the call.
+
+    *uncommented* reads the arguments from the file's comment-blanked text,
+    which the bracket scan needs: an apostrophe in a comment opens a string
+    that never closes, and a comment in front of a key hides it. The raw text
+    is still read when the blanked one yields no arguments, so a mask that
+    takes ``//`` in JSX text for a comment costs nothing.
     """
     for call in calls:
         if ctx.suffix not in call.extensions:
@@ -172,7 +190,10 @@ def call_sites(
         if call.requires and not ctx.has_any(call.requires):
             continue
         for m in code_matches(ctx, call.head):
-            args = call_arguments(ctx.content, m.end() - 1)
+            if uncommented:
+                args = call_arguments_uncommented(ctx, m.end() - 1)
+            else:
+                args = call_arguments(ctx.content, m.end() - 1)
             if args is None or not (args or empty):
                 continue
             if strings is None:

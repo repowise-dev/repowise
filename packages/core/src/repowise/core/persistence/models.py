@@ -2287,8 +2287,9 @@ class RefactoringSuggestion(Base):
     # triage vocabulary, one system across Code Health.
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
     # Why the row reached its current status: "no_longer_detected" when the
-    # writer resolved it, "user" when a person did. Distinguishing them is what
-    # lets a re-detected plan reopen without overriding a human decision.
+    # writer resolved it (with ":acknowledged" when a person had acknowledged
+    # it), "user" when a person did. Distinguishing them is what lets a
+    # re-detected plan reopen without overriding a human decision.
     status_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Why a person gave the current status (an ack or false positive needs
     # one); ``None`` when no person gave a reason.

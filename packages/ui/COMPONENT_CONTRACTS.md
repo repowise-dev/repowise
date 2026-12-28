@@ -854,6 +854,7 @@ controls, notes, polling and routes.
 | `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
 | `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
 | `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `older` | `OlderBriefing \| null` | no | The last briefing written for this window (`prose`, `writtenAt`, `refs`), shown with its date while the current changes have none. Breaks, shape and measured facts stay the current ones. |
 | `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
 | `LinkComponent` | `ElementType` | no | Defaults to `a`. |
 

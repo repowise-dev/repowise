@@ -722,6 +722,41 @@ class TestPostCommitHookRemoval:
         ]
         assert hook_rows and hook_rows[0]["action"] == "not-found"
 
+    @pytest.mark.parametrize("own_line", ["", "echo mine\n"])
+    def test_the_security_hook_goes_too_and_the_users_lines_stay(
+        self, repo: Path, own_line: str
+    ) -> None:
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        hook = hooks._hooks_dir(repo) / "pre-commit"
+        if own_line:
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!/bin/sh\n{own_line}", encoding="utf-8")
+        assert hooks.install_security(repo) == "installed"
+
+        payload = _payload(["uninstall", str(repo), "--keep-index"])
+
+        row = next(r for r in payload["results"] if "security hook" in r["label"])
+        assert row["action"] == "removed"
+        assert hooks.security_status(repo) == "not installed"
+        assert hook.exists() is bool(own_line)
+        if own_line:
+            assert hook.read_text(encoding="utf-8") == f"#!/bin/sh\n{own_line}"
+
+    def test_a_pre_commit_hook_that_is_not_ours_is_not_listed(self, repo: Path) -> None:
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        hook = hooks._hooks_dir(repo) / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b"\x7fELF\xff\xfe")
+
+        payload = _payload(["uninstall", str(repo), "--keep-index"])
+
+        assert not [r for r in payload["results"] if "security hook" in r["label"]]
+        assert hook.read_bytes() == b"\x7fELF\xff\xfe"
+
     def test_a_global_hooks_path_is_blocked_and_named(self, repo: Path) -> None:
         from repowise.cli import hooks
 

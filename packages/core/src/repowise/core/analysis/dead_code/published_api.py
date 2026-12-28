@@ -25,10 +25,7 @@ from pathlib import Path, PurePosixPath
 from ...code_origin import code_origin
 from ..published_packages import PUBLISHED_ROOTS, BuildFacts, package_of
 from .models import DeadCodeFindingData, DeadCodeKind
-
-#: Where a published symbol lands: under ``RISK_CAP_CONFIDENCE``, so the
-#: default report and the stored index leave it out.
-PUBLISHED_API_CONFIDENCE = 0.3
+from .risk_factors import Doubt
 
 _JVM_LANGUAGES = frozenset({"java", "kotlin"})
 #: An annotation that keeps a type out of its library's API.
@@ -72,11 +69,10 @@ def demote_published_api(
             continue
         if languages.get(finding.file_path) in _JVM_LANGUAGES and _marked_internal(finding, facts):
             continue
-        finding.confidence = min(finding.confidence, PUBLISHED_API_CONFIDENCE)
-        finding.safe_to_delete = False
-        finding.evidence.append(
+        finding.doubt(
+            Doubt.PUBLISHED_API,
             f"Public API of the published package '{package}': "
-            "code outside this repository can use it"
+            "code outside this repository can use it",
         )
     return findings
 

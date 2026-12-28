@@ -265,6 +265,14 @@ def test_k8s_service_alone_in_its_repo_and_helm_templates(tmp_path: Path) -> Non
     assert hosts == {"orders-api": ("orders", "k8s_service")}
 
 
+def test_an_empty_spring_application_name_names_nothing(tmp_path: Path) -> None:
+    from repowise.core.workspace.service_names.base import SourceFile
+    from repowise.core.workspace.service_names.spring import read
+
+    text = "spring.application.name=\nserver.port=80\n"
+    assert list(read(SourceFile(tmp_path / "application.properties", text))) == []
+
+
 def test_spring_application_name_from_main_resources_only(tmp_path: Path) -> None:
     root = FIXTURES / "spring_pm"
     hosts = _mapped(

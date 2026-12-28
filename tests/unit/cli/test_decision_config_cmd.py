@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -486,3 +487,45 @@ def test_sync_line_matches_what_sync_will_run(repo: Path, block: str, line: str 
     else:
         assert line in result.output
         assert load_policy(repo).policy.pulls
+
+
+# ---------------------------------------------------------------------------
+# A required switch
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "llm",
+        "config agent-acceptance",
+        "config approval",
+        "config sync",
+        "config update-mining",
+        "config session-start",
+        "config upkeep-prompt",
+        "config capture-prompt",
+    ],
+)
+def test_a_switch_is_refused_without_on_or_off(repo: Path, command: str):
+    result = _run("decision", *command.split(), str(repo))
+
+    assert result.exit_code == 2, result.output
+    assert "Missing option '--on'" in result.output
+    assert not (repo / ".repowise" / "config.yaml").exists()
+
+
+def test_no_required_option_names_a_default():
+    """Click 8.5 takes a written ``default=None`` as the value given, so the
+    command runs with it instead of asking for the option."""
+    import repowise.cli
+
+    named = []
+    for path in Path(repowise.cli.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "option":
+                given = {k.arg: k.value for k in node.keywords}
+                required = getattr(given.get("required"), "value", False)
+                if required and "default" in given:
+                    named.append(f"{path.name}:{node.lineno}")
+    assert named == []

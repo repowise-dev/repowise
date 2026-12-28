@@ -31,6 +31,7 @@ effective safety for findings persisted before this logic existed).
 from __future__ import annotations
 
 import re
+from enum import Enum, auto
 from pathlib import PurePosixPath
 
 from repowise.core.ingestion.languages.specs.aura import aura_bundle
@@ -47,18 +48,77 @@ SAFE_CONFIDENCE_THRESHOLD: float = 0.7
 # below the deletion-ready threshold so no verdict is issued on it.
 NO_GIT_SIGNAL_CONFIDENCE: float = 0.5
 
-# Confidence for an unused export whose absence nothing could have shown: no
-# importer of its file names the symbols it takes (a C ``#include``, a C#
-# ``using``, or no importer at all). Below the deletion-ready threshold, above
-# the review cap: still ranked, never issued as a deletion.
-UNPROVEN_EXPORT_CONFIDENCE: float = 0.6
-
 # Confidence ceiling applied to a finding that carries a runtime-load risk
 # factor. 0.4 is the default ``min_confidence`` floor across CLI, REST router,
 # and MCP tools (which import this value as their single source of truth), so the
 # finding still surfaces (as a medium / review-required candidate) but never
 # reads as deletion-ready.
 RISK_CAP_CONFIDENCE: float = 0.4
+
+
+class Doubt(Enum):
+    """What can speak against a finding. Raised with ``DeadCodeFindingData.doubt``."""
+
+    # Unused exports
+    UNPROVEN_ABSENCE = auto()  # no importer names the symbols it takes, so none could show a use
+    DEPRECATED = auto()  # kept for callers outside the repository
+    NO_IMPLEMENTOR = auto()  # an interface nothing is seen to implement
+    CONTRACT_METHOD = auto()
+    PROP_GUARD = auto()
+    NAMED_ELSEWHERE = auto()  # or its name could not be searched for
+    EXPORT_ONLY = auto()  # used in its own file: only the ``export`` is unneeded
+    SERVER_TEMPLATE = auto()
+    PLATFORM_DECLARATION = auto()  # a Kotlin ``expect``
+    PLATFORM_DECLARATION_USED = auto()
+    # Unreachable files
+    NAMESPACE_IMPORT = auto()
+    WEAK_LANGUAGE = auto()  # its resolver misses common live shapes
+    NAMED_IN_PRODUCTION = auto()
+    TYPE_NAMED = auto()
+    NAMED_BY_PATH = auto()
+    ENTRY_SHAPE = auto()
+    UNCLAIMED_UNIT = auto()  # a C/C++ source no build file the index reads lists
+    # Both
+    RUNTIME_FOLDER = auto()
+    RUNTIME_PATH = auto()  # ``path_risk_factors``
+    NAMED_IN_UNREAD_FILE = auto()
+    IMPORTED_BY_UNREAD_FILE = auto()
+    UNREAD_USES = auto()
+    PUBLISHED_API = auto()
+    # Private symbols and methods
+    OWN_FILE_UNCHECKED = auto()
+    OUTSIDE_USE = auto()
+
+
+# The one place that says how far a doubt lowers a finding. ``RISK_CAP_CONFIDENCE``
+# is still listed; 0.3 is under the floor, so only a lower ``min_confidence`` shows it.
+DOUBT_CONFIDENCE: dict[Doubt, float] = {
+    Doubt.UNPROVEN_ABSENCE: 0.6,
+    Doubt.WEAK_LANGUAGE: 0.5,
+    Doubt.NAMED_IN_PRODUCTION: 0.5,
+    Doubt.NO_IMPLEMENTOR: RISK_CAP_CONFIDENCE,
+    Doubt.CONTRACT_METHOD: RISK_CAP_CONFIDENCE,
+    Doubt.PROP_GUARD: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_ELSEWHERE: RISK_CAP_CONFIDENCE,
+    Doubt.SERVER_TEMPLATE: RISK_CAP_CONFIDENCE,
+    Doubt.PLATFORM_DECLARATION: RISK_CAP_CONFIDENCE,
+    Doubt.NAMESPACE_IMPORT: RISK_CAP_CONFIDENCE,
+    Doubt.TYPE_NAMED: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_BY_PATH: RISK_CAP_CONFIDENCE,
+    Doubt.ENTRY_SHAPE: RISK_CAP_CONFIDENCE,
+    Doubt.RUNTIME_FOLDER: RISK_CAP_CONFIDENCE,
+    Doubt.RUNTIME_PATH: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_IN_UNREAD_FILE: RISK_CAP_CONFIDENCE,
+    Doubt.DEPRECATED: 0.3,
+    Doubt.EXPORT_ONLY: 0.3,
+    Doubt.PLATFORM_DECLARATION_USED: 0.3,
+    Doubt.UNCLAIMED_UNIT: 0.3,
+    Doubt.IMPORTED_BY_UNREAD_FILE: 0.3,
+    Doubt.UNREAD_USES: 0.3,
+    Doubt.PUBLISHED_API: 0.3,
+    Doubt.OWN_FILE_UNCHECKED: 0.3,
+    Doubt.OUTSIDE_USE: 0.3,
+}
 
 # Finding kinds that are never deletion-ready, whatever their confidence. A
 # whole file with no importers was measured well below the deletion-ready bar
