@@ -85,6 +85,8 @@ class Caller(Walker):
             owner = owner.outer
         made = SwiftRelations(self.index, frozenset(rigid))
         made.program = self.program
+        if self.member.decl.bounds:
+            made.caller = self.member
         return made
 
     @cached_property

@@ -371,3 +371,24 @@ def test_protocol_extension_needs_the_callers_generic_bound(tmp_path, reverse, b
     )
     chosen = "Wrapper::decode#0" + ("~2" if bool(bound) != reverse else "")
     assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "Box::run"} == {chosen}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_method_bound_does_not_leak_between_sibling_calls(tmp_path, reverse):
+    methods = [
+        "func plain() -> Int { decode() }",
+        "func bounded() -> Int where T: Decodable { decode() }",
+    ]
+    if reverse:
+        methods.reverse()
+    source = """
+protocol Wrapper { associatedtype Value }
+extension Wrapper { func decode() -> Int { 1 } }
+extension Wrapper where Value: Decodable { func decode() -> Int { 2 } }
+struct Box<T>: Wrapper {
+    typealias Value = T
+""" + "\n".join(methods) + "\n}"
+    assert _calls(tmp_path, {"F.swift": source}) == {
+        ("Box::plain", "Wrapper::decode#0"),
+        ("Box::bounded", "Wrapper::decode#0~2"),
+    }
