@@ -1,7 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GOOD_MIN, formatScore, type CoverageBasis } from "@repowise-dev/types/health";
+import {
+  bandForScore,
+  FAIR_MIN,
+  formatScore,
+  isWeakHealthBand,
+  type CoverageBasis,
+} from "@repowise-dev/types/health";
 import { formatNumber } from "../lib/format";
 
 export interface RiskCoveragePoint {
@@ -150,10 +156,11 @@ export function RiskCoverageScatter({
       xOf,
       colLeft,
       colRight,
-      // 60% coverage and a 7.0 score are the quadrant thresholds. On the
-      // inferred basis the vertical one is the column divider instead.
+      // 60% coverage and the score weak health starts under are the quadrant
+      // thresholds. On the inferred basis the vertical one is the column
+      // divider instead.
       midX: inferred ? padL + plotW * 0.5 : xScale(60),
-      midY: yScale(GOOD_MIN),
+      midY: yScale(FAIR_MIN),
     };
   }, [width, height, data, inferred]);
 
@@ -322,7 +329,7 @@ export function RiskCoverageScatter({
       <p className="border-t border-[var(--color-border-default)] pt-2 font-mono text-[10px] uppercase tracking-[0.12em] tabular-nums text-[var(--color-text-tertiary)]">
         {inferred
           ? `${formatNumber(data.length)} files · ${formatNumber(reachedCount)} reached by a test · dot size = lines of code · height is the health score · horizontal spread carries no meaning`
-          : `${formatNumber(data.length)} files · dot size = lines of code · thresholds at 60% coverage and 7.0 health`}
+          : `${formatNumber(data.length)} files · dot size = lines of code · thresholds at 60% coverage and ${FAIR_MIN} health`}
       </p>
     </div>
   );
@@ -335,7 +342,7 @@ export function RiskCoverageScatter({
  * matter are the only ones that read.
  */
 function isCritical(p: RiskCoveragePoint, inferred: boolean): boolean {
-  if (p.health_score >= GOOD_MIN) return false;
+  if (!isWeakHealthBand(bandForScore(p.health_score))) return false;
   return inferred ? !p.reached : (p.line_coverage_pct ?? 100) < 60;
 }
 

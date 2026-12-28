@@ -77,6 +77,16 @@ describe("RefactoringLede", () => {
     expect(screen.queryByRole("button", { name: /structural/ })).toBeNull();
   });
 
+  it("names the default list's count as the list does, not as the Fix first queue", () => {
+    // Eligible and not due: the list shows 1, the Fix first queue shows none.
+    const counts = {
+      inventory: 669, in_scope: 669, eligible: 1, due: 0, shown: 1, excluded: {}, gated: 0,
+    };
+    render(<RefactoringLede summary={summary} counts={counts} />);
+    expect(screen.getByText("one per file, across 669 files; 1 worth doing")).toBeTruthy();
+    expect(screen.queryByText(/Fix first/)).toBeNull();
+  });
+
   it("drops the chips without facets", () => {
     render(<RefactoringLede summary={summary} onToggleQuickWins={() => {}} />);
     expect(screen.queryByRole("group", { name: "Filter the list" })).toBeNull();
