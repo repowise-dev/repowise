@@ -106,7 +106,9 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
     tracked = tracked_files(repo_path)
 
     for dirpath, dirnames, filenames in walk_repo(
-        repo_path, prune_dirs=_SKIP_DIRS, prune=is_output_dir
+        repo_path,
+        prune_dirs=_SKIP_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_path),
     ):
         # Skip setuptools build metadata: PKG-INFO embeds the README
         # verbatim, so example marker lines in docs become spurious

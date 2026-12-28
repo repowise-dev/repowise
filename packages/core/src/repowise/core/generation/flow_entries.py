@@ -52,7 +52,7 @@ def _is_doc_page(name: str) -> bool:
 
 
 def _walk_docs(root: Path, base: Path) -> Iterable[str]:
-    for dirpath, dirnames, filenames in walk_repo(base):
+    for dirpath, dirnames, filenames in walk_repo(base, prune=lambda d: link_leaves(d, root)):
         dirnames[:] = sorted(
             d for d in dirnames if d.lower() not in _SKIP_DOC_DIRS and not d.startswith(".")
         )

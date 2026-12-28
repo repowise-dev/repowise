@@ -246,7 +246,9 @@ def find_adr_files(repo_path: Path, restrict_to_files: Collection[str] | None = 
     conventional: list[Path] = []
     loose: list[Path] = []
     for dirpath, dirnames, filenames in walk_repo(
-        repo_path, prune_dirs=_SKIP_DIRS, prune=is_output_dir
+        repo_path,
+        prune_dirs=_SKIP_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_path),
     ):
         rel_dir = dirpath.relative_to(repo_path).as_posix()
         rel_dir = "" if rel_dir == "." else rel_dir

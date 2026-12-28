@@ -57,6 +57,7 @@ from ..fs_walk import (
     UNITY_STATE_DIR_NAMES,
     UnlistableDirectoryError,
     is_unity_state_dir,
+    walk_repo,
 )
 from ..fsutils import link_leaves
 from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, js_test_config, js_test_roots
@@ -895,7 +896,7 @@ class FileTraverser:
                 if _WALK_ENTERS_JUNCTIONS and not skipped:
                     skipped = link_leaves(dirpath_obj / d, self.repo_root)
                     if skipped:
-                        self._note_outside_link(child.as_posix())
+                        self._note_outside_folder(dirpath_obj / d)
                 self._dir_skipped[child.as_posix()] = skipped
                 if not skipped:
                     kept.append(d)
@@ -1303,6 +1304,13 @@ class FileTraverser:
         with self._count_lock:
             self.stats.skipped_outside_link += 1
             self.stats.outside_links.append(rel_str)
+
+    def _note_outside_folder(self, folder: Path) -> None:
+        """Note each file under a linked folder: an earlier index holds them one by one."""
+        for dirpath, _dirs, filenames in walk_repo(folder):
+            here = dirpath.relative_to(self.repo_root)
+            for name in sorted(filenames):
+                self._note_outside_link((here / name).as_posix())
 
     def _judge(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
         try:
@@ -2347,8 +2355,6 @@ def _package_files(
     is_pruned: Callable[[Path], bool],
 ) -> Iterator[Path]:
     """Every file under *directory* that the walk reaches; an OSError ends the listing."""
-    from repowise.core.fs_walk import walk_repo
-
     try:
         for dirpath, dirnames, filenames in walk_repo(directory, prune_nested_git=prune_nested_git):
             # Prune in place so the walk never descends, matching

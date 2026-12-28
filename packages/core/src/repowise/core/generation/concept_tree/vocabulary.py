@@ -899,7 +899,9 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
     spec = _exclude_spec(repo_root)
 
     for dirpath, dirnames, filenames in fs_walk.walk_repo(
-        repo_root, prune_dirs=_EXTRA_PRUNED_DIRS, prune=is_output_dir
+        repo_root,
+        prune_dirs=_EXTRA_PRUNED_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_root),
     ):
         # Hidden directories are tool and agent territory — CI definitions,
         # editor state, hook configuration — never the subsystem prose that

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,8 +12,10 @@ import pytest
 from repowise.core.analysis.decisions.adr import find_adr_files
 from repowise.core.analysis.decisions.source_files import iter_source_files
 from repowise.core.fsutils import link_leaves
+from repowise.core.generation.concept_tree.vocabulary import _scan_tree
 from repowise.core.generation.context.readme_digest import module_readmes, readme_opening
 from repowise.core.generation.flow_entries import doc_files
+from repowise.core.ingestion import traverser as traverser_mod
 from repowise.core.ingestion.traverser import FileTraverser
 
 _ADR = "# ADR 1: Use a queue\n\n## Status\nAccepted\n\n## Decision\nWe use a queue.\n"
@@ -100,6 +104,43 @@ def test_a_linked_docs_folder_outside_is_not_read(repo: Path, tmp_path: Path) ->
     _link(repo / "docs", tmp_path / "outside", folder=True)
 
     assert doc_files(repo) == []
+
+
+def _junction(link: Path, target: Path) -> None:
+    if sys.platform != "win32":  # pragma: no cover - platform dependent
+        pytest.skip("junctions are Windows-only")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    if made.returncode:  # pragma: no cover - env dependent
+        pytest.skip("mklink /J unavailable")
+
+
+def test_no_reader_enters_a_junction_that_leads_outside(repo: Path, tmp_path: Path) -> None:
+    _junction(repo / "docs" / "adr", tmp_path / "outside")
+    (repo / "docs" / "guide.md").write_text("# Guide\n\nOurs.\n")
+
+    assert {p.name for p in iter_source_files(repo)} == {"a.py", "inside.py", "guide.md"}
+    assert find_adr_files(repo) == []
+    assert doc_files(repo) == ["docs/guide.md"]
+    assert "another folder" not in str(_scan_tree(repo))
+
+
+def test_a_walk_that_enters_junctions_names_the_files_behind_one(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _junction(repo / "linked", tmp_path / "outside")
+    # What ``os.walk`` does on Windows before Python 3.12.
+    monkeypatch.setattr(traverser_mod, "_WALK_ENTERS_JUNCTIONS", True)
+
+    paths, traverser = _walked(repo)
+
+    assert paths == {"pkg/a.py", "pkg/inside.py"}
+    assert sorted(traverser.stats.outside_links) == [
+        "linked/0001-use-a-queue.md",
+        "linked/note.md",
+        "linked/shared.py",
+        "pkg/shared.py",
+    ]
 
 
 def test_link_leaves_answers_for_links_only(repo: Path, tmp_path: Path) -> None:
