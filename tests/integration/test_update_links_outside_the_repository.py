@@ -89,9 +89,16 @@ def test_an_update_drops_the_rows_of_a_link_outside(tmp_path: Path, monkeypatch)
         f"SELECT 1 FROM wiki_symbols WHERE name = '{_MARK}'",
         "SELECT 1 FROM graph_nodes WHERE node_id LIKE 'pkg/shared.py%'",
         "SELECT 1 FROM decision_records",
-        f"SELECT 1 FROM page_fts WHERE content LIKE '%{_MARK}%'",
     ):
         assert _rows(repo, sql) == [], sql
+    # The page of the folder that held it waits for its next render, like any other
+    # page whose input changed. No page that reads as current names it.
+    naming = f"SELECT id, freshness_status FROM wiki_pages WHERE content LIKE '%{_MARK}%'"
+    status = dict(_rows(repo, naming))
+    assert status["module_page:pkg"] == "stale"
+    assert "fresh" not in status.values()
+    searchable = {row[0] for row in _rows(repo, "SELECT page_id FROM page_fts")}
+    assert not {page for page, state in status.items() if state == "tombstone"} & searchable
 
     # A later update finds nothing left to retire: the removal date stays.
     retired = "SELECT id, updated_at FROM wiki_pages WHERE freshness_status = 'tombstone'"

@@ -193,13 +193,27 @@ async def mark_tombstones(ctx: IncrementalPersist) -> None:
         outside_link_candidates,
         tombstone_candidates,
     )
+    from repowise.core.pipeline.persist.tombstones import mark_deferred_pages
 
     with timed(ctx.timings, "persist.tombstones"):
         gone = tombstone_candidates(ctx.file_diffs)
-        gone += await outside_link_candidates(
+        dropped = await outside_link_candidates(
             ctx.session, ctx.repo_id, _outside_links(ctx) - {path for path, _ in gone}
         )
-        ctx.tombstoned_page_ids += await mark_tombstone_pages(ctx.session, ctx.repo_id, gone)
+        ctx.tombstoned_page_ids += await mark_tombstone_pages(
+            ctx.session, ctx.repo_id, gone + dropped
+        )
+        if dropped:
+            # No diff names these files, so nothing else tells the pages that cover them.
+            await mark_deferred_pages(
+                ctx.session,
+                ctx.repo_id,
+                scope="changed",
+                repo_path=Path(ctx.repo_path),
+                paths=[path for path, _ in dropped],
+                parsed_files=ctx.parsed_files,
+                graph_builder=ctx.graph_builder,
+            )
 
 
 async def rebuild_tree(ctx: IncrementalPersist) -> None:
