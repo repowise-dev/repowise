@@ -24,7 +24,7 @@ shows a cost estimate before any model call.
 
 | Setup | Cost | Command | `get_answer` gives your agent |
 |---|---|---|---|
-| Keyless | free; nothing leaves the machine | `repowise init --yes --no-prose` | a ranked, cited shortlist of evidence from the index (`degraded: no-llm-provider`) |
+| Keyless | free; no code or question leaves the machine, also with an API key in the environment that is [not set up for repowise](../reference/CLI_REFERENCE.md#repowise-ask-question) | `repowise init --yes --no-prose` | a ranked, cited shortlist of evidence from the index (`degraded: no-llm-provider`) |
 | Keyless plus semantic search | free with Ollama or the `local-embed` extra; a few cents of embedding calls with a key | `ollama pull embeddinggemma`, then `repowise reindex --embedder ollama`; or `pip install "repowise[local-embed]"`, then `repowise reindex --embedder fastembed` | the same shortlist, matched by meaning as well as words |
 | Full docs | `repowise generate --dry-run` prices it first; a signed-in Claude Code, Codex or Copilot uses plan quota | `repowise generate --provider <id>` | one written, cited answer |
 
@@ -37,7 +37,8 @@ offline or in a benchmark: [Offline, CI and benchmarks](OFFLINE.md).
   code fits together, in place of pages built from code.
 - Decisions read from pull requests, git history and code comments.
   `repowise generate` reads the ones a keyless run skipped.
-- Synthesized answers from `get_answer` and the dashboard chat.
+- Synthesized answers from `get_answer` and `repowise ask` (one model call each), and the
+  dashboard chat.
 
 Semantic search needs an embedder, which is separate from the model. Without
 one, search is full-text, and every run names the command that turns it on.

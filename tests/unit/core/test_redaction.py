@@ -1,0 +1,73 @@
+"""``redact_secrets``: what it blanks and what it must leave readable.
+
+Every value is made up and joined from parts, so no scanner reads one here.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from repowise.core.redaction import redact_secrets
+
+_RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "gh" + "p_" + _RUN,
+        "github" + "_pat_" + _RUN[:22] + "_" + _RUN,
+        "gh" + "s_" + "1234567890_" + _RUN + "." + _RUN + "." + _RUN,
+        "A" + "Q.A" + _RUN,
+        "gs" + "k_" + _RUN,
+        "xa" + "i-" + _RUN,
+        "tgp" + "_v1_" + _RUN,
+        "h" + "f_" + _RUN[:34],
+        "ey" + "J" + _RUN + ".ey" + "J" + _RUN + "." + _RUN,
+        "AT" + "BB" + _RUN[:32],
+        "AT" + "ATT3xFf" + _RUN + "=1A2B3C4D",
+        "xox" + "b-1234567890-" + _RUN,
+        "xap" + "p-1-A0123-" + _RUN,
+        "sk" + "_live_" + _RUN[:24],
+        "rk" + "_test_" + _RUN[:24],
+        "AK" + "IA" + "ABCDEFGH234567AB",
+        "np" + "m_" + _RUN[:36],
+        "py" + "pi-AgE" + _RUN,
+    ],
+)
+def test_a_token_with_an_issuer_prefix_is_blanked(token: str) -> None:
+    assert redact_secrets(f"rejected: {token} (401)") == "rejected: [redacted] (401)"
+    assert redact_secrets(f"at https://{token}@github.com/o/r") == "at https://***@github.com/o/r"
+
+
+@pytest.mark.parametrize(
+    "userinfo",
+    [
+        "0123456789abcdef0123456789abcdef01234567",  # a bare hex token  # pragma: allowlist secret
+        "ci:" + _RUN,
+        ":" + _RUN,
+        _RUN + ":",
+    ],
+)
+def test_a_token_before_the_host_is_blanked(userinfo: str) -> None:
+    text = f"fatal: unable to access 'https://{userinfo}@git.internal/o/r.git/'"
+    assert redact_secrets(text) == "fatal: unable to access 'https://***@git.internal/o/r.git/'"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssh://git@github.com/o/r.git",
+        "https://alice@git.internal/o/r.git",
+        "https://contoso-platform-2024@dev.azure.com/contoso/_git/r",
+        "https://build_agent_for_releases@git.internal/o/r.git",
+        "https://host:8443/a@b",
+        "https://unpkg.com/@scope/package@1.2.3/index.js",
+        "commit 0123456789abcdef0123456789abcdef01234567",  # pragma: allowlist secret
+        "npm_config_registry_for_internal_packages_only",
+        "pypi-publish-to-the-internal-index",
+        "github_patches/ghs_helpers.py and hf_hub_download",
+    ],
+)
+def test_names_paths_and_hashes_stay_readable(text: str) -> None:
+    assert redact_secrets(text) == text
