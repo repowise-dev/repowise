@@ -1000,6 +1000,58 @@ def same_parameters(declared: Symbol, defined: Symbol) -> bool:
     )
 
 
+#: ``ARGUMENTS`` alone, or ``IF_DEBUG(, int line)`` behind a parameter.
+_MACRO_PARAMETERS = re.compile(r"\A\s*[A-Z][A-Z\d_]+\s*\Z|\b[A-Z][A-Z\d_]+\s*\(")
+
+
+def may_define(decl: Symbol, body: Symbol) -> bool:
+    """Can C or C++ *body*, in another file than prototype *decl*, be what it declares?
+
+    Not a ``static`` one, which only the files that include it have, unless the prototype is
+    ``static`` too. Nor one that takes something else.
+    """
+    apart = body.parent_name is None and body.visibility == "private" and decl.visibility != "private"
+    return not apart and not _takes_another(decl, body)
+
+
+def _takes_another(declared: Symbol, defined: Symbol) -> bool:
+    """Do two C or C++ functions of one name surely take different things?
+
+    So they do with another builtin type at one place. A type written by a name may be an
+    alias of any other. The count tells in C++ alone, and not beside a macro that may
+    stand for several parameters.
+    """
+    ours, theirs = (signature_parameters(s.signature or "") for s in (declared, defined))
+    if ours is None or theirs is None:
+        return False
+    if len(ours) != len(theirs):
+        both = declared.language == defined.language == "cpp"
+        return both and not any(map(_MACRO_PARAMETERS.search, (*ours, *theirs)))
+    pairs = ((_builtin_type(a), _builtin_type(b)) for a, b in zip(ours, theirs, strict=True))
+    return any(a is not None and b is not None and a != b for a, b in pairs)
+
+
+_ARRAY_SIZE = re.compile(r"\[[^\[\]]*\]")
+
+
+def _builtin_type(parameter: str) -> tuple[tuple[str, ...], str] | None:
+    """The builtin type of a C or C++ *parameter* and its ``*``, ``&`` and ``[]``, None for any other.
+
+    ``unsigned long int`` is ``unsigned long``, and an array is taken as a pointer,
+    whatever its size: ``char b[16]`` is ``char*``.
+    """
+    unsized = _ARRAY_SIZE.sub("[]", parameter)
+    if "[" in unsized.replace("[]", ""):  # a size that holds brackets itself
+        return None
+    written = erased_type(unsized)
+    marks = written.lstrip("_abcdefghijklmnopqrstuvwxyz")
+    words = written[: len(written) - len(marks)].split("_")
+    if marks.strip("*&[]") or not _BUILTIN_TYPE_WORDS.issuperset(words):
+        return None
+    kept = sorted(w for w in words if w not in ("int", "signed") or (w == "signed" and "char" in words))
+    return tuple(kept) or ("int",), marks.replace("[]", "*")
+
+
 def _pairing_count(symbol: Symbol) -> str | None:
     """The parameter count, marked when the member is C++ ``const``: a const twin pairs only with const."""
     count = _parameter_count(symbol)
@@ -1090,6 +1142,7 @@ __all__ = [
     "kotlin_erased_type",
     "local_symbol_id",
     "make_symbol_id",
+    "may_define",
     "module_symbol_id",
     "non_const_twin_ids",
     "outer_scope",

@@ -21,7 +21,7 @@ from repowise.core.ingestion.type_engine.index import Index, TypeInfo
 from repowise.core.ingestion.type_engine.languages.csharp import CSharp
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.relate import Relations
-from repowise.core.ingestion.type_engine.types import NULL, Type, agrees, is_open, union
+from repowise.core.ingestion.type_engine.types import NULL, Type, agrees, is_open, parts, union
 from repowise.core.ingestion.type_engine.values import (
     Group,
     Hit,
@@ -429,3 +429,8 @@ def test_no_overload_wins_over_one_whose_parameter_is_not_read() -> None:
         generic = Param("f", ("fn", (_named("T"),), a))
         assert chosen(unread, generic, tparams=("T",)) == 2
     assert chosen(("fn", (a,), b), gives_a) == 1
+
+
+def test_a_form_that_one_language_keeps_to_itself_has_no_parts() -> None:
+    # TypeScript's object literal of a body, by its number.
+    assert list(parts(("r", 3))) == []
