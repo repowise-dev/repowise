@@ -14,12 +14,14 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from repowise.core.update_lock import (
-    ask_background_jobs_to_stop,
-    background_job_running,
-    release_own_background_locks,
-    told_to_stop,
-)
+from repowise.core.update_lock import background_job_running
+
+#: Written by :func:`stop_background_jobs`, read by every job of the repo.
+STOP_FILENAME = ".stop_background_jobs"
+
+#: How long the request stands. One left by a killed ``uninstall`` must not
+#: keep later jobs from running.
+STOP_VALID_SECONDS = 60.0
 
 #: How often a job looks whether it should end.
 WATCH_SECONDS = 0.5
@@ -27,6 +29,22 @@ WATCH_SECONDS = 0.5
 #: How long :func:`stop_background_jobs` waits. A job of this version ends
 #: within a second or two; one an older version started does not read the mark.
 STOP_WAIT_SECONDS = 20.0
+
+
+def _stop_path(repo_path: Path) -> Path:
+    return Path(repo_path) / ".repowise" / STOP_FILENAME
+
+
+def _told_to_stop(repo_path: Path) -> bool:
+    try:
+        return time.time() - _stop_path(repo_path).stat().st_mtime < STOP_VALID_SECONDS
+    except OSError:
+        return False
+
+
+def may_run(repo_path: Path) -> bool:
+    """Whether a background job may work on this repo's index, asked before and during it."""
+    return index_present(repo_path) and not _told_to_stop(repo_path)
 
 
 def index_present(repo_path: Path) -> bool:
@@ -50,11 +68,12 @@ def ending_with_index(repo_path: Path) -> Iterator[None]:
     done = threading.Event()
 
     def watch() -> None:
-        while index_present(repo_path) and not told_to_stop(repo_path):
+        while may_run(repo_path):
             if done.wait(WATCH_SECONDS):
                 return
         if not done.is_set():
-            release_own_background_locks(repo_path)
+            # The locks stay: a dead owner reads as free, and until this process
+            # is gone it may still hold files of the index open.
             os._exit(0)
 
     threading.Thread(target=watch, name="repowise-index-watch", daemon=True).start()
@@ -65,12 +84,24 @@ def ending_with_index(repo_path: Path) -> Iterator[None]:
 
 
 def stop_background_jobs(repo_path: Path, timeout: float = STOP_WAIT_SECONDS) -> bool:
-    """Ask this repo's background jobs to end and wait for them; ``False`` if one still runs."""
+    """Ask this repo's background jobs to end and wait for them; ``False`` if one still runs.
+
+    On ``True`` the request stands, so a job that starts now ends at once: the
+    caller deletes the index, and the request with it.
+    """
+    stop = _stop_path(repo_path)
+    with contextlib.suppress(OSError):
+        stop.touch()
     deadline = time.monotonic() + timeout
     while background_job_running(repo_path):
         if time.monotonic() >= deadline:
+            allow_background_jobs(repo_path)
             return False
-        # Each time round: a drain may take its next lock after the first ask.
-        ask_background_jobs_to_stop(repo_path)
         time.sleep(0.1)
     return True
+
+
+def allow_background_jobs(repo_path: Path) -> None:
+    """Take the request back, for a caller that did not delete the index."""
+    with contextlib.suppress(OSError):
+        _stop_path(repo_path).unlink(missing_ok=True)

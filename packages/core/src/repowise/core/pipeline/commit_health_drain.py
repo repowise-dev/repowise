@@ -227,10 +227,10 @@ def _arm_deadline(repo_path: Path, seconds: float) -> threading.Timer:
 
 
 def main(argv: list[str]) -> int:
-    from repowise.core.background_jobs import ending_with_index, index_present
+    from repowise.core.background_jobs import ending_with_index, may_run
 
     repo_path, repo_id = Path(argv[0]), argv[1]
-    if not index_present(repo_path):
+    if not may_run(repo_path):
         return 0
     with ending_with_index(repo_path):
         return _run(repo_path, repo_id, replacement=argv[2:] == ["--replacement"])

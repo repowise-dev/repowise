@@ -13,7 +13,7 @@ import pytest
 
 import repowise.core.pipeline.commit_health_drain as drain_mod
 from repowise.core import background_jobs
-from repowise.core.background_jobs import index_present, stop_background_jobs
+from repowise.core.background_jobs import index_present, may_run, stop_background_jobs
 from repowise.core.changes import summary_job
 from repowise.core.update_lock import (
     background_job_running,
@@ -134,7 +134,18 @@ def test_waiting_for_a_job_is_bounded(repo: Path) -> None:
         assert stop_background_jobs(repo, timeout=0.3) is False
     finally:
         release_commit_health_lock(repo)
+    assert may_run(repo)  # the request is taken back with the refusal
     assert stop_background_jobs(repo, timeout=0.3) is True
+
+
+def test_a_job_that_starts_after_the_request_leaves_at_once(repo: Path) -> None:
+    assert stop_background_jobs(repo)
+    assert drain_mod.main([str(repo), "rid"]) == 0
+    assert summary_job.main([str(repo), "rid"]) == 0
+    # One left behind by a killed uninstall does not stop jobs for good.
+    old = time.time() - background_jobs.STOP_VALID_SECONDS - 1
+    os.utime(repo / ".repowise" / background_jobs.STOP_FILENAME, (old, old))
+    assert may_run(repo)
 
 
 @pytest.mark.parametrize("main", [drain_mod.main, summary_job.main])

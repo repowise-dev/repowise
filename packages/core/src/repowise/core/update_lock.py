@@ -598,49 +598,13 @@ def release_change_summary_lock(repo_path: Path) -> None:
         _release_lock_at(_change_summary_lock_path(repo_path))
 
 
-def _background_lock_paths(repo_path: Path) -> tuple[Path, ...]:
-    return (
-        _drain_queue_lock_path(repo_path),
-        _commit_health_lock_path(repo_path),
-        _change_summary_lock_path(repo_path),
-    )
-
-
-def _background_locks(repo_path: Path) -> list[tuple[Path, dict[str, Any]]]:
-    """The live locks of this repo's background jobs, with their payloads."""
-    return [
-        (path, payload)
-        for path in _background_lock_paths(repo_path)
-        if (payload := _read_lock_at(path)) is not None
-    ]
-
-
 def background_job_running(repo_path: Path) -> bool:
     """Whether a live process scans commits or writes change summaries for this repo."""
-    return bool(_background_locks(repo_path))
-
-
-def ask_background_jobs_to_stop(repo_path: Path) -> None:
-    """Mark the lock of each background job; its holder reads the mark and exits."""
-    for path, payload in _background_locks(repo_path):
-        if not payload.get("stop"):
-            with contextlib.suppress(OSError):
-                path.write_text(json.dumps({**payload, "stop": True}), encoding="utf-8")
-
-
-def told_to_stop(repo_path: Path) -> bool:
-    """Whether a lock this process holds as a background job carries the stop mark."""
-    for path in _background_lock_paths(repo_path):
-        # Read as is: a job asks often, and its own lock needs no liveness probe.
-        with contextlib.suppress(OSError, ValueError):
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            if payload.get("stop") and _is_own(payload):
-                return True
-    return False
-
-
-def release_own_background_locks(repo_path: Path) -> None:
-    """Free the background-job locks this process holds."""
-    for path, payload in _background_locks(repo_path):
-        if _is_own(payload):
-            _release_lock_at(path)
+    return any(
+        _read_lock_at(path) is not None
+        for path in (
+            _drain_queue_lock_path(repo_path),
+            _commit_health_lock_path(repo_path),
+            _change_summary_lock_path(repo_path),
+        )
+    )

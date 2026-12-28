@@ -297,9 +297,11 @@ def _remove_tree(item: Item) -> Result:
 
 def _remove_index(repo_path: Path, item: Item) -> Result:
     """:func:`_remove_tree`, once no detached job of this repo works on the index."""
-    from repowise.core.background_jobs import stop_background_jobs
+    from repowise.core.background_jobs import allow_background_jobs, stop_background_jobs
 
-    if not item.blocked and item.path.exists() and not stop_background_jobs(repo_path):
+    if item.blocked or not item.path.exists() or _is_link(item.path):
+        return _remove_tree(item)
+    if not stop_background_jobs(repo_path):
         return Result(
             group=item.group,
             path=item.path,
@@ -308,7 +310,10 @@ def _remove_index(repo_path: Path, item: Item) -> Result:
             reason="a background job of an earlier update still works on it; "
             "run this again in a few minutes",
         )
-    return _remove_tree(item)
+    result = _remove_tree(item)
+    if result.action is not FileAction.REMOVED:
+        allow_background_jobs(repo_path)
+    return result
 
 
 def execute(plan: Plan, groups: frozenset[Group]) -> Outcome:
