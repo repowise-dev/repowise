@@ -224,7 +224,7 @@ class ActiveRecordDialect:
     extensions = RUBY
     requires = ("table_name", "ApplicationRecord", "ActiveRecord::Base")
 
-    _TABLE_NAME_RE = re.compile(r"self\.table_name\s*=\s*['\"](\w+)['\"]")
+    _TABLE_NAME_RE = re.compile(r"self\.table_name\s*=\s*['\"]([\w.]+)['\"]")
     _MODEL_CLASS_RE = re.compile(
         r"^\s*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b", re.MULTILINE
     )

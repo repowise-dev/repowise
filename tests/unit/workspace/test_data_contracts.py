@@ -394,6 +394,15 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "shop")
         assert any(c.contract_id == "data::shop_orders" for c in contracts)
 
+    def test_activerecord_schema_qualified_table_name(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models/user.rb",
+            'class User < ApplicationRecord\n  self.table_name = "crm.app_users"\nend\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "web")
+        assert [c.contract_id for c in contracts] == ["data::crm.app_users"]
+
     def test_jpa_table_annotation(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
