@@ -13,7 +13,7 @@ literal arguments. A call, an operator, a function or control flow keeps a line 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ....ingestion.models import JSX_GRAMMARS
 from .nloc import _source_lines
@@ -554,6 +554,10 @@ _CALLBACK_KINDS = frozenset({"block", "do_block", "block_argument"})
 _MIN_CHAIN_CALLS = 8
 
 
+def _is_code_kind(kind: str) -> bool:
+    return any(part in kind for part in _CODE_PARTS)
+
+
 def _call_arguments(call: Node) -> Node | None:
     """*call*'s argument list when it holds an argument, else ``None``."""
     last = call.named_children[-1] if call.named_children else None
@@ -562,31 +566,98 @@ def _call_arguments(call: Node) -> Node | None:
     return last
 
 
+def _previous_link(call: Node) -> Node | None:
+    """The call before *call* in its method chain: ``a(1)`` for ``a(1).b(2)``."""
+    callee = call.named_children[0] if call.named_children else None
+    if callee is not None and callee.type in CHAIN_MEMBER_KINDS:
+        callee = callee.named_children[0] if callee.named_children else None
+    return callee if callee is not None and callee.type in CALL_KINDS else None
+
+
 def _chain_links(top: Node) -> list[Node]:
     """The calls of the method chain *top* ends: ``c``, ``b`` and ``a`` for ``a(1).b(2).c(3)``."""
     links = []
-    node: Node | None = top
-    while node is not None and node.type in CALL_KINDS:
-        links.append(node)
-        callee = node.named_children[0] if node.named_children else None
-        if callee is not None and callee.type in CHAIN_MEMBER_KINDS:
-            callee = callee.named_children[0] if callee.named_children else None
-        node = callee
+    link: Node | None = top
+    while link is not None:
+        links.append(link)
+        link = _previous_link(link)
     return links
 
 
-def _has_literal_argument(call: Node) -> bool:
-    arguments = _call_arguments(call)
-    stack = [arguments] if arguments is not None else []
-    while stack:
-        node = stack.pop()
-        kind = node.type
-        if any(part in kind for part in _CODE_PARTS):
-            continue
-        if any(part in kind for part in _LITERAL_PARTS):
-            return True
-        stack.extend(node.named_children)
-    return False
+class _CallFacts(NamedTuple):
+    """What a builder is judged on, for the chain that ends at one call."""
+
+    links: int
+    #: Links that take a literal argument.
+    literal_links: int
+    #: Links of the chains of two or more in the arguments. Plain calls
+    #: (``fmt(s, "a=%d", a)``, ``Select(Ident(x))``) are no chain; callbacks are left out.
+    nested_links: int
+    #: A literal anywhere in the call, callbacks left out.
+    has_literal: bool
+
+    @property
+    def sets_literals(self) -> bool:
+        """Half or more of the links take a literal argument."""
+        return 2 * self.literal_links >= self.links
+
+
+class _ChainFacts:
+    """The facts of each call, worked out once however deep the chains nest."""
+
+    def __init__(self) -> None:
+        self._known: dict[int, _CallFacts] = {}
+
+    def of(self, call: Node) -> _CallFacts:
+        if call.id not in self._known:
+            # Inner calls first: each one reads the facts of those it holds.
+            for inner in reversed(self._unknown_calls(call)):
+                self._known[inner.id] = self._judge(inner)
+        return self._known[call.id]
+
+    def _unknown_calls(self, call: Node) -> list[Node]:
+        calls = []
+        stack = [call]
+        while stack:
+            node = stack.pop()
+            if node.id in self._known or _is_code_kind(node.type):
+                continue
+            if node.type in CALL_KINDS:
+                calls.append(node)
+            stack.extend(node.named_children)
+        return calls
+
+    def _judge(self, call: Node) -> _CallFacts:
+        arguments = _call_arguments(call)
+        previous = _previous_link(call)
+        links, literal_links, nested_links, has_literal = (
+            self._known[previous.id] if previous is not None else (0, 0, 0, False)
+        )
+        for position, child in enumerate(call.named_children):
+            literal, nested = self._scan(child)
+            has_literal = has_literal or literal
+            literal_links += literal and child == arguments
+            nested_links += nested if position else 0  # the first child is the callee
+        return _CallFacts(links + 1, literal_links, nested_links, has_literal)
+
+    def _scan(self, part: Node) -> tuple[bool, int]:
+        """Whether *part* of a call holds a literal, and the links of the chains in it."""
+        literal = False
+        nested_links = 0
+        stack = [part]
+        while stack:
+            node = stack.pop()
+            kind = node.type
+            if _is_code_kind(kind):
+                continue
+            if kind in CALL_KINDS:
+                facts = self._known[node.id]
+                literal = literal or facts.has_literal
+                nested_links += facts.nested_links + (facts.links if facts.links >= 2 else 0)
+                continue
+            literal = literal or any(piece in kind for piece in _LITERAL_PARTS)
+            stack.extend(node.named_children)
+        return literal, nested_links
 
 
 def _takes_callback(call: Node) -> bool:
@@ -600,33 +671,10 @@ def _takes_callback(call: Node) -> bool:
         kind = node.type
         if kind in CALL_KINDS:
             continue
-        if kind in _CALLBACK_KINDS or any(part in kind for part in _CODE_PARTS):
+        if kind in _CALLBACK_KINDS or _is_code_kind(kind):
             return True
         stack.extend(node.named_children)
     return False
-
-
-def _call_count(top: Node) -> int:
-    """Links of *top*'s chain and of the chains of two or more links in its arguments.
-
-    Plain calls (``fmt(s, "a=%d", a)``, ``Select(Ident(x))``) are no chain; callbacks
-    are left out.
-    """
-    links = _chain_links(top)
-    count = len(links)
-    stack = [arg for link in links for arg in link.named_children[1:]]
-    while stack:
-        node = stack.pop()
-        if any(part in node.type for part in _CODE_PARTS):
-            continue
-        if node.type in CALL_KINDS:
-            nested = _chain_links(node)
-            if len(nested) >= 2:
-                count += len(nested)
-            stack.extend(arg for link in nested for arg in link.named_children[1:])
-            continue
-        stack.extend(node.named_children)
-    return count
 
 
 def _is_method_call(call: Node) -> bool:
@@ -639,58 +687,56 @@ def _is_method_call(call: Node) -> bool:
     return (call.child_by_field_name("object") or call.child_by_field_name("receiver")) is not None
 
 
-def _is_builder(links: list[Node], top_level: bool) -> bool:
-    """Half or more of the *links* take a literal argument.
+def _is_builder(top: Node, facts: _ChainFacts) -> bool:
+    """Whether a statement's chain is a builder: half or more of its links take a literal.
 
-    A statement's chain must also be big, and hand no link a callback: one that
-    does transforms a value (``pattern.removePrefix("/").also { ... }``).
+    It must also be big, and hand no link a callback: one that does transforms a
+    value (``pattern.removePrefix("/").also { ... }``).
     """
-    if not links or 2 * sum(map(_has_literal_argument, links)) < len(links):
+    if not _is_method_call(top):
         return False
-    if not top_level:
-        return True
+    chain = facts.of(top)
     return (
-        _is_method_call(links[0])
-        and _call_count(links[0]) >= _MIN_CHAIN_CALLS
-        and not any(map(_takes_callback, links))
+        chain.sets_literals
+        and chain.links + chain.nested_links >= _MIN_CHAIN_CALLS
+        and not any(map(_takes_callback, _chain_links(top)))
     )
 
 
-def _chain_node_is_code(node: Node, spine: set[int], data: set[int], code: set[int]) -> bool:
-    """Judge one named node of a builder chain; ``True`` when its rows are code.
+def _chain_rows(top: Node, facts: _ChainFacts, data: set[int], code: set[int]) -> None:
+    """Sort the token rows of the builder chain *top* into *data* and *code*.
 
-    A call off the chain's spine (an argument) is judged as a chain of its own,
-    so ``Arg::new("x").long("x")`` is data and ``compute(level)`` is code.
+    A call in an argument is judged as a chain of its own, so
+    ``Arg::new("x").long("x")`` is data and ``compute(level)`` is code.
     """
-    kind = node.type
-    if kind in CALL_KINDS:
-        if node.id not in spine:
-            return not _chain_rows(node, data, code, top_level=False)
-        if _call_arguments(node) is None:
-            # ``.build()``: an action, not a setting.
-            code.add(node.end_point[0])
-        return False
-    return kind not in _CHAIN_PARTS and not _is_data_node(node)
-
-
-def _chain_rows(top: Node, data: set[int], code: set[int], *, top_level: bool) -> bool:
-    """Sort a builder chain's token rows into *data* and *code*; ``False`` when *top* is none."""
-    links = _chain_links(top)
-    if not _is_builder(links, top_level):
-        return False
-    spine = {link.id for link in links}
+    spine = {link.id for link in _chain_links(top)}
     stack = [top]
     while stack:
         node = stack.pop()
-        if "comment" in node.type:
+        kind = node.type
+        if "comment" in kind:
             continue
-        if node.is_named and _chain_node_is_code(node, spine, data, code):
+        if kind in CALL_KINDS:
+            if node.id not in spine:
+                links = _chain_links(node)
+                # A chain is also judged at each earlier link: the last one that
+                # sets no literals makes its rows code.
+                plain = next((link for link in links if not facts.of(link).sets_literals), None)
+                if plain is not None:
+                    code.update(_rows(plain))
+                if plain == node:
+                    continue
+                spine.update(link.id for link in links)
+            if _call_arguments(node) is None:
+                # ``.build()``: an action, not a setting.
+                code.add(node.end_point[0])
+        elif node.is_named and kind not in _CHAIN_PARTS and not _is_data_node(node):
             code.update(_rows(node))
-        elif node.children:
+            continue
+        if node.children:
             stack.extend(node.children)
         elif node.start_byte < node.end_byte:
             data.update(_rows(node))
-    return True
 
 
 def _builder_rows(chains: list[Node], source: bytes) -> set[int]:
@@ -701,10 +747,12 @@ def _builder_rows(chains: list[Node], source: bytes) -> set[int]:
     """
     data: set[int] = set()
     code: set[int] = set()
+    facts = _ChainFacts()
     covered_to = -1
     for top in sorted(chains, key=lambda node: (node.start_byte, -node.end_byte)):
-        if top.start_byte < covered_to or not _chain_rows(top, data, code, top_level=True):
+        if top.start_byte < covered_to or not _is_builder(top, facts):
             continue
+        _chain_rows(top, facts, data, code)
         covered_to = top.end_byte
         code.add(top.start_point[0])
         code.update(_edge_rows_with_code(top, source))
