@@ -39,6 +39,11 @@ _PRICING: dict[str, dict[str, float]] = {
     "claude-haiku-4-5": {"input": 1.0, "output": 5.0},
     # Prompts over 100K tokens bill at $0.50/$2.50; doc-page prompts stay under.
     "claude-haiku-5-5": {"input": 0.1, "output": 0.5},
+    # Fable 5 and 5.1 bill at their own tier above Sonnet; without rows they
+    # take the Sonnet fallback and read roughly 3x under.
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    "claude-fable-5": {"input": 10.0, "output": 50.0},
+    "claude-fable-5-1": {"input": 10.0, "output": 50.0},
     "claude-3-5-sonnet-20241022": {"input": 3.0, "output": 15.0},
     # OpenAI — GPT-5 family (the models Codex sessions report). Rates per 1M
     # input/output; verify against current OpenAI pricing before relying on
@@ -219,6 +224,15 @@ def resolve_model_pricing(model: str) -> dict[str, float] | None:
     leaf = _routed_model_leaf(model)
     if leaf in _PRICING:
         return _PRICING[leaf]
+    # Routers spell point releases with a dot (`claude-haiku-5.5`) while the
+    # rows are keyed with a dash; without this the haiku family tier prices
+    # haiku 5.5 at $1/$5, ten times its row. Only Claude ids normalize: a dot
+    # in a GPT, Gemini or Kimi name is part of the name, not a spelling
+    # variant of a dashed row.
+    if leaf.startswith("claude-") and "." in leaf:
+        dashed = leaf.replace(".", "-")
+        if dashed in _PRICING:
+            return _PRICING[dashed]
     return _family_pricing(model) or _family_pricing(leaf)
 
 

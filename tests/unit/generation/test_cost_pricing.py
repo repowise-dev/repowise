@@ -98,3 +98,38 @@ def test_gpt5_variants_resolve_by_tier_qualifier() -> None:
     assert get_model_pricing("gpt-5.5-mini") == {"input": 0.75, "output": 4.50}
     # A plain future gpt-5 variant gets the base GPT-5 tier, not the fallback.
     assert get_model_pricing("gpt-5.5") == {"input": 2.50, "output": 15.0}
+
+
+def test_dotted_claude_id_resolves_to_the_dashed_row() -> None:
+    """Routers spell point releases with a dot; the rows are keyed with a dash.
+
+    A dotted id must reach the exact row before any family or prefix fallback:
+    the haiku family tier prices haiku 5.5 at $1/$5, ten times its row, and the
+    tracker must not answer None where the dashed id finds one.
+    """
+    for model in ("claude-haiku-5.5", "anthropic/claude-haiku-5.5"):
+        assert resolve_model_pricing(model) == {"input": 0.1, "output": 0.5}
+        assert lookup_cost(model) == (0.0001, 0.0005)
+
+
+def test_dotted_ids_where_the_dot_is_the_name_keep_their_own_row() -> None:
+    # The normalization is Claude-only: these rows are exact and stay exact.
+    assert get_model_pricing("gpt-5.6-luna") == {"input": 0.20, "output": 1.20}
+    assert lookup_cost("gpt-6.1-sol") == (0.002, 0.010)
+    assert lookup_cost("kimi-k2.5") == (0.0006, 0.0024)
+    # A dotted GPT variant with no row keeps resolving by tier qualifier, not
+    # through any dashed rewrite.
+    assert get_model_pricing("gpt-5.5") == {"input": 2.50, "output": 15.0}
+
+
+def test_fable_5_rows_price_in_both_tables() -> None:
+    # No row meant the Sonnet fallback, roughly 3x under the published rate.
+    for model in ("claude-fable-5", "claude-fable-5-1"):
+        assert get_model_pricing(model) == {"input": 10.0, "output": 50.0}
+        assert lookup_cost(model) == (0.01, 0.05)
+    # The routed dotted spelling of 5.1 lands on the 5-1 row.
+    assert lookup_cost("anthropic/claude-fable-5.1") == (0.01, 0.05)
+    assert resolve_model_pricing("anthropic/claude-fable-5.1") == {
+        "input": 10.0,
+        "output": 50.0,
+    }

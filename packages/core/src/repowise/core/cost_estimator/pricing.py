@@ -53,6 +53,10 @@ _COST_TABLE_EXACT: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (0.003, 0.015),  # $3 / $15 per MTok
     "claude-haiku-4-5": (0.001, 0.005),  # $1 / $5 per MTok
     "claude-haiku-5-5": (0.0001, 0.0005),  # $0.10 / $0.50 per MTok, prompts <= 100K
+    # Fable 5 and 5.1, above the Sonnet tier.
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    "claude-fable-5": (0.01, 0.05),  # $10 / $50 per MTok
+    "claude-fable-5-1": (0.01, 0.05),  # $10 / $50 per MTok
     # DeepSeek V4 — https://api-docs.deepseek.com/quick_start/pricing
     # Peak-hour cache-miss rates; off-peak is half. The legacy flash name is
     # served by V4.1 Flash at the same price.
@@ -127,6 +131,14 @@ def lookup_cost(model_name: str) -> tuple[float, float] | None:
         lower = lower.rsplit("/", 1)[-1]
     if lower in _COST_TABLE_EXACT:
         return _COST_TABLE_EXACT[lower]
+    # Same dotted-to-dashed read as the tracker's table (issue #8458): a routed
+    # `claude-haiku-5.5` must find the `claude-haiku-5-5` row before the
+    # `claude-haiku` prefix prices it at the 4-5 rate, ten times over. Only
+    # Claude ids normalize; the dot in `gpt-6.1-sol` is part of the name.
+    if lower.startswith("claude-") and "." in lower:
+        dashed = lower.replace(".", "-")
+        if dashed in _COST_TABLE_EXACT:
+            return _COST_TABLE_EXACT[dashed]
     best_prefix = ""
     best_rates: tuple[float, float] | None = None
     for prefix, rates in _COST_TABLE_PREFIX.items():
