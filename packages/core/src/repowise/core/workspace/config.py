@@ -12,7 +12,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -302,13 +302,10 @@ class WorkspaceConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to a plain dict suitable for ``yaml.dump``."""
-        listed = list(self.repos)
-        for member in self.left_out:
-            listed.insert(member.position, member.entry)
         d: dict[str, Any] = {
             "version": self.version,
             "default_repo": self.default_repo,
-            "repos": [r.to_dict() for r in listed],
+            "repos": [r.to_dict() for r in self.listed],
         }
         # Only include contracts section if non-default. Compared whole, so a
         # setting added later is never dropped from the file on save.
@@ -396,7 +393,7 @@ class WorkspaceConfig:
         except Exception:
             _log.warning("Could not read %s before overwriting it", config_path, exc_info=True)
             return
-        kept = {e.alias for e in self.repos} | {m.entry.alias for m in self.left_out}
+        kept = {e.alias for e in self.listed}
         dropped = previous - kept
         if dropped:
             _log.warning(
@@ -434,6 +431,14 @@ class WorkspaceConfig:
     # ------------------------------------------------------------------
     # Query helpers
     # ------------------------------------------------------------------
+
+    @property
+    def listed(self) -> list[RepoEntry]:
+        """Every member the file lists, in its order, worked on here or not."""
+        listed = list(self.repos)
+        for member in self.left_out:
+            listed.insert(member.position, member.entry)
+        return listed
 
     def get_repo(self, alias: str) -> RepoEntry | None:
         """Find a repo by alias. Returns ``None`` if not found."""
@@ -486,18 +491,18 @@ class WorkspaceConfig:
 
     def remove_repo(self, alias: str) -> RepoEntry | None:
         """Remove a repo by alias. Returns the removed entry or ``None``."""
-        for i, repo in enumerate(self.repos):
-            if repo.alias == alias:
-                removed = self.repos.pop(i)
-                if self.default_repo == alias:
-                    self.default_repo = self.repos[0].alias if self.repos else None
-                return removed
-        left_out = self.get_left_out(alias)
-        if left_out is not None:
-            self.left_out.remove(left_out)
+        for at, removed in enumerate(self.listed):
+            if removed.alias != alias:
+                continue
+            self.repos = [r for r in self.repos if r is not removed]
+            self.left_out = [
+                replace(m, position=m.position - (m.position > at))
+                for m in self.left_out
+                if m.entry is not removed
+            ]
             if self.default_repo == alias:
                 self.default_repo = self.repos[0].alias if self.repos else None
-            return left_out.entry
+            return removed
         return None
 
 
@@ -559,7 +564,7 @@ def _member_paths(ws_root: Path) -> Mapping[Path, str]:
 
 @lru_cache(maxsize=16)
 def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> Mapping[Path, str]:
-    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).repos}
+    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).listed}
 
 
 def workspace_member(repo_path: Path | str) -> tuple[Path, str] | None:

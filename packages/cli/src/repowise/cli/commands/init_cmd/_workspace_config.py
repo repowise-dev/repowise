@@ -157,9 +157,9 @@ def _partition(items: list[Any], pred: Callable[[Any], bool]) -> tuple[list[Any]
 
 
 def _finish(config: Any, repos: list[Any], primary: str) -> Any:
-    for entry in (*repos, *(m.entry for m in config.left_out)):
-        entry.is_primary = entry.alias == primary
     config.repos = repos
+    for entry in config.listed:
+        entry.is_primary = entry.alias == primary
     config.default_repo = primary
     return config
 

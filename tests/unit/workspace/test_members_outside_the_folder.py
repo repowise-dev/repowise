@@ -160,6 +160,17 @@ def test_a_left_out_alias_is_taken_and_can_be_removed(ws) -> None:
     assert config.left_out == []
 
 
+def test_a_removal_keeps_the_order_of_the_others(ws) -> None:
+    _repo(ws / "second")
+    _repo(ws / "third")
+    _list_members(ws, "inside", "../sibling", "second", "../gone", "third")
+    config = WorkspaceConfig.load(ws)
+    config.remove_repo("inside")
+    assert [e.alias for e in config.listed] == ["sibling", "second", "gone", "third"]
+    config.remove_repo("sibling")
+    assert [e.alias for e in config.listed] == ["second", "gone", "third"]
+
+
 def _run(cwd: Path, monkeypatch, *args: str):
     monkeypatch.chdir(cwd)
     return CliRunner().invoke(cli, list(args), catch_exceptions=False)

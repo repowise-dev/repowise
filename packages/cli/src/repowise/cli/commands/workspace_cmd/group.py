@@ -37,6 +37,17 @@ def workspace_group() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _print_with_left_out(table: Table, ws_config) -> None:
+    """Print *table* with a row and a line for each member that is not worked on here."""
+    for member in ws_config.left_out:
+        path = escape(member.entry.path)
+        row = (escape(member.entry.alias), path, "-", "-", "-", "[yellow]skipped[/yellow]")
+        table.add_row(*row)
+    console.print(table)
+    for member in ws_config.left_out:
+        console.print(member.line, style="yellow", markup=False, soft_wrap=True)
+
+
 @workspace_group.command("list")
 @click.argument("path", required=False, default=None)
 def workspace_list(path: str | None) -> None:
@@ -105,19 +116,9 @@ def workspace_list(path: str | None) -> None:
             status,
         )
 
-    for member in ws_config.left_out:
-        table.add_row(
-            escape(member.entry.alias),
-            escape(member.entry.path),
-            *("-", "-", "-"),
-            "[yellow]skipped[/yellow]",
-        )
+    _print_with_left_out(table, ws_config)
 
-    console.print(table)
-    for member in ws_config.left_out:
-        console.print(member.line, style="yellow", markup=False, soft_wrap=True)
-
-    total_repos = len(ws_config.repos) + len(ws_config.left_out)
+    total_repos = len(ws_config.listed)
     summary = f"\n  {indexed_count}/{total_repos} repos indexed."
     if ws_config.default_repo:
         summary += f" Default: {ws_config.default_repo}"
@@ -152,6 +153,31 @@ def _lock_for_add(repo_path: Path, ws_root: Path, alias: str, path: str):
             next_step=f"wait for it to finish, then run repowise workspace add {path} again",
         )
     return locks
+
+
+def _require_free_alias(ws_root: Path, ws_config, alias: str, repo_path: Path, path: str) -> None:
+    """Refuse an alias the workspace lists; one that waits for its index gets that command."""
+    left_out = ws_config.get_left_out(alias)
+    if left_out is not None and (ws_root / left_out.entry.path).resolve() == repo_path:
+        raise reasoned_error(
+            f"This workspace already lists '{alias}', which has no index yet.",
+            reason="alias_exists",
+            next_step=f"repowise init {path}",
+        )
+    if left_out is not None or ws_config.get_repo(alias) is not None:
+        raise reasoned_error(
+            f"This workspace already has a repo with the alias '{alias}'.",
+            reason="alias_exists",
+            next_step=f"repowise workspace add {path} --alias <another-name>",
+        )
+
+
+def _index_later(ws_root: Path, repo_path: Path, alias: str, path: str) -> str:
+    """The command that indexes a repo added with --no-index: an update does not
+    start an index outside the workspace folder."""
+    if repo_path.is_relative_to(ws_root):
+        return f"repowise update --repo {alias}"
+    return f"repowise init {path}"
 
 
 @workspace_group.command("add")
@@ -244,21 +270,7 @@ def workspace_add(
     if alias is None:
         alias = repo_path.name.lower()
 
-    left_out = ws_config.get_left_out(alias)
-    if left_out is not None and (ws_root / left_out.entry.path).resolve() == repo_path:
-        raise reasoned_error(
-            f"This workspace already lists '{alias}', which has no index yet.",
-            reason="alias_exists",
-            next_step=f"repowise init {path}",
-        )
-
-    # Validate alias is not already in workspace
-    if ws_config.get_repo(alias) is not None or left_out is not None:
-        raise reasoned_error(
-            f"This workspace already has a repo with the alias '{alias}'.",
-            reason="alias_exists",
-            next_step=f"repowise workspace add {path} --alias <another-name>",
-        )
+    _require_free_alias(ws_root, ws_config, alias, repo_path, path)
 
     # Build a relative path from ws_root
     try:
@@ -285,15 +297,10 @@ def workspace_add(
         console.print(f"[green]✓[/green] Added repo '{alias}' ({rel_path}) to workspace.")
 
         if not run_index:
-            # An update does not start an index outside the workspace folder.
-            later = (
-                f"repowise update --repo {alias}"
-                if repo_path.is_relative_to(ws_root)
-                else f"repowise init {path}"
-            )
             console.print(
                 "[yellow]Skipping index[/yellow] (--no-index). "
-                f"Run [bold]{escape(later)}[/bold] to index later."
+                f"Run [bold]{escape(_index_later(ws_root, repo_path, alias, path))}[/bold] "
+                "to index later."
             )
             return
 
@@ -431,14 +438,12 @@ def workspace_scan(
     console.print(f"Scanning [cyan]{ws_root}[/cyan] for git repositories…")
     scan_result = scan_for_repos(ws_root)
 
-    listed = [*ws_config.repos, *(m.entry for m in ws_config.left_out)]
-    existing_aliases = {e.alias for e in listed}
-    existing_paths = {(ws_root / e.path).resolve().as_posix() for e in listed}
+    existing = {(ws_root / e.path).resolve().as_posix(): e.alias for e in ws_config.listed}
 
     new_repos = [
         r
         for r in scan_result.repos
-        if r.path.as_posix() not in existing_paths and r.alias not in existing_aliases
+        if r.path.as_posix() not in existing and r.alias not in existing.values()
     ]
 
     if exclude_globs:
@@ -535,7 +540,7 @@ def workspace_set_default(alias: str) -> None:
     previous_default = ws_config.default_repo
 
     # Update is_primary flags on all entries
-    for repo_entry in (*ws_config.repos, *(m.entry for m in ws_config.left_out)):
+    for repo_entry in ws_config.listed:
         repo_entry.is_primary = repo_entry.alias == alias
 
     ws_config.default_repo = alias
