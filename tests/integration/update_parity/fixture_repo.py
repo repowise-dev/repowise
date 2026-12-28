@@ -123,7 +123,7 @@ export function cartTotal(lines: Line[], discount: number): string {
 _WHOLE = "\nexport const whole = (v: number) => v.toFixed(0);\n"
 
 _FILES = {
-    "README.md": "# Shop\n\nTakes orders.\n\n## Prices\n\n`round_cents` rounds every price.\n",
+    "README.md": "# Shop\n\nTakes orders. Levels are in `docs/stock.md`.\n\n## Prices\n\n`round_cents` rounds every price.\n",
     "docs/stock.md": "# Stock\n\n`reserve` lowers a level.\n",
     "pyproject.toml": "[project]\nname = 'shop'\ndependencies = ['fastapi']\n",
     ".gitignore": ".repowise/\n",
@@ -262,6 +262,7 @@ STEPS = (
         ),
     ),
     Step("mark_a_file_generated", _add({".gitattributes": "shop/tables.py linguist-generated\n"})),
+    # A path the page names already, so nothing about dead code is read again.
     Step("edit_docs_only", _append("README.md", "\n## Stock\n\nSee `docs/stock.md`.\n")),
     Step("edit_one_side_of_a_clone", _replace("shop/refunds.py", '"lines": 0', '"lines": 1')),
     Step(
