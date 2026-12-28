@@ -316,6 +316,18 @@ def test_a_dot_src_dir_is_the_app_root() -> None:
     assert facts.entry_files("", ["pages/index.vue", "app/pages/a.vue"]) == ["pages/index.vue"]
 
 
+@pytest.mark.parametrize("comment", ["// srcDir: 'src/',\n", "/* srcDir: 'src/', */"])
+def test_a_commented_out_src_dir_is_not_read(comment: str) -> None:
+    from dataclasses import replace
+
+    manifest = parse_npm_manifest({"dependencies": {"nuxt": "^3.12.0"}})
+    assert manifest is not None
+    config = f"defineNuxtConfig({{ {comment} site: 'https://x.dev' }})"
+    manifest = replace(manifest, configs={"nuxt.config.ts": config})
+    ((facts, _pkg),) = js_frameworks(manifest, ["pages/index.vue"])
+    assert facts.entry_files("", ["pages/index.vue", "src/pages/a.vue"]) == ["pages/index.vue"]
+
+
 def test_a_bracketed_src_dir_is_a_name_not_a_pattern() -> None:
     from dataclasses import replace
 
@@ -343,6 +355,8 @@ def test_the_deletion_gate_roots_a_nuxt_4_app_where_the_graph_does(tmp_path: Pat
         # A comment, a template literal, a path out of the app: the default stays.
         ("export default { kit: { files: { // lib: 'x'\n routes: 'r' } } };", "src/lib"),
         ("export default { kit: { files: { lib: `${base}/lib` } } };", "src/lib"),
+        # A glob in a string opens no comment.
+        ("export default { kit: { alias: { '$ui/*': 'ui/*' }, /* */ files: { lib: 'l' } } };", "l"),
         ("export default { kit: { files: { lib: '../shared' } } };", "src/lib"),
         # Only kit.files counts, and only its own keys.
         ("export default { files: { lib: 'no' }, kit: { files: { lib: 'yes' } } };", "yes"),
