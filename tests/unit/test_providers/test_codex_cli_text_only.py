@@ -119,7 +119,7 @@ def test_a_failed_query_stops_the_pages_and_is_not_repeated_for_each(
     provider = CodexCliProvider(repo_path=tmp_path)
 
     def page() -> None:
-        with pytest.raises(ProviderError, match="not available"):
+        with pytest.raises(ProviderError, match=r"^\[codex_cli\] `codex .*not available"):
             provider.build_command("sys", "auto")
 
     page()

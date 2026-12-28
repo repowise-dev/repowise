@@ -90,7 +90,7 @@ _MCP_SERVER_NAME = re.compile(r"[A-Za-z0-9_.:/@-]+")
 # The first pages start together: one asks, the others take its answer.
 _SETUP_LOCK = threading.Lock()
 # A failed answer counts for the next pages too, so they do not each wait for it.
-_setup_failures: dict[tuple, tuple[float, ProviderError]] = {}
+_setup_failures: dict[tuple, tuple[float, str]] = {}
 
 
 @dataclass(frozen=True)
@@ -256,13 +256,13 @@ def _text_only_args_or_last_error(
     """:func:`_text_only_args`; an error is kept and raised again for a while."""
     key = (codex_cmd, repo_path, config_mtimes)
     with _SETUP_LOCK:
-        failed_at, error = _setup_failures.get(key, (0.0, None))
-        if error is not None and time.monotonic() - failed_at < _SETUP_RETRY_SECONDS:
-            raise error.with_traceback(None)
+        failed_at, error = _setup_failures.get(key, (0.0, ""))
+        if error and time.monotonic() - failed_at < _SETUP_RETRY_SECONDS:
+            raise ProviderError("codex_cli", error)
         try:
             return _text_only_args(*key)
         except ProviderError as exc:
-            _setup_failures[key] = (time.monotonic(), exc)
+            _setup_failures[key] = (time.monotonic(), str(exc).removeprefix("[codex_cli] "))
             raise
 
 
