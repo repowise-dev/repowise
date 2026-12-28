@@ -48,6 +48,26 @@ def _calls(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
     }
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("attribute", "other", "chosen"),
+    [
+        ("@_disfavoredOverload", "Int", "pick#2"),
+        ("", "Int", "pick#1"),
+        ("@_disfavoredOverload", "String", "pick#1"),
+    ],
+)
+def test_disfavored_overload_with_a_default_argument(tmp_path, reverse, attribute, other, chosen):
+    declarations = [
+        f'func pick(title: String = "", visibility: {other}) -> Int {{ 1 }}',
+        f"{attribute}\nfunc pick(visibility: Int) -> Int {{ 2 }}",
+    ]
+    if reverse:
+        declarations.reverse()
+    source = "\n".join([*declarations, "func run() -> Int { pick(visibility: 1) }"])
+    assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "run"} == {chosen}
+
+
 # --- ids ---------------------------------------------------------------------
 
 

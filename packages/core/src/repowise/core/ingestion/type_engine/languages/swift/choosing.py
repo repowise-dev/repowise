@@ -518,6 +518,8 @@ class Chooser:
         if won:
             return True
         one, two = a.member.decl, b.member.decl
+        if ("_disfavoredOverload" in one.mods) != ("_disfavoredOverload" in two.mods):
+            return "_disfavoredOverload" in two.mods
         if bool(one.tparams) != bool(two.tparams):
             return not one.tparams
         general = [self._is_of_protocol(f.member) for f in (a, b)]
