@@ -17,6 +17,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
     import tomli as tomllib  # type: ignore[no-redef]
 
+from ..workspace_members import read_toml
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -44,6 +45,7 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
+    inherited: dict | None = None
 
     # Platform-specific tables (``[target.'cfg(windows)'.dependencies]``) hold the
     # same three sections. Sections stay the outer loop so a runtime declaration
@@ -58,6 +60,10 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
         if not isinstance(block, dict):
             continue
         for raw_name, spec in block.items():
+            if isinstance(spec, dict) and spec.get("workspace") is True:
+                if inherited is None:
+                    inherited = _workspace_dependencies(manifest_path, repo_root)
+                spec = inherited.get(raw_name, spec)
             if _is_path_or_git(spec):
                 continue
             name = str(raw_name).strip()
@@ -82,6 +88,19 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 )
             )
     return records
+
+
+def _workspace_dependencies(manifest_path: Path, repo_root: Path) -> dict:
+    """``[workspace.dependencies]`` of the workspace *manifest_path* is in, which a
+    ``{ workspace = true }`` dependency takes its version and source from."""
+    for directory in manifest_path.parents:
+        workspace = read_toml(directory / "Cargo.toml").get("workspace")
+        if isinstance(workspace, dict):
+            deps = workspace.get("dependencies")
+            return deps if isinstance(deps, dict) else {}
+        if directory == repo_root:
+            break
+    return {}
 
 
 def _renamed_package(spec: object) -> str | None:

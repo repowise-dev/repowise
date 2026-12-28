@@ -43,6 +43,38 @@ pretty_assertions = "1.0"
     assert by_name["pretty_assertions"].is_dev_dep is True
 
 
+def test_cargo_reads_inherited_workspace_dependencies(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+serde = "1.0"
+db = {package = "tokio-postgres", version = "0.7"}
+shared = {path = "crates/shared"}
+patched = {git = "https://github.com/acme/patched"}
+""",
+    )
+    p = _write(
+        tmp_path,
+        "crates/app/Cargo.toml",
+        """
+[dependencies]
+serde = {workspace = true, features = ["derive"]}
+db.workspace = true
+shared.workspace = true
+patched.workspace = true
+""",
+    )
+    assert [(r.name, r.version, r.package) for r in cargo.parse(p, tmp_path)] == [
+        ("serde", "1.0", None),
+        ("db", "0.7", "tokio-postgres"),
+    ]
+
+
 def test_go_parses_block_and_drops_local_replacements(tmp_path):
     p = _write(
         tmp_path,
