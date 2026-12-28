@@ -298,6 +298,26 @@ end
         assert "http::DELETE::/profile" not in ids
         assert "http::GET::/profile/status" in ids
 
+    def test_match_keeps_the_scopes_around_it(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  namespace :api do
+    match 'ping', to: 'health#ping', via: [:get, :post]
+    match '/sync', to: 'sync#run', via: :put
+  end
+  match 'about', to: 'pages#about', via: :get
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/api/ping",
+            "http::POST::/api/ping",
+            "http::PUT::/api/sync",
+            "http::GET::/about",
+        }
+
 
 class TestSinatraRoutes:
     def test_basic_and_modular_sinatra(self, tmp_path: Path) -> None:
