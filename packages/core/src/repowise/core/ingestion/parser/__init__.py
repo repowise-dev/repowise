@@ -87,6 +87,7 @@ from .calls import (
     _objc_call_target,
     _receiver_text,
 )
+from .enclosing import Enclosing
 from .flow import flow_facts
 from .grammars import (
     _LANGUAGE_REGISTRY,
@@ -285,9 +286,10 @@ class ASTParser:
         query = _load_compiled_query(lang, grammar_tag)
         matches = _run_query(query, root) if query is not None else []
 
+        places: list[tuple[Symbol, int, int]] = []
         extracted, dropped = without_inactive_arm_twins(
             lang,
-            _extract_symbols(matches, config, file_info, src, original_source),
+            _extract_symbols(matches, config, file_info, src, original_source, places),
             source,
             original=original_source,
             macro_facts=self._macro_facts_for(file_info, macro_facts),
@@ -295,7 +297,8 @@ class ASTParser:
         symbols = _finalize_symbols(extracted, root, src, file_info)
         imports = _extract_imports(matches, config, file_info, src)
         imports.extend(_masked_imports(lang, original_source))
-        calls = _extract_calls(matches, config, file_info, src, symbols)
+        enclosing = Enclosing(symbols, places)
+        calls = _extract_calls(matches, config, file_info, src, symbols, enclosing)
         # An SFC's markup tags (``<Foo />``) are component calls the TS buffer lost.
         calls.extend(component_call_sites(lang, original_source, symbols))
         calls.extend(_masked_call_sites(lang, original_source, symbols))
@@ -314,7 +317,7 @@ class ASTParser:
         if lang == "swift":
             local_refs = swift.local_refs(symbols, src)
         flow, lowered_calls = flow_facts(
-            lang, file_info.path, root, source, symbols, dropped, calls
+            lang, file_info.path, root, source, symbols, dropped, calls, enclosing
         )
         # The lowering finds a declaration at the line it has without them.
         _restore_kotlin_annotations(symbols, recovered_annotations)

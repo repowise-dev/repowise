@@ -268,7 +268,7 @@ class KotlinBody:
             CallSite(
                 name,
                 written,
-                self.file.ids.around(line),
+                self.file.ids.around(at),
                 line,
                 count,
                 receiver_call=inner,
