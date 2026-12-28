@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -29,10 +29,11 @@ _TYPES = frozenset({"class_declaration", "protocol_declaration"})
 _NAMED_BODIES = frozenset({"function_declaration", "property_declaration", *_UNNAMED_BODIES})
 
 
-def parameter_list(declaration: Node) -> str:
-    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed."""
-    text = declaration.text
+def parameter_list(declaration: Node, written: bytes = b"") -> str:
+    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed.
+    *written* is the file before words the grammar has no rule for were blanked."""
     start = declaration.start_byte
+    text = written[start : declaration.end_byte] or declaration.text
     kept: list[bytes] = []
     end: int | None = None
     for child in declaration.children:
@@ -47,6 +48,17 @@ def parameter_list(declaration: Node) -> str:
             return re.sub(r"(?<=\() | (?=\)$)", "", listed)
         end = child.end_byte
     return ""
+
+
+def returned_type(declaration: Node, written: bytes = b"") -> str:
+    """The type behind the ``->`` of *declaration* with its blanked words, see above."""
+    gives = declaration.child_by_field_name("return_type")
+    if gives is None:
+        return ""
+    arrow = next((c for c in declaration.children if c.type == "->"), gives)
+    start = arrow.end_byte if arrow is not gives else gives.start_byte
+    text = written[start : gives.end_byte] or gives.text or b""
+    return " ".join(text.decode("utf-8", errors="replace").split())
 
 
 def lexical_owner(node: Node) -> str | None:
@@ -243,112 +255,6 @@ def spelled_parameters(signature: str) -> list[str]:
     ]
 
 
-def is_implicit_member(call: Node) -> bool:
-    """Is this ``.f(x)``, a static member of whatever type the context expects?"""
-    callee = call.children[0]
-    return callee.type == "prefix_expression" and callee.children[0].type == "."
-
-
-def runs_optional_closure(call: Node) -> bool:
-    """Is this ``f?(x)`` or ``self.f?(x)``? What may be missing is a value, never a function."""
-    callee = call.children[0]
-    own = callee.type == "simple_identifier" or (
-        callee.type == "navigation_expression" and callee.children[0].type == "self_expression"
-    )
-    return own and any(child.type == "?" for child in call.children)
-
-
-class Labels(NamedTuple):
-    """The argument labels of one call: those in parentheses, then its trailing closures'."""
-
-    listed: tuple[str | None, ...]
-    trailing: tuple[str | None, ...] = ()
-
-
-def call_labels(suffix: Node | None) -> Labels | None:
-    """The labels a ``call_suffix`` or ``constructor_suffix`` writes."""
-    if suffix is None:
-        return None
-    listed: list[str | None] = []
-    trailing: list[str | None] = []
-    label: str | None = None
-    for child in suffix.children:
-        if child.type == "value_arguments":
-            for argument in child.named_children:
-                if argument.type == "value_argument":
-                    name = argument.child_by_field_name("name")
-                    listed.append(_label_text(name) if name is not None else None)
-        elif child.type == "simple_identifier":
-            label = _label_text(child)
-        elif child.type == "lambda_literal":
-            trailing.append(label)
-            label = None
-    return Labels(tuple(listed), tuple(trailing))
-
-
-def _label_text(node: Node) -> str | None:
-    text = node.text.decode("utf-8", errors="replace").strip().strip("`")
-    return None if text == "_" else text
-
-
-def admits(declared: Sequence[Parameter], call: Labels) -> bool:
-    """Whether a function of these parameters can take a call written with these labels."""
-    at = _listed_end(declared, call.listed)
-    return at is not None and _trailing_fit(declared[at:], call.trailing)
-
-
-def _listed_end(declared: Sequence[Parameter], labels: Iterable[str | None]) -> int | None:
-    """The first parameter the listed arguments leave open; None when one fits nowhere."""
-    at = 0
-    in_variadic = False
-    for label in labels:
-        if in_variadic and label is None:
-            continue
-        in_variadic = False
-        while at < len(declared) and declared[at].label != label:
-            if not _may_be_left_out(declared[at]):
-                return None
-            at += 1
-        if at == len(declared):
-            return None
-        in_variadic = declared[at].variadic
-        at += 1
-    return at
-
-
-def _may_be_left_out(parameter: Parameter) -> bool:
-    return parameter.optional or parameter.variadic
-
-
-def _trailing_fit(left: Sequence[Parameter], closures: tuple[str | None, ...]) -> bool:
-    if not closures:
-        return all(map(_may_be_left_out, left))
-    first, *others = closures
-    for at, parameter in enumerate(left):
-        # The first closure drops its parameter's label; the ones after it keep theirs.
-        takes = not parameter.autoclosure and may_be_closure(parameter.type)
-        if (first is None or parameter.label == first) and takes:
-            end = _listed_end(left[at + 1 :], others)
-            if end is not None and all(map(_may_be_left_out, left[at + 1 + end :])):
-                return True
-        if not _may_be_left_out(parameter):
-            return False
-    return False
-
-
-# Types no closure literal converts to.
-_NO_CLOSURE = re.compile(
-    r"(?:Swift\.)?(?:U?Int(?:8|16|32|64)?|Double|Float|Bool|String|Substring|Character|Data|URL)\??"
-    r"|\[.*\]\??",
-    re.S,
-)
-
-
-def may_be_closure(written: str) -> bool:
-    """Whether a parameter of this type may take a closure: a named type may be an alias of one."""
-    return _NO_CLOSURE.fullmatch(_OWNERSHIP.sub("", written).strip()) is None
-
-
 def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
     """The key of each local function whose name the file reads outside the function itself.
 
@@ -366,3 +272,64 @@ def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
         if word.search(src, 0, starts[symbol.start_line - 1]) or word.search(src, end):
             found.add(local_ref_key(symbol.parent_name, symbol.name))
     return frozenset(found)
+
+
+_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b([^\r\n]*)", re.MULTILINE)
+# What a build with a current compiler, for a full system of 64 bits, answers.
+_SETTLED = (
+    (re.compile(r"(?:compiler|swift)\(>=[\d.]+\)|_pointerBitWidth\(_64\)"), "true"),
+    (re.compile(r"(?:compiler|swift)\(<[\d.]+\)|_pointerBitWidth\(_32\)"), "false"),
+    (re.compile(r"\$Embedded|hasFeature\(Embedded\)"), "false"),
+)
+
+
+def _condition(written: str) -> bool | None:
+    """Whether an ``#if`` condition holds, None where the build decides."""
+    text = written.partition("//")[0]
+    for pattern, value in _SETTLED:
+        text = pattern.sub(value, text)
+    if "(" in text:
+        return None
+    either: bool | None = False
+    for part in text.split("||"):
+        values = [_atom(atom.strip()) for atom in part.split("&&")]
+        both = False if False in values else None if None in values else True
+        if both:
+            return True
+        either = None if both is None else either
+    return either
+
+
+def _atom(text: str) -> bool | None:
+    if text.startswith("!"):
+        inner = _atom(text[1:].strip())
+        return None if inner is None else not inner
+    return {"true": True, "false": False}.get(text)
+
+
+def arms_left_out(source: bytes) -> list[range]:
+    """The lines of the ``#if`` arms that no usual build compiles."""
+    left: list[range] = []
+    # Per open ``#if``: whether an arm before was taken, whether this one is out, its line.
+    around: list[tuple[bool | None, bool, int]] = []
+    line, at = 1, 0
+    for found in _DIRECTIVE_RE.finditer(source):
+        line += source.count(b"\n", at, found.start())
+        at = found.start()
+        word = found[1]
+        if word == b"if":
+            taken: bool | None = False
+        elif not around:
+            continue
+        else:
+            taken, is_out, start = around.pop()
+            if is_out:
+                left.append(range(start, line))
+            if word == b"endif":
+                continue
+        holds = True if word == b"else" else _condition(found[2].decode("utf-8", "replace"))
+        is_out = taken is True or holds is False
+        if holds is not False and taken is not True:
+            taken = True if holds else None
+        around.append((taken, is_out, line))
+    return left

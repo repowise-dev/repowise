@@ -1051,6 +1051,9 @@ def _last_line_callees(tmp_path: Path, language: str, body: str) -> set[str]:
         ("swift", "guard let r = findRepo() else { return }\nr.load()", "a.swift::Repo::load"),
         ("swift", "while let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
         ("swift", "if let o = makeRepo(), let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = try makeRepo()\n    as! Other\nr.load()", "a.swift::Other::load"),
+        ("swift", "if case let .some(r) = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = mk(a: 1)\nr.load()", "a.swift::Repo::load"),
     ],
 )
 def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
@@ -1065,10 +1068,7 @@ def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
         ("swift", "var r = try makeRepo()\n    .other()"),
         ("kotlin", "val r = makeRepo()\n    ?: Other()"),
         ("kotlin", 'val r = build("a") { } ?: Other()'),
-        ("swift", "let r = try makeRepo()\n    as! Other"),
         ("swift", "let r = makeRepo() { Other() }"),
-        ("swift", "if case let .some(r) = findRepo() {"),
-        ("swift", "let r = mk(a: 1)"),
         ("kotlin", "val r = gen()"),  # a type parameter is no class
     ],
 )

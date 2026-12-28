@@ -73,7 +73,6 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
-from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -132,7 +131,7 @@ _BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES
 #
 # C++ is absent because its heritage binds a qualified external parent to a
 # same-named local type, putting unrelated siblings in one hierarchy.
-_INHERITED_LANGUAGES = frozenset({"swift", "apex", "pascal"})
+_INHERITED_LANGUAGES = frozenset({"apex", "pascal"})
 
 # ``TFooHelper = class helper(TBaseHelper) for TFoo``: the helper and the type it extends.
 _PASCAL_HELPER = re.compile(
@@ -158,7 +157,7 @@ _NOT_CALLED_BY_SHIPPED_CODE = frozenset({"test", "tooling", "docs_example"})
 # it reaches only top-level declarations. C, C++ and Ruby are absent
 # because their "alias" is an included file's stem, which a call can only match
 # by coinciding with a variable's name.
-_MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"dart", "go", "swift"}
+_MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"dart", "go"}
 
 # The sentinel an import that binds a whole module's public names carries.
 _WILDCARD_IMPORTED_NAMES = ["*"]
@@ -338,7 +337,6 @@ class CallResolver(
     CppClassScopeMixin,
     CppConstructionMixin,
     ExternalCallsMixin,
-    SwiftCallsMixin,
 ):
     """Resolve raw CallSites to symbol-level edges.
 
@@ -565,13 +563,6 @@ class CallResolver(
         # reads the whole caller body. Cleared per file, like the chain memo.
         self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
-        self._swift_locals: dict[str, tuple[dict[str, list[Symbol]], dict[str, Symbol]]] = {}
-        self._swift_types: dict[str, list[Symbol]] | None = None
-        self._swift_by_name: dict[tuple[str | None, str], tuple[tuple[str, str], ...]] = {}
-        # {(file, type or None, name, labels): the functions such a call may run}
-        self._swift_taking: dict[tuple[Any, ...], list[str]] = {}
-        # What the last call may run where its labels leave several.
-        self._swift_tied: tuple[str, ...] = ()
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
@@ -1106,12 +1097,15 @@ class CallResolver(
         """An engine's hit, led from a free function's declaration to its body.
 
         The body may be in another language (Rust's ``extern "C"``). A method's
-        declaration is a trait's or an interface's own and stays the callee.
+        declaration is a trait's or an interface's own and stays the callee, and so
+        does one that only a test writes a body for where the caller ships.
         """
         callee = self._symbols_by_id.get(resolved.callee_id)
         if callee is None or not callee.is_declaration or callee.parent_name is not None:
             return resolved
-        return self._redirect_to_definition(resolved)
+        led = self._redirect_to_definition(resolved)
+        caller, body = (self._symbol_paths_by_id.get(i, "") for i in (resolved.caller_id, led.callee_id)) if led else ("", "")
+        return resolved if self._ships_into_unshipped_file(caller, body) else led
 
     def _published(self, file_path: str, name: str, *, top_level: bool = False) -> str | None:
         """The symbol *file_path* publishes under *name*, or None.
@@ -1315,10 +1309,7 @@ class CallResolver(
     ) -> tuple[ResolvedCall | None, Undecided | None]:
         """The one callee the tiers bind *call* to, carried through to its body, and why
         that is not certain, if it is not."""
-        if self._language_of(file_path) == "swift":
-            found = self._swift_call(file_path, call)
-        else:
-            found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
         if found:
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
@@ -1330,9 +1321,6 @@ class CallResolver(
                 return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
-        if self._swift_tied:
-            tied, self._swift_tied = self._swift_tied, ()
-            return None, Undecided("overload", tied)
         return None, Undecided("unresolved", self._undecided_among(file_path, call))
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
@@ -1351,9 +1339,7 @@ class CallResolver(
         )
         if not member_paired:
             resolved = self._redirect_to_definition(resolved)
-        if resolved and callee is not None and callee.language == "swift":
-            resolved = self._swift_overload(resolved, call)
-        elif resolved:
+        if resolved:
             resolved = self._narrow_overload(resolved, call)
         return self._redirect_to_definition(resolved) if resolved else None
 
@@ -2300,9 +2286,14 @@ class CallResolver(
         spec's ``map``). Origins come from the path, as ``path_origin`` gives
         them, plus the traverser's test flag.
         """
+        return self._ships_into_unshipped_file(
+            file_path, self._symbol_paths_by_id.get(candidate, "")
+        )
+
+    def _ships_into_unshipped_file(self, file_path: str, target: str) -> bool:
+        """:meth:`_ships_into_unshipped` for any declaration of the file *target*."""
         if self._is_test_code(file_path) or path_origin(file_path) != "production":
             return False
-        target = self._symbol_paths_by_id.get(candidate, "")
         return self._is_test_code(target) or path_origin(target) in _NOT_CALLED_BY_SHIPPED_CODE
 
     def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:

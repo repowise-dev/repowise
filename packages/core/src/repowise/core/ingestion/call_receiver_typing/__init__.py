@@ -84,6 +84,7 @@ from .php import PhpTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust_scope import RustScopes
+from .swift import SwiftTypes
 from .typescript import TypeScriptTypes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
@@ -261,6 +262,7 @@ class ReceiverTypingMixin(
     TypeScriptTypes,
     GoReturnTypes,
     RustScopes,
+    SwiftTypes,
     RangeVariableTypes,
     CallbackParameterTypes,
     CppFieldOwners,

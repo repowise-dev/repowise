@@ -128,7 +128,7 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ## Guessed calls
 
-Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so.
 
 | Mark | Where |
 |------|-------|

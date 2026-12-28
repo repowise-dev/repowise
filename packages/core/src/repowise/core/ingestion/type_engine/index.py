@@ -22,6 +22,10 @@ T = TypeVar("T")
 
 #: More ancestors than this and the rest count as unseen.
 _MAX_ANCESTORS = 200
+#: When the kept lines of ancestors hold more than this, they are let go after a file.
+_KEPT_ANCESTORS = 20_000
+#: In a line of up to so many, a member is asked of each one.
+_FEW_ANCESTORS = 8
 
 
 class Fragment(NamedTuple):
@@ -200,8 +204,12 @@ class Index:
         self._modules: dict[str, Listed[str, MemberInfo]] = {}
         self._bounded: dict[str, tuple[tuple[tuple[Bound, ...], Place], ...]] = {}
         self._answers = Answers(log)
+        self._settled = self._answers.settled
         #: The keys of :meth:`answer_in`, by file.
         self._in_file: dict[str, list[Key]] = {}
+        #: The keys of :meth:`ancestors` that are kept, and how many ancestors they hold.
+        self._lines: list[Key] = []
+        self._held_ancestors = 0
 
     # -- Building ----------------------------------------------------------
 
@@ -292,7 +300,7 @@ class Index:
 
     def resolve(self, ref: TRef, at: Place) -> Type:
         """The type *ref* writes, read at *at*. None where it cannot be told."""
-        return bounded(self._resolved(ref, at))
+        return bounded(self._resolved(ref, at)) if ref is not None else None
 
     def _resolved(self, ref: TRef, at: Place) -> Type:
         if ref is None:
@@ -331,8 +339,15 @@ class Index:
     def answer(self, key: Key, compute: Callable[[], T], unknown: T) -> T:
         """The answer called *key*, computed once and logged with what it asked. It is
         *unknown* where it needs itself. The first item of *key* names the question."""
-        known: T | None = self._answers.held(key)
-        return known if known is not None else self._answers.get(key, compute, unknown)
+        known: T | None = self._settled.get(key)
+        if known is None:
+            return self._answers.get(key, compute, unknown)
+        self.log.ask(key)
+        return known
+
+    def known(self, key: Key) -> Any:
+        """The answer called *key*, None where nobody has it yet."""
+        return self._answers.held(key)
 
     def answer_in(self, path: str, key: Key, compute: Callable[[], T], unknown: T) -> T:
         """:meth:`answer` for what code of the file *path* means by a name. Hardly anybody
@@ -347,6 +362,12 @@ class Index:
         """The bodies of the file *path* are read."""
         for key in self._in_file.pop(path, ()):
             self._answers.drop(key)
+        if self._held_ancestors > _KEPT_ANCESTORS:
+            # Most are of types that only the files read so far have built.
+            for key in self._lines:
+                self._answers.drop(key)
+            self._lines.clear()
+            self._held_ancestors = 0
 
     def unlink(self) -> None:
         """Let everything go at once. Types, members and the language point at each other,
@@ -567,7 +588,10 @@ class Index:
             return known
 
         def compute() -> Ancestors:
-            return self.lang.ancestors(t, self) or self._by_level(t)
+            line = self.lang.ancestors(t, self) or self._by_level(t)
+            self._lines.append(key)
+            self._held_ancestors += len(line.chain)
+            return line
 
         return self._answers.get(key, compute, Ancestors((Ancestor(t, None, 0),), True, gap=0))
 
@@ -653,7 +677,8 @@ class Index:
             hits: list[Hit] = []
             chain, unseen, _, gap = self.ancestors(t)
             sure = 0
-            for place, (found, info, depth) in enumerate(chain):
+            for place in self._places(t, chain, name):
+                found, info, depth = chain[place]
                 if info is None or found is None:
                     continue
                 held = self.own(info, name)
@@ -669,6 +694,36 @@ class Index:
             return Members(tuple(hits), unseen, sure)
 
         return self._answers.get(key, compute, Members((), True))
+
+    def _places(self, t: Type, chain: tuple[Ancestor, ...], name: str) -> Iterable[int]:
+        """Where in *chain*, the line of *t*, a member *name* may be: everywhere in a short
+        one, and where it is declared in a longer one. One with thousands of extensions is not
+        walked for every name."""
+        if len(chain) <= _FEW_ANCESTORS:
+            return range(len(chain))
+        if len(chain) <= _MAX_ANCESTORS:
+            having = self.answer(
+                ("having", name), lambda: frozenset(self.declaring(name)), frozenset()
+            )
+            return [
+                place
+                for place, (_, info, _) in enumerate(chain)
+                if info is not None and (info.library or info in having)
+            ]
+
+        def compute() -> tuple[dict[TypeInfo, list[int]], tuple[int, ...]]:
+            own: dict[TypeInfo, list[int]] = {}
+            library: list[int] = []
+            for place, (_, info, _) in enumerate(chain):
+                if info is not None and info.library:
+                    library.append(place)
+                elif info is not None:
+                    own.setdefault(info, []).append(place)
+            return own, tuple(library)
+
+        own, library = self._answers.get(("places", t), compute, ({}, ()))
+        held = [place for info in self.declaring(name) for place in own.get(info, ())]
+        return sorted((*held, *library))
 
     def signature(self, member: MemberInfo) -> Signature:
         """The parameter types and the written return type of *member*."""

@@ -486,14 +486,7 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
-
-Swift asks two questions before these tiers, in `call_swift.py`. A bare or `self`
-call goes to a function declared in a body around the caller, then to a member of
-the type around it, in whatever file an extension declares that. The argument
-labels of the call, trailing closures included, pick the overload. A call that only
-argument types or a `where` clause could settle gets no edge.
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
 language, and gating it per-language would drop crate-name receivers in mixed
@@ -528,10 +521,6 @@ repositories, are the calls the compiler resolved:
 
 | Calling language | Kind | Right | |
 |---|---|---:|---|
-| Swift | `receiver_typed_global` | 773 of 774 | proven |
-| Swift | `receiver_global` | 486 of 487 | proven |
-| Swift | `receiver_field_global` | 260 of 260 | proven |
-| Swift | `global_unique` | 871 of 887 | guess |
 | Go | `receiver_typed_global` | 264 of 265 | guess: 2 repositories |
 | C | `global_unique` | 1,094 of 1,124 | guess |
 | C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
@@ -602,7 +591,7 @@ auditable: an origin that cannot separate them cannot be measured.
 ### The type engine
 
 A language with an engine is not resolved by the tiers. C#, Java, Python, PHP, GDScript,
-Rust, Kotlin, TypeScript and JavaScript have one. The
+Rust, Kotlin, Swift, TypeScript and JavaScript have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -623,6 +612,8 @@ parser lowers each file to compact facts while the tree is open
 | `stubs/java/` | Signatures of the JDK and Android members whose results or functional interfaces repo code calls on |
 | `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
 | `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
+| `languages/swift/` | What only Swift does: argument labels and trailing closures, extensions with a `where` clause, protocols and their associated types, `.name` read by the type its place asks for, module and `import` order |
+| `stubs/swift.swift` | Signatures of the standard library, of what Foundation adds to its types, and of XCTest, whose results repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 | `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |
@@ -662,7 +653,7 @@ known only where a `composer.json` of the repo names Laravel. A Laravel facade r
 class behind it only through the `@method` lines of its docblock, which name no symbol, so a
 facade call has no edge. It is left undecided where the repo declares a member of that name.
 For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
-patterns. The same holds for Kotlin.
+patterns. The same holds for Kotlin and Swift.
 
 In Java a type is found by its full name. Where two files declare one, the nearest to the
 calling file is meant. The overload is chosen as the language does it: first without
@@ -681,6 +672,16 @@ unless a nearer scope answers. A Java class is read by the declarations of its
 file, in the types Kotlin sees for them. An
 operator (`a + b`, `a[i]`) types a value but is not recorded as a call. Overloads that
 differ only in whether a type is nullable are left undecided.
+
+In Swift the nearest scope that has a function with the call's labels answers: local
+functions, the members of the types around the call, then the file, the module and the
+modules it imports. Of several overloads the types of the arguments decide, then the type
+the call's place asks for, then the rules for the more specific function. `Type(...)` goes to
+the type, which stands for all of its initializers; for a type of a package it goes to the
+extension of the repo that declares the initializer. A function declared in an `#if` branch
+whose flag the project itself defines is not chosen. A C, Objective-C or Kotlin function of
+the repo is found by its name, as Swift reads it without its types. A property wrapper's own
+members (`$name`, `_name`) and the types of packages outside the repo are left undecided.
 
 ### Open calls
 
@@ -790,10 +791,9 @@ Pattern families today:
 
 | Family | Languages | Shapes |
 |---|---|---|
-| C-family | Java, C#, Kotlin (partly), Swift (partly) | `Type name` (Java also `Type NAME`, a constant), `var name = new Type()` |
+| C-family | Java, C#, Kotlin (partly) | `Type name` (Java also `Type NAME`, a constant), `var name = new Type()` |
 | Go | Go | parameters, `name := Type{}`, `var name Type` |
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
-| Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
 
 18 of the 37 origins read the receiver's declaration: `type_engine`, and these
@@ -809,20 +809,20 @@ families:
 
 A typed origin shares its untyped twin's confidence, because the inferred
 type had to declare the method before any edge was emitted. Declaration
-scanning covers Go, Swift and C++.
-C#, Java, Python, PHP, GDScript, Rust, Kotlin, TypeScript and JavaScript calls, extension functions
+scanning covers Go and C++.
+C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, TypeScript and JavaScript calls, extension functions
 included, are answered by the type engine (`type_engine`), which types the whole expression. Other languages use the base
 origins, and every edge names which one it used.
 
 Two further sets gate the harder half:
 
 - **`IMPLICIT_FIELD_LANGUAGES`** =
-  `{apex, cpp, csharp, dart, java, kotlin, pascal, swift}`. Only these
+  `{apex, cpp, csharp, dart, java, kotlin, pascal}`. Only these
   look up an unbound receiver among the *enclosing class's fields*. Go is
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{swift, apex, pascal}`,
+- **`_INHERITED_LANGUAGES`** = `{apex, pascal}`,
   see below.
 
 ### Inherited dispatch

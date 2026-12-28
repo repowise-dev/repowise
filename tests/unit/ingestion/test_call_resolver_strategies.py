@@ -670,29 +670,6 @@ class TestFieldTypedReceiver:
         )
         assert "k.kt::Norm::size" not in {e[1] for e in edges}
 
-    def test_a_swift_stored_property_types_its_receiver(self, tmp_path: Path) -> None:
-        """An init-assigned `let`, read bare and through `self`."""
-        parsed = _parse_all(
-            tmp_path,
-            {
-                "Repo.swift": (
-                    "swift",
-                    "final class Repo {\n    private let api: Api\n    var dao: Dao\n\n"
-                    "    init(api: Api, dao: Dao) {\n        self.api = api\n"
-                    "        self.dao = dao\n    }\n\n"
-                    "    func load() {\n        api.fetch()\n        self.dao.read()\n    }\n}\n",
-                ),
-                "Api.swift": (
-                    "swift",
-                    "final class Api {\n    func fetch() {}\n}\n"
-                    "final class Dao {\n    func read() {}\n}\n",
-                ),
-            },
-        )
-        edges = _edges(parsed, tmp_path)
-        for callee in ("Api.swift::Api::fetch", "Api.swift::Dao::read"):
-            assert ("Repo.swift::Repo::load", callee, 0.75, "receiver_field_global") in edges
-
     @pytest.mark.parametrize(
         ("rel", "lang", "source", "method"),
         [
@@ -763,18 +740,6 @@ class TestFieldTypedReceiver:
             if e[1] == f"{rel}::Api::{method}" and e[3].startswith(("receiver_field_", "type_engine"))
         }
         assert callers == {"a" if lang != "csharp" else "A"}
-
-    def test_a_swift_optional_binding_of_the_field_keeps_it(self, tmp_path: Path) -> None:
-        """`guard let client else` unwraps the field itself, not a new local."""
-        source = (
-            "final class Repo {\n    var client: Api?\n"
-            "    func a() { guard let client else { return }\n        client.nothing() }\n"
-            "    func b() { if let client = self.client { client.nothing() } }\n}\n"
-            "final class Api { func nothing() {} }\n"
-        )
-        edges = _edges(_parse_all(tmp_path, {"Repo.swift": ("swift", source)}), tmp_path)
-        callers = {e[0] for e in edges if e[3].startswith("receiver_field_")}
-        assert callers == {"Repo.swift::Repo::a", "Repo.swift::Repo::b"}
 
     def test_a_dart_field_and_local_type_their_receivers(self, tmp_path: Path) -> None:
         """A field set by an initialising formal, and a `final x = Foo()` local."""
@@ -1240,15 +1205,11 @@ class TestRepoWideReceiverTier:
         ("caller", "callee"),
         [
             (
-                ("Use.swift", "swift", "func use() {\n    let c = Clock()\n    c.tick()\n}\n"),
-                ("Clock.kt", "kotlin", "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n"),
-            ),
-            (
                 ("Use.razor", "razor", "@inject Clock Clock\n@code {\n    void Go() { Clock.tick(); }\n}\n"),
                 ("Clock.cs", "csharp", "public class Clock\n{\n    public void tick() { }\n}\n"),
             ),
         ],
-        ids=["swift-kotlin", "razor-csharp"],
+        ids=["razor-csharp"],
     )
     def test_languages_of_one_build_still_reach_each_other(
         self, tmp_path: Path, caller: tuple[str, str, str], callee: tuple[str, str, str]

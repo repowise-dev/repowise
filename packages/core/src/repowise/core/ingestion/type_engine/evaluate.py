@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
+from sys import intern
 from typing import Any, NamedTuple
 
 from .facts import Expr
@@ -78,6 +79,8 @@ class Answer:
 
 
 OUTSIDE = Answer()
+#: The name of the method that reads each form.
+_READERS: dict[str, str] = {}
 
 
 class Evaluator:
@@ -123,10 +126,10 @@ class Evaluator:
         if self._depth >= MAX_DEPTH:
             return None
         self._depth += 1
+        # One text per form: Python finds a method faster by a name it has seen.
+        name = _READERS.get(expr[0]) or _READERS.setdefault(expr[0], intern(f"_read_{expr[0]}"))
         try:
-            reader: Callable[[Any, Scope, Type], Value] | None = getattr(
-                self, f"_read_{expr[0]}", None
-            )
+            reader: Callable[[Any, Scope, Type], Value] | None = getattr(self, name, None)
             if reader is None:
                 return self.lang.read(expr, env, self)
             return reader(expr, env, wanted)

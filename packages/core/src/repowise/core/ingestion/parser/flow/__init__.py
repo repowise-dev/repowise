@@ -25,6 +25,7 @@ from .kotlin import lower_kotlin
 from .php import lower_php
 from .python import lower_python
 from .rust import lower_rust
+from .swift import lower_swift
 from .symbols import SymbolIds
 from .typescript import lower_typescript
 
@@ -40,6 +41,7 @@ LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "php": lower_php,
     "python": lower_python,
     "rust": lower_rust,
+    "swift": lower_swift,
     "typescript": lower_typescript,
     "javascript": lower_typescript,
 }

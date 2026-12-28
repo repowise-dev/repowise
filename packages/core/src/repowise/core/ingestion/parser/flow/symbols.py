@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from functools import cached_property
 from typing import Any
 
 from ...models import CallSite, Symbol
-from ...parser_helpers import _find_enclosing_symbol
+from ...parser_helpers import _innermost_by_line
 
 
 class SymbolIds:
@@ -39,13 +40,20 @@ class SymbolIds:
         return [symbol for symbol in self._symbols if symbol.is_synthesized]
 
     @cached_property
-    def _spans(self) -> list[tuple[int, int, str]]:
+    def _innermost(self) -> list[str | None]:
         spans = [(s.start_line, s.end_line, s.id) for s in self._symbols]
-        return sorted(spans, key=lambda span: (span[0], -span[1]))
+        return _innermost_by_line(sorted(spans, key=lambda span: (span[0], -span[1])))
 
     def around(self, line: int) -> str | None:
         """The innermost symbol whose lines *line* is one of."""
-        return _find_enclosing_symbol(line, self._spans)
+        held = self._innermost
+        return held[line] if line < len(held) else None
+
+    @cached_property
+    def shared(self) -> frozenset[int]:
+        """The lines on which several symbols start, for which :meth:`around` can only guess."""
+        lines = Counter(s.start_line for s in self._symbols)
+        return frozenset(line for line, count in lines.items() if count > 1)
 
     def keeps(self, node: Any) -> bool:
         """Whether *node* lies outside every declaration the parser left out."""
