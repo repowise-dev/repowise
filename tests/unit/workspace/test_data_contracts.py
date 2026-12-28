@@ -425,6 +425,8 @@ class TestOrmProviders:
             "app/src/main/java/Note.kt",
             "@Entity(\n"
             '    primaryKeys = ["id"],\n'
+            '    indices = [Index(value = ["title"], unique = true)],\n'
+            '    foreignKeys = [ForeignKey(entity = User::class, childColumns = arrayOf("uid"))],\n'
             '    tableName = "user_notes"\n'
             ")\n"
             "data class Note(val id: Int)\n",

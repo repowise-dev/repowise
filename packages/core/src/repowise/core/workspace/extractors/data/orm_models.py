@@ -202,7 +202,10 @@ class JpaDialect:
 
     _TABLE_RE = re.compile(r"@Table\s*\(\s*name\s*=\s*\"([^\"]+)\"")
     # Room names the table on the entity: `@Entity(tableName = "users")`.
-    _ROOM_TABLE_RE = re.compile(r"@Entity\s*\([^()]*?\btableName\s*=\s*\"([^\"]+)\"")
+    # The indices and foreign keys before it are calls of their own.
+    _ROOM_TABLE_RE = re.compile(
+        r"@Entity\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\btableName\s*=\s*\"([^\"]+)\""
+    )
     # @Entity (optionally parameterized) followed by its class declaration.
     _ENTITY_CLASS_RE = re.compile(
         r"@Entity\b(?:\s*\([^)]*\))?[\s\S]{0,200}?\bclass\s+(\w+)",
