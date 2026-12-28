@@ -72,7 +72,61 @@ def test_planned_calls_batch_the_same_candidates_the_miners_send(
     monkeypatch.setattr(extractor, "_comment_snippets", lambda: [("a", "b")] * 5)
     # 7 commits in fives, 25 PR bodies in fives, 5 comments in fours.
     assert extractor.planned_model_calls(("git_archaeology", "pr", "comment")) == 2 + 5 + 2
-    assert extractor.planned_model_calls(("adr", "inline_marker")) == 0
+
+
+def test_planned_calls_count_marker_batches_and_unreadable_adrs(tmp_path: Path) -> None:
+    adrs = tmp_path / "docs" / "adr"
+    adrs.mkdir(parents=True)
+    (adrs / "0001-a.md").write_text(
+        "# A\n\n## Status\nAccepted\n\n## Decision\nUse ints.\n", encoding="utf-8"
+    )
+    (adrs / "0002-b.md").write_text("# B\n", encoding="utf-8")
+    markers = "".join(f"# WHY: ints are exact, reason {i}\nx{i} = {i}\n\n" for i in range(6))
+    source = {"a.py": markers.encode(), "b.py": b"# DECISION: keep it flat\ny = 1\n"}
+    extractor = DecisionExtractor(repo_path=tmp_path, source_map=source)
+    # Six markers of a.py in fives, one of b.py; the first ADR parses without a model.
+    assert extractor.planned_model_calls(("inline_marker",)) == 2 + 1
+    assert extractor.planned_model_calls(("adr",)) == 1
+
+
+def _model_state(commit: str) -> dict:
+    from repowise.core.analysis.decisions.mining_state import record_success
+
+    state: dict = {"docs_mode": "llm"}
+    for source in ("inline_marker", "git_archaeology", "adr", "pr", "comment"):
+        record_success(state, source, commit)
+    return state
+
+
+def test_decisions_are_read_again_only_after_a_change(tmp_path: Path) -> None:
+    import subprocess
+
+    from repowise.core.analysis.decisions.mining_state import record_failure
+    from repowise.core.decision_lanes import decisions_read_at
+
+    def git(*args: str) -> str:
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+        return subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q")
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("# Notes\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    head = git("rev-parse", "HEAD").strip()
+
+    assert decisions_read_at(_model_state(head), tmp_path, head)
+    assert not decisions_read_at(_model_state("0" * 40), tmp_path, head)
+    assert not decisions_read_at({**_model_state(head), "docs_mode": "deterministic"}, tmp_path, head)
+    assert not decisions_read_at(
+        {**_model_state(head), PENDING_DECISION_LANES_KEY: ["pr"]}, tmp_path, head
+    )
+    failed = _model_state(head)
+    record_failure(failed, "comment", head, "timeout")
+    assert not decisions_read_at(failed, tmp_path, head)
+
+    (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")
+    assert not decisions_read_at(_model_state(head), tmp_path, head)
 
 
 def _inputs() -> SimpleNamespace:

@@ -1,11 +1,8 @@
-"""A workspace init must hand its provider to the index phase, not just to generation.
+"""A workspace init reads decisions with its provider, once the repo's price was accepted.
 
-The index phase mines decisions with a model — pull requests, git history and
-code comments each have a model stage — and it decides whether those stages can
-run from the ``llm_client`` it was given. The workspace path resolved a provider
-and then called ``run_pipeline`` without it, so a run launched with an explicit
-``--provider`` reported "No LLM provider is configured" for every one of those
-sources while single-repo init mined them normally.
+Pull requests, git history and code comments each have a model stage. A run
+launched with an explicit ``--provider`` once reported "No LLM provider is
+configured" for them, because the workspace path never handed its provider on.
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ def _fake_repo(path: Path) -> SimpleNamespace:
     return SimpleNamespace(alias="repo", path=path)
 
 
-def _ctx(repo: Path, *, provider: Any, dry_run: bool = False) -> _WorkspaceCtx:
+def _ctx(repo: Path, *, provider: Any, dry_run: bool = False, run_mode: str = "fast") -> _WorkspaceCtx:
     return _WorkspaceCtx(
         provider=provider,
         ws_config=SimpleNamespace(get_repo=lambda _alias: SimpleNamespace()),
@@ -67,10 +64,8 @@ def _ctx(repo: Path, *, provider: Any, dry_run: bool = False) -> _WorkspaceCtx:
         embedder_name_resolved="mock",
         embedder_was_requested=False,
         resolved_commit_limit=10,
-        # Fast mode indexes without generating, which isolates the index phase:
-        # whatever reaches ``run_pipeline`` got there on the index phase's
-        # account, not generation's.
-        run_mode="fast",
+        # Fast mode indexes without generating, which isolates the index phase.
+        run_mode=run_mode,
     )
 
 
@@ -81,13 +76,16 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def fake_pipeline(*_a: object, **kwargs: object) -> SimpleNamespace:
         seen.update(kwargs)
-        return _fake_result()
+        result = _fake_result()
+        result.decisions_deferred = kwargs["defer_decisions"]
+        return result
 
     async def noop_async(*_a: object, **_k: object) -> None:
         return None
 
     monkeypatch.setattr("repowise.core.pipeline.run_pipeline", fake_pipeline)
     monkeypatch.setattr(ws_mod, "persist_result", noop_async)
+    monkeypatch.setattr(ws_mod, "extract_and_save", noop_async)
     monkeypatch.setattr(ws_mod, "get_head_commit", lambda *_a, **_k: "c0ffee")
     monkeypatch.setattr(
         ws_mod,
@@ -108,14 +106,51 @@ def _run(tmp_path: Path, ctx_provider: Any, **ctx_kwargs: Any) -> SimpleNamespac
     return repo
 
 
-def test_the_index_phase_is_given_the_resolved_provider(
-    tmp_path: Path, captured: dict[str, Any]
+@pytest.fixture
+def decision_models(captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The model each decision extraction was given; the pages are written without one."""
+    models: list[Any] = []
+
+    async def fake_extract(_result: Any, _path: Path, *, model: Any, **_: Any) -> None:
+        models.append(model)
+
+    monkeypatch.setattr(ws_mod, "extract_and_save", fake_extract)
+    monkeypatch.setattr(ws_mod, "_run_workspace_generation", lambda **_k: [])
+    return models
+
+
+def test_decisions_are_read_with_the_provider_after_the_pages(
+    tmp_path: Path, captured: dict[str, Any], decision_models: list[Any]
 ) -> None:
     provider = SimpleNamespace(provider_name="omp", model_name="omp/ccs/claude-opus-5")
 
-    _run(tmp_path, provider)
+    _run(tmp_path, provider, run_mode="standard")
 
-    assert captured["llm_client"] is provider
+    assert captured.get("llm_client") is None
+    assert captured["defer_decisions"] is True
+    assert decision_models == [provider]
+    assert "decision_lanes_pending" not in captured["saved_state"]
+
+
+def test_a_declined_price_reads_decisions_without_the_provider(
+    tmp_path: Path,
+    captured: dict[str, Any],
+    decision_models: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _declined(**_k: Any) -> list[Any]:
+        raise ws_mod.CostGateDeclined()
+
+    monkeypatch.setattr(ws_mod, "_run_workspace_generation", _declined)
+    monkeypatch.setattr(
+        ws_mod, "_run_workspace_deterministic_generation", lambda **_k: ([], "mock")
+    )
+
+    _run(tmp_path, SimpleNamespace(provider_name="omp", model_name="omp/m"), run_mode="standard")
+
+    assert decision_models == [None]
+    # A later run with a model still knows what it has to read.
+    assert "pr" in captured["saved_state"]["decision_lanes_pending"]
 
 
 def test_workspace_member_stores_its_read_snapshots(
@@ -179,23 +214,22 @@ def test_unavailable_git_history_clears_stale_coverage() -> None:
 
 
 def test_a_repo_path_provider_is_rebound_to_the_repo_being_indexed(
-    tmp_path: Path, captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, decision_models: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A provider that shells out with a working directory has to point at the
     repo under index, not at whichever one resolved it first."""
     rebound = SimpleNamespace(provider_name="codex_cli", model_name="codex_cli/gpt-5.5")
     monkeypatch.setattr(ws_mod, "resolve_provider", lambda *_a, **_k: rebound)
 
-    _run(tmp_path, SimpleNamespace(provider_name="codex_cli", model_name="codex_cli/gpt-5.5"))
+    _run(tmp_path, SimpleNamespace(provider_name="codex_cli", model_name="codex_cli/gpt-5.5"), run_mode="standard")
 
-    assert captured["llm_client"] is rebound
+    assert decision_models == [rebound]
 
 
 def test_a_dry_run_keeps_the_index_phase_modelless(
     tmp_path: Path, captured: dict[str, Any]
 ) -> None:
-    """Mirrors single-repo init: decision extraction and KG enrichment both call
-    the client before the dry-run return is reached, so a dry run passes none."""
     _run(tmp_path, SimpleNamespace(provider_name="omp", model_name="omp/default"), dry_run=True)
 
-    assert captured["llm_client"] is None
+    assert captured.get("llm_client") is None
+    assert captured["defer_decisions"] is False

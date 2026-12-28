@@ -580,7 +580,7 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
 
 def _extract_repo_decisions(repo_path: Path, index: _RepoIndex, docs: _RepoDocs) -> None:
     """The decisions indexing left out, with the model only when it wrote the documentation."""
-    if index.decisions_read or not index.result.decisions_deferred:
+    if index.decisions_read or not getattr(index.result, "decisions_deferred", False):
         return
     model = index.provider if docs.by_model else None
     with progress_steps(console, cost=model is not None) as steps:

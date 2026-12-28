@@ -166,3 +166,51 @@ async def test_analysis_checkpoint_receives_the_runs_vector_store(
     )
 
     assert seen == [store]
+
+
+async def test_deferred_decisions_are_left_to_the_caller_until_they_are_saved(
+    sf, sample_repo_copy: Path, monkeypatch
+) -> None:
+    """Interrupted before they ran, they are still due; once saved, a resume skips them."""
+    from types import SimpleNamespace
+
+    import repowise.core.pipeline.orchestrator as orch
+    from repowise.core.persistence.crud import upsert_decision
+    from repowise.core.pipeline.deferred_decisions import extract_deferred_decisions
+
+    repo_id = await _make_repo(sf, sample_repo_copy)
+    # A decision of an earlier index is not proof that this run read any.
+    async with get_session(sf) as session:
+        await upsert_decision(
+            session, repository_id=repo_id, title="Use ints", decision="Use ints", source="cli"
+        )
+    calls: list[object] = []
+
+    async def _extraction(*_a, llm_client, **_k):
+        calls.append(llm_client)
+        return SimpleNamespace(decisions=[], by_source={}, failures={}, total_found=0)
+
+    monkeypatch.setattr(orch, "_run_decision_extraction", _extraction)
+
+    async def _run(*, resume: bool):
+        return await run_pipeline(
+            sample_repo_copy,
+            mode=OrchestratorMode.STANDARD,
+            resume_controller=ResumeController(sf, repo_id, resume=resume),
+            defer_decisions=True,
+        )
+
+    assert (await _run(resume=False)).decisions_deferred
+    interrupted = await _run(resume=True)
+    assert interrupted.decisions_deferred
+    assert calls == []
+
+    model = object()
+    await extract_deferred_decisions(
+        interrupted,
+        sample_repo_copy,
+        llm_client=model,
+        resume_controller=ResumeController(sf, repo_id, resume=False),
+    )
+    assert calls == [model]
+    assert not (await _run(resume=True)).decisions_deferred
