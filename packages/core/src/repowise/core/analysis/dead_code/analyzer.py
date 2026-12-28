@@ -45,6 +45,7 @@ from .constants import (
     never_flag_path,
 )
 from .csharp_reachability import (
+    Discovered,
     build_csharp_named_files,
     build_csharp_named_types,
     scanned_implementations,
@@ -111,6 +112,7 @@ from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
+    Doubt,
 )
 from .source_prepasses import (  # noqa: F401  (moved scans re-exported)
     _BUNDLER_CONFIG_STEMS,
@@ -120,6 +122,7 @@ from .source_prepasses import (  # noqa: F401  (moved scans re-exported)
     _find_jsx_namespace_files,
     _find_ts_export_aliases,
     _posix_normpath,
+    relative_js_imports,
 )
 from .swift_reachability import (
     build_swift_named_files,
@@ -155,15 +158,6 @@ if TYPE_CHECKING:
 #: than each carrying a copy. See :mod:`name_occurrences`, which owns it.
 _IDENTIFIER_RE = IDENTIFIER_RE
 
-#: The confidence ceiling for a finding an unread file could explain is
-#: ``RISK_CAP_CONFIDENCE``, imported above rather than redefined: it already
-#: means "review candidate, never deletion-ready", it already sits exactly at
-#: the default ``min_confidence`` so the finding still surfaces, and the CLI,
-#: REST router and MCP tools already read it as the single source of truth. A
-#: lower private constant would make these findings vanish from the report,
-#: which is the wrong answer for a change whose whole premise is that silent
-#: omission is the bug.
-
 #: Read budgets for the unindexed scan. These files are skipped *because* they
 #: are large — one corpus repo ships a 104 MB generated parser — so the scan is
 #: bounded per file and in total. Tree-sitter costs ~95 MB of RSS per MB of
@@ -175,12 +169,6 @@ _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 #: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
 #: ``'../lib/util'``): at least two segments, so a bare package name never matches.
 _UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
-
-#: The ceiling for a file an unread file imports by path, such as
-#: a generated registry index. Stronger evidence of use than a shared name
-#: (``RISK_CAP_CONFIDENCE``), so it drops below the default floor: listed with
-#: ``min_confidence`` 0, counted as hidden otherwise.
-IMPORTED_BY_UNREAD_FILE_CONFIDENCE = 0.3
 
 
 logger = structlog.get_logger(__name__)
@@ -216,7 +204,7 @@ class DeadCodeAnalyzer:
         self._swift_named_files: frozenset[str] | None = None
         self._apex_liveness: ApexLiveness | None = None
         # C# classes a plugin host or container finds by type, built on first use.
-        self._csharp_discovered: frozenset[tuple[str, str]] | None = None
+        self._csharp_discovered: Discovered | None = None
         self._parsed_files = parsed_files or {}
         self.git_meta_map = git_meta_map or {}
         # Source files ingestion could not read (currently: dropped on size).
@@ -231,6 +219,7 @@ class DeadCodeAnalyzer:
         self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
         self._unindexed_specifiers: set[str] = set()
+        self._unindexed_imports: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
         # the raw text of *every* indexed file rather than of a suffix-filtered
         # subset. Empty when a caller has no source access, which is what makes
@@ -305,8 +294,8 @@ class DeadCodeAnalyzer:
             self._meta_annotations = MetaAnnotations(self._source_map, _is_framework_registered)
         return self._meta_annotations.visible_in(path)
 
-    def _csharp_discovered_classes(self) -> frozenset[tuple[str, str]]:
-        """``(file, class)`` the runtime instantiates by type; see :func:`scanned_implementations`."""
+    def _csharp_discovered_classes(self) -> Discovered:
+        """The C# types the runtime finds, and by which attributes; see :func:`scanned_implementations`."""
         if self._csharp_discovered is None:
             self._csharp_discovered = scanned_implementations(
                 self.graph, self._source_map, self._parsed_files
@@ -323,7 +312,7 @@ class DeadCodeAnalyzer:
                 self._source_map,
                 dotnet_index=self._dotnet_index,
                 repo_root=self._repo_root,
-                discovered=self._csharp_discovered_classes(),
+                discovered=self._csharp_discovered_classes().types,
             )
         if self._swift_named_files is None:
             self._swift_named_files = build_swift_named_files(self.graph, self._source_map)
@@ -495,7 +484,14 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
+        return apply_deletion_gate(
+            findings,
+            self.graph,
+            self._repo_root,
+            self._open,
+            self._source_map,
+            looked_for=self._csharp_discovered_classes().attributes,
+        )
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -522,7 +518,7 @@ class DeadCodeAnalyzer:
             _names_by_file(exports),
             dotnet_index=self._dotnet_index,
             repo_root=self._repo_root,
-            discovered=self._csharp_discovered_classes(),
+            discovered=self._csharp_discovered_classes().types,
         )
         dropped = {id(f) for f in exports if (f.file_path, f.symbol_name) in named}
         demote_used_in_own_file([f for f in exports if id(f) not in dropped], self._source_map)
@@ -624,6 +620,7 @@ class DeadCodeAnalyzer:
             return self._unindexed_tokens
 
         tokens: dict[str, str] = {}
+        unread = {path for path, _ in self._unindexed_source_files}
         for rel_path, blob, is_template in self._unread_texts():
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
@@ -635,6 +632,9 @@ class DeadCodeAnalyzer:
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
                 for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
+            self._unindexed_imports.update(
+                relative_js_imports(rel_path, blob, lambda p: p in unread or p in self.graph)
             )
             # Swift's same-module type references can explain a whole-file
             # finding, but generated/vendor sources cannot vouch for liveness.
@@ -671,17 +671,24 @@ class DeadCodeAnalyzer:
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]
     ) -> list[DeadCodeFindingData]:
-        """Downgrade findings an unread file could explain.
+        """Drop the files an unread script imports; downgrade findings an unread file could explain.
 
-        Mutates in place and returns the same list. Never raises a finding's
-        confidence and never deletes one: a reader still sees the candidate,
-        but it stops claiming to be deletion-ready on evidence we do not have.
+        A relative import that fits one file uses that file, though not each of
+        its exports. Anything weaker is a doubt: a reader still sees the
+        candidate, but it stops claiming to be deletion-ready on evidence we do
+        not have. Never raises a finding's confidence.
         """
         if not self._unindexed_source_files:
             return findings
         tokens = self._unindexed_identifier_tokens()
         if not tokens:
             return findings
+        findings = [
+            f
+            for f in findings
+            if f.kind is not DeadCodeKind.UNREACHABLE_FILE
+            or f.file_path not in self._unindexed_imports
+        ]
 
         # Sorted so the same skipped set always yields the same evidence text.
         skipped = sorted(path for path, _ in self._unindexed_source_files)
@@ -708,11 +715,10 @@ class DeadCodeAnalyzer:
                 else None
             )
             if importer_path:
-                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
-                finding.safe_to_delete = False
-                finding.evidence.append(
+                finding.doubt(
+                    Doubt.IMPORTED_BY_UNREAD_FILE,
                     f"A file that was not indexed ({skipped_names}) imports "
-                    f"'{importer_path}', so its uses could not be checked"
+                    f"'{importer_path}', so its uses could not be checked",
                 )
                 continue
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
@@ -722,11 +728,10 @@ class DeadCodeAnalyzer:
                 # The reason is what every surface shows, and "no importers" is
                 # the inference this file takes away.
                 finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
-            finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-            finding.safe_to_delete = False
-            finding.evidence.append(
+            finding.doubt(
+                Doubt.NAMED_IN_UNREAD_FILE,
                 f"'{name}' appears in a file that was not indexed "
-                f"({tokens[name]}), so its references could not be checked"
+                f"({tokens[name]}), so its references could not be checked",
             )
         return findings
 
@@ -737,9 +742,7 @@ class DeadCodeAnalyzer:
         for finding in findings:
             reason = self.graph.nodes.get(finding.file_path, {}).get(UNREAD_USES_ATTR)
             if reason and finding.kind is not DeadCodeKind.UNUSED_INTERNAL:
-                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
-                finding.safe_to_delete = False
-                finding.evidence.append(reason)
+                finding.doubt(Doubt.UNREAD_USES, reason)
         return findings
 
     def _unindexed_path_import(self, path: str) -> str | None:
@@ -795,6 +798,14 @@ class DeadCodeAnalyzer:
             if edge_types is not None and edge.get("edge_type") not in edge_types:
                 continue
             yield edge.get("imported_names", [])
+
+    def _in_dynamic_package(self, path: str) -> bool:
+        """Whether a file in *path*'s folder loads code at runtime.
+
+        Every finding it caps names it as the reason, so the cap and the
+        evidence line both ask here.
+        """
+        return str(Path(path).parent) in self._dynamic_import_dirs
 
     def _git_fields(self, file_path: str) -> dict[str, Any]:
         """The git-activity fields a symbol finding carries for *file_path*."""

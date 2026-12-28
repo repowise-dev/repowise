@@ -95,7 +95,7 @@ def scan_file(
 
     A Rust test span is recorded for an item whose attributes mark it, and not
     again for any item nested inside it: its span already covers them, which
-    is what lets ``perf.gated._in_rust_test_range`` silence an undecorated
+    is what lets ``rust_test_code.in_test_lines`` silence an undecorated
     helper inside a ``#[cfg(test)] mod``. Rust-only; every other language gets
     ``()``.
     """

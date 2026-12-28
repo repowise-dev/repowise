@@ -128,7 +128,7 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ## Guessed calls
 
-Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so.
 
 | Mark | Where |
 |------|-------|
@@ -229,7 +229,7 @@ Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `
 | `full_doc` | `content_md`, plus `digest_md` (questions answered, concept index, public API, git signals). Dropped first over budget |
 | `ownership` | Primary owner, bus factor, contributor count. On a directory, `owners_by_files` (top 3) and `basis` |
 | `last_change`, `community` | Newest change: `date` (the day it landed), `days_ago`, `author`. On a symbol, the newest commit that edited its lines, with `ref` when a stored change landed it and `authored` when the commit is older. `scope: "file"` when git cannot walk the lines |
-| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. See [guessed calls](#guessed-calls) |
+| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. A caller's `call_line` is its first call; `call_lines_total` counts the lines where it calls on several, and `include=["references"]` lists them. See [guessed calls](#guessed-calls) |
 | `references` | Symbol edit set. See [references](#references) |
 | `metrics` | PageRank, betweenness, percentiles |
 | `decisions` | The three decision lanes |

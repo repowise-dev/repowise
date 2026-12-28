@@ -12,8 +12,8 @@ from repowise.cli.commands.security_cmd import security_command
 from repowise.core.components import read_catalog
 from repowise.core.policy import component_matchers, evaluate, parse_policy
 from repowise.core.policy.interim_evidence import _known_components
+from tests.unit._cli_runner import split_runner
 from tests.unit.analysis.test_security_gate_extras import KEY, _git, _write, init_repo
-from tests.unit.cli.test_format_json_rollout import _split_runner
 
 CATALOG = """\
 apiVersion: backstage.io/v1alpha1
@@ -56,7 +56,7 @@ def _policy(repo, text: str) -> None:
 
 
 def _check(repo, *args: str):
-    return _split_runner().invoke(check_command, ["main...HEAD", "--path", str(repo), *args])
+    return split_runner().invoke(check_command, ["main...HEAD", "--path", str(repo), *args])
 
 
 def _agent_change(repo) -> None:
@@ -79,9 +79,9 @@ def test_no_policy_file_has_nothing_to_evaluate(repo):
 def test_existing_gates_are_unchanged_with_or_without_a_policy(repo):
     _commit(repo, "cfg.py", f"AWS = '{KEY}'\n")
     args = ["check", "main...HEAD", "--path", str(repo), "--format", "json"]
-    before = _split_runner().invoke(security_command, args)
+    before = split_runner().invoke(security_command, args)
     _policy(repo, "rules: [{name: sec, gate: security, action: warn}]")
-    after = _split_runner().invoke(security_command, args)
+    after = split_runner().invoke(security_command, args)
     assert before.exit_code == after.exit_code == 1
     assert before.stdout == after.stdout
 

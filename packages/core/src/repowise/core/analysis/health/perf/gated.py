@@ -28,6 +28,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import NON_SERVING_ORIGINS, code_origin, is_build_file
+from repowise.core.rust_test_code import in_test_lines
 from repowise.core.support_paths import is_example_path
 
 from .callgraph import CallGraphIndex
@@ -54,21 +55,6 @@ def _may_serve_requests(path: str, origins: Mapping[str, str] | None) -> bool:
     return origin not in NON_SERVING_ORIGINS and not is_example_path(path)
 
 
-def _in_rust_test_range(line: int, ranges: tuple[tuple[int, int], ...]) -> bool:
-    """True when *line* falls inside one of *ranges* (Rust test-only spans).
-
-    *ranges* is ``FileComplexity.rust_test_line_ranges``, computed once per
-    file by the walker from the tree it already parsed (see
-    ``complexity.file_scan.scan_file``) — empty for every language
-    but Rust, so this is a no-op everywhere else. Checked here, at the single
-    choke point both centrality-gated markers share, so a function inside a
-    ``#[cfg(test)] mod`` / ``#[test]`` fn — invisible to the file-level
-    ``is_test`` heuristic — never emits ``hot_path_sync_io`` or
-    ``nested_loop_quadratic``, without weakening the gate for production code.
-    """
-    return any(start <= line <= end for start, end in ranges)
-
-
 def collect_centrality_gated(
     walked: Iterable[tuple[Any, FileComplexity]],
     ranker: PerfRanker,
@@ -81,7 +67,7 @@ def collect_centrality_gated(
     loop or a blocking sync sink ships only in a function with at least as many
     callers as 80% of the repo's called functions. Pure when no graph is available (nothing is hot, so no hits),
     which is the precision-first default. A fact whose function
-    sits inside Rust inline test code (``_in_rust_test_range``) is skipped
+    sits inside Rust inline test code (``in_test_lines``) is skipped
     before the hotness check even runs — test code doing blocking I/O is
     normal, not a finding, regardless of how central or churny its file is.
     A build file is never a hot path either: the build tool runs it, no
@@ -102,7 +88,7 @@ def collect_centrality_gated(
         for fact in fcx.perf_fn_facts:
             if fact.nested_loop_line == 0 and fact.blocking_sink_kind is None:
                 continue
-            if test_ranges and _in_rust_test_range(fact.func_start, test_ranges):
+            if in_test_lines(fact.func_start, test_ranges):
                 continue
             if not ranker.is_hot(path, fact.func_start):
                 continue

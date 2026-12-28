@@ -68,6 +68,10 @@ Claude Code loads a schema only when the model asks for that tool, so it gets th
 | `+name` / `-name` alone | each client's default adjusted |
 | plain names | exactly those tools |
 
+`config set` and `agents add --tools` refuse a name that is no profile or tool, and
+`repowise doctor` reports one already saved. The server leaves such a name out; when
+every name in a list is unknown, each client gets its default.
+
 One setting, `mcp.tools`, sets it for every client:
 
 ```bash

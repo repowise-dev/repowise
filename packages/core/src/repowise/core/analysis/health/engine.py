@@ -85,57 +85,15 @@ from .scope import scores_language
 from .scoring import compute_kpis
 from .source_reader import SourceReader, disk_source_reader
 from .sql_complexity import configured_sql_dialect, walks_statements
+
+# The version moved to its own module and is still importable from here.
+from .version import HEALTH_ANALYZER_VERSION  # noqa: F401 (re-export)
 from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from ..function_test_map import FunctionTests
 
 log = structlog.get_logger(__name__)
-
-# Bump when a change to this analyzer makes already-persisted health rows wrong
-# — a new or removed biomarker, a changed attribution rule, a different finding
-# shape. ``repowise update`` compares it against the value stored in state.json
-# and re-scores on mismatch (see ``update_cmd.persistence.full_rescore_due``),
-# instead of waiting out the 7-day decay timer. Cached walks and token streams
-# do not read it: they key on their own code (``walk_cache.WALK_INPUTS``).
-#
-# Reach: a single-repo ``repowise update`` checks it before the "already up to
-# date" return, so a checkout with no new commits re-scores on its next update
-# too, from the graph it re-parses, with no model call. Workspace members and
-# the hosted indexer do not run this path at all.
-#
-# Deliberately *not* folded into ``config_fingerprint``: that fingerprint means
-# "this repo's config content changed", and a workspace update answers drift in
-# it by full-re-indexing every member repo. An analyzer change invalidates the
-# scores, not the parse or the git index, so it routes to the re-score alone.
-#
-# Not a licence to move a calibrated scoring weight — those are frozen
-# independently of this stamp.
-#
-# v48 (0.64): a file's health_impact is summed with ``math.fsum`` (#7116), a
-# COBOL handler's body nests one level like a WHEN arm (#4607), an F# function's
-# span and NLOC leave out trailing comments and xml docs (#6721), and a JSX
-# attribute on its own line is no assignment (#6554). A Python comprehension
-# that reads per item is an ``io_in_loop`` (#7024); a measured hotspot with no
-# next step is stored ``investigate`` (#6954, #6968); a production statement
-# row's N+1 step confirms its database loop (#6912). Same-symbol
-# ``canonical_order`` ties break by line (#7064). Code origin reads Go
-# build-ignore tools as tooling (#7178), BMS copybooks as generated (#4493) and
-# copied libraries as vendored (#7180). Perf ids name the same causes, so
-# ``PERFORMANCE_MODEL_VERSION`` stays.
-#
-# v49 (0.65): code origin reads a copied library from its folder's README and
-# from notices checked against the repository's own, WSDL-generated Apex and
-# unminified bundles as generated, a build included for its Gradle plugins as
-# tooling, and shared JVM and Robot Framework test helpers as test.
-#
-# v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
-# at any depth, and a component's ``demo`` folder, as examples, and a Rust
-# ``*_tests.rs`` file as test.
-#
-# Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
-# on this file.
-HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

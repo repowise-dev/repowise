@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from .models import CallSite, Symbol
+from .models import CallSite
 from .resolved_call import ResolvedCall
-from .symbol_identity import outer_scope
 
 # The graph's prefix for an import target outside the repository. Also marks a
 # base class the repository does not declare, in an MRO walk.
@@ -18,12 +17,12 @@ _EXTERNAL_PREFIX = "external:"
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Java's and Apex's ``super.m()``.
+    """Apex's ``super.m()``.
 
     Pascal's ``inherited m`` arrives with ``super`` as its receiver
     (languages/pascal_names.py).
     """
-    return language in ("java", "apex", "pascal") and call.receiver_name == "super"
+    return language in ("apex", "pascal") and call.receiver_name == "super"
 
 
 def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
@@ -40,12 +39,6 @@ def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
         merged.append(head)
         pending = [rest for seq in pending if (rest := seq[1:] if seq[0] == head else seq)]
     return merged
-
-
-def _is_class(symbol: Symbol | None) -> bool:
-    """A class, or a C++ ``struct``, which differs from one only in default access."""
-    kind = getattr(symbol, "kind", None)
-    return kind == "class" or (kind == "struct" and symbol.language == "cpp")
 
 
 def _extract_class_id(symbol_id: str) -> str | None:
@@ -70,35 +63,14 @@ class InheritanceMixin:
         repository ends the walk unresolved: it may declare ``m`` itself.
         """
         class_id = _extract_class_id(caller_id)
-        skip = 1
-        if call.scope_name:
-            class_id, skip = self._qualified_super(caller_id, call.scope_name)
         mro = self._mro(class_id) if class_id is not None else None
-        for ancestor in (mro or ())[skip:]:
+        for ancestor in (mro or ())[1:]:
             if ancestor.startswith(_EXTERNAL_PREFIX):
                 return None
             sym_id = self._declares(ancestor, call.target_name)
             if sym_id is not None:
                 return ResolvedCall(caller_id, sym_id, 0.90, call.line, "self_inherited")
         return None
-
-    def _qualified_super(self, caller_id: str, qualifier: str) -> tuple[str | None, int]:
-        """Where ``S.super.m()`` starts its walk, and how many classes it skips.
-
-        ``S`` names an enclosing class, whose superclass is meant, or a direct
-        superinterface of the caller's class, whose own ``m`` is.
-        """
-        def named(type_id: str) -> bool:
-            return getattr(self._symbols_by_id.get(type_id), "name", None) == qualifier
-
-        class_id = self._caller_class_id(caller_id)
-        node = class_id
-        while "::" in node:
-            if named(node):
-                return node, 1
-            node = outer_scope(node)
-        interfaces = [p for p in self._heritage_parents.get(class_id, ()) if named(p)]
-        return (interfaces[0], 0) if len(interfaces) == 1 else (None, 0)
 
     def _mro(self, class_id: str, visiting: frozenset[str] = frozenset()) -> tuple[str, ...] | None:
         """The C3 linearization of *class_id*, or None when it cannot be built.
@@ -206,14 +178,14 @@ class InheritanceMixin:
         """*class_id*'s superclasses, nearest first.
 
         The walk stops where a type has no class parent, more than one, or
-        one already seen. A C++ ``struct`` is a class.
+        one already seen.
         """
         node, seen = class_id, {class_id}
         while True:
             parents = [
                 p
                 for p in self._followed_parents(node)
-                if _is_class(self._symbols_by_id.get(p))
+                if getattr(self._symbols_by_id.get(p), "kind", None) == "class"
             ]
             if len(parents) != 1 or parents[0] in seen:
                 return
@@ -241,8 +213,6 @@ class InheritanceMixin:
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""
         parents = self._heritage_parents.get(type_id, set())
-        if getattr(self._symbols_by_id.get(type_id), "language", None) == "cpp":
-            return self._cpp_followed_parents(type_id, parents)
         return sorted(parents)
 
     def _ancestors_of(self, class_id: str) -> tuple[str, ...]:

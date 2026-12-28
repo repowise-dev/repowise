@@ -2931,6 +2931,7 @@
       "structureFailed": "有 {count} 个变更的结构无法读取，相关信息未知。",
       "proseWriting": "仓库配置的模型正在撰写这些变更的摘要。",
       "proseFailed": "这次未能生成模型摘要，以下是根据索引构建的简报。",
+      "olderBriefing": "撰写于 {date}，早于最新变更。测量结果和可能的破坏性变更为最新。",
       "readMore": "阅读完整简报",
       "writtenByModel": "由仓库配置的模型根据测量到的变更撰写。每个引用都会打开对应的变更。",
       "onMap": "在知识图谱中查看 {name}",

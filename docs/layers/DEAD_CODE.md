@@ -92,7 +92,11 @@ evidence line.
   a JS framework loads from (Next.js, Nuxt, Astro and others).
 - **It is docs or example code**, which a docs build can include by path.
 - **Its own file uses it**, so only the `export` is unneeded.
-- **The graph is weak there:** import support for the language is not full, or
+- **It carries a mark we do not know to be harmless.** Something may look for an
+  attribute, annotation or decorator on it or on one of its members, such as a
+  route, a plugin or a serializer.
+- **The graph is weak there:** import support for the language is not full, the
+  language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.
 
 A file that a page, template or config names by path is not reported at all.

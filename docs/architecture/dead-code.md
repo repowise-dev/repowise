@@ -77,9 +77,14 @@ rows are checked in the order shown and the first match wins:
 | No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
+What speaks against a finding of any kind is a `Doubt`, raised with
+`finding.doubt(Doubt.X, "evidence line")` (`models.py`). `DOUBT_CONFIDENCE` in
+`risk_factors.py` holds the ceiling of each one: the lowest doubt sets the
+confidence, whatever the order, and any doubt clears `safe_to_delete`.
+
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
 factor, a namespace-import language (C#). Caps to `0.50`
-(`UNPROVEN_FILE_CONFIDENCE`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
+(`Doubt.WEAK_LANGUAGE`, `Doubt.NAMED_IN_PRODUCTION`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
 tag whose `import_support` is not `full`, plus PHP, Ruby and Swift), or a file
 whose stem or public top-level module name another production file of the same
 language family writes (`_production_mentions`: one identifier scan, writers
@@ -125,13 +130,13 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 (Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
 `graphene`), same-file TS/JS type uses, and Python and Swift local references.
 
-Base confidence (`_unused_export_confidence`):
+Confidence before the caps (`_doubt_unused_export`):
 
 - `0.30` if deprecated (name suffix `_DEPRECATED` / `_LEGACY` / `_COMPAT`, or a
   deprecation annotation in any supported form).
 - `1.00` when an importer of the file names specific symbols, so absence is
   evidence.
-- `0.60` (`UNPROVEN_EXPORT_CONFIDENCE`) otherwise: no importer names symbols (a
+- `0.60` (`Doubt.UNPROVEN_ABSENCE`) otherwise: no importer names symbols (a
   C `#include`, a C# `using`, no importer), C, C++ and Objective-C symbols, C#
   extension-method classes.
 
@@ -186,7 +191,10 @@ only at `>= 0.7` with no risk factor.
   ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
   `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
   classes are live. A type finder that creates only classes with a
-  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
+  parameterless constructor still counts every class reaching its type. A type
+  carrying an attribute that a loop over types reads
+  (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
+  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -411,10 +419,11 @@ The code decides. Read the named modules when a list here disagrees.
 - **Xcode bridging headers.** An Objective-C header that a `project.pbxproj`
   names in `SWIFT_OBJC_BRIDGING_HEADER` is never reported. A path with a build
   variable other than `SRCROOT` or `PROJECT_DIR` is not read.
-- **Unindexed importers.** An unreachable file that a file Repowise could not
-  index imports by path (a generated registry index, for example) is capped at
-  `0.30` with an evidence line naming the import. Its unused exports keep their
-  own confidence.
+- **Unindexed importers.** An unreachable file that a JavaScript or TypeScript
+  file Repowise could not index (generated, or too large) imports by a relative
+  path is used, when the path fits exactly one file. Any other quoted path to it
+  in an unindexed file (an alias, for example) caps it at `0.30` with an evidence
+  line naming the import. Its unused exports keep their own confidence.
 - **Templates no grammar reads** (`.ftl`, `.jsp`, Facelets `.xhtml`, `.erb`, `.haml`, `.twig`,
   `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
@@ -484,8 +493,14 @@ The code decides. Read the named modules when a list here disagrees.
   where its `kit.files` puts them, Astro `src/pages/`, Expo Router `app/`,
   `vite-plugin-pages` and `unplugin-vue-router` `src/pages/`. Nuxt's
   auto-imported directories block deletion but are not exempt.
+- **Unknown marks** (the `safe_to_delete` blocker). The declaration, a member of
+  it or another fragment of its partial .NET class carries an attribute,
+  annotation or decorator that is not in `_INERT_MARKS` (`decorator_rules.py`,
+  one short list per language). Marks come from the symbol nodes, and from the
+  source where the parser does not keep them all (`written_marks`). A file whose
+  marks cannot be read blocks too.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
-  to the graph, its import support is not full, none of its call edges has a
+  to the graph or in `_WEAK_RESOLVER_LANGUAGES`, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
 - **Open calls** (the `safe_to_delete` blocker). A call the graph could not
   settle writes the symbol's name, or was refused between it and others. The

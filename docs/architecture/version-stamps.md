@@ -67,7 +67,7 @@ row has its own gate and moves alone; the test lists those by name.
 
 | Constant | File | What a bump triggers | When to bump |
 |---|---|---|---|
-| `HEALTH_ANALYZER_VERSION` | `core/analysis/health/engine.py` | `health_analyzer_changed()` reads true, so the next `update` re-scores health for every file, not only changed ones. Also part of the event snapshot stamp | Any change to what the health re-score writes: a detector, a score, a finding's detail, a biomarker |
+| `HEALTH_ANALYZER_VERSION` | `core/analysis/health/version.py` | `health_analyzer_changed()` reads true, so the next `update` re-scores health for every file, not only changed ones. Also part of the event snapshot stamp | Any change to what the health re-score writes: a detector, a score, a finding's detail, a biomarker |
 | `PERFORMANCE_MODEL_VERSION` | `core/analysis/health/perf/causal.py` | The prefix of every stored performance finding id; an id from another version reads as stale until the re-score rewrites the findings. Coupled with the analyzer | Identity, grouping, actionability or ranking of performance findings changes meaning |
 | `REFACTORING_MODEL_VERSION` | `core/analysis/health/refactoring/identity.py` | The prefix of every stored refactoring plan id; rewritten by the re-score. Coupled with the analyzer | The refactoring identity kernel changes |
 | `FINDING_ID_VERSION` | `core/analysis/health/finding_identity.py` | Hashed into the `public_id` stored on every health finding, so every id changes; stored rows are rewritten by the re-score. Coupled with the analyzer | The finding identity kernel changes |

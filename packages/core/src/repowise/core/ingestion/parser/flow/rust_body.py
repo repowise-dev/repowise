@@ -37,6 +37,7 @@ from tree_sitter import Parser
 from ...type_engine.facts import Expr, TRef
 from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
+from .chains import ChainReader
 from .rust_syntax import SKIPPED, SyntaxReader, named
 
 Pattern = tuple[Any, ...] | None
@@ -87,9 +88,17 @@ def _previous_statement(statement: Any) -> Any:
     return previous
 
 
-class BodyReader(SyntaxReader):
+class BodyReader(ChainReader, SyntaxReader):
     """Reads the expressions of one member. *declare* takes the block nodes that hold
     items and gives the name of their scope, which is open while the block is read."""
+
+    CALL = "call_expression"
+    LINKS = frozenset(
+        {
+            *("call_expression", "generic_function", "field_expression", "index_expression"),
+            *("try_expression", "await_expression"),
+        }
+    )
 
     def __init__(self, source: bytes, declare: Callable[[BodyReader, list[Any]], Any]) -> None:
         super().__init__(source)
@@ -191,6 +200,9 @@ class BodyReader(SyntaxReader):
         return self.path(value)
 
     def _call_expression(self, node: Any) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         function = node.child_by_field_name("function")
         path = self._local_path(node, function)
         callee = ("path", path, self._site(function)) if path else self._callee(function)

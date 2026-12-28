@@ -11,6 +11,7 @@ from typing import Any
 
 from ...type_engine.facts import REST, UNREAD, Bound, Expr, Member, Param, TRef, plain
 from ...type_engine.limits import MAX_NESTING
+from .chains import ChainReader
 
 _KEYWORD_TYPES = {
     "bool": "Boolean",
@@ -247,8 +248,16 @@ _INTEGERS = (
 )
 
 
-class BodyReader(SyntaxReader):
+class BodyReader(ChainReader, SyntaxReader):
     """Reads the expressions and statements of one member."""
+
+    CALL = "invocation_expression"
+    LINKS = frozenset(
+        {
+            *("invocation_expression", "member_access_expression", "element_access_expression"),
+            *("conditional_access_expression", "postfix_unary_expression"),
+        }
+    )
 
     def __init__(self, source: bytes) -> None:
         super().__init__(source)
@@ -369,6 +378,9 @@ class BodyReader(SyntaxReader):
         return self.read(node)
 
     def _invocation_expression(self, node: Any) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         function = node.child_by_field_name("function")
         if function.type == "identifier" and self.text(function) == "nameof":
             return ("lit", _STRING)

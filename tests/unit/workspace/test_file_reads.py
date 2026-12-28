@@ -646,7 +646,7 @@ def _calls(tree: ast.AST) -> set[str]:
 def test_no_other_dialect_reads_the_disk() -> None:
     """A dialect that starts to must join ``_DISK_READERS`` with an edit test of
     its own: the store hears only what goes through the context."""
-    modules = [p for p in _HTTP.glob("*.py") if p.stem not in ("__init__", "file_reads")]
+    modules = [p for p in _HTTP.glob("*.py") if p.stem not in ("__init__", "extractor", "file_reads")]
     readers = {p.stem for p in modules if _calls(_tree(p)) & _DISK_CALLS}
     assert readers == _DISK_READERS
     for path in modules:
@@ -693,10 +693,11 @@ def test_the_store_is_dropped_when_code_behind_a_route_changes() -> None:
     imported |= {p.relative_to(_CORE).as_posix() for p in read}
     #: The walk, its settings and a file listing: they decide which files are
     #: read, never what one says. An import is compared as the file it leads to, and a
-    #: component as the script taken out of it.
+    #: component as the script taken out of it. A package's name table says nothing.
     elsewhere = {
         "fs_walk.py", "ingestion/traverser.py", "workspace/config.py",
         "analysis/import_drift.py", "ingestion/models.py", "ingestion/sfc_source.py",
+        "lazy_exports.py",
     }  # fmt: skip
     missing = {
         m

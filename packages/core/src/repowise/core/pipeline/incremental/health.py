@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from repowise.core.analysis.health.history_refresh import REFRESHABLE_MARKERS
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import logger
@@ -184,7 +183,7 @@ def _differs(new: float | None, old: float | None, places: int) -> bool:
 
 
 def _history_findings_moved(
-    refreshed: Any, stored_findings: list[Any], markers: frozenset[str] = REFRESHABLE_MARKERS
+    refreshed: Any, stored_findings: list[Any], markers: frozenset[str] | None = None
 ) -> bool:
     """Whether the git-derived findings themselves changed.
 
@@ -192,8 +191,15 @@ def _history_findings_moved(
     severely — so a file keeps its finding ids and their ages across an update
     that re-derived the same history. A function hotspot also tells the bar it
     was judged by. Performance findings are left out: the rewrite skips them, so
-    a difference in one would never settle.
+    a difference in one would never settle. *markers* defaults to the ones that
+    read git metadata alone.
     """
+    if markers is None:
+        # Here, not at the top: every command that asks what is indexed imports this
+        # package, and the marker code would come with it.
+        from repowise.core.analysis.health.history_refresh import REFRESHABLE_MARKERS
+
+        markers = REFRESHABLE_MARKERS
     if _any_resolved(stored_findings, markers):
         return True
     # By type too: a row from before the column names no dimension.

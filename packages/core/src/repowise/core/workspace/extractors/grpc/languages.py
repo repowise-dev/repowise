@@ -147,6 +147,15 @@ LANGUAGES: tuple[_Language, ...] = (
             _Rule("provider", re.compile(r"@GrpcMethod\s*\(\s*'(\w+)'\s*,\s*'(\w+)'\s*\)"),
                   "ts:@GrpcMethod('{service}', '{method}')", "ts_decorator", _ROUTE_REGISTRATION,
                   method_group=2),
+            _Rule("consumer",
+                  re.compile(r"(?<![\w$.])createClient\s*\(\s*(?:[\w$]+\.)*?"
+                             r"(?!(?i:mock|test|fake))([A-Z]\w*)\s*,"),
+                  "js:createClient({service})", "js_connect_client", _CLIENT_CALL,
+                  gate=re.compile(
+                      r"""\{[^{}]{0,1000}?\bcreateClient\b(?!\s*(?:as\b|:))[^{}]{0,1000}\}\s*"""
+                      r"""(?:from\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)"""
+                      r"""['"]@connectrpc/connect['"]"""
+                  )),
             # server.addService(pkg.PaymentService.service, {charge}): grpc-js or the
             # legacy `grpc` package, the proto often loaded at runtime. A proto service
             # name is PascalCase, so `this.service` names nothing.

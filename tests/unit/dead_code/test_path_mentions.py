@@ -43,6 +43,13 @@ def _clamp(path: str, source: dict[str, str]) -> DeadCodeFindingData:
     return finding
 
 
+def test_a_file_already_under_the_review_tier_gets_the_line_and_keeps_its_number():
+    finding = _file("src/loader.py", confidence=0.3)
+    clamp_path_mentions([finding], {"docs/usage.md": b"See `src/loader.py`."})
+    assert finding.confidence == 0.3
+    assert "docs/usage.md" in finding.evidence[-1]
+
+
 def _dropped(path: str, source: dict[str, str]) -> bool:
     return clamp_path_mentions([_file(path)], {p: s.encode() for p, s in source.items()}) == []
 
