@@ -110,6 +110,31 @@ def test_the_input_fingerprint_moves_only_with_what_a_model_reads(
     assert fingerprint("x = 1\n") != before
 
 
+def test_the_input_fingerprint_ignores_the_order_history_was_read_in(tmp_path: Path) -> None:
+    """More tied commits than fit: a resumed run's stored rows still pick the same ones."""
+    meta = {
+        f"f{i}.py": {
+            "significant_commits_json": [
+                {
+                    "sha": f"{i:040x}",
+                    "message": "refactor: we decided to use ints instead of floats",
+                    "author": "t",
+                    "date": "2026-01-01",
+                }
+            ]
+        }
+        for i in range(40)
+    }
+
+    def extractor(order: list[str]) -> DecisionExtractor:
+        return DecisionExtractor(repo_path=tmp_path, git_meta_map={k: meta[k] for k in order})
+
+    kept, _ = extractor(list(meta))._git_archaeology_candidates()
+    assert 0 < len(kept) < len(meta)
+    forward, backward = extractor(list(meta)), extractor(list(reversed(meta)))
+    assert forward.input_fingerprint() == backward.input_fingerprint()
+
+
 def test_the_plan_counts_agent_sessions_when_a_model_reads_them(tmp_path: Path) -> None:
     from repowise.core.decision_lanes import plan_index_decisions
 

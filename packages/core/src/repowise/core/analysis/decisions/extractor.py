@@ -488,7 +488,7 @@ class DecisionExtractor:
         if not self._git_meta_map:
             return [], {}
         commit_map, commit_files = signal_commits(self._git_meta_map)
-        ranked = sorted(commit_map.values(), key=lambda c: c["signal_count"], reverse=True)
+        ranked = sorted(commit_map.values(), key=lambda c: (-c["signal_count"], c["sha"]))
         return ranked[:_MAX_SIGNAL_COMMITS], commit_files
 
     # ------------------------------------------------------------------
@@ -677,7 +677,7 @@ class DecisionExtractor:
         candidates, files_by_sha = pr_candidates(self._git_meta_map)
         ordered = sorted(
             candidates.values(),
-            key=lambda c: c.get("date", ""),
+            key=lambda c: (c.get("date", ""), c.get("sha", "")),
             reverse=True,
         )
         if self._existing_pr_shas:
@@ -826,9 +826,10 @@ class DecisionExtractor:
             return []
         from repowise.core.ingestion.graph._metrics import without_non_code_edges
 
+        # Ties and float noise fall to the path, so a rebuilt graph picks the same files.
         # A README linking to every file, or a co-change partner, is not a dependency vote.
         scores = _centrality_scores(without_non_code_edges(self._graph))
-        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        ranked = sorted(scores.items(), key=lambda kv: (-round(kv[1], 12), kv[0]))
         out: list[str] = []
         for node, _score in ranked:
             if len(out) >= n:
