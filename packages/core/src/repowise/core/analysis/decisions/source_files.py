@@ -88,7 +88,7 @@ def tracked_files(repo_path: Path) -> set[Path] | None:
             continue
         try:
             tracked.add((repo_path / rel).resolve())
-        except OSError:
+        except (OSError, RuntimeError):  # a looped link
             continue
     return tracked or None
 
@@ -129,7 +129,7 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
 def _is_tracked(fpath: Path, tracked: set[Path]) -> bool:
     try:
         return fpath.resolve() in tracked
-    except OSError:
+    except (OSError, RuntimeError):
         return False
 
 

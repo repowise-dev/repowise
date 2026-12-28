@@ -275,8 +275,8 @@ REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
 #: The :meth:`TraversalStats.unindexed_source_files` reason of a template.
 TEMPLATE_REASON = "template"
 
-#: ``os.walk`` enters a Windows junction before Python 3.12 only.
-_WALK_ENTERS_JUNCTIONS = sys.platform == "win32" and sys.version_info < (3, 12)
+#: ``os.walk`` does not enter a symlinked folder, but it does enter a Windows junction.
+_WALK_ENTERS_JUNCTIONS = sys.platform == "win32"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
@@ -895,7 +895,7 @@ class FileTraverser:
                 skipped = self._should_skip_dir(d, child, dir_ignore)
                 if _WALK_ENTERS_JUNCTIONS and not skipped:
                     skipped = link_leaves(dirpath_obj / d, self.repo_root)
-                    if skipped:
+                    if skipped and not (dirpath_obj / d).is_symlink():
                         self._note_outside_folder(dirpath_obj / d)
                 self._dir_skipped[child.as_posix()] = skipped
                 if not skipped:

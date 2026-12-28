@@ -15,7 +15,6 @@ from repowise.core.fsutils import link_leaves
 from repowise.core.generation.concept_tree.vocabulary import _scan_tree
 from repowise.core.generation.context.readme_digest import module_readmes, readme_opening
 from repowise.core.generation.flow_entries import doc_files
-from repowise.core.ingestion import traverser as traverser_mod
 from repowise.core.ingestion.traverser import FileTraverser
 
 _ADR = "# ADR 1: Use a queue\n\n## Status\nAccepted\n\n## Decision\nWe use a queue.\n"
@@ -110,7 +109,9 @@ def _junction(link: Path, target: Path) -> None:
     if sys.platform != "win32":  # pragma: no cover - platform dependent
         pytest.skip("junctions are Windows-only")
     link.parent.mkdir(parents=True, exist_ok=True)
-    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True
+    )
     if made.returncode:  # pragma: no cover - env dependent
         pytest.skip("mklink /J unavailable")
 
@@ -125,12 +126,8 @@ def test_no_reader_enters_a_junction_that_leads_outside(repo: Path, tmp_path: Pa
     assert "another folder" not in str(_scan_tree(repo))
 
 
-def test_a_walk_that_enters_junctions_names_the_files_behind_one(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_walk_names_the_files_behind_a_junction(repo: Path, tmp_path: Path) -> None:
     _junction(repo / "linked", tmp_path / "outside")
-    # What ``os.walk`` does on Windows before Python 3.12.
-    monkeypatch.setattr(traverser_mod, "_WALK_ENTERS_JUNCTIONS", True)
 
     paths, traverser = _walked(repo)
 
@@ -141,6 +138,50 @@ def test_a_walk_that_enters_junctions_names_the_files_behind_one(
         "linked/shared.py",
         "pkg/shared.py",
     ]
+
+
+@pytest.fixture
+def looped(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The repository with links to themselves, on a Python whose ``resolve`` raises for one."""
+    loops = [
+        repo / rel
+        for rel in ("README.md", "pkg/README.md", "pkg/x.py", "docs/x.md", "docs/adr/0001-x.md")
+    ]
+    for loop in loops:
+        _link(loop, loop.name)
+    (repo / "docs" / "guide.md").write_text("# Guide\n\nOurs.\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    resolve = Path.resolve
+
+    def before_3_13(self: Path, strict: bool = False) -> Path:
+        if self in loops:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", before_3_13)
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("read", "expected"),
+    [
+        (lambda root: _walked(root)[0], {"pkg/a.py", "pkg/inside.py", "docs/guide.md"}),
+        (
+            lambda root: {p.name for p in iter_source_files(root)},
+            {"a.py", "inside.py", "guide.md"},
+        ),
+        (find_adr_files, []),
+        (doc_files, ["docs/guide.md"]),
+        (readme_opening, ""),
+        (lambda root: [text for text in module_readmes(root, ["pkg"]) if text], []),
+        (lambda root: "x.md" in str(_scan_tree(root)), False),
+        (lambda root: link_leaves(root / "docs" / "x.md", root), True),
+    ],
+    ids=["walk", "decisions", "adr", "docs", "readme", "module-readme", "glossary", "helper"],
+)
+def test_a_link_to_itself_is_passed_over(looped: Path, read, expected) -> None:
+    assert read(looped) == expected
 
 
 def test_link_leaves_answers_for_links_only(repo: Path, tmp_path: Path) -> None:

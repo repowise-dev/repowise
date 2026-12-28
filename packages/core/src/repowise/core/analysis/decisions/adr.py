@@ -133,7 +133,7 @@ def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
     try:
         line = (dirpath / _ADR_DIR_FILE).read_text(encoding="utf-8-sig").strip().splitlines()
         target = (dirpath / line[0].strip()).resolve().relative_to(repo_path.resolve())
-    except (OSError, UnicodeDecodeError, IndexError, ValueError):
+    except (OSError, RuntimeError, UnicodeDecodeError, IndexError, ValueError):
         return None
     rel = target.as_posix()
     return None if rel == "." else rel

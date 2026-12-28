@@ -535,14 +535,13 @@ def _outside_links(ctx: IncrementalPersist) -> set[str]:
 
 
 def _left_index(ctx: IncrementalPersist) -> set[str]:
-    """Files no longer indexable though on disk: documents the change detector dropped,
-    and links that lead out of the repository.
+    """Files no longer indexable though on disk: documents the change detector dropped.
 
     Only those: any other deleted path that still exists keeps its rows, as the
     disk-and-git liveness rule intends.
     """
     traversed = set(getattr(ctx.graph_builder, "traversed_file_paths", None) or ())
-    return _outside_links(ctx) | {
+    return {
         fd.path
         for fd in ctx.file_diffs or []
         if fd.status == "deleted" and getattr(fd, "unindexable", False)
@@ -569,6 +568,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        outside_links=_outside_links(ctx),
         held=held,
         skip=ctx.skip,
         log=ctx.log,
@@ -693,7 +693,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Tombstone marking",
         mark_tombstones,
-        when=lambda ctx: bool(ctx.file_diffs),
+        # The links also without a new commit: no diff names them.
+        when=lambda ctx: bool(ctx.file_diffs or _outside_links(ctx)),
         range_scoped=True,
     ),
     Step("Git persist", persist_git, when=_has_git_input, range_scoped=True),

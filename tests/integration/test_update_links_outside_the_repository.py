@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from repowise.core.ingestion import graph_fingerprint
+from repowise.core.pipeline.incremental import graph_seed
 from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 
 from .test_update_store_parity import _INIT, _commit, _git, _invoke, _write
@@ -39,7 +42,9 @@ def _live_pages(repo: Path) -> set[str]:
     }
 
 
-def test_an_update_drops_the_rows_of_a_link_outside(tmp_path: Path, monkeypatch) -> None:
+@pytest.fixture
+def indexed(tmp_path: Path, monkeypatch) -> tuple[Path, CliRunner]:
+    """A repository with links outside, and an index from before they were left out."""
     outside = tmp_path / "outside"
     _write(
         outside,
@@ -70,15 +75,34 @@ def test_an_update_drops_the_rows_of_a_link_outside(tmp_path: Path, monkeypatch)
     monkeypatch.setenv(WORKSPACE_CEILING_ENV_VAR, str(tmp_path))
     monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
     runner = CliRunner()
-    # An index from before such links were left out.
     with monkeypatch.context() as earlier:
         for module in _READERS:
             earlier.setattr(f"{module}.link_leaves", lambda *_a: False)
         _invoke(runner, repo, *_INIT)
     assert "pkg/shared.py" in _live_pages(repo)
     assert _rows(repo, "SELECT 1 FROM decision_records"), "the fixture must hold a decision"
+    return repo, runner
 
-    _write(repo, {"pkg/b.py": "from pkg.a import helper\n\n\ndef run():\n    return helper() + 1\n"})
+
+def test_an_update_without_a_new_commit_retires_their_pages(indexed, monkeypatch) -> None:
+    repo, runner = indexed
+    # What an upgrade changes: the stored graph was built by other code.
+    monkeypatch.setattr(graph_fingerprint, "graph_fingerprint", lambda: "newer")
+    monkeypatch.setattr(graph_seed, "_metric_memo_code", lambda: "newer")
+
+    _invoke(runner, repo, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    assert _rows(repo, f"SELECT 1 FROM wiki_symbols WHERE name = '{_MARK}'") == []
+    live = _live_pages(repo)
+    assert "pkg/a.py" in live
+    assert not {path for path in live if path.startswith(("pkg/shared.py", "docs/adr/0001"))}
+
+
+def test_an_update_drops_the_rows_of_a_link_outside(indexed) -> None:
+    repo, runner = indexed
+    _write(
+        repo, {"pkg/b.py": "from pkg.a import helper\n\n\ndef run():\n    return helper() + 1\n"}
+    )
     _commit(repo, "feat: add one")
     _invoke(runner, repo, "update", "--index-only", "--no-workspace", "--no-agents")
 
@@ -100,6 +124,11 @@ def test_an_update_drops_the_rows_of_a_link_outside(tmp_path: Path, monkeypatch)
     searchable = {row[0] for row in _rows(repo, "SELECT page_id FROM page_fts")}
     assert not {page for page, state in status.items() if state == "tombstone"} & searchable
 
+    # Git tracks the links themselves: their history stays, as a fresh index has it.
+    git_paths = "SELECT file_path FROM git_metadata ORDER BY file_path"
+    kept = _rows(repo, git_paths)
+    assert ("pkg/shared.py",) in kept
+
     # A later update finds nothing left to retire: the removal date stays.
     retired = "SELECT id, updated_at FROM wiki_pages WHERE freshness_status = 'tombstone'"
     before = _rows(repo, retired)
@@ -108,3 +137,7 @@ def test_an_update_drops_the_rows_of_a_link_outside(tmp_path: Path, monkeypatch)
     _commit(repo, "fix: drop it again")
     _invoke(runner, repo, "update", "--index-only", "--no-workspace", "--no-agents")
     assert _rows(repo, retired) == before
+
+    shutil.rmtree(repo / ".repowise")
+    _invoke(runner, repo, *_INIT)
+    assert _rows(repo, git_paths) == kept
