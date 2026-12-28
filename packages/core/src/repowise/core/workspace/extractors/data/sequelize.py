@@ -51,8 +51,10 @@ def _table(model: str, options: list[str], strings: FileStrings) -> tuple[str, f
     names, refused = strings.resolve(options, Arg(keys=("tableName",)))
     if refused:
         return None
+    schemas, _ = strings.resolve(options, Arg(keys=("schema",)))
+    schema = f"{schemas[0]}." if schemas else ""
     if names:
-        return names[0], ContractOrigin.EXPLICIT_TABLE
+        return schema + names[0], ContractOrigin.EXPLICIT_TABLE
     modelled, refused = strings.resolve(options, Arg(keys=("modelName",)))
     if refused:
         return None
@@ -62,7 +64,7 @@ def _table(model: str, options: list[str], strings: FileStrings) -> tuple[str, f
             name = pluralize(name)
         if _flag(options, "underscored"):
             name = snake_case(name)
-    return name, ContractOrigin.NAME_CONVENTION
+    return schema + name, ContractOrigin.NAME_CONVENTION
 
 
 class SequelizeDialect:
