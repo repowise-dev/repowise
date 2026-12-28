@@ -394,6 +394,22 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "shop")
         assert any(c.contract_id == "data::shop_orders" for c in contracts)
 
+    def test_django_db_table_with_a_quoted_schema(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models.py",
+            "class Order(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = \'"crm"."orders"\'\n'
+            "\n"
+            "\n"
+            "class Item(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = \'crm"."items\'\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::crm.orders", "data::crm.items"}
+
     def test_jpa_table_annotation(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
