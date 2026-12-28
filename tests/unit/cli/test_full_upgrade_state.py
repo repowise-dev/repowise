@@ -381,9 +381,10 @@ def test_upgrade_completion_records_consumed_inputs(
 def test_full_upgrade_matches_standard_init_blame_and_coupling(tmp_path: Path) -> None:
     """Issue #5217: fast init followed by update --full yields function blame and hidden coupling."""
     import asyncio
+    import json
 
     from click.testing import CliRunner
-    from sqlalchemy import func, select
+    from sqlalchemy import select
 
     from repowise.cli.main import cli
     from repowise.core.persistence import create_engine, create_session_factory, get_session
@@ -406,14 +407,17 @@ def test_full_upgrade_matches_standard_init_blame_and_coupling(tmp_path: Path) -
 
     async def _query_blame_and_coupling(
         repo_dir: Path,
-    ) -> tuple[int, int, dict[str, float]]:
+    ) -> tuple[list[tuple], int, dict[str, tuple]]:
         engine = create_engine(resolve_db_url(repo_dir))
         try:
             sf = create_session_factory(engine)
             async with get_session(sf) as session:
-                blame_count = await session.scalar(
-                    select(func.count()).select_from(GitFunctionBlame)
-                )
+                blame = [
+                    (b.symbol_id, b.mod_count)
+                    for b in await session.scalars(
+                        select(GitFunctionBlame).order_by(GitFunctionBlame.symbol_id)
+                    )
+                ]
                 findings = (
                     await session.scalars(
                         select(HealthFinding).where(
@@ -422,8 +426,17 @@ def test_full_upgrade_matches_standard_init_blame_and_coupling(tmp_path: Path) -
                     )
                 ).all()
                 git_rows = (await session.scalars(select(GitMetadata))).all()
-                percentiles = {r.file_path: r.churn_percentile for r in git_rows}
-                return blame_count or 0, len(findings), percentiles
+                files = {
+                    r.file_path: (
+                        r.churn_percentile,
+                        [
+                            (p["file_path"], p["structural"])
+                            for p in json.loads(r.co_change_partners_json or "[]")
+                        ],
+                    )
+                    for r in git_rows
+                }
+                return blame, len(findings), files
         finally:
             await engine.dispose()
 
@@ -433,13 +446,13 @@ def test_full_upgrade_matches_standard_init_blame_and_coupling(tmp_path: Path) -
     assert init_res.exit_code == 0, init_res.output
 
     blame_before, hc_before, _ = asyncio.run(_query_blame_and_coupling(fast_repo))
-    assert blame_before == 0
+    assert blame_before == []
     assert hc_before == 0
 
     up_res = runner.invoke(cli, ["update", "--full", "-y", str(fast_repo)])
     assert up_res.exit_code == 0, up_res.output
 
-    blame_after, hc_after, pct_after = asyncio.run(_query_blame_and_coupling(fast_repo))
+    blame_after, hc_after, files_after = asyncio.run(_query_blame_and_coupling(fast_repo))
 
     std_repo = _build_history(tmp_path / "std_repo")
     std_res = runner.invoke(
@@ -447,11 +460,12 @@ def test_full_upgrade_matches_standard_init_blame_and_coupling(tmp_path: Path) -
     )
     assert std_res.exit_code == 0, std_res.output
 
-    blame_std, hc_std, pct_std = asyncio.run(_query_blame_and_coupling(std_repo))
+    blame_std, hc_std, files_std = asyncio.run(_query_blame_and_coupling(std_repo))
 
-    assert blame_after > 0
+    assert blame_after
     assert hc_after > 0
     assert blame_after == blame_std
     assert hc_after == hc_std
-    assert pct_after["a.py"] > 0.0
-    assert pct_after == pytest.approx(pct_std)
+    assert files_after["a.py"] == (files_std["a.py"][0], [("b.py", "unexplained")])
+    assert files_after["a.py"][0] > 0.0
+    assert files_after == files_std
