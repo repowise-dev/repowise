@@ -328,6 +328,13 @@ def test_ask_shows_the_tests_the_question_asked_for(monkeypatch, repo):
     assert said in _invoke(monkeypatch, ask_command, ["q?"], repo, payload).stdout
 
 
+def test_ask_names_the_key_it_did_not_use(monkeypatch, repo):
+    said = "Found OPENAI_API_KEY. Not used, because no model was chosen."
+    payload = {**ANSWER_PAYLOAD, "unused_key": said}
+    assert project_ask(payload, "q?")["unused_key"] == said
+    assert said in _invoke(monkeypatch, ask_command, ["q?"], repo, payload).stdout
+
+
 def test_ask_projection_is_a_fraction_of_the_payload():
     trimmed = len(json.dumps(project_ask(ANSWER_PAYLOAD, "q?")))
     full = len(json.dumps(ANSWER_PAYLOAD))
