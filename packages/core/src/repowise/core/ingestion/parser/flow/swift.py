@@ -299,7 +299,17 @@ class SwiftFile:
         line = node.start_point[0] + 1
         if node.type == "init_declaration":
             made: TRef = ("opt", SELF) if child(node, "?") is not None else SELF
-            return Member(INIT, "constructor", params, names, bounds, made, mods, line=line)
+            return Member(
+                INIT,
+                "constructor",
+                params,
+                names,
+                bounds,
+                made,
+                mods,
+                symbol_id=self.ids.at(node, INIT),
+                line=line,
+            )
         returned = VOID
         behind = False
         for part in node.children:

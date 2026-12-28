@@ -76,6 +76,9 @@ class Answer:
     #: Whether a base that nobody read may have the member too, ahead of :attr:`symbols`.
     past_unread: bool = False
 
+    #: A Swift initializer selected at this construction site. The type stays in symbols.
+    initializer_id: str | None = None
+
     def on(self, receiver: Receiver) -> Answer:
         return replace(self, receiver=receiver)
 

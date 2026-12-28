@@ -625,6 +625,10 @@ class Caller(Walker):
         if site is None or not self._recording:
             return
         found = tuple(m for m in members if m.decl.kind != "case")
+        # A bare init is not a call to a member function. Only construct resolves it.
+        if found and all(m.decl.kind == "constructor" and not m.library for m in found):
+            self.answer(site, Answer(unknown="no_symbol", closed=closed))
+            return
         super()._answer_members(site, found, closed)
 
     # -- Construction ------------------------------------------------------
@@ -648,7 +652,10 @@ class Caller(Walker):
             return ("x", info.name, ())
         made = [fit.member for fit in best] or [h.member for h in hits]
         held = self._unsettled(t, info, hits, best, args)
-        self.answer(site, held or self._made_by(t, info, made, bool(best)))
+        answer = held or self._made_by(t, info, made, bool(best))
+        if answer.symbols and (initializer := _initializer_id(best, args)):
+            answer = replace(answer, initializer_id=initializer)
+        self.answer(site, answer)
         if best:
             gives = self._made(t, self.settled(best, None, args))
             return unsure(stripped(gives)) if self._may_fail(fits, args) else gives
@@ -750,6 +757,17 @@ def _part(hits: Sequence[Hit], key: tuple[Any, ...]) -> _Part:
     run = [h for h in hits if h.member.decl.kind in _RUN]
     value = next((h for h in hits if h.member.is_value), None)
     return Overloads(run, key), value
+
+
+def _initializer_id(best: list[Fit], args: list[Given]) -> str | None:
+    """Only a unique local fit with evidence of a call identifies an initializer."""
+    if len(best) != 1 or best[0].member.library:
+        return None
+    # Label-only references like User.init(id:) and wholly unreadable arguments
+    # both lack a value that would distinguish a call from a reference.
+    if args and not any(a.type is not None or a.open or a.functions for a in args):
+        return None
+    return best[0].member.decl.symbol_id
 
 
 def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
