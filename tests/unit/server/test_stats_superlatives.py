@@ -113,7 +113,7 @@ def test_most_imported_file_is_production_code() -> None:
         {"path": "src/latest/api.py", "in_degree": 90, "pagerank": 0.1},
     ]
     production = production_checker([{"file_path": "src/parser.py", "code_origin": "generated"}])
-    assert most_imported_file(candidates, production) == {
+    assert most_imported_file(candidates, production=production) == {
         "path": "src/latest/api.py",
         "pagerank": 0.1,
         "import_count": 90,
@@ -208,7 +208,7 @@ def test_function_records_rank_production_code_only() -> None:
     # The stored origin is NULL here, as on an index written before the column:
     # the path rules have to catch the test file anyway.
     production = production_checker([{"file_path": "tests/test_app.py", "code_origin": None}])
-    out = build_function_records(fns, production)
+    out = build_function_records(fns, production=production)
     assert out["longest_function"] == {"name": "run", "file_path": "src/app.py", "lines": 300}
     assert out["longest_name"]["name"] == "a_rather_descriptive_name"
     assert out["most_common_name"] == {"name": "run", "count": 2}
@@ -221,7 +221,7 @@ def test_function_records_rank_production_code_only() -> None:
         {"function_name": "", "file_path": "src/app.py", "mod_count": 30},
         {"function_name": "run", "file_path": "src/app.py", "mod_count": 12},
     ]
-    assert most_patched_function(blame, production) == {
+    assert most_patched_function(blame, production=production) == {
         "name": "run",
         "file_path": "src/app.py",
         "mod_count": 12,

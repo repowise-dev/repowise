@@ -642,7 +642,7 @@ def build_file_records(
 
 
 def most_imported_file(
-    candidates: Iterable[Row], production: Callable[[str], bool]
+    candidates: Iterable[Row], *, production: Callable[[str], bool]
 ) -> dict[str, Any] | None:
     """The highest fan-in file that is production code.
 
@@ -698,7 +698,7 @@ def symbol_shape(total: int, async_count: int, documented: int) -> dict[str, Any
 
 
 def build_function_records(
-    functions: Iterable[Row], production: Callable[[str], bool]
+    functions: Iterable[Row], *, production: Callable[[str], bool]
 ) -> dict[str, Any]:
     """Longest function, longest name and the most reused name.
 
@@ -741,7 +741,7 @@ def build_function_records(
 
 
 def most_patched_function(
-    blame: Iterable[Row], production: Callable[[str], bool]
+    blame: Iterable[Row], *, production: Callable[[str], bool]
 ) -> dict[str, Any] | None:
     """The production function whose current lines the most commits own.
 

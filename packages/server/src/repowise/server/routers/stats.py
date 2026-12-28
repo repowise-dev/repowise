@@ -83,7 +83,7 @@ async def _most_central(
         )
         .order_by(GraphMetric.in_degree.desc()),
     )
-    hit = sh.most_imported_file(candidates, production)
+    hit = sh.most_imported_file(candidates, production=production)
     if hit is not None:
         return hit
     # Graph metrics not materialized: fall back to the PageRank pick.
@@ -147,7 +147,7 @@ async def _symbol_records(
         )
         .order_by(GitFunctionBlame.mod_count.desc()),
     )
-    out = sh.build_function_records(functions, production)
+    out = sh.build_function_records(functions, production=production)
     optional = {
         "most_complex_symbol": (
             {"name": complex_sym[0], "file_path": complex_sym[1], "complexity": int(complex_sym[2])}
@@ -155,7 +155,7 @@ async def _symbol_records(
             else None
         ),
         "symbol_shape": sh.symbol_shape(int(shape[0] or 0), int(shape[1] or 0), int(shape[2] or 0)),
-        "most_patched_function": sh.most_patched_function(blame, production),
+        "most_patched_function": sh.most_patched_function(blame, production=production),
     }
     out.update({k: v for k, v in optional.items() if v})
     return out
