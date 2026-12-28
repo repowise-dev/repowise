@@ -110,6 +110,8 @@ class CrossRepoEnricher:
 
     def _reset(self) -> None:
         """Empty every signal and index, as if no artifact had been read."""
+        # A new one per load, and `adopt` takes it over: what a cache compares.
+        self.revision = object()
         self._co_changes: list[dict] = []
         self._total_co_changes: int = 0
         self._package_deps: list[dict] = []

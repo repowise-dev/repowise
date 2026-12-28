@@ -324,3 +324,45 @@ async def test_every_surface_reads_the_same_two_numbers(
     # The contract cut takes CONTRACT_PATH's 0.9 to 0.27, off the list.
     expected = (2, 2) if in_workspace else (3, 1)
     assert counts == dict.fromkeys(counts, expected)
+
+
+@pytest.mark.asyncio
+async def test_the_cached_owner_fold_follows_the_workspace_links(session_factory) -> None:
+    """The links move when another repo is indexed, without a new index of this one."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding, GitMetadata
+    from repowise.server.mcp_server._enrichment import CrossRepoEnricher
+    from repowise.server.services.owner_profile import aggregate_owners
+    from tests.unit.persistence.helpers import insert_repo
+
+    async with get_session(session_factory) as session:
+        rid = (await insert_repo(session)).id
+        session.add(
+            GitMetadata(
+                repository_id=rid,
+                file_path=CONTRACT_PATH,
+                primary_owner_name="Ada",
+                primary_owner_email="ada@example.com",
+            )
+        )
+    await _seed(session_factory, rid)
+    async with get_session(session_factory) as session:
+        on_contract = DeadCodeFinding.file_path == CONTRACT_PATH
+        await session.execute(update(DeadCodeFinding).where(on_contract).values(primary_owner="Ada"))
+
+    async def dead_lines(cut: dict | None) -> int:
+        async with get_session(session_factory) as session:
+            accs, _ = await aggregate_owners(session, rid, cut)
+            return sum(a.dead_code_lines for a in accs.values())
+
+    assert await dead_lines(None) == 30
+    assert await dead_lines(CUT) == 0
+    # One object lives as long as the server and takes new links in place.
+    enricher = CrossRepoEnricher.from_data()
+    cut = {"lookup": enricher, "alias": "api"}
+    assert await dead_lines(cut) == 30
+    fresh = CrossRepoEnricher.from_data()
+    fresh.get_contract_links_as_provider = _Consumed().get_contract_links_as_provider
+    enricher.adopt(fresh)
+    assert await dead_lines(cut) == 0

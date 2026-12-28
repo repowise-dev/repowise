@@ -137,7 +137,8 @@ async def component_cards(
 ) -> dict[str, dict[str, Any]]:
     """get_context cards for ``component:<name>`` *targets*: components resolved
     once and each fact table read once for the whole batch, in turn on *session*.
-    *cut* is the dead-code cross-repo cut's inputs. *ownership* adds each card's declared against observed ownership block."""
+    *cut* is the dead-code cross-repo cut's inputs. *ownership* adds each card's
+    declared against observed ownership block."""
     found = await _load(session, repository, repo_root, exclude_spec)
     wanted = {t: found.resolved.get(t[len(COMPONENT_PREFIX) :].strip()) for t in targets}
     to_fold = {

@@ -107,11 +107,22 @@ async def _load_owner_data(session: AsyncSession, repo_id: str, cut: dict | None
     return OwnerData(git_rows, resolve, accs, module_totals)
 
 
+def _cut_variant(cut: dict | None) -> tuple | None:
+    """What tells two cuts apart: workspace links move without a new index here."""
+    if not cut or cut["lookup"] is None:
+        return None
+    return cut["alias"], getattr(cut["lookup"], "revision", cut["lookup"])
+
+
 async def owner_data(session: AsyncSession, repo_id: str, cut: dict | None = None) -> OwnerData:
-    """The owner fold for *repo_id*, built once per index state; *cut* is the
+    """The owner fold for *repo_id*, built once per index state and cut; *cut* is the
     dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
     return await per_index(
-        session, repo_id, "owners.data", lambda: _load_owner_data(session, repo_id, cut)
+        session,
+        repo_id,
+        "owners.data",
+        lambda: _load_owner_data(session, repo_id, cut),
+        variant=_cut_variant(cut),
     )
 
 
@@ -133,7 +144,7 @@ async def owner_summary(
     async def build() -> dict[str, Any]:
         return build_owner_summary(data.git_rows, data.resolve, data.accs)
 
-    return await per_index(session, repo_id, "owners.summary", build)
+    return await per_index(session, repo_id, "owners.summary", build, variant=_cut_variant(cut))
 
 
 async def knowledge_matrix(
@@ -151,7 +162,9 @@ async def knowledge_matrix(
         health = {path: (score, nloc) for path, score, nloc in result}
         return build_knowledge_matrix(data.git_rows, data.resolve, data.accs, health)
 
-    return await per_index(session, repo_id, "owners.knowledge_matrix", build)
+    return await per_index(
+        session, repo_id, "owners.knowledge_matrix", build, variant=_cut_variant(cut)
+    )
 
 
 __all__ = [
