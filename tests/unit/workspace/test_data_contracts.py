@@ -413,6 +413,25 @@ class TestOrmProviders:
         match = [c for c in contracts if c.contract_id == "data::order_item"]
         assert match and match[0].confidence < 0.85
 
+    def test_room_entity_table_name(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/src/main/java/User.kt",
+            '@Entity(tableName = "app_users", indices = [Index("email")])\n'
+            "data class User(@PrimaryKey val id: Int)\n",
+        )
+        _write(
+            tmp_path,
+            "app/src/main/java/Note.kt",
+            "@Entity(\n"
+            '    primaryKeys = ["id"],\n'
+            '    tableName = "user_notes"\n'
+            ")\n"
+            "data class Note(val id: Int)\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::app_users", "data::user_notes"}
+
     def test_efcore_dbset_and_table_attr(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
