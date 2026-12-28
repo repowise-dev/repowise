@@ -45,7 +45,7 @@ from repowise.server.mcp_server._helpers import (
     read_repo_file_text,
 )
 from repowise.server.mcp_server._line_hits import _files_holding
-from repowise.server.mcp_server._query_shape import _unmistakably_code
+from repowise.server.mcp_server._query_shape import _has_code_extension, _unmistakably_code
 from repowise.server.mcp_server._wrapper_callers import (
     MIN_CALL_CONFIDENCE,
     files_importing,
@@ -153,13 +153,13 @@ def is_caller_question(question: str, question_ids: set[str]) -> bool:
     """Whether the question asks who calls, triggers or depends on something."""
     if _CALLER_QUESTION.search(question):
         return True
-    return bool(_named_ids(question_ids)) and bool(_NAMED_CALLER_QUESTION.search(question))
+    return bool(_named_ids(question_ids, question)) and bool(_NAMED_CALLER_QUESTION.search(question))
 
 
 def may_ask_for_callers(question: str, question_ids: set[str]) -> bool:
     """A caller question, or one asking who starts a named symbol as a job."""
     return is_caller_question(question, question_ids) or (
-        bool(_named_ids(question_ids)) and bool(_START_QUESTION.search(question))
+        bool(_named_ids(question_ids, question)) and bool(_START_QUESTION.search(question))
     )
 
 
@@ -168,20 +168,78 @@ def is_impact_question(question: str, question_ids: set[str]) -> bool:
     if is_caller_question(question, question_ids) or _IMPACT_QUESTION.search(question):
         return True
     weak = _WEAK_IMPACT_QUESTION.search(question)
-    return bool(weak) and bool(weak.group("pronoun") or _named_ids(question_ids))
+    return bool(weak) and bool(weak.group("pronoun") or _named_ids(question_ids, question))
 
 
-def _named_ids(question_ids: set[str]) -> list[str]:
-    """Code-shaped identifiers; a bare leaf yields to the qualified form naming it."""
+#: A name as a question writes it: ``run``, ``Foo.run``, ``Foo::run``, ``src/a.rs::Foo::run``.
+#: Never tried from inside a run of punctuation, or a long one takes quadratic time.
+_WRITTEN_NAME = re.compile(r"(?<![./\\-])[\w./\\-]*\w(?:::[A-Za-z_]\w*)*")
+_SIGNATURE = re.compile(r"\([^()]*\)")
+#: Scopes that name no type or module of their own.
+_RELATIVE_SCOPES = frozenset({"crate", "self", "super", "Self", "static", "parent"})
+
+
+def _named_ids(question_ids: set[str], question: str) -> list[str]:
+    """Code-shaped identifiers the question asks about, ``A::b`` as ``A.b``.
+
+    A bare leaf yields to the qualified form naming it. So do its qualifier and the types
+    in its signature, unless the question also names them apart: "who calls Foo.run" does
+    not ask who calls ``Foo``.
+    """
     ids = {q for q in question_ids if _unmistakably_code(q)}
+    qualified: set[str] = set()
+    apart: set[str] = set()
+    pos = 0
+    while match := _WRITTEN_NAME.search(question, pos):
+        pos = match.end()
+        name = _scoped_name(match[0])
+        if "." in name and ("::" in match[0] or name in ids):
+            qualified.add(name)
+            if signature := _SIGNATURE.match(question, pos):
+                pos = signature.end()
+        else:
+            apart.update(re.findall(r"\w+", name))
+    if qualified:
+        ids = (ids & apart) | qualified
     leaves = {q.rsplit(".", 1)[-1] for q in ids if "." in q}
     return sorted(q for q in ids if "." in q or q not in leaves)
+
+
+def _scoped_name(written: str) -> str:
+    """``A::b`` as ``A.b``: a file in front as its module, a PHP namespace or relative scope dropped."""
+    head, *names = written.split("::")
+    if not names:
+        return written
+    if _has_code_extension(head):
+        module = head.rpartition(".")[0].replace("\\", "/").removeprefix("./").strip("/")
+        return ".".join([*module.split("/"), *names])
+    names.insert(0, re.split(r"[\\/]", head)[-1])
+    while len(names) > 1 and names[0] in _RELATIVE_SCOPES:
+        del names[0]
+    return ".".join(names)
+
+
+def _scope(node: GraphNode) -> str:
+    """Everything the node's name stands in, folders first: ``src.daemon.Daemon``."""
+    path, _, local = node.node_id.partition("::")
+    module = path.rpartition(".")[0] or path
+    return ".".join([module.replace("/", "."), *local.replace("::", ".").split(".")[:-1]]).lower()
+
+
+def _in_scope(defs: list[GraphNode], qualifier: str) -> list[GraphNode]:
+    """The *defs* that *qualifier* (``Foo`` in ``Foo.run``) names the parent or module of.
+
+    Those whose scope ends in all of a longer one (``billing.Client``), where there are any.
+    """
+    defs = [n for n in defs if _qualifier_matches(n, qualifier)]
+    whole = f".{qualifier.lower()}"
+    return [n for n in defs if f".{_scope(n)}".endswith(whole)] or defs
 
 
 def _qualifier_matches(node: GraphNode, qualifier: str) -> bool:
     """Whether ``qualifier`` (``Foo`` in ``Foo.run``) names the node's parent or module."""
     want = qualifier.rsplit(".", 1)[-1].lower()
-    local = node.node_id.split("::", 1)[-1]
+    local = node.node_id.split("::", 1)[-1].replace("::", ".")
     parents = {
         *(part.lower() for part in (node.qualified_name or "").split(".")[:-1]),
         *(part.lower() for part in local.split(".")[:-1]),
@@ -227,7 +285,7 @@ async def _named_targets(
         # A qualifier that matches no definition drops the name rather than
         # widening it to every same-named symbol.
         if qualifier:
-            defs = [n for n in defs if _qualifier_matches(n, qualifier)]
+            defs = _in_scope(defs, qualifier)
         if 0 < len(defs) <= _MAX_DEFS_PER_NAME:
             out.extend(n for n in sorted(defs, key=lambda n: n.node_id) if n not in out)
     return out[:_MAX_TARGETS]
@@ -470,7 +528,7 @@ async def caller_evidence(
     """
     if not may_ask_for_callers(question, question_ids):
         return NO_EVIDENCE
-    named = _named_ids(question_ids)
+    named = _named_ids(question_ids, question)
     flags = await graph_file_tests(session, repo_id)
     targets = (
         await _named_targets(session, repo_id, named, question, exclude_spec, flags)
