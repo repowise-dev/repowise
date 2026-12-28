@@ -156,7 +156,8 @@ history, code health, dead code, change risk and a full wiki rendered from
 structure. Every MCP tool works; `get_answer` and `search_codebase` answer
 from the structural pages. A key, or a keyless provider such as `ollama`,
 `claude_cli` or `codex_cli`, adds model-written subsystem pages, decision
-mining, `repowise ask` and dashboard chat.
+mining, written answers from `repowise ask` and dashboard chat. `ask` uses a key
+once it is set up: `repowise config set provider <name>`.
 
 **Where does the key go?** In `.repowise/.env`, which is gitignored.
 `generate`, `update` and the MCP server load it. `repowise init` saves the key

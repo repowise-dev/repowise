@@ -265,9 +265,12 @@ class TestInitTestRun:
         from repowise.cli.helpers import load_state, save_state
 
         save_state(tmp_path, {"index_scope": {"test_run": not test_run}})
-        run = SimpleNamespace(repo_path=tmp_path, opts=SimpleNamespace(test_run=test_run))
-        _finish._stamp_test_run(run)
-        assert resolve_index_scope(load_state(tmp_path))["test_run"] is test_run
+        opts = SimpleNamespace(test_run=test_run)
+        run = SimpleNamespace(repo_path=tmp_path, opts=opts, decisions_read="input")
+        _finish._stamp_model_run(run)
+        state = load_state(tmp_path)
+        assert resolve_index_scope(state)["test_run"] is test_run
+        assert state["decisions_read"] == "input"
 
 
 class TestRescorePending:

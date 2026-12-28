@@ -18,6 +18,7 @@ from repowise.core.analysis.dead_code.file_reachability import (
     ReachabilityRescues,
     is_file_reachable,
 )
+from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
 
 def _unreachable(path: str) -> bool:
@@ -164,7 +165,7 @@ def test_package_manifests_are_not_unreachable(path):
     graph.add_node(path, node_type="file", language="ruby")
     assert not never_flag_path(path)
     assert not is_file_reachable(path, graph)
-    assert not DeadCodeAnalyzer(graph, {})._detect_unreachable_files(set())
+    assert not UnreachableFilePass(DeadCodeAnalyzer(graph, {})).candidates(set())
 
 
 def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):

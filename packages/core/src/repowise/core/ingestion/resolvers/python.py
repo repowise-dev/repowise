@@ -13,6 +13,7 @@ from ..languages.python_modules import (
     _is_package_dir,
     build_python_module_index,
     dotted_module_for,
+    import_root_of,
     source_roots,
 )
 from .context import ResolverContext
@@ -50,11 +51,9 @@ def _importable_path(path: str, ctx: ResolverContext) -> bool:
     module = dotted_module_for(path, ctx.path_set)
     if not module or module.split(".")[0] not in STDLIB_NAMES:
         return True
-    parts = Path(path).with_suffix("").parts
-    depth = module.count(".") + 1 + (parts[-1] == "__init__")
-    root = Path(*parts[:-depth])
-    return root.as_posix() == "." or (
-        root.name == "src" and not _is_package_dir(root.as_posix(), ctx.path_set)
+    root = import_root_of(path, ctx.path_set)
+    return not root or (
+        root.rpartition("/")[2] == "src" and not _is_package_dir(root, ctx.path_set)
     )
 
 
@@ -228,12 +227,8 @@ def _resolve_in_own_root(
     # A stdlib name stays external, as for any other package member.
     if module_path.split(".")[0] in STDLIB_NAMES:
         return None
-    own = dotted_module_for(importer_path, ctx.path_set)
-    if not own:
-        return None
-    parts = Path(importer_path).with_suffix("").parts
-    depth = own.count(".") + 1 + (parts[-1] == "__init__")
-    return _module_file(_under("/".join(parts[:-depth]), dotted), ctx.path_set)
+    own = import_root_of(importer_path, ctx.path_set)
+    return None if own is None else _module_file(_under(own, dotted), ctx.path_set)
 
 
 def _resolve_in_repo(module_path: str, dotted: str, ctx: ResolverContext) -> str | None:

@@ -16,6 +16,7 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 from repowise.core.analysis.dead_code.c_name_uses import drop_preprocessed_named_elsewhere
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, GraphBuilder
 from repowise.core.ingestion.graph_warmups import _mark_cpp_entry_point_files
@@ -158,7 +159,7 @@ def test_macro_used_in_a_class_body_counts_as_a_use_of_its_define() -> None:
         end_line=2,
     )
 
-    assert drop_preprocessed_named_elsewhere([define], files, declarations) == []
+    assert drop_preprocessed_named_elsewhere([define], Mentions(files), declarations) == []
 
 
 @pytest.mark.parametrize(

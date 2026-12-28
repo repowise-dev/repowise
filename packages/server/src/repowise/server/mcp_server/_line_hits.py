@@ -39,6 +39,7 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
+from repowise.core.private_paths import is_private_path, servable_path
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
 from repowise.server._test_flags import FileTestFlags
@@ -309,7 +310,8 @@ def _git_output(
 def _git_paths(
     root: Path, args: list[str], timeout: float, ok: tuple[int, ...], *, stdin: bytes | None = None
 ) -> list[str] | None:
-    """The NUL-separated paths a git command prints outside pruned dirs, or ``None`` on failure."""
+    """The NUL-separated paths a git command prints, without pruned dirs and private
+    files, or ``None`` on failure."""
     printed = _git_output(root, args, timeout, ok, stdin=stdin)
     if printed is None:
         return None
@@ -317,7 +319,8 @@ def _git_paths(
 
 
 def _pruned(path: str) -> bool:
-    return not PRUNED_DIRS.isdisjoint(path.split("/")[:-1])
+    """Whether a line search leaves *path* out: in a pruned dir, or private."""
+    return not PRUNED_DIRS.isdisjoint(path.split("/")[:-1]) or is_private_path(path)
 
 
 def _listed_files(root: Path) -> list[str]:
@@ -326,9 +329,10 @@ def _listed_files(root: Path) -> list[str]:
     listed = _git_paths(root, args, 10, (0,))
     if listed is not None:
         return listed
-    return [
+    walked = (
         (Path(d) / f).relative_to(root).as_posix() for d, _, names in walk_repo(root) for f in names
-    ]
+    )
+    return [f for f in walked if not is_private_path(f)]
 
 
 # One line search's git grep answers, so the edit set's grep of a name also
@@ -416,6 +420,7 @@ def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]
         return None
     # ``path NUL match`` per line, once for every match.
     hits = {tuple(line.split("\0", 1)) for line in printed.split("\n") if "\0" in line} | added
+    hits = {(f, m) for f, m in hits if not is_private_path(f)}
     held: dict[str, set[str]] = {n: set() for n in names}
     # A match can spell a shorter name too: ``Client`` in ``Client.get``.
     spelled = {
@@ -942,6 +947,7 @@ def _scan(
     not be all. *raw* is bytes every match holds, read to skip a file cheaply;
     ``None`` reads every file's text. *per_line* searches each line on its own
     (a regex query), skipping over-long lines."""
+    files = [f for f in files if not is_private_path(f)]
     run = _ScanRun(root, pattern, definition, raw, per_line)
     with contextlib.closing(_read_ahead(root, files[:MAX_SCAN_FILES])) as loads:
         for i, (rel, load) in enumerate(loads):
@@ -1107,25 +1113,31 @@ class _ScanRun:
     def serve(self, rel: str, found: list[tuple[int, str]], streamed: bool) -> None:
         """Add *rel*'s matching lines under the per-file and whole-scan caps."""
         tail = found[MAX_LINES_PER_FILE:]
-        self.per_file_capped += bool(tail)
         hits = _hit_kinds(rel, found[:MAX_LINES_PER_FILE], self.definition)
+        dropped = 0
         if len(self.rows) >= MAX_LINES:
             # Full: only definitions still earn a row, as they sort first.
             kept = [h for h in hits if h[2] == "definition"] if self.defs < MAX_LINES else []
-            self.overflow += len(hits) - len(kept)
+            dropped = len(hits) - len(kept)
             hits = kept
         if not hits:
+            self.per_file_capped += bool(tail)
+            self.overflow += dropped
             return
         # Only a file that serves lines pays for the guarded reader: its path
         # resolution is most of a scan's cost when paid for every file. A
-        # streamed file gets the reader's containment check without the read.
+        # streamed file gets the reader's path check without the read.
         if streamed:
-            servable = _resolves_inside(self.root, rel)
+            servable = servable_path(self.root, rel) is not None
         else:
             servable = read_repo_file_text(self.root, rel) is not None
         if not servable:
-            self.unreadable.append(rel)
+            # A link to a private file is left out like the file itself.
+            if servable_path(self.root, rel) is not None or not _resolves_inside(self.root, rel):
+                self.unreadable.append(rel)
             return
+        self.per_file_capped += bool(tail)
+        self.overflow += dropped
         self.defs += sum(h[2] == "definition" for h in hits)
         self.rows += [_line_row(rel, n, line, k) for n, line, k in hits]
         self.tails.append((rel, tail))

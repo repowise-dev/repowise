@@ -270,7 +270,7 @@ packages/
 ```
 DeadCodeAnalyzer.analyze()
     │
-    ├── _detect_unreachable_files()    → findings with confidence + safe_to_delete
+    ├── UnreachableFilePass           → findings with confidence + safe_to_delete
     ├── _detect_unused_exports()       → findings with confidence + safe_to_delete
     ├── _detect_zombie_packages()      → findings at 0.5 confidence, never safe
     │

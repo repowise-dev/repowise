@@ -87,7 +87,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 <!-- BEGIN GENERATED settings:config-yaml (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does | Env var |
 |-----|---------|--------|--------------|---------|
-| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `REPOWISE_PROVIDER` (when the file is unset) |
+| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `REPOWISE_PROVIDER` (when the file is unset) |
 | `model` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `REPOWISE_MODEL` (when the file is unset) |
 | `reasoning` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `REPOWISE_REASONING` (wins over the file) |
 | `max_tokens` | `16384` | > 0 | Most output tokens for one generated page. |  |
@@ -1334,6 +1334,8 @@ model and base URL the same way; first match wins:
   An ordinary `update` of pages a model wrote uses such a key too.
   Change summaries, briefing texts and the server's sync jobs use such a key
   only when that provider already wrote the repo's documentation.
+  `ask` and `get_answer` follow the same rule, and also use a key saved in
+  `.repowise/.env` or in the server's Settings.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1527,7 +1529,7 @@ and carries on.
 <!-- BEGIN GENERATED settings:env-generation (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does | Config key |
 |----------|---------|--------|--------------|------------|
-| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
+| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
 | `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |

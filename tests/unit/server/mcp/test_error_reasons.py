@@ -47,6 +47,7 @@ _NOT_A_CALL_ANSWER = {
     ("tool_context/resolution.py", "_git_metadata"),
     ("tool_context/resolution.py", "_legacy_community_id"),
     ("tool_context/resolution.py", "_not_found"),
+    ("tool_context/resolution.py", "_private"),
     ("tool_context/context.py", "_per_target_results"),
     ("tool_context/sections.py", "_tombstone_section"),
     ("tool_context/skeleton.py", "_resolve_skeleton"),

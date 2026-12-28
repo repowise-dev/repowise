@@ -891,13 +891,55 @@ def background_model_allowed(repo_path: Path | str) -> bool:
     Not with a key that was only found, unless that provider already wrote this wiki.
     """
     found = found_key_provider(repo_path)
-    if found is None:
-        return True
+    return found is None or _wrote_the_wiki(found, repo_path)
+
+
+def answers_allowed(provider: str, repo_path: Path | str | None) -> bool:
+    """Whether a question may be answered with *provider*, which no setting names.
+
+    Yes when its key is kept where only repowise reads it (``.repowise/.env``, the
+    key store) or when it already wrote this wiki. A key exported for another tool is
+    neither, so asking leaves it alone.
+    """
+    from repowise.core.repo_env import supplied_by_dotenv
+
+    saved = read_repo_env(repo_path)
+
+    def getenv(name: str) -> str | None:
+        hit = supplied_by_dotenv(name)
+        return _clean(saved.get(name)) or (hit.value if hit else None)
+
+    keys = read_global_config().get("keys")
+    stored = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
+    return bool(
+        stored
+        or provider_credentials_present(provider, getenv)
+        or (repo_path is not None and _wrote_the_wiki(provider, repo_path))
+    )
+
+
+def _wrote_the_wiki(provider: str, repo_path: Path | str) -> bool:
     from repowise.core.docs_mode import resolve_docs_mode
     from repowise.core.workspace.state import read_repo_state
 
     state = read_repo_state(Path(repo_path))
-    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, found)
+    return resolve_docs_mode(state) == "llm" and state.get("provider") in (None, provider)
+
+
+def unused_key_line(provider: str, repo_path: Path | str | None, command: str) -> str:
+    """One line: the key that was found, why it was not used, and *command*, which uses it."""
+    _key, source = resolve_api_key(provider, repo_path)
+    if source is None:
+        # No key to name (Ollama is found by its URL).
+        spec = PROVIDER_SPECS.get(provider)
+        named = next(iter(spec.required_envs), provider) if spec else provider
+    elif source.startswith("env:"):
+        named = source.removeprefix("env:")
+    else:
+        named = f"a key for {provider} in {source}"
+    chosen = resolve_llm(repo_path, autodetect=False).provider
+    why = f"{chosen} is the chosen provider and is not ready to use" if chosen else "no model was chosen"
+    return f"Found {named}. Not used, because {why}. To use it: `{command}`"
 
 
 def record_index_selection(
