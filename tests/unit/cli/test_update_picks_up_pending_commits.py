@@ -38,7 +38,8 @@ from repowise.core.update_lock import (
     workspace_update_lock_path,
 )
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
-from tests.unit.cli.test_update_progress_json import _events, _split_output_runner
+from tests.unit._cli_runner import split_runner
+from tests.unit.cli.test_update_progress_json import _events
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -116,7 +117,7 @@ def test_a_commit_made_during_an_update_is_indexed_by_it(
 
     monkeypatch.setattr(command, "_analyze_changes", analyze)
     args = ["update", str(repo), "--no-workspace", mode, "--provider", "mock"]
-    result = _split_output_runner().invoke(cli, [*args, "--progress", progress])
+    result = split_runner().invoke(cli, [*args, "--progress", progress])
     release_update_lock(repo)
 
     assert result.exit_code == 0, result.output

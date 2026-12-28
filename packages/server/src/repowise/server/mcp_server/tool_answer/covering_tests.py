@@ -38,7 +38,7 @@ _ASKS_HOW = re.compile(r"\b(?:how|why)\b", re.IGNORECASE)
 
 def asks_for_tests(question: str, question_ids: set[str]) -> bool:
     """Whether the question names code and asks which tests cover it."""
-    asked = _ASKS_FOR_TESTS.search(question) if _named_ids(question_ids) else None
+    asked = _ASKS_FOR_TESTS.search(question) if _named_ids(question_ids, question) else None
     return asked is not None and not _ASKS_HOW.search(question, 0, asked.start())
 
 
@@ -49,7 +49,7 @@ async def covering_tests(
     if not asks_for_tests(question, question_ids):
         return None
     targets = await _named_targets(
-        session, repo_id, _named_ids(question_ids), question, exclude_spec
+        session, repo_id, _named_ids(question_ids, question), question, exclude_spec
     )
     if len(targets) != 1:
         return None

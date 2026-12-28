@@ -539,3 +539,5 @@ def test_a_folder_without_git_says_what_is_missing(tmp_path, monkeypatch) -> Non
     result = CliRunner().invoke(cli, ["init", str(tmp_path), "--no-prose", "--yes"])
     assert result.exit_code == 0, result.output
     assert "No git commits here" in result.output
+    # An update does not clear this: only init reads the history from its start.
+    assert "then run repowise init again" in " ".join(result.output.split())

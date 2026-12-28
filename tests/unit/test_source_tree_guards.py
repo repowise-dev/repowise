@@ -858,7 +858,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/flask.py": 1,
     # Split a route handler's path to reach a function name, and keep the
     # prefix to resolve the package it came from. Neither wants a type.
-    _PREFIX + "framework_edges/rust.py": 1,
     _PREFIX + "framework_edges/go.py": 1,
     _PREFIX + "framework_edges/flask.py": 1,
     # Takes the head of an `import a.b` path (twice: the module's bound names and
@@ -870,6 +869,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # trailing segment, which is the member — the opposite end, the same reason
     # `receiver_types.py` is exempt.
     _PREFIX + "framework_edges/aspnet.py": 1,
+    # Turns a Blade tag's path (`form.date-input`) into a class path. Every
+    # segment is kept, and a tag is not a type name.
+    _PREFIX + "framework_edges/laravel.py": 1,
     # Real copies, each held by a consumer no gate here measures: converting
     # them moves framework edges, C++ symbol parent names and Go
     # `method_implements` edges respectively. Removable once those are covered.

@@ -507,7 +507,7 @@ def _history_fact(changes: int | None, churning: bool) -> FixRankFact:
     own changes, or, with no function history, whether its file changes often."""
     if changes is None:
         return FixRankFact("changes often", "yes" if churning else "no")
-    return FixRankFact("function changed in", text.plural(changes, "commit"))
+    return FixRankFact("function changed in", text.blamed_commits(changes))
 
 
 def _size_facts(shape: Mapping[str, int]) -> list[FixFact]:

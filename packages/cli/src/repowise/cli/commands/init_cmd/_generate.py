@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 from rich.table import Table
 
 from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.helpers import console, load_config, save_model_choice, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
 from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
@@ -306,17 +305,9 @@ def _run_generation_phase(
 
     _print_generation_plan(est, result, provider, concurrency=concurrency, onboarding=onboarding)
 
-    if dry_run:
-        console.print("  Dry run: no pages generated.")
-        return True, False
-
-    # The single cost question. It declines rather than raises when it cannot
-    # ask: init's index is not yet persisted, so raising would discard the run;
-    # the caller's fallback renders the structural wiki and saves the index.
-    # `generate` and `update --full` raise instead: their index already exists.
     concept_n = concept_page_count(plans)
     console.print(
-        f"  Writing [bold]{concept_n:,}[/bold] subsystem pages with "
+        f"  {'Would write' if dry_run else 'Writing'} [bold]{concept_n:,}[/bold] subsystem pages with "
         f"[{VALUE}]{provider.model_name}[/]. {spend_phrase(est, concurrency)}."
     )
     structural = structural_page_summary(plans)
@@ -328,6 +319,14 @@ def _run_generation_phase(
     first_look = first_look_plan_line(repo_path, provider)
     if first_look:
         console.print(f"  [dim]{first_look}[/dim]")
+    if dry_run:
+        console.print("  Dry run: no pages generated.")
+        return True, False
+
+    # The single cost question. It declines rather than raises when it cannot
+    # ask: init's index is not yet persisted, so raising would discard the run;
+    # the caller's fallback renders the structural wiki and saves the index.
+    # `generate` and `update --full` raise instead: their index already exists.
     if cost_gate_declined(est, yes=yes, message="  Continue?", keeps_docs=keeps_docs):
         console.print("  Skipping the model.")
         return False, True
@@ -414,7 +413,7 @@ def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
     run.cost_declined = True
     kept = run.go_on_without_model()
-    if not sys.stdin.isatty() or run.opts.progress == "json":
+    if _is_noninteractive_stream():
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
         # Declining new pages is no request to replace the written ones.

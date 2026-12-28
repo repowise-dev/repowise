@@ -23,6 +23,7 @@ from ..build_reads import paths_inside, recording_opens
 from ..cohesion import (
     MODULE_DECLARATION_HINT,
     SAME_PACKAGE_HINT,
+    TEMPLATE_PATH_HINT,
     UNIT_FANOUT_LANGUAGES,
     withdraw_weak_hint,
 )
@@ -31,7 +32,7 @@ from ..languages.apex_namespace import spell_apex_names
 from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds, share_names
+from ..models import GlobImport, Import, ParsedFile, combine_load_kinds, share_names
 from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
@@ -40,7 +41,7 @@ from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.go_workspace import cached_go_index, go_package_files
 from ..resolvers.jvm_workspace import _INDEX_KEY as JVM_INDEX_KEY
 from ..resolvers.ruby_rails import get_or_build_rails_index
-from ..resolvers.typescript import detect_platform_files
+from ..resolvers.typescript import detect_platform_files, resolve_template_path
 from ..symbol_identity import (
     MODULE_SYMBOL_NAME,
     module_symbol_id,
@@ -703,6 +704,49 @@ class GraphBuilder(
                 "import_resolution_per_language",
                 seconds={k: round(v, 2) for k, v in lang_import_time.items()},
             )
+
+    def _resolve_template_paths(self, ctx: ResolverContext, scope: frozenset[str] | None) -> None:
+        """Link a file to each file a template path of its ``import()`` may load.
+
+        A pair another edge joins keeps that edge and what it says of the load;
+        only the wildcard is added, which keeps the target's exports live.
+        """
+        for path, parsed in self._scoped_items(scope):
+            computed = [i for i in parsed.imports if isinstance(i, GlobImport) and i.computed]
+            if computed:
+                self._restate_imported_names(path, parsed)
+            for imp in computed:
+                targets = resolve_contained(
+                    self.resolve_failures, "template_paths", path, resolve_template_path, imp, path, ctx
+                )
+                for target in targets or ():
+                    edge = self._graph.get_edge_data(path, target)
+                    if edge is not None:
+                        names = edge.get("imported_names") or []
+                        edge["imported_names"] = list(dict.fromkeys([*names, *imp.imported_names]))
+                        continue
+                    self._graph.add_edge(
+                        path,
+                        target,
+                        edge_type="imports",
+                        imported_names=list(imp.imported_names),
+                        type_only=False,
+                        hint_source=TEMPLATE_PATH_HINT,
+                    )
+
+    def _restate_imported_names(self, path: str, parsed: ParsedFile) -> None:
+        """Give *path*'s seeded import edges the names its imports write, without
+        the wildcard a template path added when it still matched the target."""
+        names: dict[str, list[str]] = {}
+        resolved = zip(parsed.imports, self.import_resolutions.get(path, ()), strict=False)
+        implicit = ((i, (i.resolved_file,)) for i in self._implicit_imports.get(path, ()))
+        for imp, targets in (*resolved, *implicit):
+            for target in targets:
+                names.setdefault(target, []).extend(imp.imported_names)
+        for target, written in names.items():
+            edge = self._graph.get_edge_data(path, target)
+            if edge is not None and edge.get("edge_type") == "imports":
+                edge["imported_names"] = list(dict.fromkeys(written))
 
     def _workspace_cpp_index(self, ctx: ResolverContext) -> Any | None:
         """The C/C++ workspace index import resolution used."""

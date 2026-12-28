@@ -456,6 +456,18 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
     assert _effect(before, after, lang).effect == effect
 
 
+def test_a_constraint_tuple_in_the_type_parameters_is_not_the_parameter_list():
+    before = "def first[T: (int, str)](x: T) -> T"
+    assert (
+        _effect(before, "def first[T: (int, str)](x: T, n: int) -> T", "python").effect
+        == EFFECT_BREAKING
+    )
+    assert (
+        _effect(before, "def first[T: (int, str)](x: T, n=1) -> T", "python").effect
+        == EFFECT_COMPATIBLE
+    )
+
+
 @pytest.mark.parametrize(
     ("before", "after", "effect"),
     [

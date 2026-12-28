@@ -2,10 +2,59 @@
 
 from __future__ import annotations
 
+import re
+
 from tree_sitter import Node
 
 from ..lang_helpers import swift
 from .helpers import node_text
+
+
+def _type_parameter_decl(def_node: Node, src: str) -> str:
+    """PEP 695 type parameters of a Python ``def`` or ``class``, brackets included.
+
+    The Python grammar keeps ``type_parameter`` as an unfielded child between the
+    name and the parameter list, so a signature built from the name alone drops
+    the type variables the body then uses.
+    """
+    for child in def_node.children:
+        if child.type == "type_parameter":
+            return node_text(child, src)
+    return ""
+
+
+#: The name a header gives a declaration for Swift. The grammar does not see it: the macros
+#: of Objective-C are blanked before it reads the file.
+_SWIFT_NAME_RE = re.compile(rb"\bNS_SWIFT_NAME\((?:[^()]|\([^()]*\))*\)")
+_SWIFT_NAME_OF_TYPE_RE = re.compile(_SWIFT_NAME_RE.pattern + rb"[^;@}]*@(?:interface|protocol)\s+$")
+#: How far in front of the name of a type its macros are looked for.
+_BEFORE_TYPE = 300
+
+
+def _objc_member(
+    node_type: str, name: str, def_node: Node, src: str, written: bytes
+) -> str | None:
+    """A method or a property as Objective-C declares it, with its type, and a type that
+    has another name in Swift with that."""
+    start, end = def_node.start_byte, def_node.end_byte
+    if node_type == "property_declaration":
+        return " ".join(node_text(def_node, src).split())
+    if node_type in ("class_interface", "protocol_declaration"):
+        at = next((c.start_byte for c in def_node.children if c.type == "identifier"), start)
+        renamed = _SWIFT_NAME_OF_TYPE_RE.search(written[max(0, at - _BEFORE_TYPE) : at])
+        return f"{name} {_swift_name(renamed)}" if renamed is not None else None
+    if node_type not in ("method_declaration", "method_definition"):
+        return None
+    given = next((c for c in def_node.children if c.type == "method_type"), None)
+    shown = " ".join(node_text(given, src).split()) if given is not None else ""
+    renamed = _SWIFT_NAME_RE.search(written[start:end]) if node_type == "method_declaration" else None
+    behind = f" {_swift_name(renamed)}" if renamed is not None else ""
+    return f"{node_text(def_node.children[0], src)} {shown}{name}{behind}"
+
+
+def _swift_name(found: re.Match[bytes]) -> str:
+    text = found[0].decode("utf-8", "replace")
+    return text[: text.rindex(")") + 1]
 
 
 def build_signature(
@@ -16,8 +65,10 @@ def build_signature(
     src: str,
     *,
     language: str | None = None,
+    written: bytes = b"",
 ) -> str:
-    """Build a human-readable signature string."""
+    """Build a human-readable signature string. *written*: the file before its source was
+    prepared for the grammar."""
 
     # Helper: try multiple field names for "return type", fall back gracefully.
     def _ret(fields: tuple[str, ...], node: Node | None = None) -> str:
@@ -40,9 +91,12 @@ def build_signature(
     ):
         return member
 
+    if language == "objectivec" and (shown := _objc_member(node_type, name, def_node, src, written)) is not None:
+        return shown
     if language == "swift" and node_type in swift.CALLABLE_NODES:
         keyword = "" if node_type == "subscript_declaration" else "function "
-        return f"{keyword}{name}{swift.parameter_list(def_node)}{_ret(('return_type',))}"
+        shown = swift.returned_type(def_node, written)
+        return f"{keyword}{name}{swift.parameter_list(def_node, written)}{shown and f' -> {shown}'}"
     if node_type == "function_definition":
         # C/C++ share this node name with Python but expose the declared type
         # through ``type`` rather than ``return_type``.
@@ -50,7 +104,8 @@ def build_signature(
             return f"{name}{params_text}{_ret(('type',))}"
         # Detect async via child "async" keyword (tree-sitter-python >= 0.23)
         prefix = "async " if any(c.type == "async" for c in def_node.children) else ""
-        return f"{prefix}def {name}{params_text}{_ret(('return_type',))}"
+        type_parameters = _type_parameter_decl(def_node, src)
+        return f"{prefix}def {name}{type_parameters}{params_text}{_ret(('return_type',))}"
     if node_type in ("function_item", "function_signature_item"):
         # Rust: return_type field. A bodiless ``function_signature_item`` carries
         # the same ``name`` / ``parameters`` / ``return_type`` fields, so it
@@ -82,7 +137,7 @@ def build_signature(
             returns += node_text(child, src)
         return f"{name} -> {returns}" if returns else name
     if node_type in ("class_definition", "class_declaration", "abstract_class_declaration"):
-        base = f"class {name}"
+        base = f"class {name}{_type_parameter_decl(def_node, src)}"
         if params_text:
             base += params_text
         return base
@@ -156,6 +211,12 @@ def build_signature(
         if len(first_line) > 160:
             first_line = first_line[:157] + "..."
         return first_line
+    if node_type == "typealias_declaration":
+        # Swift: with the aliased type, as Kotlin above.
+        word = next((c for c in def_node.children if c.type == "typealias"), def_node)
+        return " ".join(written[word.start_byte : def_node.end_byte].decode("utf-8", "replace").split())
+    if node_type == "init_declaration":
+        return _swift_init_signature(def_node, src, written)
     if node_type in ("lexical_declaration", "assignment_expression", "public_field_definition"):
         # Arrow function assigned to const/let, a function assigned to a
         # property (``obj.f = (a) => ...``), or a TS class field holding one.
@@ -206,6 +267,17 @@ def _kotlin_receiver(def_node: Node, src: str) -> str:
         elif after_fun:
             parts.append(node_text(child, src))
     return ""
+
+
+def _swift_init_signature(def_node: Node, src: str, written: bytes) -> str:
+    """``init?(x: Int = 0)``: ``init``, its failable mark and its parameter list."""
+    mark = ""
+    for child in def_node.children:
+        if child.type == "(":
+            break
+        if child.type in ("?", "bang"):
+            mark = node_text(child, src)
+    return f"init{mark}{swift.parameter_list(def_node, written)}"
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:

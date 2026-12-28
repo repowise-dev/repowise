@@ -18,7 +18,7 @@ import useSWR from "swr";
 import { useRouter } from "next/navigation";
 import { parseAsString, parseAsStringLiteral, useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
-import { Wrench, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
@@ -63,6 +63,7 @@ import {
 import { getFileContent } from "@/lib/api/files";
 import { getRelatedWork, relatedWorkHref } from "@/lib/api/related-work";
 import { providerSetupHref } from "@/lib/utils/page-href";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 // Performance plans open by id and never lead a row, so they have no tab.
 const LEAD_TYPES = TYPE_ORDER.filter((type) => type !== "performance_fix");
@@ -288,7 +289,7 @@ export default function RefactoringPage({ params }: { params: Promise<{ id: stri
   return (
     <PageShell
       title={t("title")}
-      icon={<Wrench />}
+      icon={<VIEW_ICONS.refactoring />}
       description={t("description")}
       actions={
         <button

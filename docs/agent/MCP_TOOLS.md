@@ -68,6 +68,10 @@ Claude Code loads a schema only when the model asks for that tool, so it gets th
 | `+name` / `-name` alone | each client's default adjusted |
 | plain names | exactly those tools |
 
+`config set` and `agents add --tools` refuse a name that is no profile or tool, and
+`repowise doctor` reports one already saved. The server leaves such a name out; when
+every name in a list is unknown, each client gets its default.
+
 One setting, `mcp.tools`, sets it for every client:
 
 ```bash
@@ -421,7 +425,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 | `directory` | string | none | Path-prefix filter |
 | `owner` | string | none | Primary-owner filter |
 | `group_by` | string | none | `directory` or `owner` rollup |
-| `include_internals` | bool | `false` | Also scan private symbols (more false positives) |
+| `include_internals` | bool | `false` | Private symbols. Withheld for low precision, so they stay unlisted; `repowise dead-code --include-internals` lists them |
 | `include_zombie_packages` | bool | `true` | Monorepo package findings |
 | `no_unreachable` | bool | `false` | Skip unreachable-file findings |
 | `no_unused_exports` | bool | `false` | Skip unused-export findings |

@@ -294,6 +294,18 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         # snapshot with stored rows and only writes nodes whose values changed.
         await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
 
+    # A config-only or deletion-only update may have no partial health report.
+    # In that case the health writer will not run to align stored classifications.
+    if ctx.partial_health_report is None:
+        from repowise.core.persistence.crud import refresh_health_classifications
+
+        with timed(ctx.timings, "persist.health.classifications"):
+            await refresh_health_classifications(
+                ctx.session,
+                ctx.repo_id,
+                repo_root=ctx.repo_path,
+            )
+
 
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
@@ -1060,7 +1072,7 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
     update, not only those with git changes: a backlog an earlier budget left
     drains here, and an empty window costs one query.
     """
-    from repowise.core.changes.summary import start_after_update
+    from repowise.core.changes.summary import background_spend_line, start_after_update
     from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
 
     with timed(ctx.timings, "persist.commit_health"):
@@ -1073,7 +1085,9 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
         )
     # Written by a detached process once this run releases its locks; nothing
     # when no model is configured.
-    await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    calls = await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    if calls:
+        ctx.log(background_spend_line(ctx.repo_path, calls))
 
 
 async def write_index(

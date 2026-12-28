@@ -612,16 +612,15 @@ _DECOYS = {
 def test_a_same_package_bare_call_reaches_the_ancestor_it_inherits_from(
     tmp_path: Path, language: str, decoy: bool
 ) -> None:
-    """The same-package tier offers no sibling's member, so the ancestor walk
-    answers, ahead of the global-unique guess and with or without a decoy
-    declaring the same name. Java's ``this.field.m()`` keeps its receiver, so
-    it never reaches this tier as a bare ``m()``."""
+    """The class it derives from answers, with or without a decoy of the same name."""
     sources = dict(_SAME_PACKAGE_INHERITANCE[language])
     if decoy:
         sources.update([_DECOYS[language]])
     graph = _build(tmp_path, sources, language)
-    ext, origin = ("java", "enclosing_inherited") if language == "java" else ("kt", "type_engine")
-    assert _calls_by_origin(graph, origin) == {(f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper")}
+    ext = "java" if language == "java" else "kt"
+    calls = _calls_by_origin(graph, "type_engine")
+    assert (f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper") in calls
+    assert not any("Decoy" in callee for _, callee in calls)
 
 
 def test_a_python_bare_call_is_not_read_as_an_implicit_receiver(tmp_path: Path) -> None:

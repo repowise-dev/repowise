@@ -12,7 +12,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from click.testing import CliRunner
+from tests.unit._cli_runner import split_runner
 
 _KEYS = (
     "ANTHROPIC_API_KEY",
@@ -63,7 +63,7 @@ def _git_repo(root: Path) -> str:
 def _init(repo: Path, *flags: str):
     from repowise.cli.main import cli
 
-    return CliRunner(mix_stderr=False).invoke(
+    return split_runner().invoke(
         cli, ["init", str(repo), "--no-workspace", "--yes", "--no-prose", *flags]
     )
 

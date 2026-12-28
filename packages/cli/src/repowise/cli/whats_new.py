@@ -36,6 +36,10 @@ from .helpers import user_global_dir
 from .update_check import windows_upgrade_caveat
 
 RELEASES_URL = "https://github.com/repowise-dev/repowise/releases"
+UPGRADING_URL = (
+    "https://github.com/repowise-dev/repowise/blob/main/docs/reference/UPGRADING.md"
+    "#behaviour-changes-worth-knowing-about"
+)
 
 _BUNDLED_CHANGELOG = BUNDLED_CHANGELOG_PATH
 _LAST_SEEN_FILENAME = "last-seen-version"
@@ -209,6 +213,44 @@ def render_whats_new(
     return True
 
 
+def render_upgrade_summary(
+    console: Console,
+    entries: list[ChangelogEntry],
+    *,
+    since_version: str,
+    up_to_version: str,
+    max_versions: int = 5,
+) -> None:
+    """The short panel ``update`` opens with after an upgrade.
+
+    One line for each highlight of the releases crossed, then where the full
+    notes and the changes that may need the reader are. ``repowise whats-new``
+    prints the notes themselves (:func:`render_whats_new`).
+    """
+    if not entries:
+        console.print(f"[dim]Release notes: {RELEASES_URL}[/dim]")
+        console.print(f"Changes that may need you: {UPGRADING_URL}", soft_wrap=True)
+        return
+    selected = entries_between(entries, newer_than=since_version, up_to=up_to_version)
+    if not selected:
+        return
+    # A patch release has no highlights, so it adds nothing here.
+    told = [entry for entry in selected if entry.highlights]
+    lines: list[str] = []
+    for entry in told[:max_versions]:
+        lines.append(f"[bold cyan]v{entry.version}[/bold cyan]")
+        lines.extend(f"  - {escape(h.title)}" for h in entry.highlights)
+    if len(told) > max_versions:
+        lines.append(f"[dim]...and {len(told) - max_versions} earlier release(s)[/dim]")
+    if lines:
+        lines.append("")
+    lines.append("Full notes: [bold]repowise whats-new[/bold]")
+    title = f"Upgraded to v{up_to_version} - what's new"
+    console.print(Panel("\n".join(lines), title=title, border_style="cyan", expand=False))
+    # Outside the panel, so a narrow terminal does not break the link.
+    console.print(f"Changes that may need you: {UPGRADING_URL}", soft_wrap=True)
+
+
 def render_update_advisory(console: Console, check) -> bool:
     """Print a non-blocking advisory when a newer release exists.
 
@@ -240,11 +282,13 @@ def render_update_advisory(console: Console, check) -> bool:
 
 __all__ = [
     "RELEASES_URL",
+    "UPGRADING_URL",
     "find_changelog_path",
     "load_changelog_entries",
     "numbers_line",
     "read_last_seen_version",
     "render_update_advisory",
+    "render_upgrade_summary",
     "render_whats_new",
     "write_last_seen_version",
 ]
