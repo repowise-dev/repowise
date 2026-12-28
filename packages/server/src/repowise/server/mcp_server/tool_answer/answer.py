@@ -248,6 +248,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    _unused_key_note,
     has_small_window,
     synthesize,
 )
@@ -611,7 +612,14 @@ def _kept_keyless_reply(ask: _Ask, qhash: str) -> dict | None:
     )
     if served is not None and _resolve_provider_for_answer(getattr(ask.ctx, "path", None)):
         return None
-    return served
+    return served and _with_unused_key(served, ask.ctx)
+
+
+def _with_unused_key(payload: dict, ctx) -> dict:
+    """Name the found key this reply did not use. Set per call: settings may change."""
+    if line := _unused_key_note(getattr(ctx, "path", None)):
+        payload["unused_key"] = line
+    return payload
 
 
 #: Prefetches still running after their answer returned (the attach waits only
@@ -1350,13 +1358,10 @@ async def get_answer(
         # Retrieval-only mode, logged loudly so nobody has to diff payload
         # shapes to notice synthesis is unplugged.
         _log.warning(
-            "get_answer running WITHOUT synthesis: no LLM provider resolvable "
-            "(set REPOWISE_PROVIDER + its API key, or any supported API key)."
+            "get_answer running WITHOUT synthesis: no LLM provider is set up "
+            "(`repowise config set provider <name>`, and its API key)."
         )
-        return await _degrade(
-            "no-llm-provider",
-            _NO_SYNTHESIS_NOTE,
-        )
+        return _with_unused_key(await _degrade("no-llm-provider", _NO_SYNTHESIS_NOTE), ctx)
 
     prompt = await _user_prompt(
         ask,

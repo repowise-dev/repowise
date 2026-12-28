@@ -436,7 +436,8 @@ repowise ask "how is width resolved?" --scope packages/cli/
 
 Plus the [shared options](#shared-options-ask-context-symbol-why).
 
-- Same as MCP `get_answer`. It is the one query command that costs an LLM call.
+- Same as MCP `get_answer`. With a model set up for repowise it costs one LLM call, the only query command that does. Without one it prints the ranked evidence and calls no model.
+- **Set up** means: a provider in the repo's `config.yaml` (`repowise config set provider <name>`), as the global default or in `REPOWISE_PROVIDER`; a key saved in `.repowise/.env` or in the server's Settings; `REPOWISE_DOC_MODEL`; or documentation that provider already wrote here. An API key (or `OLLAMA_BASE_URL`) only found in the environment is not used: one line names it and the command that turns it on.
 - `confidence: high` is grounded in the content and citable directly. Low confidence returns `best_guesses` (a file plus why).
 - A speed question with stored runtime evidence also prints the measured rows the answer names and the run's verify line.
 

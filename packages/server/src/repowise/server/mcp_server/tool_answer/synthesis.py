@@ -159,10 +159,10 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     repo, reading its ``config.yaml`` and ``.env`` without a separate config.
     ``REPOWISE_DOC_MODEL`` overrides the model for synthesis only.
 
-    A configured provider whose key is absent must not end resolution:
-    returning None there made get_answer drop silently to retrieval-only mode
-    while another provider's key sat in the environment. It falls through to
-    auto-detection instead.
+    With no usable provider configured, one whose key is set up for repowise is
+    taken (:func:`answers_allowed`), as is any key when ``REPOWISE_DOC_MODEL``
+    names a model for answers. A key that is only found is left alone and named
+    by :func:`_unused_key_note`.
 
     A host that injected a provider with ``serving(ctx, answer_provider=...)``
     gets that one, and the repo's config is not read.
@@ -171,23 +171,19 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     if injected is not None:
         return injected
     try:
-        from repowise.core.providers.llm.registry import (
-            PROVIDER_AUTODETECT_ORDER,
-            get_provider,
-            provider_credentials_present,
-        )
+        from repowise.core.providers.llm.registry import get_provider
         from repowise.core.providers.llm.resolve import (
+            answers_allowed,
+            credentialed_providers,
             llm_provider_kwargs,
             provider_ready,
-            repo_getenv,
-            resolve_api_key,
             resolve_llm,
         )
     except Exception:
         _log.warning("Provider registry import failed", exc_info=True)
         return None
 
-    doc_model = (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+    doc_model = _doc_model()
 
     def _build(provider_name: str | None = None):
         selection = resolve_llm(
@@ -213,27 +209,46 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
         return provider
     if name:
         _log.warning(
-            "Configured provider %r has no usable key/setup; falling back to "
-            "auto-detection from available API keys.",
+            "Configured provider %r has no usable key/setup; trying the other "
+            "keys set up for repowise.",
             name,
         )
 
-    # Auto-detect from whatever credentials are present. Only the keyed
-    # providers participate: a keyless one is "usable" everywhere, so
-    # auto-detecting it would hijack every repo that never configured it.
-    getenv = repo_getenv(repo_path)
-    for candidate in PROVIDER_AUTODETECT_ORDER:
-        if candidate == name:
-            # Already attempted above with the same credentials.
-            continue
-        if not (
-            provider_credentials_present(candidate, getenv)
-            or resolve_api_key(candidate, repo_path)[0]
-        ):
+    # Only the keyed providers participate: a keyless one is "usable" everywhere,
+    # so auto-detecting it would hijack every repo that never configured it.
+    for candidate in credentialed_providers(repo_path):
+        # The configured one was already attempted above with the same credentials.
+        if candidate == name or not (doc_model or answers_allowed(candidate, repo_path)):
             continue
         provider, _ = _build(candidate)
         if provider is not None:
             return provider
+    return None
+
+
+def _doc_model() -> str | None:
+    return (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+
+
+def _unused_key_note(repo_path: Path | None) -> str | None:
+    """The line naming a key this answer left alone and the command that turns it on."""
+    from repowise.core.providers.llm.resolve import (
+        answers_allowed,
+        credentialed_providers,
+        resolve_llm,
+        unused_key_line,
+    )
+    from repowise.core.settings.views import set_command
+
+    if _doc_model():
+        return None
+    chosen = resolve_llm(repo_path, autodetect=False).provider
+    for name in credentialed_providers(repo_path):
+        if name != chosen and not answers_allowed(name, repo_path):
+            # A server is often started outside the repo it serves.
+            here = repo_path is None or Path.cwd().is_relative_to(Path(repo_path).resolve())
+            path = None if here else Path(repo_path).as_posix()
+            return unused_key_line(name, repo_path, set_command("provider", name, path))
     return None
 
 
