@@ -182,6 +182,14 @@ def test_every_python_that_repowise_starts_imports_installed_modules_only() -> N
     assert found == {'programs.py: get_context("spawn")'}
 
 
+def test_a_python_without_the_private_function_still_gets_a_pool(monkeypatch) -> None:
+    from multiprocessing import util
+
+    monkeypatch.delattr(util, "_args_from_interpreter_flags")
+    assert programs.spawn_context().get_start_method() == "spawn"
+    assert not hasattr(util, "_args_from_interpreter_flags")
+
+
 def _git_settings() -> list[tuple[str, str]]:
     count = int(os.environ["GIT_CONFIG_COUNT"])
     pairs = [(f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}") for i in range(count)]

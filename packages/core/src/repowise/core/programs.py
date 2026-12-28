@@ -65,12 +65,13 @@ def spawn_context() -> SpawnContext:
     """The ``spawn`` context, whose workers import installed modules only (``-P``).
 
     Holds for every worker this process starts from then on, a library's included.
+    A Python without the private function it wraps gets the plain context.
     """
     import multiprocessing
     from multiprocessing import util
 
-    flags = util._args_from_interpreter_flags
-    if "-P" not in flags():
+    flags = getattr(util, "_args_from_interpreter_flags", None)
+    if flags is not None and "-P" not in flags():
         util._args_from_interpreter_flags = lambda: ["-P", *flags()]
     return multiprocessing.get_context("spawn")
 
