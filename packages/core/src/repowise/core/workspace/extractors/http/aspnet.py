@@ -285,7 +285,17 @@ class AspNetDialect:
     name = "aspnet"
     extensions = CSHARP
     # `[HttpGet(...)]` and `.MapGet(...)`, read without regard to case.
-    requires = ("Http", "http", "HTTP", "MapGet", "MapPost", "MapPut", "MapDelete", "MapPatch")
+    requires = (
+        "Http",
+        "http",
+        "HTTP",
+        "MapGet",
+        "MapPost",
+        "MapPut",
+        "MapDelete",
+        "MapPatch",
+        "MapMethods",
+    )
 
     # The repo-wide pass reads every file declaring a type: a base class
     # between a controller and the one with the route may name neither.
