@@ -152,6 +152,24 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert any(c.contract_id == "data::users" and c.role == "provider" for c in contracts)
 
+    def test_sqlalchemy_table_args_schema(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models.py",
+            'class User(Base):\n    __tablename__ = "users"\n'
+            '    __table_args__ = {"schema": "crm"}\n'
+            'class Order(Base):\n    __tablename__ = "orders"\n'
+            '    __table_args__ = (UniqueConstraint("ref"), {"schema": "sales"})\n'
+            'class Item(Base):\n    __tablename__ = "items"\n'
+            '    __table_args__ = (UniqueConstraint("sku"),)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert {(c.contract_id, c.line) for c in contracts} == {
+            ("data::crm.users", 2),
+            ("data::sales.orders", 5),
+            ("data::items", 8),
+        }
+
     def test_sqlalchemy_table_providers(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

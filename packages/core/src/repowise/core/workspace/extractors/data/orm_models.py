@@ -100,6 +100,35 @@ class SqlAlchemyDjangoDialect:
                     found.append((raw, ContractOrigin.EXPLICIT_TABLE, node.lineno))
         return found
 
+    def _model_schemas(self, content: str) -> dict[int, str]:
+        """The schema a model's ``__table_args__`` names, by the line of its ``__tablename__``."""
+        try:
+            tree = parse_python(content)
+        except (SyntaxError, ValueError, RecursionError):
+            return {}
+        out: dict[int, str] = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            members = {
+                target.id: stmt.value
+                for stmt in node.body
+                if isinstance(stmt, ast.Assign)
+                for target in stmt.targets
+                if isinstance(target, ast.Name)
+            }
+            table, options = members.get("__tablename__"), members.get("__table_args__")
+            if isinstance(options, ast.Tuple) and options.elts:
+                options = options.elts[-1]
+            if table is None or not isinstance(options, ast.Dict):
+                continue
+            for key, value in zip(options.keys, options.values, strict=True):
+                if key is not None and self._literal_name(key) == "schema":
+                    schema = self._literal_name(value)
+                    if schema is not None:
+                        out[table.lineno] = schema
+        return out
+
     def _created_tables(self, content: str) -> list[_Found]:
         r"""The tables each ``op.create_table`` call declares, schema-qualified.
 
@@ -183,7 +212,13 @@ class SqlAlchemyDjangoDialect:
         if "Table" in content and "Column" in content:
             found += self._declared_tables(content)
         if ctx.has_any(("__tablename__",)):
-            found += found_names(self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE)
+            schemas = self._model_schemas(content) if ctx.has_any(("__table_args__",)) else {}
+            found += [
+                (f"{schemas[line]}.{raw}" if line in schemas else raw, origin, line)
+                for raw, origin, line in found_names(
+                    self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE
+                )
+            ]
         if ctx.has_any(("db_table",)):
             found += found_names(self._DB_TABLE_RE, content, ContractOrigin.EXPLICIT_TABLE)
         if ctx.has_any(("True",)):
