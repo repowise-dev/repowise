@@ -144,6 +144,44 @@ def test_interpolation_strings_and_assignments(tmp_path: Path) -> None:
     assert found["org.foo:bar"].version == "2"
 
 
+def test_versions_held_in_script_variables(tmp_path: Path) -> None:
+    _write(tmp_path, "gradle.properties", "springVersion=5.0.0\n")
+    _write(tmp_path, "build.gradle", "ext {\n    springVersion = '5.3.1'\n}\next.guavaVersion = '33.6.0-jre'\n")
+    _write(
+        tmp_path,
+        "app/build.gradle",
+        """
+        def slf4jVersion = '1.7.36'
+        dependencyManagement {
+            dependencies { dependency "org.dom4j:dom4j:$slf4jVersion" }
+        }
+        dependencies {
+            implementation "org.slf4j:slf4j-api:$slf4jVersion"
+            implementation "org.springframework:spring-core:${rootProject.ext.springVersion}"
+            implementation "com.google.guava:guava:$guavaVersion"
+            implementation "org.dom4j:dom4j"
+            implementation "org.acme:unset:$unsetVersion"
+        }
+        """,
+    )
+    _write(
+        tmp_path,
+        "web/build.gradle.kts",
+        '''
+        val ktorVersion: String = "2.3.4"
+        dependencies { implementation("io.ktor:ktor-server-core:$ktorVersion") }
+        ''',
+    )
+    assert {name: r.version for (_, name), r in _by_name(tmp_path).items()} == {
+        "org.slf4j:slf4j-api": "1.7.36",
+        "org.springframework:spring-core": "5.3.1",
+        "com.google.guava:guava": "33.6.0-jre",
+        "org.dom4j:dom4j": "1.7.36",
+        "org.acme:unset": None,
+        "io.ktor:ktor-server-core": "2.3.4",
+    }
+
+
 def test_gradle_properties_is_a_version_input_not_a_manifest() -> None:
     for name in ("gradle.properties", "app/gradle.properties"):
         assert affects_packages(name)
