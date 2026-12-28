@@ -265,6 +265,18 @@ def test_k8s_service_alone_in_its_repo_and_helm_templates(tmp_path: Path) -> Non
     assert hosts == {"orders-api": ("orders", "k8s_service")}
 
 
+def test_k8s_service_in_a_list(tmp_path: Path) -> None:
+    (tmp_path / "orders" / "k8s").mkdir(parents=True)
+    (tmp_path / "orders" / "k8s" / "all.yaml").write_text(
+        "apiVersion: v1\nkind: List\nitems:\n"
+        "- apiVersion: v1\n  kind: Service\n  metadata:\n    name: orders-api\n"
+        "- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: orders-config\n"
+    )
+    assert _mapped(build_service_name_map(_repos(tmp_path, "orders"))) == {
+        "orders-api": ("orders", "k8s_service")
+    }
+
+
 def test_spring_application_name_from_main_resources_only(tmp_path: Path) -> None:
     root = FIXTURES / "spring_pm"
     hosts = _mapped(
