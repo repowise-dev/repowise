@@ -42,6 +42,7 @@ _CREDENTIAL_PATHS = frozenset(
 _CREDENTIAL_SUFFIXES = (".env", ".key", ".pem", ".tfvars", ".tfvars.json")
 #: Kubernetes manifests; in a Helm chart's ``templates`` folder they hold placeholders.
 _MANIFESTS = frozenset({"secret.yaml", "secret.yml", "secrets.yaml", "secrets.yml"})
+_CHART_WORDS = frozenset({"chart", "charts", "helm"})
 #: Folders whose ``.key`` files hold translations.
 _LOCALE_DIRS = frozenset({"locale", "locales", "i18n", "l10n", "lang", "langs", "translations"})
 _SERVICE_ACCOUNT = re.compile(r"service[-_]?account.*\.json")
@@ -78,7 +79,8 @@ def _is_template(name: str) -> bool:
 def _in_chart_templates(folders: list[str]) -> bool:
     """Whether *folders* lead into ``templates`` of a chart, as in ``charts/api/templates``."""
     return "templates" in folders and any(
-        "chart" in folder or "helm" in folder for folder in folders[: folders.index("templates")]
+        not _CHART_WORDS.isdisjoint(re.split(r"[._-]", folder))
+        for folder in folders[: folders.index("templates")]
     )
 
 
