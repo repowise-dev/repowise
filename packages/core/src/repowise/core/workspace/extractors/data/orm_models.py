@@ -226,7 +226,11 @@ class ActiveRecordDialect:
 
     _TABLE_NAME_RE = re.compile(r"self\.table_name\s*=\s*['\"](\w+)['\"]")
     _MODEL_CLASS_RE = re.compile(
-        r"^\s*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b", re.MULTILINE
+        r"^\s*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b"
+        # An abstract class has no table: `self.abstract_class = true` in its body.
+        r"(?!(?:(?!\n\s*class\s)[\s\S])*?\n[ \t]*"
+        r"(?:self\.abstract_class\s*=\s*true|primary_abstract_class)\b)",
+        re.MULTILINE,
     )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
