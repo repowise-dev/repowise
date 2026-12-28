@@ -143,10 +143,13 @@ def is_source_doc(path: str) -> bool:
     name = low.rsplit("/", 1)[-1]
     if "changelog" in name or name.startswith(("changes", "history", "release")):
         return False
-    return (
-        not any(seg in _SKIP_SEGMENTS for seg in low.split("/"))
-        and path_origin(path.replace("\\", "/")) not in UNMAINTAINED_ORIGINS
-    )
+    if any(seg in _SKIP_SEGMENTS for seg in low.split("/")):
+        return False
+    normalized = path.replace("\\", "/")
+    if normalized.startswith(("external/", "externals/")):
+        # Root external/ can hold first-party docs; only skip nested vendored folders inside it.
+        normalized = f"_root_/{normalized}"
+    return path_origin(normalized) not in UNMAINTAINED_ORIGINS
 
 
 def doc_sources(repo_path: Path | None, source_map: Mapping[str, bytes]) -> dict[str, bytes]:
