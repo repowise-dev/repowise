@@ -386,7 +386,7 @@ def background_spend_line(repo_path: Path | str, calls: int) -> str:
         spec = PROVIDER_SPECS.get(provider)
         if spec is not None and spec.agent:
             price = f" ({spec.note})"
-        elif provider != "ollama":  # local and free, whatever its models are called
+        elif spec is None or not spec.local:  # a local model is free, whatever its name
             plan = PageTypePlan(page_type=OPERATION, count=calls, level=0)
             usd = estimate_cost([plan], provider, model).estimated_cost_usd
             if usd:  # nothing for a model without a known price
