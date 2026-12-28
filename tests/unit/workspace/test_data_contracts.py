@@ -413,6 +413,16 @@ class TestOrmProviders:
         match = [c for c in contracts if c.contract_id == "data::order_item"]
         assert match and match[0].confidence < 0.85
 
+    def test_jpa_entity_name_is_the_default_table_name(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/main/java/Order.java",
+            '@Entity(name = "CustomerOrder")\n'
+            "public class Order {}\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::customer_order"}
+
     def test_efcore_dbset_and_table_attr(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

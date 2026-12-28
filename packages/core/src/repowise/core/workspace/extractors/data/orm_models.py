@@ -201,6 +201,8 @@ class JpaDialect:
     requires = ("@Table", "@Entity")
 
     _TABLE_RE = re.compile(r"@Table\s*\(\s*name\s*=\s*\"([^\"]+)\"")
+    # @Entity(name=...) is the table's name when no @Table gives one.
+    _ENTITY_NAME_RE = re.compile(r"@Entity\s*\(\s*name\s*=\s*\"(\w+)\"")
     # @Entity (optionally parameterized) followed by its class declaration.
     _ENTITY_CLASS_RE = re.compile(
         r"@Entity\b(?:\s*\([^)]*\))?[\s\S]{0,200}?\bclass\s+(\w+)",
@@ -212,6 +214,8 @@ class JpaDialect:
             # Only fall back to the class-name convention when no explicit
             # @Table names the table (one entity per file is the JPA norm).
             found = found_names(
+                self._ENTITY_NAME_RE, ctx.content, ContractOrigin.NAME_CONVENTION, snake_case
+            ) or found_names(
                 self._ENTITY_CLASS_RE, ctx.content, ContractOrigin.NAME_CONVENTION, snake_case
             )
         return dedup_emit(ctx, self.name, found)
