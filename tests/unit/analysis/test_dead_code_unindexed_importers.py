@@ -247,6 +247,9 @@ class TestUnreadRelativeImport:
             "const all = [...require('./a.mjs')]",
             'import(/* webpackChunkName: "a" */ `./a.mjs`)',
             "import a from '../gen/a.mjs'",
+            "import a, * as b from './a.mjs?raw'",
+            "export*from'./a.mjs'",
+            "import('./a.mjs', { with: {} })",
         ],
     )
     def test_import_syntax_drops_the_file(self, tmp_path: Path, text: str) -> None:
@@ -263,6 +266,8 @@ class TestUnreadRelativeImport:
             "const code = \"import './a.mjs'\"",
             "import a from 'a.mjs'",
             "import(`./${name}.mjs`)",
+            "require('./a.mjs' + '.bak')",
+            "from('./b.mjs'); from\n'./a.mjs'",
         ],
     )
     def test_any_other_mention_does_not(self, tmp_path: Path, text: str) -> None:
