@@ -23,7 +23,8 @@ a path says otherwise.
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
-| `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
+| `mentions.py` | Which files write a name or name a path, answered for the whole run by one walk over the indexed texts. |
+| `name_occurrences.py` | What such a mention means for a finding: dropped, capped or left. |
 | `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
