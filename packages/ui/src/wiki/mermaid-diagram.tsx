@@ -165,7 +165,7 @@ function finishLinks(svg: SVGSVGElement): void {
     const href = link.getAttribute(name) ?? "";
     if (href.startsWith("?page=")) {
       link.setAttribute(name, `?page=${encodeURIComponent(href.slice("?page=".length))}`);
-    } else if (/^https?:/i.test(href)) {
+    } else if (/^(https?:)?\/\//i.test(href)) {
       link.setAttribute("target", "_blank");
       link.setAttribute("rel", "noopener noreferrer");
     }

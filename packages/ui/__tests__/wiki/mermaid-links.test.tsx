@@ -39,8 +39,9 @@ async function drawnLinks(clicks: string[], props: { repositoryFile?: boolean } 
 describe("links in a drawn diagram", () => {
   it.each([{}, { repositoryFile: true }])("keeps web, relative and page links on every page: %o", async (props) => {
     const page = `?page=${encodeURIComponent("module_page:src/c#/c++/r&d/a b")}`;
-    expect(await drawnLinks(["https://example.com/a", "./guide.md", page], props)).toEqual([
+    expect(await drawnLinks(["https://example.com/a", "//example.com/b", "./guide.md", page], props)).toEqual([
       ["https://example.com/a", "_blank"],
+      ["//example.com/b", "_blank"],
       ["./guide.md", null],
       [page, null],
     ]);
