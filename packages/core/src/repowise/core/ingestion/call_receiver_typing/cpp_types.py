@@ -26,7 +26,8 @@ C_FAMILY = frozenset({"c", "cpp", "objectivec"})
 
 
 def stand_ins(paths: Collection[str]) -> frozenset[str]:
-    """Those of *paths* that are named as a mock of another one: ``ApiStub.cpp`` beside ``api.h``.
+    """Those of *paths* that are named as a mock of another one, ``ApiStub.cpp`` beside
+    ``api.h``, or as a file of them, ``stubs.c``.
 
     The word alone says little: ``StubGenerator.cpp`` may well write stubs.
     """
@@ -35,7 +36,7 @@ def stand_ins(paths: Collection[str]) -> frozenset[str]:
         path
         for path in paths
         if (stem := PurePosixPath(path).stem) != (rest := _STAND_IN.sub("", stem))
-        and _plain_name(rest) in names
+        and (_plain_name(rest) in names or (not rest and stem.endswith("s")))
     )
 
 

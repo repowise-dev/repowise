@@ -84,6 +84,12 @@ def test_a_file_that_is_named_as_no_mock_of_another_ships(tmp_path: Path, path: 
     assert _links(tmp_path, {"api.h": API, "main.cpp": MAIN, path: body}) == {f"main.cpp::main -> {path}::start"}
 
 
+@pytest.mark.parametrize("name", ["stubs.cpp", "Mocks.cpp"])
+def test_a_file_of_stubs_is_no_body_of_a_shipped_call(tmp_path: Path, name: str) -> None:
+    files = {"api.h": API, "api.cpp": BODY, "main.cpp": MAIN, f"dump/{name}": BODY.replace("api.h", "../api.h")}
+    assert _links(tmp_path, files) == {"main.cpp::main -> api.cpp::start"}
+
+
 def test_the_shipped_body_is_taken_beside_a_mock(tmp_path: Path) -> None:
     files = {
         "api.h": API, "main.cpp": MAIN, "api.cpp": BODY,
