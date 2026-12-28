@@ -289,25 +289,24 @@ class _File(BodyReader):
             return
         value = value.replace("\\\r\n", " ").replace("\\\n", " ")
         if _NAMES_TYPE_RE.search(value) is not None:
-            source = f"struct S {{ {value};\n}};".encode()
-            read = Parser(_get_language("cpp")).parse(source).root_node.named_children[0]
-            body = read.child_by_field_name("body")
-            for item in body.named_children if body is not None else ():
-                written = item.child_by_field_name("type")
-                if item.has_error or written is None or written.child_by_field_name("body") is not None:
-                    continue
-                if item.type == "alias_declaration":
-                    name = text(item.child_by_field_name("name"))
-                    yield Bound(f"typedef {name}", self.type(written))
-                elif item.type == "type_definition":
-                    for name, made, _ in self._typedefs_of(self.based(item), item.children_by_field_name("declarator")):
-                        yield Bound(f"typedef {name}", made)
+            for item in _read_in_class(value):
+                yield from self._types_named(item)
         own = {p.name for p in params}
-        for part in value.split(";"):
-            called = _HANDS_ON_RE.fullmatch(part)
+        for called in map(_HANDS_ON_RE.fullmatch, value.split(";")):
             given = [g.strip() for g in called[2].split(",")] if called is not None else []
             if called is not None and not own.isdisjoint(given):
                 yield Bound("()", ("n", called[1], tuple(("n", g, None, None) for g in given), None))
+
+    def _types_named(self, item: Any) -> Iterator[Bound]:
+        """The types that *item* of the text of a macro names."""
+        written = item.child_by_field_name("type")
+        if item.has_error or written is None or written.child_by_field_name("body") is not None:
+            return
+        if item.type == "alias_declaration":
+            yield Bound(f"typedef {text(item.child_by_field_name('name'))}", self.type(written))
+        elif item.type == "type_definition":
+            for name, made, _ in self._typedefs_of(self.based(item), item.children_by_field_name("declarator")):
+                yield Bound(f"typedef {name}", made)
 
     def _directive(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:
         if text(node.child_by_field_name("directive")).replace(" ", "") == "#undef":
@@ -778,20 +777,25 @@ class _File(BodyReader):
             mods = (*mods, *self._arms)
         else:
             mods = (*mods, "declared")
-        if "unread" in mods:
-            tested = self._fixtures.of_test(name, _listed(function), node.start_byte)
-            if tested is not None:
-                bounds, mods = (*bounds, *tested), tuple(m for m in mods if m != "unread")
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
         )  # fmt: skip
+        member = self._tested(member, node, function)
         if qualified:
             self._outside(named, member, at, around)
         else:
-            at.members.append(member)
-            if at.number is not None and body is None and "unread" in mods:
-                at.members.append(Member(EXPANDS, "expands", params, ret=("n", name, None, None), line=member.line))
+            at.members += (member, *_expansion(member, at))
+
+    def _tested(self, member: Member, node: Any, function: Any) -> Member:
+        """*member* with its fixture where *function* is the macro of a test."""
+        if "unread" not in member.mods:
+            return member
+        tested = self._fixtures.of_test(member.name, _listed(function), node.start_byte)
+        if tested is None:
+            return member
+        mods = tuple(m for m in member.mods if m != "unread")
+        return member._replace(bounds=(*member.bounds, *tested), mods=mods)
 
     def _function_name(
         self, node: Any, named: Any, at: _Scope, qualified: bool
@@ -1049,6 +1053,21 @@ def _listed(function: Any) -> list[Any]:
     """What stands between the parentheses of a declarator."""
     listed = function.child_by_field_name("parameters")
     return [c for c in listed.named_children if c.type != "comment"] if listed is not None else []
+
+
+def _read_in_class(value: str) -> list[Any]:
+    """The declarations that the text *value* of a macro is in a class."""
+    read = Parser(_get_language("cpp")).parse(f"struct S {{ {value};\n}};".encode()).root_node
+    body = read.named_children[0].child_by_field_name("body")
+    return list(body.named_children) if body is not None else []
+
+
+def _expansion(member: Member, at: _Scope) -> tuple[Member, ...]:
+    """The macro that *member* is, where a class may get types from it."""
+    if at.number is None or member.body is not None or "unread" not in member.mods:
+        return ()
+    ref: TRef = ("n", member.name, None, None)
+    return (Member(EXPANDS, "expands", member.params, ret=ref, line=member.line),)
 
 
 def _is_qualified(node: Any) -> bool:

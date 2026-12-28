@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
-from ...facts import Body, Expr, TRef
+from ...facts import Body, Bound, Expr, TRef
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...reads import PAIRED
@@ -1028,10 +1028,10 @@ class CppReader:
             if macro.id in seen:
                 continue
             seen.add(macro.id)
-            for name, ref, _ in macro.decl.bounds:
-                if name.isidentifier():
+            for name, ref, _ in filter(_is_variable, macro.decl.bounds):
+                if name:
                     found.setdefault(name, set()).add(self._type(ref))
-                elif not name and ref is not None:
+                elif ref is not None:
                     pending += self._names.macros(ref[1], self._at.path)
         for name, types in found.items():
             self._bind(name, lvalue(types.pop()) if len(types) == 1 else None)
@@ -1205,6 +1205,12 @@ def _in_class(hits: Sequence[Hit]) -> bool:
 def _is_open_class(value: tuple[Any, ...], args: Iterable[Argument]) -> bool:
     """Whether the constructor of *value* that takes *args* depends on what a template is used with."""
     return is_loose(value) or any(is_loose(a.type) for a in args)
+
+
+def _is_variable(bound: Bound) -> bool:
+    """Whether a macro declares *bound* in a body, itself or by a macro in it. The others are
+    what it names where it stands in a class."""
+    return not bound.param or bound.param.isidentifier()
 
 
 #: What makes a ``Pointer<T>`` as its static member.

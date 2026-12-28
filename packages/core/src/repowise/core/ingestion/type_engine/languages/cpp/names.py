@@ -95,6 +95,26 @@ def _with(ref: Any, values: Mapping[str, TRef]) -> Any:
     return tuple(_with(part, values) for part in ref)
 
 
+def _name_of(ref: TRef) -> str:
+    return str(ref[1]) if ref is not None and ref[0] == "n" else ""
+
+
+def _filled_in(macros: Iterable[MemberInfo], given: tuple[TRef, ...]) -> Iterator[Bound]:
+    """What *macros* name and hand on where they are *given* these arguments."""
+    for macro in macros:
+        params = [p.name for p in macro.decl.params]
+        if len(params) != len(given):
+            continue
+        values = dict(zip(params, given, strict=True))
+        for bound in macro.decl.bounds:
+            if bound.param == "()":
+                yield Bound("()", _with(bound.type, values))
+            elif bound.param.startswith("typedef "):
+                # The macro may be given the name too.
+                name = _name_of(_with(("n", bound.param[8:], None, None), values))
+                yield Bound(name, _with(bound.type, values))
+
+
 def is_unseen(t: Type) -> bool:
     """Whether *t* is a type known by its name alone, which may be another one's alias."""
     return t is not None and t[0] == "x" and t[1].startswith(_UNSEEN_NAME)
@@ -1070,21 +1090,15 @@ class Names:
 
     def _expanded(self, call: MemberInfo) -> Iterator[tuple[str, TRef]]:
         """The types that the macro *call* names, and those the macros in it do."""
-        pending = [(call.decl.ret, tuple(p.type for p in call.decl.params), 0)]
-        for ref, given, depth in pending:
-            assert ref is not None
-            for macro in self.macros(ref[1], call.place.path, call.decl.line):
-                if len(macro.decl.params) != len(given):
-                    continue
-                values = {p.name: g for p, g in zip(macro.decl.params, given, strict=True)}
-                for bound in macro.decl.bounds:
-                    made = _with(bound.type, values)
-                    if bound.param == "()" and depth < _MAX_USING and made is not None:
-                        pending.append((made, made[2], depth + 1))
-                    elif bound.param.startswith("typedef "):
-                        named = _with(("n", bound.param[8:], None, None), values)
-                        if named is not None and named[0] == "n":
-                            yield named[1], made
+        pending = [(str(_name_of(call.decl.ret)), tuple(p.type for p in call.decl.params), 0)]
+        for macro_name, given, depth in pending:
+            macros = self.macros(macro_name, call.place.path, call.decl.line)
+            for bound in _filled_in(macros, given):
+                name = _name_of(bound.type)
+                if bound.param != "()":
+                    yield bound.param, bound.type
+                elif name and bound.type is not None and depth < _MAX_USING:
+                    pending.append((name, bound.type[2], depth + 1))
 
     def _defined_outside(self, owner: TypeInfo, name: str) -> tuple[Hit, ...]:
         """The nested type ``struct A::B { };`` that *owner* only declares."""
@@ -1240,17 +1254,17 @@ def _is_one_type(a: Type, b: Type, written: TRef, other: TRef) -> bool:
     nobody knows are no more alike than the types."""
     (around, mine), (outside, theirs) = _unwrapped(a), _unwrapped(b)
     if is_unseen(mine) and is_unseen(theirs):
-        assert mine is not None and theirs is not None
-        short, long = sorted((mine[1][1:].split("::"), theirs[1][1:].split("::")), key=len)
-        return (
-            around == outside
-            and long[-len(short) :] == short
-            and len(mine[2]) == len(theirs[2])
-            and all(map(agrees_apart, mine[2], theirs[2]))
-        )
-    if mine is None or theirs is None or is_unseen(mine) or is_unseen(theirs):
+        return around == outside and _is_one_unseen(mine, theirs)
+    if any(t is None or is_unseen(t) for t in (mine, theirs)):
         return unscoped(_not_const(written)) == unscoped(_not_const(other))
     return agrees_apart(a, b)
+
+
+def _is_one_unseen(a: Any, b: Any) -> bool:
+    """The same for two types known by their names, which may leave namespaces out."""
+    short, long = sorted((a[1][1:].split("::"), b[1][1:].split("::")), key=len)
+    same = long[-len(short) :] == short and len(a[2]) == len(b[2])
+    return same and all(map(agrees_apart, a[2], b[2]))
 
 
 def _unwrapped(t: Type) -> tuple[tuple[str, ...], Type]:

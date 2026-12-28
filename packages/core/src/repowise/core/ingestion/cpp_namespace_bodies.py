@@ -8,7 +8,7 @@ would be two functions.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from .models import Symbol
@@ -70,14 +70,14 @@ class NamespaceBodies:
             return []
         rows = self._written.get(declared.name)
         space = self._scope_of(path, declared.id).space if rows else ""
-        if not rows or not space:
-            return []
-        return [
-            (file, index_id, body)
-            for file, index_id, body in rows
-            if self._scope_of(file, body.id).defines_in(space)
-            and (file == path or self._includes(file, path))
-        ]
+        return [row for row in rows or () if space and self._defines(row, space, path)]
+
+    def _defines(self, row: Row, space: str, path: str) -> bool:
+        """Whether *row* can be the body of a function of *space* that *path* declares."""
+        file, _, body = row
+        if not self._scope_of(file, body.id).defines_in(space):
+            return False
+        return file == path or self._includes(file, path)
 
     def _scope_of(self, path: str, symbol_id: str) -> _Scope:
         scopes = self._scopes.get(path)
@@ -118,16 +118,24 @@ def _scope(t: TypeDecl, brought: Mapping[str, list[tuple[str, str]]]) -> _Scope 
     space, written = _path(t.space), _written(t.target)
     if not written:
         return _Scope(space)
-    named = set()
-    first, _, rest = written.partition("::")
-    around = _enclosing(space)
-    for outer in around:
-        named.add(_joined(outer, written))
-        for alias, target in brought.get(outer, ()):
-            if not alias or alias == first:
-                inner = written if not alias else rest
-                named |= {_joined(place, target, inner) for place in _enclosing(outer)}
+    named = {
+        _joined(place, name)
+        for outer in _enclosing(space)
+        for name in _meant(written, brought.get(outer, ()))
+        for place in _enclosing(outer)
+    }
     return _Scope(space, frozenset(named))
+
+
+def _meant(written: str, brought: Iterable[tuple[str, str]]) -> Iterator[str]:
+    """What *written* can stand for beside what a namespace has *brought* in."""
+    yield written
+    first, _, rest = written.partition("::")
+    for alias, target in brought:
+        if not alias:
+            yield _joined(target, written)
+        elif alias == first:
+            yield _joined(target, rest)
 
 
 def _path(space: str) -> str:
