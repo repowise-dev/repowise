@@ -430,6 +430,12 @@ def parse_cmake_lists(
             if rhs_tokens:
                 cm.variables[var] = " ".join(rhs_tokens) if len(rhs_tokens) > 1 else rhs_tokens[0]
 
+        elif name == "list" and len(cmd.args) >= 3 and cmd.args[0].upper() == "APPEND":
+            var = cmd.args[1]
+            items = [_expand_vars(tok, cm.variables) for tok in cmd.args[2:]]
+            if var in cm.variables:
+                items.insert(0, cm.variables[var])
+            cm.variables[var] = " ".join(items)
         elif name == "get_filename_component" and len(cmd.args) >= 3:
             # ``get_filename_component(DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src"
             # ABSOLUTE)`` names a source root. Kept relative to this file's dir,

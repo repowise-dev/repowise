@@ -177,6 +177,18 @@ def test_set_expansion(tmp_path):
     assert "a.cc" in t.sources and "b.cc" in t.sources
 
 
+def test_list_append_adds_to_the_variable(tmp_path):
+    cml = _write(tmp_path, "CMakeLists.txt", """
+        set(DIR src)
+        set(SRCS main.cc)
+        list(APPEND SRCS ${DIR}/a.cc ${DIR}/b.cc)
+        list(APPEND EXTRA c.cc)
+        add_executable(app ${SRCS} ${EXTRA})
+    """)
+    cm = cmake.parse_cmake_lists(cml, repo_root=tmp_path)
+    assert cm.targets[0].sources == ["main.cc", "src/a.cc", "src/b.cc", "c.cc"]
+
+
 def test_self_appending_set_grows_linearly(tmp_path):
     # FLAGS is never defined before the first append, so its value keeps a
     # literal ``${FLAGS}``. Rescanning that reference doubled the value on
