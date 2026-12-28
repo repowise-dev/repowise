@@ -29,7 +29,7 @@ from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
-from ...ingestion.traverser import TEMPLATE_REASON
+from ...ingestion.traverser import CYTHON_EXTENSIONS, TEMPLATE_REASON
 from ...one_file import only_this_file
 from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
@@ -226,7 +226,7 @@ class DeadCodeAnalyzer:
         # subset. Empty when a caller has no source access, which is what makes
         # that check skip rather than guess.
         self._source_map: dict[str, bytes] = source_map or {}
-        self.mentions = Mentions(self._source_map)
+        self.mentions = Mentions(self._source_map | self._take_cython_texts())
         # Three prepasses below each scan every indexed file for text markers.
         # ``source_map`` is ingestion's ``{repo_relative_path: raw bytes}`` for
         # the same file set, so passing it turns three full-repo disk passes
@@ -659,6 +659,22 @@ class DeadCodeAnalyzer:
             self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
         self._unindexed_tokens = tokens
         return self._unindexed_tokens
+
+    def _take_cython_texts(self) -> dict[str, bytes]:
+        """The unindexed Cython files, taken over as texts that write names like indexed code.
+
+        Cython uses a Python module by import and a C header by path, so what it
+        writes speaks for whole files too, not for symbols alone. Without the
+        other sources nothing is searched, and they stay with the unread files.
+        """
+        everything = self._unindexed_source_files
+        cython = [f for f in everything if f[0].lower().endswith(tuple(CYTHON_EXTENSIONS))]
+        if not cython or not self._source_map:
+            return {}
+        self._unindexed_source_files = cython
+        texts = {path: blob for path, blob, _ in self._unread_texts()}
+        self._unindexed_source_files = [f for f in everything if f[0] not in texts]
+        return texts
 
     def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
         """``(path, text, is_template)`` of each skipped file, within the read budget.

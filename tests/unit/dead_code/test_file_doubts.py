@@ -37,6 +37,7 @@ def _analyze(root: Path, files: dict[str, str]) -> Found:
         parsed_files=builder._parsed_files,
         source_map=source_map,
         repo_root=root,
+        unindexed_source_files=builder.traversal_stats.unindexed_source_files(),
         build_units=builder.build_units,
     ).analyze({"min_confidence": 0.0})
     return {(f.file_path, f.symbol_name): f for f in report.findings}
@@ -267,6 +268,40 @@ def test_a_script_block_or_front_matter_left_open_is_read_once():
     assert written_marks("a/Card.vue", "vue", lambda: open_block)[0] == (1, "@Register")
     open_front = "---" + "\n" * 20_000 + "@Register"
     assert written_marks("a/Card.astro", "astro", lambda: open_front) == []
+
+
+# -- Cython, which is not indexed ------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", ["pyx", "pxd", "pxi"])
+def test_a_python_file_that_cython_imports_is_in_doubt(tmp_path, suffix):
+    cython = {f"fast/loop.{suffix}": "from app.lonely import solitary\n\nsolitary()\n"}
+    found = _analyze(tmp_path, {**_LONE, "app/other.py": "def unused_one(): ...\n", **cython})
+    file, export = found["app/lonely.py", None], found["app/lonely.py", "solitary"]
+    assert file.confidence == export.confidence == RISK_CAP_CONFIDENCE
+    assert _says(file, f"Its name 'lonely' is written in fast/loop.{suffix}")
+    assert _says(export, f"'solitary' is written at fast/loop.{suffix}")
+    assert found["app/other.py", None].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+def test_a_c_header_that_cython_declares_from_is_used(tmp_path):
+    header = "static inline int {0}(int a) {{ return a; }}\nstatic inline int {0}_old(int a) {{ return a; }}\n"
+    found = _analyze(
+        tmp_path,
+        {
+            "include/fast_ops.h": header.format("fast_sum"),
+            "include/slow_ops.h": header.format("slow_sum"),
+            "lib/loop.pyx": (
+                'cdef extern from "fast_ops.h":\n    int fast_sum(int a)\n\n'
+                "def run(a):\n    return fast_sum(a)\n"
+            ),
+        },
+    )
+    assert ("include/fast_ops.h", "fast_sum") not in found
+    assert found["include/fast_ops.h", None].confidence == RISK_CAP_CONFIDENCE
+    assert _says(found["include/fast_ops.h", None], "Its path is written in lib/loop.pyx")
+    for name in ("include/fast_ops.h", "fast_sum_old"), ("include/slow_ops.h", "slow_sum"):
+        assert name in found
 
 
 # -- languages -------------------------------------------------------------------

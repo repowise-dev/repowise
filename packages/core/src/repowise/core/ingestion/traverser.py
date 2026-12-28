@@ -270,6 +270,9 @@ _MAX_NESTED_REPO_PATHS = 50
 #: Larger than the one above because this list is machine-read, not printed.
 _MAX_UNKNOWN_LANGUAGE_PATHS = 500
 
+#: Cython sources: Python code and C headers used from them have no other user in sight.
+CYTHON_EXTENSIONS: frozenset[str] = frozenset({".pxd", ".pxi", ".pyx"})
+
 #: Unparsed formats whose job is to name code (doc includes, API dumps,
 #: markup that binds handlers), so a symbol named in one is reached from
 #: outside the index. An allowlist: most unparsed files name no code at all,
@@ -287,6 +290,7 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".xml",
         ".tld",  # a JSP tag library names its tag classes
     }
+    | CYTHON_EXTENSIONS
 )
 
 #: Unparsed formats a later read of the repository takes. For statement sites
