@@ -355,9 +355,14 @@ _CPP_STORAGE_MACRO_RE = re.compile(
     re.MULTILINE,
 )
 # What only a compiler of managed C++ reads: the grammar takes ``T^ e`` for no parameter.
-_CPP_MANAGED_RE = re.compile(rb"^[ \t]*#[ \t]*if[^\n]*\b(?:_MANAGED|__cplusplus_cli)\b", re.MULTILINE)
+_CPP_MANAGED_RE = re.compile(
+    rb"^[ \t]*#[ \t]*if(?!ndef)[^\n]*(?<!!)(?<!!defined\()(?<!!defined )\b(?:_MANAGED|__cplusplus_cli)\b",
+    re.MULTILINE,
+)
 _CPP_ARM_END_RE = re.compile(rb"^[ \t]*#[ \t]*(?:else|elif|endif)\b", re.MULTILINE)
-_CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])\^(?=\s*[\w>,)])")
+_CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])[ \t]*\^(?=\s*(?:(\w)|[>,)]))")
+#: Nothing but types and names, as ahead of the ``(`` of a declared function.
+_CPP_TYPES_RE = re.compile(rb"(?!.*\b(?:return|throw|case|else|new|delete)\b)[\w:<>,*&^\s]+", re.DOTALL)
 # A call-shaped macro at the head of a statement or member with more code
 # after it on the line (``IF_ASSERTS(bool ok =) Insert(k);``, ``ALIGN(16) float
 # v;``). No call is followed by a name, so the macro is a prefix whose argument
@@ -665,6 +670,33 @@ def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:
     return [m.span(1) if m.group(1) else m.span(2) for m in matches if m.group(3) not in local]
 
 
+def _handle_spans(source: bytes, start: int, end: int) -> list[tuple[int, int]]:
+    """The ``^`` of managed types between the line of *start* and *end*."""
+    start = source.find(b"\n", start, end) + 1 or end
+    return [
+        m.span()
+        for m in _CPP_HANDLE_RE.finditer(source, start, end)
+        if not m.group(1) or _declares(source[start : m.start()])
+    ]
+
+
+def _declares(head: bytes) -> bool:
+    """Whether a name that follows *head* is declared: ``T ^x`` alone or as a parameter, where
+    ``go(a ^b)`` and ``x = a ^b`` calculate."""
+    head = re.split(rb"[;{}]", head)[-1]
+    depth, at = 0, len(head) - 1
+    while at >= 0 and depth >= 0:
+        depth += (head[at] == ord(")")) - (head[at] == ord("("))
+        at -= 1
+    if depth >= 0:
+        return _CPP_TYPES_RE.fullmatch(head) is not None
+    function, written = head[: at + 1].strip(), head[at + 2 :].rpartition(b",")[2]
+    if _CPP_TYPES_RE.fullmatch(written) is None:
+        return False
+    is_typed = re.search(rb"[\w>*&^]\s+[\w:~]+\Z|[*&^][\w:~]+\Z", function) is not None
+    return function == b"catch" or (is_typed and _CPP_TYPES_RE.fullmatch(function) is not None)
+
+
 def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """First-member macro lines, less a constructor of a class the file names."""
     matches = list(_CPP_FIRST_MEMBER_MACRO_RE.finditer(source))
@@ -815,7 +847,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
     for managed in _CPP_MANAGED_RE.finditer(source):
         end = _CPP_ARM_END_RE.search(source, managed.end())
         stop = end.start() if end is not None else managed.end()
-        spans += [m.span() for m in _CPP_HANDLE_RE.finditer(source, managed.end(), stop)]
+        spans += _handle_spans(source, managed.end(), stop)
     spans += [
         m.span()
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)

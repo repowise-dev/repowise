@@ -510,6 +510,23 @@ UINT static const other = 1;
     assert kept == source.replace(b"APP_API", b"       ")
 
 
+@pytest.mark.parametrize(
+    ("code", "handles"),
+    [
+        ("void f(int a, int b) { go(a^b); int c = a^b; c = (a) ^b; return a^b; }", 0),
+        ("int f(int a) { return go(1, a^a) + a * go(a^a); }", 0),
+        ("void f(const String ^name, List<int>^ all) { Object^ o; }", 3),
+        ("void f() { try { } catch (Exception^ e) { } }", 1),
+        ("Text* f(Map<Key^, Value^>^ all);", 3),
+    ],
+)
+def test_an_exclusive_or_of_managed_code_stays(code: str, handles: int) -> None:
+    kept = prepare_cpp_source(f"#ifdef _MANAGED\n{code}\n#endif\n".encode()).decode()
+    assert code.count("^") - kept.count("^") == handles
+    apart = f"#if !defined(_MANAGED)\n{code}\n#endif\n#ifndef _MANAGED\n{code}\n#endif\n"
+    assert prepare_cpp_source(apart.encode()).decode() == apart
+
+
 def test_a_handle_of_managed_code_is_blanked_in_its_arm_only() -> None:
     source = b"""#if defined(_MANAGED)
 template <typename T> std::string show(T^ e) { return Maker<T^>::make(e); }
