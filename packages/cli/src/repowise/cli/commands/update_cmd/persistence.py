@@ -395,6 +395,7 @@ def _rescore_stale_findings(
     *,
     head_ts: float | None,
     parsed_files: list | None,
+    source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
     git_persisted: bool,
@@ -448,7 +449,13 @@ def _rescore_stale_findings(
         from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
         with timed(timings, "security_rescan"):
-            if run_full_security_rescan(repo_path, exclude_patterns or []):
+            if run_full_security_rescan(
+                repo_path,
+                exclude_patterns or [],
+                state,
+                parsed_files=parsed_files,
+                source_map=source_map,
+            ):
                 security_scanner_version = SECURITY_SCANNER_VERSION
     return last_full_rescore_at, health_analyzer_version, security_scanner_version
 
@@ -933,6 +940,7 @@ def _persist_index_only_update(
             state,
             head_ts=head_ts,
             parsed_files=parsed_files,
+            source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
             git_persisted="Git persist" not in failed_steps,
@@ -1364,15 +1372,25 @@ def renderer_changed(
     )
 
 
-def rescan_security_if_changed(repo_path: Any, state: dict, exclude_patterns: list[str]) -> bool:
+def rescan_security_if_changed(
+    repo_path: Any,
+    state: dict,
+    exclude_patterns: list[str],
+    *,
+    parsed_files: list | None = None,
+    source_map: dict | None = None,
+) -> bool:
     """Full security rescan when the scanner changed, stamping ``state`` on success.
 
+    *parsed_files* and *source_map* are the run's own, when it built the index.
     Returns True only when it rescanned and stamped, so the caller knows
     ``state`` needs saving. A failed rescan leaves the stamp for a retry.
     """
     if not security_scanner_changed(state):
         return False
-    if not run_full_security_rescan(repo_path, exclude_patterns):
+    if not run_full_security_rescan(
+        repo_path, exclude_patterns, state, parsed_files=parsed_files, source_map=source_map
+    ):
         return False
     from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
@@ -1440,20 +1458,30 @@ def run_decay_health_rescore(
         return False
 
 
-def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> bool:
+def run_full_security_rescan(
+    repo_path: Any,
+    exclude_patterns: list[str],
+    state: dict,
+    *,
+    parsed_files: list | None = None,
+    source_map: dict | None = None,
+) -> bool:
     """Rescan every tracked working-tree file against the current scanner (#3072).
 
     Unlike the health decay rescore, there is no stored structural fact to
-    replay from the DB: a security finding comes from the raw source text, so
-    this does its own full parse (``collect_sources=True``) rather than reusing
-    the update's changed-files-only ``parsed_files``. Best-effort: returns True
+    replay from the DB: a security finding comes from the raw source text. An
+    update that built the index hands over its *parsed_files* and *source_map*,
+    which cover the whole repo; without them this parses the repo itself, in
+    the scope *state* records. Best-effort: returns True
     on success so the caller can stamp ``security_scanner_version``; a failure
     is logged and leaves the stamp so the next update retries. Files the scan
     itself failed on do not count as one: the same text fails the same way, and
     each later update would parse the whole repo again for them.
     """
     try:
-        not_checked = run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        not_checked = run_async(
+            _rescan_whole_repo(repo_path, exclude_patterns, state, parsed_files, source_map)
+        )
         if not_checked:
             console.print(not_checked, style="yellow", markup=False)
         return True
@@ -1462,21 +1490,30 @@ def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> boo
         return False
 
 
-async def _security_rescan_from_full_parse(
-    repo_path: Any, exclude_patterns: list[str]
+async def _rescan_whole_repo(
+    repo_path: Any,
+    exclude_patterns: list[str],
+    state: dict,
+    parsed_files: list | None,
+    source_map: dict | None,
 ) -> str | None:
     """Full-replace security rescan over every tracked working-tree file.
 
-    Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, so
-    this does its own full repo parse with ``collect_sources=True`` rather
-    than the changed-files-only ``parsed_files`` the rest of ``update`` works
-    from, the same way ``init`` has the full source available for its first
-    scan. ``replace_findings`` only ever deletes/replaces working-tree rows
+    Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, and
+    the rest need each file's text. A parsed file without its text would be
+    scanned as empty and lose its findings, so any gap means a parse of our
+    own. ``replace_findings`` only ever deletes/replaces working-tree rows
     (``commit_sha`` empty); history rows from ``scan --history`` are untouched.
     """
     from repowise.core.pipeline.persist import rescan_repo_security
 
-    parsed_files, source_map, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
-        repo_path, exclude_patterns, collect_sources=True
-    )
-    return await rescan_repo_security(repo_path, parsed_files, source_map)
+    sources = source_map or {}
+    if not parsed_files or any(p.file_info.path not in sources for p in parsed_files):
+        parsed_files, sources, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
+            repo_path,
+            exclude_patterns,
+            collect_sources=True,
+            include_submodules=bool(state.get("include_submodules", False)),
+            include_nested_repos=bool(state.get("include_nested_repos", False)),
+        )
+    return await rescan_repo_security(repo_path, parsed_files, sources)

@@ -1330,8 +1330,8 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     if run.extraction_changed:
         run.git_is_current = False
     _announce_rework(run)
-    # Not in ``git_is_current``: the rescan parses on its own, and every exit that
-    # skips the re-parse runs it instead.
+    # Not in ``git_is_current``: every exit that skips the re-parse runs the rescan
+    # itself, with a parse of its own.
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
@@ -2889,7 +2889,13 @@ def _save_index(run: UpdateRun) -> IndexSave:
     # The write above only rescanned the changed files.
     if run.scanner_changed:
         with timed(run.timings, "security_rescan"):
-            rescan_security_if_changed(run.repo_path, run.state, run.exclude_patterns)
+            rescan_security_if_changed(
+                run.repo_path,
+                run.state,
+                run.exclude_patterns,
+                parsed_files=run.parsed_files,
+                source_map=run.source_map,
+            )
     save_index_state(run, write.failed_steps)
     return write
 
