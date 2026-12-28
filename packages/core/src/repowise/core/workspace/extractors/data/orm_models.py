@@ -229,24 +229,41 @@ class SqlAlchemyDjangoDialect:
         name_offsets = self._name_token_offsets(content, func_name)
         call_re = re.compile(rf"(?<![\w.]){re.escape(func_name)}\s*\(")
         for m in call_re.finditer(content):
-            if name_offsets is not None and m.start() not in name_offsets:
-                continue  # an example in a string or comment, not a call
-            if content[: m.start()].rstrip().endswith("def"):
-                continue  # the definition itself, not a call
-            args = call_arguments(content, m.end() - 1) or []
-            table = self._call_literal(content, args, param, params, defaults, m.start())
-            if table is None:
-                continue
-            if schema_param is not None:
-                schema = self._call_literal(
-                    content, args, schema_param, params, defaults, m.start()
-                )
-                if schema is None:
-                    continue
-                if schema:
-                    table = f"{schema}.{table}"
-            tables.append((table, m.start()))
+            table = self._call_table(
+                content, m, name_offsets, param, schema_param, params, defaults
+            )
+            if table is not None:
+                tables.append((table, m.start()))
         return tables
+
+    def _call_table(
+        self,
+        content: str,
+        match: re.Match[str],
+        name_offsets: set[int] | None,
+        param: str,
+        schema_param: str | None,
+        params: list[str],
+        defaults: dict[str, str],
+    ) -> str | None:
+        """The qualified table one helper call site declares, or ``None``."""
+        if name_offsets is not None and match.start() not in name_offsets:
+            return None  # an example in a string or comment, not a call
+        if content[: match.start()].rstrip().endswith("def"):
+            return None  # the definition itself, not a call
+        args = call_arguments(content, match.end() - 1) or []
+        table = self._call_literal(content, args, param, params, defaults, match.start())
+        if table is None or schema_param is None:
+            return table
+        schema = self._call_literal(content, args, schema_param, params, defaults, match.start())
+        return self._qualify(table, schema)
+
+    @staticmethod
+    def _qualify(table: str, schema: str | None) -> str | None:
+        """``table`` under a traced schema; ``None`` schema declares nothing."""
+        if schema is None:
+            return None
+        return f"{schema}.{table}" if schema else table
 
     def _call_literal(
         self,
@@ -266,22 +283,27 @@ class SqlAlchemyDjangoDialect:
         unresolved: ``None`` here means "declare nothing", while an empty
         string is a traced ``None``, i.e. deliberately unqualified.
         """
-        value = None
-        for arg in args:
-            keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
-            if keyword is not None and keyword.group("name") == param:
-                value = keyword.group("value").strip()
-                break
-        if value is None and param in params and params.index(param) < len(args):
-            candidate = args[params.index(param)].strip()
-            if self._KEYWORD_ARG_RE.fullmatch(candidate) is None:
-                value = candidate
+        value = self._argument_value(args, param, params)
         if value is None and any(arg.strip().startswith("**") for arg in args):
             return None  # a ``**kwargs`` call may override any default
         if value is None:
             value = defaults.get(param)
-        if value is None:
-            return None
+        return self._literal_value(content, value, call_pos) if value is not None else None
+
+    def _argument_value(self, args: list[str], param: str, params: list[str]) -> str | None:
+        """The raw argument text passed for ``param``, keyword or positional."""
+        for arg in args:
+            keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
+            if keyword is not None and keyword.group("name") == param:
+                return keyword.group("value").strip()
+        if param in params and params.index(param) < len(args):
+            candidate = args[params.index(param)].strip()
+            if self._KEYWORD_ARG_RE.fullmatch(candidate) is None:
+                return candidate
+        return None
+
+    def _literal_value(self, content: str, value: str, call_pos: int) -> str | None:
+        """A raw argument read as a literal, a traced ``None`` as ``""``."""
         if value == "None":
             return ""
         literal = self._BARE_STRING_RE.fullmatch(value)
@@ -378,18 +400,27 @@ class SqlAlchemyDjangoDialect:
         for m in self._DEF_RE.finditer(content):
             if m.start() > call_pos:
                 break
-            params, defaults, declared = self._function_params(content, m.end() - 1)
-            if not needed <= declared:
-                continue
-            signature_end = self._signature_end(content, m.end() - 1)
-            if call_pos < signature_end:
-                continue
-            body_end = self._body_end(content, signature_end, len(m.group("indent")))
-            if call_pos < body_end and (best is None or m.start() > best[0]):
-                best = (m.start(), m.group("name"), params, defaults)
+            candidate = self._enclosing_candidate(content, m, needed, call_pos)
+            if candidate is not None and (best is None or candidate[0] > best[0]):
+                best = candidate
         if best is None:
             return None
         return best[1], best[2], best[3]
+
+    def _enclosing_candidate(
+        self, content: str, match: re.Match[str], needed: set[str], call_pos: int
+    ) -> tuple[int, str, list[str], dict[str, str]] | None:
+        """One ``def`` as an enclosing candidate, when it wraps the call."""
+        params, defaults, declared = self._function_params(content, match.end() - 1)
+        if not needed <= declared:
+            return None
+        signature_end = self._signature_end(content, match.end() - 1)
+        if call_pos < signature_end:
+            return None
+        body_end = self._body_end(content, signature_end, len(match.group("indent")))
+        if call_pos >= body_end:
+            return None
+        return match.start(), match.group("name"), params, defaults
 
     @staticmethod
     def _function_params(
@@ -405,16 +436,24 @@ class SqlAlchemyDjangoDialect:
             if stripped.startswith("*") and not stripped.startswith("**"):
                 keyword_only = True
                 continue
-            name, sep, default = stripped.partition("=")
-            name = name.split(":", 1)[0].strip().lstrip("*")
-            if not name or name == "/":
+            name, default = SqlAlchemyDjangoDialect._param_parts(stripped)
+            if name is None:
                 continue
             declared.add(name)
-            if sep:
-                defaults[name] = default.strip()
+            if default is not None:
+                defaults[name] = default
             if not keyword_only:
                 params.append(name)
         return params, defaults, declared
+
+    @staticmethod
+    def _param_parts(stripped: str) -> tuple[str | None, str | None]:
+        """``(name, default)`` for one parameter, ``name`` None to skip it."""
+        name, sep, default = stripped.partition("=")
+        name = name.split(":", 1)[0].strip().lstrip("*")
+        if not name or name == "/":
+            return None, None
+        return name, default.strip() if sep else None
 
     @staticmethod
     def _body_end(content: str, signature_end: int, indent: int) -> int:
@@ -427,24 +466,34 @@ class SqlAlchemyDjangoDialect:
         a triple-quoted string do not end it, wherever they sit.
         """
         lines = content.splitlines(keepends=True)
-        offsets = []
-        pos = 0
-        for line in lines:
-            offsets.append(pos)
-            pos += len(line)
+        offsets = SqlAlchemyDjangoDialect._line_offsets(lines)
         triple = None
         for i in range(content.count("\n", 0, signature_end) + 1, len(lines)):
             line = lines[i]
             if triple is not None:
-                if triple in line:
-                    triple = None
+                triple = None if triple in line else triple
                 continue
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if len(line) - len(line.lstrip()) <= indent:
                 return offsets[i]
-            triple = next((quote for quote in ('"""', "'''") if line.count(quote) % 2), None)
+            triple = SqlAlchemyDjangoDialect._opening_triple(line)
         return len(content)
+
+    @staticmethod
+    def _line_offsets(lines: list[str]) -> list[int]:
+        """The character offset each line starts at."""
+        offsets = []
+        pos = 0
+        for line in lines:
+            offsets.append(pos)
+            pos += len(line)
+        return offsets
+
+    @staticmethod
+    def _opening_triple(line: str) -> str | None:
+        """The triple quote a line opens without closing, if any."""
+        return next((quote for quote in ('"""', "'''") if line.count(quote) % 2), None)
 
     @classmethod
     def _signature_end(cls, content: str, open_paren: int) -> int:
@@ -465,11 +514,8 @@ class SqlAlchemyDjangoDialect:
                 newline = content.find("\n", i)
                 i = len(content) if newline == -1 else newline
                 continue
-            if char in "([{":
-                depth += 1
-            elif char in ")]}":
-                depth -= 1
-            elif char == ":" and depth == 0:
+            depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(char, 0)
+            if char == ":" and depth == 0:
                 return i + 1
             i += 1
         return open_paren
