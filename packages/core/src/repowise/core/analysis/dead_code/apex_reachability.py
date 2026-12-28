@@ -35,8 +35,8 @@ from ...ingestion.traverser import is_output_dir
 from .constants import never_flag_path
 from .contract_methods import APEX_PLATFORM_TYPES
 from .file_reachability import has_dependency_importer
+from .mentions import IDENTIFIER_RE, MIN_ANSWERABLE_NAME_LEN
 from .models import DeadCodeFindingData, DeadCodeKind
-from .name_occurrences import IDENTIFIER_RE, MIN_ANSWERABLE_NAME_LEN
 from .risk_factors import Doubt
 
 APEX_LANGUAGE = "apex"
