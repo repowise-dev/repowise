@@ -97,21 +97,26 @@ def _is_port_free(host: str, port: int) -> bool:
     return True
 
 
-def _find_free_port(host: str, preferred: int, label: str, max_attempts: int = 20) -> int:
+def _find_free_port(
+    host: str, preferred: int, label: str, max_attempts: int = 20, *, exclude: int | None = None
+) -> int:
     """Return *preferred* if free, otherwise the next free port within range.
+
+    *exclude* is a port already chosen for the other server, which does not
+    listen on it yet.
 
     Falls back to an OS-assigned port if a contiguous slot can't be found.
     Prints a notice when the preferred port is unavailable so the user knows
     the bind moved.
     """
-    if _is_port_free(host, preferred):
+    if preferred != exclude and _is_port_free(host, preferred):
         return preferred
 
     for offset in range(1, max_attempts + 1):
         candidate = preferred + offset
         if candidate > 65535:
             break
-        if _is_port_free(host, candidate):
+        if candidate != exclude and _is_port_free(host, candidate):
             console.print(
                 f"[yellow]Port {preferred} for {label} is in use, using {candidate} instead.[/yellow]"
             )

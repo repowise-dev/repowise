@@ -880,7 +880,7 @@ class _Proc:
 @pytest.fixture
 def serve(monkeypatch, tmp_path) -> dict:
     """Stub every side effect of `serve` and record the order of calls."""
-    _own_env(monkeypatch, "REPOWISE_API_KEY")
+    _own_env(monkeypatch, "REPOWISE_API_KEY", "REPOWISE_UI_PORT")
     monkeypatch.setenv("REPOWISE_HOST", "127.0.0.1")
     monkeypatch.setenv("REPOWISE_DB_URL", "sqlite+aiosqlite:///:memory:")
     (tmp_path / ".repowise").mkdir()
@@ -913,7 +913,7 @@ def serve(monkeypatch, tmp_path) -> dict:
     monkeypatch.setattr(_embedder, "_load_local_provider_config", rec("load_local"))
     monkeypatch.setattr(_embedder, "_setup_embedder", rec("setup_embedder"))
 
-    def free_port(host, port, label):
+    def free_port(host, port, label, **_):
         ev.append(("port", host, port, label))
         return port + 1
 
@@ -974,6 +974,19 @@ def test_serve_api_only_order_and_uvicorn_args(serve) -> None:
     assert serve["lock"]["ui_port"] is None
     # The lock is removed once uvicorn returns.
     assert not (serve["tmp"] / ".repowise" / "serve.lock.json").exists()
+
+
+@pytest.mark.parametrize(("busy", "ports"), [(None, (3000, 3001)), (3000, (3001, 3002))])
+def test_serve_web_ui_skips_the_api_port(serve, monkeypatch, busy, ports) -> None:
+    serve["cached"] = True
+    monkeypatch.setattr(_ports, "_find_free_port", serve_cmd._find_free_port)
+    monkeypatch.setattr(_ports, "_is_port_free", lambda _host, port: port != busy)
+
+    result = _invoke("--port", "3000")
+
+    assert result.exit_code == 0, result.output
+    assert (serve["lock"]["port"], serve["lock"]["ui_port"]) == ports
+    assert f"Port 3000 for web UI is in use, using {ports[1]} instead." in result.output
 
 
 def test_serve_without_node_skips_ui(serve) -> None:

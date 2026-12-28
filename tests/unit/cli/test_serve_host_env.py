@@ -34,7 +34,7 @@ def stub_serve(monkeypatch, tmp_path) -> dict:
     monkeypatch.setattr(_embedder, "_setup_embedder", lambda: None)
     monkeypatch.setattr(_lock, "_serve_lock_path", lambda: None)
     # No real sockets: the port probe is not what these tests are about.
-    monkeypatch.setattr(_ports, "_find_free_port", lambda _host, port, _label: port)
+    monkeypatch.setattr(_ports, "_find_free_port", lambda _host, port, _label, **_: port)
     monkeypatch.setattr(_frontend, "_launch_web_ui", fake_launch)
     monkeypatch.delenv("REPOWISE_API_KEY", raising=False)
     # No scoped-tokens file either, whatever the developer's home holds.
