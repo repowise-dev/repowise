@@ -391,6 +391,11 @@ _CPP_MEMBER_MACRO_RE = re.compile(
     + rb"|[^()\";{}])*\))*\)[ \t]*;?)[ \t]*(?=//|\r?$)",
     re.MULTILINE,
 )
+# Qt's word in front of a signal (``emit done(1);``), which expands to nothing: the grammar
+# reads a declaration of a ``done`` of the type ``emit``.
+_CPP_EMIT_RE = re.compile(
+    rb"(?:^|[;{}):]|\belse\b)[ \t]*\b(Q_EMIT|emit)(?=[ \t]+[A-Za-z_:(*/][^;{}=\r\n]*\()", re.MULTILINE
+)
 _CPP_BODY_END_RE = re.compile(rb"(?:\s|//[^\r\n]*+|/\*.*?\*/)*+\}", re.DOTALL)
 # What precedes a class body's ``{``: no parens or ``=`` once head runs are gone.
 _CPP_CLASS_OPENER_RE = re.compile(rb"(?<!enum )\b(?:class|struct|union)\b[^()=;{}]*\Z")
@@ -825,7 +830,7 @@ def cpp_class_head_macros(source: bytes) -> frozenset[str]:
 
 def prepare_cpp_source(source: bytes) -> bytes:
     """Blank class-head specifier runs, constructor attribute macros,
-    macro-only and prefix macros, trailing thread-safety annotations and
+    macro-only and prefix macros, Qt's ``emit``, trailing thread-safety annotations and
     ``extern template`` lines of functions.
 
     All but the last are macros the grammar cannot see expanded, and all make it build the
@@ -853,6 +858,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
     spans += [m.span(1) for m in _CPP_EXTERN_TEMPLATE_RE.finditer(source)]
     spans += [m.span(1) for m in _CPP_STORAGE_MACRO_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_EMIT_RE.finditer(source)]
     for managed in _CPP_MANAGED_RE.finditer(source):
         end = _CPP_ARM_END_RE.search(source, managed.end())
         stop = end.start() if end is not None else managed.end()

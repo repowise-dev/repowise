@@ -90,3 +90,23 @@ def test_a_suite_that_is_not_compiled_gives_no_fixture(asked: Asked, hidden: str
     other = hidden.format("BOOST_FIXTURE_TEST_SUITE(off, Other)")
     text = f"{_FIXTURES}BOOST_FIXTURE_TEST_SUITE(all, Fixture)\n{other}\nBOOST_AUTO_TEST_CASE(one)\n{{\n"
     assert asked(f"{text}  /*it*/hit();\n}}\n") == {"it": "2"}
+
+
+def test_a_signal_is_called_behind_emit(asked: Asked) -> None:
+    found = asked("""struct Part { void moved(int a); };
+class Panel {
+  void go(bool b, Part* p);
+  void done(int a);
+  void sent();
+};
+void Panel::go(bool b, Part* p) {
+  emit /*first*/done(b);
+  Q_EMIT /*macro*/done(b); emit /*second*/sent();
+  if (b) emit /*branch*/sent(); else emit /*other*/done(1);
+  emit p->/*member*/moved(2);
+  auto later = [this] { emit /*lambda*/sent(); };
+}
+""")
+    assert found == {
+        "first": "4", "macro": "4", "second": "5", "branch": "5", "other": "4", "member": "1", "lambda": "5",
+    }  # fmt: skip
