@@ -223,7 +223,8 @@ def test_git_uses_a_bare_repository_only_when_it_is_named(lookups, tmp_path) -> 
 
     assert git("init", "-q", "tree") == 0
     tree, store = tmp_path / "tree", tmp_path / "store.git"
-    assert git("commit", "-q", "--allow-empty", "-m", "a", cwd=tree) == 0
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    assert git(*identity, "commit", "-q", "--allow-empty", "-m", "a", cwd=tree) == 0
     assert git("clone", "-q", "--bare", "tree", "store.git") == 0
     assert git("--git-dir=store.git", "worktree", "add", "-q", "linked") == 0
     programs.look_outside_the_working_folder()
