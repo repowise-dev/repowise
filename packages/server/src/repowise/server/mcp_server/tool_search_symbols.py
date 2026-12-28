@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, or_, select
@@ -65,7 +65,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     path_words,
 )
 from repowise.server.mcp_server._search_scope import searched, searched_clause
-from repowise.server.mcp_server._symbol_lookup import symbol_rank_key
+from repowise.server.mcp_server._symbol_lookup import body_kinds, declared_bodies, symbol_rank_key
 
 # Candidate ceiling: scoring/sorting happens in Python, so the SQL pre-filter
 # caps how many rows we pull. Generous enough that the true top-`limit` is
@@ -237,13 +237,16 @@ def _candidate_filter(qtokens: set[str], qnorm: str):
     return or_(*clauses) if clauses else None
 
 
-def _symbol_result(row: WikiSymbol, score: float) -> dict:
-    """Shape one symbol row into the issue #484 result contract."""
+def _symbol_result(row: WikiSymbol, score: float, kinds: Mapping[str, str]) -> dict:
+    """Shape one symbol row into the issue #484 result contract.
+
+    *kinds* is what ``body_kinds`` says of the rows shown.
+    """
     return {
         "type": "symbol",
         "symbol_id": row.symbol_id,
         "name": row.name,
-        "kind": row.kind,
+        "kind": kinds.get(row.symbol_id, row.kind),
         "file": row.file_path,
         "start_line": row.start_line,
         "end_line": row.end_line,
@@ -400,6 +403,26 @@ async def _symbol_graph(
     return nodes, flags
 
 
+async def _by_real_kind(
+    session: Any, repo_id: str, rows: list[WikiSymbol], symbol_kind: str | None
+) -> tuple[list[WikiSymbol], dict[str, str]]:
+    """*rows* of the kind *symbol_kind*, and the kind of each that is stored as another one:
+    a body can be stored as another kind than the declaration that passed the filter."""
+    if symbol_kind:
+        bodies = await declared_bodies(session, repo_id, rows)
+        if missing := set(filter(None, bodies.values())) - {r.symbol_id for r in rows}:
+            stmt = select(WikiSymbol).where(
+                WikiSymbol.repository_id == repo_id,
+                WikiSymbol.symbol_id.in_(missing),
+                searched_clause(WikiSymbol.file_path),
+            )
+            rows = [*rows, *(await session.execute(stmt)).scalars().all()]
+    kinds = await body_kinds(session, repo_id, rows)
+    if symbol_kind:
+        rows = [r for r in rows if kinds.get(r.symbol_id, r.kind) == symbol_kind]
+    return rows, kinds
+
+
 async def search_symbols_single(
     ctx: Any,
     query: str,
@@ -444,6 +467,7 @@ async def search_symbols_single(
         if not rows:
             return []
 
+        rows, kinds = await _by_real_kind(session, repository.id, rows, symbol_kind)
         gmap, flags = await _symbol_graph(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
@@ -483,7 +507,7 @@ async def search_symbols_single(
                 query,
                 name=row.name,
                 qualified_name=row.qualified_name,
-                kind=row.kind,
+                kind=kinds.get(row.symbol_id, row.kind),
                 path=row.file_path,
                 language=row.language,
                 parent_name=row.parent_name,
@@ -496,7 +520,7 @@ async def search_symbols_single(
 
     # Highest score first; equal scores (every exact match) by the shared key.
     scored.sort(key=_rank)
-    return [_symbol_result(row, score) for score, row in scored[:limit]]
+    return [_symbol_result(row, score, kinds) for score, row in scored[:limit]]
 
 
 def _norm_path(path: str) -> str:
