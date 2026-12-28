@@ -756,6 +756,8 @@ def test_ls_long_compacts_columns(load_fixture) -> None:
         ('time=2026-12-28T00:00:01Z level={} msg="{}" took=3ms', ("info", "warn", "error")),
         ('{{"level":"{}","time":"2026-12-28T00:00:01Z","msg":"{}"}}', ("info", "warn", "error")),
         ('{{"level":{},"time":1766880001,"msg":"{}"}}', ("30", "40", "50")),  # pino
+        ('time=2026-12-28T00:00:01Z log_level={} msg="{}"', ("info", "warn", "error")),
+        ('msg="{1}" note="set level=debug" level={0}', ("info", "warn", "error")),
     ],
 )
 def test_logs_keep_the_level_of_structured_lines(line: str, levels: tuple[str, ...]) -> None:

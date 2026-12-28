@@ -23,7 +23,7 @@ _COMMAND_RE = re.compile(
 _LEVEL_RE = re.compile(r"\b(CRITICAL|FATAL|ERROR|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b")
 _SEVERE_RE = re.compile(r"\b(CRITICAL|FATAL|ERROR|ERR)\b")
 # The level as a field: logfmt `level=error`, JSON `"level":"error"`, pino `"level":50`.
-_LEVEL_FIELD_RE = re.compile(r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?P<level>\w+)')
+_LEVEL_FIELD_RE = re.compile(r'(?i)(?:\b|_)(?:level|lvl|severity)"?\s*[=:]\s*"?(\w+)')
 _SEVERE_LEVELS = frozenset({"critical", "fatal", "panic", "error", "err", "50", "60"})
 _TS_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
@@ -98,13 +98,13 @@ class LogsFilter(OutputFilter):
         return "\n".join(rendered)
 
 
-def _level_field(line: str) -> str:
-    m = _LEVEL_FIELD_RE.search(line)
-    return m.group("level").lower() if m else ""
+def _level_fields(line: str) -> list[str]:
+    """Every level named in *line*: its message can quote one too."""
+    return [level.lower() for level in _LEVEL_FIELD_RE.findall(line)]
 
 
 def _is_severe(line: str) -> bool:
-    return bool(_SEVERE_RE.search(line)) or _level_field(line) in _SEVERE_LEVELS
+    return bool(_SEVERE_RE.search(line)) or not _SEVERE_LEVELS.isdisjoint(_level_fields(line))
 
 
 _KV_RE = re.compile(r"(?<==)[^\s,;\]]+")
@@ -124,4 +124,4 @@ def _template(line: str) -> str:
     t = _KV_RE.sub("<v>", t)
     t = _HEX_RE.sub("<hex>", t)
     t = _NUM_RE.sub("<n>", t)
-    return f"{_level_field(line)} {t}"
+    return f"{' '.join(_level_fields(line))} {t}"
