@@ -39,6 +39,7 @@ from .known import (
     literal,
     optional,
     stripped,
+    sure,
 )
 from .names import names_a_type
 from .relations import common, starts_with_dot
@@ -342,7 +343,8 @@ class SwiftReader(Caller):
         return self._library_operator(op, a, b)
 
     def _library_operator(self, op: str, a: Type, b: Type) -> Type:
-        """What an operator of the library gives for an *a* and a *b*."""
+        """What an operator of the library gives for an *a* and a *b*, neither one optional."""
+        a, b = sure(a), sure(b)
         held = common(self.relations, self.program, [a, b])
         if op in ("..<", "..."):
             t = self.program.reduced(held)
@@ -448,6 +450,7 @@ class SwiftReader(Caller):
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
         if t is not None and t[0] == "y":
             receiver, t = TypeName(t[1]), t[1]
+        t = self.with_member(t, name)
         if t == NULL or t is None:
             return self._unread(name, site, args)
         if name == INIT:
@@ -551,6 +554,7 @@ class SwiftReader(Caller):
                 self.read(expr, env)
                 continue
             t = self.plain(self.read(expr, env))
+            t = sure(t) if unwraps else t
             if unwraps and is_optional(t):
                 t = t[2][0] if t is not None else None
             self.bind(pattern, t, env)

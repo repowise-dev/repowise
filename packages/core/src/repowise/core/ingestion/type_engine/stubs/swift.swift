@@ -29,7 +29,7 @@ public protocol CodingKey: CustomStringConvertible { var stringValue: String { g
 public protocol Encodable { func encode(to encoder: any Encoder) throws }
 public protocol Decodable { init(from decoder: any Decoder) throws }
 public typealias Codable = Encodable & Decodable
-public protocol Strideable: Comparable { func advanced(by n: Int) -> Self; func distance(to other: Self) -> Int }
+public protocol Strideable: Comparable { associatedtype Stride; func advanced(by n: Stride) -> Self; func distance(to other: Self) -> Stride }
 
 public protocol ExpressibleByIntegerLiteral { associatedtype IntegerLiteralType; init(integerLiteral value: IntegerLiteralType) }
 public protocol ExpressibleByFloatLiteral { associatedtype FloatLiteralType; init(floatLiteral value: FloatLiteralType) }
@@ -81,6 +81,7 @@ public protocol AdditiveArithmetic: Equatable { static var zero: Self { get } }
 public protocol Numeric: AdditiveArithmetic, ExpressibleByIntegerLiteral { init?<T: BinaryInteger>(exactly source: T); var magnitude: Self { get } }
 public protocol SignedNumeric: Numeric { mutating func negate() }
 public protocol BinaryInteger: Numeric, Hashable, Strideable, CustomStringConvertible {
+  associatedtype Stride = Int
   init()
   init<T: BinaryInteger>(_ source: T)
   init<T: BinaryFloatingPoint>(_ source: T)
@@ -119,6 +120,7 @@ public protocol FixedWidthInteger: BinaryInteger, LosslessStringConvertible {
 public protocol SignedInteger: BinaryInteger, SignedNumeric {}
 public protocol UnsignedInteger: BinaryInteger {}
 public protocol FloatingPoint: SignedNumeric, Strideable, Hashable {
+  associatedtype Stride = Self
   init<T: BinaryInteger>(_ value: T)
   static var infinity: Self { get }
   static var nan: Self { get }
@@ -133,7 +135,7 @@ public protocol FloatingPoint: SignedNumeric, Strideable, Hashable {
   func squareRoot() -> Self
   func truncatingRemainder(dividingBy other: Self) -> Self
 }
-public protocol BinaryFloatingPoint: FloatingPoint, ExpressibleByFloatLiteral {}
+public protocol BinaryFloatingPoint: FloatingPoint, ExpressibleByFloatLiteral { init<T: BinaryFloatingPoint>(_ value: T) }
 public enum FloatingPointRoundingRule { case up; case down; case towardZero; case awayFromZero; case toNearestOrEven; case toNearestOrAwayFromZero }
 public struct Int: FixedWidthInteger, SignedInteger, Codable {}
 public struct Int8: FixedWidthInteger, SignedInteger, Codable {}
@@ -587,6 +589,7 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public func lowercased() -> String {}
   public func uppercased() -> String {}
   public init()
+  public init(_ other: String)
   public init(_ c: Character)
   public init(_ c: Unicode.Scalar)
   public init(_ s: Substring)

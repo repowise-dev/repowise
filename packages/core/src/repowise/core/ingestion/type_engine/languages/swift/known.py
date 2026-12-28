@@ -20,11 +20,13 @@ ANY_HASHABLE = _plain("AnyHashable")
 BOOL = _plain("Bool")
 INT = _plain("Int")
 DOUBLE = _plain("Double")
+CGFLOAT = _plain("CGFloat")
 STRING = _plain("String")
 ERROR: Type = ("c", library_key("Error", 1), (None,))
 VOID: Type = ("t", (), ())
 
 OPTIONAL = library_key("Optional", 1)
+_UNSURE = ("?",)
 ARRAY = library_key("Array", 1)
 SET = library_key("Set", 1)
 DICTIONARY = library_key("Dictionary", 2)
@@ -49,7 +51,7 @@ COVARIANT = frozenset({ARRAY, SET, DICTIONARY, OPTIONAL})
 WHOLE = frozenset(
     _plain(f"{sign}Int{size}") for sign in ("", "U") for size in ("", "8", "16", "32", "64")
 )
-REAL = frozenset({DOUBLE, _plain("Float"), _plain("CGFloat")})
+REAL = frozenset({DOUBLE, _plain("Float"), CGFLOAT})
 _TEXT = frozenset(map(_plain, ("Character", "Substring", "StaticString", "Unicode.Scalar")))
 
 #: What a literal of each kind goes as besides its own type, and the protocols of the
@@ -73,6 +75,13 @@ LITERALS: dict[str, tuple[frozenset[Type], tuple[str, ...]]] = {
 
 def _words(names: str) -> frozenset[str]:
     return frozenset(names.split())
+
+
+#: The protocols of the library that the stubs write on each type that has them.
+STATED = _words(
+    "AdditiveArithmetic Numeric SignedNumeric BinaryInteger FixedWidthInteger SignedInteger"
+    " UnsignedInteger FloatingPoint BinaryFloatingPoint StringProtocol"
+)
 
 
 def _above(**listed: str) -> dict[str, str]:
@@ -238,7 +247,23 @@ def classes_above(name: str) -> tuple[str, ...]:
 
 def optional(t: Type) -> Type:
     """A *t* that may be missing."""
+    t = sure(t)
     return t if is_optional(t) else ("c", OPTIONAL, (t,))
+
+
+def unsure(t: Type) -> Type:
+    """A *t* or an optional of it, where nobody can tell which: ``Double(x)`` of an unread
+    ``x`` is optional for a text and not for a number."""
+    return ("l", t, _UNSURE)
+
+
+def is_unsure(t: Type) -> bool:
+    return t is not None and t[0] == "l" and t[2] == _UNSURE
+
+
+def sure(t: Type) -> Type:
+    """*t*, or the type itself where it may be an optional of it."""
+    return t[1] if t is not None and is_unsure(t) else t
 
 
 def is_optional(t: Type) -> bool:
@@ -247,6 +272,7 @@ def is_optional(t: Type) -> bool:
 
 def stripped(t: Type) -> Type:
     """*t* without every ``?`` on it."""
+    t = sure(t)
     while t is not None and is_optional(t):
         t = t[2][0]
     return t

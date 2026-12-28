@@ -17,7 +17,7 @@ from ...frontend import Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
-from .known import ABOVE, is_optional
+from .known import ABOVE, is_optional, is_unsure
 from .names import Names
 
 if TYPE_CHECKING:
@@ -514,7 +514,7 @@ class Program:
         if not is_part(t):
             return t
         assert t is not None
-        if t[0] == "l":
+        if t[0] == "l" and not is_unsure(t):
             return self.reduced(t[1])
         if t[0] == "p":
             return self.associated(self.reduced(t[1]), t[3])

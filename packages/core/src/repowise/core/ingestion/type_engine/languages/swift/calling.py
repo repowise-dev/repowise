@@ -30,8 +30,10 @@ from .known import (
     PARTS,
     classes_above,
     is_optional,
+    is_unsure,
     optional,
     stripped,
+    unsure,
 )
 from .names import FAR, names_a_type
 from .program import Program
@@ -103,6 +105,14 @@ class Caller(Walker):
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
+
+    def with_member(self, t: Type, name: str) -> Type:
+        """*t* as what it has to be to have the member *name*, where it may be optional."""
+        if t is None or not is_unsure(t):
+            return t
+        missing = optional(t[1])
+        its_own = self.index.members(missing, name).hits and not self.members(t[1], name)
+        return missing if its_own else t[1]
 
     def _run_by(self, t: Any, hits: list[Hit]) -> list[Hit]:
         """*hits* on a *t*. What a protocol of the repo asks of a type of a library, that type
@@ -191,7 +201,7 @@ class Caller(Walker):
             return self._global(name, env)
         if isinstance(receiver, TypeName):
             return self._select_static(receiver.type, name)
-        t = self.type_of(receiver)
+        t = self.with_member(self.type_of(receiver), name)
         if name == "self":
             return t
         if t is not None and t[0] == "y":
@@ -630,9 +640,23 @@ class Caller(Walker):
         else:
             self.answer(site, self._made_by(t, info, made, bool(best)))
         if best:
-            return self._made(t, self.settled(best, None, args))
+            gives = self._made(t, self.settled(best, None, args))
+            return unsure(stripped(gives)) if self._may_fail(fits, args) else gives
         self.settle(args)
         return t
+
+    def _may_fail(self, fits: list[Fit], args: Sequence[Given]) -> bool:
+        """Whether some of the initializers *fits* give an optional and some do not, and an
+        argument nobody read says which one runs."""
+        if len({is_optional(fit.ret) for fit in self.chooser.not_overridden(fits)}) < 2:
+            return False
+        generic = any(fit.member.decl.tparams for fit in fits)
+        return any(
+            arg.open is None
+            and not arg.functions
+            and (arg.type is None or (generic and arg.type[0] in ("x", "p")))
+            for arg in args
+        )
 
     def _made(self, t: Type, gives: Type) -> Type:
         """*t*, or an optional of it where the initializer that *gives* may fail."""

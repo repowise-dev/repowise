@@ -19,8 +19,8 @@ from ...relate import FREE, SAME, Bindings
 from ...types import Type, agrees, erase, mentions, substitute
 from ...values import Deferred, Hit
 from .foreign import FOREIGN
-from .known import ARRAY, VOID, is_optional, stripped
-from .relations import SwiftRelations, starts_with_dot
+from .known import ARRAY, VOID, is_optional, is_unsure, stripped
+from .relations import BY_VALUE, SwiftRelations, starts_with_dot
 
 if TYPE_CHECKING:
     from .program import Program
@@ -263,7 +263,7 @@ class Chooser:
 
     def _never_goes(self, a: Any, p: Any) -> bool:
         """Whether an *a* is plainly no *p*, asked before the type parameters are solved."""
-        return _is_plain(a) and _is_plain(p) and self._relate.converts(a, p) is None
+        return _is_plain(a) and _is_plain(p) and self._relate.passes(a, p) is None
 
     @staticmethod
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
@@ -328,7 +328,7 @@ class Chooser:
         for i, arg in enumerate(args):
             if arg.open is not None or arg.functions:
                 continue
-            score = self._relate.converts(arg.type, self._closed(asked[i], bound, owners))
+            score = self._relate.passes(arg.type, self._closed(asked[i], bound, owners))
             if score is None:
                 return None
             scores[i] = score
@@ -445,7 +445,7 @@ class Chooser:
         """Those of *fits* no other one is better than."""
         if len(fits) < 2:
             return fits
-        fits = self._not_overridden(fits)
+        fits = self.not_overridden(fits)
         left = [f for f in fits if not any(o is not f and self._better(o, f, args) for o in fits)]
         left = left or fits
         if len(left) > 1:
@@ -453,7 +453,7 @@ class Chooser:
         return left
 
     @staticmethod
-    def _not_overridden(fits: list[Fit]) -> list[Fit]:
+    def not_overridden(fits: list[Fit]) -> list[Fit]:
         """*fits* without a member that a nearer one with the same parameters stands for."""
         kept: list[Fit] = []
         for fit in sorted(fits, key=lambda f: f.hit.depth):
@@ -517,11 +517,14 @@ class Chooser:
             return 0
         if arg.open is not None or arg.functions:
             return (a.scores[i] < b.scores[i]) - (a.scores[i] > b.scores[i])
-        if arg.type is None:
+        if arg.type is None or is_unsure(arg.type):
             return -1
         near, far = a.scores[i], b.scores[i]
         if SAME in (near, far) and near != far:
             return 1 if near == SAME else -1
+        by_value = [BY_VALUE <= score < FREE for score in (near, far)]
+        if by_value[0] != by_value[1]:
+            return 1 if by_value[1] else -1
         up, down = (self._relate.converts(*pair) is not None for pair in ((p, q), (q, p)))
         if up != down:
             return 1 if up else -1
