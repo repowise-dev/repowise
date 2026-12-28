@@ -78,14 +78,14 @@ def _generated_module_targets(run: Any) -> set[str]:
     modules and groups without file contexts, and a scoped run writes only the
     pages it was asked for. The map shows a link only to a page written this
     run (``module_page_content``/``completed_page_summaries``) or already
-    stored from an earlier run (``_prior_pages``), so a reader never lands on
-    a page that does not exist.
+    stored from an earlier run (``_prior_pages``, or ``completed_ids`` on a
+    resumed one), so a reader never lands on a page that does not exist.
     """
     targets: set[str] = set()
     for attr in ("module_page_content", "completed_page_summaries"):
         targets.update(getattr(run, attr, None) or ())
     prior = getattr(getattr(run, "gen", None), "_prior_pages", None) or {}
-    for page_id in prior:
+    for page_id in (*prior, *getattr(run, "completed_ids", ())):
         page_type, _, target = str(page_id).partition(":")
         if page_type == "module_page" and target:
             targets.add(target)

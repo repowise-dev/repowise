@@ -395,6 +395,11 @@ def test_only_generated_pages_get_a_click_line():
     assert 'click n_cli "?page=module_page%3Acli"' in body
     assert 'click n_core "?page=module_page%3Acore"' not in body
 
+    # A resumed run skips the pages it finished before it stopped: they still exist.
+    run.completed_ids = {"module_page:core"}
+    body = system_map_section(build_run_system_map(run), "demo")
+    assert 'click n_core "?page=module_page%3Acore"' in body
+
 
 def test_a_big_part_is_described_by_its_largest_directories_not_its_first():
     src = "app/src/main/java/acme"
