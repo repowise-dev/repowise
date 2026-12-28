@@ -256,25 +256,38 @@ class CppReader:
         op = expr[1]
         t = self._read(expr[2])
         if op == "&":
-            if t is not None and t[0] == "f":
-                return t
-            if self._names.members(bare(t), "operator&").hits:
-                return self._operated("operator&", t, ())
-            return ("a", t[1] if t is not None and t[0] == "&" else t) if t is not None else None
-        value = bare(t)
-        if is_unseen(value) and op != "!":
-            return lvalue(value[2][0]) if op == "*" and value[2] else None
-        if op in ("!", "not"):
-            return self._truth("!", t, ())
+            return self._address(t)
         if op == "*":
-            if value is not None and value[0] == "a":
-                return lvalue(value[1])
-            if value is not None and value[0] == "f":
-                return value
-            return self._operated("operator*", t, ()) if value is not None and value[0] == "c" else None
+            return self._target(t)
+        value = bare(t)
+        if op == "!" or (op == "not" and not is_unseen(value)):
+            return self._truth("!", t, ())
+        if is_unseen(value):
+            return None
         if value is None or value[0] != "c":
             return t if op in ("++", "--") else value
         return self._operated(f"operator{op}", t, ()) or self._promoted(value)
+
+    def _address(self, t: Type) -> Type:
+        """What ``&`` in front of a *t* gives."""
+        if t is None or t[0] == "f":
+            return t
+        if self._names.members(bare(t), "operator&").hits:
+            return self._operated("operator&", t, ())
+        return ("a", t[1] if t[0] == "&" else t)
+
+    def _target(self, t: Type) -> Type:
+        """What ``*`` in front of a *t* gives."""
+        value = bare(t)
+        if value is None:
+            return None
+        if is_unseen(value):
+            return lvalue(value[2][0]) if value[2] else None
+        if value[0] == "a":
+            return lvalue(value[1])
+        if value[0] == "f":
+            return value
+        return self._operated("operator*", t, ()) if value[0] == "c" else None
 
     def _bin(self, expr: Any) -> Type:
         left = self._read(expr[1])
@@ -291,10 +304,14 @@ class CppReader:
             if one is not None and one[0] in ("v", "p"):
                 # Not known before the template is used, as the operand is not.
                 return one
-        if (a is not None and a[0] == "c") or (b is not None and b[0] == "c"):
-            found = self._operated(f"operator{op}", left, (right,))
-            a, b = self._promoted(a), self._promoted(b)
-            return found if found is not None or a is None or b is None else self._arithmetic(a, b)
+        if (a is None or a[0] != "c") and (b is None or b[0] != "c"):
+            return self._plain_result(op, a, b)
+        found = self._operated(f"operator{op}", left, (right,))
+        a, b = self._promoted(a), self._promoted(b)
+        return found if found is not None or a is None or b is None else self._arithmetic(a, b)
+
+    def _plain_result(self, op: str, a: Type, b: Type) -> Type:
+        """The same for two operands that are no classes."""
         if a is None or b is None or is_unseen(a) or is_unseen(b):
             return None
         if a[0] == "a":
@@ -410,26 +427,30 @@ class CppReader:
 
     def _take_apart(self, names: tuple[str, ...], value: Type) -> None:
         t = bare(value)
-        held: list[Type] = [None] * len(names)
+        held: Sequence[Type] = ()
         if t is not None and t[0] == "a":
             held = [t[1]] * len(names)
         elif t is not None and t[0] == "c":
-            shape = self._names.shape(t)
-            if shape is not None and shape.info.library and shape.info.name == "tuple":
-                given = t[2][0] if t[2] else None
-                if given is not None and given[0] == "t" and len(given[1]) == len(names):
-                    held = list(given[1])
-            elif shape is not None:
-                fields = [
-                    m
-                    for m in shape.info.fragments[0].decl.members
-                    if m.kind == "field" and "static" not in m.mods
-                ]
-                if len(fields) == len(names):
-                    found = [self._names.members(t, m.name).hits for m in fields]
-                    held = [self._names.held(hits) for hits in found]
+            held = self._parts_held(t, len(names))
+        if len(held) != len(names):
+            held = [None] * len(names)
         for name, one in zip(names, held, strict=True):
             self._bind(name, lvalue(one))
+
+    def _parts_held(self, t: tuple[Any, ...], count: int) -> Sequence[Type]:
+        """The types of the *count* parts of an object of the class *t*, empty where it has not
+        that many."""
+        shape = self._names.shape(t)
+        if shape is None:
+            return ()
+        if shape.info.library and shape.info.name == "tuple":
+            given = t[2][0] if t[2] else None
+            return given[1] if given is not None and given[0] == "t" else ()
+        members = shape.info.fragments[0].decl.members
+        fields = [m.name for m in members if m.kind == "field" and "static" not in m.mods]
+        if len(fields) != count:
+            return ()
+        return [self._names.held(self._names.members(t, name).hits) for name in fields]
 
     def _range(self, expr: Any) -> Type:
         _, variable, over, body = expr
@@ -846,21 +867,10 @@ class CppReader:
             t = self._type(ref)
             self._arguments(given)
             return t
-        _, name, _, qualifier = ref
+        name = ref[1]
         args = self._arguments(given)
-        if qualifier is not None:
-            scope = self._names.entity(qualifier, self._at)
-            if scope is not None and scope[0] == "x" and not is_unseen(scope):
-                return self._note(site, OUTSIDE)
-            hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES, written=qualifier).hits
-            if hits:
-                return self._call_hits(callee, hits, args, given)
-            if scope is None or scope[0] != "ns":
-                self._note(site, _UNKNOWN)
-                if is_unseen(scope) and scope[2] and name in _MAKES:
-                    return scope
-                return self._cast_by_name(ref)
-            return self._note(site, OUTSIDE if scope[1].partition("::")[0] == "std" else _NOT_FOUND)
+        if ref[3] is not None:
+            return self._call_in_scope(callee, args, given)
         known, t = self._find(name)
         if known and (t is None or t[0] != "#"):
             self._note(site, _HELD)
@@ -869,22 +879,43 @@ class CppReader:
         if macros:
             return self._call_macro(site, macros, given)
         if not known and name in self._at.params:
-            t = self._at.params[name]
-            # ``using std::swap;`` names functions of the library, beside those of what is given.
-            beside = self._beside(name, args, ()) if t is not None and t[0] == "x" else ()
-            if beside:
-                return self._call_hits(callee, beside, args, given)
-            return self._constructed(ref, t, args, given, site, False)
-        hits = t[1] if known else self._meant(ref)
-        # One that is in reach and does not stand here was taken back, or comes later.
-        hits = tuple(
-            h
-            for h in hits
-            if h.member.decl.kind != "macro" or not self._names.sees(self._at.path, h.member.place.path)
-        )
+            return self._call_param(callee, args, given)
+        hits = tuple(filter(self._stands, t[1] if known else self._meant(ref)))
         if not _in_class(hits):
             hits += self._beside(name, args, hits)
         return self._call_hits(callee, hits, args, given)
+
+    def _call_in_scope(self, callee: Any, args: list[Argument], given: Sequence[Expr]) -> Type:
+        """A call of a name with a scope in front of it."""
+        _, ref, site = callee
+        _, name, _, qualifier = ref
+        scope = self._names.entity(qualifier, self._at)
+        if scope is not None and scope[0] == "x" and not is_unseen(scope):
+            return self._note(site, OUTSIDE)
+        hits = self._names.of_scope(scope, name, self._at, VALUES | TYPES, written=qualifier).hits
+        if hits:
+            return self._call_hits(callee, hits, args, given)
+        if scope is not None and scope[0] == "ns":
+            return self._note(site, OUTSIDE if scope[1].partition("::")[0] == "std" else _NOT_FOUND)
+        self._note(site, _UNKNOWN)
+        if is_unseen(scope) and scope[2] and name in _MAKES:
+            return scope
+        return self._cast_by_name(ref)
+
+    def _call_param(self, callee: Any, args: list[Argument], given: Sequence[Expr]) -> Type:
+        """A call of a name that stands for a type here, as a type parameter does."""
+        _, ref, site = callee
+        t = self._at.params[ref[1]]
+        # ``using std::swap;`` names functions of the library, beside those of what is given.
+        beside = self._beside(ref[1], args, ()) if t is not None and t[0] == "x" else ()
+        if beside:
+            return self._call_hits(callee, beside, args, given)
+        return self._constructed(ref, t, args, given, site, False)
+
+    def _stands(self, hit: Hit) -> bool:
+        """Whether *hit* can be meant here. A macro that is in reach and was not taken for the
+        call was taken back, or comes later."""
+        return hit.member.decl.kind != "macro" or not self._names.sees(self._at.path, hit.member.place.path)
 
     def _call_hits(
         self, callee: Any, hits: tuple[Hit, ...], args: list[Argument], given: Sequence[Expr]
@@ -904,16 +935,21 @@ class CppReader:
             if kind in ("variable", "field"):
                 self._note(site, _HELD)
                 return self._call_value(self._names.held((hit,)), args)
+        return self._call_type(callee, args, given)
+
+    def _call_type(self, callee: Any, args: list[Argument], given: Sequence[Expr]) -> Type:
+        """A call of a name that no function has: a construction, if it is a type."""
+        _, ref, site = callee
         t = self._names.entity(ref, self._at)
-        if t is None or t[0] == "ns" or is_unseen(t):
-            if ref[1].isupper() and self._member is not None:
-                # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
-                self._not_called(given, self._member.decl.symbol_id)
-            self._note(site, _NOT_FOUND)
-            if t is not None and self._names.is_ahead(ref[1], self._at):
-                return t
-            return self._cast_by_name(ref)
-        return self._constructed(ref, t, args, given, site, False, "call")
+        if t is not None and t[0] != "ns" and not is_unseen(t):
+            return self._constructed(ref, t, args, given, site, False, "call")
+        if ref[1].isupper() and self._member is not None:
+            # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
+            self._not_called(given, self._member.decl.symbol_id)
+        self._note(site, _NOT_FOUND)
+        if t is not None and self._names.is_ahead(ref[1], self._at):
+            return t
+        return self._cast_by_name(ref)
 
     def _cast_by_name(self, ref: Any) -> Type:
         """What ``some_cast<T>(x)`` of a library gives: named like the casts of the language,
@@ -1038,26 +1074,35 @@ class CppReader:
         given: Sequence[Expr], braces: bool, written: str,
     ) -> Answer:  # fmt: skip
         """What a construction of the class *value* runs."""
-        itself = Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL
-        alias = self._alias_of(ref)
-        if alias is not None and written != "call":
-            itself = _NO_SYMBOL
-            alias = None
-        if info.kind == "enum" or is_loose(value) or any(is_loose(a.type) for a in args):
-            # Which constructor runs depends on what the template is used with.
-            return alias or itself
+        called = written == "call"
+        alias, itself = self._stand_ins(ref, info, called)
+        # The name that is written stands for what no constructor of the repo makes.
+        named = alias or itself
+        if info.kind == "enum" or _is_open_class(value, args):
+            return named
         if value[2]:
             # The class made for these arguments has its own constructor, which is no node.
-            return alias or (itself if written == "call" else _NO_SYMBOL)
-        found = self._names.members(value, ".ctor")
-        own = tuple(h for h in found.hits if not h.depth and h.member.owner is not None)
+            return named if alias or called else _NO_SYMBOL
+        own = self._own_constructors(value)
         if self._copied(value, own, args):
             # The compiler makes the copy, and no name says so where a variable is made.
-            return (alias or itself) if written == "call" or (written and not own) else _NO_SYMBOL
+            return named if called or (written and not own) else _NO_SYMBOL
         if not own:
-            # The compiler makes it: the name that is written stands for it.
-            return alias or itself
+            return named
         return self._constructor(own, info, args if self._counted(given) else None, braces, itself)
+
+    def _own_constructors(self, value: tuple[Any, ...]) -> tuple[Hit, ...]:
+        """The constructors that the class *value* declares itself."""
+        found = self._names.members(value, ".ctor").hits
+        return tuple(h for h in found if not h.depth and h.member.owner is not None)
+
+    def _stand_ins(self, ref: TRef, info: TypeInfo, called: bool) -> tuple[Answer | None, Answer]:
+        """What stands for a constructor of *info* that is no node: the alias that *ref* names
+        it by, where it is *called* so, and the class."""
+        alias = self._alias_of(ref)
+        if alias is not None and not called:
+            return None, _NO_SYMBOL
+        return alias, Answer((info.symbol_id,)) if info.symbol_id is not None else _NO_SYMBOL
 
     def _constructor(
         self, own: tuple[Hit, ...], info: TypeInfo, count: list[Argument] | None, braces: bool, itself: Answer
@@ -1134,6 +1179,11 @@ def _in_class(hits: Sequence[Hit]) -> bool:
 # A class of a library that is not in the repo is known by its name alone, ``List<T>``. These
 # are the members that give a ``T`` or a ``T*`` in the containers and pointers of the standard
 # library and of the ones that follow it with their own names, Qt first of all.
+def _is_open_class(value: tuple[Any, ...], args: Iterable[Argument]) -> bool:
+    """Whether the constructor of *value* that takes *args* depends on what a template is used with."""
+    return is_loose(value) or any(is_loose(a.type) for a in args)
+
+
 #: What makes a ``Pointer<T>`` as its static member.
 _MAKES = frozenset({"create", "make"})
 _GIVES_POINTER = frozenset({"data", "get"})
