@@ -52,8 +52,8 @@ export function ModuleOverviewGrid({ nodes, edges, repoId, linkPrefix, initialVi
             </span>
           </span>
           <a
-            href={`${prefix}/architecture?view=communities`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            href={`${prefix}/architecture`}
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline font-normal"
           >
             Full graph →
           </a>

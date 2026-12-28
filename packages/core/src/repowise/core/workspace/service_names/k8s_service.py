@@ -48,12 +48,15 @@ def read(file: SourceFile) -> Iterable[Claim]:
         )
 
 
+#: Folders Kubernetes manifests are kept in.
+MANIFEST_FOLDERS = frozenset(
+    {"k8s", "kubernetes", "kube", "manifests", "deploy", "deployment", "deployments", "kustomize"}
+)
+
 SOURCE = ServiceNameSource(
     name="k8s_service",
     filenames=("*.yaml", "*.yml"),
-    under=frozenset(
-        {"k8s", "kubernetes", "kube", "manifests", "deploy", "deployment", "deployments", "kustomize"}
-    ),
+    under=MANIFEST_FOLDERS,
     marker="kind: Service",
     read=read,
 )

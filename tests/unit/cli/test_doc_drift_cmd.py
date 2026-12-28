@@ -146,7 +146,7 @@ def test_a_missing_drift_table_becomes_the_stale_sentinel(monkeypatch, tmp_path)
     class _Session:
         pass
 
-    def _fake_session(_root):
+    def _fake_session(_root, **_kw):
         import contextlib
 
         @contextlib.asynccontextmanager
@@ -198,7 +198,7 @@ def test_kind_and_confidence_filters_reach_the_query_and_the_rows(monkeypatch, t
     monkeypatch.setattr(crud, "get_doc_drift_findings", _fake)
 
     @contextlib.asynccontextmanager
-    async def _cm(_root):
+    async def _cm(_root, **_kw):
         yield (object(), "repo-id")
 
     monkeypatch.setattr(doc_drift_cmd, "repo_index_session", _cm)

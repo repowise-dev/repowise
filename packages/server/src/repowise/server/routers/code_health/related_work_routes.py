@@ -113,12 +113,15 @@ async def get_related_work(
         performance=performance,
         dead_code=serve_findings(dead_code, **cross_repo_cut_inputs(request, repo_id)),
     ).as_dict()
-    # One file's rows share its language, so a lens carries one label. Fix
+    # One file's rows share its language, so a lens carries one label at most. Fix
     # first mixes layers, so it carries none.
     for entry in body["files"]:
         for lens, block in entry["lenses"].items():
             layer = _LENS_LAYER.get(lens)
-            if layer and (note := preview_label(layer, entry["file_path"])):
+            if layer is None:
+                continue
+            notes = (preview_label(layer, entry["file_path"], i["kind"]) for i in block["items"])
+            if note := next(filter(None, notes), None):
                 block["preview"] = note
     return body
 

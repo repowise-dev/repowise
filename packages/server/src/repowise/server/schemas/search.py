@@ -19,3 +19,5 @@ class SearchResultResponse(BaseModel):
     score: float
     snippet: str
     search_type: str
+    #: The repository holding the page; null when the store searched cannot tell.
+    repository_id: str | None = None

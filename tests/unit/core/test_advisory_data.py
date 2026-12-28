@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -197,6 +198,121 @@ def test_severity_precedence_and_labels():
     )
 
 
+#: Records as OSV serves them (trimmed to the fields read): Go vulndb records
+#: with no severity, the CVE and Bitnami records they name as aliases, and a
+#: GHSA record GitHub rated LOW whose CVE alias NVD scores 9.8.
+_ALIAS_RECORDS = {
+    r["id"]: r
+    for r in json.loads(
+        (
+            Path(__file__).resolve().parents[2] / "fixtures" / "advisories" / "osv-aliases.json"
+        ).read_text(encoding="utf-8")
+    )
+}
+
+
+def test_a_record_without_severity_takes_its_aliases():
+    rec = _ALIAS_RECORDS
+    assert severity_from_osv(rec["GO-2026-6810"]) == (None, "unknown")
+    # The CVE alias's CVSS 3.1 vector.
+    assert severity_from_osv(rec["GO-2026-6810"], [rec["CVE-2026-116587"]]) == (7.5, "high")
+    # No vector anywhere: the alias's label.
+    assert severity_from_osv(rec["GO-2026-7051"], [rec["BIT-golang-2026-97044"]]) == (None, "high")
+    # A score from any alias outranks a label from another; the highest score wins.
+    assert severity_from_osv(
+        rec["GO-2026-7051"],
+        [rec["BIT-golang-2026-97044"], rec["CVE-2026-116587"], rec["CVE-2023-42282"]],
+    ) == (9.8, "critical")
+    # A malformed alias is read as having nothing to lend.
+    assert severity_from_osv(rec["GO-2026-7051"], [{"id": "X", "severity": 123}, "junk"]) == (
+        None,
+        "unknown",
+    )
+    assert severity_from_osv(rec["GO-2026-5932"], ()) == (None, "unknown")
+
+
+def test_a_zero_alias_score_does_not_hide_a_label_or_group_score():
+    rec = _ALIAS_RECORDS
+    zero = {
+        "id": "CVE-2026-0000",
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}],
+    }
+    labelled = rec["BIT-golang-2026-97044"]
+    assert severity_from_osv(rec["GO-2026-7051"], [zero, labelled]) == (None, "high")
+    assert severity_from_osv(rec["GO-2026-7051"], [zero], 9.8) == (9.8, "critical")
+
+
+def test_a_group_score_outranks_an_aliases_label_but_not_its_score():
+    rec = _ALIAS_RECORDS
+    labelled, scored = rec["BIT-golang-2026-97044"], rec["CVE-2026-116587"]
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled], 9.8) == (9.8, "critical")
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled, scored], 9.8) == (7.5, "high")
+    # The record's own label still outranks the group score; a bad group score is ignored.
+    assert severity_from_osv(rec["GHSA-78xj-cgh5-2h22"], [], 9.8) == (None, "low")
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled], 0.0) == (None, "high")
+
+
+def test_a_records_own_label_outranks_an_aliases_score():
+    rec = _ALIAS_RECORDS
+    # GitHub rated this disputed CVE low; NVD's 9.8 does not override it.
+    assert severity_from_osv(rec["GHSA-78xj-cgh5-2h22"], [rec["CVE-2023-42282"]]) == (None, "low")
+    assert severity_from_osv(rec["CVE-2023-42282"], [rec["GHSA-78xj-cgh5-2h22"]]) == (
+        9.8,
+        "critical",
+    )
+
+
+def test_a_record_list_lends_severity_between_aliases():
+    doc = parse_document(list(_ALIAS_RECORDS.values()))
+    by_pkg = {(m.name, a.id): a for m in doc.mentions for a in m.advisories if m.ecosystem == "go"}
+    assert by_pkg[("github.com/go-jose/go-jose/v4", "GO-2026-6810")].severity == "high"
+    assert by_pkg[("github.com/go-jose/go-jose/v4", "GO-2026-6810")].score == 7.5
+    assert by_pkg[("golang.org/x/net", "GO-2026-7051")].severity == "high"
+    assert by_pkg[("golang.org/x/crypto", "GO-2026-5932")].severity is None
+    # One record alone borrows nothing.
+    (alone,) = [
+        a
+        for m in parse_document(_ALIAS_RECORDS["GO-2026-7051"]).mentions
+        for a in m.advisories
+        if m.name == "golang.org/x/net"
+    ]
+    assert alone.severity is None
+    # A repeated id lends from whichever copy has a severity, in either order.
+    bare = {"id": "CVE-2026-116587", "aliases": ["GO-2026-6810"], "affected": []}
+    for records in (
+        [_ALIAS_RECORDS["GO-2026-6810"], _ALIAS_RECORDS["CVE-2026-116587"], bare],
+        [_ALIAS_RECORDS["GO-2026-6810"], bare, _ALIAS_RECORDS["CVE-2026-116587"]],
+    ):
+        (go,) = [
+            a
+            for m in parse_document(records).mentions
+            if m.name == "github.com/go-jose/go-jose/v4"
+            for a in m.advisories
+        ]
+        assert go.severity == "high"
+
+
+def test_go_fixes_are_spelled_for_go_get():
+    rec = _ALIAS_RECORDS
+    assert (
+        extract_fixed_version(rec["GO-2026-7051"], "pkg:golang/golang.org/x/net@0.62.0", "0.62.0")
+        == "v0.64.0"
+    )
+    # The Go distribution's own versions take no "v".
+    assert (
+        extract_fixed_version(rec["GO-2026-7051"], "pkg:golang/stdlib@1.27.3", "1.27.3") == "1.27.5"
+    )
+    assert pick_fixed("go", ["0.64.0"], "v0.62.0") == "v0.64.0"
+    assert pick_fixed("go", ["1.27.5"], "1.27.3") == "1.27.5"  # no package named: as installed
+    assert pick_fixed("go", ["v1.27.5"], "1.27.3", package="stdlib") == "1.27.5"
+    assert pick_fixed("npm", ["1.2.9"], "1.2.5", package="lodash") == "1.2.9"
+    pseudo = extract_fixed_version(
+        rec["GO-2026-5932"], "pkg:golang/golang.org/x/crypto@v0.58.0", "v0.58.0"
+    )
+    # Still installable with go get when no release list is known.
+    assert pseudo == "v0.58.1-0.20261009181718-2f1f834330b2"
+
+
 def test_affected_imports_and_fixed_version_for_a_purl():
     vuln = {
         "affected": [
@@ -222,7 +338,10 @@ def test_affected_imports_and_fixed_version_for_a_purl():
     }
     assert extract_affected_imports({"affected": [{}]}, "pkg:pypi/x") is None
     # SemVer order, not PEP 440: 0.17.0 is the fix above 0.12.0.
-    assert extract_fixed_version(vuln, "pkg:golang/golang.org/x/net@v0.12.0", "v0.12.0") == "0.17.0"
+    # Go module versions carry a "v"; OSV writes them without one.
+    assert (
+        extract_fixed_version(vuln, "pkg:golang/golang.org/x/net@v0.12.0", "v0.12.0") == "v0.17.0"
+    )
     assert pick_fixed("npm", ["1.2.10", "1.2.9"], "1.2.5") == "1.2.9"
     assert pick_fixed("npm", ["1.2.9"], "1.3.0") is None  # no fix above it
     assert pick_fixed("npm", [], "1.0.0") is None
@@ -333,6 +452,20 @@ def test_scanner_output_takes_full_records_and_group_scores():
     # One CVE, two records: the merge keeps one.
     (pkg,) = merge_mentions(doc.mentions)
     assert len(pkg.advisories) == 1
+
+
+def test_scanner_group_score_outranks_an_aliases_label():
+    entry = {
+        "package": {"name": "golang.org/x/net", "version": "v0.1.0", "ecosystem": "Go"},
+        "vulnerabilities": [
+            {"id": "GO-1", "aliases": ["BIT-1"]},
+            {"id": "BIT-1", "aliases": ["GO-1"], "database_specific": {"severity": "High"}},
+        ],
+        "groups": [{"ids": ["GO-1", "BIT-1"], "max_severity": "9.8"}],
+    }
+    (m,) = parse_document({"results": [{"packages": [entry]}]}).mentions
+    go = next(a for a in m.advisories if a.id == "GO-1")
+    assert (go.score, go.severity) == (9.8, "critical")
 
 
 def test_cyclonedx_dependency_graph_marks_direct_and_transitive():

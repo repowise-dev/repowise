@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
+
+import pytest
 
 from repowise.core.ingestion.external_systems import extract_external_systems, pypi
 
@@ -128,10 +131,41 @@ def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
     assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
 
 
+@pytest.mark.parametrize(
+    ("name", "is_dev"),
+    [
+        ("requirements.txt", False),
+        ("requirements-prod.txt", False),
+        ("requirements-dev.txt", True),
+        ("requirements-test.txt", True),
+        ("requirements_lint.txt", True),
+        ("requirements-docs-3.12.txt", True),
+    ],
+)
+def test_requirements_file_name_decides_dev(tmp_path, name, is_dev):
+    p = _write(tmp_path, name, "pkg==1.0\n")
+    assert [r.is_dev_dep for r in pypi.parse(p, tmp_path)] == [is_dev]
+
+
 def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
     p = tmp_path / "requirements-dev.txt"
     p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
     assert pypi.parse(p, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ],
+)
+def test_requirements_txt_with_a_bom_lists_every_package(tmp_path, bom, encoding):
+    p = tmp_path / "requirements.txt"
+    p.write_bytes(bom + "django==4.2\r\nrequests==2.31.0\r\n".encode(encoding))
+    records = pypi.parse(p, tmp_path)
+    assert [(r.name, r.version) for r in records] == [("django", "==4.2"), ("requests", "==2.31.0")]
 
 
 def test_requirements_txt(tmp_path):
@@ -160,6 +194,7 @@ def test_requirement_versions_keep_spaces_markers_and_pip_options(tmp_path):
         tmp_path,
         "requirements.txt",
         "requests >= 2.31\n"
+        "requests [socks] >= 2.31\n"
         "django == 4.2\n"
         "rich >=13, <15 ; python_version > '3'\n"
         "urllib3==2.0 --hash=sha256:abc\n"
@@ -173,6 +208,30 @@ def test_requirement_versions_keep_spaces_markers_and_pip_options(tmp_path):
     assert versions["urllib3"] == "==2.0"
     assert versions["flask"] == "==3.0.0"
     assert versions["name"] is None
+
+
+def test_extras_with_a_space_stay_out_of_the_version(tmp_path):
+    p = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["requests [socks] >= 2.31"]\n',
+    )
+    versions = {r.name: r.version for r in pypi.parse(p, tmp_path)}
+    assert versions == {"requests": ">=2.31"}
+
+
+def test_requirements_txt_urls_and_paths_are_not_packages(tmp_path):
+    p = _write(
+        tmp_path,
+        "requirements.txt",
+        "git+https://github.com/o/tool.git@main#egg=tool\n"
+        "https://example.com/pkg-1.0-py3-none-any.whl\n"
+        "file:///opt/wheels/local.whl\n"
+        "vendor/patched.whl\n"
+        "requests==2.31.0\n"
+        "mylib @ git+https://github.com/o/mylib\n",
+    )
+    assert [r.name for r in pypi.parse(p, tmp_path)] == ["requests", "mylib"]
 
 
 def test_malformed_pyproject_returns_empty(tmp_path):

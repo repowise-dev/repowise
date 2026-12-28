@@ -36,7 +36,6 @@ def test_coverage_add_no_report_message_points_at_coverage_setup(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     monkeypatch.setattr(coverage_cmd, "_resolve_coverage_repo", lambda _p: tmp_path)
-    monkeypatch.setattr(coverage_cmd, "ensure_repowise_dir", lambda _p: None)
     monkeypatch.setattr(coverage_cmd, "_discover_context_reports", lambda _p: [])
 
     result = CliRunner().invoke(cli, ["coverage", "add"])

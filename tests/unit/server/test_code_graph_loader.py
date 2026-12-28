@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import networkx as nx
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import event, update
@@ -249,3 +250,103 @@ async def test_a_cold_burst_of_requests_builds_the_graph_once(
 
     assert builds == [repo["id"]]
     assert all(g is graphs[0] for g in graphs)
+
+
+def _call(repo_id: str, src: str, tgt: str, origin: str) -> GraphEdge:
+    return GraphEdge(
+        repository_id=repo_id,
+        source_node_id=src,
+        target_node_id=tgt,
+        imported_names_json="[]",
+        edge_type="calls",
+        resolution_origin=origin,
+    )
+
+
+async def _path(client: AsyncClient, repo: dict, src: str, tgt: str) -> dict:
+    resp = await client.get(f"/api/graph/{repo['id']}/path", params={"from": src, "to": tgt})
+    assert resp.status_code == 200
+    return resp.json()
+
+
+@pytest.mark.asyncio
+async def test_a_path_names_its_guessed_call(client: AsyncClient, app, tmp_path: Path) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        session.add(_call(repo["id"], _C, _A, "receiver_global"))
+
+    body = await _path(client, repo, _C, _B)
+
+    assert body["path"] == [_C, _A, _B]
+    assert body["guessed_hops"] == [0]
+    assert f"{_C} -> {_A}" in body["explanation"]
+    assert f"{_A} -> {_B}" not in body["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_carries_no_claim_is_no_hop(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        for name in ("web/x.ts", "web/y.ts"):
+            session.add(
+                GraphNode(
+                    repository_id=repo["id"], node_id=name, node_type="file", language="typescript"
+                )
+            )
+        session.add(_call(repo["id"], "web/x.ts", "web/y.ts", "global_unique"))
+
+    assert (await _path(client, repo, "web/x.ts", "web/y.ts"))["path"] == []
+    ego = await client.get(f"/api/graph/{repo['id']}/ego", params={"node_id": "web/x.ts"})
+    assert ego.json()["links"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_way_back_says_so(client: AsyncClient, app, tmp_path: Path) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        session.add(
+            GraphNode(
+                repository_id=repo["id"], node_id="src/f.py", node_type="file", language="python"
+            )
+        )
+        session.add(
+            GraphNode(
+                repository_id=repo["id"], node_id="src/g.py", node_type="file", language="python"
+            )
+        )
+        session.add(_call(repo["id"], "src/g.py", "src/f.py", "receiver_global"))
+
+    context = (await _path(client, repo, "src/f.py", "src/g.py"))["visual_context"]
+
+    assert context["reverse_path"]["path"] == ["src/g.py", "src/f.py"]
+    guess = "Guessed, matched by name with no import or scope to confirm it: src/g.py -> src/f.py"
+    assert guess in context["reverse_path"]["note"]
+    assert guess in context["suggestion"]
+
+
+def test_an_equally_short_known_path_wins_over_a_guess() -> None:
+    rows = [
+        _call("r", _A, _D, "receiver_global"),
+        _call("r", _D, _C, "same_file"),
+        _call("r", _A, _B, "same_file"),
+        _call("r", _B, _C, "same_file"),
+    ]
+    graph = graph_views.link_graph([_A, _B, _C, _D], rows)
+    assert nx.shortest_path(graph, _A, _C) == [_A, _D, _C]
+
+    found = graph_views.shortest_dependency_path(graph, _A, _C)
+
+    assert (found.nodes, found.guessed_hops) == ([_A, _B, _C], [])
+
+
+@pytest.mark.parametrize("guess_last", [True, False])
+def test_an_arc_keeps_its_known_link_beside_a_guess(guess_last: bool) -> None:
+    rows = [
+        GraphEdge(source_node_id=_A, target_node_id=_B, edge_type="imports"),
+        _call("r", _A, _B, "receiver_global"),
+    ]
+    graph = graph_views.link_graph([_A, _B], rows if guess_last else rows[::-1])
+
+    assert graph[_A][_B] == {"edge_type": "imports", "guess": False}

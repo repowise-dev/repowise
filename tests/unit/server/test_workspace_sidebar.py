@@ -105,7 +105,7 @@ async def _build_repo_engine(repo_path: Path):
             provider_name="mock",
         )
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "p1",

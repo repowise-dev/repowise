@@ -1342,6 +1342,11 @@ def test_perl_tests_are_collected_and_their_helpers_are_code() -> None:
     assert not is_runnable_test("t/lib/Helper.pm")
 
 
+@pytest.mark.parametrize("suffix", [".h", ".hh", ".hpp", ".hxx", ".cxx"])
+def test_c_and_cpp_headers_are_code(suffix: str) -> None:
+    assert is_code_file(f"include/shape/area{suffix}")
+
+
 # -- changes inside function bodies ----------------------------------------------
 
 
@@ -1472,7 +1477,6 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
 
     from repowise.core.analysis.test_collection import (
         Checkout,
-        _checkout_tests,
         empty_result,
         select,
     )
@@ -1490,7 +1494,7 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
         read=texts.get,
         exists=lambda path: path in texts,
     )
-    tests, unreadable = _checkout_tests(checkout)
+    tests, unreadable = checkout.tests
     assert tests == ["generic/parser.test", "tests/test_py.py"]
     assert unreadable == ["tests/missing.test"]
 

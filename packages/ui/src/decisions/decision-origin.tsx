@@ -92,7 +92,7 @@ export function DecisionOrigin({
     </>
   );
   const markCls =
-    "inline-flex items-center gap-1 rounded-full border border-[var(--color-border-default)] px-2 py-0.5 text-xs text-[var(--color-text-secondary)]";
+    "inline-flex items-center gap-1 text-xs text-[var(--color-text-tertiary)]";
   return (
     <span className={cn("inline-flex flex-wrap items-center gap-x-2 gap-y-1", className)}>
       {fromReview &&

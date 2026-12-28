@@ -2,6 +2,13 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
+## 0.65.0
+
+### Changed
+- The codebase-exploration skill, `/repowise:context` and the README read the `path:start-end` a reply names instead of calling `get_symbol`, which stays for restoring an omission ref (#7711).
+- `/repowise:decision` and the architectural-decisions skill run the discovery pass: records with the best evidence first (at most 10), no code edits in that run, and up to 5 rules the busiest files clearly follow while few decisions are in force (#7719).
+- `/repowise:init` and `/repowise:reindex` list the `litellm` embedder, with `LITELLM_EMBEDDING_MODEL` and the cloud's credentials for Bedrock, Azure OpenAI or Vertex (#7397).
+
 ## 0.64.0
 
 ### Added

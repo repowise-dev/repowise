@@ -21,7 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.server import mcp_server as _mcp_server
-from repowise.server.deps import resolve_session_factory, verify_api_key
+from repowise.server.deps import (
+    enforce_body_repo_scope,
+    resolve_session_factory,
+    verify_api_key,
+)
 from repowise.server.mcp_server._tool_selection import (
     client_tool_surface,
     describe_tool_surface,
@@ -109,6 +113,7 @@ async def update_tool_surface(
     body: UpdateMcpToolsRequest, request: Request
 ) -> McpToolSurfaceResponse:
     """Persist a new ``mcp.tools`` override for a repo and return the surface."""
+    await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     if repo_path is None:
         raise HTTPException(404, f"Repo not found: {body.repo_id}")

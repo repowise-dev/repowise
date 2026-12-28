@@ -14,8 +14,11 @@ or path dependency) are skipped — they are containers, not external systems.
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
+
+from repowise.core.config_text import load_toml
 
 try:
     import tomllib  # type: ignore[import-not-found]
@@ -34,13 +37,15 @@ _REQ_LINE = re.compile(
     r"""^
     \s*
     (?P<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*)
-    (?:\[[^\]]*\])?
+    (?:\s*\[[^\]]*\])?
     \s*
     (?P<spec>[^;#]*)
     """,
     re.VERBOSE,
 )
 
+# ``git+https://…``, ``https://…/pkg.whl`` or ``vendor/pkg.whl``: a source, not a package name.
+_SOURCE_LINE = re.compile(r"[\w.+\-]*:?/")
 
 def _requirement_version(raw: str) -> str | None:
     """The whole specifier in one spelling; None for a bare name or a ``name @ url`` entry."""
@@ -76,7 +81,9 @@ def parse(
     if name == "pyproject.toml":
         return _parse_pyproject(manifest_path, repo_root, dependency_groups=dependency_groups)
     if name.startswith("requirements") and name.endswith(".txt"):
-        return _parse_requirements(manifest_path, repo_root, is_dev="dev" in name.lower())
+        parts = re.split(r"[-_.]", requirements_group(name) or "")
+        is_dev = "dev" in name.lower() or not DEV_GROUPS.isdisjoint(parts)
+        return _parse_requirements(manifest_path, repo_root, is_dev=is_dev)
     return []
 
 
@@ -84,7 +91,7 @@ def _parse_pyproject(
     manifest_path: Path, repo_root: Path, *, dependency_groups: bool = False
 ) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
@@ -155,7 +162,10 @@ def _parse_requirements(
     manifest_path: Path, repo_root: Path, *, is_dev: bool
 ) -> list[ExternalSystemRecord]:
     try:
-        text = manifest_path.read_text(encoding="utf-8")
+        data = manifest_path.read_bytes()
+        # Windows PowerShell 5.1's ``>`` writes UTF-16; pip goes by the BOM too.
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        text = data.decode("utf-16" if utf16 else "utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return []
     declared_in = manifest_path.relative_to(repo_root).as_posix()
@@ -163,7 +173,7 @@ def _parse_requirements(
     seen: set[str] = set()
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
-        if not line or line.startswith("-"):
+        if not line or line.startswith("-") or _SOURCE_LINE.match(line):
             continue
         _add_pep508(records, seen, line, declared_in, is_dev=is_dev)
     return records
@@ -244,7 +254,7 @@ def declared_requires_python(manifest_path: Path, repo_root: Path) -> DeclaredVe
     """
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = tomllib.loads(text)
+        data = load_toml(text, manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     file = manifest_path.relative_to(repo_root).as_posix()

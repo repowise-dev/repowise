@@ -879,6 +879,7 @@ async def _dead_code(c: _Collector) -> None:
 async def _dead_rows(c: _Collector) -> list[Any]:
     """Open ``unused_export`` and ``unreachable_file`` rows as every surface serves them."""
     from repowise.core.analysis.dead_code.serving import serve_findings
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.models import DeadCodeFinding as D
 
     rows = list(
@@ -887,6 +888,7 @@ async def _dead_rows(c: _Collector) -> list[Any]:
                 select(D).where(
                     D.repository_id == c.report.repository_id,
                     D.status.in_(_UNRESOLVED),
+                    finding_in_index(D),
                     D.kind.in_(("unused_export", "unreachable_file")),
                 )
             )
@@ -960,6 +962,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         _filter_excluded_paths,
         health_exclude_spec,
     )
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.crud.analysis.shown import shown
     from repowise.core.persistence.models import HealthFinding as H
 
@@ -977,6 +980,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         .where(
             H.repository_id == rid,
             H.status.in_(_UNRESOLVED),
+            finding_in_index(H),
             H.biomarker_type == marker,
             shown("health", H.biomarker_type, H.file_path, requested=[marker]),
         )

@@ -52,7 +52,6 @@ def test_coverage_add_help_lists_verbose() -> None:
 def _no_discovered_reports(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Point the command at an empty repo so auto-discovery finds nothing."""
     monkeypatch.setattr(coverage_cmd, "_resolve_coverage_repo", lambda _p: tmp_path)
-    monkeypatch.setattr(coverage_cmd, "ensure_repowise_dir", lambda _p: None)
     monkeypatch.setattr(coverage_cmd, "_discover_context_reports", lambda _p: [])
 
 
@@ -85,7 +84,6 @@ def test_coverage_add_exit_status_follows_whether_anything_was_stored(
     the wiring that turns that answer into the process exit status.
     """
     monkeypatch.setattr(coverage_cmd, "_resolve_coverage_repo", lambda _p: tmp_path)
-    monkeypatch.setattr(coverage_cmd, "ensure_repowise_dir", lambda _p: None)
 
     def fake_run_async(coro):
         coro.close()  # never awaited; the DB is not part of this test
@@ -783,9 +781,9 @@ def _status_index(tmp_path) -> str:
         CoverageScope,
     )
     from repowise.core.persistence import create_session_factory, get_session
-    from repowise.core.persistence.crud import save_coverage_files
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.models import HealthFileMetric, Repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     url = f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}"
 
@@ -823,7 +821,7 @@ def _status_index(tmp_path) -> str:
                 scope = CoverageScope(
                     report_formats=("lcov",), ignore=("src/calc/gen/", "!src/calc/gen/keep.py")
                 )
-                await save_coverage_files(
+                await save_indexed_coverage(
                     session,
                     "r1",
                     files,

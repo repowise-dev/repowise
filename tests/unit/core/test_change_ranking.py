@@ -44,9 +44,9 @@ def test_a_breaking_or_structural_fact_lifts_a_small_component():
     before = {r.name: r.score for r in rk.rank_components(plain, owner)}
     shape = rk.Shape(
         files=[{"kind": "file", "status": "added", "path": "api/new.py"}],
-        api=[{"kind": "api", "change": "removed", "path": "api/routes.py", "symbol": "get"}],
     )
-    lifted = [*plain[:1], _change("pr-2", {"api": 40}, shape=shape), plain[2]]
+    gone = [{"kind": "api", "change": "removed", "path": "api/routes.py", "symbol": "get"}]
+    lifted = [*plain[:1], _change("pr-2", {"api": 40}, shape=shape, breaks=gone), plain[2]]
     after = rk.rank_components(lifted, owner)
     assert after[0].name == "api"
     assert after[0].score > before["api"]
@@ -146,3 +146,22 @@ def test_production_code_no_component_covers_still_ranks():
     assert lines == {rk.OUTSIDE: 1000, "x": 5}
     ranked = rk.rank_components([_change("pr-1", lines)], {})
     assert ranked[0].name == rk.OUTSIDE
+
+
+def test_only_a_measured_break_lifts_a_component():
+    owner = {"api/routes.py": "api"}
+    plain = [_change("pr-1", {"core": 400}), _change("pr-2", {"api": 40})]
+    unsure = [
+        {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "uncertain"},
+        {"kind": "api", "change": "signature", "effect": "unknown", "path": "api/routes.py"},
+    ]
+
+    def ranked_with(breaks: list[dict]) -> rk.RankedComponent:
+        changes = [plain[0], _change("pr-2", {"api": 40}, breaks=breaks)]
+        return {r.name: r for r in rk.rank_components(changes, owner)}["api"]
+
+    before = ranked_with(unsure)
+    assert "breaking" not in before.signals
+    sure = {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "measured"}
+    after = ranked_with([sure])
+    assert after.signals["breaking"] == 1 and after.score > before.score

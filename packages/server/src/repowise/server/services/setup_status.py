@@ -540,13 +540,14 @@ async def _file_nodes(session: AsyncSession, repo_id: str) -> tuple[int, list[st
 
 async def _coverage_ingested_at(session: AsyncSession, repo_id: str) -> tuple[bool, str | None]:
     """``(read ok, newest ingest time)``; an unreadable table is not "never ingested"."""
+    from repowise.core.persistence.crud.analysis.index_presence import on_indexed_file
     from repowise.core.persistence.models import CoverageFile
 
     try:
         stamp = (
             await session.execute(
                 select(func.max(CoverageFile.ingested_at)).where(
-                    CoverageFile.repository_id == repo_id
+                    CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile)
                 )
             )
         ).scalar_one_or_none()

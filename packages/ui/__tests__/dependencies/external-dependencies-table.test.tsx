@@ -163,8 +163,31 @@ describe("ExternalDependenciesTable", () => {
     expect(screen.getByText("No packages match these filters")).toBeInTheDocument();
   });
 
+  it("prints declared names, so packages that share a pretty name stay apart", () => {
+    render(
+      <Harness
+        data={summary([
+          entry(1, { name: "react", display_name: "React" }),
+          entry(2, { name: "@types/react", display_name: "React" }),
+        ])}
+      />,
+    );
+    expect(screen.getAllByText("react").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("@types/react").length).toBeGreaterThan(0);
+    expect(screen.queryByText("React")).not.toBeInTheDocument();
+  });
+
+  it("says no imports were found only on the rows it is true of, and filters by it", () => {
+    render(<Harness data={summary([entry(1), entry(2, { import_edge_count: 0, link_state: "unlinked" })])} />);
+    const cell = (name: string) => screen.getAllByText(name)[0]!.closest("td");
+    expect(cell("pkg-1")).not.toHaveTextContent("no imports found");
+    expect(cell("pkg-2")).toHaveTextContent("no imports found");
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.getByRole("combobox", { name: "Filter by graph linkage" })).toBeInTheDocument();
+  });
+
   it("opens a keyboard-accessible package inspector", () => {
-    render(<Harness data={summary([entry(7, { display_name: "selected-package" })])} />);
+    render(<Harness data={summary([entry(7, { name: "selected-package" })])} />);
     const row = screen.getAllByText("selected-package")[0]!.closest("tr");
     expect(row).not.toBeNull();
     fireEvent.keyDown(row!, { key: "Enter" });
@@ -175,7 +198,7 @@ describe("ExternalDependenciesTable", () => {
   });
 
   it("lists a selected package's advisories only when there are some", () => {
-    const selected = entry(7, { display_name: "requests" });
+    const selected = entry(7, { name: "requests" });
     const props = {
       data: summary([selected]),
       state: DEFAULT_EXTERNAL_DEPENDENCY_STATE,

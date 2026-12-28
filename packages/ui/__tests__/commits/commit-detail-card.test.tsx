@@ -75,6 +75,12 @@ describe("commit detail card", () => {
     expect(screen.queryByText(/Supporting diff-size score/)).toBeNull();
   });
 
+  it("marks a bug fix with the host's word", () => {
+    render(<CommitDetailCard commit={commit} fixLabel="缺陷修复" />);
+    expect(screen.getByText("缺陷修复")).toBeTruthy();
+    expect(screen.queryByText("bug fix")).toBeNull();
+  });
+
   it("names the files and their bug-fix record from the stored index", () => {
     render(<CommitDetailCard commit={{ ...commit, files }} />);
 
@@ -242,6 +248,8 @@ describe("commit detail card", () => {
   });
 });
 
-function section(title: string): HTMLDetailsElement | null {
-  return screen.getByText(title).closest("details");
+/** A folded section's state, read off its heading's disclosure button. */
+function section(title: string): { open: boolean } | null {
+  const toggle = screen.getByText(title).closest("button");
+  return toggle ? { open: toggle.getAttribute("aria-expanded") === "true" } : null;
 }

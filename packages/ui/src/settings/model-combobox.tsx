@@ -335,7 +335,7 @@ function OptionRow({
       {selected && (
         <Check
           aria-hidden="true"
-          className="h-3 w-3 shrink-0 text-[var(--color-accent-primary)]"
+          className="h-3 w-3 shrink-0 text-[var(--color-text-secondary)]"
         />
       )}
     </li>

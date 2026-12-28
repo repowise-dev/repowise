@@ -154,9 +154,11 @@ def _parsed_imports(path: str, language: str, source: bytes) -> list[Any] | None
 
 
 def _import_key(imp: Any) -> tuple:
-    # A glob import's later patterns change what it reaches too.
+    # A glob import's later patterns change what it reaches too, and a template
+    # path reads the same pattern more widely than ``import.meta.glob``.
     globs = getattr(imp, "glob_patterns", ())
-    return imp.module_path, tuple(sorted(imp.imported_names)), imp.is_reexport, globs
+    computed = getattr(imp, "computed", False)
+    return imp.module_path, tuple(sorted(imp.imported_names)), imp.is_reexport, globs, computed
 
 
 @dataclass(frozen=True)

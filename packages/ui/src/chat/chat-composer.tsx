@@ -212,8 +212,9 @@ export function ChatComposer({
         data-streaming={isStreaming || undefined}
         onMouseDown={showReason ? undefined : focusInput}
         className={cn(
-          "group/composer min-w-0 border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] motion-reduce:transition-none",
-          compact ? "rounded-xl" : "rounded-[20px]",
+          "group/composer min-w-0 border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] transition-[border-color,box-shadow] motion-reduce:transition-none",
+          // The dock is already a raised panel, so its input is only a thin line in it.
+          compact ? "rounded-xl" : "rounded-[20px] shadow-[var(--shadow-sm)]",
           !showReason &&
             "cursor-text hover:border-[var(--color-border-hover)] focus-within:border-[var(--color-border-hover)] focus-within:shadow-[var(--shadow-sm),0_0_0_3px_color-mix(in_srgb,var(--color-focus-ring)_16%,transparent)]",
         )}

@@ -85,6 +85,8 @@ def _command_hint(ctx: click.Context, name: str) -> str | None:
     group = ctx.command
     assert isinstance(group, click.Group)
     names = group.list_commands(ctx)
+    if ctx.parent is None and (hint := _tool_hint(name)):
+        return hint
     # Resolving a lazy command imports its module, so only the names about to
     # be shown are checked for ``hidden``, never the whole root listing.
     near = [n for n in get_close_matches(name, names, n=3) if _shown(group, ctx, n)]
@@ -98,6 +100,21 @@ def _command_hint(ctx: click.Context, name: str) -> str | None:
         if shown:
             return f"Commands: {', '.join(shown)}."
     return None
+
+
+def _tool_hint(name: str) -> str | None:
+    """An MCP tool's name typed as a command: the command that does the same."""
+    from repowise.cli.commands._tool_adapters import TOOL_TO_COMMAND
+    from repowise.core.registry.tool_selection import DEFAULT_TOOLS
+
+    tool = name.replace("-", "_")
+    if tool in TOOL_TO_COMMAND:
+        instead = f"In the shell use: {TOOL_TO_COMMAND[tool]}"
+    elif tool in DEFAULT_TOOLS:
+        instead = "No command does the same."
+    else:
+        return None
+    return f"It is an MCP tool, which your agent calls. {instead}"
 
 
 def _repeat_hint(ctx: click.Context) -> str | None:

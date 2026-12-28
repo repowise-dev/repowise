@@ -155,7 +155,7 @@ describe("SecurityFindingsTable", () => {
 describe("SeverityDirectoryMatrix", () => {
   it("is a plain count table without heat tints", () => {
     const { container } = render(<SeverityDirectoryMatrix findings={FINDINGS} />);
-    expect(screen.getByRole("rowheader", { name: "src/app" })).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: /^src\/\s?app$/ })).toBeInTheDocument();
     expect(container.querySelector("[style]")).toBeNull();
   });
 
@@ -170,6 +170,6 @@ describe("FindingsByDirectory (deprecated)", () => {
     expect(FindingsByDirectory).toBe(SeverityDirectoryMatrix);
     expect(FromBarrel).toBe(SeverityDirectoryMatrix);
     render(<FindingsByDirectory findings={FINDINGS} depth={2} />);
-    expect(screen.getByRole("rowheader", { name: "src/app" })).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: /^src\/\s?app$/ })).toBeInTheDocument();
   });
 });

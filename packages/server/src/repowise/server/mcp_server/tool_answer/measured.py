@@ -28,6 +28,7 @@ from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server.tool_answer.verify import Anchor, verify_line
 
 _log = logging.getLogger(__name__)
@@ -35,8 +36,13 @@ _log = logging.getLogger(__name__)
 #: Rows an answer leads with. ``get_health`` pages the rest.
 MEASURED_ANSWER_ROWS = 3
 
-#: Where the rest of the rows are: ``measured.more``.
+#: Where the rest of the rows are: ``measured.more``, where get_health is listed.
 _MORE = 'get_health(include=["performance"])'
+
+
+def _more() -> dict[str, str]:
+    return {"more": _MORE} if tool_listed("get_health") else {}
+
 
 #: Rows per run read before the scope cut and the question's own names pick
 #: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
@@ -314,7 +320,7 @@ async def attach_measured(
         # none stands in for it and the clause is the measured answer.
         clause = f"{unjoined}, so no measured row is known to be under it"
         _lead_answer(payload, f"{clause}.")
-        _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
+        _place_after_answer(payload, {"asked_route": clause, **_more()})
 
 
 def _lead_with(
@@ -747,7 +753,7 @@ def _block(
     return {
         "rows": [_row(row, keep_run=several) for row, _ in picked],
         "runs": list(runs.values()),
-        "more": _MORE,
+        **_more(),
     }
 
 
