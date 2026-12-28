@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from repowise.core.fsutils import replace_with_retry
+from repowise.core.providers.llm.base import LOCAL_SERVER_API_KEY
 from repowise.core.providers.llm.registry import (
     PROVIDER_API_KEY_ENVS,
     PROVIDER_AUTODETECT_ORDER,
@@ -599,25 +600,21 @@ def resolve_api_key(
     hit = first_env(env_vars, address_repo(base_url_source, repo_path), repo_path)
     if hit:
         return hit.value, f"env:{hit.var}" if hit.live else REPO_ENV_SOURCE
-    value = _stored_key(provider)
+    value = stored_key(provider)
     return (value, GLOBAL_CONFIG_FILENAME) if value else (None, None)
 
 
-def _stored_key(provider: str) -> str | None:
+def stored_key(provider: str) -> str | None:
     """The key ``provider_config.json`` holds for *provider*."""
     keys = read_global_config().get("keys")
     return _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
 
 
-def sdk_finds_credentials(provider: str, key: str | None) -> bool:
-    """Whether *provider*'s SDK would add a credential of its own from the environment."""
+def sdk_credential_var(provider: str) -> str | None:
+    """The exported variable *provider*'s SDK sends beside the key, if one is set."""
     spec = PROVIDER_SPECS.get(provider)
-    if spec is None:
-        return False
-    names = set(spec.extra_credential_envs)
-    if spec.finds_vendor_keys and key is None:
-        names.update(var for other in PROVIDER_SPECS.values() for var in other.api_key_envs)
-    return any(_clean(os.environ.get(name)) for name in names)
+    names = spec.extra_credential_envs if spec else ()
+    return next((name for name in names if _clean(os.environ.get(name))), None)
 
 
 def provider_ready(provider: str, repo_path: Path | str | None = None) -> bool:
@@ -644,10 +641,8 @@ def llm_provider_kwargs(
     api_key, _source = resolve_api_key(
         selection.provider, repo_path, base_url_source=selection.base_url_source
     )
-    if api_key:
-        kwargs["api_key"] = api_key
     if selection.base_url:
-        guard_base_url(
+        api_key = guard_base_url(
             selection.provider,
             selection.base_url,
             selection.base_url_source,
@@ -655,6 +650,8 @@ def llm_provider_kwargs(
             api_key,
         )
         kwargs["base_url"] = selection.base_url
+    if api_key:
+        kwargs["api_key"] = api_key
     return kwargs
 
 
@@ -691,32 +688,22 @@ def guard_base_url(
     source: str | None,
     repo_path: Path | str | None,
     key: str | None,
-) -> None:
-    """Refuse *url* when a checkout chose it and *key* may not go there.
+) -> str | None:
+    """The key to send to *url*; refuses it when *key* may not go there.
 
     The one check for LLM providers and embedders. Raises
-    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url`. An address
-    set over the server's API takes a key stored on the server, or none: a key
-    from the environment or a ``.env`` needs it confirmed on this machine,
-    whichever of the two was there first.
+    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url` for an
+    address a checkout chose and :func:`_server_address_key` for one set over
+    the server's API.
     """
     chosen_in = checkout_file(source, repo_path)
     if chosen_in is None:
-        return
+        return key
     # A workspace command loads the primary repo's .env for every member, so
     # the repo that chose the URL is not always the one being resolved.
     repo = chosen_in.parent.parent
     if server_base_url(repo, provider) == url and not base_url_confirmed(provider, url, repo):
-        if key in (None, _stored_key(provider)) and not sdk_finds_credentials(provider, key):
-            return
-        shown = _printed_url(url)
-        word, note = _pasteable(shown)
-        raise UntrustedBaseUrlError(
-            f"The {provider} address {shown if shown.isprintable() else repr(shown)} was set "
-            "over the server's API, so only a key saved in Settings goes there, and your API "
-            f"key was not sent. To use it with this key, run `repowise config set "
-            f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}."
-        )
+        return _server_address_key(provider, url, repo, key)
     spec = PROVIDER_SPECS.get(provider)
     beside_url = chosen_in.name == ".env"
     origin = key_origin(key, spec.api_key_envs if spec else (), repo, beside_url=beside_url)
@@ -725,6 +712,27 @@ def guard_base_url(
             origin = OUTSIDE
     var = (source or "").removeprefix("env:") if beside_url else None
     check_repo_base_url(provider, url, repo, origin, env_var=var)
+    return key
+
+
+def _server_address_key(provider: str, url: str, repo: Path, key: str | None) -> str | None:
+    """The key for an address set over the server's API: one stored there, or none.
+
+    A key from the environment or a ``.env`` needs the address confirmed on
+    this machine, whichever of the two was there first.
+    """
+    if key in (None, stored_key(provider)) and sdk_credential_var(provider) is None:
+        spec = PROVIDER_SPECS.get(provider)
+        # Given no key, such an SDK would look one up in the environment.
+        return key or (LOCAL_SERVER_API_KEY if spec and spec.finds_vendor_keys else None)
+    shown = _printed_url(url)
+    word, note = _pasteable(shown)
+    raise UntrustedBaseUrlError(
+        f"The {provider} address {shown if shown.isprintable() else repr(shown)} was set "
+        "over the server's API, so only a key saved in Settings goes there, and your API "
+        f"key was not sent. To use it with this key, run `repowise config set "
+        f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}."
+    )
 
 
 class UntrustedBaseUrlError(ValueError):
@@ -1055,8 +1063,9 @@ __all__ = [
     "resolve_api_key",
     "resolve_llm",
     "save_repo_llm_selection",
-    "sdk_finds_credentials",
+    "sdk_credential_var",
     "server_base_url",
+    "stored_key",
     "trust_base_url",
     "update_global_config",
     "validate_base_url",

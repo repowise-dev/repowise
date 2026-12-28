@@ -90,7 +90,7 @@ async def _change_address(
     in a committed file: an agent told to change a setting must not confirm it.
     """
     from repowise.core.providers.llm.resolve import UNSET, record_server_base_url
-    from repowise.core.settings.writers import reset_value, set_value
+    from repowise.core.settings.writers import reset_value, set_value, unchanged
 
     provider = setting.key.removesuffix(_BASE_URL)
     url: Any = None
@@ -99,11 +99,13 @@ async def _change_address(
             url = await checked_base_url(request, provider, body.value, repo_id, str(repo_path))
         except HTTPException as exc:
             _refuse(exc.status_code, "address_locked", str(exc.detail))
+    if url is UNSET:
+        return unchanged(repo_path, setting.key)
     if body.reset:
         change = reset_value(repo_path, setting.key)
     else:
         change = set_value(repo_path, setting.key, body.value)
-    if url is not UNSET and not (url and is_local_caller(request)):
+    if not (url and is_local_caller(request)):
         record_server_base_url(repo_path, provider, url)
     return change
 

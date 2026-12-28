@@ -13,11 +13,10 @@ from fastapi import HTTPException, Request
 
 from repowise.core.providers.llm.resolve import (
     UNSET,
-    base_url_confirmed,
-    checkout_file,
+    guard_base_url,
     resolve_api_key,
-    sdk_finds_credentials,
-    server_base_url,
+    sdk_credential_var,
+    stored_key,
     validate_base_url,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
@@ -147,11 +146,31 @@ def _is_server_wide(request: Request) -> bool:
 def _in_use(provider_id: str, url: str, repo_id: str | None, repo_path: str | None) -> bool:
     """Whether *url* is what requests to *provider_id* already go to."""
     selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
-    return _same_url(url, selection.base_url) and (
-        checkout_file(selection.base_url_source, repo_path) is None
-        or base_url_confirmed(provider_id, url, repo_path)
-        or server_base_url(repo_path, provider_id) == url
-    )
+    source = selection.base_url_source
+    if not selection.base_url or not _same_url(url, selection.base_url):
+        return False
+    key, _ = resolve_api_key(provider_id, repo_path, base_url_source=source)
+    try:
+        guard_base_url(provider_id, selection.base_url, source, repo_path, key)
+    except ValueError:
+        return False
+    return True
+
+
+def _key_reason(provider_id: str, repo_path: str | None) -> str | None:
+    """Why the key *provider_id* has keeps its address as it is, ``None`` without one."""
+    label = PROVIDER_SPECS[provider_id].label
+    key, source = resolve_api_key(provider_id, repo_path)
+    source = source or ""
+    if key and key == stored_key(provider_id) and not source.startswith("env:"):
+        return (
+            f"{label} already has an API key, so its address (base_url) can't be changed "
+            "from here. Remove the key, set the address, then add the key again."
+        )
+    where = source.removeprefix("env:") if key else sdk_credential_var(provider_id)
+    if not where:
+        return None
+    return f"{label} uses the key in {where}, so its address (base_url) can't be changed from here."
 
 
 def _refuse_address(provider_id: str, repo_id: str | None, reason: str) -> NoReturn:
@@ -199,18 +218,12 @@ async def checked_base_url(
             f"This token covers single repositories, so it can't change the {spec.label} "
             "address (base_url). A token for the whole server can.",
         )
-    key, _ = resolve_api_key(provider_id, repo_path)
-    if key or sdk_finds_credentials(provider_id, key):
-        _refuse_address(
-            provider_id,
-            repo_id,
-            f"{spec.label} already has an API key, so its address (base_url) can't be changed "
-            "from here. Remove the key, set the address, then add the key again.",
-        )
     if repo_id is None and spec.api_key_envs:
         _refuse_address(
             provider_id,
             repo_id,
             f"The {spec.label} address (base_url) every repository shares can't be changed from here.",
         )
+    if reason := _key_reason(provider_id, repo_path):
+        _refuse_address(provider_id, repo_id, reason)
     return validated

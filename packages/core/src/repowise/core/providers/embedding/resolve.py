@@ -391,11 +391,11 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     if name == "litellm":  # an optional key, so not in the lookup above
         hit = first_env(("LITELLM_API_KEY",), address_repo(source, repo_path), repo_path)
         key = hit.value if hit else None
+    if url:
+        key = guard_base_url(name, url, source, repo_path, key)
+        kwargs["base_url"] = url
     if key:
         kwargs["api_key"] = key
-    if url:
-        guard_base_url(name, url, source, repo_path, key)
-        kwargs["base_url"] = url
     return kwargs
 
 

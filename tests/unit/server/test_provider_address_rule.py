@@ -14,6 +14,7 @@ import repowise.server.deps as deps
 from repowise.core.persistence import crud
 from repowise.core.providers.embedding.resolve import embedder_kwargs
 from repowise.core.providers.llm import registry
+from repowise.core.providers.llm.base import LOCAL_SERVER_API_KEY
 from repowise.core.providers.llm.resolve import (
     UntrustedBaseUrlError,
     read_global_config,
@@ -182,7 +183,9 @@ async def test_a_server_wide_token_keeps_the_address_of_a_provider_with_a_key(
     await _add_key(client, where, repo, monkeypatch, SERVER_WIDE)
     resp = await _set(client, writer, repo[0], URL, SERVER_WIDE)
     assert resp.status_code == 403
-    assert "Remove the key, set the address, then add the key again" in _message(resp)
+    steps = "Remove the key, set the address, then add the key again"
+    assert (steps in _message(resp)) is where.startswith("stored")
+    assert "repowise config set openai.base_url" in _message(resp)
     assert "openai" not in load_repo_config(repo[1])
 
 
@@ -271,22 +274,61 @@ async def test_the_embedder_follows_the_same_rule(client, repo, tokens, monkeypa
         embedder_kwargs("openai", repo[1])
 
 
-@pytest.mark.parametrize(
-    ("provider", "variable"),
-    [("anthropic", "ANTHROPIC_AUTH_TOKEN"), ("litellm", "OPENAI_API_KEY")],
-)
-async def test_credentials_an_sdk_finds_itself_count_as_keys(
-    client, repo, tokens, sent, monkeypatch, provider, variable
+async def test_a_credential_the_sdk_sends_itself_counts_as_a_key(
+    client, repo, tokens, sent, monkeypatch
 ):
-    assert (await _set(client, "providers", repo[0], URL, SERVER_WIDE, provider)).status_code == 200
-    monkeypatch.setenv(variable, KEY)
+    resp = await _set(client, "providers", repo[0], URL, SERVER_WIDE, "anthropic")
+    assert resp.status_code == 200
+    await client.post("/api/providers/anthropic/key", json={"api_key": KEY}, headers=SERVER_WIDE)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "made-up")
     resp = await client.post(
-        f"/api/providers/{provider}/validate", params={"repo_id": repo[0]}, headers=SERVER_WIDE
+        "/api/providers/anthropic/validate", params={"repo_id": repo[0]}, headers=SERVER_WIDE
     )
-    assert f"config set {provider}.base_url" in resp.json()["error"]
+    assert "config set anthropic.base_url" in resp.json()["error"]
     assert sent == []
-    again = await _set(client, "providers", repo[0], f"{URL}/2", SERVER_WIDE, provider)
-    assert again.status_code == 403
+
+
+async def test_a_refused_change_names_the_variable_that_holds_the_credential(
+    client, repo, tokens, monkeypatch
+):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "made-up")
+    resp = await _set(client, "providers", repo[0], URL, SERVER_WIDE, "anthropic")
+    assert resp.status_code == 403
+    assert "uses the key in ANTHROPIC_AUTH_TOKEN" in _message(resp)
+
+
+async def test_litellm_is_given_a_key_so_it_looks_up_none(client, repo, tokens, sent, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", KEY)
+    resp = await _set(client, "providers", repo[0], URL, SERVER_WIDE, "litellm")
+    assert resp.status_code == 200
+    await client.post(
+        "/api/providers/litellm/validate", params={"repo_id": repo[0]}, headers=SERVER_WIDE
+    )
+    assert sent == [(URL, LOCAL_SERVER_API_KEY)]
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize("headers", [ONE_REPO, SERVER_WIDE])
+async def test_saving_the_address_of_the_environment_writes_nothing(
+    client, repo, tokens, sent, monkeypatch, writer, headers
+):
+    monkeypatch.setenv("OPENAI_BASE_URL", URL)
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    assert (await _set(client, writer, repo[0], URL, headers)).status_code == 200
+    assert "openai" not in load_repo_config(repo[1])
+    assert (await _call(client, repo[0], headers))["ok"] is True
+    assert set(sent) == {(URL, KEY)}
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_saving_a_held_back_address_again_says_what_to_do(
+    client, repo, tokens, monkeypatch, writer
+):
+    assert (await _set(client, writer, repo[0], URL, SERVER_WIDE)).status_code == 200
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    resp = await _set(client, writer, repo[0], URL, SERVER_WIDE)
+    assert resp.status_code == 403
+    assert "uses the key in OPENAI_API_KEY" in _message(resp)
 
 
 @pytest.mark.parametrize("headers", [ONE_REPO, SERVER_WIDE])
@@ -311,7 +353,10 @@ async def test_clearing_an_address_forgets_who_set_it(client, repo, tokens, writ
     assert not any(read_global_config()["server_base_urls"].values())
 
 
-async def test_the_default_address_of_a_keyed_provider_is_set_on_the_machine(client, tokens):
+async def test_the_default_address_of_a_keyed_provider_is_set_on_the_machine(
+    client, tokens, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
     resp = await client.patch(
         "/api/providers/active", json={"provider": "openai", "base_url": URL}, headers=SERVER_WIDE
     )
