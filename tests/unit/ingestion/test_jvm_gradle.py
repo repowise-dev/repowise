@@ -356,3 +356,15 @@ class TestParseSettingsInclude:
         index = build_jvm_gradle_index(tmp_path)
         assert sched_path in index.lookup_class("com.example.sched.Runner")
         assert web_path in index.lookup_class("com.example.web.Controller")
+
+    def test_project_dir_override_ignores_comments_and_allows_opposite_quotes(self, tmp_path: Path) -> None:
+        (tmp_path / "settings.gradle").write_text(
+            'include ":api", ":obrien"\n'
+            'project(":api").projectDir = file("modules/live")\n'
+            "// project(':api').projectDir = file('modules/retired')\n"
+            "/* project(':api').projectDir = file('modules/block-commented') */\n"
+            'project(":obrien").projectDir = file("modules/O\'Brien")\n'
+        )
+        modules, overrides = parse_settings(tmp_path / "settings.gradle")
+        assert modules == ["api", "obrien"]
+        assert overrides == {"api": "modules/live", "obrien": "modules/O'Brien"}
