@@ -320,8 +320,7 @@ def _extract_symbols(
             symbol.visibility = _pascal_visibility(def_node)
         symbols.append(symbol)
         node_types.append(def_node.type)
-        if places is not None and (place := _symbol_place(def_node, language, cpp_exports)):
-            places.append((symbol, *place))
+        _keep_place(places, symbol, def_node, cpp_exports)
 
         if def_node.type == "assignment_expression" and symbol.parent_name is None:
             owner = ts_assignment_owner(def_node, src)
@@ -372,18 +371,25 @@ def _extract_symbols(
     return symbols
 
 
-def _symbol_place(
-    def_node: Node, language: str, cpp_exports: CppExportTypes
-) -> tuple[int, int] | None:
-    """The first and last byte of a definition, None where its node ends before its body does."""
-    if _is_fsharp_binding(language, def_node.type) or language in ("dart", "cobol"):
-        return None
+def _keep_place(
+    places: list[tuple[Symbol, int, int]] | None,
+    symbol: Symbol,
+    def_node: Node,
+    cpp_exports: CppExportTypes,
+) -> None:
+    """Add the first and last byte of *symbol* to *places*, unless its node ends before
+    its body does."""
+    language = symbol.language
+    if places is None or language in ("dart", "cobol"):
+        return
+    if _is_fsharp_binding(language, def_node.type):
+        return
     export_type = cpp_exports.defs.get(def_node.id)
     node = export_type.range_node if export_type is not None else def_node
     parent = node.parent
     if parent is not None and parent.type == "export_statement":
         node = parent  # ``@Tag() export class A {}``: the decorator is the class's
-    return node.start_byte, node.end_byte
+    places.append((symbol, node.start_byte, node.end_byte))
 
 
 def _drop_repeated_properties(

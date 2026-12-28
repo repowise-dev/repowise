@@ -307,15 +307,7 @@ class ASTParser:
             if lang in _REFERENCE_LANGUAGES
             else []
         )
-        # Python names used in their own module outside a call or import,
-        # stamped so dead-code can rescue them.
-        local_refs, registrars, celery, celery_calls = (
-            _python_module_facts(src, symbols, calls)
-            if lang == "python"
-            else (frozenset(), frozenset(), frozenset(), [])
-        )
-        if lang == "swift":
-            local_refs = swift.local_refs(symbols, src)
+        local_refs, registrars, celery, celery_calls = _module_facts(lang, src, symbols, calls)
         flow, lowered_calls = flow_facts(
             lang, file_info.path, root, source, symbols, dropped, calls, enclosing
         )
@@ -472,9 +464,26 @@ def _derive_exports(symbols: list[Symbol]) -> list[str]:
 _DEFAULT_PARSER: ASTParser | None = None
 
 
-def _python_module_facts(
-    src: str, symbols: list[Symbol], calls: list[CallSite]
-) -> tuple[frozenset[str], frozenset[str], frozenset[tuple[str, str, str]], list[CallSite]]:
+_ModuleFacts = tuple[
+    frozenset[str], frozenset[str], frozenset[tuple[str, str, str]], list[CallSite]
+]
+
+
+def _module_facts(
+    lang: str, src: str, symbols: list[Symbol], calls: list[CallSite]
+) -> _ModuleFacts:
+    """``(local_refs, registrars, celery_names, task_uses)`` of a file.
+
+    The first are names used in their own module outside a call or import, stamped so
+    dead-code can rescue them. Only Python has the others.
+    """
+    if lang == "python":
+        return _python_module_facts(src, symbols, calls)
+    local_refs = swift.local_refs(symbols, src) if lang == "swift" else frozenset()
+    return local_refs, frozenset(), frozenset(), []
+
+
+def _python_module_facts(src: str, symbols: list[Symbol], calls: list[CallSite]) -> _ModuleFacts:
     """``(local_refs, registrars, celery_names, task_uses)`` for a Python module, from one
     ``ast`` parse.
 
