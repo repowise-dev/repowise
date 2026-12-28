@@ -12,9 +12,14 @@ import re
 _HEADER = re.compile(rb"(?m)^(?P<indent>[ \t]*)templ[ \t]+[\w]+\s*\(")
 _STRING = rb'"(?:[^"\\\n]|\\.)*"|`[^`]*`|' + rb"'(?:[^'\\\n]|\\.)'"
 _DELIM = re.compile(rb"[(){}]")
-_COMMENTS = rb"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|/\*.*?\*/|(?m:(?:^|[ \t])//[^\n]*)"
+_GO_COMMENT = rb"/\*.*?\*/|//[^\n]*"
+_GO_IGNORE = re.compile(_STRING + b"|" + _GO_COMMENT, re.S)
+_GO_DELIM = re.compile(_GO_IGNORE.pattern + rb"|[(){}]", re.S)
+# templ recognizes comments at the start of a node. Once text has started,
+# slashes are literal and can be followed by expressions or component calls.
+_NODE_COMMENT = rb"(?m:(?:^|(?<=[>{})]))[ \t]*(?:" + _GO_COMMENT + rb"))"
+_COMMENTS = rb"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|" + _NODE_COMMENT
 _IGNORE = re.compile(_STRING + b"|" + _COMMENTS, re.I | re.S)
-_GO_DELIM = re.compile(_STRING + rb"|/\*.*?\*/|//[^\n]*|[(){}]", re.S)
 _CONTROL = re.compile(rb"(?m)^[ \t]*(?:}\s*else\s+)?(?:if|for|switch)\b([^\n{]*)\{")
 _ELSE = re.compile(rb"}\s*else\s*\{")
 _CASE = re.compile(rb"(?m)^[ \t]*case\s+([^:\n]+):")
@@ -47,7 +52,7 @@ def _close(source: bytes, start: int, end: int, tokens: re.Pattern[bytes] = _DEL
 
 def _copy_calls(source: bytes, out: bytearray, start: int, end: int) -> None:
     """Mask strings within the Go expression, not quotes in surrounding HTML text."""
-    visible = _IGNORE.sub(lambda m: _BLANK.sub(b" ", m[0]), source[start:end])
+    visible = _GO_IGNORE.sub(lambda m: _BLANK.sub(b" ", m[0]), source[start:end])
     pos = 0
     while helper := _HELPER.search(visible, pos):
         stop = _close(visible, helper.end() - 1, len(visible))
@@ -101,7 +106,7 @@ def prepare_templ_source(source: bytes) -> bytes:
     for header in _HEADER.finditer(visible):
         if header.start() < cursor:
             continue
-        signature = _close(visible, header.end() - 1, len(source))
+        signature = _close(source, header.end() - 1, len(source), _GO_DELIM)
         if signature is None:
             continue
         opening = re.compile(rb"\s*\{").match(visible, signature)

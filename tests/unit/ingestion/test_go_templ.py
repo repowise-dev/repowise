@@ -199,3 +199,29 @@ templ Link(x string) {
 """
     graph = _graph(tmp_path, {"link.templ": source})
     assert set(graph["link.templ::Link"]) == {"link.templ::dynamic"}
+
+
+def test_markup_slashes_preserve_calls_and_component_end(tmp_path):
+    source = """package views
+templ Badge() { <span/> }
+templ Card() { <p>text // @Badge()</p> }
+"""
+    graph = _graph(tmp_path, {"a.templ": source})
+    assert set(graph["a.templ::Card"]) == {"a.templ::Badge"}
+
+
+def test_only_node_comments_and_go_comments_hide_calls(tmp_path):
+    source = """package views
+templ Hidden() { <i/> }
+templ Badge() { <span/> }
+func label() string { return "ok" }
+templ Card() {
+    // @Hidden()
+    <p>/* @Hidden() */</p>
+    <p>text // { label() }</p>
+    <p>text /* @Badge() */</p>
+    { "ok" /* Hidden() */ }
+}
+"""
+    graph = _graph(tmp_path, {"a.templ": source})
+    assert set(graph["a.templ::Card"]) == {"a.templ::Badge", "a.templ::label"}
