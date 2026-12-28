@@ -30,7 +30,7 @@ NATS = TopicDialect(
     name="nats",
     calls=(
         TopicCall(
-            head=re.compile(_RECEIVER + r"(?:Subscribe|subscribe)\s*\("),
+            head=re.compile(_RECEIVER + r"(?:(?:Chan)?(?:Queue)?Subscribe(?:Sync)?|subscribe)\s*\("),
             role="consumer",
             label="nc.Subscribe",
             extensions=_LANGUAGES,
