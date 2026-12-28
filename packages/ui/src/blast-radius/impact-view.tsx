@@ -167,7 +167,7 @@ function useLoadPage(adapter: ImpactAdapter, analysis: Analysis | null): LoadPag
   }, [changeId, depth, adapter]);
 }
 
-/** A first read of a large index takes far longer than the next ones, so a wait this long says why. */
+/** The first read of a change takes far longer than the next ones, so a wait this long says why. */
 const SLOW_READ_MS = 8_000;
 
 function AnalyzingNote({ name, files }: { name: string; files: number | null }) {
@@ -182,7 +182,7 @@ function AnalyzingNote({ name, files }: { name: string; files: number | null }) 
       <span className="min-w-0 [overflow-wrap:anywhere]">
         Reading what depends on {name}
         {files != null ? ` (${count(files, "file")})` : ""}...
-        {slow && " The first read of a large repository can take a minute."}
+        {slow && " Reading a change for the first time can take a minute on a large repository."}
       </span>
     </p>
   );
@@ -193,10 +193,21 @@ function AnalyzingNote({ name, files }: { name: string; files: number | null }) 
  * review itself is read on demand, not announced. Out of the flow unless it
  * shows the note, so it never adds a gap.
  */
-function PickStatus({ reading, files, ready }: { reading: string; files: number | null; ready: boolean }) {
+function PickStatus({
+  pickKey,
+  reading,
+  files,
+  ready,
+}: {
+  /** What was picked: a new pick starts its own wait, a name that arrives late does not. */
+  pickKey: string;
+  reading: string;
+  files: number | null;
+  ready: boolean;
+}) {
   return (
     <div role="status" className={reading ? undefined : "sr-only"}>
-      {reading ? <AnalyzingNote key={reading} name={reading} files={files} /> : ready ? "Review ready." : null}
+      {reading ? <AnalyzingNote key={pickKey} name={reading} files={files} /> : ready ? "Review ready." : null}
     </div>
   );
 }
@@ -536,6 +547,7 @@ function ReviewHeader({
 
 function ResultPane({
   state,
+  pickedKey,
   pickedName,
   pickedFiles,
   empty,
@@ -550,6 +562,7 @@ function ResultPane({
   lead,
 }: {
   state: ReturnType<typeof useAnalysis>;
+  pickedKey: string;
   pickedName: string;
   /** The picked change's file count from the listing, shown while its analysis is read. */
   pickedFiles: number | null;
@@ -567,7 +580,7 @@ function ResultPane({
   const { analysis, error, loading, retry } = state;
   return (
     <section className="min-w-0 space-y-6">
-      <PickStatus reading={loading ? pickedName : ""} files={pickedFiles} ready={Boolean(analysis && !error)} />
+      <PickStatus pickKey={pickedKey} reading={loading ? pickedName : ""} files={pickedFiles} ready={Boolean(analysis && !error)} />
       {empty}
       {error && <AnalysisFailed error={error} onRetry={retry} />}
       {loading && !analysis && <ReviewSkeleton />}
@@ -788,6 +801,7 @@ export function ImpactView({
       )}
       <ResultPane
         state={state}
+        pickedKey={selectionKeyOf(selection)}
         pickedName={picked ? changeName(picked) : filesName}
         pickedFiles={picked ? picked.files_changed : selection?.kind === "files" ? selection.files.length : null}
         empty={empty}

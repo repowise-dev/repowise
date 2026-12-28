@@ -219,8 +219,11 @@ describe("a slow read", () => {
     );
     const note = await screen.findByText(/^Reading what depends on/);
     expect(note).not.toHaveTextContent("can take a minute");
-    act(() => void vi.advanceTimersByTime(10_000));
-    expect(note).toHaveTextContent("The first read of a large repository can take a minute.");
+    // In steps: the note is on screen a moment before the effect that starts its timer runs.
+    for (let i = 0; i < 20 && !note.textContent?.includes("can take a minute"); i++) {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+    }
+    expect(note).toHaveTextContent("can take a minute on a large repository.");
 
     await openPicker(/Change under review/);
     fireEvent.click(screen.getByRole("radio", { name: /Branches/ }));
