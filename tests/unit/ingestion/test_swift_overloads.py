@@ -348,3 +348,26 @@ def test_a_subtype_answers_with_the_same_labels_alone(tmp_path: Path) -> None:
     assert [b for _, b, d in edges if d.get("edge_type") == "dispatches_to"] == [
         "F.swift::C::put#1(_:Int)"
     ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("bound", ["", ": Decodable"])
+def test_protocol_extension_needs_the_callers_generic_bound(tmp_path, reverse, bound):
+    extensions = [
+        "extension Wrapper { func decode() -> Int { 1 } }",
+        "extension Wrapper where Value: Decodable { func decode() -> Int { 2 } }",
+    ]
+    if reverse:
+        extensions.reverse()
+    source = "\n".join(
+        [
+            "protocol Wrapper { associatedtype Value }",
+            *extensions,
+            f"struct Box<T{bound}>: Wrapper {{",
+            "    typealias Value = T",
+            "    func run() -> Int { decode() }",
+            "}",
+        ]
+    )
+    chosen = "Wrapper::decode#0" + ("~2" if bool(bound) != reverse else "")
+    assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "Box::run"} == {chosen}

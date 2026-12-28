@@ -222,7 +222,9 @@ def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
         return FREE
     if a[1] not in relations.rigid:
         return FREE
-    return _unwritten(relations.index.info(p), False)
+    # A generic body can rely only on declared bounds of its type parameters.
+    # An unwritten conformance of a concrete library type says nothing about T.
+    return None
 
 
 class SwiftRelations(Relations):
