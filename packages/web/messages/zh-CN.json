@@ -643,11 +643,11 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "coChangeNoticeTitle": "本次发布中健康分数有所变化。",
-      "coChangeNoticeLine": "复制、生成、构建和测试辅助代码不再计为生产代码。",
+      "coChangeNoticeTitle": "本次发布中健康分数可能有所变化。",
+      "coChangeNoticeLine": "示例和演示文件夹不再计为生产代码。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "大多数分数保持不变。复制的库、生成的代码、文档示例、Gradle 插件构建和共享测试辅助代码现在会被识别为各自的类型，其发现项会离开生产代码的健康与优先修复，因此生产代码分数可能升高。git 历史标记仍计入分数，并作为上下文显示在发现项旁边，repowise health 现在也是如此。下一次更新会重新评分一次。",
+      "coChangeNoticeBody": "大多数文件分数保持不变。生产代码平均分可能略有下降，因为整洁的示例和演示文件不再拉高它。被你标记为误报的发现项不再扣分，相应文件的分数会升高。另有少数文件略有变化，因为调用和错误处理的识别更准确。升级后的第一次更新会为所有文件重新评分一次。",
       "tabs": {
         "findings": "发现",
         "deadCode": "死代码",
@@ -1156,10 +1156,14 @@
       "notFoundDescription": "该仓库的索引中不存在请求的模块路径。"
     },
     "security": {
+      "releaseNoticeTitle": "本次发布中此列表可能有所变化。",
+      "releaseNoticeLine": "带类型声明的行中的密钥现在也能识别，示例文件夹和 Rust 测试代码中的发现项评级更低。",
       "title": "安全",
       "description": "模式扫描匹配到的密钥与危险调用，已发布代码优先列出。"
     },
     "tests": {
+      "releaseNoticeTitle": "本页的“薄弱”现在只有一个标准。",
+      "releaseNoticeLine": "计数和图表都以健康分数低于 5.5 为薄弱，因此被标记的文件更少。",
       "title": "测试",
       "description": "你的测试覆盖了哪些代码。",
       "promptAction": "复制提示词",
@@ -3054,6 +3058,8 @@
     }
   },
   "risk": {
+    "releaseNoticeTitle": "本次发布中此列表可能变短。",
+    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，其余计为“需要确认”。文件的新旧不再影响结果。",
     "posture": {
       "figure": "交付代码中",
       "figureHint": "位于 test、spec、fixture、mock、example 和 docs 路径之外的模式匹配。应优先确认这些。",
@@ -3196,6 +3202,8 @@
     }
   },
   "contracts": {
+    "releaseNoticeTitle": "本次发布中契约数量可能有所变化。",
+    "releaseNoticeLine": "任意层级的示例和演示文件夹不再计入，同一文件中重复的未匹配调用只计一次。",
     "links": {
       "title": "匹配链接",
       "loadFailed": "无法加载匹配的链接。请刷新后重试。",

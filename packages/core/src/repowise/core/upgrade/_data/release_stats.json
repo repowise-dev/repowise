@@ -198,5 +198,25 @@
     "test_files_touched": 515,
     "test_files_new": 114,
     "issues_closed": 108
+  },
+  "0.66.0": {
+    "since": "0.65.0",
+    "days": 6,
+    "prs": 696,
+    "contributors": 90,
+    "first_time_contributors": 63,
+    "files_changed": 3970,
+    "lines_added": 302581,
+    "lines_removed": 83731,
+    "types": {
+      "fixes": 419,
+      "features": 141,
+      "perf": 66,
+      "refactors": 24,
+      "docs": 12
+    },
+    "test_files_touched": 1413,
+    "test_files_new": 308,
+    "issues_closed": 112
   }
 }

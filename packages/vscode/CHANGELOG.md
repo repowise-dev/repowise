@@ -7,6 +7,40 @@ is the minimum server version it checks against.
 This file starts at 0.7.0. Earlier releases are described in the repository's
 release history.
 
+## 0.20.0
+
+The panels pick up what repowise 0.66 shows in the browser: plain lists, one
+files map and a Review panel that maps what a change reaches.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved, and repowise
+0.66.0 fills every view in this release.
+
+### Panels
+
+- The Review panel draws the modules a change reaches as a map, by import
+  distance, and picking a module lists its files (#8511). It says when a first
+  read of a change can take a minute (#8798).
+- The Architecture panel has one files map. The Communities view, which drew
+  the same groups as circles, is gone (#8507). The path finder opens its
+  suggestions only in the field in use (#8328).
+- The Refactoring board reads as a plain list with one Filter, and side sheets
+  share one look (#8523, #8519).
+- A decision has one main action, and a record loads a prompt when you copy it
+  (#8522).
+- Docs pages are easier to read: the file name is the title, text starts higher,
+  and the bar holds only what a page needs. The reader level is gone (#8370,
+  #8391).
+
+### Editor
+
+- In an editor that cannot register an MCP server itself, Home leads with
+  connecting an agent for as long as none is set up to read the index (#8543).
+- The Dead Code tree lists what repowise is sure enough about, names how many
+  more need a look, and uses the same confidence tiers as the web UI and the CLI
+  (#8818).
+- Health scores round the same way in the file badge, the status bar, hovers and
+  the panels (#8527).
+
 ## 0.19.0
 
 The panels pick up what repowise 0.65 shows in the browser. The Architecture

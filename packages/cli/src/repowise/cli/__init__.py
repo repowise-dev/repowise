@@ -21,4 +21,4 @@ _ensure_utf8_stdio()
 # package before it starts any process.
 look_outside_the_working_folder()
 
-__version__ = "0.65.0"
+__version__ = "0.66.0"

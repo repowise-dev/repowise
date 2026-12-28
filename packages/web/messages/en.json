@@ -643,11 +643,11 @@
       "indexed": "Indexed {date}",
       "notIndexed": "Not indexed yet",
       "snapshots": "{count, plural, one {# snapshot} other {# snapshots}}",
-      "coChangeNoticeTitle": "Health scores changed in this release.",
-      "coChangeNoticeLine": "Copied, generated, build and test-helper code no longer counts as production.",
+      "coChangeNoticeTitle": "Health scores can move in this release.",
+      "coChangeNoticeLine": "Example and demo folders no longer count as production code.",
       "coChangeNoticeMore": "What changed",
       "coChangeNoticeLess": "Hide",
-      "coChangeNoticeBody": "Most scores hold. Production scores can rise where copied libraries, generated code, documentation samples, Gradle plugin builds and shared test helpers now read as what they are, so their findings leave production health and Fix first. Git-history markers still count in the score and sit beside the findings as context, now in repowise health as well. Your next update re-scores once.",
+      "coChangeNoticeBody": "Most file scores hold. The production average can go down a little, because clean example and demo files no longer lift it. A file goes up where you marked a finding as a false positive, as such a finding no longer costs points. A few others move slightly, because calls and error handling are read more exactly. The first update after the upgrade scores every file again, once.",
       "tabs": {
         "findings": "Findings",
         "deadCode": "Dead code",
@@ -1342,10 +1342,14 @@
       "notFoundDescription": "The requested module path doesn't exist in this repository's index."
     },
     "security": {
+      "releaseNoticeTitle": "This list can change in this release.",
+      "releaseNoticeLine": "Secrets on lines that name a type are found too, and findings in example folders and Rust test code rate lower.",
       "title": "Security",
       "description": "Secrets and dangerous calls the pattern scan matched, shipped code first."
     },
     "tests": {
+      "releaseNoticeTitle": "“Weak” has one meaning on this page now.",
+      "releaseNoticeLine": "A weak file scores under 5.5, in the count and in the chart, so fewer files are marked.",
       "title": "Tests",
       "description": "Which code your tests reach.",
       "promptAction": "Copy prompt",
@@ -3241,6 +3245,8 @@
     }
   },
   "risk": {
+    "releaseNoticeTitle": "This list can be shorter in this release.",
+    "releaseNoticeLine": "It shows the findings repowise is sure enough about and counts the rest as “need a look”. File age no longer plays a part.",
     "posture": {
       "figure": "In shipped source",
       "figureHint": "Pattern matches outside test, spec, fixture, mock, example and docs paths. These are the ones to confirm first.",
@@ -3383,6 +3389,8 @@
     }
   },
   "contracts": {
+    "releaseNoticeTitle": "Contract counts can move in this release.",
+    "releaseNoticeLine": "Example and demo folders are left out at any depth, and an unmatched call repeated in a file counts once.",
     "links": {
       "title": "Matched links",
       "loadFailed": "The matched links could not be loaded. Reload to try again.",
