@@ -124,3 +124,16 @@ def test_a_body_edit_is_patched(repo: PatchedRepo) -> None:
     repo.rewind()
     assert plan.eligible, plan.reason
     assert not wrong
+
+
+def test_an_initializer_added_and_removed_updates_to_the_full_graph(repo: PatchedRepo) -> None:
+    """Its ids and those of the one beside it change, and with them the callers of ``own``."""
+    one = "class Child: Base { init(a: Int) { own() } ; func own() {} ; typealias Base = Int }\n"
+    two = (
+        "class Child: Base {\n init(a: Int) { own() }\n init(b: (Int) -> Bool) { save() }\n"
+        " init(b: (String) -> Bool) {}\n func own() {}\n}\n"
+    )
+    for text in (one, two, one):
+        _, wrong, _ = repo.update({**PROJECT, f"{SHOP}Child.swift": text})
+        assert not wrong, "\n".join(wrong)
+    repo.rewind()

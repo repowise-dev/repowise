@@ -86,6 +86,7 @@ _DISPATCH_CONFIDENCE = 0.75
 # Python spells it; the C family names it after the class, which is the same
 # rule `_rivals_a_class_method` encodes in the resolver.
 _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "constructor"})
+_SWIFT_BUILDS = frozenset({"init", "deinit"})
 # GDScript's own spelling, an ordinary private name anywhere else.
 _GDSCRIPT_CONSTRUCTOR = "_init"
 
@@ -179,6 +180,8 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
 
 def is_constructor(name: str, type_id: str, language: str | None) -> bool:
     if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
+        return True
+    if language == "swift" and name in _SWIFT_BUILDS:
         return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
 
