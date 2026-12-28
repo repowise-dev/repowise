@@ -454,6 +454,20 @@ class TestKoa:
         }
         assert {c["framework"] for c in found.values()} == {"koa"}
 
+    def test_a_named_route_is_served_at_its_path(self, tmp_path: Path) -> None:
+        root = _write(
+            tmp_path,
+            {
+                "server.js": (
+                    "const Router = require('@koa/router');\n"
+                    "const router = new Router({ prefix: '/api' });\n"
+                    "router.get('user', '/users/:id', show);\n"
+                    "router.get('/health', h);\n"
+                ),
+            },
+        )
+        assert set(_providers(root)) == {"http::GET::/api/users/{param}", "http::GET::/api/health"}
+
     def test_router_modules_nested_under_a_prefixed_router(self, tmp_path: Path) -> None:
         # The RealWorld Koa layout: route modules export `router.routes()`, an
         # index nests them in `api`, and `api` is served under `/api`.
