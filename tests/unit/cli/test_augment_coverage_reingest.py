@@ -340,7 +340,7 @@ def test_spawn_runs_coverage_add_detached_with_a_fresh_log(tmp_path, monkeypatch
     hook.spawn_coverage_add(tmp_path, [tmp_path / "lcov.info"])
 
     assert seen["argv"] == [
-        sys.executable, "-m", "repowise.cli.main", "coverage", "add",
+        sys.executable, "-P", "-m", "repowise.cli.main", "coverage", "add",
         "--path", str(tmp_path), str(tmp_path / "lcov.info"),
     ]
     assert seen["stdin"] is subprocess.DEVNULL

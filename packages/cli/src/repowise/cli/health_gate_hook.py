@@ -431,7 +431,7 @@ def _run_health_check(
     remaining = deadline - time.monotonic()
     if remaining <= 1:
         return []
-    argv = [sys.executable, "-m", "repowise.cli.main", "health", "check"]
+    argv = [sys.executable, "-P", "-m", "repowise.cli.main", "health", "check"]
     argv += [revspec] if revspec else []
     argv += ["--path", root, "--format", "json"]
     try:

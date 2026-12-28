@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -114,7 +115,7 @@ def test_a_package_of_its_own_installs_the_way_an_extra_does() -> None:
 def test_pipx_uses_the_venvs_own_pip_so_the_target_is_this_interpreter() -> None:
     plan = _plan(PIPX, which=_which("pipx"))
     assert plan.runnable
-    assert plan.argv[:4] == (PY, "-m", "pip", "install")
+    assert plan.argv[:5] == (PY, "-P", "-m", "pip", "install")
 
 
 def test_pipx_without_pip_injects_into_the_venv_by_its_name() -> None:
@@ -133,7 +134,7 @@ def test_pipx_with_neither_pip_nor_pipx_prints_the_command() -> None:
 def test_pip_environments_use_this_interpreters_pip(method: str) -> None:
     plan = _plan(method)
     assert plan.runnable
-    assert plan.argv[:4] == (PY, "-m", "pip", "install")
+    assert plan.argv[:5] == (PY, "-P", "-m", "pip", "install")
 
 
 def test_a_venv_without_pip_uses_uv_when_there_is_one() -> None:
@@ -173,7 +174,7 @@ def test_the_pins_come_from_the_extra() -> None:
 def test_the_printed_command_quotes_what_a_shell_would_redirect() -> None:
     command = _plan(VENV).command
     assert '"litellm' in command and command.endswith('"')
-    assert command.startswith(f"{PY} -m pip install ")
+    assert command.startswith(f"{PY} -P -m pip install ")
 
 
 def test_an_unknown_extra_is_refused() -> None:
@@ -363,7 +364,7 @@ def test_a_pipx_plugin_goes_in_with_the_venvs_own_pip(tmp_path: Path) -> None:
     # name in pipx's home, which may be another one.
     plan = _plugin(PIPX, tmp_path)
     assert plan.runnable and plan.keep == ""
-    assert plan.argv == (PY, "-m", "pip", "install", "repowise-sentry")
+    assert plan.argv == (PY, "-P", "-m", "pip", "install", "repowise-sentry")
 
 
 def test_a_uv_keep_line_carries_the_plugins_added_in_place_before(tmp_path: Path) -> None:
@@ -376,7 +377,7 @@ def test_a_uv_keep_line_carries_the_plugins_added_in_place_before(tmp_path: Path
 @pytest.mark.parametrize("method", [VENV, CONDA, SYSTEM])
 def test_a_pip_environment_takes_a_plugin_with_its_own_pip(tmp_path: Path, method: str) -> None:
     plan = _plugin(method, tmp_path)
-    assert plan.runnable and plan.argv == (PY, "-m", "pip", "install", "repowise-sentry")
+    assert plan.runnable and plan.argv == (PY, "-P", "-m", "pip", "install", "repowise-sentry")
 
 
 def test_a_source_checkout_never_takes_a_plugin(tmp_path: Path) -> None:
@@ -393,9 +394,9 @@ def test_a_source_checkout_names_its_own_copy_of_the_plugin(
     monkeypatch.setattr(extras, "_checkout_requirements", lambda local: (("httpx",), True))
     plan = _plugin(EDITABLE, tmp_path)
     assert not plan.runnable and plan.reason == "this is a source checkout"
-    assert plan.argv == (PY, "-m", "pip", "install", "-e", str(local)) and not plan.first
+    assert plan.argv == (PY, "-P", "-m", "pip", "install", "-e", str(local)) and not plan.first
     monkeypatch.setattr(extras, "_checkout_plugin", lambda package: None)
-    assert _plugin(EDITABLE, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
+    assert _plugin(EDITABLE, tmp_path).argv == (PY, "-P", "-m", "pip", "install", "repowise-sentry")
 
 
 def test_a_checkout_older_than_the_plugin_pin_installs_it_without_deps_after_its_deps(
@@ -409,8 +410,8 @@ def test_a_checkout_older_than_the_plugin_pin_installs_it_without_deps_after_its
         extras, "_checkout_requirements", lambda local: (("psycopg[binary]<4,>=3.1",), False)
     )
     plan = _plugin(EDITABLE, tmp_path)
-    assert plan.argv == (PY, "-m", "pip", "install", "--no-deps", "-e", str(local))
-    assert plan.first == f'{PY} -m pip install "psycopg[binary]<4,>=3.1"'
+    assert plan.argv == (PY, "-P", "-m", "pip", "install", "--no-deps", "-e", str(local))
+    assert plan.first == f'{PY} -P -m pip install "psycopg[binary]<4,>=3.1"'
     monkeypatch.setattr(extras, "_checkout_requirements", lambda local: ((), False))
     assert _plugin(EDITABLE, tmp_path).first == ""
 
@@ -436,7 +437,7 @@ def test_an_installed_copy_never_takes_the_checkout_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(extras, "_checkout_plugin", lambda package: tmp_path / "x")
-    assert _plugin(VENV, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
+    assert _plugin(VENV, tmp_path).argv == (PY, "-P", "-m", "pip", "install", "repowise-sentry")
 
 
 def test_checkout_plugin_comes_from_the_checkout_repowise_runs_from(
@@ -494,3 +495,12 @@ def test_an_install_that_left_no_entry_point_is_a_failure(monkeypatch, tmp_path)
         extras.install_plugin(
             "sentry", "repowise-sentry", plan=plan, run=lambda *_a, **_k: _done(0)
         )
+
+
+def test_a_uv_in_the_working_folder_is_not_the_one_on_path(tmp_path, monkeypatch) -> None:
+    (tmp_path / ("uv.exe" if os.name == "nt" else "uv")).touch(mode=0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.curdir)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    plan = plan_packages("x", ("x",), method=UV_TOOL, python=PY)
+    assert plan.reason == "uv is not on PATH"

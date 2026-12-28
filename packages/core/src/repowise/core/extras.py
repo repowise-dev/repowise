@@ -30,7 +30,6 @@ import importlib
 import importlib.util
 import os
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
@@ -38,6 +37,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from repowise.core.programs import find_program
 from repowise.core.source_checkout import checkout_root
 
 __all__ = [
@@ -239,7 +239,7 @@ def plan_packages(
     *,
     method: str | None = None,
     python: str | None = None,
-    which=shutil.which,
+    which=find_program,
     has_pip: bool | None = None,
     writable: bool | None = None,
     externally_managed: bool | None = None,
@@ -267,7 +267,7 @@ def _command(
     # Bare names: the process resolves them on PATH, and the printed command
     # stays short. The interpreter is a full path, since it is the target.
     uv_pip = ("uv", "pip", "install", "--python", python, *reqs)
-    pip = (python, "-m", "pip", "install", *reqs)
+    pip = (python, "-P", "-m", "pip", "install", *reqs)
     has_uv = which("uv") is not None
     if method == UV_TOOL:
         return uv_pip, None if has_uv else "uv is not on PATH"
