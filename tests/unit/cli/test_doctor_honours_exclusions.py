@@ -87,7 +87,7 @@ async def _build_repo(tmp_path: Path) -> Path:
             )
         await session.commit()
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(KEPT, "Page: kept.py", _BODY, summary="", target_path="kept.py")
     await engine.dispose()

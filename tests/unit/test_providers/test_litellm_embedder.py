@@ -238,7 +238,7 @@ def test_kwargs_come_from_the_repo_env(tmp_path):
     assert kwargs == {
         "model": "azure/our-embeddings",
         "dimensions": 1536,
-        "api_base": "https://llm-gateway.internal",
+        "base_url": "https://llm-gateway.internal",
         "api_key": "sk-gateway",
     }
     assert LiteLLMEmbedder(**kwargs).dimensions == 1536

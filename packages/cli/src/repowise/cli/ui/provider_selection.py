@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Prompt
 from rich.table import Table
 
@@ -114,8 +115,21 @@ def agent_providers_set_up(repo_path: Path | None) -> tuple[str, ...]:
 
 
 def ollama_base_url() -> str:
-    """Where the picker expects to find Ollama."""
-    return os.environ.get("OLLAMA_BASE_URL") or _OLLAMA_DEFAULT_BASE_URL
+    """Where the picker expects to find Ollama, an unconfirmed address included."""
+    from repowise.core.providers.llm.resolve import repo_getenv
+
+    return repo_getenv(None)("OLLAMA_BASE_URL") or _OLLAMA_DEFAULT_BASE_URL
+
+
+def _ollama_refusal() -> str | None:
+    """Why the Ollama address may not be contacted yet, ``None`` when it may."""
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, guard_base_url
+
+    try:
+        guard_base_url("ollama", ollama_base_url(), "env:OLLAMA_BASE_URL", None, None)
+    except UntrustedBaseUrlError as exc:
+        return str(exc)
+    return None
 
 
 def _ollama_endpoint() -> tuple[str, int] | None:
@@ -155,9 +169,10 @@ def _detect_ollama_status() -> bool:
     Ollama takes no API key, so "is the env var set" was never the question:
     a user with it running locally and no ``OLLAMA_BASE_URL`` was shown as
     unavailable and then asked to paste a key that does not exist. A TCP
-    connect is the cheapest honest answer.
+    connect is the cheapest honest answer. An address a repository chose is
+    not contacted before the user confirms it.
     """
-    return endpoint_answers(ollama_base_url())
+    return _ollama_refusal() is None and endpoint_answers(ollama_base_url())
 
 
 def endpoint_answers(url: str) -> bool:
@@ -240,6 +255,9 @@ def _agent_cli_setup_lines(name: str) -> list[str]:
 def _ollama_setup_lines() -> list[str]:
     base_url = ollama_base_url()
     lines = ["  [bold]ollama[/bold] runs models on your machine. No key needed.", ""]
+    refusal = _ollama_refusal()
+    if refusal:
+        return [*lines, f"  [{WARN}]{escape(refusal)}[/]"]
     if _ollama_endpoint() is None:
         # The URL never resolved to a host and port, so "nothing is listening"
         # would name the wrong problem.
@@ -863,15 +881,19 @@ def _prompt_openai_base_url(
     This is deliberately a separate question from the API key: the same
     ``openai`` provider can target api.openai.com, a local gateway, or a
     self-hosted server. An existing env value wins, so re-running init never
-    asks a question the user already answered.
+    asks a question the user already answered. One the repo's ``.env`` chose
+    that nobody confirmed is offered instead, and answering confirms it.
     """
+    from repowise.core.providers.llm.resolve import repo_getenv, trust_base_url
+
     env_var = "OPENAI_BASE_URL"
     current = (os.environ.get(env_var) or "").strip()
     if current:
         return current
 
     label = "  Base URL (OpenAI-compatible endpoint)"
-    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
+    saved = repo_getenv(repo_path)(env_var)
+    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None
@@ -881,6 +903,7 @@ def _prompt_openai_base_url(
         # --no-save-key governs secrets, not the endpoint needed to recreate
         # this provider. Base URLs are non-secret and remain repo-local.
         _save_key_to_dotenv(repo_path, env_var, value)
+        trust_base_url(repo_path, value)
         console.print(f"  [{OK}]✓ Saved {env_var} to .repowise/.env[/]")
     console.print()
     return value

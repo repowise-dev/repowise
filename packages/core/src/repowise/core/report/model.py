@@ -143,13 +143,12 @@ class ReportContext:
     async def components(self) -> Any:
         """Declared and derived components (:class:`RepoComponents`)."""
         if "components" not in self._cache:
-            from repowise.core.components.store import load_repo_components, workspace_services
+            from repowise.core.components.store import load_repo_components
 
             self._cache["components"] = await load_repo_components(
                 self.session,
                 self.repository_id,
                 self.repo_root,
-                services=workspace_services(self.repo_root),
             )
         return self._cache["components"]
 
@@ -163,15 +162,11 @@ class ReportContext:
             everything = sorted(
                 {f for paths in files.values() for f in paths} | set(found.resolved.unassigned)
             )
-            rolled: dict[Any, dict[str, Any]] = await component_rollups(
-                self.session, self.repository_id, files, found.test_files
+            # One batch, so the whole repository is folded from the same reads.
+            batch: dict[Any, list[str]] = {**files, None: everything} if everything else files
+            self._cache["rollups"] = await component_rollups(
+                self.session, self.repository_id, batch, found.test_files
             )
-            if everything:
-                whole = await component_rollups(
-                    self.session, self.repository_id, {"": everything}, found.test_files
-                )
-                rolled[None] = whole[""]
-            self._cache["rollups"] = rolled
         return self._cache["rollups"]
 
 
@@ -226,11 +221,13 @@ class WorkspaceReportContext:
         return self._load("health", lambda: read_repo_health(store_path(self.ws_root)))
 
     async def each_index(
-        self, key: str, read: Callable[[Any, str], Awaitable[Any]]
+        self, key: str, read: Callable[[Any, str, Path], Awaitable[Any]]
     ) -> dict[str, Any]:
-        """``alias -> await read(session, repository_id)`` over every member with an
-        index, cached under *key*. A member whose index cannot be opened or read
-        maps to the exception instead, so a section can say which one it missed.
+        """``alias -> await read(session, repository_id, root)`` over every member
+        with an index, cached under *key*. A member whose index cannot be opened
+        or read maps to the exception instead, so a section can say which one it
+        missed. *root* is the member's checkout, for facts the index does not
+        store itself (the commit cap comes from its ``.repowise`` scope).
         """
         if key in self._cache:
             return self._cache[key]
@@ -251,7 +248,7 @@ class WorkspaceReportContext:
                 async with sessions() as session:
                     repo = await checkout_repository(session, root)
                     out[entry.alias] = (
-                        await read(session, repo.id)
+                        await read(session, repo.id, root)
                         if repo is not None
                         else LookupError("the index holds no repository row")
                     )

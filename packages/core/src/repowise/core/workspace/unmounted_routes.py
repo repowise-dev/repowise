@@ -5,7 +5,8 @@ A Go repo can keep two copies of a register function, ``InitSkillsRouter`` in
 server. Both declare the same routes, so every caller of those paths linked to
 the live copy and the dead one alike.
 
-This reads the stored graph once the index exists. A provider's registering
+This reads the repo's graph: the one the index holds
+(:attr:`~.repo_index.RepoIndex.graph`), else the stored one. A provider's registering
 function is the named function or method whose body holds the route call. It
 is unmounted when all of these hold:
 
@@ -21,7 +22,7 @@ is unmounted when all of these hold:
 The last rule is what keeps a register function nobody in the repo names (one a
 framework or another repo calls through an interface) in place: only a function
 whose name is called, and always for a different copy, is dropped. Without
-wiki.db, or with no import edges stored, nothing is dropped.
+a graph, or with no Go import edge in it, nothing is dropped.
 
 Go only: a Go package is its directory, every call names its function (no
 default export, no ``require('./x')(app)``), and ``main``/``init`` are the only
@@ -34,7 +35,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .extractors.langs import GO
 
@@ -59,7 +60,7 @@ async def drop_unmounted_providers(
 ) -> tuple[list[Contract], int]:
     """*contracts* without the Go HTTP providers an unmounted function registers,
     and how many were left out. *files* are the walked ``(path, suffix, content)``."""
-    if repo_index is None or repo_index.session is None:
+    if repo_index is None or (repo_index.session is None and repo_index.graph is None):
         return contracts, 0
     go_files = {path: content for path, suffix, content in files if suffix in GO}
     registering = _registering_symbols(contracts, repo_index, go_files)
@@ -108,6 +109,8 @@ async def _read_graph(
 ) -> tuple[dict[str, set[str]], set[tuple[str, str]]] | None:
     """``(importers by imported Go file, callers of *targets*)``; ``None`` when
     the graph cannot be read or holds no Go import edge."""
+    if repo_index.graph is not None:
+        return _held_graph(repo_index.graph, targets)
     from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -141,6 +144,28 @@ async def _read_graph(
         return None  # a stand-in session, or an index without a graph
     if not importers:
         return None
+    return importers, callers
+
+
+def _held_graph(
+    graph: Any, targets: Collection[str]
+) -> tuple[dict[str, set[str]], set[tuple[str, str]]] | None:
+    """:func:`_read_graph` over a built graph, which is stored one row per edge."""
+    importers: dict[str, set[str]] = {}
+    for source, target, data in graph.edges(data=True):
+        if (
+            data.get("edge_type", "imports") == "imports"
+            and source.lower().endswith(".go")
+            and target.lower().endswith(".go")
+        ):
+            importers.setdefault(target, set()).add(source)
+    if not importers:
+        return None
+    callers = {
+        (source, target)
+        for source, target, data in graph.in_edges(targets, data=True)
+        if data.get("edge_type", "imports") in ("calls", "references")
+    }
     return importers, callers
 
 

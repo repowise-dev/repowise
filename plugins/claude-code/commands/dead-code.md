@@ -25,6 +25,7 @@ should be proposed for removal.
 - "safe" → `--safe-only` (only safe_to_delete findings)
 - "files" → `--kind unreachable_file`
 - "exports" → `--kind unused_export`
+- "methods" → `--kind unused_method` (C# only)
 - "packages" / "zombie" → `--kind zombie_package`
 - "strict" → `--min-confidence 0.7` (default is 0.4)
 

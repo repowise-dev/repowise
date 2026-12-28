@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import delete
 
 from repowise.core.analysis.finding_registry import stored_origin
 from repowise.core.analysis.health.models import HealthFileMetricData, HealthReport
 from repowise.core.ingestion.traverser import TraversalStats
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import HealthFileMetric
+from repowise.core.persistence.models import GitMetadata, HealthFileMetric
 from repowise.core.pipeline.persist.health import save_full_health_report
 from repowise.server.services.hotspots import (
     accelerating_clause,
@@ -194,6 +195,37 @@ async def test_facets_follow_a_git_only_remine(client: AsyncClient, app) -> None
         )
     page = await _list(client, repo["id"])
     assert page["facets"]["total"] == page["total"] == 7
+
+
+@pytest.mark.asyncio
+async def test_facets_follow_an_update_that_moves_or_drops_git_rows(
+    client: AsyncClient, app
+) -> None:
+    repo = await create_test_repo(client)
+    await _seed(app.state.session_factory, repo["id"])
+    before = (await _list(client, repo["id"]))["facets"]
+
+    # An update sends every row, and only one of them moved.
+    async with get_session(app.state.session_factory) as session:
+        rows = [
+            crud.git_metadata_dict(row)
+            for row in (await crud.get_all_git_metadata(session, repo["id"])).values()
+        ]
+        for row in rows:
+            if row["file_path"] == "src/core.py":
+                row["bus_factor"] = 4
+        await crud.upsert_git_metadata_bulk(session, repo["id"], rows)
+    moved = (await _list(client, repo["id"]))["facets"]
+    assert moved == {**before, "bus_factor_1": before["bus_factor_1"] - 1}
+
+    async with get_session(app.state.session_factory) as session:
+        await session.execute(
+            delete(GitMetadata).where(
+                GitMetadata.repository_id == repo["id"], GitMetadata.file_path == "src/api.py"
+            )
+        )
+    dropped = (await _list(client, repo["id"]))["facets"]
+    assert dropped == {**moved, "total": moved["total"] - 1}
 
 
 @pytest.mark.asyncio

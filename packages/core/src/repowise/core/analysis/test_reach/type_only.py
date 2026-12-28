@@ -14,12 +14,13 @@ import ast
 from collections.abc import Callable, Iterable
 from pathlib import Path, PurePosixPath
 
+from repowise.core.ingestion.languages import REGISTRY
 from repowise.core.ingestion.ts_declarations import is_declaration_file
 from repowise.core.pyparse import parse_python
 from repowise.core.test_paths import is_test_related_path
 
 _DECLARATION_NAMES = frozenset({"package-info.java", "module-info.java"})
-_TS_SUFFIXES = frozenset({".ts", ".mts", ".cts", ".tsx"})
+_TS_SUFFIXES = REGISTRY.extensions_for(("typescript",))
 
 # Statements TypeScript erases. A plain import is erased too when every name
 # it binds is used as a type, which in a file of only types it must be; a bare

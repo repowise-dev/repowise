@@ -60,7 +60,7 @@ function EvidenceCell({ evidence }: { evidence: WorkspaceCoChangeEvidence }) {
         </span>
       </summary>
       <div className="mt-1.5 flex flex-col items-end gap-1 text-[var(--color-text-tertiary)]">
-        {authors.length > 0 ? <span className="whitespace-nowrap">{authors.join(", ")}</span> : null}
+        {authors.length > 0 ? <span className="text-right">{authors.join(", ")}</span> : null}
         {pairs.map((pair) => (
           <span key={`${pair.source_sha}|${pair.target_sha}`} className="whitespace-nowrap font-mono">
             <span className="tabular-nums">{pair.source_sha}</span>
@@ -179,29 +179,35 @@ export function CoChangeTable({ coChanges, compact = false, onSelect, selectedKe
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full border-collapse" aria-label="Cross-repo co-changed files">
+      {/* Fixed, so both files of a pair get the room the figures leave and their names wrap. */}
+      <table
+        className={cn("w-full table-fixed border-collapse", compact ? null : "md:min-w-[60rem]")}
+        aria-label="Cross-repo co-changed files"
+      >
         <thead>
           <tr className="border-b border-[var(--color-border-default)]">
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>File</th>
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>Changes with</th>
-            <th className={cn(MICRO, "px-3 py-2 text-right font-normal")}>
+            <th className={cn(MICRO, "px-3 py-2 text-right font-normal w-[5.75rem] md:w-28")}>
               <span className="inline-flex items-center gap-1">
                 Strength
-                <InfoTip content={STRENGTH_DEFINITION} label="What strength means" />
+                <span className={HIDE_BELOW_MD}>
+                  <InfoTip content={STRENGTH_DEFINITION} label="What strength means" />
+                </span>
               </span>
             </th>
             {compact ? null : (
               <>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-28 px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   <span className="inline-flex items-center gap-1">
                     Sessions
                     <InfoTip content={SESSIONS_DEFINITION} label="What a shared session is" />
                   </span>
                 </th>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-36 whitespace-nowrap px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   Last together
                 </th>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-56 px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   <span className="inline-flex items-center gap-1">
                     Evidence
                     <InfoTip

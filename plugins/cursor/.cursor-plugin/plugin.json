@@ -1,7 +1,7 @@
 {
   "name": "repowise",
   "displayName": "Repowise",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Ask how a codebase works: architecture, how features work, symbols and callers, change risk, code health, dead code and design decisions. Answers come from the Repowise index of the repository, so they cite real files and line ranges. Read-only.",
   "author": {
     "name": "Repowise",

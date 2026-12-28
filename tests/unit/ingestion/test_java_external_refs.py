@@ -436,6 +436,32 @@ class A extends B {
     assert {r[1] for r in rows} == {"import"}
 
 
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        # A top-level supertype sees no member type (JLS 6.3).
+        (
+            "import java.util.*;\n\nclass Bag extends ArrayList<Bag> {}\n",
+            {(5, "extends", "java.util.ArrayList", "", "wildcard")},
+        ),
+        # A nested type's header is in the body around it: Thread may declare an ArrayList.
+        (
+            "import java.util.*;\n\nclass O extends Thread { class In extends ArrayList<In> {} }\n",
+            {(5, "extends", "java.lang.Thread", "", "implicit")},
+        ),
+        # A repo member type that a single-type import names wins over the wildcard.
+        (
+            "import p.H.Cb;\nimport org.lib.*;\n\nclass B implements Cb {}\nclass H { interface Cb {} }\n",
+            set(),
+        ),
+    ],
+)
+def test_a_top_level_supertype_binds_a_wildcard(tmp_path: Path, src: str, expected: set) -> None:
+    path = "src/p/A.java"
+    rows = _rows(_build(tmp_path, {path: "package p;\n\n" + src}), path)
+    assert {r for r in rows if r[1] != "import"} == expected
+
+
 def test_default_package_siblings_shadow_java_lang_and_wildcards(tmp_path: Path) -> None:
     files = {
         "A.java": "import java.util.*;\n\nclass A {\n    Stack s;\n    Thread t;\n}\n",
@@ -533,3 +559,23 @@ class A {
         (14, "call", "org.lib.Widget", "run", "explicit"),
     }
     assert not {r for r in rows if r[2].endswith(".T")}
+
+
+def test_single_segment_java_wildcard_import_is_parsed_and_recorded(tmp_path: Path) -> None:
+    src = (
+        "package app;\n"
+        "import shop.*;\n"
+        "import shop.cart.*;\n"
+        "import static util.Text.*;\n"
+        "import spaced. *;\n"
+        "import noted.* /* why */;\n"
+        "class M {}\n"
+    )
+    rows = _rows(_build(tmp_path, {"src/app/M.java": src}), "src/app/M.java")
+    assert {
+        (2, "import", "shop", "", "wildcard"),
+        (3, "import", "shop.cart", "", "wildcard"),
+        (4, "import", "util.Text", "", "wildcard"),
+        (5, "import", "spaced", "", "wildcard"),
+        (6, "import", "noted", "", "wildcard"),
+    } <= rows

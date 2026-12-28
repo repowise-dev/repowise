@@ -175,7 +175,10 @@ async def sync_decision_node_links(
     replace (delete + insert) is simplest and correct at realistic link counts.
     """
     await session.execute(
-        delete(DecisionNodeLink).where(DecisionNodeLink.decision_id == decision_id)
+        delete(DecisionNodeLink).where(
+            DecisionNodeLink.repository_id == repository_id,
+            DecisionNodeLink.decision_id == decision_id,
+        )
     )
     seen: set[tuple[str, str]] = set()
     for node_id in files or []:

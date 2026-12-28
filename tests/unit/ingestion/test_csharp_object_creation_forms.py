@@ -120,14 +120,11 @@ def _edges(tmp_path: Path, source: str) -> dict[tuple[str, str], list[int]]:
 
 
 def test_a_nested_type_is_found_through_the_types_around_the_site(tmp_path: Path) -> None:
-    # Both ``Seeder`` classes give ``Seed`` one id, so its edges carry both sites:
-    # each lands on the ``Inner`` its own enclosing class declares. The two
-    # ``Inner`` constructors share one ``Inner::Inner`` id, so the edge stops at
-    # the type.
+    # Each site lands on the ``Inner`` its own enclosing class declares.
     edges = _edges(tmp_path, NESTED)
-    assert edges[("N.cs::Seeder::Seed", "N.cs::First::Inner")] == [7]
-    assert edges[("N.cs::Seeder::Seed", "N.cs::Second::Inner")] == [16]
-    assert edges[("N.cs::First::Make", "N.cs::First::Inner")] == [9]
+    assert edges[("N.cs::First::Seeder::Seed", "N.cs::First::Inner::Inner")] == [7]
+    assert edges[("N.cs::Second::Seeder::Seed", "N.cs::Second::Inner::Inner")] == [16]
+    assert edges[("N.cs::First::Make", "N.cs::First::Inner::Inner")] == [9]
 
 
 def test_a_top_level_type_is_found_from_another_class(tmp_path: Path) -> None:
@@ -169,14 +166,14 @@ def test_namespace_blocks_scope_a_top_level_type(tmp_path: Path) -> None:
     assert {callee for caller, callee in edges if caller == "N.cs::Tests::M"} == {"N.cs::B::Source"}
 
 
-def test_a_type_whose_id_another_scope_holds_is_refused(tmp_path: Path) -> None:
-    # ``A.B.C`` and ``D.B.C`` are both ``N.cs::B::C``: one node, so no edge names it.
+def test_two_types_nested_alike_are_told_apart(tmp_path: Path) -> None:
+    # ``A.B.C`` and ``D.B.C`` would both be ``N.cs::B::C``.
     source = (
         "namespace N;\npublic class A\n{\n    public class B\n    {\n        public class C { }\n"
         "        void M() { var c = new C(); }\n    }\n}\n"
         "public class D\n{\n    public class B\n    {\n        public class C { }\n    }\n}\n"
     )
-    assert not any(caller == "N.cs::B::M" for caller, _ in _edges(tmp_path, source))
+    assert _edges(tmp_path, source)[("N.cs::B::M", "N.cs::A::B::C")] == [7]
 
 
 def test_a_name_other_classes_nest_twice_is_looked_for_in_other_files(tmp_path: Path) -> None:
@@ -226,9 +223,14 @@ SCOPE_CASES = {
         "class C {\n    void M() {\n        var x = new X<\n            int, string>();\n    }\n}\n",
         {"N.cs::X`2"},
     ),
-    # Two namespace blocks declare ``X`` and neither holds the site: no guess.
+    # Two namespace blocks declare ``X`` and the file imports one of them.
     "a_name_two_namespace_blocks_declare": (
         "using B;\nnamespace A {\n    public class X {}\n}\nnamespace B {\n    public class X {}\n}\n"
+        "class C {\n    void M() { var x = new X(); }\n}\n",
+        {"N.cs::B::X"},
+    ),
+    "a_name_two_namespace_blocks_declare_and_none_is_imported": (
+        "namespace A {\n    public class X {}\n}\nnamespace B {\n    public class X {}\n}\n"
         "class C {\n    void M() { var x = new X(); }\n}\n",
         set(),
     ),

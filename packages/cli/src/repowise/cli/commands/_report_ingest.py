@@ -40,6 +40,13 @@ async def indexed_file_keys(session: Any, repo_id: str) -> set[str]:
     return {m.file_path for m in await get_health_metrics(session, repo_id)}
 
 
+def say_no_index(what: str, out: Any = None) -> None:
+    """Say that adding *what* (``coverage``) needs an index first."""
+    (out or console).print(
+        f"[yellow]No index yet. Run `repowise init` once before adding {what}.[/yellow]"
+    )
+
+
 async def open_ingest_target(
     session: Any,
     repo_path: Path,
@@ -60,9 +67,7 @@ async def open_ingest_target(
 
     repo_row = await get_repository_by_path(session, str(repo_path))
     if repo_row is None:
-        out.print(
-            f"[yellow]No index yet. Run `repowise init` once before adding {what}.[/yellow]"
-        )
+        say_no_index(what, out)
         return None
     file_keys = await load_keys(session, repo_row.id)
     if not file_keys:
