@@ -85,8 +85,15 @@ def test_importer_that_names_nothing_is_no_evidence():
     assert not finding.safe_to_delete
 
 
-@pytest.mark.parametrize("language", ["c", "cpp", "objectivec"])
-def test_preprocessed_languages_are_never_deletion_ready(language):
+@pytest.mark.parametrize(
+    ("language", "confidence"),
+    [
+        ("c", UNPROVEN_EXPORT_CONFIDENCE),
+        ("cpp", UNPROVEN_EXPORT_CONFIDENCE),
+        ("objectivec", RISK_CAP_CONFIDENCE),  # its references are resolved weakly
+    ],
+)
+def test_preprocessed_languages_are_never_deletion_ready(language, confidence):
     # Even when a type reference names a sibling symbol of the same header.
     finding = _export(
         "src/unwinder.h",
@@ -94,7 +101,7 @@ def test_preprocessed_languages_are_never_deletion_ready(language):
         {"edge_type": "type_use", "imported_names": ["used_one"]},
         kind="struct",
     )
-    assert finding.confidence == RISK_CAP_CONFIDENCE
+    assert finding.confidence == confidence
     assert not finding.safe_to_delete
 
 
