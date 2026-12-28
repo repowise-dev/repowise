@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from .risk_factors import RISK_CAP_CONFIDENCE, SAFE_CONFIDENCE_THRESHOLD
+from .risk_factors import DOUBT_CONFIDENCE, RISK_CAP_CONFIDENCE, SAFE_CONFIDENCE_THRESHOLD, Doubt
 
 
 class DeadCodeKind(StrEnum):
@@ -50,6 +50,18 @@ class DeadCodeFindingData:
     # A value export initialized by a call (``x = register(...)``): deleting
     # it also deletes what the call did at import time. See :mod:`load_time_calls`.
     runs_at_load: bool = False
+
+    def doubt(self, doubt: Doubt, line: str | None = None) -> None:
+        """Record what speaks against this finding: the lowest doubt sets the
+        confidence, any doubt clears ``safe_to_delete``, and *line* says why.
+
+        Doubts may come in any order. *line* is None only for a doubt whose
+        pass words it elsewhere (the reason, the first evidence line), or not yet.
+        """
+        self.confidence = min(self.confidence, DOUBT_CONFIDENCE[doubt])
+        self.safe_to_delete = False
+        if line is not None:
+            self.evidence.append(line)
 
     @property
     def is_spanned_symbol(self) -> bool:

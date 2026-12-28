@@ -112,6 +112,7 @@ from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
+    Doubt,
 )
 from .source_prepasses import (  # noqa: F401  (moved scans re-exported)
     _BUNDLER_CONFIG_STEMS,
@@ -157,15 +158,6 @@ if TYPE_CHECKING:
 #: than each carrying a copy. See :mod:`name_occurrences`, which owns it.
 _IDENTIFIER_RE = IDENTIFIER_RE
 
-#: The confidence ceiling for a finding an unread file could explain is
-#: ``RISK_CAP_CONFIDENCE``, imported above rather than redefined: it already
-#: means "review candidate, never deletion-ready", it already sits exactly at
-#: the default ``min_confidence`` so the finding still surfaces, and the CLI,
-#: REST router and MCP tools already read it as the single source of truth. A
-#: lower private constant would make these findings vanish from the report,
-#: which is the wrong answer for a change whose whole premise is that silent
-#: omission is the bug.
-
 #: Read budgets for the unindexed scan. These files are skipped *because* they
 #: are large — one corpus repo ships a 104 MB generated parser — so the scan is
 #: bounded per file and in total. Tree-sitter costs ~95 MB of RSS per MB of
@@ -177,12 +169,6 @@ _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 #: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
 #: ``'../lib/util'``): at least two segments, so a bare package name never matches.
 _UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
-
-#: The ceiling for a file an unread file imports by path, such as
-#: a generated registry index. Stronger evidence of use than a shared name
-#: (``RISK_CAP_CONFIDENCE``), so it drops below the default floor: listed with
-#: ``min_confidence`` 0, counted as hidden otherwise.
-IMPORTED_BY_UNREAD_FILE_CONFIDENCE = 0.3
 
 
 logger = structlog.get_logger(__name__)
@@ -729,11 +715,10 @@ class DeadCodeAnalyzer:
                 else None
             )
             if importer_path:
-                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
-                finding.safe_to_delete = False
-                finding.evidence.append(
+                finding.doubt(
+                    Doubt.IMPORTED_BY_UNREAD_FILE,
                     f"A file that was not indexed ({skipped_names}) imports "
-                    f"'{importer_path}', so its uses could not be checked"
+                    f"'{importer_path}', so its uses could not be checked",
                 )
                 continue
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
@@ -743,11 +728,10 @@ class DeadCodeAnalyzer:
                 # The reason is what every surface shows, and "no importers" is
                 # the inference this file takes away.
                 finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
-            finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-            finding.safe_to_delete = False
-            finding.evidence.append(
+            finding.doubt(
+                Doubt.NAMED_IN_UNREAD_FILE,
                 f"'{name}' appears in a file that was not indexed "
-                f"({tokens[name]}), so its references could not be checked"
+                f"({tokens[name]}), so its references could not be checked",
             )
         return findings
 
@@ -758,9 +742,7 @@ class DeadCodeAnalyzer:
         for finding in findings:
             reason = self.graph.nodes.get(finding.file_path, {}).get(UNREAD_USES_ATTR)
             if reason and finding.kind is not DeadCodeKind.UNUSED_INTERNAL:
-                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
-                finding.safe_to_delete = False
-                finding.evidence.append(reason)
+                finding.doubt(Doubt.UNREAD_USES, reason)
         return findings
 
     def _unindexed_path_import(self, path: str) -> str | None:

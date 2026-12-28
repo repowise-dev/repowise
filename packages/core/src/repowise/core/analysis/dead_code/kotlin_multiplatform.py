@@ -32,11 +32,7 @@ from pathlib import PurePosixPath
 from ...ingestion.languages.registry import REGISTRY
 from .models import DeadCodeFindingData, DeadCodeKind
 from .name_occurrences import occurrence_files, searchable_token
-from .risk_factors import RISK_CAP_CONFIDENCE
-
-#: Where an ``expect`` with a real use lands: below the review floor, so the
-#: default report hides it while ``--min-confidence 0`` still lists it.
-EXPECT_USED_CONFIDENCE = 0.3
+from .risk_factors import Doubt
 
 # ``[annotations] [modifiers] expect|actual [modifiers] keyword [<T>] [Receiver.]Name``.
 # Constructors are members of an ``actual class`` and never a finding of their own.
@@ -189,16 +185,15 @@ def _judge_expects(
         decls = index.get(key, [])
         declarations = {(d.path, d.line) for d in decls}
         used_at = _first_use(source_map, occurrences.get(tokens[id(finding)], set()), key, declarations)
-        finding.safe_to_delete = False
         if used_at:
-            finding.confidence = min(finding.confidence, EXPECT_USED_CONFIDENCE)
             finding.reason = f"Multiplatform expect '{name}' is not imported, but is used in its package"
-            finding.evidence.append(
+            finding.doubt(
+                Doubt.PLATFORM_DECLARATION_USED,
                 f"'{name}' is used at {used_at}; the import graph does not bind "
-                "uses of a name its platform actuals also declare"
+                "uses of a name its platform actuals also declare",
             )
             continue
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
+        finding.doubt(Doubt.PLATFORM_DECLARATION)
         actuals = sum(1 for d in decls if d.modifier == "actual")
         finding.reason = (
             f"Multiplatform expect '{name}' has no use outside its {actuals} platform actual(s)"
