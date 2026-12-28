@@ -116,6 +116,17 @@ def test_a_qualified_name_is_the_name_asked_about(question, named):
     assert callers._named_ids(ids, question) == named
 
 
+def test_a_written_name_is_tried_once_per_run_of_punctuation():
+    """A try from each dash of a long run would read the rest of the run every time."""
+    run = "-./\\" * 5
+    text = f"{run}run"
+    starts = [i for i in range(len(run)) if callers._WRITTEN_NAME.match(text, i)]
+    assert starts == [0]
+    # A name after a slash still starts where the one before it ends.
+    both = callers._WRITTEN_NAME.findall("Foo::run/Foo::stop")
+    assert both == ["Foo::run", "/Foo::stop"]
+
+
 # ---------------------------------------------------------------------------
 # caller_evidence
 # ---------------------------------------------------------------------------

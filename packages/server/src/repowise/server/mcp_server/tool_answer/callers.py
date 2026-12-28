@@ -167,7 +167,8 @@ def is_impact_question(question: str, question_ids: set[str]) -> bool:
 
 
 #: A name as a question writes it: ``run``, ``Foo.run``, ``Foo::run``, ``src/a.rs::Foo::run``.
-_WRITTEN_NAME = re.compile(r"[\w./\\-]*\w(?:::[A-Za-z_]\w*)*")
+#: Never tried from inside a run of punctuation, or a long one takes quadratic time.
+_WRITTEN_NAME = re.compile(r"(?<![./\\-])[\w./\\-]*\w(?:::[A-Za-z_]\w*)*")
 _SIGNATURE = re.compile(r"\([^()]*\)")
 #: Scopes that name no type or module of their own.
 _RELATIVE_SCOPES = frozenset({"crate", "self", "super", "Self", "static", "parent"})
