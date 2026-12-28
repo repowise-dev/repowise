@@ -71,6 +71,7 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .call_receiver_typing.cpp_types import C_FAMILY
+from .cpp_namespace_bodies import NamespaceBodies
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -867,9 +868,13 @@ class CallResolver(
         """
         redirects: dict[str, str] = {}
         wrappers = self._self_wrapping_macros(definitions)
+        outside = NamespaceBodies(
+            definitions, self._parsed_files, lambda name: bool(self._declared_types_named(name))
+        )
         for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
+                rows = [*rows, *outside.of(decl_file, decl)]
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
                 if target is not None:
                     redirects[decl.id] = target

@@ -65,7 +65,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     path_words,
 )
 from repowise.server.mcp_server._search_scope import searched, searched_clause
-from repowise.server.mcp_server._symbol_lookup import symbol_rank_key
+from repowise.server.mcp_server._symbol_lookup import namespace_functions, symbol_rank_key
 
 # Candidate ceiling: scoring/sorting happens in Python, so the SQL pre-filter
 # caps how many rows we pull. Generous enough that the true top-`limit` is
@@ -445,6 +445,7 @@ async def search_symbols_single(
             return []
 
         gmap, flags = await _symbol_graph(session, repository.id, rows)
+        kinds = await namespace_functions(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
             await file_origins(
@@ -483,7 +484,7 @@ async def search_symbols_single(
                 query,
                 name=row.name,
                 qualified_name=row.qualified_name,
-                kind=row.kind,
+                kind=kinds.get(row.symbol_id, row.kind),
                 path=row.file_path,
                 language=row.language,
                 parent_name=row.parent_name,

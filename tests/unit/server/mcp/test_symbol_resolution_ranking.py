@@ -9,10 +9,12 @@ declaration and the declaration links to it.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
-from repowise.core.persistence.models import Repository, WikiSymbol
+from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.server.mcp_server._symbol_lookup import (
     match_note,
+    namespace_functions,
     resolve_symbol_rows,
     symbol_rank_key,
 )
@@ -223,3 +225,80 @@ async def test_a_case_only_mismatch_under_a_dotted_type_head_is_noted(session, r
     assert [r.symbol_id for r in rows] == ["pkg/metrics.py::Exporter::get"]
     assert "case" in match_note("metrics.EXPORTER::get", rows[0], 1)
     assert match_note("metrics.Exporter::get", rows[0], 1) is None
+
+
+async def _add_namespace_function(session, repository) -> None:
+    """``int net::Send(int)``, declared in a header and defined outside its namespace, with
+    one caller."""
+    rows = [
+        ("net/send.h", "Send", "function", None, "Send(int n)"),
+        ("net/send.cpp", "net::Send", "method", "net", "Send(int n) -> int"),
+        ("net/other.cpp", "Relay::Send", "method", "Relay", "Send(int n) -> int"),
+        ("net/other.cpp", "Relay", "class", None, "class Relay"),
+        ("app/main.cpp", "run", "function", None, "run() -> int"),
+    ]
+    for path, tail, kind, parent, signature in rows:
+        name = tail.rpartition("::")[2]
+        session.add(
+            WikiSymbol(
+                repository_id=repository.id, file_path=path, symbol_id=f"{path}::{tail}", name=name,
+                qualified_name=name, kind=kind, signature=signature, start_line=1, end_line=2,
+                language="cpp", parent_name=parent,
+            )
+        )  # fmt: skip
+        session.add(
+            GraphNode(
+                repository_id=repository.id, node_id=f"{path}::{tail}", node_type="symbol",
+                name=name, kind=kind, file_path=path, language="cpp",
+            )
+        )  # fmt: skip
+    for source, target, kind in (
+        ("net/send.cpp", "net/send.h", "imports"),
+        ("app/main.cpp::run", "net/send.cpp::net::Send", "calls"),
+    ):
+        session.add(
+            GraphEdge(
+                repository_id=repository.id, source_node_id=source, target_node_id=target,
+                edge_type=kind, confidence=0.93,
+            )
+        )  # fmt: skip
+    await session.flush()
+
+
+@pytest.mark.parametrize("target", ["Send", "net/send.h::Send", "net/send.cpp::net::Send"])
+async def test_a_namespace_function_answers_as_one_with_its_declaration(
+    session, repository, target
+) -> None:
+    await _add_namespace_function(session, repository)
+    card = await _resolve_one_target(
+        session, repository, target, {"docs", "callers"}, True, exclude_spec=None
+    )
+    assert [row["symbol_id"] for row in card["callers"]] == ["app/main.cpp::run"]
+    if target == "Send":
+        assert card["docs"]["file_path"] == "net/send.cpp"
+    if target.startswith("net/send.h"):
+        assert card["docs"]["definition"] == "net/send.cpp::net::Send"
+
+
+async def test_a_member_of_a_type_does_not_lead_a_function_of_its_name(session, repository) -> None:
+    await _add_namespace_function(session, repository)
+    rows = await resolve_symbol_rows(session, repository.id, "send.h::Send")
+    assert [r.symbol_id for r in rows] == ["net/send.h::Send"]
+    everything = (await session.execute(select(WikiSymbol).where(WikiSymbol.name == "Send"))).scalars()
+    kinds = await namespace_functions(session, repository.id, list(everything))
+    assert kinds == {"net/send.cpp::net::Send": "function"}
+
+
+async def test_an_inline_body_in_a_header_keeps_its_own_callers(session, repository) -> None:
+    await _add_namespace_function(session, repository)
+    session.add(
+        GraphEdge(
+            repository_id=repository.id, source_node_id="net/other.cpp::Relay::Send",
+            target_node_id="net/send.h::Send", edge_type="calls", confidence=0.93,
+        )
+    )  # fmt: skip
+    await session.flush()
+    card = await _resolve_one_target(
+        session, repository, "net/send.h::Send", {"callers"}, True, exclude_spec=None
+    )
+    assert [row["symbol_id"] for row in card["callers"]] == ["net/other.cpp::Relay::Send"]

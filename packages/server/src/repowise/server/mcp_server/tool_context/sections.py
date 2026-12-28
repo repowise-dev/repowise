@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.lifecycle import RETIRED_STATUSES, is_governing
@@ -23,6 +23,7 @@ from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.attribution import attribution_enabled, file_share
 from repowise.core.generation.layers import is_fallback_layer
 from repowise.core.generation.page_selection import is_stale_status
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import (
     accepted_predicate,
     decision_currencies,
@@ -62,7 +63,11 @@ from repowise.server.mcp_server._helpers import (
 )
 from repowise.server.mcp_server._meta import served_root, uncommitted_targets
 from repowise.server.mcp_server._references import path_identity
-from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
+from repowise.server.mcp_server._symbol_lookup import (
+    is_header_declaration,
+    source_definition,
+    symbol_id_variants,
+)
 from repowise.server.mcp_server.tool_context.enrichment import (
     _DOC_DRIFT_PATH,
     _resolve_call_graph,
@@ -126,6 +131,12 @@ class CardState:
     @property
     def page(self) -> Page | None:
         return self.resolved.page
+
+    async def definition_of(self, sym: Any) -> str | None:
+        """The body of the function that *sym* declares in a C or C++ header."""
+        if not is_header_declaration(sym.file_path, sym.kind, sym.language):
+            return None
+        return await source_definition(self.session, self.repo_id, sym, self.query.exclude_spec)
 
     def wants(self, name: str) -> bool:
         """An opt-in block the caller named."""
@@ -839,16 +850,43 @@ async def _tour_block(card: CardState, file_path: str) -> None:
         }
 
 
+async def _body_of_declaration(card: CardState) -> str | None:
+    """The body whose calls a C or C++ header declaration answers with, as the graph keeps them
+    there. None for a symbol with callers of its own, as an inline body in a header has, and
+    where the file of the body does not include the header."""
+    matches = card.resolved.sym_matches
+    body = await card.definition_of(matches[0]) if matches else None
+    if body is None:
+        return None
+    here = matches[0]
+    rows = await card.session.execute(
+        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+            GraphEdge.repository_id == card.repo_id,
+            or_(
+                and_(GraphEdge.target_node_id == here.symbol_id, GraphEdge.edge_type == "calls"),
+                and_(
+                    GraphEdge.source_node_id == file_of_symbol(body),
+                    GraphEdge.target_node_id == here.file_path,
+                    GraphEdge.edge_type == "imports",
+                ),
+            ),
+        )
+    )
+    targets = {target for _, target in rows.all()}
+    return body if targets == {here.file_path} else None
+
+
 async def _call_graph_section(card: CardState) -> None:
     want_callers = card.wants("callers")
     want_callees = card.wants("callees")
     if not (want_callers or want_callees):
         return
     query = card.query
+    body = await _body_of_declaration(card)
     await _resolve_call_graph(
         card.session,
         query.repository,
-        card.resolved.symbol_node_id or card.target,
+        body or card.resolved.symbol_node_id or card.target,
         card.resolved.target_type,
         card.data,
         want_callers=want_callers,

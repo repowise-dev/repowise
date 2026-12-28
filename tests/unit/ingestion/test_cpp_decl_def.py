@@ -589,3 +589,33 @@ class TestCDefinitionOf:
         decl = _symbol(parsed, "f.h", "f", declaration=True)
         rows = _rows(parsed, "f", ("f-posix.cc", "f-win32.cc"))
         assert resolver._c_definition_of("f.h", decl, decl.id, rows) is None
+
+
+class TestBodyOutsideItsNamespace:
+    """``int geo::Area(int) {}`` reads as a member of a type ``geo``."""
+
+    HEADER = "namespace geo {\nint Area(int r);\nint Area(double r);\n}\nnamespace a::b { int Deep(); }\n"
+    SOURCE = (
+        '#include "geo.h"\n'
+        "int geo::Area(int r) { return r; }\n"
+        "int geo::Area(double r) { return 1; }\n"
+        "int a::b::Deep() { return 2; }\n"
+    )
+
+    def test_the_declaration_is_paired_with_it(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text(self.HEADER)
+        (tmp_path / "geo.cpp").write_text(self.SOURCE)
+        nodes = _build(tmp_path).nodes
+        assert nodes["geo.h::Area#1(int)"]["defined_by"] == "geo.cpp::geo::Area#1(int)"
+        assert nodes["geo.h::Area#1(double)"]["defined_by"] == "geo.cpp::geo::Area#1(double)"
+        assert nodes["geo.h::Deep"]["defined_by"] == "geo.cpp::b::Deep"
+
+    def test_a_member_of_a_class_is_no_body_of_it(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(int r); }\nint Area2(int r);\n")
+        (tmp_path / "other.cpp").write_text(
+            "class geo { int Area(int r); };\nint geo::Area(int r) { return r; }\n"
+            "class K { int Area2(int r); };\nint K::Area2(int r) { return r; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["geo.h::Area"]
+        assert "defined_by" not in nodes["geo.h::Area2"]
