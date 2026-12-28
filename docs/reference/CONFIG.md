@@ -1201,8 +1201,8 @@ Select model: ag/gemini-3.7-flash-medium
 - The endpoint goes in the gitignored `.repowise/.env`, and the key too once
   you confirm (never with `--no-save-key`). `config.yaml` gets
   `provider: openai` and the model id.
-- An address the repo's `.repowise/.env` already holds is offered as the
-  default, and Enter confirms it.
+- An address the repo's `.repowise/.env` already holds is used after you say
+  yes to it. Enter alone does not confirm it.
 - Scripted runs (`--yes`, CI, non-TTY) use environment variables and
   `--provider openai`.
 

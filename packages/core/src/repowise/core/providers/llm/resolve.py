@@ -206,13 +206,18 @@ def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) ->
         return False
 
 
+def same_url(a: str | None, b: str | None) -> bool:
+    """Whether two base URLs are one address: a slash at the end makes no difference."""
+    return (a or "").rstrip("/") == (b or "").rstrip("/")
+
+
 def _is_exported(provider: str, url: str) -> bool:
     """Whether the user's own environment names *url* for *provider*.
 
     How a CI job, which has nobody to ask, confirms an address in ``config.yaml``.
     """
     hit = first_env(PROVIDER_BASE_URL_ENVS.get(provider, ()))
-    return hit is not None and hit.env_file is None and hit.value == url
+    return hit is not None and hit.env_file is None and same_url(hit.value, url)
 
 
 def trust_base_url(repo_path: Path | str, url: str) -> None:
@@ -1074,6 +1079,7 @@ __all__ = [
     "repo_getenv",
     "resolve_api_key",
     "resolve_llm",
+    "same_url",
     "save_repo_llm_selection",
     "sdk_credential_var",
     "server_base_url",

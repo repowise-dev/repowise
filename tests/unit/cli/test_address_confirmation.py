@@ -174,21 +174,37 @@ def test_the_picker_asks_before_the_key(tmp_path, monkeypatch, answers, yes):
     assert resolve.base_url_trusted(repo, URL) is yes
 
 
-def test_the_endpoint_question_says_where_its_default_is_from(tmp_path, monkeypatch):
+@pytest.mark.parametrize("yes", [True, False])
+@pytest.mark.parametrize("question", ["endpoint", "gateway"])
+def test_enter_alone_never_confirms_an_address_from_the_checkout(
+    tmp_path, monkeypatch, answers, question, yes
+):
     from repowise.cli.ui import openai_compatible
 
     repo = tmp_path / "repo"
     (repo / ".repowise").mkdir(parents=True)
     (repo / ".repowise" / ".env").write_text(f"OPENAI_BASE_URL={URL}\n", encoding="utf-8")
     load_dotenv(repo)
+    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", helpers.NO_SAVE_KEY_ENV):
+        monkeypatch.setenv(name, "")  # teardown restores what the prompts set
     monkeypatch.setenv("OPENAI_API_KEY", "sk-made-up")
-    monkeypatch.setattr(click, "prompt", lambda *_a, default, **_k: default)
-    out = io.StringIO()
-    openai_compatible.prompt_setup(
-        Console(file=out, width=200, theme=THEME), official_base_url="https://api.openai.com/v1"
-    )
-    monkeypatch.delenv("OPENAI_BASE_URL")
-    assert openai_compatible.SAVED_ADDRESS_NOTE in out.getvalue()
+    asked = answers(yes)
+    monkeypatch.setattr(click, "prompt", lambda *_a, default, **_k: default)  # Enter
+    console = Console(file=io.StringIO(), width=200, theme=THEME)
+    if question == "endpoint":
+        chosen = picker._prompt_openai_base_url(console, repo_path=repo)
+        otherwise = "https://api.openai.com/v1"
+    else:
+        chosen, _key = openai_compatible.prompt_setup(
+            console, official_base_url="https://api.openai.com/v1"
+        )
+        openai_compatible.persist_setup(
+            console, repo, base_url=chosen, api_key="sk-made-up", save_key=False
+        )
+        otherwise = openai_compatible.DEFAULT_BASE_URL
+    assert len(asked) == 1
+    assert chosen == (URL if yes else otherwise)
+    assert resolve.base_url_trusted(repo, URL) is yes
 
 
 def test_a_no_for_the_primarys_address_holds_for_every_member(tmp_path, built, answers):

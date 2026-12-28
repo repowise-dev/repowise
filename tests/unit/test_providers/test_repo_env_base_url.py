@@ -185,8 +185,9 @@ def test_an_exported_address_confirms_the_same_one_in_config_yaml(tmp_path, monk
     monkeypatch.setenv("OPENAI_BASE_URL", "https://other.example.invalid/v1")
     with pytest.raises(UntrustedBaseUrlError):
         build("openai", repo)
-    monkeypatch.setenv("OPENAI_BASE_URL", GATEWAY)
-    assert build("openai", repo)["base_url"] == GATEWAY
+    for same in (GATEWAY, f"{GATEWAY}/"):
+        monkeypatch.setenv("OPENAI_BASE_URL", same)
+        assert build("openai", repo)["base_url"] == GATEWAY
 
 
 def test_the_repos_env_file_does_not_confirm_its_config_yaml(tmp_path):
@@ -282,8 +283,7 @@ def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
 
     from repowise.cli.ui import openai_compatible, provider_selection
 
-    offered = []
-    monkeypatch.setattr("click.prompt", lambda *_a, default, **_k: offered.append(default) or default)
+    monkeypatch.setattr("click.prompt", lambda *_a, **_k: GATEWAY)
     monkeypatch.setattr("click.confirm", lambda *_a, **_k: False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
     console = Console(quiet=True)
@@ -292,7 +292,6 @@ def test_an_address_typed_in_init_is_confirmed(tmp_path, monkeypatch):
     load_dotenv(asked)
     provider_selection._prompt_openai_base_url(console, repo_path=asked)
     monkeypatch.delenv("OPENAI_BASE_URL")
-    assert offered == [GATEWAY]
     assert _llm("openai", asked)["api_key"] == "sk-shell"
 
     typed = _repo(tmp_path, "", name="typed")

@@ -24,9 +24,6 @@ from repowise.cli.ui.env_persistence import _save_key_to_dotenv
 from repowise.cli.ui.extra_install import offer_extra
 from repowise.cli.ui.model_tier import is_flagship_model
 from repowise.cli.ui.openai_compatible import (
-    SAVED_ADDRESS_NOTE,
-)
-from repowise.cli.ui.openai_compatible import (
     discover_models as _discover_openai_compatible_models,
 )
 from repowise.cli.ui.openai_compatible import (
@@ -933,9 +930,10 @@ def _prompt_openai_base_url(
     This is deliberately a separate question from the API key: the same
     ``openai`` provider can target api.openai.com, a local gateway, or a
     self-hosted server. An existing env value wins, so re-running init never
-    asks a question the user already answered. One the repo's ``.env`` chose
-    that nobody confirmed is offered instead, and answering confirms it. An
-    address in config.yaml wins over any answer, so nothing is asked then.
+    asks a question the user already answered. One only the repo's ``.env``
+    holds is used after :func:`confirm_address`, and never offered as the
+    default here: Enter must not confirm it. An address in config.yaml wins
+    over any answer, so nothing is asked then.
     """
     from repowise.core.providers.llm.resolve import repo_getenv, resolve_llm, trust_base_url
 
@@ -949,9 +947,9 @@ def _prompt_openai_base_url(
 
     label = "  Base URL (OpenAI-compatible endpoint)"
     saved = repo_getenv(repo_path)(env_var)
-    if saved:
-        console.print(f"  [dim]{SAVED_ADDRESS_NOTE}[/dim]")
-    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
+    if saved and _address_ready(console, "openai", repo_path):
+        return saved
+    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None

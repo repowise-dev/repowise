@@ -358,15 +358,18 @@ async def test_clearing_an_address_forgets_who_set_it(client, repo, tokens, writ
     assert not any(read_global_config()["server_base_urls"].values())
 
 
+@pytest.mark.parametrize("has_key", [True, False])
 async def test_the_default_address_of_a_keyed_provider_is_set_on_the_machine(
-    client, tokens, monkeypatch
+    client, tokens, monkeypatch, has_key
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    if has_key:
+        monkeypatch.setenv("OPENAI_API_KEY", KEY)
     resp = await client.patch(
         "/api/providers/active", json={"provider": "openai", "base_url": URL}, headers=SERVER_WIDE
     )
     assert resp.status_code == 403
     assert "set OPENAI_BASE_URL where the server starts" in _message(resp)
+    assert "active_base_url" not in read_global_config()
 
 
 @pytest.mark.parametrize("where", KEYS)

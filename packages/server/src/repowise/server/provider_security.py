@@ -15,6 +15,7 @@ from repowise.core.providers.llm.resolve import (
     UNSET,
     guard_base_url,
     resolve_api_key,
+    same_url,
     sdk_credential_var,
     stored_key,
     validate_base_url,
@@ -128,10 +129,6 @@ def refuse_scoped_server_write(request: Request) -> None:
         )
 
 
-def _same_url(a: str | None, b: str | None) -> bool:
-    return (a or "").rstrip("/") == (b or "").rstrip("/")
-
-
 def _is_server_wide(request: Request) -> bool:
     """Whether the caller's credential may change what every repository shares."""
     principal = request_principal(request)
@@ -147,7 +144,7 @@ def _in_use(provider_id: str, url: str, repo_id: str | None, repo_path: str | No
     """Whether *url* is what requests to *provider_id* already go to."""
     selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
     source = selection.base_url_source
-    if not selection.base_url or not _same_url(url, selection.base_url):
+    if not selection.base_url or not same_url(url, selection.base_url):
         return False
     key, _ = resolve_api_key(provider_id, repo_path, base_url_source=source)
     try:
