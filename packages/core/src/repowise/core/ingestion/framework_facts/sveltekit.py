@@ -62,8 +62,6 @@ SVELTEKIT = FrameworkFacts(
 _KIT_RE = re.compile(r"\bkit\s*:\s*\{")
 _FILES_RE = re.compile(r"\bfiles\s*:\s*\{")
 _HOOKS_RE = re.compile(r"\bhooks\s*:\s*\{")
-# Block and line comments; ``//`` after ``:`` or a word character is a URL.
-_COMMENT_RE = re.compile(r"/\*.*?\*/|(?<![:\w])//[^\n]*", re.S)
 _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 
 
@@ -110,7 +108,7 @@ def kit_files(manifest: NpmManifest) -> KitFiles:
     those of ``hooks``). A literal that leaves the app, or one built from a
     template, is ignored, keeping the default.
     """
-    config = _COMMENT_RE.sub("", SVELTEKIT.config(manifest) or "")
+    config = SVELTEKIT.config(manifest) or ""
     kit = _object_after(_KIT_RE, config, top_only=False)
     block = _object_after(_FILES_RE, kit) if kit else ""
     if not block:

@@ -38,6 +38,12 @@ def _matches_entry(
     return parent_pat is not None and bool(parent_pat.match(p))
 
 
+# A JS string (kept: ``'$lib/*'`` opens no comment), or a comment.
+_JS_COMMENT_RE = re.compile(
+    r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|/\*.*?\*/|//[^\n]*""", re.DOTALL
+)
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkFacts:
     name: str  # tech-stack display name
@@ -75,8 +81,9 @@ class FrameworkFacts:
         return next((pkg for pkg in self.npm_packages if pkg in manifest.dependencies), None)
 
     def config(self, manifest: NpmManifest) -> str | None:
-        """The text of the first of :attr:`config_files` beside *manifest*, or None."""
-        return next((manifest.configs[n] for n in self.config_files if n in manifest.configs), None)
+        """The text of the first of :attr:`config_files` beside *manifest*, less its comments, or None."""
+        text = next((manifest.configs[n] for n in self.config_files if n in manifest.configs), None)
+        return None if text is None else _JS_COMMENT_RE.sub(lambda m: m.group(1) or "", text)
 
     def front_files(self, root: str, paths: Iterable[str]) -> list[str]:
         """The members of *paths* that match a front glob under *root*, sorted."""
