@@ -140,7 +140,7 @@ def security_scan(
 
     from pathlib import Path
 
-    from repowise.core.analysis.history_scan import HistorySecurityScanner
+    from repowise.core.analysis.history_scan import HistorySecurityScanner, check_range
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -156,6 +156,11 @@ def security_scan(
     target.notice(notice_console(output_format), command="security scan --history")
 
     repo_path = target.single_repo_path()
+
+    try:
+        check_range(repo_path, since, to)
+    except ValueError as exc:
+        cannot_evaluate(output_format, "change_unreadable", f"Nothing was scanned: {exc}.")
 
     ensure_repowise_dir(repo_path)
 

@@ -714,3 +714,11 @@ def test_set_refuses_an_unfilled_placeholder(repo, value):
     assert out["_exit"] == 1 and out["error"] == "invalid_value"
     assert "placeholder" in out["message"]
     assert _config(repo) == {}
+
+
+def test_set_refuses_a_tool_no_server_has(repo) -> None:
+    out = _json(repo, "set", "mcp.tools", "standrad")
+    assert out["_exit"] != 0
+    assert "unknown tool standrad. Did you mean standard?" in out["message"]
+    assert not (repo / ".repowise" / "config.yaml").exists()
+    assert _run(repo, "set", "mcp.tools", "core,+get_health")[0] == 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +98,7 @@ async def rescore_health_from_store(
     log: LogFn | None = None,
     timings: Any = None,
     snapshot: bool = False,
+    rewrite_since: datetime | None = None,
     blame: Mapping[str, dict[str, Any]] | None = None,
 ) -> Any:
     """Re-score every file's health against the stored git metadata; return the report.
@@ -113,8 +115,10 @@ async def rescore_health_from_store(
     in *timings* (a ``PhaseTimings``), apart from the update's own
     ``analysis.health.*`` pass.
 
-    ``snapshot`` appends a health snapshot of the re-scored store, for a
-    caller whose update skipped the changed-files health write that takes one.
+    ``snapshot`` appends a health snapshot of the re-scored store. A caller whose
+    update may have taken one already, with the changed-files health write, passes
+    the moment before that write as ``rewrite_since``: that snapshot mixes new
+    scores with old ones, and gets the re-scored values.
     ``blame`` is this update's blame of the changed files (``transient_git_signals``),
     for the same caller: without it what is stored of them would be replayed.
     """
@@ -191,7 +195,9 @@ async def rescore_health_from_store(
             if snapshot and (report.metrics or report.findings):
                 from repowise.core.pipeline.persist import snapshot_health_from_store
 
-                await snapshot_health_from_store(session, repo.id)
+                await snapshot_health_from_store(
+                    session, repo.id, rewrite_since=rewrite_since
+                )
             repo_id = repo.id
             await apply_index_persistence(
                 session,

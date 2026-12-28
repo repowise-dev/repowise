@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..batches import chunked
+from ..batches import chunked, scalars_in
 from ..models import Page, PageArchive, PageVersion, PageVersionArchive, _new_uuid, _now_utc
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "get_retired_page_versions",
     "list_retired_pages",
     "purge_retired_pages",
+    "restore_page_marks",
     "retire_pages",
     "retired_page_detail",
     "retired_page_summary",
@@ -53,8 +54,9 @@ async def retire_pages(
     """Archive complete records before deleting live rows in the caller's transaction.
 
     Retired rows never remain in ordinary page/version queries. Notes append
-    only to an existing successor in the same repository, and a fresh live
-    incarnation of the old id starts without the retired version history.
+    only to an existing successor in the same repository. A fresh live
+    incarnation of the old id starts without the retired version history, but
+    with what a person put on the page (:func:`restore_page_marks`).
     """
     now = _now_utc()
     successor_map = successors or {}
@@ -145,6 +147,34 @@ async def retire_pages(
         )
         retired.extend(archive_ids)
     return retired
+
+
+async def restore_page_marks(
+    session: AsyncSession, repo_id: str, new_pages: Sequence[Page]
+) -> None:
+    """Give pages being inserted the note and pin their last retirement kept.
+
+    Only the newest retirement speaks: an older one may hold a note the person
+    removed since. A note that moved to a successor stays there. Only for a page
+    that had no row: one that did carries its own note, or none by choice.
+    """
+    pages = {page.id: page for page in new_pages}
+    # The pages are inserted once, by the caller's flush, with these marks on them.
+    with session.no_autoflush:
+        archived = await scalars_in(
+            session,
+            select(PageArchive)
+            .where(PageArchive.repository_id == repo_id)
+            .order_by(PageArchive.retired_at, PageArchive.id),
+            PageArchive.page_id,
+            pages,
+        )
+    for retired in {row.page_id: row for row in archived}.values():
+        record = json.loads(retired.record_json)
+        page = pages[retired.page_id]
+        page.pinned = bool(record.get("pinned"))
+        if retired.superseded_by is None:
+            page.human_notes = record.get("human_notes")
 
 
 async def purge_retired_pages(

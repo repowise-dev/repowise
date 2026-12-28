@@ -328,9 +328,9 @@ class GitIndexer:
         self.tier = tier
         # Off by default, and a constructor parameter rather than a call site.
         # `health` and `dead-code` build an indexer of their own to read
-        # metadata, without the repo's exclude patterns; letting them write
-        # episodes would make two nominally read-only commands persist rows
-        # naming files the repo excludes, and those rows outlive every prune.
+        # metadata, and `dead-code` without the repo's exclude patterns; letting
+        # them write episodes would make two nominally read-only commands persist
+        # rows, some naming files the repo excludes, that outlive every prune.
         self.record_episodes = record_episodes
         # Same reason: a read-only command reads the commit-window cache but
         # never rewrites it.

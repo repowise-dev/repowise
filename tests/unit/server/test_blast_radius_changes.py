@@ -356,6 +356,60 @@ async def test_paths_are_relative_to_a_checkout_below_the_git_root(client, tmp_p
     assert resp.json()["changed_files"] == ["a.py"]
 
 
+async def _working_tree(client, repo_id: str) -> tuple[dict, dict]:
+    """``(the candidate listing, the working tree's change reply)``."""
+    base = f"/api/repos/{repo_id}/blast-radius"
+    listing = (await client.get(f"{base}/changes", params={"warm": False})).json()
+    reply = await client.post(f"{base}/change", json={"change_id": "working-tree"})
+    assert reply.status_code == 200, reply.text
+    return listing, reply.json()
+
+
+async def test_repowise_own_files_are_not_uncommitted_work(client, tmp_path):
+    """``init`` leaves its config and its agent entries in the tree; neither is the reader's change."""
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / ".repowise").mkdir()
+    (repo_dir / ".repowise" / "config.yaml").write_text("provider: mock\n", encoding="utf-8")
+    entry = '{"mcpServers": {"repowise": {"command": "repowise", "args": ["mcp"]}}}\n'
+    (repo_dir / ".mcp.json").write_text(entry, encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    listing, tree = await _working_tree(client, repo["id"])
+    assert [c["kind"] for c in listing["changes"]] == ["branch"]
+    assert listing["default_id"] == "branch:feat/x"
+    # A saved link to the uncommitted changes shows none, not the last commit's score.
+    assert (tree["changed_files"], tree["review"]) == ([], None)
+    assert tree["review_unavailable"]
+
+    # The user's own work beside them is listed alone, and scored.
+    (repo_dir / "app.py").write_text("import core\nprint(core.x)\n", encoding="utf-8")
+    listing, tree = await _working_tree(client, repo["id"])
+    assert (listing["default_id"], listing["changes"][0]["files_changed"]) == ("working-tree", 1)
+    assert tree["changed_files"] == ["app.py"]
+    assert tree["review"] is not None, tree["review_unavailable"]
+
+    # So is their own entry in a file repowise writes to as well.
+    (repo_dir / ".mcp.json").write_text(
+        entry.replace('"repowise": {', '"mine": {"command": "x"}, "repowise": {'), encoding="utf-8"
+    )
+    _, tree = await _working_tree(client, repo["id"])
+    assert tree["changed_files"] == [".mcp.json", "app.py"]
+
+
+async def test_files_the_score_skips_do_not_show_the_last_commits_score(client, tmp_path):
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / "notes.txt").write_text("todo\n", encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    _, tree = await _working_tree(client, repo["id"])
+
+    assert tree["changed_files"] == ["notes.txt"]
+    assert tree["review"] is None
+    assert tree["review_unavailable"] == "No uncommitted change the score reads."
+
+
 async def test_branch_file_count_matches_what_the_analysis_reads(client, tmp_path):
     """Two branches sharing a commit each count its files, as their diffs do."""
     repo_dir = _git_repo(tmp_path)

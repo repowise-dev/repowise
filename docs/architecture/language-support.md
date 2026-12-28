@@ -553,7 +553,7 @@ Every origin, highest evidence first:
 | `receiver_typed_same_package` | 0.90 | The receiver's declared type is a class in the same package |
 | `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
 | `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
-| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor |
+| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor. Python: also on any value of a known class, where a library base that comes first may have the method too |
 | `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
 | `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
 | `module_alias` | 0.88 | The receiver is an imported module |
@@ -624,8 +624,14 @@ match.
 
 Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
-nobody can type (an argument without an annotation, an attribute set from outside,
-a class with an unread base) gives no edge.
+nobody can type (an argument without an annotation, an attribute set from outside)
+gives no edge.
+
+A library base has not been read, so in `class PageTest(TestCase, FactoryMixin)` nothing
+proves that `self.make_user()` is the mixin's. The call is linked as `self_inherited`
+(0.90) where just one class of the repo in the resolution order has the method. It gets no
+edge for a `__dunder__` name, a call on `super()`, a name the library class is known to
+have (`setUp` of a `TestCase`), or a base that cannot be named (`make_base()`).
 
 TypeScript and JavaScript are one program, as each imports the other's files. A
 JavaScript file's types are read from its JSDoc comments. An overloaded function has one

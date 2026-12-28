@@ -22,7 +22,13 @@ from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._budget import cap_collection
-from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line, import_sites
+from repowise.server.mcp_server._edit_sites import (
+    CALL_LINE_FIELDS,
+    attach_call_text,
+    call_line_fields,
+    drop_call_line,
+    import_sites,
+)
 from repowise.server.mcp_server._helpers import (
     fetch_allowed_edges,
     filter_dicts_by_key,
@@ -158,7 +164,7 @@ async def neighbor_evidence(
                 src.start_line if src else None,
                 e.target_node_id,
                 e.edge_type,
-                first_call_line(e.call_lines_json),
+                call_line_fields(e.call_lines_json),
                 guess=is_guess(e.resolution_origin, e.source_node_id),
             )
         )
@@ -180,7 +186,7 @@ async def neighbor_evidence(
                 h.get("line"),
                 target_id,
                 h.get("edge_type") or "imports",
-                h.get("call_line"),
+                {key: h[key] for key in CALL_LINE_FIELDS if key in h},
                 guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
@@ -224,7 +230,7 @@ async def neighbor_evidence(
     await attach_call_text(repo_root, served)
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
-        row.pop("call_line", None)
+        drop_call_line(row)
     loaders = [r for r in served if r["edge_type"] in ("imports", "dynamic_imports")]
     sites = await import_sites(repo_root, [r["file"] for r in loaders], lead)
     for row in loaders:
@@ -264,9 +270,13 @@ def attach_graph_neighbors(payload: dict, rows: list[dict], lead: str | None) ->
     """Add ``graph_neighbors`` (shared count fields when cut) and the keyless clause naming two users."""
     if rows and lead:
         cap_collection(payload, "graph_neighbors", rows, _MAX_ROWS)
-        production = [r for r in rows if not r.get("test")][:2]
+        production = [r for r in rows if not r.get("test")]
         if production:
+            uses = [_use(r) for r in production[:2]]
+            # A row a file, and a floor: a hub's edges are read up to a cap.
+            if more := len(production) - len(uses):
+                uses.append(f"at least {more} more file{'s' if more > 1 else ''} outside tests")
             payload["_graph_neighbors_answer"] = (
-                f"From the graph, {lead} is used by: " + "; ".join(map(_use, production)) + "."
+                f"From the graph, {lead} is used by: " + "; ".join(uses) + "."
             )
     return payload

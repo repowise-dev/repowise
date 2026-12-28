@@ -38,6 +38,7 @@ _HOOK_MARKER_END = "# repowise-hook-end"
 #: hook every other read (doctor, setup, uninstall inventory) anchors on.
 SYNC_HOOK_NAMES = ("post-commit", "post-merge", "post-rewrite")
 _SIBLING_HOOK_NAMES = SYNC_HOOK_NAMES[1:]
+SECURITY_HOOK_NAME = "pre-commit"
 
 # Fingerprints of pre-marker legacy hook bodies. When ``install`` is called
 # over the top of a file containing these, we strip the legacy block rather
@@ -579,7 +580,7 @@ def install_security(repo_path: Path) -> str:
     if _git_root(repo_path) is None or (hooks_dir := _hooks_dir(repo_path)) is None:
         return "not a git repository"
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook_path = hooks_dir / "pre-commit"
+    hook_path = hooks_dir / SECURITY_HOOK_NAME
     pending = husky_pending_reason(hooks_dir)
     try:
         content = hook_path.read_text(encoding="utf-8") if hook_path.exists() else None
@@ -634,7 +635,7 @@ def uninstall(repo_path: Path) -> str:
 
 def uninstall_security(repo_path: Path) -> str:
     """Remove the repowise security block from the pre-commit hook, as :func:`uninstall`."""
-    return _remove_block(repo_path, "pre-commit", _SECURITY_MARKER, _SECURITY_MARKER_END)
+    return _remove_block(repo_path, SECURITY_HOOK_NAME, _SECURITY_MARKER, _SECURITY_MARKER_END)
 
 
 def _remove_block(repo_path: Path, hook_name: str, start: str, end: str) -> str:
@@ -702,7 +703,7 @@ def _has_sync_block(hook_path: Path) -> bool:
 
 def security_status(repo_path: Path) -> str:
     """Check if the repowise security pre-commit block is installed."""
-    return _block_status(repo_path, "pre-commit", _SECURITY_MARKER)
+    return _block_status(repo_path, SECURITY_HOOK_NAME, _SECURITY_MARKER)
 
 
 _SHADOWED_INSTALL_COMMANDS = {

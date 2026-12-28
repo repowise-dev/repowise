@@ -6,7 +6,7 @@ the Overview figure and the page figure cannot disagree:
 - decisions: ``count_decisions_by_lane``, the Decisions page lede;
 - refactoring: the stored rollup the Refactoring page lede reads;
 - ownership: files with bus factor exactly 1, the Contributors page's
-  "Sole-owned files";
+  "Sole-owned files", of the code files that page counts (``tracked_files``);
 - security: :func:`security_class_counts`, the split the Security page lede
   reads, "in shipped source" versus tests and docs;
 - coverage: the newest ingested report, the Tests page lede.
@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
@@ -58,14 +58,16 @@ async def _refactoring(session: AsyncSession, repo_id: str) -> dict[str, int] | 
 async def _ownership(session: AsyncSession, repo_id: str) -> dict[str, int]:
     # Exactly 1, credited to a primary owner (named or by email), as the
     # owners rollup counts it: a bus factor of 0 means no indexed history.
-    sole = await session.scalar(
-        select(func.count()).where(
-            crud.code_file_rows(repo_id),
-            GitMetadata.bus_factor == 1,
-            or_(GitMetadata.primary_owner_name != "", GitMetadata.primary_owner_email != ""),
-        )
+    sole = and_(
+        GitMetadata.bus_factor == 1,
+        or_(GitMetadata.primary_owner_name != "", GitMetadata.primary_owner_email != ""),
     )
-    return {"sole_owned_files": int(sole or 0)}
+    row = (
+        await session.execute(
+            select(func.count().filter(sole), func.count()).where(crud.code_file_rows(repo_id))
+        )
+    ).one()
+    return {"sole_owned_files": row[0], "tracked_files": row[1]}
 
 
 async def _security(session: AsyncSession, repo_id: str) -> dict[str, int]:

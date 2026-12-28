@@ -148,19 +148,6 @@ TO_FIX = (
         ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),
     ),
     Known(
-        "a run takes its health snapshot before its full rescore",
-        ("health_snapshots.hotspot_health", "health_snapshots.production_average"),
-        ("mark_a_file_generated",),
-    ),
-    Known(
-        "the same, where the rescore finds that a file has cooled down",
-        (
-            *_of("health_snapshots.", "average_health", "history_average"),
-            "health_snapshots.per_file_scores_json/shop/tables.py",
-        ),
-        ("cool_untouched_hotspots",),
-    ),
-    Known(
         "the stored answer names the commit of the run before",
         ("read_snapshots.payload_json/basis",),
         ("delete_a_file", "edit_docs_only"),

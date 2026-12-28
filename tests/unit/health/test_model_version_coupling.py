@@ -31,7 +31,7 @@ from pathlib import Path
 from repowise.core.analysis.change_health.identity import (
     IDENTITY_VERSION as CHANGE_FINDING_ID_VERSION,
 )
-from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.health.finding_identity import FINDING_ID_VERSION
 from repowise.core.analysis.health.perf.causal import PERFORMANCE_MODEL_VERSION
 from repowise.core.analysis.health.refactoring.identity import (
@@ -63,7 +63,7 @@ _PACKAGES = _REPO / "packages"
 #: Recompute stamps pinned by the test above, as (constant, path) doc keys.
 _COUPLED = frozenset(
     {
-        ("HEALTH_ANALYZER_VERSION", "core/analysis/health/engine.py"),
+        ("HEALTH_ANALYZER_VERSION", "core/analysis/health/version.py"),
         ("PERFORMANCE_MODEL_VERSION", "core/analysis/health/perf/causal.py"),
         ("REFACTORING_MODEL_VERSION", "core/analysis/health/refactoring/identity.py"),
         ("FINDING_ID_VERSION", "core/analysis/health/finding_identity.py"),

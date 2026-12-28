@@ -60,6 +60,8 @@ A keyword secret whose value names something is skipped too, in any language:
 - A message of six or more words, two of them grammar words (`the`, `or`) or format
   slots. A first word that says what went wrong (`unknown`, `missing`) counts as
   one of the two. Bracketed text such as `[link removed]` or `[GTM_ID]` is skipped too.
+- An SQL statement (`UPDATE users SET password = $1`), unless it holds a quoted
+  value of its own.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
   build marker (`#version#`), a Razor expression (`@Model.Token`), a translation
   lookup (`$t('key')`) or a CSS variable (`var(--accent)`).
@@ -131,7 +133,9 @@ Severity is fixed per kind, with these exceptions, which the user page
 summarises.
 
 - **Test, docs and sample material** is decided by the file's code origin, so
-  an Apex `@IsTest` class counts wherever it sits. A finding there, in a
+  an Apex `@IsTest` class counts wherever it sits, and by the line in Rust,
+  where `#[cfg(test)]` code or a `#[test]` function sits beside the code it
+  tests. A finding there, in a
   Markdown, reStructuredText or AsciiDoc page, or under a
   directory named `test`, `tests`, `__tests__`, `__test__`, `fixtures`,
   `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`, `example` or
@@ -141,9 +145,10 @@ summarises.
   `git_url_credentials`, `private_key_pem`).
 - **Provider key formats in tests, docs and samples.** A provider key format
   (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
-  is `med` when the file's code origin is `test` or `docs_example`: such a value
+  is `med` when the file's code origin is `test` or `docs_example`, or the line
+  is Rust test code: such a value
   is usually a fake shaped like a real key, so it is listed without failing a
-  gate at the default `high`. The origin alone decides, so a key in a root
+  gate at the default `high`. No folder name decides, so a key in a root
   README or a bare `fixtures/` folder keeps its severity, as it does in every
   other origin. A Stripe test-mode key is `low` wherever it sits (see below).
 - **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in

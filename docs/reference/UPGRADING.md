@@ -19,7 +19,7 @@ When you run `repowise update` (or `repowise serve`) after upgrading, repowise:
 1. **Reads your store's format version** and compares it to the running build.
 2. **Applies automatic adjustments in place.** Database migrations run, new columns are back-filled, and vectors are re-embedded if your embedding model changed (no LLM calls).
 3. **Keeps your parse cache warm.** Ordinary releases do not invalidate cached work.
-4. **Shows you what changed.** A short "what's new" summary appears for the versions you crossed, and `repowise whats-new` shows release notes any time. The web UI shows a dismissible "update available" banner, and after an upgrade it opens What's new once.
+4. **Shows you what changed.** A short "what's new" summary lists the highlights of the versions you crossed and links to the [changes that may need you](#behaviour-changes-worth-knowing-about). `repowise whats-new` shows the notes themselves any time. The web UI shows a dismissible "update available" banner, and after an upgrade it opens What's new once.
 
 When a release recomputes stored results (health scores, security scans, git history, contracts), the first `update` does it once on its own and takes longer than usual. You do not run anything.
 
