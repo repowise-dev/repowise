@@ -13,7 +13,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from ....parser.flow.swift import BEHIND, EQUAL, INIT, LOCAL, SELF, TWICE, labels_of
-from ....parser.flow.swift_body import TRAILING
+from ....parser.flow.swift_body import LABEL_ONLY, TRAILING
 from ...evaluate import OUTSIDE, Answer
 from ...facts import Expr
 from ...index import Index, MemberInfo, TypeInfo
@@ -763,9 +763,9 @@ def _initializer_id(best: list[Fit], args: list[Given]) -> str | None:
     """Only a unique local fit with evidence of a call identifies an initializer."""
     if len(best) != 1 or best[0].member.library:
         return None
-    # Label-only references like User.init(id:) and wholly unreadable arguments
-    # both lack a value that would distinguish a call from a reference.
-    if args and not any(a.type is not None or a.open or a.functions for a in args):
+    # User.init(id:) names a function. An argument whose type is unknown
+    # still supplies a value and can identify the initializer by label.
+    if any(a.mode == LABEL_ONLY for a in args):
         return None
     return best[0].member.decl.symbol_id
 

@@ -90,3 +90,16 @@ def test_reusing_caller_after_an_initializer_label_changes(tmp_path):
     cached, before = resolve("id")
     assert before == [(caller.read_bytes().index(b"User"), "Model.swift::User::init")]
     assert resolve("other", cached)[1] == resolve("other")[1] == [None]
+
+
+def test_opaque_value_is_distinct_from_a_label_only_reference(tmp_path):
+    source = """import Foundation
+struct User {
+    init(id: Int32) {}
+}
+func make() { _ = User(id: ProcessInfo.processInfo.processIdentifier); _ = User.init(id:) }
+"""
+    _, calls = _resolve(tmp_path, source)
+    assert [c.initializer for c in calls if c.initializer] == [
+        (source.index("User(id:"), "Test.swift::User::init")
+    ]
