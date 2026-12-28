@@ -50,6 +50,7 @@ from repowise.core.providers.llm.base import (
 )
 from repowise.core.rate_limiter import RateLimiter
 from repowise.core.reasoning import ReasoningMode
+from repowise.core.redaction import redact_secrets
 
 log = structlog.get_logger(__name__)
 
@@ -61,7 +62,7 @@ _MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
 
 
 def tail(text: str, max_chars: int = 2_000) -> str:
-    text = text.strip()
+    text = redact_secrets(text).strip()
     if len(text) <= max_chars:
         return text
     return text[-max_chars:]

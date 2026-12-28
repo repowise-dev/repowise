@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import time
 
+import httpx
 import pytest
 
-from repowise.core.forges.rest import ForgeApiError
+from repowise.core.forges.rest import ForgeApiError, _reason
+from repowise.core.providers.embedding.ollama import _refusal_detail
+from repowise.core.providers.llm.agent_cli import tail
 from repowise.core.providers.llm.base import ProviderError
 from repowise.core.redaction import redact_secrets
 
@@ -38,6 +41,7 @@ _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
         "np" + "m_" + _RUN[:36],
         "py" + "pi-AgE" + _RUN,
         "AS" + "IA" + "ABCDEFGH234567AB",
+        "AS" + "IA" + "QWERTYUIOPLKJHGF",
     ],
 )
 def test_a_token_with_an_issuer_prefix_is_blanked(token: str) -> None:
@@ -75,7 +79,7 @@ def test_a_token_before_the_host_is_blanked(userinfo: str) -> None:
         "github_pat_authentication and github_pat_expiry_warning",
         "sk_test_authentication, rk_prod_environment1",
         "xoxo-hugs-and-kisses",
-        "ASIAPACIFICSOUTHEAST",
+        "ASIA" + "PACIFICSOUTHEAST",
     ],
 )
 def test_names_paths_and_hashes_stay_readable(text: str) -> None:
@@ -92,6 +96,24 @@ def test_a_long_line_of_repeats_takes_no_time(piece: str) -> None:
     started = time.perf_counter()
     redact_secrets(text)
     assert time.perf_counter() - started < 2
+
+
+def test_text_is_blanked_before_it_is_cut() -> None:
+    token = "sk" + "-" + _RUN
+
+    def answer(length: int, **body: str) -> httpx.Response:
+        text = "x" * (length - 6) + f" {token}"
+        return (
+            httpx.Response(400, json={k: text for k in body})
+            if body
+            else httpx.Response(400, text=text)
+        )
+
+    assert _reason(answer(200)).endswith("x [reda")
+    assert _reason(answer(180, other="")).endswith("x [redacted]'}")
+    assert _refusal_detail(answer(500)).endswith("x [reda")
+    assert _refusal_detail(answer(500, error="")).endswith("x [reda")
+    assert tail(f"{token} rejected", 20) == "[redacted] rejected"
 
 
 def test_provider_and_forge_errors_hold_no_token() -> None:

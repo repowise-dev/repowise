@@ -29,7 +29,7 @@ _SECRET_PATTERNS = (
     re.compile(r"\bxox(?:[a-ceprs]-\d|d-)[A-Za-z0-9-]{9,}"),  # Slack
     re.compile(r"\bxapp-\d-[A-Za-z0-9-]{10,}"),  # Slack app
     re.compile(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{20,}"),  # Stripe
-    re.compile(r"\b(?:AKIA|ASIA(?=[A-Z]{0,15}[2-7]))[A-Z2-7]{16}\b"),  # AWS access key id
+    re.compile(r"\b(?:AKIA|ASIA(?!PACIFIC))[A-Z2-7]{16}\b"),  # AWS access key id
     re.compile(r"\bnpm_[A-Za-z0-9]{30,}"),
     re.compile(r"\bpypi-AgE[\w-]{10,}"),
 )

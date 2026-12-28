@@ -202,7 +202,7 @@ def _reason(response: httpx.Response) -> str:
     try:
         doc = response.json()
     except ValueError:
-        return response.text[:200] or response.reason_phrase
+        return redact_secrets(response.text)[:200] or response.reason_phrase
     if isinstance(doc, dict):
         reason = (
             doc.get("message")
@@ -214,7 +214,7 @@ def _reason(response: httpx.Response) -> str:
             reason = reason.get("message") or reason
         if reason:
             return str(reason)
-    return str(doc)[:200]
+    return redact_secrets(str(doc))[:200]
 
 
 def _first_error(errors: Any) -> Any:
