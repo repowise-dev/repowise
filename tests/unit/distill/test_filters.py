@@ -111,6 +111,36 @@ def test_go_panic_traceback_survives(load_fixture) -> None:
     assert "TestParserPython3/basic" not in distilled
 
 
+def test_go_build_errors_survive_beside_passing_packages() -> None:
+    raw = "\n".join(
+        [
+            "# example.com/m/store [example.com/m/store.test]",
+            "store/store.go:12:9: undefined: missing",
+            "store/store.go:20:14: not enough arguments in call to open",
+            "\thave (string)",
+            "\twant (string, int)",
+            "ok  \texample.com/m/api\t0.419s",
+            "FAIL\texample.com/m/store [build failed]",
+            "FAIL",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled == raw
+
+
+def test_go_heading_printed_by_a_program_opens_no_failure_block() -> None:
+    raw = "\n".join(["# Seeding the database", "row 1", "row 2", "PASS", "ok  \tex.com/a\t0.4s"])
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled == "PASS\nok  \tex.com/a\t0.4s"
+
+
+def test_go_one_word_heading_keeps_a_bounded_block() -> None:
+    rows = [f"row {i}" for i in range(60)]
+    raw = "\n".join(["# Seeding", *rows, "ok  \tex.com/a\t0.4s", *rows, "ok  \tex.com/b\t0.4s"])
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled.count("row ") == 20
+
+
 def test_go_verbose_failure_messages_survive(load_fixture) -> None:
     _raw, distilled = _distill(
         load_fixture, "go_test_verbose_fail.txt", "test_output", "go test -v ./..."
