@@ -224,7 +224,7 @@ describe("page wiring", () => {
       "utf8",
     );
     expect(source).toMatch(/usePageStepBand\(\{\s*repoId,\s*view: "repo\.docs"/);
-    expect(source).toContain('nudges: [hasStubs && "docs"]');
+    expect(source).toContain('nudges: [hasStubs && !noticeUp && "docs"]');
     expect(source).toContain("topSlot={docsStep.element}");
     // The tree's and the menu's write action step aside only while the band is up.
     expect(source).toContain('docsStep.shown && docsStep.step?.rule === "docs_model_ready"');

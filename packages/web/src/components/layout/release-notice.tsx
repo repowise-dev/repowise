@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   ReleaseNotice as SharedReleaseNotice,
+  releaseNoticeDismissed,
   type ReleaseNoticeProps,
 } from "@repowise-dev/ui/shared/release-notice";
 import { usedBefore } from "@/lib/release-moment";
@@ -40,4 +41,15 @@ export function PageReleaseNotice({ page, className }: { page: NoticePage; class
       {t(`${page}.line`)}
     </ReleaseNotice>
   );
+}
+
+/** Whether the page opened with its notice up, so another tip can wait for the
+ *  next visit. True until read, and it stays as read when the notice closes. */
+export function usePageNoticeUp(page: NoticePage): boolean {
+  const [up, setUp] = useState(true);
+  useEffect(
+    () => setUp(usedBefore(PAGES_VERSION) && !releaseNoticeDismissed(`page-${page}`, PAGES_VERSION)),
+    [page],
+  );
+  return up;
 }

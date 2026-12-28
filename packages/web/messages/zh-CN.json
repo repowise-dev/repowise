@@ -748,7 +748,7 @@
     },
     "production": {
       "title": "生产环境",
-      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。",
+      "description": "你的代码在运行时的开销。",
       "moment": {
         "knowsHeading": "Repowise 现在已知的内容",
         "addsHeading": "接入之后能看到什么",

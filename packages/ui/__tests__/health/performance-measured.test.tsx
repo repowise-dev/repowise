@@ -55,7 +55,7 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[0]!).getByText("3+ tests")).toBeTruthy();
   });
 
-  it("shows the run's strip, its split once and its ranked functions", async () => {
+  it("shows the run's time, its split once and its ranked functions", async () => {
     render(<PerformanceView adapter={adapter(evidenceAdapter())} />);
     const rows = within(await table()).getAllByRole("listitem");
     expect(rows).toHaveLength(5);
@@ -67,14 +67,19 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[1]!).getByText("tests unknown")).toBeTruthy();
     expect(within(rows[1]!).getByText("No static finding")).toBeTruthy();
 
-    const strip = screen.getByText("Repo code explains").closest("dl")!;
-    expect(within(strip).getByText("11.4%")).toBeTruthy();
-    expect(within(strip).getByText("of 5,312 samples")).toBeTruthy();
-    expect(within(strip).getByText("entry point · pyinstrument")).toBeTruthy();
-    expect(within(strip).getByText("at 4f9c2a1, the indexed commit")).toBeTruthy();
-    expect(within(strip).getByText("3 runs")).toBeTruthy();
-    // The lede names how much of the run repo code can move.
-    expect(screen.getByText(/a fix in repo code moves that share and the library calls/)).toBeTruthy();
+    // A row is its name, bar and share; the rest opens on click.
+    const first = within(rows[0]!).getByRole("button", { name: "render_block" });
+    const detail = document.getElementById(first.getAttribute("aria-controls")!)!;
+    expect(detail.hidden).toBe(true);
+    fireEvent.click(first);
+    expect(detail.hidden).toBe(false);
+    expect(within(detail).getByText("2.5 to 3.4% · 154 samples")).toBeTruthy();
+
+    const header = document.querySelector("[data-run-overview]") as HTMLElement;
+    expect(within(header).getByText("cli build")).toBeTruthy();
+    expect(within(header).getByText(/^measured /).title).toContain("at 4f9c2a1, the indexed commit");
+    // The split says how much is repo code, and nothing repeats it.
+    expect(document.body.textContent).not.toContain("Repo code explains");
     expect(screen.queryByRole("list", { name: /spent its time/ })).toBeNull();
     expect(
       screen.getByText(/41 functions measured in test and tooling code are counted, not listed/),
@@ -99,7 +104,7 @@ describe("PerformanceView runtime evidence", () => {
     fireEvent.click(screen.getByRole("radio", { name: /cli serve/ }));
     const rows = within(await screen.findByRole("list", { name: "Measured in cli serve" })).getAllByRole("listitem");
     expect(within(rows[0]!).getByText("tokenize")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Measured cost in cli serve" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Where the time goes/ })).toBeTruthy();
   });
 
   it("lists each benchmark with the function it measures and its figures per operation", async () => {
@@ -452,6 +457,7 @@ describe("PerformanceView runtime evidence", () => {
     const getPerformanceOpportunity = vi.fn(async () => resolvedDetail());
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getPerformanceOpportunity })} />);
     const rows = within(await table()).getAllByRole("listitem");
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "render_block" }));
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "1 finding" }));
     await waitFor(() =>
       expect(getPerformanceOpportunity).toHaveBeenCalledWith("perf3_render", expect.anything()),
@@ -503,7 +509,7 @@ describe("PerformanceView runtime evidence", () => {
     });
     render(<PerformanceView adapter={adapter(evidence)} />);
     expect(await screen.findByText(/Could not read the ranked functions/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Measured cost in cli build" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Where the time goes/ })).toBeTruthy();
   });
 
   it("says Show all failed instead of keeping the preview as the whole list", async () => {

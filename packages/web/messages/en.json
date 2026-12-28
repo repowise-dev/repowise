@@ -748,7 +748,7 @@
     },
     "production": {
       "title": "Production",
-      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production.",
+      "description": "What your code costs when it runs.",
       "moment": {
         "knowsHeading": "What Repowise knows now",
         "addsHeading": "What connecting adds",
