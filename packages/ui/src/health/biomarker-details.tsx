@@ -267,13 +267,14 @@ export function BiomarkerDetails({
       break;
     }
     case "function_hotspot": {
+      // Blame counts commits that still own a line: a lower bound.
       const mod = num(details.modification_count) ?? num(details.mod_count);
       const p80 = num(details.repo_p80) ?? num(details.p80);
       line =
         mod == null
           ? null
           : joinStats(
-              `mod ${mod}${p80 != null ? ` / p80 ${p80}` : ""}`,
+              `mod ≥${mod}${p80 != null ? ` / p80 ${p80}` : ""}`,
               num(details.ccn) != null ? `CCN ${num(details.ccn)}` : null,
               num(details.max_nesting) != null
                 ? `nest ${num(details.max_nesting)}`
@@ -286,7 +287,7 @@ export function BiomarkerDetails({
       const recent = num(details.recent_mod_count);
       line = joinStats(
         age != null ? `~${age}d old` : null,
-        recent != null ? `${recent} edits/30d` : null,
+        recent != null ? `≥${recent} edits/30d` : null,
       );
       break;
     }

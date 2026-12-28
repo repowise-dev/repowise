@@ -318,10 +318,19 @@ def scope_name(symbol: str | None, path: str) -> str | None:
     return short
 
 
+def blamed_commits(commits: int) -> str:
+    """``at least 14 commits``: how many commits changed a function, by blame.
+
+    Blame sees only commits that still own a line, so a rewrite hides the ones
+    before it and the count is a lower bound.
+    """
+    return f"at least {plural(commits, 'commit')}" if commits else plural(0, "commit")
+
+
 def own_changes(commits: int) -> str:
-    """``function changed in 14 commits``: blame's count, the same one
+    """``function changed in at least 14 commits``, the same count
     :func:`history_fact` quotes for a hotspot."""
-    return f"function changed in {plural(commits, 'commit')}"
+    return f"function changed in {blamed_commits(commits)}"
 
 
 def changes(commits: int, people: int | None) -> str:
@@ -391,7 +400,7 @@ def history_fact(marker: str, details: dict, function: str | None = None) -> str
         return f"{fixes} bug fix{'' if fixes == 1 else 'es'} touched it in the last {months} months"
     if marker == "function_hotspot" and d.get("modification_count"):
         who = function or "one function"
-        return f"{who} changed in {int(_num(d, 'modification_count'))} commits"
+        return f"{who} changed in {blamed_commits(int(_num(d, 'modification_count')))}"
     if marker == "code_age_volatility":
         return "old code that still changes often"
     if marker == "stale_governance":
@@ -429,6 +438,7 @@ __all__ = [
     "TEST_VIA",
     "TITLE_MAX",
     "basename",
+    "blamed_commits",
     "changes",
     "clip",
     "exposure",

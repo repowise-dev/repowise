@@ -161,10 +161,10 @@ def test_a_churned_function_outranks_an_equal_quiet_one_in_its_band() -> None:
         assert [i.target.symbol for i in items] == [churned, quiet]
         assert items[0].value == items[1].value
         lead, other = ({f.factor: f.value for f in i.why_ranked} for i in items)
-        assert lead["function changed in"] == "14 commits"
+        assert lead["function changed in"] == "at least 14 commits"
         assert other["function changed in"] == "0 commits"
         assert float(lead["worth in band"]) > float(other["worth in band"])
-        assert "; function changed in 14 commits;" in items[0].why
+        assert "; function changed in at least 14 commits;" in items[0].why
         assert "function changed" not in items[1].why
 
 
