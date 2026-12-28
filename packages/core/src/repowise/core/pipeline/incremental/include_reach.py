@@ -86,6 +86,8 @@ class _Scan:
     """One graph's reach edges, heritage edges, and symbol uses across files."""
 
     reach: dict[str, set[str]]
+    #: The part of :attr:`reach` that is written as an ``#include``.
+    written: dict[str, set[str]]
     bases: dict[str, set[tuple[str, str, str]]]
     users: dict[str, set[str]]
     key_users: dict[tuple[str | None, str | None], set[str]]
@@ -123,13 +125,15 @@ def _scan(
     edges: Iterable[tuple[str, str, Mapping[str, Any]]],
     attrs_of: Callable[[str], Mapping[str, Any]],
 ) -> _Scan:
-    scan = _Scan({}, {}, {}, {})
+    scan = _Scan({}, {}, {}, {}, {})
     reach_types = _reach_edge_types()
     derived_types = _derived_edge_types()
     for source, target, attrs in edges:
         edge_type = attrs.get("edge_type")
         if edge_type in reach_types and source != target and _carries_reach(attrs):
             scan.reach.setdefault(source, set()).add(target)
+            if edge_type != "type_use":
+                scan.written.setdefault(source, set()).add(target)
             continue
         if edge_type in CONTAINMENT_EDGE_TYPES or "::" not in target:
             continue
@@ -216,6 +220,16 @@ def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: 
     return users
 
 
+def _changed_sources(before: _Scan, after: _Scan) -> set[str]:
+    """The files that lead to other ones now, or that include one they only used a type of."""
+    return {
+        source
+        for old, new in ((before.reach, after.reach), (before.written, after.written))
+        for source in old.keys() | new.keys()
+        if old.get(source, set()) != new.get(source, set())
+    }
+
+
 def _reversed(adjacency: Mapping[str, set[str]]) -> dict[str, set[str]]:
     flipped: dict[str, set[str]] = {}
     for source, targets in adjacency.items():
@@ -230,13 +244,14 @@ class _Contexts:
 
     scan: _Scan
     includers: dict[str, set[str]]
+    written_includers: dict[str, set[str]]
     is_test: Callable[[str], bool]
     reached: dict[str, set[str]]
 
     def units(self, header: str) -> list[str]:
         from repowise.core.ingestion.call_resolver import including_units
 
-        return including_units(header, self.includers, self.is_test)
+        return including_units(header, self.written_includers, self.is_test)
 
 
 def _unit_context(header: str, contexts: _Contexts) -> set[str]:
@@ -255,11 +270,7 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
     """What moved includes ask for the headers whose units' context they change."""
     from repowise.core.ingestion.call_resolver import is_test_code
 
-    moved = {
-        source
-        for source in before.reach.keys() | after.reach.keys()
-        if before.reach.get(source, set()) != after.reach.get(source, set())
-    }
+    moved = _changed_sources(before, after)
     gone = _deleted_units(moved, parsed_files)
     if gone:
         # Whether the unit was test code, which lends no context, is no longer known.
@@ -269,8 +280,8 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
         return is_test_code(path, parsed_files.get(path))
 
     graphs = (
-        _Contexts(before, _reversed(before.reach), is_test, {}),
-        _Contexts(after, _reversed(after.reach), is_test, {}),
+        _Contexts(before, _reversed(before.reach), _reversed(before.written), is_test, {}),
+        _Contexts(after, _reversed(after.reach), _reversed(after.written), is_test, {}),
     )
     widen: set[str] = set()
     changed: set[str] = set()
@@ -376,11 +387,7 @@ def _included_anew(rows: Rows, before: _Scan, after: _Scan) -> set[str]:
     asked = {key[1] for row in rows.values() for key in row if key[0] == "with"}
     if not asked:
         return set()
-    direct = {
-        source
-        for source in before.reach.keys() | after.reach.keys()
-        if before.reach.get(source, set()) != after.reach.get(source, set())
-    }
+    direct = _changed_sources(before, after)
     found: set[str] = set()
     for scan in (before, after):
         includers = _reversed(scan.reach)

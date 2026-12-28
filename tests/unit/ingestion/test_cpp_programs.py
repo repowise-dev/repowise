@@ -159,6 +159,17 @@ def test_a_type_of_a_header_is_no_include_of_it(tmp_path: Path) -> None:
     assert links == {"main.cpp::main -> app.h::run"}
 
 
+def test_a_file_that_uses_a_type_of_a_header_is_not_compiled_with_it(tmp_path: Path) -> None:
+    links = _links(tmp_path, {
+        "lua/lua.h": "#pragma once\n#define lua_pop(L, n) (L)\n",
+        "bridge/Iterator.h": "#pragma once\nclass Iterator { int go(int L) { return lua_pop(L, 1); } };\n",
+        "path.h": "#pragma once\nclass Path { public: Iterator begin() const; };\n",
+        "path.cpp": '#include "path.h"\nint nothing;\n',
+        "main.cpp": '#include "lua/lua.h"\n#include "bridge/Iterator.h"\nint some;\n',
+    })  # fmt: skip
+    assert "bridge/Iterator.h::Iterator::go -> lua/lua.h::lua_pop" in links
+
+
 def test_a_type_that_only_a_test_defines_is_not_the_one_shipped_code_names(tmp_path: Path) -> None:
     links = _links(tmp_path, {
         "main.cpp": "class Session;\nvoid go(Session* s) { s->open(); }\n",

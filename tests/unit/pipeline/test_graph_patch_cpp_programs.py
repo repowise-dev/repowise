@@ -72,3 +72,16 @@ def test_an_include_that_moves_ahead_changes_which_macro_is_left(repo: PatchedRe
         text = "".join(f'#include "{name}.h"\n' for name in order) + "void works() { work(); }\n"
         _, wrong, _ = repo.update({**files, "work.cpp": text})
         assert not wrong, "\n".join(wrong)
+
+
+def test_a_file_starts_to_include_the_header_it_uses_a_type_of(repo: PatchedRepo) -> None:
+    files = {
+        **_FILES,
+        "lua.h": "#pragma once\n#define pop(L) (L)\n",
+        "iterator.h": "#pragma once\nclass Iterator { int go(int L) { return pop(L); } };\n",
+        "plugin.cpp": '#include "lua.h"\n#include "iterator.h"\nint some;\n',
+        "path.cpp": "Iterator* first;\n",
+    }
+    for include in ("", '#include "iterator.h"\n', ""):
+        _, wrong, _ = repo.update({**files, "path.cpp": include + "Iterator* first;\n"})
+        assert not wrong, "\n".join(wrong)

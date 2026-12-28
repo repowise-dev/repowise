@@ -70,6 +70,7 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_receiver_typing.cpp_types import C_FAMILY
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -1031,13 +1032,17 @@ class CallResolver(
         return found
 
     def _cpp_includers(self) -> dict[str, list[str]]:
-        """``{file: the repository files whose import targets hold it}``, built once."""
+        """``{file: the C and C++ files with an ``#include`` of it}``, built once.
+
+        A file that only uses a type of a header is not compiled with it.
+        """
         if self._cpp_includer_map is None:
             includers: dict[str, list[str]] = defaultdict(list)
-            for path, targets in self._import_targets.items():
-                for target in targets:
-                    if target != path and target in self._parsed_files:
-                        includers[target].append(path)
+            for path, parsed in self._parsed_files.items():
+                if parsed.file_info.language in C_FAMILY:
+                    for target in dict.fromkeys(self._cpp_written_includes(path)):
+                        if target != path and target in self._parsed_files:
+                            includers[target].append(path)
             self._cpp_includer_map = includers
         return self._cpp_includer_map
 
