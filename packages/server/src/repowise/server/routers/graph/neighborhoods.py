@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import ServedFinding, serve_findings, split_listed
+from repowise.core.analysis.dead_code.serving import serve_findings, split_listed
 from repowise.core.attribution import attribution_enabled
 from repowise.core.exclusion import build_exclude_spec, fetch_allowed_edges, is_excluded
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
@@ -213,7 +213,6 @@ async def dead_code_graph(
         return DeadCodeGraphResponse(nodes=[], links=[])
 
     dead_paths = {f.file_path for f in findings}
-    finding_map: dict[str, ServedFinding] = {f.file_path: f for f in findings}
 
     node_result = await session.execute(
         select(GraphNode).where(
@@ -303,9 +302,8 @@ async def dead_code_graph(
 
     node_responses: list[DeadCodeGraphNodeResponse] = []
     for n in dead_nodes:
-        finding = finding_map.get(n.node_id)
-        confidence = finding.confidence if finding else 0.0
-        node_responses.append(_to_dead_node(n, "certain" if confidence >= 0.85 else "likely"))
+        # Nothing shows for certain that a whole file is dead.
+        node_responses.append(_to_dead_node(n, "likely"))
     for n in neighbor_nodes:
         node_responses.append(_to_dead_node(n, "neighbor"))
 
