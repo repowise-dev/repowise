@@ -11,7 +11,9 @@ import random
 import re
 from pathlib import Path
 
-from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+import pytest
+
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind, mentions
 from repowise.core.analysis.dead_code.file_reachability import is_file_reachable
 from repowise.core.analysis.dead_code.mentions import (
     _PATH_TOKEN_RE,
@@ -51,7 +53,9 @@ def test_path_token_regex_matches_the_reference_regex():
         assert _PATH_TOKEN_RE.findall(blob) == _REFERENCE_PATH_TOKEN_RE.findall(blob)
 
 
-def test_one_split_holds_every_kind_of_token():
+@pytest.mark.parametrize("piece", [1, 7, 1 << 18])
+def test_one_split_holds_every_kind_of_token(monkeypatch, piece):
+    monkeypatch.setattr(mentions, "_PIECE_BYTES", piece)
     for blob in _SAMPLES + _fuzz_blobs():
         plain, js = split_words(blob, is_js=False), split_words(blob, is_js=True)
         assert plain.names == set(IDENTIFIER_RE.findall(blob))
