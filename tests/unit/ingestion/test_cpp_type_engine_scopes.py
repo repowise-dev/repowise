@@ -625,3 +625,12 @@ void f(Mock mock) {
     assert found == {
         "expected": "?name", "argument": str(first + 1), "set": "?name", "called": str(first),
     }  # fmt: skip
+
+
+def test_a_function_that_takes_something_else_does_not_call_itself(asked: Asked) -> None:
+    found = asked("""struct Key { Text text() const; int size() const; };
+size_t hash(const Key& key);
+size_t hash(const Key& key) { return ::/*other*/hash(key./*text*/text()) + /*number*/hash(key.size()); }
+size_t rest(const Key& key, int n) { return n ? /*itself*/rest(key, n - 1) : /*guessed*/hash(n); }
+""")
+    assert found == {"other": "?name", "text": "1", "number": "?name", "itself": "4", "guessed": "3"}

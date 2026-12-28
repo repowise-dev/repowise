@@ -773,7 +773,12 @@ class CppReader:
         if "special" in run.decl.mods and run.decl.symbol_id is None:
             # ``template <> void f<int>()`` is no node: the template it is one of is.
             run = next((h.member for h in hits if h.member.decl.tparams), run)
-        self._note(site, self._run(run, choice.fit.bindings))
+        answer = self._run(run, choice.fit.bindings)
+        if choice.guessed and self._member is not None and answer.symbols == (self._member.decl.symbol_id,):
+            # ``size_t hash(const Key& k) { return ::hash(k.text()); }``: one of a library is meant.
+            self._note(site, _NOT_FOUND)
+            return None
+        self._note(site, answer)
         return self._given(choice)
 
     def _given_for(self, ref: TRef) -> Type:
@@ -1118,7 +1123,7 @@ class CppReader:
             if listed[0].member.owner is not info:
                 return itself
             return self._run(listed[0].member) if len(listed) == 1 else self._undecided(tuple(h.member for h in listed))
-        fit, left = self._chooser.choose(own, count, None)
+        fit, left, _ = self._chooser.choose(own, count, None)
         inherited = {h.member.id for h in own if h.member.owner is not info}
         if inherited and (fit is None or fit.hit.member.id in inherited):
             # ``using Base::Base``: the compiler makes one of each here.

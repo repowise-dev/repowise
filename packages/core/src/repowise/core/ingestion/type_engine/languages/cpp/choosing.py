@@ -81,6 +81,8 @@ class Choice(NamedTuple):
     fit: Fit | None
     #: What is left where nothing decides.
     left: tuple[MemberInfo, ...] = ()
+    #: Whether it takes so many arguments, but seems to take no such ones.
+    guessed: bool = False
 
 
 def is_number(t: Type) -> bool:
@@ -151,7 +153,7 @@ class Chooser:
         meant though none seems to fit."""
         fits = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
         fits = self._distinct(fits) if len(fits) > 1 else fits
-        return Choice(fits[0] if len(fits) == 1 else None, tuple(f.hit.member for f in fits))
+        return Choice(fits[0] if len(fits) == 1 else None, tuple(f.hit.member for f in fits), True)
 
     @staticmethod
     def _alike_at(fits: list[Fit], position: int) -> bool:
