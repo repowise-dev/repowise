@@ -48,6 +48,7 @@
     "updateBannerCurrent": " (you have v{current})",
     "updateBannerCommand": "Run <code>{command}</code> to upgrade.",
     "updateBannerHighlights": "repowise <b>v{latest}</b> adds {titles}",
+    "newMark": "New",
     "updatedLabel": "Updated",
     "updatedNotice": "repowise is now <b>v{version}</b>.",
     "seeWhatChanged": "See what changed",
