@@ -120,7 +120,7 @@ hooks (`--distill-hook`) comes after it.
 | `--max-file-pages` | File-page cap by importance. `0` gives every eligible file a page. Saved to `config.yaml`. | size policy (Page volume) |
 | `--folder-coverage` | `GLOB=PCT` file-page floor for a folder, repeatable (`src/core=1.0` gives every eligible file there a page). Saved as `folder_coverage`. | none |
 | `--test-run` | Model docs for the top 10 files by PageRank. Not with `--no-prose` or `--mode fast`. | off |
-| `--dry-run` | Plan and cost estimate, no wiki. | off |
+| `--dry-run` | Plan and cost estimate, no wiki and no model call. | off |
 | `--exclude` / `-x` | Gitignore-style pattern. Repeatable. | |
 | `--skip-tests` | No docs for test files. | off |
 | `--skip-infra` | No docs for infra (Dockerfiles, Makefiles, Terraform). | off |
@@ -153,6 +153,8 @@ hooks (`--distill-hook`) comes after it.
 | `-v`, `--verbose` | Per-phase internals and debug logs. | off |
 
 - `--no-prose` leaves the model-written pages as stubs and skips decision extraction from PRs, commits and comments. [`repowise generate`](#repowise-generate-path) fills both later. Semantic search needs an embedder.
+- With a model, the plan prices the written pages and the decisions a model reads (PRs, history, comments, code markers) together. Both start after the price is shown, and after your yes when it is over $2. Before that, the only model call is a check of the connection: a few tokens, not made by `--dry-run`.
+- Running `init` again at the same commit does not read decisions again. A new commit, an edited tracked file or `--force` does, and the plan shows the price.
 - `--no-distill-hook`, `--no-claude-md` and `--no-agents` save to repo config, so they mean "never".
 - In a workspace, `--distill-hook` and `--hook` apply to every selected repo.
 
