@@ -176,6 +176,28 @@ require github.com/a/six v1.7.0// no space before the slash
     assert by_name["github.com/a/six"].version == "v1.7.0"
 
 
+def test_go_block_closer_comment_and_indirect_word_boundary(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module example
+
+require (
+    github.com/a/one v1.0.0 // indirect-only pin
+    github.com/a/two v1.0.0
+) // deps
+
+replace (
+    github.com/a/two => ../two
+)
+""",
+    )
+    by_name = {r.name: r for r in go.parse(p, tmp_path)}
+    assert set(by_name) == {"github.com/a/one"}
+    assert by_name["github.com/a/one"].is_dev_dep is False
+
+
 def test_nuget_parses_package_references(tmp_path):
     p = _write(
         tmp_path,

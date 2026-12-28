@@ -97,7 +97,7 @@ def scan_go_mod(text: str) -> tuple[list[tuple[str, str, bool]], set[str]]:
         if line.startswith("replace ("):
             in_replace = True
             continue
-        if line == ")":
+        if _split_comment(line)[0] == ")":
             in_require = in_replace = False
             continue
         if in_require:
