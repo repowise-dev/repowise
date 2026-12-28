@@ -6,7 +6,7 @@ Recognises the call shapes common in C# / Unity service clients:
   ``GetRequest<T>`` / ``PostRequest<T>``, the ``System.Net.Http.Json`` forms
   (``GetFromJsonAsync<T>`` / ``PostAsJsonAsync``) and ``GetStringAsync``;
 * ``new HttpRequestMessage(HttpMethod.Post, url)``, the request ``SendAsync``
-  sends;
+  sends, or ``new HttpRequestMessage { Method = ..., RequestUri = ... }``;
 * ``UnityWebRequest.Get/Post/Put/Delete`` with a literal or interpolated URL;
 * Best.HTTP: ``new HTTPRequest(new Uri("..."), HTTPMethods.Get)``.
 
@@ -72,6 +72,8 @@ if TYPE_CHECKING:
 _STR = r"""(\$?@?)"([^"]*)\""""
 
 _REQUEST_MESSAGE_RE = re.compile(r"\bnew\s+HttpRequestMessage\s*\(")
+_REQUEST_INIT_RE = re.compile(r"\bnew\s+HttpRequestMessage\s*(?:\(\s*\)\s*)?\{")
+_INIT_FIELD_RE = re.compile(r"(Method|RequestUri)\s*=\s*(.+)", re.DOTALL)
 
 # UnityWebRequest.Get(...) / .Post(...) — only when the first arg is a string.
 _UNITY_RE = re.compile(rf"""\bUnityWebRequest\.(Get|Post|Put|Delete|Head)\s*\(\s*{_STR}""")
@@ -307,9 +309,13 @@ def request_message_calls(
         return
     mounts = mounts or {}
     bases = _has_bases(mounts)
-    for m in _REQUEST_MESSAGE_RE.finditer(content):
+    for m in (*_REQUEST_MESSAGE_RE.finditer(content), *_REQUEST_INIT_RE.finditer(content)):
         args = call_arguments(content, m.end() - 1)
-        if not args or len(args) != 2:
+        if args and content[m.end() - 1] == "{":
+            fields = dict(f.groups() for a in args if (f := _INIT_FIELD_RE.match(a)))
+            # A message with no Method set is a GET.
+            args = [fields.get("Method", "HttpMethod.Get"), fields.get("RequestUri", "")]
+        if not args or len(args) != 2 or not args[1]:
             continue
         method = method_from_argument(args[0])
         if method is None:
