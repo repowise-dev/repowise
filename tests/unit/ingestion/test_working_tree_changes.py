@@ -154,6 +154,11 @@ class TestGetWorkingTreeChanges:
 
 
 class TestHasWorkingTreeChanges:
+    def test_missing_gitpython_leaves_both_checks_empty(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setitem(sys.modules, "git.exc", None)
+        assert has_working_tree_changes(tmp_path) is False
+        assert working_tree_paths(tmp_path) == []
+
     def test_false_on_a_clean_tree(self, repo: Path) -> None:
         assert has_working_tree_changes(repo) is False
 

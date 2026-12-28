@@ -970,7 +970,10 @@ def working_tree_paths(repo_path: Path) -> list[str]:
 
 
 def _working_tree_paths(repo_path: Path) -> Generator[str, None, None]:
-    from git.exc import GitError
+    try:
+        from git.exc import GitError
+    except ImportError:
+        return
 
     detector = ChangeDetector(repo_path)
     repo = detector._get_repo()
