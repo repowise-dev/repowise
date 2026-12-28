@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
     JS_DEFAULT_ROUTER_NAMES,
+    express_array_routes,
     express_routes,
 )
 from repowise.core.ingestion.framework_routes_js import js_imports, module_key, resolve_module
@@ -120,7 +121,8 @@ class KoaDialect:
             return []
         f = _File(ctx)
         out: list[Contract] = []
-        for route in outside_comments(ctx, express_routes(ctx.content)):
+        routes = (*express_routes(ctx.content), *express_array_routes(ctx.content))
+        for route in outside_comments(ctx, routes):
             verb = _VERB_ALIASES.get(route.verb, route.verb)
             receiver = route.receiver or ""
             if verb not in HTTP_METHODS or not route.path:

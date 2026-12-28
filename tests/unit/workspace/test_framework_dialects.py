@@ -390,6 +390,27 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    def test_a_route_with_several_paths_is_read_at_each(self, tmp_path: Path) -> None:
+        for name, setup in (
+            ("express", "const express = require('express');\nconst r = express.Router();\n"),
+            ("koa", "const Router = require('@koa/router');\nconst r = new Router();\n"),
+        ):
+            f = tmp_path / name / "routes.js"
+            f.parent.mkdir()
+            f.write_text(
+                f"{setup}r.get(['/users', '/people'], list);\n"
+                "r.post([\n  '/users/:id',\n  \"/people/:id\",\n], auth, save);\n"
+                "// r.put(['/old'], list);\n"
+                "r.delete([], list);\n"
+            )
+            contracts = HttpExtractor().extract(f.parent, "web")
+            assert {c.contract_id for c in contracts} == {
+                "http::GET::/users",
+                "http::GET::/people",
+                "http::POST::/users/{param}",
+                "http::POST::/people/{param}",
+            }
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.

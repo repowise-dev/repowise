@@ -247,6 +247,29 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
         )
 
 
+# router.get(['/a', '/b'], handler)
+_EXPRESS_ARRAY_ROUTE_RE = re.compile(
+    rf"(?<![\w@])(?P<receiver>\w+)\s*\.\s*(?P<verb>{_EXPRESS_VERBS})\s*(?P<paren>\()"
+    r"\s*\[(?P<paths>[^\[\]]*)\]\s*,",
+    re.IGNORECASE,
+)
+_ARRAY_PATH_RE = re.compile(r"""(?P<q>['"])(?P<path>[^'"]*)(?P=q)""")
+
+
+def express_array_routes(content: str) -> Iterator[RouteMatch]:
+    """Registrations given an array of paths, one match per literal path."""
+    for m in _EXPRESS_ARRAY_ROUTE_RE.finditer(content):
+        for path in _ARRAY_PATH_RE.finditer(m.group("paths")):
+            yield RouteMatch(
+                verb=m.group("verb").upper(),
+                path=path.group("path"),
+                receiver=m.group("receiver"),
+                handler=None,
+                offset=m.start(),
+                paren_offset=m.start("paren"),
+            )
+
+
 # router.route('/users/:id') — exactly one string literal, then the closing
 # paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
 # is Fastify's `instance.route({...})`; neither matches.

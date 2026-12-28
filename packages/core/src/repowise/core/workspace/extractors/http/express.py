@@ -29,6 +29,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
     JS_DEFAULT_ROUTER_NAMES,
+    express_array_routes,
     express_route_chains,
     express_routes,
     js_router_bindings,
@@ -126,7 +127,9 @@ class _File:
         self.bindings = js_router_bindings(ctx.content)
         self.routes = [
             r
-            for r in outside_comments(ctx, express_routes(ctx.content))
+            for r in outside_comments(
+                ctx, (*express_routes(ctx.content), *express_array_routes(ctx.content))
+            )
             if r.verb in HTTP_METHODS and r.path
         ]
         # `router.route('/x').get(h)` chains, kept apart from ``routes`` so the
