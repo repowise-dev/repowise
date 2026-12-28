@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from ...ingestion.languages.registry import REGISTRY
@@ -70,12 +71,18 @@ def is_preprocessed(path: str) -> bool:
     return REGISTRY.from_extension(PurePosixPath(path).suffix) in _PREPROCESSED_LANGUAGES
 
 
+@lru_cache(maxsize=1)
+def _lines(blob: bytes) -> list[bytes]:
+    """Split once for the many findings of one header, which come in a row."""
+    return blob.split(b"\n")
+
+
 def declared_names(finding: DeadCodeFindingData, blob: bytes) -> list[str]:
     """The finding's name plus the tag, typedef aliases and enumerators it adds."""
     names = [finding.symbol_name or ""]
     if finding.symbol_kind not in TYPE_KINDS or finding.start_line is None:
         return names
-    lines = blob.split(b"\n")[finding.start_line - 1 : (finding.end_line or 0) + _TAIL_LINES]
+    lines = _lines(blob)[finding.start_line - 1 : (finding.end_line or 0) + _TAIL_LINES]
     text = _COMMENT.sub(" ", b"\n".join(lines).decode("utf-8", "ignore"))
     text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
     open_at = text.find("{")
