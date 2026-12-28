@@ -41,7 +41,7 @@ CAPABILITY_TABLE_HEADING = "## What it does"
 # deterministic overview stopped rendering a path table below its packages.
 _HEADING_LINE_RE = re.compile(r"^#{1,2}[ \t]")
 _RULE_LINE_RE = re.compile(r"^---[ \t]*$")
-_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 
 
 def _fence_after(line: str, fence: str | None) -> str | None:
@@ -49,34 +49,55 @@ def _fence_after(line: str, fence: str | None) -> str | None:
     match = _FENCE_LINE_RE.match(line)
     if match is None:
         return fence
-    marker = match.group(1)
+    marker, rest = match.group(1), match.group(2)
     if fence is None:
         return marker
-    if marker[0] == fence[0] and len(marker) >= len(fence):
+    # A closing fence carries no info string; `````python`` inside a block is content.
+    if marker[0] == fence[0] and len(marker) >= len(fence) and not rest.strip():
         return None
     return fence
 
 
+def _fence_closes_later(lines: Sequence[str], index: int, fence: str) -> bool:
+    """Whether the open *fence* closes in *lines* after *index*."""
+    return any(_fence_after(line, fence) is None for line in lines[index + 1 :])
+
+
 def _section_span(content: str, heading: str) -> tuple[int, int] | None:
     """``(start, end)`` of a ``## heading`` section, ignoring headings inside code fences."""
-    start_re = re.compile(r"^##[ \t]+" + re.escape(heading) + r"[ \t]*\n", re.MULTILINE)
-    match = start_re.search(content)
-    if match is None:
-        return None
-    pos = match.end()
+    lines = content.split("\n")
+    offsets: list[int] = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line) + 1
+    heading_line = re.compile(r"^##[ \t]+" + re.escape(heading) + r"[ \t]*$")
     fence: str | None = None
-    while pos < len(content):
-        end = content.find("\n", pos)
-        if end == -1:
-            end = len(content)
-        line = content[pos:end]
-        if fence is None and (_HEADING_LINE_RE.match(line) or _RULE_LINE_RE.match(line)):
-            return match.start(), pos
-        fence = _fence_after(line, fence)
-        if end == len(content):
+    start_index: int | None = None
+    for index, line in enumerate(lines):
+        if fence is None and heading_line.match(line):
+            start_index = index
             break
-        pos = end + 1
-    return match.start(), len(content)
+        if (
+            fence is not None
+            and heading_line.match(line)
+            and not _fence_closes_later(lines, index, fence)
+        ):
+            # A fence that never closes cannot hide a later heading from the document.
+            start_index = index
+            break
+        fence = _fence_after(line, fence)
+    if start_index is None:
+        return None
+    start = offsets[start_index]
+    fence = None
+    for index in range(start_index + 1, len(lines)):
+        line = lines[index]
+        boundary = _HEADING_LINE_RE.match(line) or _RULE_LINE_RE.match(line)
+        if boundary and (fence is None or not _fence_closes_later(lines, index, fence)):
+            return start, offsets[index]
+        fence = _fence_after(line, fence)
+    return start, len(content)
 
 
 def embed_section(content: str, heading: str, body: str | None) -> str:

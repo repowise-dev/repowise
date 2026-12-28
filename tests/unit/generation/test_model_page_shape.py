@@ -154,6 +154,32 @@ def test_embed_section_ignores_headings_inside_code_fences() -> None:
     assert "not a heading" not in removed and "after fence" not in removed
 
 
+def test_embed_section_ignores_a_fenced_copy_of_the_target_heading() -> None:
+    page = (
+        "## Example\n\n```markdown\n## Summary\nplaceholder\n```\n\n"
+        "## Summary\n\nold body\n\n## Next\n\nkeep\n"
+    )
+    out = embed_section(page, "Summary", "NEW")
+    assert out == (
+        "## Example\n\n```markdown\n## Summary\nplaceholder\n```\n\n"
+        "## Summary\n\nNEW\n\n## Next\n\nkeep\n"
+    )
+
+
+def test_embed_section_does_not_let_an_unclosed_fence_swallow_later_sections() -> None:
+    page = "# T\n\n## Parts\n\n```bash\nmake\n\n## Next\n\nkeep\n"
+    assert embed_section(page, "Parts", "NEW") == "# T\n\n## Parts\n\nNEW\n\n## Next\n\nkeep\n"
+    assert embed_section(page, "Parts", None) == "# T\n\n## Next\n\nkeep\n"
+
+
+def test_an_info_string_line_does_not_close_an_open_fence() -> None:
+    page = (
+        "# T\n\n## Parts\n\n```\n## Example\n\n```python\n## still code\n```\n\n"
+        "## Next\n\nkeep\n"
+    )
+    assert embed_section(page, "Parts", "NEW") == "# T\n\n## Parts\n\nNEW\n\n## Next\n\nkeep\n"
+
+
 # ---------------------------------------------------------------------------
 # Which flow a page draws
 # ---------------------------------------------------------------------------
