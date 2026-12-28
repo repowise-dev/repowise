@@ -44,7 +44,7 @@ ERROR_LINE_RE = re.compile(
 # `--> path:12:5`, a Python frame outside installed packages, terraform's
 # `on main.tf line 12`, kotlinc's `e: file:///path.kt:12:5`.
 _LOCATION_RE = re.compile(
-    r"^\s*(?:(?:❯ )?\S+\.\w{1,6}[(:]\d+(?:[,:)]|\s*$)|--> \S|on \S+ line \d|e: \S"
+    r"^\s*(?:(?:❯ )?\S+\.\w{1,6}[(:]\d+(?:[,:)]|\s*$)|--> \S|on \S+ line \d|e: \S+\.kts?[:(]"
     r"|File \"(?![^\"]*(?:site|dist)-packages)[^\"]*\", line \d)"
 )
 
