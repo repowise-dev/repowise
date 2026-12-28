@@ -163,8 +163,10 @@ export function RefactoringLede({
           <span className="font-medium text-[var(--color-text-primary)]">
             {formatNumber(mechanical)} of {plural(steps, "step is", "steps are")} mechanical,
           </span>{" "}
-          ready to hand to an agent as written; the other {formatNumber(judgment)} want a
-          person&apos;s judgment first.
+          ready to hand to an agent as written
+          {judgment > 0
+            ? `; the other ${plural(judgment, "wants", "want")} a person's judgment first.`
+            : "."}
         </p>
       ) : null}
       <LedeChips

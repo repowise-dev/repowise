@@ -77,6 +77,18 @@ describe("RefactoringLede", () => {
     expect(screen.queryByRole("button", { name: /structural/ })).toBeNull();
   });
 
+  it("names the steps left to a person only when there are some", () => {
+    const { container, rerender } = render(<RefactoringLede summary={summary} />);
+    expect(container.textContent).toContain("as written; the other 448 want a person's judgment first.");
+    rerender(
+      <RefactoringLede
+        summary={{ ...summary, steps_total: 6, mechanical_steps_total: 6, judgment_steps_total: 0 }}
+      />,
+    );
+    expect(container.textContent).toContain("6 of 6 steps are mechanical, ready to hand to an agent as written.");
+    expect(container.textContent).not.toContain("the other");
+  });
+
   it("drops the chips without facets", () => {
     render(<RefactoringLede summary={summary} onToggleQuickWins={() => {}} />);
     expect(screen.queryByRole("group", { name: "Filter the list" })).toBeNull();
