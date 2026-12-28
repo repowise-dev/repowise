@@ -7,7 +7,7 @@ The first level with a function that takes the arguments answers it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
@@ -25,13 +25,17 @@ from .choosing import Chooser, Fit, Given, Overloads
 from .known import (
     ABOVE,
     BUILDERS,
+    GIVES,
     OF_APPLE,
     ONE_OF_ITSELF,
     PARTS,
     classes_above,
     is_optional,
+    is_unsure,
+    of_library,
     optional,
     stripped,
+    unsure,
 )
 from .names import FAR, names_a_type
 from .program import Program
@@ -103,6 +107,14 @@ class Caller(Walker):
         if not hits and is_optional(t):
             return self.members(t[2][0], name)
         return hits
+
+    def with_member(self, t: Type, name: str) -> Type:
+        """*t* as what it has to be to have the member *name*, where it may be optional."""
+        if t is None or not is_unsure(t):
+            return t
+        missing = optional(t[1])
+        its_own = self.index.members(missing, name).hits and not self.members(t[1], name)
+        return missing if its_own else t[1]
 
     def _run_by(self, t: Any, hits: list[Hit]) -> list[Hit]:
         """*hits* on a *t*. What a protocol of the repo asks of a type of a library, that type
@@ -191,7 +203,7 @@ class Caller(Walker):
             return self._global(name, env)
         if isinstance(receiver, TypeName):
             return self._select_static(receiver.type, name)
-        t = self.type_of(receiver)
+        t = self.with_member(self.type_of(receiver), name)
         if name == "self":
             return t
         if t is not None and t[0] == "y":
@@ -233,14 +245,18 @@ class Caller(Walker):
         """What every ``enum`` with a raw type has without writing it, and a class of Apple's
         or one derived from it."""
         if (held := PARTS.get(name)) is not None and t is not None:
-            line = self.index.ancestors(t).chain
-            of = (held[at[1]] for at, _, _ in line if at is not None and at[0] == "x" and at[1] in held)
-            return ("x", found, ()) if (found := next(of, None)) is not None else None
+            return self._of_apples(t, held)
         info = self.index.info(t)
         if info is None or info.kind != "enum" or name != "rawValue":
             return None
         bases = self.index.bases(info)
         return bases[0] if bases else None
+
+    def _of_apples(self, t: Type, held: Mapping[str, str]) -> Type:
+        """What *held* names for the nearest type of Apple's that a *t* is or derives from."""
+        line = self.index.ancestors(t).chain
+        of = (held[at[1]] for at, _, _ in line if at is not None and at[0] == "x" and at[1] in held)
+        return of_library(found) if (found := next(of, None)) is not None else None
 
     def _given_static(self, t: Type, name: str) -> Type:
         info = self.index.info(t)
@@ -389,14 +405,17 @@ class Caller(Walker):
         return self._misfit(name, misfits, site, args, on)
 
     def _best(self, fits: list[Fit], args: list[Given], wanted: Type = None) -> list[Fit]:
+        fewest = min(fit.converted for fit in fits)
+        fits = [fit for fit in fits if fit.converted == fewest]
         if wanted is not None and len(fits) > 1:
             fits = [f for f in fits if self._may_give(f.ret, wanted)] or fits
         return self.chooser.best(fits, args, waits=self.waits)
 
     def _may_be_outside(self, best: list[Fit], args: Sequence[Given]) -> bool:
         """Whether *best* are of an extension of an outside type that may have one of its own
-        for just these arguments, which would run instead: *best* leave out a parameter, or
-        nobody knows what an argument is. None of others takes a type of the repo."""
+        for just these arguments, which would run instead: *best* convert an argument, leave
+        out a parameter, or nobody knows what an argument is. None of others takes a type of
+        the repo."""
         if (first := best[0].member.owner) is None or first.kind != "impl":
             return False
         unread = {i for i, a in enumerate(args) if a.type is None and a.open is None and not a.functions}
@@ -404,9 +423,12 @@ class Caller(Walker):
             (owner := fit.member.owner) is not None
             and owner.kind == "impl"
             and (t := self.program.extended(owner)) is not None
-            and t[0] == "x"
+            and (t[0] == "x" or (fit.converted and self._is_library(t)))
             and not any(map(self._is_own, fit.wanted, fit.scores))
-            and _has_a_twin(fit, t[1], args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            and (
+                fit.converted
+                or _has_a_twin(fit, t[1], args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            )
             for fit in best
         )
 
@@ -500,11 +522,13 @@ class Caller(Walker):
 
         return self.index.answer(("sw library statics",), compute, frozenset())
 
-    def another(self, t: Type) -> Type:
-        """What a method of a *t* gives that nobody has read: a view, where *t* is known to
+    def another(self, t: Type, name: str) -> Type:
+        """What the method *name* of a *t* gives that nobody has read: a view, where *t* is known to
         be a view of SwiftUI, and so for its scenes, gestures and what fills a toolbar."""
         if t is None or t[0] not in ("c", "v", "x", "i"):
             return None
+        if (held := GIVES.get(name)) is not None and (found := self._of_apples(t, held)) is not None:
+            return found
         line = (at for at, _, _ in self.index.ancestors(t).chain)
         return t if t in BUILDERS else next((at for at in line if at in BUILDERS), None)
 
@@ -518,15 +542,34 @@ class Caller(Walker):
         """Answers a call that no function of the *name* takes."""
         self.settle(args, [OF_THEIRS] * len(args) if self.is_of_apple(on) else ())
         own = [h for h in misfits if not h.member.library]
-        near = [h for h in own if self.chooser.placed(h.member, args) is not None]
+        near = self._placing(own, args)
+        maybe = [h for h in near if not self.chooser.refuses(h.member, args)] if near else near
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
         outside = on is not None and (on[0] == "x" or self._is_library(on))
         if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
-        self.answer(site, self._why_none(name, misfits, own, on, outside))
+        if outside and maybe and not self._is_theirs_by_labels(name, misfits, args, on):
+            self.answer(site, _untaken(maybe))
+        else:
+            self.answer(site, self._why_none(name, misfits, own, on, outside))
         return None
+
+    def _placing(self, hits: Iterable[Hit], args: Sequence[Given]) -> list[Hit]:
+        """Those of *hits* that the labels of *args* go to."""
+        return [h for h in hits if self.chooser.placed(h.member, args) is not None]
+
+    def _is_theirs_by_labels(
+        self, name: str, misfits: Iterable[Hit], args: Sequence[Given], on: Type
+    ) -> bool:
+        """Whether the library type *on* is known to have a function *name* that is called
+        with the labels of *args*."""
+        placed = self._placing(misfits, args)
+        if any(h.member.library or _calls_a_twin(h.member, args) for h in placed):
+            return True
+        above = classes_above(on[1]) if on is not None and on[0] == "x" else ()
+        return any(of in above and _takes(other, args) for of, other in OF_APPLE.get(name, ()))
 
     def _why_none(
         self, name: str, misfits: list[Hit], own: list[Hit], on: Type, outside: bool
@@ -604,14 +647,41 @@ class Caller(Walker):
             self.settle(args)
             return ("x", info.name, ())
         made = [fit.member for fit in best] or [h.member for h in hits]
-        if best and self._may_be_outside(best, args):
-            self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
-        else:
-            self.answer(site, self._made_by(t, info, made, bool(best)))
+        held = self._unsettled(t, info, hits, best, args)
+        self.answer(site, held or self._made_by(t, info, made, bool(best)))
         if best:
-            return self._made(t, self.settled(best, None, args))
+            gives = self._made(t, self.settled(best, None, args))
+            return unsure(stripped(gives)) if self._may_fail(fits, args) else gives
         self.settle(args)
         return t
+
+    def _unsettled(
+        self, t: Type, info: TypeInfo | None, hits: list[Hit], best: list[Fit], args: list[Given]
+    ) -> Answer | None:
+        """The open answer of a construction that may run an initializer of the library as well
+        as one of the *hits*, or that none of those takes."""
+        if best:
+            if not self._may_be_outside(best, args):
+                return None
+            return Answer(unknown="member", candidates=_symbols(fit.hit for fit in best))
+        near = self._placing(hits, args) if info is None or info.library else []
+        near = [h for h in near if not self.chooser.refuses(h.member, args)]
+        if not near or self._is_theirs_by_labels(INIT, near, args, t):
+            return None
+        return _untaken(near)
+
+    def _may_fail(self, fits: list[Fit], args: Sequence[Given]) -> bool:
+        """Whether some of the initializers *fits* give an optional and some do not, and an
+        argument nobody read says which one runs."""
+        if len({is_optional(fit.ret) for fit in self.chooser.not_overridden(fits)}) < 2:
+            return False
+        generic = any(fit.member.decl.tparams for fit in fits)
+        return any(
+            arg.open is None
+            and not arg.functions
+            and (arg.type is None or (generic and arg.type[0] in ("x", "p")))
+            for arg in args
+        )
 
     def _made(self, t: Type, gives: Type) -> Type:
         """*t*, or an optional of it where the initializer that *gives* may fail."""
@@ -683,7 +753,21 @@ def _part(hits: Sequence[Hit], key: tuple[Any, ...]) -> _Part:
 
 
 def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(s for h in hits if (s := h.member.decl.symbol_id) is not None))
+    """The symbols of *hits*, that of its type for an initializer."""
+    held = (
+        h.member.owner.symbol_id
+        if h.member.decl.kind == "constructor" and h.member.owner is not None
+        else h.member.decl.symbol_id
+        for h in hits
+    )
+    return tuple(dict.fromkeys(s for s in held if s is not None))
+
+
+def _untaken(near: Iterable[Hit]) -> Answer:
+    """What a call on an outside type is said to run whose labels go to *near*, functions of
+    the repo that do not take its arguments. It compiles, so either nobody has read a
+    function of theirs, or an argument was read wrong."""
+    return Answer(unknown="member", candidates=_symbols(near))
 
 
 def _undecided(between: tuple[str, ...], on: Type) -> Answer:
@@ -695,23 +779,32 @@ def _has_a_twin(fit: Fit, of: str, args: Sequence[Given], unread: bool) -> bool:
     """Whether the outside type *of* is known, or likely, to have one like the function *fit*
     of an extension that takes *args*."""
     decl = fit.member.decl
-    labels = labels_of(a.label for a in args if a.mode != TRAILING)
-
-    def takes(other: str) -> bool:
-        # The labels of closures behind the parentheses are not written.
-        return other.startswith(labels) and other.count(":") + other.count(BEHIND) == len(args)
-
-    if (unread or fit.unfilled) and any(
-        takes(m.removeprefix(TWICE)) for m in decl.mods if m.startswith(TWICE)
-    ):
+    if (unread or fit.unfilled) and _calls_a_twin(fit.member, args):
         return True
     if not fit.unfilled:
         return False
     if decl.name == INIT:
         # Every type may have one without arguments, and one without labels for what is unread.
-        return not args or (fit.maybe and not labels.replace("_:", ""))
+        return not args or (fit.maybe and not _written_labels(args).replace("_:", ""))
     above = classes_above(of)
-    return any(owner in above and takes(other) for owner, other in OF_APPLE.get(decl.name, ()))
+    return any(owner in above and _takes(other, args) for owner, other in OF_APPLE.get(decl.name, ()))
+
+
+def _calls_a_twin(member: MemberInfo, args: Sequence[Given]) -> bool:
+    """Whether the body of *member* calls one of its own name that is called as with *args*."""
+    marks = (m for m in member.decl.mods if m.startswith(TWICE))
+    return any(_takes(mark.removeprefix(TWICE), args) for mark in marks)
+
+
+def _written_labels(args: Sequence[Given]) -> str:
+    return labels_of(a.label for a in args if a.mode != TRAILING)
+
+
+def _takes(labels: str, args: Sequence[Given]) -> bool:
+    """Whether a function with *labels* is called with *args*. The labels of closures behind
+    the parentheses are not written."""
+    written = labels.count(":") + labels.count(BEHIND)
+    return written == len(args) and labels.startswith(_written_labels(args))
 
 
 def _is_static(hit: Hit) -> bool:
