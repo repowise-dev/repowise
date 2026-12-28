@@ -103,7 +103,10 @@ def is_glue_leaf(path: str) -> bool:
 
 #: C-family headers: they declare what a source file defines, and execution
 #: never starts in one, whatever its name (an ``app.h`` beside the real main).
-_HEADER_SUFFIXES: tuple[str, ...] = (".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp")
+#: ``.cuh`` is CUDA's header (``GPU_HEADER_EXTENSIONS`` in the C++ spec).
+_HEADER_SUFFIXES: tuple[str, ...] = (
+    ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".cuh",
+)
 
 
 def is_header(path: str) -> bool:

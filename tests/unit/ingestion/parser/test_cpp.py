@@ -1192,3 +1192,96 @@ class TestCppUnexpandedMacroScope:
 
         assert symbols[("Foo", "bar")] == "method"
         assert ("box_contents_t", "box_decode") not in symbols
+
+
+CUDA_SOURCE = b"""#include "blur.cuh"
+
+__device__ float clampf(float v) { return v < 0 ? 0 : v; }
+
+__global__ void blur_kernel(const float* in, float* out, int n) {
+    __shared__ float tile[256];
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    out[i] = clampf(in[i]);
+}
+
+__host__ __device__ inline int twice(int x) { return 2 * x; }
+
+void run_blur(const float* in, float* out, int n) {
+    blur_kernel<<<1, 256>>>(in, out, n);
+}
+"""
+
+CUDA_HEADER = b"""#pragma once
+
+__device__ float clampf(float v);
+__global__ void __launch_bounds__(256) blur_kernel(const float* in, float* out, int n);
+"""
+
+METAL_SOURCE = b"""#include <metal_stdlib>
+using namespace metal;
+
+kernel void shade(device float* out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+    out[id] = 1.0;
+}
+
+vertex float4 vertex_main(uint vid [[vertex_id]]) { return float4(0); }
+
+fragment half4 fragment_main() { return half4(1); }
+"""
+
+# ``kernel`` is an ordinary name in C++.
+CPP_NAMED_KERNEL = b"""int kernel(int x) { return x; }
+int main() { return kernel(1); }
+"""
+
+
+class TestCudaAndMetal:
+    """``.cu``/``.cuh``/``.metal`` read as C++, qualifiers kept out of the return type."""
+
+    @staticmethod
+    def _signatures(parser: ASTParser, path: str, source: bytes) -> tuple[dict[str, str], list]:
+        result = parser.parse_file(_make_file_info(path, "cpp"), source)
+        return {s.name: s.signature for s in result.symbols}, result.parse_errors
+
+    def test_cuda_source_functions_keep_their_return_types(self, parser: ASTParser) -> None:
+        signatures, errors = self._signatures(parser, "blur.cu", CUDA_SOURCE)
+        assert signatures == {
+            "clampf": "clampf(float v) -> float",
+            "blur_kernel": "blur_kernel(const float* in, float* out, int n) -> void",
+            "twice": "twice(int x) -> int",
+            "run_blur": "run_blur(const float* in, float* out, int n) -> void",
+        }
+        assert errors == []
+
+    def test_cuda_header_reads_like_the_plain_cpp_header(self, parser: ASTParser) -> None:
+        plain = CUDA_HEADER.replace(b"__launch_bounds__(256) ", b"")
+        plain = plain.replace(b"__device__ ", b"").replace(b"__global__ ", b"")
+        signatures, errors = self._signatures(parser, "blur.cuh", CUDA_HEADER)
+        assert (signatures, errors) == self._signatures(parser, "blur.hpp", plain)
+        assert set(signatures) == {"clampf", "blur_kernel"}
+        assert errors == []
+
+    def test_metal_function_qualifiers_are_not_return_types(self, parser: ASTParser) -> None:
+        signatures, _ = self._signatures(parser, "shade.metal", METAL_SOURCE)
+        assert signatures["shade"].endswith(" -> void")
+        assert signatures["vertex_main"] == "vertex_main(uint vid [[vertex_id]]) -> float4"
+        assert signatures["fragment_main"] == "fragment_main() -> half4"
+
+    def test_line_numbers_do_not_move(self, parser: ASTParser) -> None:
+        result = parser.parse_file(_make_file_info("blur.cu", "cpp"), CUDA_SOURCE)
+        lines = {s.name: s.start_line for s in result.symbols}
+        assert lines == {"clampf": 3, "blur_kernel": 5, "twice": 11, "run_blur": 13}
+
+    def test_a_cpp_file_is_parsed_as_before(self, parser: ASTParser) -> None:
+        # The qualifiers are blanked for the GPU extensions only: the same CUDA
+        # text in a .cpp keeps today's reading, and a C++ ``kernel`` stays a name.
+        cpp_signatures, cpp_errors = self._signatures(parser, "blur.cpp", CUDA_SOURCE)
+        assert cpp_signatures["blur_kernel"].endswith(" -> __global__")
+        assert cpp_errors
+        signatures, errors = self._signatures(parser, "main.cpp", CPP_NAMED_KERNEL)
+        assert signatures == {"kernel": "kernel(int x) -> int", "main": "main() -> int"}
+        assert errors == []
+
+    def test_kernel_as_a_name_in_a_metal_file_is_kept(self, parser: ASTParser) -> None:
+        signatures, _ = self._signatures(parser, "util.metal", CPP_NAMED_KERNEL)
+        assert signatures == {"kernel": "kernel(int x) -> int", "main": "main() -> int"}

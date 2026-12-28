@@ -13,7 +13,11 @@ import re
 from pathlib import Path
 
 from ...code_origin import path_origin
-from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ..languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 from .base import DynamicEdge, DynamicHintExtractor
 
 # Ecosystem dirs on top of the shared prune set in _walk.PRUNED_DIRS.
@@ -25,6 +29,7 @@ _SKIP_DIRS = {"build", "out", "cmake-build-debug", "cmake-build-release", "_deps
 _CPP_EXTS: tuple[str, ...] = (
     ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h",
     *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+    *sorted(GPU_SOURCE_EXTENSIONS | GPU_HEADER_EXTENSIONS),
 )
 
 # fp = some_function;  (function-pointer wiring — RHS must be a known
@@ -109,7 +114,9 @@ def _iter_func_defs(text: str):
 # loaded library and Qt slots a member of the receiver's class: not these.
 _NAME_LOOKUP_KINDS = frozenset({"fn_ptr", "desig_init"})
 
-_HEADER_EXTS = frozenset({".h", ".hh", ".hpp", ".hxx", *INCLUDE_FRAGMENT_EXTENSIONS})
+_HEADER_EXTS = frozenset(
+    {".h", ".hh", ".hpp", ".hxx", *INCLUDE_FRAGMENT_EXTENSIONS, *GPU_HEADER_EXTENSIONS}
+)
 _STATIC_RE = re.compile(r"\s*(?:inline\s+|constexpr\s+)*static\b")
 
 

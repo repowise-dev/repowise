@@ -35,7 +35,11 @@ import structlog
 from repowise.core.config_text import load_json
 from repowise.core.fs_walk import WalkSnapshot
 
-from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ..languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 from .base import ExternalSystemRecord
 
 log = structlog.get_logger(__name__)
@@ -124,8 +128,12 @@ _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _HEADER_EXTS: tuple[str, ...] = (
     ".h", ".hpp", ".hxx", ".hh", ".h++", ".inc",
     *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+    *sorted(GPU_HEADER_EXTENSIONS),
 )
-_SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".mxx")
+_SOURCE_EXTS: tuple[str, ...] = (
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".mxx",
+    *sorted(GPU_SOURCE_EXTENSIONS),
+)
 
 
 def _strip_comments(text: str) -> str:

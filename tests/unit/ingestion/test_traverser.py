@@ -105,6 +105,18 @@ class TestLanguageDetection:
     def test_cpp_extension(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "calc.cpp") == "cpp"
 
+    def test_cuda_and_metal_extensions_are_cpp(self, tmp_path: Path) -> None:
+        for name in ("blur.cu", "blur.cuh", "shade.metal"):
+            assert _detect_language(tmp_path / name) == "cpp"
+
+    def test_cuda_and_metal_files_are_walked(self, tmp_path: Path) -> None:
+        for name in ("blur.cu", "blur.cuh", "shade.metal", "main.cpp"):
+            (tmp_path / name).write_text("int f() { return 0; }\n")
+        traverser = FileTraverser(tmp_path)
+        walked = {fi.path: fi.language for fi in traverser.traverse()}
+        assert walked == {"blur.cu": "cpp", "blur.cuh": "cpp", "shade.metal": "cpp", "main.cpp": "cpp"}
+        assert traverser.stats.skipped_unknown_language == 0
+
     def test_objectivec_header_is_routed_by_content(self, tmp_path: Path) -> None:
         # One extension maps to one language repo-wide and ``.h`` belongs to
         # C++, so an Objective-C header can only be told apart by what is in

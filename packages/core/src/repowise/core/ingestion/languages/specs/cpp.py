@@ -23,6 +23,15 @@ from .c import BUILTIN_TYPES as _C_BUILTIN_TYPES
 #: file's head contains C/C++ evidence, leaving other members unindexed.
 INCLUDE_FRAGMENT_EXTENSIONS: frozenset[str] = frozenset({".inl", ".ipp", ".tpp", ".inc"})
 
+#: CUDA and Metal sources and headers. Both are C++ dialects: the C++ grammar
+#: reads them once ``prepare_cpp_source`` blanks their function qualifiers
+#: (``__global__``, Metal's ``kernel``), which it does for these extensions
+#: only. Exported, like the fragments above, for the lists elsewhere that sort
+#: C++ translation units from headers: ``.cu`` and ``.metal`` are translation
+#: units, ``.cuh`` is a header.
+GPU_SOURCE_EXTENSIONS: frozenset[str] = frozenset({".cu", ".metal"})
+GPU_HEADER_EXTENSIONS: frozenset[str] = frozenset({".cuh"})
+
 SPEC = LanguageSpec(
     tag="cpp",
     display_name="C++",
@@ -37,7 +46,9 @@ SPEC = LanguageSpec(
     # vendored include/ deep in another tree must not mint the layer.
     layer_dir_hints=(("/include", "API"),),
     extensions=frozenset({".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx"})
-    | INCLUDE_FRAGMENT_EXTENSIONS,
+    | INCLUDE_FRAGMENT_EXTENSIONS
+    | GPU_SOURCE_EXTENSIONS
+    | GPU_HEADER_EXTENSIONS,
     grammar_package="tree_sitter_cpp",
     scm_file="cpp.scm",
     heritage_node_types=frozenset({"class_specifier", "struct_specifier"}),

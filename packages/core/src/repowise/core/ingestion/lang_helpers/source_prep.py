@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 
 from ..extractors.synthetic_symbols.cpp_macros import _FAST_REJECT_TOKENS as _SYNTHESIZED_MACROS
 from .preproc_arms import _TOKEN_RE, blank_unbalanced_preproc_arms
@@ -717,9 +718,41 @@ def cpp_class_head_macros(source: bytes) -> frozenset[str]:
     )
 
 
-def prepare_cpp_source(source: bytes) -> bytes:
+#: CUDA's execution and memory space specifiers, and ``__launch_bounds__(..)``.
+#: All are reserved ``__name__`` spellings, so no user name can be one.
+_CUDA_SPECIFIER_RE = re.compile(
+    rb"\b__(?:global|device|host|forceinline|noinline|shared|constant|managed)__\b"
+    rb"|\b__launch_bounds__[ \t]*\([^()\n]*\)"
+)
+
+#: Metal's function qualifiers, only where one opens a declaration line ahead of
+#: a return type and a name with its parameter list (``kernel void f(``), since
+#: ``kernel`` and ``vertex`` are ordinary names elsewhere.
+_METAL_FUNCTION_QUALIFIER_RE = re.compile(
+    rb"^[ \t]*(?:\[\[[^\]\n]*\]\][ \t]*)?(kernel|vertex|fragment)"
+    rb"(?=[ \t]+[A-Za-z_][\w:<>, ]*?[ \t*&]+[A-Za-z_]\w*[ \t]*\()",
+    re.MULTILINE,
+)
+
+
+def _gpu_specifier_spans(source: bytes, path: str | None) -> list[tuple[int, int]]:
+    """Spans of the CUDA or Metal qualifiers in a ``.cu``/``.cuh``/``.metal`` file.
+
+    The grammar reads ``__global__ void f()`` as a function returning the type
+    ``__global__``. Other extensions return nothing, so a C++ file is untouched.
+    """
+    suffix = PurePosixPath(path).suffix.lower() if path else ""
+    if suffix == ".metal":
+        return [m.span(1) for m in _METAL_FUNCTION_QUALIFIER_RE.finditer(source)]
+    if suffix in (".cu", ".cuh"):
+        return [m.span() for m in _CUDA_SPECIFIER_RE.finditer(source)]
+    return []
+
+
+def prepare_cpp_source(source: bytes, path: str | None = None) -> bytes:
     """Blank class-head specifier runs, constructor attribute macros,
-    macro-only and prefix macros and trailing thread-safety annotations.
+    macro-only and prefix macros and trailing thread-safety annotations,
+    and in a CUDA or Metal file (*path*'s extension) its function qualifiers.
 
     All are macros the grammar cannot see expanded, and all make it build the
     wrong tree: a missing class and a lost first method, a class left open
@@ -732,6 +765,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
     :mod:`.preproc_arms`), so the macro scans below read the one arm the
     parser will.
     """
+    source = _blank_spans(source, _gpu_specifier_spans(source, path))
     source = blank_unbalanced_preproc_arms(source, split_constructs=True)
     spans = _class_head_spans(source)
     # Read with the head runs gone, so a head's ``alignas(..)`` is no paren.

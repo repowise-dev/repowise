@@ -34,7 +34,11 @@ from repowise.core.config_text import load_toml
 
 from ..entry_candidacy import is_header
 from .extractors.synthetic_symbols.cpp_macros import _code_only
-from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from .languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 
 if TYPE_CHECKING:
     from .models import ParsedFile
@@ -54,6 +58,7 @@ _CPP_MACRO_SCAN_EXTS: tuple[str, ...] = (
     ".h", ".hpp", ".hxx", ".hh", ".h++", ".inc",
     ".c", ".cc", ".cpp", ".cxx", ".c++",
     *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+    *sorted(GPU_SOURCE_EXTENSIONS | GPU_HEADER_EXTENSIONS),
 )
 
 

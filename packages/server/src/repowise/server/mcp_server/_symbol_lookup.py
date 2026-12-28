@@ -26,6 +26,7 @@ from sqlalchemy import func, or_, select
 from repowise.core.code_origin import path_origin
 from repowise.core.exclusion import is_excluded
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.languages.specs.cpp import GPU_HEADER_EXTENSIONS
 from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
     id_segment_name,
@@ -162,7 +163,7 @@ def _names_query(query: str, name: str | None, qualified_name: str | None) -> bo
 
 # C/C++ headers. A function or method in one is usually the declaration, and
 # the call graph attaches its callers to the definition in the source file.
-_C_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".h++")
+_C_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".h++", *sorted(GPU_HEADER_EXTENSIONS))
 
 
 def is_header_declaration(path: str | None, kind: str | None, language: str | None) -> bool:

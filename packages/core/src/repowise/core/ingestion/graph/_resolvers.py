@@ -17,7 +17,11 @@ from ...cancellation import check_cancelled
 from ..celery_jobs import CeleryTasks, starts_a_task
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
-from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ..languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 from ..models import (
     CELERY_HINT,
     CONTAINMENT_EDGE_TYPES,
@@ -358,7 +362,7 @@ class ResolveMixin:
         with ``src/foo.cc``) a pair needs a build target from *cpp_index*
         that owns both and no other file of that stem and kind.
         """
-        header_exts = (".h", ".hpp", ".hxx", ".hh", ".h++")
+        header_exts = (".h", ".hpp", ".hxx", ".hh", ".h++", *sorted(GPU_HEADER_EXTENSIONS))
         # An include fragment pairs as the implementation side: ``vector.inl``
         # holds what ``vector.h`` declares, which is the relationship this edge
         # exists to carry. The reachability pass groups fragments with headers
@@ -377,6 +381,7 @@ class ResolveMixin:
             ".m",
             ".mm",
             *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+            *sorted(GPU_SOURCE_EXTENSIONS),
         )
 
         cpp_files = [
