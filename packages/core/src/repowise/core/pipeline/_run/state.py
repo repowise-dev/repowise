@@ -47,6 +47,7 @@ class PipelineRun:
 
     # Index phase outputs.
     skip_index: bool = False
+    working_tree_paths: list[str] | None = None
     parsed_files: list[Any] = field(default_factory=list)
     file_infos: list[Any] = field(default_factory=list)
     repo_structure: Any = None

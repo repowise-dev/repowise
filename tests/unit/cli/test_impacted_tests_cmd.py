@@ -562,8 +562,7 @@ def test_explain_names_the_changed_file_and_the_route(repo) -> None:
         "Selected: src/a.py changed (import-graph).",
         "Route: tests/test_a.py -> src/a.py",
         # tests/test_a.py imports src/a.py: one hop, a direct edge.
-        "Order: 1 of 1 (its calls or a direct import reach a changed file; "
-        "1 hop(s)).",
+        "Order: 1 of 1 (its calls or a direct import reach a changed file; 1 hop(s)).",
     ]
     missed = _run(repo, "main...feat", "--explain", "./tests/test_b.py")
     assert missed.stdout.startswith("Not selected: no changed file reaches it")
@@ -578,8 +577,7 @@ def test_explain_joins_the_json_report(repo) -> None:
         "lines": [
             "Selected: src/a.py changed (import-graph).",
             "Route: tests/test_a.py -> src/a.py",
-            "Order: 1 of 1 (its calls or a direct import reach a changed file; "
-            "1 hop(s)).",
+            "Order: 1 of 1 (its calls or a direct import reach a changed file; 1 hop(s)).",
         ],
         "route": ["tests/test_a.py", "src/a.py"],
         "order": {
@@ -809,3 +807,57 @@ def test_an_unreadable_index_cannot_evaluate(repo, monkeypatch) -> None:
     assert data["error"] == "index_unreadable"
     assert "repowise update" in data["message"]
     assert "SELECT" not in data["message"]
+
+
+def test_indexed_docs_outside_the_change_keep_the_subset(repo) -> None:
+    from repowise.cli.helpers import load_state, save_state
+
+    state = load_state(repo)
+    state["working_tree_paths"] = ["README.md"]
+    save_state(repo, state)
+    result = _run(repo, "main...feat", "--format", "args")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "tests/test_a.py\n"
+
+
+def test_restored_import_after_dirty_init_cannot_hide_a_test(tmp_path, monkeypatch) -> None:
+    from repowise.cli.helpers import load_state
+
+    monkeypatch.chdir(tmp_path)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@t.co")
+    _git(tmp_path, "config", "user.name", "t")
+    _write(
+        tmp_path,
+        {
+            ".gitignore": ".repowise/\n",
+            "prices.py": "def price():\n    return 10\n",
+            "legacy.py": "def price():\n    return 10\n",
+            "cart.py": "from prices import price\n\ndef total():\n    return price()\n",
+            "tests/test_cart.py": "from cart import total\n\ndef test_cart():\n    assert total() == 10\n",
+            "tests/test_prices.py": "from prices import price\n\ndef test_price():\n    assert price() >= 0\n",
+            "tests/test_legacy.py": "from legacy import price\n\ndef test_legacy():\n    assert price() == 10\n",
+        },
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "initial")
+    _write(tmp_path, {"cart.py": "from legacy import price\n\ndef total():\n    return price()\n"})
+    runner = split_runner()
+    init = runner.invoke(cli, ["init", "--mode", "fast", "--no-editor-setup", "--no-hook", "-y"])
+    assert init.exit_code == 0, init.output
+    _git(tmp_path, "restore", "cart.py")
+    _write(tmp_path, {"prices.py": "def price():\n    return 15\n"})
+    _git(tmp_path, "add", "prices.py")
+    args = ("--staged", "--format", "args", "--runner", "pytest")
+    before = _run(tmp_path, *args)
+    assert before.exit_code == 0, before.output
+    assert before.stdout.strip() == ":all"
+    assert "working tree changes outside this diff" in _err(before)
+    assert load_state(tmp_path)["working_tree_paths"] == ["cart.py"]
+
+    update = runner.invoke(cli, ["update", "--working-tree", "--index-only"])
+    assert update.exit_code == 0, update.output
+    assert load_state(tmp_path)["working_tree_paths"] == ["prices.py"]
+    after = _run(tmp_path, *args)
+    assert after.exit_code == 0, after.output
+    assert set(after.stdout.split()) == {"tests/test_cart.py", "tests/test_prices.py"}

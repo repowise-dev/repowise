@@ -983,6 +983,9 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     """
     from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
 
+    paths = getattr(result, "working_tree_paths", None)
+    if paths is not None:
+        state["working_tree_paths"] = paths
     state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
     # This init records only a provider the repo chose, so there is no

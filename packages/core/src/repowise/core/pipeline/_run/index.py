@@ -90,6 +90,9 @@ async def _compute_index(run: PipelineRun) -> None:
 
     Rehydrated graphs already carry co-change edges, so only this path adds them.
     """
+    from repowise.core.ingestion.change_detector import working_tree_paths
+
+    run.working_tree_paths = await asyncio.to_thread(working_tree_paths, run.repo_path)
     (
         (
             run.parsed_files,

@@ -199,6 +199,8 @@ class PipelineResult:
     together), so treat this field's value on a ``run_pipeline`` result as
     untested until one does."""
 
+    working_tree_paths: list[str] | None = None
+
 
 # ---------------------------------------------------------------------------
 # Pipeline
@@ -375,6 +377,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
 
     return PipelineResult(
         repo_path=str(run.repo_path),
+        working_tree_paths=run.working_tree_paths,
         parsed_files=parsed_files,
         file_infos=file_infos,
         repo_structure=run.repo_structure,
@@ -413,4 +416,3 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         preserved_page_ids=run.preserved_page_ids,
         issue_links=run.issue_links,
     )
-
