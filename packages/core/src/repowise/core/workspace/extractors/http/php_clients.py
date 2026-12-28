@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 _RECEIVER = r"\$[A-Za-z_]\w*(?:->[A-Za-z_]\w*)?"
 
 _GUZZLE_REQUEST_RE = re.compile(rf"{_RECEIVER}\s*->\s*request\s*\(")
+# ``new Request('PUT', $url)``, sent later with ``$client->send($request)``.
+_PSR7_REQUEST_RE = re.compile(r"\bnew\s+(?:\\?GuzzleHttp\\Psr7\\|Psr7\\)?Request\s*\(")
 _GUZZLE_VERB_RE = re.compile(rf"{_RECEIVER}\s*->\s*(get|post|put|patch|delete|head)\s*\(")
 
 # Guzzle is only claimed in a file that names a client: the client class, a
@@ -59,10 +61,13 @@ def _names_a_client(content: str) -> bool:
 
 
 def guzzle_request_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``$client->request('GET', $url, ...)``: verb first, URL second."""
+    """``$client->request('GET', $url, ...)`` and ``new Request('GET', $url)``: verb first, URL second."""
     if not _names_a_client(content):
         return
-    for m in _GUZZLE_REQUEST_RE.finditer(content):
+    calls = list(_GUZZLE_REQUEST_RE.finditer(content))
+    if "GuzzleHttp\\Psr7" in content:
+        calls += _PSR7_REQUEST_RE.finditer(content)
+    for m in calls:
         open_idx = m.end() - 1
         args = call_arguments(content, open_idx)
         if args is None or len(args) < 2:

@@ -171,6 +171,16 @@ class TestPhpClientsRecognition:
             ("GET", "laravel-http"),
         ]
 
+    def test_a_request_object_is_read_where_it_is_built(self):
+        source = (
+            "<?php\nuse GuzzleHttp\\Client;\nuse GuzzleHttp\\Psr7\\Request;\n"
+            "$request = new Request('PUT', '/api/accounts/1', $headers);\n"
+            "$client->send($request);\n"
+            "$client->sendAsync(new \\GuzzleHttp\\Psr7\\Request('DELETE', '/api/accounts/2'));\n"
+        )
+        assert _ids(source) == ["http::PUT::/api/accounts/1", "http::DELETE::/api/accounts/2"]
+        assert _ids(source.replace("Psr7", "Other")) == []
+
     def test_guzzle_shapes_need_a_client_in_the_file(self):
         assert list(guzzle_request_calls(UNGATED)) == []
         assert list(guzzle_verb_calls(UNGATED)) == []
