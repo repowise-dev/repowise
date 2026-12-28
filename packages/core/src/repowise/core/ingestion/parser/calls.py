@@ -373,18 +373,35 @@ def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
     declaration = _previous_go_statement(statement)
     if declaration is None or declaration.type != "short_var_declaration":
         return None
-    left = declaration.child_by_field_name("left")
-    right = declaration.child_by_field_name("right")
-    if node_text(left, src) != name or right is None or right.named_child_count != 1:
+    left = _go_items(declaration.child_by_field_name("left"))
+    right = _go_items(declaration.child_by_field_name("right"))
+    if len(left) != len(right):
         return None
-    return _selector_names(right.named_children[0], name, src)
+    names = [node_text(item, src) for item in left]
+    if name not in names:
+        return None
+    return _selector_names(right[names.index(name)], names, src)
 
 
-def _selector_names(selector: Node, name: str, src: str) -> tuple[str, str] | None:
-    if selector.type != "selector_expression":
+def _go_items(node: Node | None) -> list[Node]:
+    if node is None:
+        return []
+    return [child for child in node.named_children if child.type != "comment"]
+
+
+def _unparen(node: Node | None) -> Node | None:
+    while node is not None and node.type == "parenthesized_expression":
+        items = _go_items(node)
+        node = items[0] if len(items) == 1 else None
+    return node
+
+
+def _selector_names(value: Node, names: list[str], src: str) -> tuple[str, str] | None:
+    selector = _unparen(value)
+    if selector is None or selector.type != "selector_expression":
         return None
-    owner = selector.child_by_field_name("operand")
-    if owner is None or owner.type != "identifier" or node_text(owner, src) == name:
+    owner = _unparen(selector.child_by_field_name("operand"))
+    if owner is None or owner.type != "identifier" or node_text(owner, src) in names:
         return None
     return node_text(selector.child_by_field_name("field"), src), node_text(owner, src)
 

@@ -77,3 +77,26 @@ def test_go_nested_selector_is_not_a_bare_owner(tmp_path):
         tmp_path,
         "type Service struct{ w struct{ ExecuteJob func() } }\nfunc Process(s Service) { f := s.w.ExecuteJob; f() }",
     )
+
+
+def test_go_parenthesized_value(tmp_path):
+    assert targets(tmp_path, "func Process(w Worker) { f := ((w.ExecuteJob)); f() }") == {
+        "sample.go::Worker::ExecuteJob"
+    }
+
+
+def test_go_first_binding(tmp_path):
+    assert targets(tmp_path, "func Process(w Worker) { f, x := w.ExecuteJob, 1; f(); _ = x }") == {
+        "sample.go::Worker::ExecuteJob"
+    }
+
+
+def test_go_second_binding(tmp_path):
+    assert targets(
+        tmp_path,
+        "func Process(w Worker, o Other) { g, f := o.ExecuteJob, /* bind */ w.ExecuteJob; f(); _ = g }",
+    ) == {"sample.go::Worker::ExecuteJob"}
+
+
+def test_rust_mutable_value(tmp_path):
+    assert rust(tmp_path, "let mut f = Worker::run; f(w);") == {"lib.rs::Worker::run"}
