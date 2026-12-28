@@ -151,3 +151,41 @@ func run(l: Label, s: String, v: UIView, i: Int) {
         "misfit": "?member", "text": "?member", "made": "?member",
         "apple": "outside", "library": "outside", "labels": "outside",
     }
+
+
+# -- The initializer of a struct that writes none ------------------------------
+
+_MODEL = "class Model { func run() async {} ; func stop() {} }\n"
+
+
+@pytest.mark.parametrize("stored", [
+    "let name: String; let confirm: (Model) async throws -> Void",
+    "let name: String; let confirm: @Sendable (Model) async -> Void",
+    "let name: String; var confirm: ((Model) async -> Void)?",
+    "let name: String; let confirm: (Model) async -> Void; init(name: String, confirm: @escaping (Model) async -> Void) {}",
+])
+def test_a_closure_that_waits_goes_to_the_initializer_nobody_writes(one, stored: str) -> None:
+    assert one(_MODEL + f"struct Step {{ {stored} }}\n" + """
+func run() {
+    _ = Step(name: "a") { model in await model.«behind»run(); model.«next»stop() }
+    _ = Step(name: "a", confirm: { await $0.«inside»run() })
+}
+""") == {"behind": "Model.run", "next": "Model.stop", "inside": "Model.run"}
+
+
+@pytest.mark.parametrize("stored", [
+    "var count: Int?", "var count = 1", "let count = 1", "static let count: Int = 1",
+    "var count: Int { 1 }", "@Environment(\\.count) private var count", "@State private var count = 1",
+])
+def test_that_initializer_asks_for_no_property_that_has_a_value(one, stored: str) -> None:
+    assert one(_MODEL + f"struct Step {{ {stored}; let act: (Model) -> Void }}\n" + """
+func run() { _ = Step { model in model.«it»stop() } }
+""") == {"it": "Model.stop"}
+
+
+def test_a_closure_that_waits_goes_to_no_property_of_a_plain_function(one) -> None:
+    assert one(_MODEL + """
+struct Other { func run() async {} }
+struct Step { var plain: ((Other) -> Void)? ; let waits: (Model) async -> Void }
+func run() { _ = Step(waits: { await $0.«it»run() }) }
+""") == {"it": "Model.run"}

@@ -31,6 +31,7 @@ from .swift_body import (
     simple,
     takes_async,
     text,
+    type_in,
     type_ref,
     written_type,
 )
@@ -113,6 +114,8 @@ class _Open:
         self.decl = decl
         self.number = number
         self.members: list[Member] = []
+        #: What the initializer that nobody writes for a ``struct`` takes.
+        self.stored: list[Param] = []
 
 
 class SwiftFile:
@@ -215,7 +218,8 @@ class SwiftFile:
         if statements:
             self._keep(held, Member("<body>", "script"), lambda r: _plain(r.statements(statements)))
         if kind == "struct" and not any(m.name == INIT for m in held.members):
-            held.members.append(_memberwise(held.members))
+            made = Member(INIT, "constructor", tuple(held.stored), ret=SELF, mods=("memberwise",))
+            held.members.append(made)
 
     def _head(self, node: Any, kind: str) -> tuple[Any, str | None, TRef]:
         """The node of the name of a type, the name, and what it extends or stands for."""
@@ -369,6 +373,8 @@ class SwiftFile:
         _, written, value, block = binding
         computes = block is not None and block.type == "computed_property"
         own = (*mods, "computed") if computes else mods
+        if not computes and "static" not in mods and (param := _stored(node, name, binding)):
+            held.stored.append(param)
         reader = SwiftBody(self)
         read = reader.read(value)
         handed = None
@@ -378,7 +384,7 @@ class SwiftFile:
             name,
             "property",
             ret=written,
-            mods=(*own, "set") if value is not None else own,
+            mods=own,
             line=node.start_point[0] + 1,
             value=(outline(read) or handed) if written is None else None,
         )
@@ -542,9 +548,14 @@ def _parameter(node: Any, default: Any) -> Param:
         mode, ref = AUTOCLOSURE, ref[2]
     elif "inout" in modifiers:
         mode = INOUT
-    elif takes_async(written):
-        mode = ASYNC
+    else:
+        mode = _function_mode(written)
     return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
+
+
+def _function_mode(written: Any) -> str | None:
+    """How the closure is handed over that goes where the type *written* is asked for."""
+    return ASYNC if takes_async(written) else None
 
 
 def _in_block(node: Any) -> bool:
@@ -662,14 +673,22 @@ def labels_of(labels: Iterable[str | None]) -> str:
     return "".join(f"{label or '_'}:" for label in labels)
 
 
-def _memberwise(members: list[Member]) -> Member:
-    """The initializer a ``struct`` has that writes none."""
-    params = tuple(
-        Param(m.name, m.ret, None, ("null",) if "set" in m.mods else None)
-        for m in members
-        if m.kind == "property" and not {"static", "computed"} & set(m.mods)
+def _stored(node: Any, name: str, binding: Any) -> Param | None:
+    """The parameter that the initializer nobody writes has for the *name* that the property
+    *node* stores, None for a ``let`` with a value."""
+    pattern, written, value, _ = binding
+    varies = text(child(node, "value_binding_pattern")) == "var"
+    if value is not None and not varies:
+        return None
+    # A ``T?`` that varies starts without a value, and the wrapper of a property may give one.
+    given = (
+        value is not None
+        or (varies and written is not None and written[0] == "opt")
+        or child(child(node, "modifiers") or node, "attribute") is not None
     )
-    return Member(INIT, "constructor", params, ret=SELF, mods=("memberwise",))
+    annotation = pattern.next_sibling
+    says = type_in(annotation) if annotation is not None else None
+    return Param(name, written, _function_mode(says), ("null",) if given else None)
 
 
 def _case_values(node: Any) -> tuple[Param, ...]:
