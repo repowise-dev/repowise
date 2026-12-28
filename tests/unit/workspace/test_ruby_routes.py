@@ -184,6 +184,43 @@ end
             "http::GET::/photos/{param}",
         }
 
+    def test_do_in_a_resource_path_does_not_open_a_block(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :tasks, path: 'to-do', only: [:index, :show] do
+    resources :notes, only: :index
+  end
+  resource :profile, controller: "admin/do", path: "do-it", only: :show
+end
+""",
+        )
+        expected = {
+            "http::GET::/to-do",
+            "http::GET::/to-do/{param}",
+            "http::GET::/to-do/{param}/notes",
+            "http::GET::/do-it",
+        }
+        extractor = HttpExtractor()
+        for _ in range(2):
+            providers = {
+                c.contract_id for c in extractor.extract(tmp_path, "api") if c.role == "provider"
+            }
+            assert providers == expected
+
+    def test_symbol_do_does_not_nest_the_next_resource(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :tasks, only: :index, path: :do
+  resources :posts, only: :index
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {"http::GET::/do", "http::GET::/posts"}
+
     def test_a_path_option_inside_an_inline_block_is_not_the_outer_resources(
         self, tmp_path: Path
     ) -> None:

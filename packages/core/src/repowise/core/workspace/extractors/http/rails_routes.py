@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from repowise.core.analysis.security.masking import mask_comments_and_strings
+
 from ..langs import RUBY
 from .dialect import build_provider_contract
 
@@ -46,9 +48,9 @@ _SCOPE_RE = re.compile(
     r"\bscope\s+(?:path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
 )
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
-# ``resources :photos, path: "images"``: the URL segment, where the name only
-# picks the controller. ``path_names:`` renames actions and is not this.
-_BLOCK_START_RE = re.compile(r"\bdo\b")
+_DO_KEYWORD = r"(?<!:)\bdo\b(?!:)"  # A Ruby symbol like :do does not open a block.
+_BLOCK_START_RE = re.compile(_DO_KEYWORD)
+# ``path:`` names the URL segment. ``path_names:`` renames actions.
 _RESOURCE_PATH_RE = re.compile(r"""\bpath:\s*(?:["']([^"']*)["']|:(\w+))""")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
@@ -59,7 +61,7 @@ _ON_COLLECTION_RE = re.compile(r"(?:\bon:|:on\s*=>)\s*:collection\b")
 _MATCH_RE = re.compile(
     r"\bmatch\s+[\"']([^\"']+)[\"'][^\n]*?(?:via:\s*|:via\s*=>\s*)(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+))"
 )
-_DO_BLOCK_RE = re.compile(r"\bdo(?:\s*\|[^|]*\|)?\s*$")
+_DO_BLOCK_RE = re.compile(_DO_KEYWORD + r"(?:\s*\|[^|]*\|)?\s*$")
 _CONCERN_DEF_RE = re.compile(
     r"\bconcern\s+(?::(\w+)|[\"']([^\"']+)[\"'])\s+do(?:\s*\|[^|]*\|)?\s*$"
 )
@@ -274,6 +276,17 @@ def _apply_resource_concerns(
     return out
 
 
+def _resource_path(rest: str) -> str:
+    """Read the resource's own path before any inline block."""
+    path = _RESOURCE_PATH_RE.search(rest)
+    if path is None:
+        return ""
+    # Ignore `do` inside an earlier string, e.g. controller: "admin/do".
+    if _BLOCK_START_RE.search(mask_comments_and_strings(rest[: path.start()])):
+        return ""
+    return (path.group(1) or path.group(2) or "").strip("/")
+
+
 def _handle_resources(
     line: str,
     line_no: int,
@@ -291,9 +304,7 @@ def _handle_resources(
     first_arg = rest.split(",")[0]
     names = re.findall(r":(\w+)|[\"']([^\"']+)[\"']", first_arg)
     res_names = [g[0] or g[1] for g in names]
-    # The resource's own options only, not a `path:` inside an inline block.
-    path_m = _RESOURCE_PATH_RE.search(_BLOCK_START_RE.split(rest, maxsplit=1)[0])
-    segment = (path_m.group(1) or path_m.group(2) or "").strip("/") if path_m else ""
+    segment = _resource_path(rest)
     if segment and len(res_names) == 1:
         res_names = [segment]
     filter_opts = _parse_options(rest)
