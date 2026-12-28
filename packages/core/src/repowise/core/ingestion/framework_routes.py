@@ -245,7 +245,34 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
             offset=m.start(),
             paren_offset=paren_offset,
         )
+        yield from _chained_routes(content, m.group("receiver"), paren_offset)
+    for m in _JS_ROUTER_BIND_RE.finditer(content):
+        yield from _chained_routes(content, m.group("var"), content.find("(", m.end() - 1))
 
+
+def _chained_routes(content: str, receiver: str, paren: int) -> Iterator[RouteMatch]:
+    """The routes chained on the call opened at *paren*: ``router.get('/a', h).post('/b', h)``."""
+    while paren != -1 and (close := match_paren(content, paren)) != -1:
+        link = _EXPRESS_CHAIN_LINK_RE.match(content, close + 1)
+        if link is None:
+            return
+        paren = link.start("paren")
+        if link.group("name") == "use":
+            continue
+        path = _CHAINED_PATH_RE.match(content, link.end())
+        if path is None or link.group("name") not in _EXPRESS_CHAIN_VERBS:
+            return
+        yield RouteMatch(
+            verb=link.group("name").upper(),
+            path=path.group("path"),
+            receiver=receiver,
+            handler=None,
+            offset=link.start("dot"),
+            paren_offset=paren,
+        )
+
+
+_CHAINED_PATH_RE = re.compile(r"""\s*(?P<q>['"])(?P<path>/[^'"]*)(?P=q)""")
 
 # router.route('/users/:id') — exactly one string literal, then the closing
 # paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
