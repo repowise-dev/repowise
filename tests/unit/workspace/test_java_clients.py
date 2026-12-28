@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from repowise.core.workspace.extractors.base import ScanContext
-from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.extractors.http import CONSUMER_DIALECTS, HttpExtractor
 from repowise.core.workspace.extractors.http.fastapi import FastApiDialect
 from repowise.core.workspace.extractors.http.java_clients import (
     JavaClientsDialect,
@@ -887,6 +887,44 @@ class TestRetrofitClients:
     def test_a_jaxrs_resource_beside_the_client_still_serves(self) -> None:
         assert retrofit(RETROFIT_AND_JAXRS) == ["http::GET::/users/{param}"]
         assert served(RETROFIT_AND_JAXRS) == ["http::POST::/api/stock/reserve"]
+
+    def test_an_explicit_jakarta_verb_wins_over_the_retrofit_wildcard(self) -> None:
+        content = """package x;
+
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import retrofit2.http.*;
+
+interface Api {
+    @POST("users")
+    Call<String> create(@Body String body);
+}
+
+@Path("/api/stock")
+class StockResource {
+    @GET
+    public Stock all() { return null; }
+}
+"""
+        assert retrofit(content) == ["http::POST::/users"]
+        assert served(content) == ["http::GET::/api/stock"]
+
+    def test_a_bare_verb_takes_its_url_at_run_time_and_is_refused(self) -> None:
+        content = """package x;
+
+import retrofit2.http.GET;
+import retrofit2.http.Url;
+
+public interface Api {
+    @GET
+    Call<String> fetch(@Url String url);
+}
+"""
+        assert retrofit(content) == []
+        assert served(content) == []
+
+    def test_the_extractor_reads_retrofit_interfaces(self) -> None:
+        assert any(isinstance(d, RetrofitClientsDialect) for d in CONSUMER_DIALECTS)
 
     def test_a_constant_path_is_refused(self) -> None:
         assert retrofit(RETROFIT_CONSTANT_PATH) == []

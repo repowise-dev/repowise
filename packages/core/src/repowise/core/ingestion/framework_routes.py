@@ -2314,6 +2314,11 @@ _RETROFIT_IMPORT_RE = re.compile(
     r"^[^\S\n]*import\s+retrofit2\.http\.(\w+|\*)(?:\s+as\s+(\w+))?\s*;?[^\S\n]*$",
     re.MULTILINE,
 )
+# An explicit import of a verb name wins over the wildcard beside it.
+_OTHER_VERB_IMPORT_RE = re.compile(
+    rf"^[^\S\n]*import\s+(?!retrofit2\.http\.)[\w.]+\.({'|'.join(_RETROFIT_VERBS)})\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
 _RETROFIT_PATH_RE = re.compile(r"""\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']*)["']\s*\)""")
 
 
@@ -2323,7 +2328,8 @@ def _retrofit_annotation_names(content: str) -> dict[str, str]:
     for m in _RETROFIT_IMPORT_RE.finditer(content):
         imported, alias = m.group(1), m.group(2)
         if imported == "*":
-            names.update({verb: verb for verb in _RETROFIT_VERBS})
+            taken = set(_OTHER_VERB_IMPORT_RE.findall(content))
+            names.update({verb: verb for verb in _RETROFIT_VERBS if verb not in taken})
         elif imported in _RETROFIT_VERBS:
             names[alias or imported] = imported
     return names
@@ -2335,8 +2341,8 @@ def retrofit_routes(
     """Calls a Retrofit interface in *content* declares, verb and path in one annotation.
 
     Only verb names imported from ``retrofit2.http`` (or written fully
-    qualified) are read. ``path`` is ``""`` for a bare verb, which calls the
-    base URL itself, and ``None`` when the argument is not one literal.
+    qualified) are read. ``path`` is ``None`` when the argument is not one
+    literal, and for a bare verb, whose URL arrives in an ``@Url`` parameter.
     """
     if "retrofit2.http" not in content:
         return
@@ -2352,7 +2358,7 @@ def retrofit_routes(
         literal = _RETROFIT_PATH_RE.fullmatch(args) if args else None
         yield RouteMatch(
             verb=m.group("qualified") or names[m.group("simple")],
-            path=literal.group("path") if literal else "" if not args else None,
+            path=literal.group("path") if literal else None,
             receiver=None,
             handler=None,
             offset=m.start(),
