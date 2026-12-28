@@ -124,6 +124,10 @@ Responses fit 24,000 characters (32,000 with a nonempty `include` for most tools
 
 A value outside a closed vocabulary (a misspelled `kind`, `include` key or `mode`) is dropped, never applied as a filter matching nothing, and named in `ignored_arguments` with the valid values. [Per-tool shapes](../reference/MCP_RESPONSE_FIELDS.md#ignored-arguments).
 
+### Private files
+
+The tools do not read `.git/`, `.repowise/`, `.env` and `.env.*`, private SSH keys (`id_rsa` and the like) or `secrets.yaml`, `.yml` and `.json`, in any folder. Asked for by path, they answer that the path is private; line searches skip them, also when `complete` is true. Templates (`.env.example`, `.env.sample`, `.env.template`) are read. The web UI's file view follows the same rule.
+
 ### Parameters accepted but not advertised
 
 A parameter or `include` value marked "Accepted, not advertised" below is left out of the schema to save tokens. The server still validates and applies it when a call passes it.

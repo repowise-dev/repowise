@@ -494,8 +494,9 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     return miss
 
 
-#: The ladder, in precedence order. The first two refuse a path and the next
-#: three are the indexed kinds; the rest are fallbacks for targets with no page and no symbol row.
+#: The ladder, in precedence order. The first two refuse a path, the next three
+#: are the indexed kinds, and the rest are fallbacks for targets with no page
+#: and no symbol row.
 _RESOLVERS: tuple[Resolver, ...] = (
     _private,
     _excluded,

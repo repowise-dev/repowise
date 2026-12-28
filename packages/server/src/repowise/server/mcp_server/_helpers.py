@@ -21,14 +21,14 @@ from repowise.core.persistence.crud.repository import get_repository_by_path, ow
 from repowise.core.persistence.models import (
     Repository,
 )
+
+# Re-exported: MCP tools import their helpers from here, but the definition
+# lives in core because the CRUD layer needs the same escaping.
 from repowise.core.persistence.sql import (  # noqa: F401
     LIKE_ESCAPE,
     escape_like,
     is_missing_table,
 )
-
-# Re-exported: MCP tools import their helpers from here, but the definition
-# lives in core because the CRUD layer needs the same escaping.
 from repowise.core.private_paths import is_private_path
 from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._query_shape import _is_path  # noqa: F401
