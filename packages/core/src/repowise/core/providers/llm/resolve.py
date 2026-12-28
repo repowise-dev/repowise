@@ -222,6 +222,37 @@ def trust_base_url(repo_path: Path | str, url: str) -> None:
     update_global_config(change)
 
 
+def server_base_url(repo_path: Path | str | None, provider: str) -> str | None:
+    """The address a server-wide credential set for *provider* in this repo, if any."""
+    if repo_path is None:
+        return None
+    recorded = read_global_config().get("server_base_urls")
+    urls = recorded.get(_repo_key(repo_path)) if isinstance(recorded, Mapping) else None
+    return _clean(urls.get(provider)) if isinstance(urls, Mapping) else None
+
+
+def record_server_base_url(repo_path: Path | str, provider: str, url: str | None) -> None:
+    """Remember *url* as set over the server's API; ``None`` forgets it.
+
+    Weaker than :func:`trust_base_url`: it covers *provider* alone, and only
+    the keys :func:`guard_base_url` lets follow it.
+    """
+    if server_base_url(repo_path, provider) == url:
+        return
+
+    def change(config: dict[str, Any]) -> None:
+        recorded = config.get("server_base_urls")
+        if not isinstance(recorded, dict):
+            recorded = config["server_base_urls"] = {}
+        urls = recorded.setdefault(_repo_key(repo_path), {})
+        if url:
+            urls[provider] = url
+        else:
+            urls.pop(provider, None)
+
+    update_global_config(change)
+
+
 def read_repo_config(repo_path: Path | str | None) -> Mapping[str, Any]:
     """The parsed ``.repowise/config.yaml``, ``{}`` when absent or broken."""
     if repo_path is None:
@@ -568,11 +599,25 @@ def resolve_api_key(
     hit = first_env(env_vars, address_repo(base_url_source, repo_path), repo_path)
     if hit:
         return hit.value, f"env:{hit.var}" if hit.live else REPO_ENV_SOURCE
+    value = _stored_key(provider)
+    return (value, GLOBAL_CONFIG_FILENAME) if value else (None, None)
+
+
+def _stored_key(provider: str) -> str | None:
+    """The key ``provider_config.json`` holds for *provider*."""
     keys = read_global_config().get("keys")
-    value = _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
-    if value:
-        return value, GLOBAL_CONFIG_FILENAME
-    return None, None
+    return _clean(keys.get(provider)) if isinstance(keys, Mapping) else None
+
+
+def sdk_finds_credentials(provider: str, key: str | None) -> bool:
+    """Whether *provider*'s SDK would add a credential of its own from the environment."""
+    spec = PROVIDER_SPECS.get(provider)
+    if spec is None:
+        return False
+    names = set(spec.extra_credential_envs)
+    if spec.finds_vendor_keys and key is None:
+        names.update(var for other in PROVIDER_SPECS.values() for var in other.api_key_envs)
+    return any(_clean(os.environ.get(name)) for name in names)
 
 
 def provider_ready(provider: str, repo_path: Path | str | None = None) -> bool:
@@ -650,7 +695,10 @@ def guard_base_url(
     """Refuse *url* when a checkout chose it and *key* may not go there.
 
     The one check for LLM providers and embedders. Raises
-    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url`.
+    :class:`UntrustedBaseUrlError`; see :func:`check_repo_base_url`. An address
+    set over the server's API takes a key stored on the server, or none: a key
+    from the environment or a ``.env`` needs it confirmed on this machine,
+    whichever of the two was there first.
     """
     chosen_in = checkout_file(source, repo_path)
     if chosen_in is None:
@@ -658,6 +706,17 @@ def guard_base_url(
     # A workspace command loads the primary repo's .env for every member, so
     # the repo that chose the URL is not always the one being resolved.
     repo = chosen_in.parent.parent
+    if server_base_url(repo, provider) == url and not base_url_confirmed(provider, url, repo):
+        if key in (None, _stored_key(provider)) and not sdk_finds_credentials(provider, key):
+            return
+        shown = _printed_url(url)
+        word, note = _pasteable(shown)
+        raise UntrustedBaseUrlError(
+            f"The {provider} address {shown if shown.isprintable() else repr(shown)} was set "
+            "over the server's API, so only a key saved in Settings goes there, and your API "
+            f"key was not sent. To use it with this key, run `repowise config set "
+            f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}."
+        )
     spec = PROVIDER_SPECS.get(provider)
     beside_url = chosen_in.name == ".env"
     origin = key_origin(key, spec.api_key_envs if spec else (), repo, beside_url=beside_url)
@@ -738,10 +797,7 @@ def check_repo_base_url(
     where, here = "This repo's .repowise/config.yaml", "in this repo"
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
-    # The address comes from a checkout, so it joins a command to paste only when
-    # no shell gives any of it a meaning; quoting differs from shell to shell.
-    pasteable = _SHELL_SAFE.fullmatch(shown) is not None
-    word, note = (shown, "") if pasteable else ("<url>", ", with that address as <url>")
+    word, note = _pasteable(shown)
     fixes = [
         f"To confirm it, run `repowise config set {provider}.base_url {word}` "
         f"yourself in a terminal {here}{note}"
@@ -761,6 +817,17 @@ def check_repo_base_url(
 #: An address made only of characters that cmd.exe, PowerShell and POSIX shells
 #: all take literally. ``~`` is special only where a word starts.
 _SHELL_SAFE = re.compile(r"https?://[A-Za-z0-9._~:/-]+")
+
+
+def _pasteable(shown: str) -> tuple[str, str]:
+    """``(word, note)`` that put *shown* into a command to paste.
+
+    The address comes from a checkout, so it joins the command only when no
+    shell gives any of it a meaning; quoting differs from shell to shell.
+    """
+    if _SHELL_SAFE.fullmatch(shown):
+        return shown, ""
+    return "<url>", ", with that address as <url>"
 
 
 def _with_scheme(url: str) -> str:
@@ -983,10 +1050,13 @@ __all__ = [
     "read_repo_config",
     "read_repo_env",
     "record_index_selection",
+    "record_server_base_url",
     "repo_getenv",
     "resolve_api_key",
     "resolve_llm",
     "save_repo_llm_selection",
+    "sdk_finds_credentials",
+    "server_base_url",
     "trust_base_url",
     "update_global_config",
     "validate_base_url",

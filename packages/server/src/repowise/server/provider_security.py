@@ -1,4 +1,4 @@
-"""SSRF, key-isolation, and repo-scope guards for /api/providers endpoints."""
+"""Who may set a provider's address, and which hosts it may name."""
 
 from __future__ import annotations
 
@@ -6,12 +6,22 @@ import asyncio
 import ipaddress
 import os
 import socket
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 
-from repowise.core.providers.llm.resolve import base_url_confirmed, checkout_file, resolve_api_key
+from repowise.core.providers.llm.resolve import (
+    UNSET,
+    base_url_confirmed,
+    checkout_file,
+    resolve_api_key,
+    sdk_finds_credentials,
+    server_base_url,
+    validate_base_url,
+)
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
+from repowise.server.auth import Action, authorize_repo, checks_repo_access, get_authorizer
 from repowise.server.deps import request_principal
 from repowise.server.provider_config import resolve_for_repo
 
@@ -123,31 +133,84 @@ def _same_url(a: str | None, b: str | None) -> bool:
     return (a or "").rstrip("/") == (b or "").rstrip("/")
 
 
-def enforce_key_isolation(
+def _is_server_wide(request: Request) -> bool:
+    """Whether the caller's credential may change what every repository shares."""
+    principal = request_principal(request)
+    if principal is None or principal.repo_scope is not None:
+        return False
+    authorizer = get_authorizer()
+    return not checks_repo_access(principal, authorizer) or authorize_repo(
+        principal, (), Action.WRITE, authorizer
+    )
+
+
+def _in_use(provider_id: str, url: str, repo_id: str | None, repo_path: str | None) -> bool:
+    """Whether *url* is what requests to *provider_id* already go to."""
+    selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
+    return _same_url(url, selection.base_url) and (
+        checkout_file(selection.base_url_source, repo_path) is None
+        or base_url_confirmed(provider_id, url, repo_path)
+        or server_base_url(repo_path, provider_id) == url
+    )
+
+
+def _refuse_address(provider_id: str, repo_id: str | None, reason: str) -> NoReturn:
+    spec = PROVIDER_SPECS[provider_id]
+    if spec.base_url_envs:
+        how = (
+            f"set {spec.base_url_envs[0]} where the server starts"
+            if repo_id is None
+            else f"run `repowise config set {provider_id}.base_url <url>` in the repository"
+        )
+        reason = f"{reason} On the machine the server runs on, {how}."
+    raise HTTPException(403, reason)
+
+
+async def checked_base_url(
     request: Request,
     provider_id: str,
-    new_url: str,
+    url: str | None,
     repo_id: str | None,
     repo_path: str | None,
-) -> None:
-    """Refuse redirecting a configured provider key to a new host over authenticated API."""
+) -> Any:
+    """The address to save for *provider_id*, by the one rule for every route that sets one.
+
+    A caller on this machine may set any address its own network reaches. A
+    server-wide credential may while the provider has no key, and a
+    repository-scoped one may not. Clearing the address is open to all.
+    ``None`` clears it, and ``UNSET`` means it is in use already, so there is
+    nothing to save. Raises ``ValueError`` for an address nobody here may use
+    and a 403 for a caller who may not set it. Which key then goes there is
+    decided when a request is built (``guard_base_url``).
+    """
+    validated = validate_base_url(url)
+    if validated is None:
+        return None
+    await enforce_base_url_ssrf(request, validated)
     if is_local_caller(request) or provider_id not in PROVIDER_SPECS:
-        return
-    selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
-    already_trusted = _same_url(new_url, selection.base_url) and (
-        checkout_file(selection.base_url_source, repo_path) is None
-        or base_url_confirmed(provider_id, new_url, repo_path)
-    )
-    if already_trusted:
-        return
-    existing_key, _ = resolve_api_key(provider_id, repo_path)
-    needs_key = bool(PROVIDER_SPECS[provider_id].api_key_envs)
-    if existing_key or (repo_id is None and needs_key):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "Changing base_url while an API key is configured is not allowed over "
-                "authenticated API. Remove the stored key first or configure base_url "
-                "directly on the host."
-            ),
+        return validated
+    if _in_use(provider_id, validated, repo_id, repo_path):
+        return UNSET
+    spec = PROVIDER_SPECS[provider_id]
+    if not _is_server_wide(request):
+        _refuse_address(
+            provider_id,
+            repo_id,
+            f"This token covers single repositories, so it can't change the {spec.label} "
+            "address (base_url). A token for the whole server can.",
         )
+    key, _ = resolve_api_key(provider_id, repo_path)
+    if key or sdk_finds_credentials(provider_id, key):
+        _refuse_address(
+            provider_id,
+            repo_id,
+            f"{spec.label} already has an API key, so its address (base_url) can't be changed "
+            "from here. Remove the key, set the address, then add the key again.",
+        )
+    if repo_id is None and spec.api_key_envs:
+        _refuse_address(
+            provider_id,
+            repo_id,
+            f"The {spec.label} address (base_url) every repository shares can't be changed from here.",
+        )
+    return validated

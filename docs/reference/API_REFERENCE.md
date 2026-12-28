@@ -140,7 +140,10 @@ Scoped tokens are an optional second credential. List them in
   session listings return only what is in scope. The `GET /api/workspace`
   routes answer a token that covers every member of the workspace.
 - **Shared settings**, such as a provider's API key, need a token without
-  `repos`.
+  `repos`. So does a provider's address (`base_url`), for one repository too:
+  `PATCH /api/providers/active` and `PATCH /api/repos/{id}/settings` answer
+  `403` with the command to run on the server's machine. See
+  [CONFIG.md](CONFIG.md#provider-auto-detection).
 - **A token with `tools`** is refused on every REST route except chat, which
   runs only the tools in its scope.
 - **MCP over streamable HTTP and SSE** uses the same check. A missing bearer

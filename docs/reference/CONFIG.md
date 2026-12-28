@@ -1355,6 +1355,17 @@ model and base URL the same way; first match wins:
   file links to another one, so a gateway and its key both saved there work.
   A base URL from your shell or the web UI's
   global default is yours already and needs none.
+- On a server with an API key or tokens, one rule decides who sets a provider's
+  address, in the web UI and through the API alike. Clearing one is open to
+  every caller that may change the repository.
+  - A credential for the whole server may set it while the provider has no key.
+    Keys saved in Settings then go there. A key from the environment or a
+    `.env` goes there once you run `repowise config set <provider>.base_url <url>`
+    on the server's machine.
+  - A token with `repos` may not set one.
+  - Addresses confirmed earlier stay in use. They are listed per repository
+    under `trusted_base_urls` in `~/.repowise/provider_config.json`; remove one
+    there to be asked again.
 - An exported variable wins over the repo's `.repowise/.env`. In a workspace
   command the primary repo's file comes last: a member with no address of its
   own uses the primary's gateway, with the key saved beside it, and once you

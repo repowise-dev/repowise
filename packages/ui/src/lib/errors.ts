@@ -26,8 +26,8 @@ export function toFriendlyMessage(
     return "Could not reach the server. Check that it is running and try again.";
   }
   if (ABORT_RE.test(raw)) return "The request was cancelled.";
-  // Drop a leaked error-class prefix; the message itself is usually usable.
-  const cleaned = raw.replace(/^(?:[A-Z][a-zA-Z]*Error|Error):\s*/, "").trim();
+  // Drop a leaked error-class or status prefix; the message itself is usually usable.
+  const cleaned = raw.replace(/^(?:[A-Z][a-zA-Z]*Error|Error|API error \d+):\s*/, "").trim();
   return cleaned || fallback;
 }
 

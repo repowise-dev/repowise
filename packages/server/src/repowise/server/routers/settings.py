@@ -16,8 +16,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.settings import AREAS, Setting, all_settings, get
+from repowise.core.settings.areas.providers import base_url_providers
 from repowise.core.settings.views import APPLIES, requirement, resolve_many, view
 from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.provider_security import checked_base_url, is_local_caller
 from repowise.server.routers._local_git import local_repo_path
 from repowise.server.routers.plugins import forget_report
 from repowise.server.schemas.settings import (
@@ -28,6 +30,7 @@ from repowise.server.schemas.settings import (
 
 router = APIRouter(tags=["settings"], dependencies=[Depends(verify_api_key)])
 
+_BASE_URL = ".base_url"
 _FIX_FILE = "Fix the file, then try again."
 
 
@@ -78,6 +81,33 @@ async def list_settings(
     }
 
 
+async def _change_address(
+    request: Request, repo_id: str, repo_path: Path, setting: Setting, body: SettingUpdate
+) -> Any:
+    """Write ``<provider>.base_url`` for a caller the shared rule lets set it.
+
+    A caller on this machine still confirms the address elsewhere, as for one
+    in a committed file: an agent told to change a setting must not confirm it.
+    """
+    from repowise.core.providers.llm.resolve import UNSET, record_server_base_url
+    from repowise.core.settings.writers import reset_value, set_value
+
+    provider = setting.key.removesuffix(_BASE_URL)
+    url: Any = None
+    if not body.reset and isinstance(body.value, str):
+        try:
+            url = await checked_base_url(request, provider, body.value, repo_id, str(repo_path))
+        except HTTPException as exc:
+            _refuse(exc.status_code, "address_locked", str(exc.detail))
+    if body.reset:
+        change = reset_value(repo_path, setting.key)
+    else:
+        change = set_value(repo_path, setting.key, body.value)
+    if url is not UNSET and not (url and is_local_caller(request)):
+        record_server_base_url(repo_path, provider, url)
+    return change
+
+
 @router.patch("/api/repos/{repo_id}/settings", response_model=SettingChangeResponse)
 async def change_setting(
     repo_id: str,
@@ -119,7 +149,9 @@ async def change_setting(
                 remedy="Run that command, then set the provider again.",
             )
     try:
-        if body.reset:
+        if setting.key.removesuffix(_BASE_URL) in base_url_providers():
+            change = await _change_address(request, repo_id, repo_path, setting, body)
+        elif body.reset:
             change = reset_value(repo_path, setting.key)
         else:
             change = set_value(repo_path, setting.key, body.value)

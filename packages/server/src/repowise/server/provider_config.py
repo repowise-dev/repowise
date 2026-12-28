@@ -43,6 +43,7 @@ from repowise.core.providers.llm.resolve import (
     global_config_path,
     read_global_config,
     read_repo_config,
+    record_server_base_url,
     resolve_api_key,
     resolve_llm,
     save_repo_llm_selection,
@@ -455,14 +456,16 @@ def set_active_provider(
     *,
     repo_path: str | Path | None = None,
     base_url: Any = UNSET,
+    confirmed: bool = True,
 ) -> None:
     """Persist the active provider/model (and optionally base URL).
 
     With ``repo_id`` the choice goes to that repo's ``.repowise/config.yaml``
     (``repo_path`` is required), the file the CLI reads too. Without it the
     global default in ``provider_config.json`` is set. ``model`` is any
-    string, not only a catalog model. ``base_url`` left out keeps the current
-    one; ``None`` or ``""`` clears it.
+    string, not only a catalog model. ``base_url`` left out keeps the
+    provider's current one; ``None`` or ``""`` clears it. ``confirmed=False``
+    is a choice made over the network, which no key kept on this machine follows.
     """
     if provider_id not in _CATALOG_BY_ID:
         raise UnknownProviderError(f"Unknown provider: {provider_id}")
@@ -473,7 +476,7 @@ def set_active_provider(
         base_url if base_url is UNSET else validate_base_url(base_url),
     )
     if repo_id:
-        _save_repo_choice(choice, repo_id, repo_path)
+        _save_repo_choice(choice, repo_id, repo_path, confirmed)
     else:
         update_global_config(choice.apply_global)
 
@@ -501,6 +504,9 @@ class _Choice:
     base_url: Any
 
     def apply_global(self, config: dict[str, Any]) -> None:
+        if config.get("active_provider") != self.provider:
+            # An address belongs to the provider it was set for.
+            config.pop("active_base_url", None)
         config["active_provider"] = self.provider
         _set_or_pop(config, "active_model", self.model)
         if self.base_url is not UNSET:
@@ -514,14 +520,20 @@ def _set_or_pop(config: dict[str, Any], key: str, value: Any) -> None:
         config.pop(key, None)
 
 
-def _save_repo_choice(choice: _Choice, repo_id: str, repo_path: str | Path | None) -> None:
+def _save_repo_choice(
+    choice: _Choice, repo_id: str, repo_path: str | Path | None, confirmed: bool
+) -> None:
     if repo_path is None:
         raise ValueError(f"Repository {repo_id} has no local checkout to save the provider in.")
     _migrate_repo_selection(repo_id, repo_path)
     save_repo_llm_selection(repo_path, choice.provider, choice.model, choice.base_url)
-    if choice.base_url not in (UNSET, None):
+    if choice.base_url is UNSET:
+        return
+    if choice.base_url and confirmed:
         # Chosen here by the user, so stored keys may be sent to it.
         trust_base_url(repo_path, choice.base_url)
+    else:
+        record_server_base_url(repo_path, choice.provider, choice.base_url)
 
 
 def set_api_key(
