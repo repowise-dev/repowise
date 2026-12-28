@@ -800,6 +800,28 @@ def test_ls_long_compacts_columns(load_fixture) -> None:
 # -- logs ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("line", "levels"),
+    [
+        ('time=2026-12-28T00:00:01Z level={} msg="{}" took=3ms', ("info", "warn", "error")),
+        ('{{"level":"{}","time":"2026-12-28T00:00:01Z","msg":"{}"}}', ("info", "warn", "error")),
+        ('{{"level":{},"time":1766880001,"msg":"{}"}}', ("30", "40", "50")),  # pino
+        ('time=2026-12-28T00:00:01Z log_level={} msg="{}"', ("info", "warn", "error")),
+        ('msg="{1}" note="set level=debug" level={0}', ("info", "warn", "error")),
+    ],
+)
+def test_logs_keep_the_level_of_structured_lines(line: str, levels: tuple[str, ...]) -> None:
+    info, warn, error = levels
+    raw = [line.format(info, f"served {i}") for i in range(60)]
+    raw[30:30] = [line.format(error, "disk full"), line.format(warn, "retrying")]
+    raw[50:50] = [line.format(error, "disk still full")]
+    distilled = filter_registry.get("logs").distill("\n".join(raw), command="docker logs api")
+    assert "disk full" in distilled
+    assert "disk still full" in distilled
+    assert "retrying" in distilled
+    assert "(x60 similar)" in distilled
+
+
 def test_logs_collapse_templates_keep_errors(load_fixture) -> None:
     raw, distilled = _distill(load_fixture, "generic_logs.txt", "logs", "tail -200 server.log")
     # Every severe line survives verbatim.
