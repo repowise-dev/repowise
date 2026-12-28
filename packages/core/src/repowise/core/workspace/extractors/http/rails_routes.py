@@ -46,6 +46,7 @@ _SCOPE_RE = re.compile(
     r"\bscope\s+(?:path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
 )
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
+_RESOURCE_NAME_RE = re.compile(r"\s*(?::(\w+)|[\"']([^\"']+)[\"'])\s*(?:do\b.*|\{.*)?")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
 _MATCH_RE = re.compile(
@@ -265,6 +266,17 @@ def _apply_resource_concerns(
     return out
 
 
+def _resource_names(rest: str) -> list[str]:
+    """The names a ``resources :photos, :books, only: ...`` call leads with."""
+    names: list[str] = []
+    for arg in rest.split(","):
+        m = _RESOURCE_NAME_RE.fullmatch(arg)
+        if m is None:
+            break
+        names.append(m.group(1) or m.group(2))
+    return names
+
+
 def _handle_resources(
     line: str,
     line_no: int,
@@ -279,9 +291,7 @@ def _handle_resources(
 
     kind = m.group(1)
     rest = m.group(2)
-    first_arg = rest.split(",")[0]
-    names = re.findall(r":(\w+)|[\"']([^\"']+)[\"']", first_arg)
-    res_names = [g[0] or g[1] for g in names]
+    res_names = _resource_names(rest)
     filter_opts = _parse_options(rest)
     is_singular = kind == "resource"
     actions = _SINGULAR_ACTIONS if is_singular else _PLURAL_ACTIONS
@@ -292,7 +302,8 @@ def _handle_resources(
     if res_concerns:
         out.extend(_apply_resource_concerns(res_concerns, res_names, stack, is_singular, reading))
     if push_block:
-        for name in res_names:
+        # One scope per block: routes nested in several resources are read under the first.
+        for name in res_names[:1]:
             stack.append(_Scope(kind="resource", resource=name, singular=is_singular))
     return out
 

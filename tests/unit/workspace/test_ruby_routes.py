@@ -298,6 +298,25 @@ end
         assert "http::DELETE::/profile" not in ids
         assert "http::GET::/profile/status" in ids
 
+    def test_several_resources_on_one_line_are_all_read(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :photos, :books, only: :index
+  resource :profile, 'account', only: [:show]
+  resources :notes, only: :index
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/photos",
+            "http::GET::/books",
+            "http::GET::/profile",
+            "http::GET::/account",
+            "http::GET::/notes",
+        }
+
 
 class TestSinatraRoutes:
     def test_basic_and_modular_sinatra(self, tmp_path: Path) -> None:
