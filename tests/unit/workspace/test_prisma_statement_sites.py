@@ -14,7 +14,6 @@ import pytest
 
 from repowise.core.evidence.statement_join import match_statement, statement_shape
 from repowise.core.workspace import prisma_queries
-from repowise.core.workspace.prisma_queries import read_prisma_sites
 from repowise.core.workspace.statement_sites import attach_functions, read_sites
 
 SCHEMA = """
@@ -412,7 +411,7 @@ def test_relation_mode_prisma_creates_read_no_related_rows(
         'url      = env("DATABASE_URL")\n  relationMode = "prisma"',
     )
     code = f"export async function write(prisma) {{\n  await prisma.post.{call};\n}}\n"
-    sites = read_prisma_sites({"schema.prisma": schema, "src/q.ts": code})
+    sites = read_sites({"schema.prisma": schema, "src/q.ts": code})
     assert {(s.verb, s.name) for s in sites} == expected
 
 
