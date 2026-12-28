@@ -49,3 +49,26 @@ def test_a_body_beside_a_mock_comes_and_goes(repo: PatchedRepo) -> None:
     ):
         _, wrong, _ = repo.update({**_FILES, **added})
         assert not wrong, "\n".join(wrong)
+
+
+def test_a_file_becomes_a_mock_with_the_one_it_is_named_after(repo: PatchedRepo) -> None:
+    body = {"net_mock.cpp": '#include "wire.h"\nvoid send() {}\n'}
+    files = {
+        **_FILES, **body, "wire.h": "#pragma once\nvoid send();\n",
+        "wire.cpp": '#include "wire.h"\nvoid sends() { send(); }\n',
+    }  # fmt: skip
+    for added in ({}, {"net.cpp": "int nothing;\n"}, {}):
+        _, wrong, _ = repo.update({**files, **added})
+        assert not wrong, "\n".join(wrong)
+
+
+def test_an_include_that_moves_ahead_changes_which_macro_is_left(repo: PatchedRepo) -> None:
+    files = {
+        **_FILES,
+        "a.h": "#pragma once\n#define work() other()\n",
+        "b.h": "#pragma once\n#undef work\nvoid work();\n",
+    }
+    for order in ("ab", "ba", "ab"):
+        text = "".join(f'#include "{name}.h"\n' for name in order) + "void works() { work(); }\n"
+        _, wrong, _ = repo.update({**files, "work.cpp": text})
+        assert not wrong, "\n".join(wrong)

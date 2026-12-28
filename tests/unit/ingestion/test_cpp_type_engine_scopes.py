@@ -130,6 +130,28 @@ void f() { /*i*/put(1); /*l*/put(1L); /*ll*/put(1LL); /*ull*/put(1ull); /*name*/
     assert found == {"i": "1", "l": "2", "ll": "3", "ull": "4", "name": "5", "line": "1"}
 
 
+def test_a_number_with_a_fraction_has_the_type_its_suffix_says(asked: Asked) -> None:
+    found = asked("""void put(int a);
+void put(float a);
+void put(double a);
+void put(long double a);
+#define SIZE 0x1.8p3L
+void f() { /*d*/put(1.0); /*f*/put(1.0f); /*ld*/put(1.0L); /*hex*/put(0x1p2); /*hexf*/put(0x1p2f);
+  /*whole*/put(0x1E2F); /*named*/put(SIZE); }
+""")
+    assert found == {"d": "3", "f": "2", "ld": "4", "hex": "3", "hexf": "2", "whole": "1", "named": "4"}
+
+
+def test_a_header_takes_back_the_macro_of_one_included_ahead(asked: Asked) -> None:
+    files = {
+        "a.h": "#pragma once\n#define work() other()\n",
+        "b.h": "#pragma once\n#undef work\nvoid work();\n",
+        "main.cpp": '#include "a.h"\n#include "b.h"\nvoid f() { /*after*/work(); }\n',
+        "back.cpp": '#include "b.h"\n#include "a.h"\nvoid g() { /*ahead*/work(); }\n',
+    }
+    assert asked(files) == {"after": "b.h:3", "ahead": "a.h:2"}
+
+
 def test_the_class_stands_for_a_constructor_nobody_writes(asked: Asked) -> None:
     found = asked("""struct Point { int x; int y; };
 void f(Point p) {
@@ -258,6 +280,9 @@ void f(One one, int n) {{
         "target_link_libraries(app PRIVATE all)",
         "add_library(base src/base.cpp)\ntarget_precompile_headers(base PRIVATE src/all.h)\n"
         "target_precompile_headers(app REUSE_FROM base)",
+        "add_library(lib src/lib.cpp)\ntarget_link_libraries(lib PRIVATE all)\n"
+        "target_precompile_headers(app REUSE_FROM lib)\nadd_library(all INTERFACE)\n"
+        "target_precompile_headers(all INTERFACE src/all.h)",
     ],
 )
 def test_a_precompiled_header_is_included(asked: Asked, stated: str) -> None:

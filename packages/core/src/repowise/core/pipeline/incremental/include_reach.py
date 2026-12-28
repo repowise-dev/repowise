@@ -389,6 +389,16 @@ def _included_anew(rows: Rows, before: _Scan, after: _Scan) -> set[str]:
     return asked & found
 
 
+def _stand_ins_moved(seed_nodes: Mapping[str, Any], c_files: Collection[str]) -> list[str]:
+    """The files that a file added or removed made a mock by their name, or no longer one."""
+    from repowise.core.ingestion.call_receiver_typing.cpp_types import stand_ins
+
+    known = {p for p, node in seed_nodes.items() if _was_a_file(p) and node.get("language") in _C_LANGUAGES}
+    if known == c_files:
+        return []
+    return sorted((stand_ins(known) ^ stand_ins(c_files)) & known & set(c_files))
+
+
 def include_reach_verdict(
     graph: Any,
     seed: Mapping[str, Any],
@@ -413,6 +423,8 @@ def include_reach_verdict(
     if not c_files:
         return ReachVerdict()
     seed_nodes = dict(seed.get("nodes", ()))
+    if renamed := _stand_ins_moved(seed_nodes, c_files):
+        return ReachVerdict(f"{renamed[0]}: it became a mock of another file, or is none now")
     before = _scan(seed.get("edges", ()), lambda node: seed_nodes.get(node, {}))
     after = _scan(graph.edges(data=True), lambda node: graph.nodes[node])
     known = seed_nodes.keys()

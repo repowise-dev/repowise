@@ -127,6 +127,7 @@ class Names:
         self, index: Index, reach: Callable[[str], frozenset[str]],
         linked: Callable[[str], str | None], flag: Callable[[str], bool | None],
         apart: Callable[[str, str], bool], together: Callable[[str, str], bool],
+        included: Callable[[str], Sequence[str]],
     ) -> None:  # fmt: skip
         self.index = index
         self._reached = reach
@@ -135,6 +136,8 @@ class Names:
         #: Whether the second file is a test, a mock or the like that the first is not built with.
         self._apart = apart
         self._joined = together
+        #: The files that the includes of a file name, in the order they are written in.
+        self._included = included
         #: The body that a declaration in a header is paired with, by its symbol.
         self.linked = linked
         #: What evaluates an expression outside any body (``decltype``, ``auto x = ..``).
@@ -221,7 +224,18 @@ class Names:
             within = path != f and self.sees(f, path)
             left[f] = tuple(m for m in held if m.decl.kind == "macro") if within else self._standing(held)
         gone = [f for f in files if not left[f]]
-        return tuple(m for f in files for m in left[f] if not any(self.sees(g, f) for g in gone))
+        return tuple(m for f in files for m in left[f] if not self._taken_back(path, f, gone))
+
+    def _taken_back(self, path: str, defining: str, gone: Sequence[str]) -> bool:
+        """Whether one of the files *gone*, which take a macro back, comes after the file
+        *defining* it for *path*: as *path* includes them, or by what they include."""
+        order = self._included(path) if gone else ()
+        return any(
+            order.index(g) > order.index(defining)
+            if g in order and defining in order
+            else self.sees(g, defining)
+            for g in gone
+        )
 
     @staticmethod
     def _standing(said: Sequence[MemberInfo]) -> tuple[MemberInfo, ...]:
