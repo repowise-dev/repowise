@@ -15,7 +15,7 @@ compilers, published benchmarks and real bug fixes.
 | [Work an agent does per question](#2-what-changes-in-a-real-agent-loop) | **31.6% less output.** Next best tool: 24.4% | 44 questions on Django |
 | [Time to an answer](#per-model-agent-loop) | **24 seconds instead of 45**, opening up to 99% fewer files | 72 paired runs, Claude Sonnet 4.6 |
 | [Spotting files that later need bug fixes](#5-code-health-predicts-defects) | **2.3x as many as CodeScene** in the same review time | 2,770 files, 21 projects |
-| [Knowing which function calls which](#accuracy-by-language) | **99% of links correct** | 10 languages, checked against compilers and analyzers |
+| [Knowing which function calls which](#accuracy-by-language) | **99% of links correct** | 11 languages, checked against compilers and analyzers |
 
 [Limits](#limits) · [How we measured](BENCHMARKS_METHODS.md) ·
 [Raw data](https://github.com/repowise-dev/repowise-bench) ·
@@ -151,19 +151,21 @@ against each language's own compiler or analyzer.
 
 | Language | Correct | Found | Checked against |
 |---|---:|---:|---|
-| Go | 99.9% | 97.5% | Go compiler |
 | PHP | 100% | 99.9% | PHPStan |
 | C# | 99.9% | 98.9% | Roslyn |
-| TypeScript, JavaScript | 99.7% | 94.8% | `tsc` |
+| Go | 99.9% | 97.7% | Go compiler |
+| Java | 99.8% | 99.5% | javac |
 | Python | 99.8% | 98.3% | jedi |
+| TypeScript, JavaScript | 99.7% | 94.8% | `tsc` |
+| Swift | 99.6% | 94.8% | Swift compiler |
 | Kotlin | 99.3% | 96.3% | Kotlin compiler |
-| C | 98.9% | 96.3% | clang |
+| C | 98.9% | 96.6% | clang |
 | Rust | 98.8% | 97.6% | rust-analyzer |
-| Java | 97.9% | 92.4% | javac |
-| C++ | 95.6% | 79.0% | clang |
+| C++ | 97.5% | 91.8% | clang |
 
-These are from the main branch on 23 December 2026, which ships as 0.66. The median is 99%. Release
-0.65 is at 96%, and its 14 repositories kept out of all tuning score the same 96%.
+These are from the main branch on 28 December 2026, which ships as 0.66. We developed on most of these
+repositories, so expect a little less on yours. Release 0.65 is at 96%, and its 14 repositories kept
+out of all tuning score the same 96%.
 
 <a id="call-graph-against-four-other-tools"></a>
 <a id="8-the-same-question-against-an-answer-key-we-do-not-control"></a>
