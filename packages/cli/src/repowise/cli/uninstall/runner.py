@@ -295,6 +295,22 @@ def _remove_tree(item: Item) -> Result:
     return Result(group=item.group, path=item.path, action=FileAction.REMOVED, label=item.label)
 
 
+def _remove_index(repo_path: Path, item: Item) -> Result:
+    """:func:`_remove_tree`, once no detached job of this repo works on the index."""
+    from repowise.core.background_jobs import stop_background_jobs
+
+    if not item.blocked and item.path.exists() and not stop_background_jobs(repo_path):
+        return Result(
+            group=item.group,
+            path=item.path,
+            action=FileAction.KEPT,
+            label=item.label,
+            reason="a background job of an earlier update still works on it; "
+            "run this again in a few minutes",
+        )
+    return _remove_tree(item)
+
+
 def execute(plan: Plan, groups: frozenset[Group]) -> Outcome:
     """Carry out *plan*, restricted to *groups*."""
     outcome = Outcome()
@@ -313,7 +329,9 @@ def execute(plan: Plan, groups: frozenset[Group]) -> Outcome:
         if group not in groups:
             continue
         for item in plan.for_groups(frozenset({group})):
-            outcome.results.append(_remove_tree(item))
+            outcome.results.append(
+                _remove_index(plan.repo_path, item) if group is Group.INDEX else _remove_tree(item)
+            )
 
     if Group.GLOBAL in groups and any(
         r.group is Group.GLOBAL and r.action is FileAction.REMOVED for r in outcome.results

@@ -2563,6 +2563,7 @@ repowise uninstall --all --dry-run --format json
 
 - **No `--yes`:** a partial uninstall has no safe default. With no terminal and no scope it prints the inventory, removes nothing and exits non-zero.
 - **Never pre-selected:** the index (costly to rebuild) and `~/.repowise/` (shared by every repo). **Never touched:** the package (pip, uv, pipx) and the Claude Code plugin (`/plugin uninstall`). It prints each command.
+- **Background jobs:** before it removes the index it stops this repo's own background scan and change summaries. If one does not stop in 20 seconds, the index stays and the row says so.
 - One agent only: [`repowise agents remove --target=<id>`](../agent/INTEGRATIONS.md).
 
 **Exit codes** (each refusal prints its reason on the row):

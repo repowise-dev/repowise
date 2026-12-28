@@ -139,11 +139,11 @@ async def drain(
 
 async def _drain_store(repo_path: Path, repo_id: str) -> None:
     from repowise.core.persistence import create_engine, create_session_factory
-    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.database import existing_db_url
 
     from .commit_health import budget_seconds
 
-    engine = create_engine(resolve_db_url(repo_path))
+    engine = create_engine(existing_db_url(repo_path))
     try:
         factory = create_session_factory(engine)
         stored = await drain(factory, repo_id, repo_path, total=budget_seconds())
@@ -157,11 +157,11 @@ async def _drain_store(repo_path: Path, repo_id: str) -> None:
 
 async def _has_pending_commits(repo_path: Path, repo_id: str) -> bool:
     from repowise.core.persistence import create_engine, create_session_factory
-    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.database import existing_db_url
 
     from .commit_health import pending_window
 
-    engine = create_engine(resolve_db_url(repo_path))
+    engine = create_engine(existing_db_url(repo_path))
     try:
         pending, _ = await asyncio.wait_for(
             pending_window(create_session_factory(engine), repo_id, str(repo_path)),
@@ -227,16 +227,21 @@ def _arm_deadline(repo_path: Path, seconds: float) -> threading.Timer:
 
 
 def main(argv: list[str]) -> int:
+    from repowise.core.background_jobs import ending_with_index, index_present
+
+    repo_path, repo_id = Path(argv[0]), argv[1]
+    if not index_present(repo_path):
+        return 0
+    with ending_with_index(repo_path):
+        return _run(repo_path, repo_id, replacement=argv[2:] == ["--replacement"])
+
+
+def _run(repo_path: Path, repo_id: str, *, replacement: bool) -> int:
     from repowise.core.update_lock import release_commit_health_lock
 
     from .commit_health import budget_seconds
 
-    repo_path, repo_id = Path(argv[0]), argv[1]
-    on_timeout = (
-        None
-        if argv[2:] == ["--replacement"]
-        else (lambda: _retry_waiting_drain(repo_path, repo_id))
-    )
+    on_timeout = None if replacement else (lambda: _retry_waiting_drain(repo_path, repo_id))
     if not wait_for_turn(repo_path, WAIT_SECONDS, on_timeout=on_timeout):
         return 0
     deadline = _arm_deadline(repo_path, budget_seconds() + OVERRUN_SECONDS)
