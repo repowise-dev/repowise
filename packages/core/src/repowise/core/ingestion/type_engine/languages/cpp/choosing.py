@@ -646,7 +646,8 @@ class Chooser:
         rank = self._as_class(a, wanted, p) if wanted[0] == "c" else self.converts(a, wanted)
         if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
             return (MADE, 0, 0), True
-        return rank, False
+        # A value is converted by one class alone.
+        return None if rank is not None and rank[0] == MADE else rank, False
 
     def _may_deduce(self, wanted: Type, a: Type, owner: str) -> Rank | None:
         """Whether the template *owner* may take an *a* as its *wanted*: what its parameters are

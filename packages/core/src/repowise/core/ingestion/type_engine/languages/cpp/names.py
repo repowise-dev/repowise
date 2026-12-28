@@ -686,17 +686,22 @@ class Names:
         # Known by its name alone.
         return ("x", name, ()) if name in _BUILT_IN else ("x", inner, self._arguments(args, at))
 
-    def _unseen(self, name: str, args: Any, at: Place) -> Type:
+    def is_declared(self, name: str) -> bool:
+        """Whether the repo declares *name* anywhere, in reach or not."""
+
         def compute() -> bool:
             held = (m for i in self.index.declaring(name) for m in self.index.own(i, name))
             # What a ``using a::b;`` brings in is declared where it comes from.
             return any(m.decl.kind not in ("forward", "using") for m in held)
 
+        return self.index.answer(("is declared", name), compute, True)
+
+    def _unseen(self, name: str, args: Any, at: Place) -> Type:
         if name in _PLAIN:
             # A macro in front of it made it look like a class.
             return primitive(name)
         # A lone letter is a type parameter the parser lost.
-        if len(name) == 1 or self.index.answer(("is declared", name), compute, True):
+        if len(name) == 1 or self.is_declared(name):
             return None
         return ("x", _UNSEEN_NAME + _SAME_TYPE.get(name, name), self._arguments(args, at))
 

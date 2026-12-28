@@ -219,6 +219,37 @@ void Song::run() {
     assert found == {"own": "2", "view": "4", "latin": "6", "renamed": "6"}
 
 
+def test_a_number_with_the_suffix_of_a_text_is_no_text(asked: Asked) -> None:
+    found = asked("""void wait(long a);
+void wait(const std::string& a);
+void run() { /*number*/wait(5_s); /*latin*/wait(5_L1); /*letter*/wait('x'_s); }
+""")
+    assert all(target.startswith("?") for target in found.values()) and len(found) == 3
+
+
+def test_a_suffix_the_repo_declares_out_of_reach_is_not_that_of_qt(asked: Asked) -> None:
+    found = asked({
+        "inc/lit.h": """struct Own {};
+Own operator""_s(const char* a, unsigned long n);
+""",
+        "main.cpp": """#include <mylib/lit.h>
+void g(const Own& a);
+void g(const QString& a);
+void run() { /*own*/g("x"_s); /*other*/g("x"_L1); }
+""",
+    })  # fmt: skip
+    assert found["own"].startswith("?")
+
+
+def test_a_view_of_a_text_does_not_make_another_class(asked: Asked) -> None:
+    found = asked("""struct Viewy { Viewy(QStringView s); };
+void k(const Viewy& o);
+void k(...);
+void run() { /*it*/k(tr("x")); }
+""")
+    assert found == {"it": "3"}
+
+
 def test_a_function_named_tr_gives_what_it_says(asked: Asked) -> None:
     # Guards the order of the rules: what the repo declares goes before what Qt means by it.
     found = asked("""struct Own {};
