@@ -22,10 +22,10 @@ repowise dead-code --kind unused_export --format json
 ```
  Kind              File / Symbol            Confidence  Ready?  Lines  Reason
  unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts           100%    ✗      212  File has no importers (in_degree=0)
- unreachable_file  config/feature_flags.py         40%    ✗       31  File has no importers (in_degree=0)
+ unreachable_file  src/legacy/parser.ts            60%    ✗      212  File has no importers (in_degree=0)
+ unreachable_file  config/feature_flags.py         60%    ✗       31  File has no importers (in_degree=0)
 
-Cleanup-candidate lines: 14 · findings by confidence: high 2, medium 1
+Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
 ```
 
 From an agent, `get_dead_code()` or `get_dead_code(tier="high", safe_only=True)`.
@@ -57,11 +57,19 @@ the MCP tool does not, and `summary.withheld_types` counts what was held back.
 Confidence runs from `0.0` to `1.0` and measures how strong the evidence for
 deadness is. It starts from a base value and can only be lowered.
 
-The base depends on the kind of finding. For an unreachable file it depends on
-git history: a file with recent commits starts low, a file untouched for a year
-starts at the top. A runtime loader nearby, a path that looks like config, or
-the name written somewhere else in the repository then caps the score. Each cap
-adds an evidence line saying why. The exact numbers are in
+The base depends on the kind of finding, and a whole file never has more than
+`0.6`. Whatever speaks against a finding then lowers it, and adds an evidence
+line saying why:
+
+- **It needs a look (`0.4`)** when its name or path is written in another file,
+  when nothing in its folder is reached, when it carries a mark something may
+  look for, or when it is in a language whose references we do not resolve well
+  enough (PHP, Ruby, Swift and those without full import support). An unused
+  export also needs a look when its whole file does for its path, folder or marks.
+- **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
+  like config, a script or a served asset.
+
+How long ago a file was changed does not count, in either direction. The exact numbers are in
 [unreachable files](../architecture/dead-code.md#unreachable-files) and
 [unused exports](../architecture/dead-code.md#unused-exports).
 
@@ -100,7 +108,7 @@ evidence line.
 - **Its own file uses it**, so only the `export` is unneeded.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
-  route, a plugin or a serializer.
+  route, a plugin or a serializer. Such a finding needs a look.
 - **The graph is weak there:** import support for the language is not full, the
   language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.

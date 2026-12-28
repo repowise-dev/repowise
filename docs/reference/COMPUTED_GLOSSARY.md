@@ -152,7 +152,7 @@ For where these values are stored, see [the SQL store](../architecture/ARCHITECT
 | Zombie package | A monorepo package no other package imports. | `packages/old-sdk` |
 | Dead-code confidence | Certainty from age, recent commits, importers, dynamic imports and deprecation hints. | `1.0` for a year-old unreachable file |
 | Safe-to-delete flag | Confidence passes the delete threshold and no dynamic pattern blocks deletion. | `safe_to_delete: true` |
-| Dead-code evidence | Readable reasons for the finding. | `["in_degree=0 (no files import this)", "No commits in last 90 days"]` |
+| Dead-code evidence | Readable reasons for the finding. | `["in_degree=0 (no files import this)", "Its path is written in tools/build.py, which may load it without an import"]` |
 | Estimated deletable lines | Lines in safe findings. | `deletable_lines: 420` |
 | Finding status | Your triage status. | `open`, `acknowledged`, `resolved`, `false_positive` |
 
