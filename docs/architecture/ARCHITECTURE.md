@@ -1531,9 +1531,14 @@ Users can see at a glance how much to trust each page.
 
 ### Jinja2 prompts, not hardcoded strings
 
-All LLM prompts are Jinja2 templates in `packages/core/queries/prompts/`. Users can
-override any prompt by placing a file with the same name in `.repowise/prompts/`.
-This lets power users tune generation quality without forking the project.
+Prompts for wiki pages are rendered from the Jinja2 templates in
+`packages/core/src/repowise/core/generation/templates/`. The system prompt of each
+page type is a constant in `page_generator/prompts.py`, in the same package.
+
+To change how pages read without forking the project, choose a wiki style. A custom
+style in `.repowise/styles/<name>/` adds its own instructions to these prompts through
+`style.yaml`. Its optional `templates/` folder can replace a bundled template with a
+file of the same name. See [Styles](../layers/WIKI.md#styles).
 
 ### Cascade budget
 
