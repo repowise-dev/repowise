@@ -290,6 +290,11 @@ describe("an older written briefing", () => {
     expect(screen.queryByRole("button", { name: "Write it up" })).toBeNull();
   });
 
+  it("stays away when the current one is ready, even with no text", () => {
+    card(briefing({ prose_status: "ready", prose: "" }));
+    expect(screen.queryByText(/before the latest changes/)).toBeNull();
+  });
+
   it("says its date in the sheet, and lists none of its files under the current shape", () => {
     card(briefing({ shape: { files: { added: 2 }, files_added: [], dependencies: [], links: [] } }), "shape-of-the-code");
     expect(within(screen.getByRole("dialog")).getByText(/before the latest changes/)).toBeTruthy();

@@ -67,8 +67,9 @@ export interface ChangeBriefingProps extends BriefingView {
 /** The card's body: the written briefing when there is one, else the measured one. */
 export function ChangeBriefing({ sheet, offer, older, ...view }: ChangeBriefingProps) {
   const { briefing } = view;
-  const current = briefing.prose_status === "ready" ? briefing.prose : null;
-  const kept = current ? null : older;
+  const ready = briefing.prose_status === "ready";
+  const current = ready ? briefing.prose : null;
+  const kept = ready ? null : older;
   const refs = kept?.refs;
   const shown = React.useMemo(
     () => (refs ? { ...briefing, refs: { ...refs, ...briefing.refs } } : briefing),
