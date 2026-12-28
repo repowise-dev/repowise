@@ -58,7 +58,7 @@
         "detail": "Pick a branch, a commit or your uncommitted work. The map shows which modules depend on it, the tests to run are one line, and the review and test prompts copy in one click."
       },
       "overview": {
-        "title": "The Overview opens on what changed.",
+        "title": "The Overview tells you what changed.",
         "line": "The main changes come first, then what might break.",
         "detail": "“Since you looked” names up to three main changes and the components they might break, and folds the rest behind Explore. Do next follows it."
       },
