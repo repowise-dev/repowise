@@ -183,6 +183,20 @@ class TestRubyClientsRecognition:
         rows = list(net_http_calls(NET_HTTP_OPAQUE_RB))
         assert [(r.method, r.url) for r in rows] == [("GET", "uri")]
 
+    def test_request_object_built_before_it_is_sent(self) -> None:
+        content = (
+            "require 'net/http'\n"
+            "uri = URI('https://billing.example.com')\n"
+            "request = Net::HTTP::Put.new('/api/invoices/1', headers)\n"
+            "proxy = Net::HTTP::Proxy.new('/not/a/verb')\n"
+            "http.request(request)\n"
+            "http.request(Net::HTTP::Delete.new('/api/invoices/2'))\n"
+        )
+        assert sorted(c.contract_id for c in _contracts(content)) == [
+            "http::DELETE::/api/invoices/2",
+            "http::PUT::/api/invoices/1",
+        ]
+
     def test_connection_receiver_comes_from_faraday_new(self) -> None:
         rows = list(faraday_connection_calls(FARADAY_RB))
         assert [(r.method, r.origin) for r in rows] == [("GET", ContractOrigin.NAME_HEURISTIC)]
