@@ -1681,3 +1681,10 @@ def test_doc_sources_keeps_capitalized_vendor_and_skips_vendored_dirs() -> None:
     assert "docs/Vendor/guide.md" in docs
     assert "docs/vendor/lib/guide.md" not in docs
     assert "docs/node_modules/pkg/readme.md" not in docs
+
+
+def test_is_source_doc_skips_test_dirs_and_keeps_root_external_contributing() -> None:
+    from repowise.core.generation.onboarding.docs import is_source_doc
+
+    assert is_source_doc("docs/tests/guide.md") is False
+    assert is_source_doc("external/CONTRIBUTING.md") is True
