@@ -53,6 +53,7 @@ var orders = app.MapGroup("/orders");
 orders.MapMethods("/{id}", new[] { "PATCH", "PUT" }, UpdateOrder);
 app.MapMethods("/ping", [HttpMethods.Get, "HEAD"], () => "ok");
 app.MapMethods("/any", verbs, Any);
+app.MapMethods("/fast", new[] { "GET-FAST" }, Fast);
 """
     contracts = _extract(content, "Program.cs")
     assert set(contracts) == {

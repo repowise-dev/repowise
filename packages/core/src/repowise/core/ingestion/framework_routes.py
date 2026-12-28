@@ -115,7 +115,7 @@ _ASPNET_MAP_METHODS_RE = re.compile(
     rf"\s*{_cs_str('path')}\s*,\s*(?:new\s*(?:string\s*)?\[\s*\]\s*\{{|\[)(?P<verbs>[^\]}}]*)[\]}}]"
     r"(?:\s*,\s*(?P<handler>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[,)]))?"
 )
-_ASPNET_VERB_RE = re.compile(r"(?:\"|\bHttpMethods\s*\.\s*)(\w+)")
+_ASPNET_VERB_RE = re.compile(r"(?:\"(?=\w+\")|\bHttpMethods\s*\.\s*)(\w+)")
 
 # var admin = app.MapGroup("/admin") — groups nest, so the parent is captured for
 # transitive composition by `mounts.group_prefixes`.
