@@ -68,7 +68,7 @@ async def repair_decision_store(
     try:
         from repowise.core.persistence.crud import purge_private_decisions
 
-        await purge_private_decisions(session, repo_id)
+        await purge_private_decisions(session, repo_id, vector_store=vector_store)
     except Exception as _private_err:
         _skipped("Private-file decision purge", "decision_private_purge_skipped", _private_err)
 

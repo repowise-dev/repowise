@@ -981,7 +981,7 @@ class DecisionExtractor:
           matching the graph node keys the neighbour lookup joins against.
         * the tree walk, for callers that pass no ``source_map``.
 
-        A private file is never read: a marker is stored word for word.
+        A private file is never read.
         """
         if restrict_to_files:
             for rel_path in restrict_to_files:

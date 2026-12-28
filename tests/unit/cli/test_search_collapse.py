@@ -26,7 +26,7 @@ import pytest
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.risk_cmd import project_risk, risk_command
-from repowise.cli.commands.search_cmd import project, search_command
+from repowise.cli.commands.search_cmd import _fuse_lines, project, search_command
 from repowise.server.mcp_server.tool_search import _grep_hint_for
 from tests.unit._cli_runner import split_runner
 
@@ -1345,3 +1345,9 @@ def test_costs_all_names_skipped_repos_by_alias(monkeypatch, tmp_path):
     assert skipped, said
     assert "api-2" in skipped[0]
     assert "api," not in skipped[0]
+
+
+def test_the_projection_keeps_what_a_line_search_does_not_search():
+    payload = {"lines": [], "complete": True, "not_searched": "private files"}
+    assert project(payload, "MODE_NAME", multi=False)["not_searched"] == "private files"
+    assert _fuse_lines([payload, payload], "MODE_NAME")["not_searched"] == "private files"

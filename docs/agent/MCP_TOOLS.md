@@ -135,7 +135,7 @@ The tools do not read these, in any folder:
 - `*.key`, `*.pem` and private SSH keys (`id_rsa` and the like)
 - a copy of one (`id_rsa.bak`)
 
-Asked for by path, they answer that the path is private. Line searches and `references` skip them, and say so in `not_searched` next to `complete`, whether there was a match or not. Decisions are not mined from them, and a stored one that was is not served. Templates (`.env.example`, `prod.tfvars.sample`, `secrets.template.yaml`) are read. The web UI's file view follows the same rule.
+Asked for by path, they answer that the path is private. Line searches and `references` skip them, and say so in `not_searched` next to `complete`, whether there was a match or not. Decisions are not mined from them, and a stored one that was is not served. Read as any other file: templates (`.env.example`, `prod.tfvars.sample`, `secrets.template.yaml`), a Helm chart's `templates/secret.yaml`, `*.schema.json`, and `.key` translations in a folder such as `locales/` or `i18n/`. The web UI's file view follows the same rule.
 
 ### Parameters accepted but not advertised
 

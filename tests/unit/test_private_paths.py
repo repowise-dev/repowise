@@ -63,6 +63,13 @@ PRIVATE = [
     "deploy/secret.yaml",
     "secrets.toml",
     ".streamlit/secrets.toml",
+    "home/.aws/credentials.bak",
+    "home/.kube/config.old",
+    "home/.docker/config.json~",
+    "k8s/base/secret.yaml",
+    "charts/api/templates/tls.key",
+    "templates/.env",
+    "ops/language.key",
 ]
 ORDINARY = [
     ".env.example",
@@ -98,6 +105,12 @@ ORDINARY = [
     "kube/config",
     "docker-compose.yml",
     "infra/main.tf",
+    "charts/api/templates/secret.yaml",
+    "charts/api/templates/auth/secrets.yml",
+    "schemas/service-account.schema.json",
+    "schemas/secrets.schema.json",
+    "app/locales/en.key",
+    "i18n/de/messages.key",
 ]
 
 

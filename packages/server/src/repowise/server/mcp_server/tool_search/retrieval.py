@@ -101,7 +101,7 @@ async def _safe_vector(ctx, query: str, limit: int) -> list:
             ctx.vector_store.search(query, limit=limit), timeout=vector_search_timeout_s()
         )
         # A decision's vector names the file it was mined from.
-        return [h for h in hits if not is_private_path(h.target_path)]
+        return [h for h in hits if not is_private_path(getattr(h, "target_path", ""))]
     except TimeoutError:
         # Logged and recorded: a timeout drops the whole semantic leg and the
         # full-text-only hits that remain look like a normal result set.

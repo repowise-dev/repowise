@@ -40,6 +40,10 @@ _CREDENTIAL_PATHS = frozenset(
     {(".aws", "credentials"), (".docker", "config.json"), (".kube", "config")}
 )
 _CREDENTIAL_SUFFIXES = (".env", ".key", ".pem", ".tfvars", ".tfvars.json")
+#: Kubernetes manifests, and Helm templates of one in this folder.
+_MANIFESTS = frozenset({"secret.yaml", "secret.yml", "secrets.yaml", "secrets.yml"})
+#: Folders whose ``.key`` files hold translations.
+_LOCALE_DIRS = frozenset({"locale", "locales", "i18n", "l10n", "lang", "langs", "translations"})
 _SERVICE_ACCOUNT = re.compile(r"service[-_]?account.*\.json")
 #: Added to a name by an editor or a person who keeps a copy.
 _COPY = re.compile(r"(?:\.(?:bak|backup|old|orig|save)|~)+$")
@@ -71,16 +75,21 @@ def _is_template(name: str) -> bool:
     )
 
 
-def _holds_credentials(name: str) -> bool:
-    """Whether the plain *name* is that of a file that holds credentials."""
-    if _is_template(name):
+def _holds_credentials(folders: list[str], name: str) -> bool:
+    """Whether the plain *name*, in *folders*, is that of a file that holds credentials."""
+    if _is_template(name) or name.endswith(".schema.json"):
         return False
     name = _COPY.sub("", name)
+    if name in _MANIFESTS and "templates" in folders:
+        return False
+    if name.endswith(".key") and not _LOCALE_DIRS.isdisjoint(folders):
+        return False
     return (
         name in _CREDENTIAL_FILES
         or name.startswith((".env.", ".env-", ".env_"))
         or name.endswith(_CREDENTIAL_SUFFIXES)
         or _SERVICE_ACCOUNT.fullmatch(name) is not None
+        or (folders[-1:] and (folders[-1], name) in _CREDENTIAL_PATHS)
     )
 
 
@@ -89,9 +98,7 @@ def is_private_path(rel: str) -> bool:
     if rel.isascii() and not _MAY_BE_PRIVATE.search(rel):
         return False
     names = [_plain(part) for part in rel.replace("\\", "/").split("/") if part]
-    return any(n in _PRIVATE_DIRS or _holds_credentials(n) for n in names) or (
-        tuple(names[-2:]) in _CREDENTIAL_PATHS
-    )
+    return any(n in _PRIVATE_DIRS or _holds_credentials(names[:i], n) for i, n in enumerate(names))
 
 
 def servable_path(root: Path | str, rel: str) -> Path | None:
