@@ -45,10 +45,24 @@ def prompt_setup(
     *,
     official_base_url: str,
 ) -> tuple[str, str]:
-    """Collect a validated endpoint and a non-empty gateway API key."""
-    from repowise.core.providers.llm.resolve import repo_getenv
+    """Collect a validated endpoint and a non-empty gateway API key.
+
+    An address a repo's ``.env`` chose is the default only once the user said
+    yes to it, so that Enter alone never confirms one.
+    """
+    from repowise.cli.ui.provider_selection import confirm_address
+    from repowise.core.providers.llm.resolve import (
+        UntrustedBaseUrlError,
+        guard_base_url,
+        repo_getenv,
+    )
 
     existing_url = repo_getenv(None)("OPENAI_BASE_URL") or ""
+    try:
+        guard_base_url("openai", existing_url, "env:OPENAI_BASE_URL", None, None)
+    except UntrustedBaseUrlError as refusal:
+        if not confirm_address(console, refusal):
+            existing_url = ""
     default_url = (
         existing_url
         if existing_url.rstrip("/") not in ("", official_base_url)

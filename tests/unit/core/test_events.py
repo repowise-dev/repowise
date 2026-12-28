@@ -554,6 +554,36 @@ async def test_same_stamp_runs_diff_and_reach_the_jsonl_sink(repo_db, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_finding_that_ages_onto_the_default_list_is_no_growth(repo_db):
+    """The snapshot counts every stored finding: confidence rises with time alone."""
+    from sqlalchemy import update
+
+    from repowise.core.events.model import REPO_ROW
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import DeadCodeFinding, GraphNode
+
+    factory, repo_id, root = repo_db
+    paths = [f"src/m{i}.py" for i in range(12)]
+    async with get_session(factory) as session:
+        for path in paths:
+            session.add(
+                GraphNode(repository_id=repo_id, node_id=path, node_type="file", language="python")
+            )
+            session.add(
+                DeadCodeFinding(
+                    repository_id=repo_id, kind="unreachable_file", file_path=path, confidence=0.4
+                )
+            )
+    async with get_session(factory) as session:
+        before = await snapshot_mod.collect_facts(session, repo_id, root, head_commit=None)
+        await session.execute(update(DeadCodeFinding).values(confidence=0.9))
+        after = await snapshot_mod.collect_facts(session, repo_id, root, head_commit=None)
+    component = next(name for name in before if name != REPO_ROW)
+    assert before[component]["dead_code"]["findings"] == 12
+    assert after[component]["dead_code"] == before[component]["dead_code"]
+
+
+@pytest.mark.asyncio
 async def test_a_run_without_a_snapshot_breaks_the_chain(repo_db, monkeypatch):
     from repowise.core.events.store import record_gap
     from repowise.core.persistence.database import get_session

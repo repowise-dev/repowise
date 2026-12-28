@@ -1028,18 +1028,6 @@ class TestResolveProviderConfigModel:
             in info.value.message
         )
 
-    def test_init_confirms_the_base_url_it_saves(self, monkeypatch, tmp_path):
-        captured = self._capture(
-            monkeypatch,
-            tmp_path,
-            {"provider": "openai", "openai": {"base_url": "https://gateway.example/v1"}},
-        )
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
-        save_config(tmp_path, "openai", "gpt-x", "mock", save_key=False)
-
-        assert resolve_provider(None, None, repo_path=tmp_path) == "provider"
-        assert captured["kwargs"]["base_url"] == "https://gateway.example/v1"
-
     def test_explicit_model_flag_overrides_env_model(self, monkeypatch, tmp_path):
         captured = self._capture(monkeypatch, tmp_path, {"model": "google/gemini-3.1"})
         monkeypatch.setenv("REPOWISE_PROVIDER", "openrouter")

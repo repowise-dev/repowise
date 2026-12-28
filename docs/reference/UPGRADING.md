@@ -49,15 +49,25 @@ If your answers came from an API key that is only in your environment, `repowise
 
 A provider key kept only in a `.env` at the root of a repository is no longer picked up. Put it in your shell or in the repository's `.repowise/.env`.
 
-### 0.66.0: a provider address in `.repowise/.env` is confirmed like one in `config.yaml`
+### 0.66.0: a provider address in a repository's files is confirmed once
 
-If `.repowise/.env` holds a remote `OPENAI_BASE_URL` (or another provider's `*_BASE_URL`, or `LITELLM_API_BASE`) while the key comes from your shell or the web UI, repowise stops and names the address. The same goes for an `OLLAMA_BASE_URL` on another machine, which takes no key. Do one of these once: run the `repowise config set <provider>.base_url <url>` command it prints in a terminal, export the variable in your shell (for CI), or put the key in the same `.repowise/.env`. A gateway saved there with its key, a local server and the provider's own API work as before. Addresses only LiteLLM or a provider SDK reads, such as `AZURE_API_BASE`, now have to be exported in your shell. In a workspace, a member's own address and key now win over the primary repo's, so a member's address may need confirming too. If you set both LiteLLM variables to different values, the embedder now uses `LITELLM_BASE_URL`, as chat does.
+A provider address on another machine is used only after you confirm it once on each machine. This covers `<provider>.base_url` in `.repowise/config.yaml` and `OPENAI_BASE_URL` (or another provider's `*_BASE_URL`, or `LITELLM_API_BASE`) in `.repowise/.env`, for chat and embeddings. It now applies also when the key is in the same repository's `.repowise/.env`, and to an `OLLAMA_BASE_URL`, which takes no key. A local server, the provider's own API and an address you confirmed before work as they did.
+
+- **If you wrote an address into one of these files by hand:** run the `repowise config set <provider>.base_url <url>` command that repowise prints, once, in a terminal. `init`, `update` and `generate` also ask in a terminal about the address of the model they write with, and Settings has **Trust this URL**. For an address only the embedder uses, they print the command and go on without semantic search until you run it.
+- **In CI:** set the same address as an environment variable of the job, such as `OPENAI_BASE_URL`. Until then the job sends nothing to that address and prints the command.
+- **`init` no longer confirms an address by itself.** With `--yes` it prints the command and builds the documentation from code, or stops if you passed `--provider`.
+
+Addresses only LiteLLM or a provider SDK reads, such as `AZURE_API_BASE`, now have to be exported in your shell. In a workspace, a member's own address and key now win over the primary repo's, so a member's address may need confirming too. If you set both LiteLLM variables to different values, the embedder now uses `LITELLM_BASE_URL`, as chat does.
 
 ### 0.66.0: upgrade every copy that shares an index
 
 - **Upgrade every machine that uses the same index**, a shared PostgreSQL database included, and restart running servers and MCP clients. The first 0.66 command moves the database to a new page layout, and 0.65 does not fully work on it: its `update` reports errors, fails, or rebuilds few pages. The next 0.66 `update` of each repo completes them.
 - **Repositories that share a PostgreSQL database each rebuild their wiki once**, on their first 0.66 `update`. Pages built from code are free. For pages a model writes, `update` shows the price first and runs without asking up to 2 USD. Above that it asks, or without a terminal keeps the current pages until you run `repowise update --yes`.
 - If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
+
+### 0.66.0: dead code lists what it is sure enough about
+
+`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N more need a look`, and `need_a_look` in the summaries. A script that wants everything stored passes `--min-confidence 0.4`, or `min_confidence=0.4` in the API and MCP. What is safe to delete does not change.
 
 ### 0.66.0: one refresh on update
 

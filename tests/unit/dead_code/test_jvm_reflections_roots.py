@@ -52,7 +52,7 @@ def test_reflections_annotation_marks_only_matching_listener_reachable(tmp_path:
 
     cli = Path(sys.executable).with_name("repowise")
     result = subprocess.run(
-        [str(cli), "dead-code", ".", "--format", "json"],
+        [str(cli), "dead-code", ".", "--format", "json", "--min-confidence", "0.4"],
         cwd=tmp_path,
         capture_output=True,
         text=True,

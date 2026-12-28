@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import logging
 import os
@@ -31,6 +32,7 @@ from repowise.core.private_paths import servable_path
 from repowise.core.redaction import redact_secrets
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
 from repowise.server.deps import (
+    cross_repo_cut_inputs,
     enforce_every_repo_scope,
     get_db_session,
     get_fts,
@@ -335,14 +337,15 @@ async def repos_summary(
     repos = await list_repos(request, session)
 
     # Workspace repos keep their own wiki.db, so fan out; an unreadable one reads as zeros.
-    stats = await _summary_rows_for(session)
+    cut_for = functools.partial(cross_repo_cut_inputs, request)
+    stats = await _summary_rows_for(session, cut_for)
     ws_sessions: dict = getattr(request.app.state, "workspace_sessions", {})
     for repo_id, ws_factory in ws_sessions.items():
         if repo_id in stats:
             continue
         try:
             async with ws_factory() as ws_session:
-                stats.update(await _summary_rows_for(ws_session))
+                stats.update(await _summary_rows_for(ws_session, cut_for))
         except Exception:  # one unreadable store must not fail the whole list
             logger.debug("repos_summary_workspace_db_unreadable", extra={"repo": repo_id})
 
@@ -510,6 +513,7 @@ async def _scalar_or(session: AsyncSession, stmt: Any, default: Any) -> Any:
 @router.get("/{repo_id}/stats", response_model=RepoStatsResponse)
 async def get_repo_stats(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> RepoStatsResponse:
     """Get aggregate stats for a repository."""
@@ -529,7 +533,7 @@ async def get_repo_stats(
     docs = await docs_split(session, repo_id)
     # The Dead code page's count: open findings in production code.
     unused_exports, _outside = await shown_production_findings(
-        session, repo_id, kinds=("unused_export",)
+        session, repo_id, kinds=("unused_export",), **cross_repo_cut_inputs(request, repo_id)
     )
     dead_export_count = len(unused_exports)
 

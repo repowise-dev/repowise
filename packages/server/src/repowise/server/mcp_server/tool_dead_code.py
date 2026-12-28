@@ -9,8 +9,9 @@ from typing import Any
 from sqlalchemy import select
 
 from repowise.core.analysis.dead_code.models import DeadCodeKind
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
+    EVERYTHING_STORED,
     TIER_FLOORS,
     FindingFilters,
     apply_filters,
@@ -21,7 +22,9 @@ from repowise.core.analysis.dead_code.serving import (
     dead_code_finding_id,
     excluded_kinds,
     judged_split,
+    left_out,
     merge_summary_counts,
+    need_a_look_text,
     not_judged_text,
     rollup_by_directory,
     rollup_by_owner,
@@ -125,7 +128,7 @@ async def _get_dead_code_all_repos(
         "workspace": True,
         "summary": summary,
         "tiers": tiers,
-        "impact": compute_impact(tiers),
+        "impact": compute_impact(tiers, left_out(summary)),
     }
     apply_limit_note(result_ws)
     result_ws["_meta"] = _build_meta()
@@ -171,7 +174,7 @@ def _resolve_min_confidence(value: float | str, ignored: list[dict[str, Any]]) -
         return float(name)
     except ValueError:
         resolve_enum_argument(name, TIER_FLOORS, argument="min_confidence", ignored=ignored)
-        return RISK_CAP_CONFIDENCE
+        return LIST_FLOOR
 
 
 #: Findings per tier when ``limit`` is not passed, or spells no number.
@@ -181,7 +184,7 @@ DEFAULT_LIMIT_PER_TIER = 10
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
-    min_confidence: float | str = RISK_CAP_CONFIDENCE,
+    min_confidence: float | str = LIST_FLOOR,
     safe_only: bool = False,
     limit: int = DEFAULT_LIMIT_PER_TIER,
     tier: str | None = None,
@@ -214,6 +217,9 @@ async def get_dead_code(
     kind = resolve_enum_argument(kind, _DEAD_CODE_KINDS, argument="kind", ignored=ignored)
     tier = resolve_enum_argument(tier, TIER_FLOORS, argument="tier", ignored=ignored)
     confidence_floor = _resolve_min_confidence(min_confidence, ignored)
+    if tier == "low":
+        # Nothing at or over the default floor is in that tier.
+        confidence_floor = min(confidence_floor, TIER_FLOORS["low"])
 
     filters = FindingFilters(
         kind=kind,
@@ -330,7 +336,7 @@ async def get_dead_code(
         result["by_directory"] = rollup_by_directory(serialized)
     elif group_by == "owner":
         result["by_owner"] = rollup_by_owner(serialized)
-    result["impact"] = compute_impact(tiers)
+    result["impact"] = compute_impact(tiers, left_out(summary))
 
     _maybe_limit_note(result)
 
@@ -459,6 +465,8 @@ def _headline(
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
+    if more := need_a_look_text(left_out(summary), f"min_confidence={EVERYTHING_STORED}"):
+        line += f"; {more}"
     if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
         line += f"; not judged for {not_judged}"
     return line + "." + _unfinished_note(unfinished)

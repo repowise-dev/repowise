@@ -38,6 +38,7 @@ from repowise.core.analysis.dead_code import (
 from repowise.core.analysis.dead_code.risk_factors import (
     DOUBT_CONFIDENCE,
     RISK_CAP_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
     Doubt,
 )
 from tests.unit.dead_code._helpers import _build_graph, _old_date
@@ -160,7 +161,7 @@ def test_registry_target_in_dynamic_package_is_downgraded_not_deletion_ready():
     report = _analyzer(graph, source_map=source_map).analyze(dict(_EXPORT_ONLY))
 
     dynamic = _export(report, "JsonSerializer", file_path="pkg/serializers.py")
-    assert dynamic.confidence == pytest.approx(RISK_CAP_CONFIDENCE)
+    assert dynamic.confidence == RISK_CAP_CONFIDENCE
     assert not dynamic.safe_to_delete
     assert any("dynamic" in e.lower() for e in dynamic.evidence)
 
@@ -230,7 +231,7 @@ def test_callback_registration_is_downgraded():
     report = _analyzer(graph, source_map=source_map).analyze(dict(_EXPORT_ONLY))
 
     dynamic = _export(report, "after_commit", file_path="pkg/events.py")
-    assert dynamic.confidence == pytest.approx(RISK_CAP_CONFIDENCE)
+    assert dynamic.confidence == RISK_CAP_CONFIDENCE
     assert not dynamic.safe_to_delete
 
     control = _export(report, "flush_cache", file_path="plain/helpers.py")
@@ -362,7 +363,7 @@ def test_marker_only_downgrades_and_edge_only_skips():
     }
     report = _analyzer(marker_graph, source_map=source_map).analyze(dict(_EXPORT_ONLY))
     finding = _export(report, "Target")
-    assert finding.confidence == pytest.approx(RISK_CAP_CONFIDENCE)
+    assert finding.confidence == pytest.approx(WEAK_DOUBT_CONFIDENCE)
     assert not finding.safe_to_delete
 
     edge_graph = _build_graph(

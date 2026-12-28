@@ -3772,7 +3772,7 @@ def test_copilot_follows_copilot_home(tmp_path: Path, monkeypatch) -> None:
 
 def _which_copilot(monkeypatch, present: bool) -> None:
     monkeypatch.setattr(
-        "repowise.core.agents.identity.shutil.which",
+        "shutil.which",
         lambda name: "/bin/copilot" if present and name == "copilot" else None,
     )
 

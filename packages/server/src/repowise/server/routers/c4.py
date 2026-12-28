@@ -17,11 +17,11 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     ArchitectureViewResponse,
     C4ComponentResponse,
@@ -81,12 +81,15 @@ async def get_c4_l1(
 @router.get("/{repo_id}/c4/l2", response_model=C4L2Response)
 async def get_c4_l2(
     repo_id: str,
+    request: Request,
     co_changes: bool = Query(
         False, description="Overlay co-change relations on the dependency edges"
     ),
     session: AsyncSession = Depends(get_db_session),
 ) -> C4L2Response:
-    view = await c4_builder.build_l2(session, repo_id, include_co_changes=co_changes)
+    view = await c4_builder.build_l2(
+        session, repo_id, include_co_changes=co_changes, cut=cross_repo_cut_inputs(request, repo_id)
+    )
     return C4L2Response(
         containers=[_container(c) for c in view.containers],
         external_systems=[external_system_response(e) for e in view.external_systems],
@@ -97,10 +100,13 @@ async def get_c4_l2(
 @router.get("/{repo_id}/c4/l3", response_model=C4L3Response)
 async def get_c4_l3(
     repo_id: str,
+    request: Request,
     container_id: str = Query(..., description="Container id from L2 (e.g., pkg:packages/core)"),
     session: AsyncSession = Depends(get_db_session),
 ) -> C4L3Response:
-    view = await c4_builder.build_l3(session, repo_id, container_id)
+    view = await c4_builder.build_l3(
+        session, repo_id, container_id, cut=cross_repo_cut_inputs(request, repo_id)
+    )
     if view is None:
         raise HTTPException(status_code=404, detail=f"container not found: {container_id}")
     return C4L3Response(
@@ -118,6 +124,7 @@ async def get_c4_l3(
 )
 async def get_c4_mermaid(
     repo_id: str,
+    request: Request,
     level: int = Query(2, ge=1, le=3, description="C4 level: 1, 2, or 3"),
     container_id: str | None = Query(None, description="Required when level=3"),
     session: AsyncSession = Depends(get_db_session),
@@ -131,14 +138,18 @@ async def get_c4_mermaid(
         return PlainTextResponse(to_mermaid_l1(view_l1))
 
     if level == 2:
-        view_l2 = await c4_builder.build_l2(session, repo_id)
+        view_l2 = await c4_builder.build_l2(
+            session, repo_id, cut=cross_repo_cut_inputs(request, repo_id)
+        )
         repo = await c4_builder.load_repo(session, repo_id)
         system_name = repo.name if repo is not None else repo_id
         return PlainTextResponse(to_mermaid_l2(view_l2, system_name=system_name))
 
     if not container_id:
         raise HTTPException(status_code=400, detail="container_id is required for level=3")
-    view_l3 = await c4_builder.build_l3(session, repo_id, container_id)
+    view_l3 = await c4_builder.build_l3(
+        session, repo_id, container_id, cut=cross_repo_cut_inputs(request, repo_id)
+    )
     if view_l3 is None:
         raise HTTPException(status_code=404, detail=f"container not found: {container_id}")
     repo = await c4_builder.load_repo(session, repo_id)
@@ -153,6 +164,7 @@ async def get_c4_mermaid(
 )
 async def get_c4_structurizr(
     repo_id: str,
+    request: Request,
     standalone: bool = Query(
         False, description="Emit a complete runnable workspace instead of a model fragment"
     ),
@@ -177,7 +189,9 @@ async def get_c4_structurizr(
     one C4 route with its own contract. The CLI does guard the case, because
     there a wrong path is a typo worth naming.
     """
-    model = await c4_builder.build_model(session, repo_id, include_components=components)
+    model = await c4_builder.build_model(
+        session, repo_id, include_components=components, cut=cross_repo_cut_inputs(request, repo_id)
+    )
     dsl = to_dsl(
         model,
         standalone=standalone,
@@ -247,17 +261,19 @@ def _relation(r: Relation) -> C4RelationResponse:
 @router.get("/{repo_id}/architecture-view")
 async def get_architecture_view(
     repo_id: str,
+    request: Request,
     include_symbols: bool = Query(False, description="Include symbol-level nodes"),
     session: AsyncSession = Depends(get_db_session),
 ) -> ArchitectureViewResponse:
     return await build_architecture_view_response(
-        session, repo_id, include_symbols=include_symbols
+        session, repo_id, include_symbols=include_symbols, cut=cross_repo_cut_inputs(request, repo_id)
     )
 
 
 @router.get("/{repo_id}/zoom-map", response_model=ZoomMapResponse)
 async def get_zoom_map(
     repo_id: str,
+    request: Request,
     max_depth: int | None = Query(
         None, ge=1, description="Cap levels served below the (focus) root; omit for full"
     ),
@@ -276,7 +292,13 @@ async def get_zoom_map(
     encoding ~25k models a second time on versions without its direct-dump path.
     """
     with _cyclic_gc_paused():
-        zoom = await build_zoom_map(session, repo_id, max_depth=max_depth, focus=focus)
+        zoom = await build_zoom_map(
+            session,
+            repo_id,
+            max_depth=max_depth,
+            focus=focus,
+            cut=cross_repo_cut_inputs(request, repo_id),
+        )
         body = _zoom_response(zoom).model_dump_json()
     return Response(content=body, media_type="application/json")
 

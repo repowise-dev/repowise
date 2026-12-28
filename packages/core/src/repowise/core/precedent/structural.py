@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from repowise.core.programs import find_program
 from repowise.core.repo_formatters import declares_ruff_format
 
 from .store import TIER_STRUCTURAL, Episode, EpisodeStore
@@ -391,12 +391,13 @@ def _formatter_drift(root: Path, _traverser: Any) -> list[Episode]:
     """
     if not declares_ruff_format(root):
         return []
-    executable = _ruff_executable(root)
+    executable = find_program("ruff")
     if executable is None:
         return []
     try:
         completed = subprocess.run(
-            [executable, "format", "--check", "."],
+            # Indexing leaves no cache folder in the checkout.
+            [executable, "format", "--check", "--no-cache", "."],
             cwd=str(root),
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -452,16 +453,3 @@ def _head_commit(root: Path) -> str | None:
         return None
     sha = completed.stdout.strip()
     return sha if completed.returncode == 0 and sha else None
-
-
-def _ruff_executable(root: Path) -> str | None:
-    """Prefer the checkout's own environment, then PATH."""
-    for venv_name in _VENV_DIRNAMES:
-        for scripts_dir, filename in (
-            (root / venv_name / "Scripts", "ruff.exe"),
-            (root / venv_name / "bin", "ruff"),
-        ):
-            candidate = scripts_dir / filename
-            if candidate.is_file():
-                return str(candidate)
-    return shutil.which("ruff")

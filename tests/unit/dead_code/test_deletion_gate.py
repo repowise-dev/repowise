@@ -14,6 +14,7 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.constants import _WEAK_RESOLVER_LANGUAGES
+from repowise.core.analysis.dead_code.decorator_rules import doubt_marked
 from repowise.core.analysis.dead_code.deletion_gate import (
     WEAK_GUESSED_SHARE,
     apply_deletion_gate,
@@ -60,7 +61,8 @@ def _graph(
 
 
 def _gate(finding: DeadCodeFindingData, graph: nx.DiGraph | None = None, repo_root=None):
-    apply_deletion_gate([finding], graph if graph is not None else _graph(finding.file_path), repo_root)
+    graph = graph if graph is not None else _graph(finding.file_path)
+    apply_deletion_gate(doubt_marked([finding], graph, repo_root), graph, repo_root)
     return finding
 
 
@@ -91,6 +93,7 @@ def test_docs_site_snippet_tree_is_never_deletion_ready(tmp_path):
     site.mkdir(parents=True)
     (site / "writerside.cfg").write_text("<ihp/>")
     path = "documentation-website/Writerside/snippets/src/Examples.kt"
+    _write(tmp_path, path, "fun lonely() {}\n")
     finding = _gate(_finding(path), _graph(path, "kotlin"), repo_root=tmp_path)
     assert not finding.safe_to_delete
     assert _says(finding, "Documentation or example code")
@@ -118,6 +121,7 @@ def _framework_repo(tmp_path, deps: dict[str, str]):
 )
 def test_export_a_framework_loads_by_convention_is_never_deletion_ready(tmp_path, deps, path):
     repo = _framework_repo(tmp_path, deps)
+    _write(repo, path, "export const lonely = 1;\n")
     finding = _gate(_finding(path), _graph(path, "typescript"), repo_root=repo)
     assert not finding.safe_to_delete
     assert finding.confidence == 1.0
@@ -324,7 +328,7 @@ def _gate_source(tmp_path, files: dict[str, str], path: str, name: str) -> DeadC
     finding = _finding(
         path, symbol_name=name, start_line=node["start_line"], end_line=node["end_line"]
     )
-    apply_deletion_gate([finding], graph, tmp_path, None, source_map)
+    apply_deletion_gate(doubt_marked([finding], graph, tmp_path, source_map), graph, tmp_path)
     return finding
 
 

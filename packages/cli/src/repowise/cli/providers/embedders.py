@@ -247,11 +247,12 @@ def same_model_without_key(name: str, repo_path: Any, recorded: str) -> bool:
     """Whether embedder *name* is the *recorded* one (``embedder_identity``), key or no key."""
     from repowise.core.persistence.vector_store.numpy_store import embedder_identity
     from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, get_embedder
+    from repowise.core.providers.embedding.resolve import embedder_model_kwargs
 
-    kwargs = _embedder_kwargs(name, repo_path)
+    # Built to read its model name, never called, so it needs no address or key.
+    kwargs = embedder_model_kwargs(name, repo_path)
     if embedder_key_env_vars(name):
-        # Built to read its model name, never called.
-        kwargs["api_key"] = kwargs.get("api_key") or "unset"
+        kwargs["api_key"] = "unset"
     try:
         return embedder_identity(get_embedder(name, **kwargs)) == recorded
     except Exception:

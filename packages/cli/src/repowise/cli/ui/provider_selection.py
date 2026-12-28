@@ -8,6 +8,7 @@ import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import click
@@ -41,6 +42,9 @@ from repowise.core.agents.identity import get_identity, identity_for_provider
 from repowise.core.providers.llm.base import ProviderModelOption
 from repowise.core.providers.llm.specs import PROVIDER_SPECS, ProviderSpec
 from repowise.core.reasoning import ReasoningMode, normalize_reasoning
+
+if TYPE_CHECKING:
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 
 # ---------------------------------------------------------------------------
 # Provider metadata, read from the provider specs. Flag-only providers (mock)
@@ -114,27 +118,27 @@ def agent_providers_set_up(repo_path: Path | None) -> tuple[str, ...]:
     return tuple(names)
 
 
-def ollama_base_url() -> str:
-    """Where the picker expects to find Ollama, an unconfirmed address included."""
-    from repowise.core.providers.llm.resolve import repo_getenv
+def ollama_base_url(repo_path: Path | None = None) -> str:
+    """Where a run would look for Ollama, an unconfirmed address included."""
+    from repowise.core.providers.llm.resolve import resolve_llm
 
-    return repo_getenv(None)("OLLAMA_BASE_URL") or _OLLAMA_DEFAULT_BASE_URL
+    return resolve_llm(repo_path, provider="ollama").base_url or _OLLAMA_DEFAULT_BASE_URL
 
 
-def _ollama_refusal() -> str | None:
-    """Why the Ollama address may not be contacted yet, ``None`` when it may."""
-    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, guard_base_url
+def _ollama_refusal(repo_path: Path | None = None) -> str | None:
+    """Why the Ollama address may not be contacted, ``None`` when it may."""
+    from repowise.core.providers.llm.resolve import llm_provider_kwargs, resolve_llm
 
     try:
-        guard_base_url("ollama", ollama_base_url(), "env:OLLAMA_BASE_URL", None, None)
-    except UntrustedBaseUrlError as exc:
+        llm_provider_kwargs(resolve_llm(repo_path, provider="ollama"), repo_path)
+    except ValueError as exc:
         return str(exc)
     return None
 
 
-def _ollama_endpoint() -> tuple[str, int] | None:
+def _ollama_endpoint(repo_path: Path | None = None) -> tuple[str, int] | None:
     """``(host, port)`` for the configured Ollama URL, or ``None`` if unusable."""
-    return _tcp_endpoint(ollama_base_url())
+    return _tcp_endpoint(ollama_base_url(repo_path))
 
 
 def _tcp_endpoint(url: str) -> tuple[str, int] | None:
@@ -163,7 +167,7 @@ def _tcp_endpoint(url: str) -> tuple[str, int] | None:
     return host, port or (443 if parsed.scheme == "https" else 11434)
 
 
-def _detect_ollama_status() -> bool:
+def _detect_ollama_status(repo_path: Path | None = None) -> bool:
     """Return ``True`` if something is listening at the Ollama endpoint.
 
     Ollama takes no API key, so "is the env var set" was never the question:
@@ -172,7 +176,7 @@ def _detect_ollama_status() -> bool:
     connect is the cheapest honest answer. An address a repository chose is
     not contacted before the user confirms it.
     """
-    return _ollama_refusal() is None and endpoint_answers(ollama_base_url())
+    return _ollama_refusal(repo_path) is None and endpoint_answers(ollama_base_url(repo_path))
 
 
 def endpoint_answers(url: str) -> bool:
@@ -205,7 +209,7 @@ def _detect_provider_status(repo_path: Path | None = None) -> dict[str, str | Cl
     )
 
     status: dict[str, str | CliAuth] = {}
-    ollama_up = _detect_ollama_status()
+    ollama_up = _detect_ollama_status(repo_path)
     base_url = (repo_getenv(repo_path)("OPENAI_BASE_URL") or "").rstrip("/")
     keyed = credentialed_providers(repo_path)
     for prov in keyed:
@@ -216,17 +220,17 @@ def _detect_provider_status(repo_path: Path | None = None) -> dict[str, str | Cl
         if prov == "openai" and base_url not in ("", _OPENAI_DEFAULT_BASE_URL):
             status[_OPENAI_COMPATIBLE_CHOICE] = _PROVIDER_ENV[prov]
         else:
-            status[prov] = _PROVIDER_ENV.get(prov) or ollama_base_url()
+            status[prov] = _PROVIDER_ENV.get(prov) or ollama_base_url(repo_path)
     for prov, spec in _PICKER_SPECS.items():
         if prov not in keyed and not spec.agent and resolve_api_key(prov, repo_path)[0]:
             status[prov] = _PROVIDER_ENV[prov]
     status.update(logged_in_agent_providers())
     if ollama_up:
-        status.setdefault("ollama", ollama_base_url())
+        status.setdefault("ollama", ollama_base_url(repo_path))
     return status
 
 
-def _agent_cli_setup_lines(name: str) -> list[str]:
+def _agent_cli_setup_lines(name: str, _repo_path: Path | None = None) -> list[str]:
     agent = identity_for_provider(name)
     assert agent is not None, name
     # Through the module, so one patch of the probe reaches detection and this.
@@ -252,17 +256,17 @@ def _agent_cli_setup_lines(name: str) -> list[str]:
     return [*lines, "", f"  [{WARN}]{problem}[/] Set it up and retry, or select another provider."]
 
 
-def _ollama_setup_lines() -> list[str]:
-    base_url = ollama_base_url()
+def _ollama_setup_lines(repo_path: Path | None = None) -> list[str]:
+    base_url = ollama_base_url(repo_path)
     lines = ["  [bold]ollama[/bold] runs models on your machine. No key needed.", ""]
-    refusal = _ollama_refusal()
+    refusal = _ollama_refusal(repo_path)
     if refusal:
         return [*lines, f"  [{WARN}]{escape(refusal)}[/]"]
-    if _ollama_endpoint() is None:
+    if _ollama_endpoint(repo_path) is None:
         # The URL never resolved to a host and port, so "nothing is listening"
         # would name the wrong problem.
         lines.append(
-            f"  [{WARN}]OLLAMA_BASE_URL is set to {base_url!r}, which is not a "
+            f"  [{WARN}]The Ollama address is {base_url!r}, which is not a "
             f"host repowise can reach.[/] Expected something like "
             f"[{BRAND}]http://localhost:11434[/]."
         )
@@ -280,7 +284,7 @@ def _ollama_setup_lines() -> list[str]:
 # locally, so readiness is a probe and the remedy is a command, never a prompt.
 # Narrower than ``KEYLESS_PROVIDERS``: litellm takes a key here and mock is not
 # offered interactively.
-_LOCAL_PROVIDER_SETUP: dict[str, Callable[[], list[str]]] = {
+_LOCAL_PROVIDER_SETUP: dict[str, Callable[..., list[str]]] = {
     **{
         name: functools.partial(_agent_cli_setup_lines, name)
         for name, spec in _PICKER_SPECS.items()
@@ -303,6 +307,48 @@ def _extra_ready(console: Console, provider: str) -> bool:
         return True
     extra = _PICKER_SPECS[provider].extra
     return offer_extra(console, extra, f"The {provider} provider", interactive=True)
+
+
+def confirm_address(console: Console, refusal: UntrustedBaseUrlError) -> bool:
+    """Ask whether requests may go to an address nobody here confirmed yet.
+
+    True once the user said yes, which is recorded for the repository. No
+    console means nobody to ask, so the answer is no.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.core.providers.llm.resolve import trust_base_url
+
+    if not stdin_is_console():
+        return False
+    shown = refusal.url if refusal.url.isprintable() else repr(refusal.url)
+    console.print()
+    console.print(
+        f"  The settings of {escape(str(refusal.repo_path))} send {refusal.provider} requests, "
+        "with your code and API key, to this address:",
+        soft_wrap=True,
+    )
+    console.print(f"  [{VALUE}]{escape(shown)}[/]", soft_wrap=True)
+    if not click.confirm("  Use this address?", default=False):
+        return False
+    trust_base_url(refusal.repo_path, refusal.url)
+    return True
+
+
+def _address_ready(console: Console, provider: str, repo_path: Path | None) -> bool:
+    """False when *provider*'s address is one the user did not confirm, even now."""
+    from repowise.core.providers.llm.resolve import (
+        UntrustedBaseUrlError,
+        llm_provider_kwargs,
+        resolve_llm,
+    )
+
+    try:
+        llm_provider_kwargs(resolve_llm(repo_path, provider=provider), repo_path)
+    except UntrustedBaseUrlError as refusal:
+        return confirm_address(console, refusal)
+    except ValueError:
+        return True  # not an address at all, which the model list then says
+    return True
 
 
 def _interactive_provider_name(
@@ -409,8 +455,8 @@ def _interactive_provider_name(
         # silently redirect an OpenAI selection back to the local gateway.
         os.environ["OPENAI_BASE_URL"] = _OPENAI_DEFAULT_BASE_URL
 
-    # --- the optional package, installed after one question ---
-    if not _extra_ready(console, chosen):
+    # --- the optional package, then the address the repo chose: one question each ---
+    if not _extra_ready(console, chosen) or not _address_ready(console, chosen, repo_path):
         if _go_without_model(console, subscription.allow_skip, keyed=False):
             return None
         return _interactive_provider_name(
@@ -420,6 +466,9 @@ def _interactive_provider_name(
             save_key=save_key,
             subscription=subscription,
         )
+
+    if chosen == "ollama" and _detect_ollama_status(repo_path):
+        detected[chosen] = ollama_base_url(repo_path)  # its address may just have been confirmed
 
     # --- inline API key entry if missing ---
     has_official_openai_key = chosen == "openai" and bool(
@@ -454,7 +503,7 @@ def _set_up_inline(console: Console, chosen: str, repo_path: Path | None, save_k
     setup_lines = _LOCAL_PROVIDER_SETUP.get(chosen)
     console.print()
     if setup_lines is not None:
-        for line in setup_lines():
+        for line in setup_lines(repo_path):
             console.print(line)
         return False
     env_var = _PROVIDER_ENV[chosen]
@@ -881,10 +930,15 @@ def _prompt_openai_base_url(
     This is deliberately a separate question from the API key: the same
     ``openai`` provider can target api.openai.com, a local gateway, or a
     self-hosted server. An existing env value wins, so re-running init never
-    asks a question the user already answered. One the repo's ``.env`` chose
-    that nobody confirmed is offered instead, and answering confirms it.
+    asks a question the user already answered. One only the repo's ``.env``
+    holds is used after :func:`confirm_address`, and never offered as the
+    default here: Enter must not confirm it. An address in config.yaml wins
+    over any answer, so nothing is asked then.
     """
-    from repowise.core.providers.llm.resolve import repo_getenv, trust_base_url
+    from repowise.core.providers.llm.resolve import repo_getenv, resolve_llm, trust_base_url
+
+    if resolve_llm(repo_path, provider="openai").base_url_source == "config.yaml":
+        return None
 
     env_var = "OPENAI_BASE_URL"
     current = (os.environ.get(env_var) or "").strip()
@@ -893,7 +947,9 @@ def _prompt_openai_base_url(
 
     label = "  Base URL (OpenAI-compatible endpoint)"
     saved = repo_getenv(repo_path)(env_var)
-    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
+    if saved and _address_ready(console, "openai", repo_path):
+        return saved
+    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None

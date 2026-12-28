@@ -165,7 +165,7 @@ class ReportContext:
             # One batch, so the whole repository is folded from the same reads.
             batch: dict[Any, list[str]] = {**files, None: everything} if everything else files
             self._cache["rollups"] = await component_rollups(
-                self.session, self.repository_id, batch, found.test_files
+                self.session, self.repository_id, batch, found.test_files, cut=self.cross_repo
             )
         return self._cache["rollups"]
 

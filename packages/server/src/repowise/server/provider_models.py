@@ -28,6 +28,7 @@ from repowise.core.providers.llm.resolve import (
     UntrustedBaseUrlError,
     llm_provider_kwargs,
     resolve_llm,
+    same_url,
     without_credentials,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
@@ -115,7 +116,7 @@ def _target(
     spec = PROVIDER_SPECS[provider_id]
     selection = resolve_llm(repo_path, provider=provider_id, override_source="request")
     default_model = selection.model or spec.default_model
-    probing = bool(base_url) and not _same_url(base_url, selection.base_url)
+    probing = bool(base_url) and not same_url(base_url, selection.base_url)
     try:
         # A probe replaces the saved URL, so that URL's trust does not matter.
         kwargs = llm_provider_kwargs(
@@ -129,10 +130,6 @@ def _target(
         if spec.api_key_envs:
             kwargs["api_key"] = LOCAL_SERVER_API_KEY
     return default_model, kwargs, None
-
-
-def _same_url(a: str | None, b: str | None) -> bool:
-    return (a or "").rstrip("/") == (b or "").rstrip("/")
 
 
 def _catalog_only(spec: Any, default_model: str, error: str) -> dict[str, Any]:

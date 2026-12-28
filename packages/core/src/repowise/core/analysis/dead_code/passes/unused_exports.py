@@ -13,6 +13,7 @@ from ..constants import (
     _CONTAINER_USE_LANGUAGES,
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
+    _WEAK_RESOLVER_LANGUAGES,
     JVM_NESTED_TYPE_REGISTRARS,
     _is_fixture_path,
 )
@@ -22,7 +23,7 @@ from ..decorator_rules import (
     _is_framework_registered,
     _is_symbol_deprecated,
 )
-from ..finding_helpers import _is_synthetic_node, _symbol_span
+from ..finding_helpers import _is_synthetic_node, _symbol_span, no_importers
 from ..jvm_reachability import (
     annotation_names,
     defines_main,
@@ -462,7 +463,7 @@ class UnusedExportPass:
             symbol_name=sym_name,
             symbol_kind=sym.get("kind"),
             confidence=1.0,
-            reason=f"Public symbol '{sym_name}' has no importers",
+            reason=no_importers(sym_name),
             evidence=[],
             safe_to_delete=True,
             risk_factors=list(path_risk_factors(str(node))),
@@ -524,6 +525,14 @@ class UnusedExportPass:
             modifiers=sym.get("modifiers"),
         ):
             finding.doubt(Doubt.CONTRACT_METHOD)
+
+        language = sym.get("language")
+        if language in _WEAK_RESOLVER_LANGUAGES:
+            finding.doubt(
+                Doubt.WEAK_LANGUAGE,
+                f"Some {language} references resolve to no declaration, "
+                "so having no importer is weak evidence",
+            )
 
         if finding.risk_factors:
             finding.doubt(Doubt.RUNTIME_PATH, risk_evidence(finding.risk_factors))

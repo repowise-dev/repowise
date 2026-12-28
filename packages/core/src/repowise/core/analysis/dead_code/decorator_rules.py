@@ -9,8 +9,13 @@ C# and C++ attributes arrive with their brackets already stripped by the parser.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
+from functools import partial
+from pathlib import Path
+from typing import Any
 
 from ...ingestion.decorator_names import decorator_base as _decorator_base
 from ...ingestion.source_mask import mask_source
@@ -22,6 +27,10 @@ from .constants import (
     _PURE_WRAPPER_DECORATOR_ATTRS,
     _PURE_WRAPPER_DECORATOR_MODULES,
 )
+from .dynamic_markers import read_source_text
+from .finding_helpers import doubt_files
+from .models import DeadCodeFindingData, DeadCodeKind
+from .risk_factors import Doubt
 
 #: Annotation bases (``@`` and any ``(...)`` tail stripped) that mark a symbol deprecated.
 _DEPRECATED_DECORATOR_BASES: frozenset[str] = frozenset(
@@ -103,18 +112,37 @@ def _c_like_code(path: str, text: str) -> str:
     return mask_comments_and_strings(text, hash_comments=False, **mask_dialect(path))
 
 
+def _script_code(path: str, text: str) -> str:
+    """The script blocks alone: a template's ``@click`` and a style's ``@media`` are no marks."""
+    if path.endswith(".astro"):
+        text = _FRONTMATTER.sub(r"\1<script>\2</script>", text)
+    return "".join(
+        # ``split`` puts what the group caught, the blocks, at the odd places.
+        mask_source(part, ".ts", strings=True) if at % 2 else "\n" * part.count("\n")
+        for at, part in enumerate(_SCRIPT_BLOCK.split(text))
+    )
+
+
+#: The script an Astro file opens with, between two ``---`` lines.
+_FRONTMATTER = re.compile(r"\A(\s*+)---[ \t\r]*+(\n.*?\n)---", re.DOTALL)
+#: A block nothing closes runs to the end of the file, as in a browser.
+_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)(?:</script\s*>|\Z)", re.DOTALL | re.IGNORECASE)
+
+
 def _as_written(_path: str, text: str) -> str:
     return text
 
 
 #: How a mark is written, and what blanks a file's comments and strings first, for the languages
 #: whose symbol nodes do not carry every mark: the parser keeps none of a TypeScript class, and a
-#: Java field is no symbol. Python and C# nodes carry them all. Text no masker reads for certain
-#: stays as written, which only finds more.
+#: Java field is no symbol. Python nodes carry them all; C# nodes do too, but a class the parser
+#: could not finish has no node. Text no masker reads for certain stays as written, which only
+#: finds more.
 _WRITTEN_MARKS: Mapping[str, tuple[re.Pattern[str], Callable[[str, str], str]]] = {
     **dict.fromkeys(("arkts", "javascript", "typescript"), (_AT_MARK, _js_code)),
     **dict.fromkeys(("dart", "java", "kotlin"), (_AT_MARK, _c_like_code)),
-    **dict.fromkeys(("astro", "gdscript", "svelte", "vue"), (_AT_MARK, _as_written)),
+    **dict.fromkeys(("astro", "svelte", "vue"), (_AT_MARK, _script_code)),
+    "gdscript": (_AT_MARK, _as_written),
     **dict.fromkeys(
         ("c", "cpp"),
         (
@@ -125,7 +153,10 @@ _WRITTEN_MARKS: Mapping[str, tuple[re.Pattern[str], Callable[[str, str], str]]] 
             _as_written,
         ),
     ),
-    "pascal": (re.compile(r"^[ \t]*\[([A-Za-z_][^\]]{0,500})\]", re.MULTILINE), _as_written),
+    **dict.fromkeys(
+        ("csharp", "pascal"),
+        (re.compile(r"^[ \t]*\[([A-Za-z_][^\]]{0,500})\]", re.MULTILINE), _as_written),
+    ),
     "rust": (re.compile(r"#!?\[([^\]]*)"), _c_like_code),
     "vbnet": (re.compile(r"^[ \t]*<([A-Za-z_][^>]{0,500})>", re.MULTILINE), _as_written),
 }
@@ -171,6 +202,130 @@ def unknown_mark(
         names = {re.sub(r"^__(\w+)__$", r"\1", n) for n in names}
     first = min((n for n in names if n.rpartition(".")[2] not in inert), default=None)
     return None if first is None else shown.format(first)
+
+
+def doubt_marked(
+    findings: list[DeadCodeFindingData],
+    graph: Any,
+    repo_root: Any | None = None,
+    source_map: dict[str, bytes] | None = None,
+    looked_for: AbstractSet[str] = frozenset(),
+) -> list[DeadCodeFindingData]:
+    """Doubt the unused exports and unreachable files with a mark not known inert.
+
+    An export counts the marks on its members, a file those on anything in it.
+    *looked_for* names marks this repository's own scans read, inert elsewhere.
+    Mutates in place and returns the same list.
+    """
+    by_file: dict[str, list[DeadCodeFindingData]] = defaultdict(list)
+    for finding in findings:
+        if finding.kind in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNREACHABLE_FILE):
+            by_file[finding.file_path].append(finding)
+    symbols = {
+        path: [graph.nodes[node] for node in graph.successors(path)] if path in graph else []
+        for path in by_file
+    }
+    fragments = _partial_marks(graph, symbols)
+    file_lines: dict[str, str] = {}
+    for path, group in by_file.items():
+        language = (graph.nodes[path].get("language") or "") if path in graph else ""
+        read = partial(read_source_text, path, str(Path(repo_root or "") / path), source_map)
+        marks = _FileMarks(path, language, symbols[path], read)
+        for finding in group:
+            mark = unknown_mark(language, marks.on(finding, fragments), looked_for)
+            line = f"Carries {mark}, which something may look for"
+            if mark and finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+                file_lines[path] = line
+            elif mark:
+                finding.doubt(Doubt.UNKNOWN_MARK, line)
+            elif marks.unread:
+                finding.doubt(
+                    Doubt.MARKS_UNREAD,
+                    "Its source could not be read, so what marks it carries is unknown",
+                )
+    doubt_files(findings, Doubt.UNKNOWN_MARK, file_lines)
+    return findings
+
+
+class _FileMarks:
+    """The marks in one file, with their lines, and which of them a declaration carries."""
+
+    def __init__(
+        self, path: str, language: str, symbols: list[dict], read: Callable[[], str]
+    ) -> None:
+        placed = [(d.get("start_line") or 0, m) for d in symbols for m in d.get("decorators") or ()]
+        self.unread = False
+        try:
+            placed += written_marks(path, language, read)
+        except OSError:
+            self.unread = True
+        self._placed = sorted(placed)
+        self._names = {data.get("name") or "" for data in symbols}
+        self._edges = [0]
+        self._members: dict[str, list[tuple[int | None, int | None]]] = defaultdict(list)
+        for data in symbols:
+            span = data.get("start_line"), data.get("end_line")
+            self._edges += [line for line in span if line]
+            self._members[data.get("parent_name") or ""].append(span)
+        self._edges.sort()
+
+    def on(self, finding: DeadCodeFindingData, fragments: Mapping[str, list[str]]) -> list[str]:
+        """What *finding* carries: a file all its marks, an export its own and its members'."""
+        if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+            names = self._names
+            marks = [mark for _line, mark in self._placed]
+        else:
+            names = {finding.symbol_name or ""}
+            marks = self.carried_by(*names, finding.start_line, finding.end_line)
+        return marks + [mark for name in names & fragments.keys() for mark in fragments[name]]
+
+    def carried_by(self, name: str, first: int | None, last: int | None) -> list[str]:
+        """The marks on *name*, declared at *first* to *last*, or on one of its members."""
+        reaches = {self._reach(first, last)}
+        # A member can stand elsewhere: in a Rust ``impl``, or below a C++ class.
+        reaches.update(
+            self._reach(*span)
+            for span in self._members.get(name, ())
+            if None in (first, last, *span) or not first <= span[0] <= span[1] <= last
+        )
+        return [
+            mark
+            for start, end in reaches
+            for _line, mark in self._placed[
+                bisect_left(self._placed, (start, "")) : bisect_left(self._placed, (end + 1, ""))
+            ]
+        ]
+
+    def _reach(self, first: int | None, last: int | None) -> tuple[int, float]:
+        """The lines a mark of the declaration at *first* to *last*, or inside it, stands on.
+
+        Some parsers start a declaration below its marks, so the reach begins where the symbol
+        before it ends, or the one around it begins.
+        """
+        if first is None or last is None:
+            return 1, float("inf")
+        return self._edges[max(bisect_left(self._edges, first) - 1, 0)] + 1, last
+
+
+def _partial_marks(graph: Any, symbols: Mapping[str, list[dict]]) -> dict[str, list[str]]:
+    """``{type name: marks}`` over every fragment of the .NET partial types in *symbols*, by file.
+
+    By name alone, wherever the files are: too wide a type only adds a doubt.
+    """
+    names = {
+        data.get("name")
+        for path, declared in symbols.items()
+        if path.endswith((".cs", ".vb"))
+        for data in declared
+    }
+    marks: dict[str, list[str]] = defaultdict(list)
+    split: set[str] = set()
+    for _, data in graph.nodes(data=True) if names else ():
+        for name in names.intersection((data.get("name"), data.get("parent_name"))):
+            marks[name] += data.get("decorators") or ()
+        if data.get("name") in names and "partial" in (data.get("modifiers") or ()):
+            split.add(data["name"])
+    return {name: marks[name] for name in split}
 
 
 #: C# attributes on a type whose reader reaches members that carry no mark of their own.

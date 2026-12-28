@@ -172,11 +172,10 @@ async def test_core_readers_take_the_cut(session_factory) -> None:
         assert tiers["dead-code:high"]["count"] == 1
         assert tiers["dead-code:low"]["count"] == 1
 
-        signals = await collect_node_signals(session, rid, [CONTRACT_PATH], **CUT)
-        assert signals[CONTRACT_PATH].dead_confidence == 0.27
-        # Dead-file counts (module, architecture, community) read is_dead only.
+        # Off the default list, so no dead mark either.
+        assert not await collect_node_signals(session, rid, [CONTRACT_PATH], **CUT)
         uncut = await collect_node_signals(session, rid, [CONTRACT_PATH])
-        assert uncut[CONTRACT_PATH].is_dead is signals[CONTRACT_PATH].is_dead is True
+        assert uncut[CONTRACT_PATH].is_dead is True
 
 
 @pytest.mark.asyncio
@@ -248,7 +247,122 @@ async def test_chat_dataset_and_mcp_actions_take_the_cut(session_factory, monkey
         context = LoadContext(session, repository, ".", no_files, "api")
         rows = {r["path"]: r for r in await load_dead_code(context)}
         assert (rows[SAFE_PATH]["confidence"], rows[SAFE_PATH]["safe_to_delete"]) == (0.9, False)
-        assert rows[CONTRACT_PATH]["confidence"] == 0.27
+        assert CONTRACT_PATH not in rows
 
         block, _ = await _build_next_actions(session, repository, full=True, alias="api")
         assert "dead_code_batch" not in str(block)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_workspace", [False, True], ids=["single repo", "workspace"])
+async def test_every_surface_reads_the_same_two_numbers(
+    client: AsyncClient, app, tmp_path, monkeypatch, in_workspace
+) -> None:
+    """Listed and need-a-look add up to what is stored, and no surface has its own
+    count of either, also when a cut moves a finding from one to the other."""
+    from repowise.core.persistence.models import DeadCodeFinding
+    from repowise.core.report.first_look.context import load_context
+    from repowise.core.report.first_look.sections.dead_code import collect as first_look
+    from repowise.core.report.model import ReportContext
+    from repowise.core.report.sections.dead_code import collect as repo_report
+    from repowise.server.mcp_server import _helpers, _state, get_dead_code
+
+    factory = app.state.session_factory
+    rid = (await create_test_repo(client))["id"]
+    await _seed(factory, rid)
+    async with get_session(factory) as session:
+        for path, confidence in (("src/maybe.py", 0.4), ("src/likely.py", 0.5)):
+            session.add(
+                DeadCodeFinding(
+                    repository_id=rid,
+                    kind="unused_export",
+                    file_path=path,
+                    symbol_name="thing",
+                    confidence=confidence,
+                    lines=3,
+                )
+            )
+    monkeypatch.setattr(_state, "_session_factory", factory)
+    monkeypatch.setattr(_state, "_repo_path", None)
+    cut = {}
+    if in_workspace:
+        cut = CUT
+        _enter_workspace(app, tmp_path, monkeypatch, rid)
+        monkeypatch.setattr(_helpers, "_cross_repo_cut", lambda _alias: CUT)
+        monkeypatch.setattr(
+            "repowise.server.mcp_server.tool_dead_code._cross_repo_cut", lambda _alias: CUT
+        )
+
+    url = f"/api/repos/{rid}/dead-code"
+    summary = (await client.get(f"{url}/summary")).json()
+    listed = (await client.get(url)).json()
+    stored = (await client.get(url, params={"min_confidence": 0.4})).json()
+    rest = (await client.get(url, params={"tier": "low"})).json()
+    assert listed + rest == stored
+    tool = await get_dead_code()
+    tool_all = await get_dead_code(min_confidence=0.4)
+    async with get_session(factory) as session:
+        context = ReportContext(session, rid, ".", alias="api", cross_repo=cut)
+        tiers = {c["name"]: c["data"] for c in await repo_report(context)}
+        ctx = await load_context(session, rid, None, cross_repo=cut)
+        facts = (await first_look(ctx)).facts
+
+    counts = {
+        "REST summary": (summary["total_findings"], summary["need_a_look"]),
+        "REST list": (len(listed), len(stored) - len(listed)),
+        "MCP summary": (tool["summary"]["total_findings"], tool["summary"]["need_a_look"]),
+        "MCP list": (
+            tool["summary"]["filtered_findings"],
+            tool_all["summary"]["filtered_findings"] - tool["summary"]["filtered_findings"],
+        ),
+        "repo report": (
+            tiers["dead-code:high"]["count"] + tiers["dead-code:medium"]["count"],
+            tiers["dead-code:low"]["count"],
+        ),
+        "first-look report": (facts["open_findings"], facts["need_a_look"]),
+    }
+    # The contract cut takes CONTRACT_PATH's 0.9 to 0.27, off the list.
+    expected = (2, 2) if in_workspace else (3, 1)
+    assert counts == dict.fromkeys(counts, expected)
+
+
+@pytest.mark.asyncio
+async def test_the_cached_owner_fold_follows_the_workspace_links(session_factory) -> None:
+    """The links move when another repo is indexed, without a new index of this one."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding, GitMetadata
+    from repowise.server.mcp_server._enrichment import CrossRepoEnricher
+    from repowise.server.services.owner_profile import aggregate_owners
+    from tests.unit.persistence.helpers import insert_repo
+
+    async with get_session(session_factory) as session:
+        rid = (await insert_repo(session)).id
+        session.add(
+            GitMetadata(
+                repository_id=rid,
+                file_path=CONTRACT_PATH,
+                primary_owner_name="Ada",
+                primary_owner_email="ada@example.com",
+            )
+        )
+    await _seed(session_factory, rid)
+    async with get_session(session_factory) as session:
+        on_contract = DeadCodeFinding.file_path == CONTRACT_PATH
+        await session.execute(update(DeadCodeFinding).where(on_contract).values(primary_owner="Ada"))
+
+    async def dead_lines(cut: dict | None) -> int:
+        async with get_session(session_factory) as session:
+            accs, _ = await aggregate_owners(session, rid, cut)
+            return sum(a.dead_code_lines for a in accs.values())
+
+    assert await dead_lines(None) == 30
+    assert await dead_lines(CUT) == 0
+    # One object lives as long as the server and takes new links in place.
+    enricher = CrossRepoEnricher.from_data()
+    cut = {"lookup": enricher, "alias": "api"}
+    assert await dead_lines(cut) == 30
+    fresh = CrossRepoEnricher.from_data()
+    fresh.get_contract_links_as_provider = _Consumed().get_contract_links_as_provider
+    enricher.adopt(fresh)
+    assert await dead_lines(cut) == 0

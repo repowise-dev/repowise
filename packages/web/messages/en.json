@@ -3252,7 +3252,12 @@
       "flaggedForReview": "{findings, plural, one {# finding} other {# findings}} across {lines, plural, one {# line} other {# lines}} {findings, plural, one {is} other {are}} flagged for review.",
       "notJudged": "Not judged for {languages}.",
       "notJudgedTitle": "Not judged",
-      "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository."
+      "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository.",
+      "needALook": "{count, plural, one {# more needs} other {# more need}} a look.",
+      "needALookHint": "They may still be used, so check them first.",
+      "showNeedALook": "Show them",
+      "hideNeedALook": "Hide them",
+      "noneListed": "Nothing sure enough to list"
     },
     "analysisTimeout": "Analysis is taking longer than expected. Reload to see the results.",
     "syncStarted": "Sync started. Findings refresh when it completes",

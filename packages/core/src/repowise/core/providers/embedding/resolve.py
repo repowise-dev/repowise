@@ -369,20 +369,25 @@ def _base_url(name: str, repo_path: Path | str | None) -> tuple[str | None, str 
     )
 
 
+def embedder_model_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
+    """The part of :func:`embedder_kwargs` that says which model, not where it is called."""
+    model = embedding_model_for(name, repo_path)
+    kwargs: dict[str, Any] = {"model": model} if model else {}
+    extra = _EXTRA_KWARGS.get(name)
+    if extra is not None:
+        kwargs.update(extra(repo_path))
+    return kwargs
+
+
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
     """Constructor kwargs for *name*: model, width, endpoint, key.
 
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
     Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` or
-    ``.env`` points the embedder at a host nobody confirmed on this machine,
-    unless its key is the repo's own.
+    ``.env`` points the embedder at a host nobody confirmed on this machine.
     """
-    model = embedding_model_for(name, repo_path)
-    kwargs: dict[str, Any] = {"model": model} if model else {}
-    extra = _EXTRA_KWARGS.get(name)
-    if extra is not None:
-        kwargs.update(extra(repo_path))
+    kwargs = embedder_model_kwargs(name, repo_path)
     # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
     url, source = _base_url(name, repo_path)
     # Passed explicitly so a key in the repo's .env or the global config
@@ -391,11 +396,11 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     if name == "litellm":  # an optional key, so not in the lookup above
         hit = first_env(("LITELLM_API_KEY",), address_repo(source, repo_path), repo_path)
         key = hit.value if hit else None
+    if url:
+        key = guard_base_url(name, url, source, repo_path, key)
+        kwargs["base_url"] = url
     if key:
         kwargs["api_key"] = key
-    if url:
-        guard_base_url(name, url, source, repo_path, key)
-        kwargs["base_url"] = url
     return kwargs
 
 
@@ -404,6 +409,7 @@ __all__ = [
     "KeyLookup",
     "detect_embedder",
     "embedder_kwargs",
+    "embedder_model_kwargs",
     "embedder_reason",
     "embedding_model_for",
     "global_config_embedder",
