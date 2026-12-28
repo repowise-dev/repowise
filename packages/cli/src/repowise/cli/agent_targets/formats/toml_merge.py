@@ -126,9 +126,15 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
 
     Matches the table header at a line start through to the next header or end
     of input, so sibling tables and everything between them survive verbatim.
+
+    A table can also be written as a parent plus sub-tables
+    (``[mcp_servers.repowise]`` followed by ``[mcp_servers.repowise.env]``).
+    Both are the same document, so the sub-tables are removed with the table:
+    *block* renders their contents inline, and leaving them behind defined the
+    same key twice, which the caller's re-parse then rejected.
     """
     table_re = re.compile(
-        r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
+        r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\]\s*\n.*?(?=^\s*\[|\Z)",
     )
     merged_text = table_re.sub("", existing_text).rstrip()
     return f"{merged_text}\n\n{block}\n" if merged_text else f"{block}\n"

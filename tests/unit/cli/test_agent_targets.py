@@ -2208,6 +2208,37 @@ def test_codex_preserves_an_env_table_rather_than_choking_on_it(tmp_path: Path) 
     assert table["timeout"] == 1.5
 
 
+def test_codex_keeps_an_env_sub_table_when_it_merges_the_server(tmp_path: Path) -> None:
+    """The same document, spelled as a parent plus a sub-table.
+
+    ``[mcp_servers.repowise]`` followed by ``[mcp_servers.repowise.env]`` says
+    exactly what an inline ``env`` says. The merge removed only the bare
+    header, so the sub-table survived and defined ``env`` a second time; the
+    caller's re-parse then rejected the result and the command exited 1 with
+    the file untouched.
+    """
+    import tomllib
+
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    codex_target.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    config_path = repo / ".codex" / "config.toml"
+    config_path.write_text(
+        '[mcp_servers.repowise]\ncommand = "repowise"\nargs = ["mcp"]\n\n'
+        '[mcp_servers.repowise.env]\nRUST_LOG = "debug"\n',
+        encoding="utf-8",
+    )
+
+    codex_target.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    text = config_path.read_text(encoding="utf-8")
+    assert tomllib.loads(text)["mcp_servers"]["repowise"]["env"] == {"RUST_LOG": "debug"}
+    assert "[mcp_servers.repowise.env]" not in text
+
+
 def test_codex_refuses_a_value_it_cannot_rewrite_without_a_traceback(tmp_path: Path) -> None:
     """This runs inside ``init`` with no try around it, so it must not raise raw.
 
