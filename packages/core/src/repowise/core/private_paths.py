@@ -40,7 +40,7 @@ _CREDENTIAL_PATHS = frozenset(
     {(".aws", "credentials"), (".docker", "config.json"), (".kube", "config")}
 )
 _CREDENTIAL_SUFFIXES = (".env", ".key", ".pem", ".tfvars", ".tfvars.json")
-#: Kubernetes manifests, and Helm templates of one in this folder.
+#: Kubernetes manifests; in a Helm chart's ``templates`` folder they hold placeholders.
 _MANIFESTS = frozenset({"secret.yaml", "secret.yml", "secrets.yaml", "secrets.yml"})
 #: Folders whose ``.key`` files hold translations.
 _LOCALE_DIRS = frozenset({"locale", "locales", "i18n", "l10n", "lang", "langs", "translations"})
@@ -75,12 +75,19 @@ def _is_template(name: str) -> bool:
     )
 
 
+def _in_chart_templates(folders: list[str]) -> bool:
+    """Whether *folders* lead into ``templates`` of a chart, as in ``charts/api/templates``."""
+    return "templates" in folders and any(
+        "chart" in folder or "helm" in folder for folder in folders[: folders.index("templates")]
+    )
+
+
 def _holds_credentials(folders: list[str], name: str) -> bool:
     """Whether the plain *name*, in *folders*, is that of a file that holds credentials."""
     if _is_template(name) or name.endswith(".schema.json"):
         return False
     name = _COPY.sub("", name)
-    if name in _MANIFESTS and "templates" in folders:
+    if name in _MANIFESTS and _in_chart_templates(folders):
         return False
     if name.endswith(".key") and not _LOCALE_DIRS.isdisjoint(folders):
         return False
