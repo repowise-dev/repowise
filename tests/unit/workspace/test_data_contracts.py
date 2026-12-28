@@ -438,6 +438,30 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::orders" in {c.contract_id for c in contracts}
 
+    def test_alembic_module_constants_reassigned_later_do_not_rewrite_the_table(
+        self, tmp_path: Path
+    ) -> None:
+        # The constants are read as they stood at the call: reassigning
+        # them further down the file must not rename the earlier table.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'TABLE = "orders"\n'
+            'SCHEMA = "core"\n'
+            "\n"
+            "def upgrade():\n"
+            "    op.create_table(TABLE, schema=SCHEMA)\n"
+            "\n"
+            'TABLE = "retired"\n'
+            'SCHEMA = "archive"\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::core.orders" in ids
+        assert "data::archive.retired" not in ids
+
     def test_alembic_helper_calls_in_strings_and_comments_do_not_count(
         self, tmp_path: Path
     ) -> None:
