@@ -79,7 +79,11 @@ For Break Cycle:
 
 - ``plan`` = ``{"cycle": [str, ...], "cut_edges": [{"from": str, "to": str},
   ...]}`` — the files in the import cycle and the minimal set of import edges
-  to invert/abstract to break it (greedy MFAS).
+  to invert/abstract to break it (greedy MFAS). An edge that imports at most
+  three names carries them as ``"names"``, one with more their ``"name_count"``.
+  Optional: ``"equal_cuts"``, up to three other single edges as light as the one
+  named, and ``"inside_folder": True`` (also in
+  ``evidence``) when no two files sit in folders apart from each other.
 - ``evidence`` = ``{"cycle_size": int, "edge_count": int,
   "cut_count": int}`` — the SCC size, total intra-cycle edges, and cut size.
 - ``blast_radius`` = ``{"files": [...], "file_count": int}`` — every file in

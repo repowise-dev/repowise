@@ -211,6 +211,7 @@ async def test_dead_code_summary_names_production_code_no_pass_judges(
         [],
         {"cobol": 2},
     )
+    assert data["coverage"].startswith("Not judged for COBOL (2 files")
 
 
 @pytest.mark.asyncio
@@ -405,3 +406,26 @@ def test_workspace_alias_for_an_unmapped_repo_is_none(tmp_path) -> None:
     assert workspace_alias_for(state, "r1") == "api"
     assert workspace_alias_for(state, "r2") is None
     assert workspace_alias_for(SimpleNamespace(), "r1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_triaged_status_lists_every_finding_with_it(client: AsyncClient, app) -> None:
+    """The default list splits open findings only."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding, GraphNode
+
+    repo = await create_test_repo(client)
+    await _insert_dead_code(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        # A triaged finding is listed while its file is in the index.
+        for path in ("src/dead_module.py", "src/utils.py"):
+            session.add(GraphNode(repository_id=repo["id"], node_id=path, node_type="file"))
+    url = f"/api/repos/{repo['id']}/dead-code"
+    for status, shown in (("open", 0), ("false_positive", 2), ("resolved", 2), ("acknowledged", 2)):
+        async with get_session(app.state.session_factory) as session:
+            await session.execute(update(DeadCodeFinding).values(confidence=0.4, status=status))
+        assert len((await client.get(url, params={"status": status})).json()) == shown, status
+    # A floor the caller names still holds.
+    asked = {"status": "acknowledged", "min_confidence": 0.5}
+    assert (await client.get(url, params=asked)).json() == []

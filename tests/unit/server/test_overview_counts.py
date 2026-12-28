@@ -109,7 +109,11 @@ async def test_ownership_and_security_splits(client: AsyncClient, session_factor
             )
 
     explore = (await client.get(f"/api/repos/{rid}/overview-summary")).json()["explore"]
-    assert explore["ownership"] == {"sole_owned_files": 2}
+    assert explore["ownership"] == {"sole_owned_files": 2, "tracked_files": 5}
+    # The total the Ownership page counts over, not the graph's file count.
+    owners = (await client.get(f"/api/repos/{rid}/owners/summary")).json()
+    assert owners["tracked_files"] == 5
+    assert owners["single_owner_files"] == 2
     assert explore["security"] == {"total": 5, "source": 2, "source_high": 1, "elsewhere": 3}
 
     # The Security page lede reads the same split from its summary, and every
@@ -133,6 +137,6 @@ async def test_explore_counts_on_an_empty_index(client: AsyncClient, tmp_path) -
     repo = await create_test_repo(client, tmp_path)
     explore = (await client.get(f"/api/repos/{repo['id']}/overview-summary")).json()["explore"]
     assert explore["security"] == {"total": 0, "source": 0, "source_high": 0, "elsewhere": 0}
-    assert explore["ownership"] == {"sole_owned_files": 0}
+    assert explore["ownership"] == {"sole_owned_files": 0, "tracked_files": 0}
     assert explore["refactoring"] is None
     assert explore["coverage"] is None

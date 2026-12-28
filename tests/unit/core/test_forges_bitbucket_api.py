@@ -10,13 +10,11 @@ other activity mixed in).
 from __future__ import annotations
 
 import base64
-import inspect
 import json
 from pathlib import Path
 
 import httpx
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands.ci_summary_cmd import ci_summary_command, post_bitbucket_comment
 from repowise.core.ci.summary import GateSummary, with_exit_code
@@ -26,6 +24,7 @@ from repowise.core.forges.bitbucket_api import (
     pull_request_from_url,
     summary_comments,
 )
+from tests.unit._cli_runner import split_runner
 from tests.unit.core._forge_server import serve
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -392,8 +391,7 @@ def test_without_a_pull_request_or_a_token_nothing_is_sent(capsys, env, expected
 
 def test_the_command_posts_with_the_flag(tmp_path) -> None:
     dc = FakeDataCenter()
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(mix_stderr=False) if split else CliRunner()
+    runner = split_runner()
     with serve(dc.handle) as (origin, _):
         result = runner.invoke(
             ci_summary_command,

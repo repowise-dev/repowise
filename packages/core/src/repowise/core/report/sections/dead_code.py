@@ -21,7 +21,11 @@ TOP_FILES = 10
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
-    from repowise.core.analysis.dead_code.serving import TIER_DESCRIPTIONS
+    from repowise.core.analysis.dead_code.serving import (
+        NEED_A_LOOK_COMMAND,
+        TIER_DESCRIPTIONS,
+        need_a_look_text,
+    )
     from repowise.core.components.store import dead_code_ran
     from repowise.core.persistence.crud.analysis.dead_code import get_dead_code_summary
 
@@ -39,9 +43,11 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     )
     # Only with no finding: a pass the coverage sentence does not name (single-file
     # components) can still have found something.
-    if summary["not_judged"] and not summary["judged_languages"] and not summary["total_findings"]:
+    found = summary["total_findings"] + summary["need_a_look"]
+    if summary["not_judged"] and not summary["judged_languages"] and not found:
         return [_unjudged(summary["not_judged"])]
     tiers = summary["confidence_summary"]
+    more = need_a_look_text(summary["need_a_look"], NEED_A_LOOK_COMMAND)
     out = [
         check(
             "dead-code",
@@ -51,6 +57,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             ),
             details=[
                 *_top_file_details(summary),
+                *([more] if more else []),
                 *(f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())),
                 *_coverage_details(summary),
             ],
@@ -58,6 +65,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             basis="inferred",
             data={
                 "by_kind": summary["by_kind"],
+                "need_a_look": summary["need_a_look"],
                 "lines": summary["total_lines"],
                 "top_files": summary["top_files"],
             },

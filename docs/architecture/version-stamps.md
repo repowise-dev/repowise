@@ -20,7 +20,7 @@ Bump a stamp at most once per release. Before moving one, check whether it
 already moved since the last tag:
 
 ```bash
-git log <last-tag>..origin/main -S"<CONSTANT> =" --oneline
+git log <last-tag>..origin/main -G"^<CONSTANT>\b.*=" --oneline
 ```
 
 If it did, do not bump it again. Released users upgrade from the last tag's
@@ -67,7 +67,7 @@ row has its own gate and moves alone; the test lists those by name.
 
 | Constant | File | What a bump triggers | When to bump |
 |---|---|---|---|
-| `HEALTH_ANALYZER_VERSION` | `core/analysis/health/engine.py` | `health_analyzer_changed()` reads true, so the next `update` re-scores health for every file, not only changed ones. Also part of the event snapshot stamp | Any change to what the health re-score writes: a detector, a score, a finding's detail, a biomarker |
+| `HEALTH_ANALYZER_VERSION` | `core/analysis/health/version.py` | `health_analyzer_changed()` reads true, so the next `update` re-scores health for every file, not only changed ones. Also part of the event snapshot stamp | Any change to what the health re-score writes: a detector, a score, a finding's detail, a biomarker |
 | `PERFORMANCE_MODEL_VERSION` | `core/analysis/health/perf/causal.py` | The prefix of every stored performance finding id; an id from another version reads as stale until the re-score rewrites the findings. Coupled with the analyzer | Identity, grouping, actionability or ranking of performance findings changes meaning |
 | `REFACTORING_MODEL_VERSION` | `core/analysis/health/refactoring/identity.py` | The prefix of every stored refactoring plan id; rewritten by the re-score. Coupled with the analyzer | The refactoring identity kernel changes |
 | `FINDING_ID_VERSION` | `core/analysis/health/finding_identity.py` | Hashed into the `public_id` stored on every health finding, so every id changes; stored rows are rewritten by the re-score. Coupled with the analyzer | The finding identity kernel changes |
@@ -119,8 +119,9 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/analysis/decisions/rationale_harvest.py` | Part of the `rationale_harvest.json` fingerprint, so the harvest reruns | The harvest output changes without its input files changing |
 | `_PROMPT_VERSION` | `core/analysis/health/refactoring/llm/enrich.py` | Cached refactoring drafts written under the old prompt are not served; the next request drafts again, with a model call | The prompt's wording changes |
 | `PROMPT_VERSION` | `core/changes/briefing.py` | Briefings kept under the old prompt are not served; the next request writes the window's prose again, with one model call | The prompt's wording or the material it is given changes |
-| `SHAPE_VERSION` | `core/changes/ranking.py` | Kept change shapes read as absent; the next briefing reads the window's largest changes again | The structure facts or their layout change |
+| `SHAPE_VERSION` | `core/changes/ranking.py` | Kept change shapes and window compares read as absent; the next briefing reads the window's largest changes again | The structure facts or their layout change |
 | `PROMPT_VERSION` | `core/changes/summary.py` | Change summaries kept under the old prompt are not served; the next background run writes the newest 50 changes' summaries again, with a model call each | The prompt's wording or the summary's fields change |
+| `PROMPT_VERSION` | `core/workspace/briefing.py` | `.repowise-workspace/briefings.json` from another version reads as empty; the next request writes the workspace's text again, with one model call | The prompt's wording or the material it is given changes |
 | `_ANSWER_SCHEMA_VERSION` | `server/mcp_server/tool_answer/config.py` | Cached `get_answer` payloads below it are ignored and answered again | The stored answer payload or what synthesis writes into it changes |
 | `_OVERLAY_VERSION` | `core/workspace/cross_repo.py` | `cross_repo_edges.json` from an older version is discarded and rebuilt on the next workspace update | The meaning of a persisted cross-repo field changes |
 | `_KG_SCHEMA_VERSION` | `core/analysis/knowledge_graph.py` | `knowledge-graph.json` below it is ignored and the knowledge graph rebuilt | The file's schema changes |

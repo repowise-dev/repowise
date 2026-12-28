@@ -13,12 +13,16 @@ declared in file B. Byte-prefiltered so a repo with no ORM pays nothing.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import structlog
+
+from repowise.core.pyparse import parse_python
 
 from ..complexity.ast_utils import _node_text
 from .reduction_idioms import field_text, ident, walk
@@ -598,6 +602,25 @@ _IMPORTS_DJANGO_RE = re.compile(
 )
 
 
+@cache
+def _class_query(language: Any) -> Any:
+    from tree_sitter import Query
+
+    return Query(language, "(class_definition) @class")
+
+
+def _class_nodes(root: Node, path: str) -> list[Node]:
+    """Every class of a parsed Python file in source order, nested ones too."""
+    from tree_sitter import QueryCursor
+
+    from repowise.core.ingestion.parser import _get_language, grammar_tag_for
+
+    query = _class_query(_get_language(grammar_tag_for("python", path)))
+    # By start: a class starts before the classes inside it.
+    found = QueryCursor(query).captures(root).get("class", [])
+    return sorted(found, key=lambda node: node.start_byte)
+
+
 def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
     """Every class the file at repo-relative *path* declares, as the Django
     reader reads it; empty when the file does not parse."""
@@ -608,12 +631,11 @@ def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
         return []
     root, _lmap = parsed
     django_file = _IMPORTS_DJANGO_RE.search(source) is not None
-    out = [
+    return [
         _django_class(node, name, path, django_file)
-        for node in walk(root)
-        if node.type == "class_definition" and (name := field_text(node, "name"))
+        for node in _class_nodes(root, path)
+        if (name := field_text(node, "name"))
     ]
-    return sorted(out, key=lambda c: c.line)
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,6 +690,23 @@ class DjangoModel:
     proxy: bool = False
     #: The attributes of its foreign keys and one-to-ones (``project`` for ``project_id``).
     keys: frozenset[str] = frozenset()
+
+
+def _label_value(stmt: ast.stmt) -> ast.expr | None:
+    """What *stmt* assigns to ``label``, if it does."""
+    if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+    elif isinstance(stmt, ast.AnnAssign):
+        targets = [stmt.target]
+    else:
+        return None
+    named = any(isinstance(t, ast.Name) and t.id == "label" for t in targets)
+    return stmt.value if named else None
+
+
+def _plain_label(value: ast.expr) -> str | None:
+    text = value.value if isinstance(value, ast.Constant) else None
+    return text if isinstance(text, str) and re.fullmatch(r"\w+", text) else None
 
 
 class DjangoModels:
@@ -774,27 +813,44 @@ class DjangoModels:
         """Whether *base*, not a repo class, may add to *cls* (``models.Model`` adds nothing)."""
         return base not in _PLAIN_BASES and not (base == "Model" and cls.django_file)
 
+    @staticmethod
+    def _app_config_labels(apps: str) -> list[str | None]:
+        """The ``label`` each class of *apps* ends up with (``None`` for a non-literal)."""
+        try:
+            tree = parse_python(apps)
+        except SyntaxError:
+            return []
+        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+        assigned = [[v for stmt in cls.body if (v := _label_value(stmt))] for cls in classes]
+        # A later assignment in the class body replaces an earlier one.
+        return [_plain_label(values[-1]) for values in assigned if values]
+
     def label(self, path: str) -> str | None:
         """The app label of the module at *path*: ``Meta.app_label`` aside, the
         package holding ``models.py`` (or the ``models/`` package), renamed by
         an ``AppConfig.label`` in its ``apps.py``."""
         parts = path.split("/")
-        if parts[-1] == "models.py" and len(parts) >= 2:
-            pkg = parts[:-1]
-        elif "models" in parts[:-1]:
+        if "models" in parts[:-1]:  # first: `shop/models/models.py` is of `shop`
             at = len(parts) - 2 - parts[:-1][::-1].index("models")
             pkg = parts[:at]
+        elif parts[-1] == "models.py" and len(parts) >= 2:
+            pkg = parts[:-1]
         else:
             return None
         if not pkg:
             return None
         apps = self._texts.get("/".join([*pkg, "apps.py"])) or ""
-        found = re.findall(r"^\s+label\s*=\s*['\"](\w+)['\"]", apps, re.MULTILINE)
-        return found[0] if len(set(found)) == 1 else pkg[-1]
+        assigned = self._app_config_labels(apps)
+        if not assigned:
+            return pkg[-1]
+        if any(value is None for value in assigned):
+            return None
+        literals = {value for value in assigned if value is not None}
+        return next(iter(literals)) if len(literals) == 1 else None
 
     def _table(self, cls: DjangoClass, label: str | None) -> str | None:
         db_table = cls.meta.get("db_table")
-        if isinstance(db_table, str) and db_table != "?":
+        if isinstance(db_table, str) and db_table and db_table != "?":
             return db_table.lower()
         if "db_table" in cls.meta or label is None:
             return None
@@ -838,7 +894,7 @@ class DjangoModels:
     def _app_label(self, cls: DjangoClass) -> str | None:
         """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
         app_label = cls.meta.get("app_label")
-        if isinstance(app_label, str) and app_label != "?":
+        if isinstance(app_label, str) and app_label and app_label != "?":
             return app_label
         return None if "app_label" in cls.meta else self.label(cls.path)
 

@@ -17,7 +17,7 @@ import os
 import sqlite3
 import warnings
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -160,8 +160,17 @@ def _make_pragma_listener(busy_timeout_ms: int):
                     _set_journal_mode_wal(cursor)
                     continue
                 cursor.execute(f"PRAGMA {name}={value}")
-        finally:
-            cursor.close()
+        except BaseException:
+            # SQLAlchemy never saw this connection, so nothing else would close
+            # it: a damaged file would keep a thread and an open handle per try.
+            # The cursor goes first, as SQLAlchemy 2.1 cannot close it afterwards.
+            # The first error is the one to report.
+            with suppress(Exception):
+                cursor.close()
+            with suppress(Exception):
+                dbapi_connection.close()  # type: ignore[attr-defined]
+            raise
+        cursor.close()
 
     return _apply_sqlite_pragmas
 
@@ -263,6 +272,13 @@ def resolve_db_url(repo_path: str | Path | None = None) -> str:
     if configured is not None:
         return configured
     return _default_db_url(repo_path)
+
+
+def existing_db_url(repo_path: str | Path) -> str:
+    """:func:`resolve_db_url` without creating the folder, for a background job:
+    an index deleted since the job started must stay deleted."""
+    configured = get_configured_db_url()
+    return configured or f"sqlite+aiosqlite:///{get_repo_db_path(repo_path).as_posix()}"
 
 
 def has_db_store(repo_path: str | Path | None = None) -> bool:
@@ -442,8 +458,12 @@ def create_engine(
         # over each connection checked out inside the overlay's block.
         event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
 
+        # The path, not the engine: this listener hangs on the dialect, which the
+        # mappers' compiled-statement caches hold long after the engine is disposed.
+        database = engine.url.database or ""
+
         def _mark(context: Any) -> None:
-            mark_damage(context.original_exception, engine.url.database or "")
+            mark_damage(context.original_exception, database)
 
         event.listen(engine.sync_engine, "handle_error", _mark)
     return engine

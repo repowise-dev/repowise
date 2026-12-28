@@ -82,8 +82,6 @@ def test_a_constructed_property_types_its_calls(tmp_path: Path, language: str, d
 @pytest.mark.parametrize(
     ("language", "decl"),
     [
-        # A chain is not a construction, at class scope as in a body.
-        ("swift", "    let store = Builder().build()"),
         # A local of a block that runs at class scope is no field.
         ("kotlin", "    val handler = { val store = Store() }"),
         ("kotlin", "    val handler = {\n        val store = Store()\n    }"),

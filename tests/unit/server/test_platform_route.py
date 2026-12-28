@@ -126,6 +126,7 @@ async def test_publish_runs_the_cli_and_returns_its_answer(
     assert calls == [
         [
             sys.executable,
+            "-P",
             "-m",
             "repowise.cli.main",
             "publish",

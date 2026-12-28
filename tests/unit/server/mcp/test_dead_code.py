@@ -18,7 +18,7 @@ async def test_get_dead_code(setup_mcp):
     # dc1 is stored safe but is a whole file, so it reads as review-only.
     assert result["summary"]["safe_to_delete_count"] == 1
 
-    # Engine bands (0.7 / 0.4): dc1 (0.9) + dc2 (0.7) high, dc3 (0.5) medium
+    # Engine bands (0.7 / 0.5): dc1 (0.9) + dc2 (0.7) high, dc3 (0.5) medium
     tiers = result["tiers"]
     assert tiers["high"]["count"] == 2
     assert tiers["medium"]["count"] == 1
@@ -171,11 +171,12 @@ async def test_the_default_floor_reads_the_cut_confidence(setup_mcp, monkeypatch
         tool_dead_code, "_cross_repo_cut", lambda alias: {"lookup": _EveryFileCalled(), "alias": alias}
     )
 
-    # 0.9 / 0.7 / 0.5 cut to 0.27 / 0.21 / 0.15: none clears 0.4.
+    # 0.9 / 0.7 / 0.5 cut to 0.27 / 0.21 / 0.15: none clears 0.5.
     result = await get_dead_code()
     assert not any(t["findings"] for t in result["tiers"].values())
     assert result["summary"]["filtered_findings"] == 0
-    assert result["summary"]["total_findings"] == 3
+    assert result["summary"]["total_findings"] == 0
+    assert result["summary"]["need_a_look"] == 3
     low = await get_dead_code(min_confidence="low")
     assert [f["confidence"] for f in low["tiers"]["low"]["findings"]] == [0.27, 0.21, 0.15]
 
@@ -362,7 +363,7 @@ async def test_a_complete_list_says_what_was_not_judged(setup_mcp):
     result = await get_dead_code()
     assert list(result)[:2] == ["headline", "coverage"]
     assert result["coverage"].startswith("Judged for Python:")
-    assert "Not judged: methods, fields and constants" in result["coverage"]
+    assert "constants and exports of entry-point files" in result["coverage"]
     # The registry withholds unused_internal even when asked for, so no
     # switch is offered for private symbols.
     assert result["coverage"].endswith("; other private symbols are withheld.")
@@ -428,3 +429,42 @@ def test_unfinished_headline_names_the_workspace_repos():
     tiers = {"high": {"findings": [], "count": 0}}
     assert _headline({}, tiers) == "0 shown."
     assert "last index run for api, web, so" in _headline({}, tiers, unfinished=["api", "web"])
+
+
+@pytest.mark.asyncio
+async def test_what_needs_a_look_is_counted_and_listed_on_request(setup_mcp, session):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding
+    from repowise.server.mcp_server import get_dead_code
+
+    assert "need_a_look" not in (await get_dead_code())["summary"]
+
+    await session.execute(update(DeadCodeFinding).values(confidence=0.4))
+    await session.commit()
+
+    result = await get_dead_code()
+    assert result["summary"]["total_findings"] == 0
+    assert result["summary"]["need_a_look"] == 3
+    assert all(t["count"] == 0 for t in result["tiers"].values())
+    # An empty list is no all-clear.
+    assert "3 more need a look: min_confidence=0.4" in result["headline"]
+    assert "3 more need a look" in result["impact"]["recommendation"]
+
+    for asked in ({"min_confidence": 0.4}, {"tier": "low"}, {"min_confidence": "low"}):
+        shown = await get_dead_code(**asked)
+        assert shown["tiers"]["low"]["count"] == 3, asked
+        assert "more need a look" not in shown["headline"]
+
+
+async def test_a_call_for_everything_is_not_told_to_ask_for_it(setup_mcp, session):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding
+    from repowise.server.mcp_server import get_dead_code
+
+    await session.execute(update(DeadCodeFinding).values(confidence=0.4))
+    await session.commit()
+    for asked in ({"min_confidence": 0.4}, {"tier": "low"}):
+        result = await get_dead_code(directory="tests", **asked)
+        assert "need a look" not in result["impact"]["recommendation"], asked

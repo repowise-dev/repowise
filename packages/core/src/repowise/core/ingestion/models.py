@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, get_args
+from itertools import chain
+from sys import intern
+from typing import Any, Literal, get_args
 
 from .languages.registry import REGISTRY as _REGISTRY
 
@@ -308,7 +310,7 @@ class Symbol:
     alias_of: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class NamedBinding:
     """One resolved name from an import statement.
 
@@ -331,7 +333,7 @@ class NamedBinding:
     column: int | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class Import:
     """An import statement extracted from a source file."""
 
@@ -350,9 +352,6 @@ class Import:
     # Python: in a ``try`` body with an ``except ImportError`` handler; runs at
     # load, but the module already survives it failing.
     guarded: bool = False
-    # Python: ``import b`` / ``import a.b`` (not ``from``) whose bound name no
-    # module-level code mentions, so it cannot fail at import inside a cycle.
-    module_form: bool = False
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
@@ -379,18 +378,21 @@ class Import:
         return [b.local_name for b in self.bindings] or list(self.imported_names)
 
 
-@dataclass
+@dataclass(slots=True)
 class GlobImport(Import):
-    """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
+    """An import by pattern: a Vite ``import.meta.glob`` call, or a template path.
 
     ``module_path`` is the first pattern; ``glob_patterns`` holds all of them in
-    order, ``!`` negations included.
+    order, ``!`` negations included. ``computed`` marks a template path
+    (``import(`./langs/${code}.ts`)``, one ``*`` per hole): it says which files
+    may load, not that each one does.
     """
 
     glob_patterns: tuple[str, ...] = ()
+    computed: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class CallReceiver:
     """A call expression used as the receiver of another call.
 
@@ -401,9 +403,6 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
-    # that resolves it is still no bare ``m()``.
-    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -432,7 +431,7 @@ CPP_EXPRESSION = "="
 UNPLACED = -1
 
 
-@dataclass
+@dataclass(slots=True)
 class CallSite:
     """A function or method call extracted from a source file.
 
@@ -467,17 +466,14 @@ class CallSite:
     spawned: bool = False
     # COBOL ``CALL`` / ``LINK`` / ``XCTL``: names a PROGRAM-ID, never a paragraph.
     program_call: bool = False
-    # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
-    # ``"null"``), a class literal (``"Class"``), a String concatenation or a
-    # lambda (``"->0:value"``), else None; None overall when no argument is one.
+    # Apex, C++: each argument's type where it is a literal (``"String"``), else
+    # None; None overall when no argument is one.
     # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
-    # Java: each argument that is a bare name (``start``), else None; None overall
+    # Apex, C++: each argument that is a bare name (``start``), else None; None overall
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
-    # Swift: the argument labels written in parentheses, then those of the trailing closures.
-    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
@@ -486,8 +482,7 @@ class CallSite:
     def on_unnamed_object(self) -> bool:
         """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds a Java one, and only the object's type a
-        C# one. A call with a receiver never is one.
+        Only the object's type binds one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
@@ -499,7 +494,7 @@ HeritageKind = Literal["extends", "implements", "trait_impl", "mixin", "derive"]
 HERITAGE_KIND_VALUES: frozenset[str] = frozenset(get_args(HeritageKind))
 
 
-@dataclass
+@dataclass(slots=True)
 class HeritageRelation:
     """A class/struct/impl inheritance or interface implementation relationship.
 
@@ -619,12 +614,11 @@ ResolutionOrigin = Literal[
     "crate_root",  # 0.88 — Rust crate-scoped reference
     "receiver_import",  # 0.88 — receiver class found in an imported file
     "import_merged",  # 0.85 — in *some* imported file; which one is unattributed
-    # 0.93 — C/C++ `Qualifier::name()`. The class is written at the call
-    # site and declares the method, so nothing is inferred; it ranks with
-    # `receiver_same_file` because both rest on a class NAME matching, and
-    # two namespaces may spell one class name.
+    # 0.93 — Tcl and Perl `Qualifier::name`. The namespace or package is written
+    # at the call site and declares the name, so nothing is inferred; it ranks
+    # with `receiver_same_file` because both rest on a NAME matching.
     "scoped_name",
-    "same_target",  # 0.85 — C/C++ sibling TU of the same build target
+    "same_target",  # 0.85 — C sibling TU of the same build target
     # 0.75 — the (class, method) pair exists somewhere in the repo. The member
     # analogue of `global_unique`, and no more than that: the strategy is
     # named for Rust trait impls but is gated on no language.
@@ -756,6 +750,11 @@ FILE_DEPENDENCY_EDGE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# File -> file edges an import loop can run through: the ones the source writes
+# out. A framework that wires two files together and a file loaded while running
+# are left out, since neither file names the other.
+CYCLE_EDGE_TYPES: frozenset[str] = frozenset({"imports", "type_use", "reads"})
+
 # Symbol → symbol references. "Something reaches this symbol", so containment
 # is excluded: a class containing a method is not the method being used.
 SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
@@ -784,6 +783,10 @@ SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
 # Who may run a symbol in the caller's own process, a mention included. The cost of a
 # task is its worker's, not that of the code that queued it.
 CALLER_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"starts_job"}
+
+
+# What sets a symbol running, for "who triggers this": a call, or code that queues it.
+TRIGGER_EDGE_TYPES: frozenset[str] = frozenset({"calls", "starts_job"})
 
 
 # Symbol → symbol edges along which control can actually reach the target, for
@@ -850,7 +853,7 @@ def combine_load_kinds(
     return type_only, not type_only, False
 
 
-@dataclass
+@dataclass(slots=True)
 class TypeReference:
     """A non-import type reference extracted from a source file.
 
@@ -877,6 +880,7 @@ class TypeReference:
         "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
         "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
+    qualifier: str | None = None  # Rust: the path before the name ("crate::a")
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both
@@ -1012,3 +1016,24 @@ def symbol_id_language(parsed_files: dict[str, ParsedFile], symbol_id: str) -> s
 def compute_content_hash(source: bytes) -> str:
     """Return the SHA-256 hex digest of *source*."""
     return hashlib.sha256(source).hexdigest()
+
+
+def share_names(parsed: ParsedFile) -> None:
+    """Hold each name *parsed* writes once for the whole repository, whose files call and
+    import the same few over and over."""
+
+    def share(record: Any, *fields: str) -> None:
+        for field_ in fields:
+            text = getattr(record, field_)
+            if text is not None:
+                setattr(record, field_, intern(text))
+
+    for site in chain(parsed.calls, parsed.references):
+        share(site, "target_name", "receiver_name")
+        if site.receiver_call is not None:
+            share(site.receiver_call, "target_name", "receiver_name")
+    for held in parsed.imports:
+        share(held, "raw_statement", "module_path")
+        held.imported_names[:] = map(intern, held.imported_names)
+        for binding in held.bindings:
+            share(binding, "local_name", "exported_name")

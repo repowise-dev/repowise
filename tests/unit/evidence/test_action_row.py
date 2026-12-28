@@ -18,6 +18,7 @@ from repowise.core.evidence.action_row import (
 )
 from repowise.core.evidence.compare import Cause, ChangedCommit, Comparison, Slower
 from repowise.core.evidence.function_tests import RowTests
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 
 FN = "packages/cli/status_cmd.py::_index_storage_bytes"
 DRIVER = "packages/cli/status_cmd.py::_workspace_rows"
@@ -67,6 +68,24 @@ def _row(**over):
         },
     }
     return action_row(_measured(), **{**kw, **over})
+
+
+def test_a_measured_share_under_one_percent_reads_as_less_than_one_percent() -> None:
+    statement = row_text(
+        {"share": 0.0006, "statements": {"calls": 1200, "mean_ms": 0.42, "statements": 1}}
+    )
+    assert statement[-1].startswith("<1% of the window's statement time")
+    route = row_text(
+        {
+            "share": 0.004,
+            "routes": {"routes": ["GET /users/{id}"], "requests": 90, "mean_ms": 3.1},
+        }
+    )
+    assert "<1% of the window's request time" in route[-1]
+    zero = row_text(
+        {"share": 0.0, "statements": {"calls": 1200, "mean_ms": 0.42, "statements": 1}}
+    )
+    assert zero[-1].startswith("0% of the window's statement time")
 
 
 def test_a_benchmark_measuring_the_function_beats_the_workload_rerun() -> None:
@@ -429,3 +448,14 @@ def test_a_measured_items_why_puts_its_database_time_before_the_missing_rule() -
         "no rule names what it repeats."
     )
     assert [f.label for f in none["facts"]] == ["self time with libraries"]
+
+
+def test_callers_only_a_guess_joins_are_counted_apart_in_the_row_and_its_text() -> None:
+    known = "packages/cli/status_cmd.py::status_command"
+    plain = _row().as_dict()
+    row = _row(guessed={known}).as_dict()
+    assert row["guessed_callers"] == 1
+    assert f"(1 {GUESS_PHRASE})" in " ".join(row_text(row))
+    # Nothing else moves, and a caller the run measured is no guess.
+    assert {k: v for k, v in row.items() if k != "guessed_callers"} == plain
+    assert _row(guessed={DRIVER}).as_dict() == plain

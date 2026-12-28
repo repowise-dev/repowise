@@ -40,6 +40,7 @@ def _symbol(
         parent_name=parent,
         is_declaration=declaration,
         kind=kind,
+        language="cpp",
         signature=f"{name}() -> {returns}",
         start_line=lines[0],
         end_line=lines[1],
@@ -131,6 +132,19 @@ def test_a_new_header_declaring_what_the_unit_defines_refuses() -> None:
     parsed = _parsed("a.cpp", "a.h", "api.h")
     parsed["a.cpp"].symbols = [_symbol("open", parent="File")]
     parsed["api.h"].symbols = [_symbol("open", parent="File", declaration=True)]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach declares what it defines"
+
+
+def test_a_new_header_declaring_a_function_whose_namespace_the_unit_names_refuses() -> None:
+    """``int geo::area() {}`` is a method of ``geo`` for the parser, and its declaration is not."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "geo.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "geo.h")
+    parsed["a.cpp"].symbols = [_symbol("area", parent="geo", kind="method")]
+    parsed["geo.h"].symbols = [_symbol("area", declaration=True)]
 
     reason = include_reach_refusal(_graph(after), _seed(before), parsed)
 
@@ -444,3 +458,18 @@ def test_a_header_whose_base_enters_its_context_refuses() -> None:
     reason = include_reach_refusal(graph, seed, parsed, scope=("a.cpp",))
 
     assert reason == "frag.inl: a base of its classes can be followed differently"
+
+
+def test_a_header_that_many_files_share_is_walked_once() -> None:
+    reads: list[str] = []
+
+    class Counted(dict):
+        def get(self, key, default=None):
+            reads.append(key)
+            return super().get(key, default)
+
+    parts = {f"part{n}.h" for n in range(50)}
+    units = [f"unit{n}.cpp" for n in range(50)]
+    includes = Counted({"all.h": parts} | {unit: {"all.h"} for unit in units})
+    assert include_reach._reach_of(units, includes) == {"all.h"} | parts
+    assert len(reads) == len(units) + 1 + len(parts)

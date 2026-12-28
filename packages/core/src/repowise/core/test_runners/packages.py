@@ -9,7 +9,6 @@ checkout's package roots (:func:`repowise.core.ingestion.package_roots.scan_pack
 
 from __future__ import annotations
 
-import json
 import posixpath
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
@@ -17,6 +16,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Any
+
+from repowise.core.config_text import load_json
 
 from ..dotnet_test_projects import TEST_PACKAGES as _TEST_PACKAGES
 from ..ingestion.external_systems.maven_model import load_maven_reactor
@@ -135,7 +136,7 @@ class _Checkout:
 
 def _declares_test(manifest: Path) -> bool:
     try:
-        scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts")
+        scripts = load_json(manifest.read_text(encoding="utf-8"), manifest).get("scripts")
     except (OSError, ValueError, AttributeError):
         return False
     script = scripts.get("test") if isinstance(scripts, dict) else None

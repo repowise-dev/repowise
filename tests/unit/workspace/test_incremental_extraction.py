@@ -21,6 +21,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -286,6 +287,25 @@ async def test_dirty_working_tree_forces_re_extraction(
 
     assert sorted(extracted) == ["alpha", "beta"]
     assert any("uncommitted" in c.contract_id for c in second.rows_for_repo("beta"))
+
+
+async def test_after_a_format_change_only_uncommitted_edits_are_changes(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    from repowise.core.workspace.breaking_change import detect_breaking_changes
+
+    older = await _first_run(workspace, tmp_path)
+    older.version -= 1
+    # The older version read a route in beta that this one does not.
+    route = next(c for c in older.contracts if c.repo == "beta" and c.role == "provider")
+    older.contracts.append(replace(route, contract_id="http::GET::/beta/ghost"))
+    api = tmp_path / "alpha" / "svc" / "api.py"
+    api.write_text(api.read_text(encoding="utf-8").replace("/users", "/people"), "utf-8")
+    current = await run_contract_extraction(workspace, tmp_path, [], previous_store=older)
+    changes = detect_breaking_changes(older, current).changes
+    assert [(c.kind, c.contract_id) for c in changes] == [
+        ("removed_endpoint", "http::GET::/alpha/users")
+    ]
 
 
 async def test_changed_contract_config_forces_re_extraction(
@@ -639,6 +659,37 @@ async def test_table_named_in_another_file_updates_like_a_full_run(
 
     assert tables(first) == [("Db.cs", "data::users")]
     assert tables(updated) == [("Db.cs", "data::customer"), ("User.cs", "data::customer")]
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+
+
+async def test_a_repo_that_starts_its_own_database_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    """A migration for other tables settles whose ``users`` the model names."""
+    alpha, beta = tmp_path / "alpha", tmp_path / "beta"
+    (beta / "schema.sql").write_text("CREATE TABLE users (id int);\n", encoding="utf-8")
+    tables = ("users", "pages", "links")
+    (alpha / "models.py").write_text(
+        "".join(f"class {t.title()}:\n    __tablename__ = '{t}'\n" for t in tables),
+        encoding="utf-8",
+    )
+    _commit_all(alpha, beta, message="tables")
+    first = await _first_run(workspace, tmp_path)
+
+    (alpha / "0001_first.py").write_text(
+        "op.create_table('pages')\nop.create_table('links')\n", encoding="utf-8"
+    )
+    _commit_all(alpha, message="migrate")
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    def between(store: ContractStore) -> set[str]:
+        found = [lk for lk in store.contract_links if lk.contract_type == "data"]
+        return {lk.consumer_file for lk in found if lk.consumer_repo != lk.provider_repo}
+
+    assert between(first) == {"models.py", "svc/db.py"}
+    assert between(updated) == set()
+    assert updated.contract_links == full.contract_links
     assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
 
 

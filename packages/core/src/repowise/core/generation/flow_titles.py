@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.entries.model import API, CLI, PROGRAM, ROUTE, TOOL, Entry
 
+from .flow_entries import route_path
 from .flow_trace import FlowStep
 
 if TYPE_CHECKING:
@@ -26,6 +27,15 @@ _TITLE_CHARS = 72
 # Markup, a tag, a signature or a section label ("Args:", "Deprecated:"): text
 # that does not say what the function does.
 _NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|\b_\w+_\b|^\W|^\w+:")
+
+
+def joined_route(names: Sequence[str]) -> str:
+    """One name for a path under every method: ``GET or POST /orders``."""
+    methods = [name.rpartition(" ")[0] for name in names]
+    path = route_path(names[0])
+    if not all(methods):  # a name without a method is the path under all of them
+        return path
+    return f"{' or '.join(filter(None, (', '.join(methods[:-1]), methods[-1])))} {path}"
 
 
 def public_title(entry: Entry) -> str | None:

@@ -23,7 +23,7 @@ def stored_freshness(repo_path: Path) -> dict[str, Any] | None:
     from repowise.core.workspace.update.state import get_head_commit
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(repo_path) as opened:
+        async with repo_index_session(repo_path, required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened

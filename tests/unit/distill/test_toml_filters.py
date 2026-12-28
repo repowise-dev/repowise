@@ -110,6 +110,26 @@ def test_hostile_filter_cannot_drop_error_line() -> None:
     assert out != "all clean"  # short-circuit is gated on error-free output
 
 
+def test_helm_dry_run_manifest_is_not_reported_as_no_changes() -> None:
+    raw = "\n".join(
+        [
+            'Release "web" has been upgraded. Happy Helming!',
+            "NAME: web",
+            "STATUS: pending-upgrade",
+            "MANIFEST:",
+            "---",
+            "# Source: web/templates/deployment.yaml",
+            "kind: Deployment",
+            "spec:",
+            "  replicas: 0",
+        ]
+    )
+    chosen = select_filter("helm upgrade web ./chart --dry-run", raw)
+    assert chosen is not None and chosen.name == "infra_plan"
+    with pytest.raises(ValueError, match="nothing left"):  # the engine shows the raw output
+        chosen.distill(raw)
+
+
 def test_builtin_filters_registered() -> None:
     names = {f.name for f in filter_registry.filters()}
     assert {"install_output", "infra_plan"} <= names

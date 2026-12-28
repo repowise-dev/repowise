@@ -65,13 +65,13 @@ CLI's own `total_cost_usd` is kept under `usage.reported_cost_usd`.
 provider. To choose another:
 
 ```bash
-repowise init --provider claude_cli --model claude_cli/claude-sonnet-5-5
+repowise init --provider claude_cli --model claude_cli/claude-sonnet-5-6
 ```
 
 The `claude_cli/` prefix is optional:
 
 ```bash
-repowise init --provider claude_cli --model claude-opus-5-5
+repowise init --provider claude_cli --model claude-opus-5-6
 ```
 
 ### Concurrency

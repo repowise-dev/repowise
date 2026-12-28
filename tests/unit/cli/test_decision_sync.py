@@ -254,8 +254,16 @@ def _pulled(
 class _Hosted:
     """A fake repowise.dev: one ready snapshot, a pull answer, posts recorded."""
 
-    def __init__(self, monkeypatch, *, decisions=None, index_read=True, pull_status=200,
-                 latest_status=200, post=None):
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        decisions=None,
+        index_read=True,
+        pull_status=200,
+        latest_status=200,
+        post=None,
+    ):
         self.decisions = list(decisions or [])
         self.index_read = index_read
         self.pull_status = pull_status
@@ -397,9 +405,11 @@ class TestPush:
         _sync_on(repo)
         _Hosted(
             monkeypatch,
-            post=lambda p: (422, {"detail": [{"loc": ["body", "title"], "msg": "bad"}]})
-            if p["title"] == "Use JWT"
-            else (201, {"id": HOSTED_OF_OURS, "created": True}),
+            post=lambda p: (
+                (422, {"detail": [{"loc": ["body", "title"], "msg": "bad"}]})
+                if p["title"] == "Use JWT"
+                else (201, {"id": HOSTED_OF_OURS, "created": True})
+            ),
         )
         result = _cli(repo, "push")
 
@@ -450,9 +460,7 @@ class TestPull:
         shown = json.loads(_cli(repo, "show", HOSTED).output)["decision"]
         assert shown["id"] == HOSTED
 
-    def test_a_higher_version_updates_the_copy_and_the_same_one_does_not(
-        self, repo, monkeypatch
-    ):
+    def test_a_higher_version_updates_the_copy_and_the_same_one_does_not(self, repo, monkeypatch):
         self._pull(repo, monkeypatch, decisions=[_pulled(seq=1)])
         same = self._pull(repo, monkeypatch, decisions=[_pulled(seq=1, reason="edited")])
         assert same["unchanged"] == [HOSTED]
@@ -474,9 +482,7 @@ class TestPull:
         assert latest.action == "deprecated"
         assert latest.currency == "dismissed"
 
-    def test_a_copy_gone_upstream_is_kept_when_the_index_was_not_read(
-        self, repo, monkeypatch
-    ):
+    def test_a_copy_gone_upstream_is_kept_when_the_index_was_not_read(self, repo, monkeypatch):
         self._pull(repo, monkeypatch, decisions=[_pulled()])
         out = self._pull(repo, monkeypatch, decisions=[], index_read=False)
 
@@ -543,9 +549,38 @@ class TestPull:
         assert out["retired"] == []
         assert _latest(repo, HOSTED).currency == "active"
 
-    def test_a_new_title_taken_here_skips_that_copy_and_keeps_the_rest(
-        self, repo, monkeypatch
-    ):
+    @pytest.mark.parametrize("currency", [None, "unknown"])
+    def test_unreadable_currency_preserves_the_local_copy(self, repo, monkeypatch, currency):
+        self._pull(repo, monkeypatch, decisions=[_pulled()])
+        broken = _pulled(seq=2)
+        del broken["currency"]
+        if currency is None:
+            del broken["acceptance"]["currency"]
+        else:
+            broken["acceptance"]["currency"] = currency
+
+        out = self._pull(repo, monkeypatch, decisions=[broken])
+        assert out["retired"] == []
+        assert out["skipped"][0]["id"] == HOSTED
+        assert _latest(repo, HOSTED).currency == "active"
+
+    @pytest.mark.parametrize("extra", [None, {}, {"id": "bad id"}, _pulled()])
+    def test_unreliable_id_set_still_refreshes_readable_rows(self, repo, monkeypatch, extra):
+        second = "g" * 32
+        self._pull(repo, monkeypatch, decisions=[_pulled(), _pulled(second, title="Second")])
+        out = self._pull(repo, monkeypatch, decisions=[_pulled(seq=2), extra])
+        assert out["updated"] == [HOSTED]
+        assert out["retired"] == []
+        assert _latest(repo, second).currency == "active"
+
+    def test_explicit_withdrawal_still_retires_a_copy(self, repo, monkeypatch):
+        self._pull(repo, monkeypatch, decisions=[_pulled()])
+        withdrawn = _pulled(seq=2)
+        withdrawn["acceptance"]["currency"] = "dismissed"
+        out = self._pull(repo, monkeypatch, decisions=[withdrawn])
+        assert out["retired"] == [HOSTED]
+
+    def test_a_new_title_taken_here_skips_that_copy_and_keeps_the_rest(self, repo, monkeypatch):
         second = "g" * 32
         self._pull(
             repo, monkeypatch, decisions=[_pulled(), _pulled(second, title="Second decision")]
@@ -559,9 +594,7 @@ class TestPull:
         (record,) = _rows(repo, DecisionRecord, id=HOSTED)
         assert record.title == "Retry webhooks with backoff"
 
-    def test_an_older_server_without_the_route_says_nothing_is_available(
-        self, repo, monkeypatch
-    ):
+    def test_an_older_server_without_the_route_says_nothing_is_available(self, repo, monkeypatch):
         _sign_in()
         _sync_on(repo)
         _Hosted(monkeypatch, pull_status=404)
@@ -677,8 +710,12 @@ class _Client:
 def _items(n: int) -> list[ds.PushResult]:
     return [
         ds.PushResult(
-            id=str(i) * 32, title=f"t{i}", source="agent", accepted=True,
-            result="would_push", payload={"title": f"t{i}"},
+            id=str(i) * 32,
+            title=f"t{i}",
+            source="agent",
+            accepted=True,
+            result="would_push",
+            payload={"title": f"t{i}"},
         )
         for i in range(n)
     ]
@@ -695,8 +732,9 @@ class TestRateLimits:
 
     def test_without_waiting_the_limit_stops_the_run(self):
         client = _Client([(429, {"detail": "Rate limit exceeded"})])
-        run = ds.push("s", _items(2), client=client, wait=False,
-                      sleep=lambda s: pytest.fail("waited"))
+        run = ds.push(
+            "s", _items(2), client=client, wait=False, sleep=lambda s: pytest.fail("waited")
+        )
 
         assert [r.result for r in run.results] == ["refused", "not_sent"]
         assert client.calls == 1
@@ -755,6 +793,11 @@ class TestHostedLimits:
 
 
 class TestParsePull:
+    @pytest.mark.parametrize("total", [None, "1", True, 0, 2])
+    def test_unverified_count_cannot_retire_missing_decisions(self, total):
+        payload = {"index_read": True, "total": total, "decisions": [_pulled()]}
+        assert not ds.can_retire_missing(payload)
+
     def test_each_unreadable_row_is_refused_with_its_reason(self):
         no_version = _pulled("v" * 32)
         no_version["acceptance"]["seq"] = -1

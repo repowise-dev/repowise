@@ -52,6 +52,13 @@ class ProviderSpec:
     #: Where the provider listens when no ``base_url_envs`` value is set, so a
     #: missing variable is fine as long as something answers here.
     default_base_url: str = ""
+    #: The provider's own API hosts, which its key may go to over https even
+    #: when a checkout's settings name the address.
+    public_hosts: tuple[str, ...] = ()
+    #: Credentials the SDK reads from the environment and sends beside the key.
+    extra_credential_envs: tuple[str, ...] = ()
+    #: Given no key, the SDK looks up the model vendor's own one in the environment.
+    finds_vendor_keys: bool = False
     #: Runs with no API key: out-of-band login, a local model, or a proxy.
     keyless: bool = False
     #: Runs with no key when ``base_url`` is a local server (LM Studio, vLLM).
@@ -139,6 +146,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("gemini-3.5-flash-lite", "gemini-4-argon", "gemini-3.8-flash"),
         api_key_envs=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         base_url_envs=("GEMINI_BASE_URL",),
+        public_hosts=("generativelanguage.googleapis.com",),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=4_000_000),
         package="google-genai",
         autodetect_rank=4,
@@ -151,9 +159,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         impl=f"{_LLM}.anthropic:AnthropicProvider",
         label="Anthropic",
         default_model="claude-haiku-5-5",
-        models=("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+        models=("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"),
         api_key_envs=("ANTHROPIC_API_KEY",),
         base_url_envs=("ANTHROPIC_BASE_URL",),
+        public_hosts=("api.anthropic.com",),
+        extra_credential_envs=("ANTHROPIC_AUTH_TOKEN",),
         rate_limit=RateLimitConfig(requests_per_minute=2_000, tokens_per_minute=1_600_000),
         package="anthropic",
         autodetect_rank=0,
@@ -165,10 +175,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         picker_rank=1,
         impl=f"{_LLM}.openai:OpenAIProvider",
         label="OpenAI",
-        default_model="gpt-5.6-luna",
-        models=("gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"),
+        default_model="gpt-6-luna",
+        models=("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-sol"),
         api_key_envs=("OPENAI_API_KEY",),
         base_url_envs=("OPENAI_BASE_URL",),
+        public_hosts=("api.openai.com",),
         keyless_on_loopback=True,
         rate_limit=RateLimitConfig(requests_per_minute=5_000, tokens_per_minute=4_000_000),
         package="openai",
@@ -202,6 +213,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("deepseek-flash", "deepseek-v4-pro"),
         api_key_envs=("DEEPSEEK_API_KEY",),
         base_url_envs=("DEEPSEEK_BASE_URL",),
+        public_hosts=("api.deepseek.com",),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=5_000_000),
         package="openai",
         autodetect_rank=5,
@@ -217,6 +229,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k2.6"),
         api_key_envs=("KIMI_API_KEY",),
         base_url_envs=("KIMI_BASE_URL",),
+        public_hosts=("api.kimi.com", "api.moonshot.ai"),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=5_000_000),
         package="openai",
         autodetect_rank=6,
@@ -237,6 +250,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         ),
         api_key_envs=("EDENAI_API_KEY",),
         base_url_envs=("EDENAI_BASE_URL",),
+        public_hosts=("api.edenai.run", "api.eu.edenai.run"),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="openai",
         # Last on purpose: an unrelated EDENAI_API_KEY in the environment must
@@ -271,6 +285,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("groq/openai/gpt-oss-120b",),
         api_key_envs=("LITELLM_API_KEY",),
         base_url_envs=("LITELLM_BASE_URL", "LITELLM_API_BASE"),
+        finds_vendor_keys=True,
         keyless=True,
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="litellm",
@@ -286,8 +301,8 @@ _SPECS: tuple[ProviderSpec, ...] = (
         default_model="claude_cli/claude-haiku-5-5",
         models=(
             "claude_cli/claude-haiku-5-5",
-            "claude_cli/claude-sonnet-5-5",
-            "claude_cli/claude-opus-5-5",
+            "claude_cli/claude-sonnet-5-6",
+            "claude_cli/claude-opus-5-6",
         ),
         keyless=True,
         # Not needs_repo_cwd: it runs in a scratch dir so the repo's CLAUDE.md

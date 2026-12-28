@@ -143,15 +143,22 @@ class TestBothCallSitesAreBounded:
         assert "_parse_stage(" in src, f"{func} must parse via the shared stage"
         assert "os.cpu_count()" not in src, f"{func} must not size its pool from the host core count"
 
-    async def test_the_bound_reaches_the_real_executor(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("bytes_per_worker,first", [(None, 1), (1, 8)])
+    async def test_the_bound_reaches_the_real_executor(
+        self, tmp_path, monkeypatch, bytes_per_worker, first
+    ):
         """Record what ``ProcessPoolExecutor`` is really constructed with.
 
         The source-text assertions above cannot catch a regression spelled a
         different way; this pins the argument itself on a real ingestion run.
+        Twelve tiny files repay one worker to begin with, and the cap holds for larger work.
         """
         monkeypatch.delenv(ing._PARSE_WORKERS_ENV, raising=False)
         monkeypatch.setattr(ing.os, "cpu_count", lambda: 64)
         monkeypatch.setattr(ing.os, "process_cpu_count", lambda: 64, raising=False)
+
+        if bytes_per_worker is not None:
+            monkeypatch.setattr(ing, "_BYTES_PER_PARSE_WORKER", bytes_per_worker)
 
         for i in range(12):
             (tmp_path / f"mod_{i}.py").write_text(f"def f_{i}(x):\n    return x + {i}\n")
@@ -169,6 +176,15 @@ class TestBothCallSitesAreBounded:
 
         monkeypatch.setattr(parse_pool, "ProcessPoolExecutor", recording)
 
+        began_with: list[int] = []
+        width = parse_pool._Run.width
+
+        def recording_width(run, workers):
+            began_with.append(width(run, workers))
+            return began_with[-1]
+
+        monkeypatch.setattr(parse_pool._Run, "width", recording_width)
+
         parsed, *_ = await ing._run_ingestion(
             tmp_path,
             exclude_patterns=None,
@@ -179,7 +195,8 @@ class TestBothCallSitesAreBounded:
 
         assert parsed, "ingestion parsed nothing, so the run proves nothing"
         assert seen, "no process pool was constructed, so the bound was never exercised"
-        assert seen == [8], f"expected the capped count to reach the executor, got {seen}"
+        assert seen == [8], f"expected the cap to reach the executor, got {seen}"
+        assert began_with[0] == first
 
 
 class TestWorkerImportWeight:

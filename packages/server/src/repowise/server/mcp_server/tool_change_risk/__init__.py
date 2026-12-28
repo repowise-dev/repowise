@@ -1,6 +1,6 @@
 """MCP tool for live commit and range change-risk scoring.
 
-``tool.py`` holds the registered tool; the sibling modules build its blocks.
+``tool.py`` answers the tool ``_declared`` lists; the siblings build its blocks.
 Every name the single module had is re-exported here, and a block calls a
 name tests patch through the package (``_pkg.<name>``), never by bare name,
 or the patch stops reaching it.
@@ -50,7 +50,6 @@ from repowise.core.analysis.prior_fix_impact import (
     unsupported_prior_fixes,
 )
 from repowise.core.fsutils import comparable_path
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._budget.contracts import response_budget_shed_order
 from repowise.server.mcp_server._change_health import (

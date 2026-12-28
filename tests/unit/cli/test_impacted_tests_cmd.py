@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from repowise.cli.main import cli
 from repowise.core.ci.base import CI_BASE_VARS, CI_ENV_VARS
+from tests.unit._cli_runner import split_runner
 
 
 def _git(cwd, *args: str) -> str:
@@ -92,10 +91,7 @@ def repo(tmp_path):
 def _run(repo, *args: str, env: dict[str, str] | None = None):
     # The host CI's own variables must not pick the change.
     env = {**dict.fromkeys((*CI_ENV_VARS, *CI_BASE_VARS), ""), **(env or {})}
-    # Separate streams: click 8.1 mixes stderr into stdout unless told not to.
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(env=env, mix_stderr=False) if split else CliRunner(env=env)
-    return runner.invoke(cli, ["impacted-tests", "--path", str(repo), *args])
+    return split_runner(env=env).invoke(cli, ["impacted-tests", "--path", str(repo), *args])
 
 
 def _err(result) -> str:
@@ -482,6 +478,9 @@ def test_only_files_whose_imports_moved_since_the_index_add_their_tests(
     assert result.stdout == expected
 
 
+_UNITTEST_CASE = "class XTests(TestCase):\n    def test_x(self): pass\n"
+
+
 def _add_test(repo, path: str, imports: str, reason: str | None = "") -> None:
     """Land test *path* on main, index it there importing *imports*, rebase the change."""
     from sqlalchemy import update
@@ -489,7 +488,7 @@ def _add_test(repo, path: str, imports: str, reason: str | None = "") -> None:
     from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 
     _git(repo, "switch", "-q", "main")
-    _write(repo, {path: "def test_x():\n    pass\n"})
+    _write(repo, {path: _UNITTEST_CASE})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", f"add {path}")
     head = _git(repo, "rev-parse", "HEAD")
@@ -516,6 +515,18 @@ def _add_test(repo, path: str, imports: str, reason: str | None = "") -> None:
         await engine.dispose()
 
     asyncio.run(add())
+
+
+def test_a_test_only_its_text_shows_is_selected(repo) -> None:
+    _add_test(repo, "tests/a_tests.py", "src/a.py")
+    data = json.loads(_run(repo, "main...feat", "--format", "json").stdout)
+    assert data["selected"]["tests"] == ["tests/a_tests.py", "tests/test_a.py"]
+
+
+def test_a_changed_test_only_its_text_shows_is_selected_before_it_is_indexed(repo) -> None:
+    _commit_on_branch(repo, "more", {"tests/a_tests.py": _UNITTEST_CASE})
+    data = json.loads(_run(repo, "main...more", "--format", "json").stdout)
+    assert "tests/a_tests.py" in data["selected"]["tests"]
 
 
 def test_a_test_the_indexer_found_walking_the_tree_runs_with_every_subset(repo) -> None:

@@ -1,31 +1,29 @@
 "use client";
 
+import { useCallback, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
-import { useIsNewSurface } from "@/lib/hooks/use-new-surfaces";
+import { useMetaVersion } from "@/lib/hooks/use-meta-version";
+import { activeNewRoutes, navOwnsRoute, subscribeNewSurfaces } from "@/lib/release-moment";
+import type { NavItem } from "./nav-items";
 
-/** Whether a nav item's page is new, and its accessible name with the mark
- *  spelled out (the icon rail shows only a dot). */
-export function useNavNewMark(href: string, label: string, exact?: boolean) {
-  const t = useTranslations("shell");
-  const isNew = useIsNewSurface()(href, exact);
-  return { isNew, ariaLabel: isNew ? `${label}, ${t("newMark")}` : label };
+/** Whether a nav entry leads to a page the latest upgrade highlighted. */
+export function useIsNewNavItem(): (item: Pick<NavItem, "href" | "exact">) => boolean {
+  const version = useMetaVersion().meta?.server_version ?? null;
+  // A string, so an unchanged list keeps its identity between renders.
+  const snapshot = () => activeNewRoutes(version).join("\n");
+  const routes = useSyncExternalStore(subscribeNewSurfaces, snapshot, () => "");
+  return useCallback(
+    (item) => !!routes && routes.split("\n").some((r) => navOwnsRoute(r, item.href, item.exact)),
+    [routes],
+  );
 }
 
-/** Dot plus "New" beside a nav label for a page the latest upgrade added or
- *  changed. `dotOnly` for the collapsed icon rail, with the word kept for
- *  screen readers. */
-export function NewMark({ dotOnly = false }: { dotOnly?: boolean }) {
+/** "New" after a nav label. */
+export function NewMark() {
   const t = useTranslations("shell");
-  if (dotOnly) {
-    return (
-      <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--color-info)]">
-        <span className="sr-only">{t("newMark")}</span>
-      </span>
-    );
-  }
   return (
-    <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-info)]">
-      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[var(--color-info)]" />
+    <span className="ml-auto shrink-0 text-[10px] font-medium text-[var(--color-accent-primary)]">
+      <span className="sr-only">, </span>
       {t("newMark")}
     </span>
   );

@@ -66,7 +66,7 @@ export function stepsForView(actions: readonly NextAction[] | undefined, view: s
 }
 
 export interface StepLabels {
-  /** The one shared agent prompt label: "Copy prompt for your agent". */
+  /** The one shared agent prompt label: "Copy prompt". */
   copyPrompt: string;
   copied: string;
   showCommand: string;

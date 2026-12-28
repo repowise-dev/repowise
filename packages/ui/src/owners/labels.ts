@@ -228,8 +228,8 @@ export const DEFAULT_OWNERSHIP_LABELS: OwnershipLabels = {
   showAutomation: (n) => `Show ${formatNumber(n)} bot and agent ${n === 1 ? "identity" : "identities"}`,
   noMatch: "Nobody matches this search",
   clearSearch: "Clear search",
-  noPeople: "No people yet",
-  noPeopleDescription: "People land with the first git index.",
+  noPeople: "No people in this index",
+  noPeopleDescription: "Ownership comes from git history. A folder without git has none to show; in a git repository, the next sync reads it.",
   showAllPeople: (n, all) => `Show all ${all ? s(n, "contributor", "contributors") : s(n, "person", "people")}`,
   loading: "Loading…",
 

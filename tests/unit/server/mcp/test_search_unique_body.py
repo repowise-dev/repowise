@@ -99,6 +99,41 @@ async def test_a_body_over_the_cap_serves_none(setup_mcp, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_match_on_one_very_long_line_is_still_served(setup_mcp, tmp_path):
+    """A minified bundle's line used to fill the reply, and the matched row was cut from it."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Page, WikiSymbol
+    from repowise.server import mcp_server
+    from repowise.server.mcp_server import search_codebase
+
+    now = datetime.now(UTC)
+    path = tmp_path / "static" / "bundle.js"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("function theme(){return 1};" + "var a=1;" * 40_000 + "\n", encoding="utf-8")
+    async with get_session(mcp_server._session_factory) as session:
+        rid = (await session.execute(select(Page.repository_id).limit(1))).scalar()
+        session.add(
+            WikiSymbol(
+                id="sym-theme", repository_id=rid, file_path="static/bundle.js",
+                symbol_id="static/bundle.js::theme", name="theme", qualified_name="bundle.theme",
+                kind="function", signature="theme()", start_line=1, end_line=1,
+                visibility="public", is_async=False, complexity_estimate=1,
+                language="javascript", created_at=now, updated_at=now,
+            )
+        )
+        await session.commit()
+
+    result = await search_codebase("theme")
+    assert result["exact_match"] is True
+    (row,) = result["results"]
+    assert row["symbol_id"] == "static/bundle.js::theme"
+    assert "source" not in row
+    assert all(len(line["text"]) < 200 for line in result.get("lines", []))
+
+
+@pytest.mark.asyncio
 async def test_a_hybrid_question_serves_no_body(setup_mcp, tmp_path):
     """Hybrid ranks a window of candidates, so it cannot tell one definition from two."""
     from repowise.server.mcp_server import search_codebase

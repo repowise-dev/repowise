@@ -12,13 +12,11 @@ import type { ModuleGroup } from "@repowise-dev/ui/graph/use-module-filter";
 import { PRODUCTION_ONLY, type GraphPopulation } from "@repowise-dev/types/graph";
 import type { ViewMode } from "./use-architecture-data";
 
-export type Scope = "communities" | "files";
 type Signal = "dead" | "hot" | null;
 type GraphColorMode = NonNullable<GraphFlowProps["colorMode"]>;
 
-/** Scope + signal -> the canvas's internal ViewMode, as the web maps them. */
-function toViewMode(scope: Scope, signal: Signal): ViewMode {
-  if (scope === "communities") return "architecture";
+/** Signal -> the canvas's internal ViewMode, as the web maps them. */
+function toViewMode(signal: Signal): ViewMode {
   if (signal === "dead") return "dead";
   if (signal === "hot") return "hotfiles";
   return "full";
@@ -47,7 +45,6 @@ export function useMapState(selectPath: string | undefined) {
   const [moduleGroups, setModuleGroups] = useState<ModuleGroup[]>([]);
 
   const tree = graphScope === "tree";
-  const scope: Scope = graphScope === "communities" ? "communities" : "files";
 
   const handleScopeChange = useCallback((next: GraphScope) => {
     // Narrowing is a file-scope concept and does not survive a scope change.
@@ -57,19 +54,14 @@ export function useMapState(selectPath: string | undefined) {
     setGraphScope(next);
   }, []);
 
-  // Entering a community implies the file scope; leaving returns to the
-  // constellation it came from.
+  // Leaving a community returns to all files.
   const handleActiveCommunityChange = useCallback((next: number | null) => {
     setActiveCommunity(next);
     setInitialNode(null);
-    if (next === null) {
-      setGraphScope("communities");
-      return;
-    }
+    if (next === null) return;
     setActiveModule(null);
     // A slice was never filtered to dead or hot files.
     setSignal(null);
-    setGraphScope("files");
   }, []);
 
   const handleNarrowingChange = useCallback(
@@ -91,8 +83,7 @@ export function useMapState(selectPath: string | undefined) {
     colorMode,
     setColorMode,
     tree,
-    scope,
-    viewMode: toViewMode(scope, signal),
+    viewMode: toViewMode(signal),
     signal,
     activeModule,
     activeCommunity,

@@ -188,12 +188,11 @@ describe("a decision an agent accepted", () => {
     expect(acceptedLine(byAgent({ currency: null, status: "proposed" }))).toBeNull();
   });
 
-  it("names the agent beside Undo on the page, for any source, and only there", () => {
+  it("names the agent once on the page, for any source", () => {
     renderView(
       <DecisionDetail decision={byAgent({ accepter_session: "sess-7" })} adapter={makeAdapter()} />,
     );
-    const line = screen.getByText("Accepted by your agent (sess-7)");
-    expect(line.parentElement).toContainElement(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("Accepted by your agent (sess-7)")).toBeInTheDocument();
     expect(screen.getAllByText(/Accepted by your agent/)).toHaveLength(1);
     expect(screen.queryByText(/From PR review/)).not.toBeInTheDocument();
   });
@@ -281,7 +280,8 @@ describe("undoing an accepted decision", () => {
     const adapter = makeAdapter();
     renderView(<DecisionDetail decision={prReview({ status: "active", rationale: "x" })} adapter={adapter} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Undo/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/won't be suggested again/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));

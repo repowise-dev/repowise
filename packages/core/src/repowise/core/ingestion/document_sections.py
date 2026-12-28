@@ -342,7 +342,6 @@ def _build_page(
     sec: DocumentSection,
     repo_id: str,
     fp: str,
-    is_extracted: bool,
     now: datetime,
 ) -> Page:
     title = " > ".join(sec.heading_trail) if sec.heading_trail else sec.title
@@ -357,6 +356,7 @@ def _build_page(
             "start_line": sec.start_line,
             "end_line": sec.end_line,
             "is_extracted": sec.is_extracted,
+            "related_pages": [],  # as the update that links all pages leaves it
         }
     )
     return Page(
@@ -370,7 +370,7 @@ def _build_page(
         target_path=sec.file_path,
         source_hash=fp,
         content_hash=content_hash,
-        model_name="extractor" if is_extracted else "markdown",
+        model_name="",  # no model wrote it
         provider_name="template",
         freshness_status="fresh",
         metadata_json=meta_json,
@@ -445,7 +445,7 @@ async def _sync_file_sections(
 
     sections = split_document_into_sections(rel_path, md_text, is_extracted=is_extracted)
     now = datetime.now(UTC)
-    new_pages = [_build_page(sec, repo_id, fp, is_extracted, now) for sec in sections]
+    new_pages = [_build_page(sec, repo_id, fp, now) for sec in sections]
     current_ids = {page.id for page in new_pages}
     # Replace the file's rows wholesale: one DELETE and one INSERT batch rather
     # than a primary-key SELECT per section through ``session.merge``.

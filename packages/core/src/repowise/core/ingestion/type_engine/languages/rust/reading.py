@@ -16,6 +16,7 @@ from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
+from ...reads import PAIRED
 from ...types import NULL, Type, substitute
 from .inference import Inference
 from .modules import PRIMITIVES, TYPES, VALUES, Item, Modules, Scope
@@ -133,6 +134,8 @@ class RustReader:
         #: What the loops around give, None for one whose ``break`` holds no value.
         self._loops: list[list[Type]] = []
         self._steps = self._depth = 0
+        #: What the part before gave, of a chain read in parts, and its form.
+        self._last: tuple[Type, str | None] = (None, None)
 
     def walk(self, body: Body) -> dict[int, Answer]:
         if body.root is not None:
@@ -216,6 +219,19 @@ class RustReader:
     def _read_number(self, _expr: Any, _env: _Env, wanted: Type) -> Type:
         wanted = self._infer.full(wanted)
         return wanted if wanted is not None and wanted[0] == "x" else None
+
+    def _read_steps(self, expr: Any, env: _Env, wanted: Type) -> Type:
+        around = self._last
+        *before, end = expr[1]
+        for part in before:
+            t = self._read(part, env)
+            self._last = t, self._form(part, env)
+        t = self._read(end, env, wanted)
+        self._last = around
+        return t
+
+    def _read_last(self, _expr: Any, _env: _Env, _wanted: Type) -> Type:
+        return self._last[0]
 
     def _read_seq(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         self._each(expr[1], env)
@@ -510,8 +526,8 @@ class RustReader:
             return self._variant_of_type(path, env)
         fixed = self._index.bindings(info, t)
         found: dict[str, Type] = {}
-        for name, held in info.members.items():
-            self._index.own(info, name)
+        for name in self._index.names(info):
+            held = self._index.own(info, name)
             if held[0].decl.kind == "field":
                 found[name] = substitute(self._index.written_return(held[0]), fixed)
         return t, found
@@ -885,6 +901,10 @@ class RustReader:
             case "call" | "member":
                 member = self._ran.get(id(expr[1] if expr[0] == "call" else expr))
                 return self._given(member) if member is not None else None
+            case "steps":
+                return self._form(expr[1][-1], env)
+            case "last":
+                return self._last[1]
             case "struct" | "path" | "array" | "tuple" | "range" | "number":
                 return VALUE
         return None
@@ -933,6 +953,10 @@ class RustReader:
         if all(m.library for m in members):
             self._answers[site] = OUTSIDE
             return
+        for member in members:
+            if member.decl.body is None and (member.owner is None or member.owner.kind == "module"):
+                # ``extern "C"``: its call goes on to the one definition of the name.
+                self._index.log.ask(PAIRED)
         symbols = tuple(dict.fromkeys(m.decl.symbol_id for m in members))
         named = tuple(s for s in symbols if s is not None)
         impls = {m.owner.key if m.owner is not None else None for m in members}

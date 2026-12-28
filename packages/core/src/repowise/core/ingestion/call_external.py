@@ -89,6 +89,27 @@ def repo_roots(paths: Iterable[str]) -> frozenset[str]:
     return frozenset(names)
 
 
+def manual_mocks(paths: Iterable[str]) -> frozenset[str]:
+    """Modules a ``__mocks__/`` file among *paths* stands in for (``@scope/pkg``).
+
+    Ceiling: Jest applies a package's manual mock only from a ``roots``
+    directory; any ``__mocks__/`` here counts, which can refuse a real call
+    only in a test file.
+    """
+    names: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        if _MOCKS_DIR not in parts[:-1] or not path.endswith(_JS_SUFFIXES):
+            continue
+        at = len(parts) - 1 - parts[::-1].index(_MOCKS_DIR)
+        rest = parts[at + 1 :]
+        rest[-1] = rest[-1].rsplit(".", 1)[0]
+        if len(rest) > 1 and rest[-1] == "index":
+            rest.pop()
+        names.add("/".join(rest))
+    return frozenset(names)
+
+
 def module_root(ecosystem: str, module: str) -> str:
     """The first segment of *module*'s package, as :func:`repo_roots` names it."""
     return package_root(ecosystem, module).split("/", 1)[0]
@@ -185,7 +206,7 @@ class ExternalCallsMixin:
         on = engine.receiver(file_path, call)
         if on is None:
             return None
-        module = self._module_of_type(file_path, ecosystem, on.type)
+        module = self._module_of_type(file_path, on.type)
         if self._names_repo_code(ecosystem, module):
             return None
         if ecosystem == "npm" and self._mocked_away(file_path, module):
@@ -204,7 +225,7 @@ class ExternalCallsMixin:
             binding=on.known_by,
         )
 
-    def _module_of_type(self, file_path: str, ecosystem: str, name: str) -> str:
+    def _module_of_type(self, file_path: str, name: str) -> str:
         """The import specifier in a type's full name (``pg`` in ``pg.Pool``): one this file
         imports, else what stands before the first part written like a type."""
         imported = [
@@ -359,7 +380,7 @@ class ExternalCallsMixin:
                 return None
             attributes = []
         source = binding.source_file or ""
-        if not source.startswith(_EXTERNAL_PREFIX) or binding.member_of:
+        if not source.startswith(_EXTERNAL_PREFIX):
             return None
         return binding, attributes
 
@@ -414,26 +435,10 @@ class ExternalCallsMixin:
         return specs
 
     def _manual_mocks(self) -> frozenset[str]:
-        """Modules a ``__mocks__/`` file of the repo stands in for (``@scope/pkg``).
-
-        Ceiling: Jest applies a package's manual mock only from a ``roots``
-        directory; any ``__mocks__/`` here counts, which can refuse a real call
-        only in a test file.
-        """
+        """The manual mocks of the repo (:func:`manual_mocks`)."""
         mocks = getattr(self, "_manual_mock_names", None)
         if mocks is None:
-            names: set[str] = set()
-            for path in self._parsed_files:  # type: ignore[attr-defined]
-                parts = path.split("/")
-                if _MOCKS_DIR not in parts[:-1] or not path.endswith(_JS_SUFFIXES):
-                    continue
-                at = len(parts) - 1 - parts[::-1].index(_MOCKS_DIR)
-                rest = parts[at + 1 :]
-                rest[-1] = rest[-1].rsplit(".", 1)[0]
-                if len(rest) > 1 and rest[-1] == "index":
-                    rest.pop()
-                names.add("/".join(rest))
-            mocks = self._manual_mock_names = frozenset(names)
+            mocks = self._manual_mock_names = manual_mocks(self._parsed_files)  # type: ignore[attr-defined]
         return mocks
 
     def _names_repo_code(self, ecosystem: str, module: str) -> bool:

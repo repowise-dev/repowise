@@ -150,6 +150,23 @@ def test_prior_page_ids_widen_forward_resolution():
     }
 
 
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (["repo_overview:shop"], "repo_overview:shop"),
+        # As in a full index, a module of that name wins, in whatever order they are stored.
+        (["repo_overview:shop", "module_page:shop"], "module_page:shop"),
+        (["module_page:shop", "repo_overview:shop"], "module_page:shop"),
+    ],
+)
+def test_the_repository_name_links_to_the_stored_overview(stored, expected):
+    page = _make_page("file_page", "run.sh", "Starts `shop`.")
+
+    attach_wiki_links_and_backlinks([page], prior_page_ids=stored)
+
+    assert [link["target_page_id"] for link in page.metadata["wiki_links"]] == [expected]
+
+
 def test_current_run_pages_win_over_prior_ids():
     """A page regenerated this run resolves to itself, not a stale prior id."""
     pages = [

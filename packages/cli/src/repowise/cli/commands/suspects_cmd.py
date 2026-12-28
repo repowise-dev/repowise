@@ -20,7 +20,7 @@ from repowise.cli.output import emit_json, emit_no_index, format_option
 async def _suspects(root: Path, symptom, since, until, limit: int) -> dict | None:
     from repowise.core.suspects.index import find_suspects
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened

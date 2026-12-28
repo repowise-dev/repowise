@@ -10,9 +10,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
 from repowise.core.changes.evidence import ChangeEvidence, EvidenceItem
+from tests.unit._cli_runner import split_runner
 
 HEAD1, HEAD2, HEAD3 = "a" * 40, "b" * 40, "e" * 40
 SINCE, UNTIL = datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 4, 1, tzinfo=UTC)
@@ -396,7 +396,7 @@ def test_cli_writes_the_pack_and_reports_progress(root: Path, builds, tmp_path: 
     from repowise.cli.main import cli
 
     out = tmp_path / "pack.json"
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
     result = runner.invoke(
         cli,
         ["report", "changes", str(root), "--no-workspace", "--since", "2026-02-01",
@@ -473,7 +473,7 @@ def test_cli_defaults_to_the_window_and_takes_since_all(root: Path, builds, tmp_
     from repowise.core.changes.period import DEFAULT_WINDOW_DAYS
 
     run_async(_add_changes(root, [OLD]))
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
     out = tmp_path / "pack.json"
     args = ["report", "changes", str(root), "--no-workspace", "--format", "json", "--out", str(out)]
 
@@ -627,7 +627,7 @@ def test_no_build_reports_kept_checklists_only(root: Path, builds, tmp_path: Pat
     from repowise.cli.main import cli
 
     out = tmp_path / "pack.json"
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
     result = runner.invoke(
         cli,
         ["report", "changes", str(root), "--no-workspace", "--since", "2026-02-01",
@@ -672,3 +672,31 @@ def test_a_change_outside_every_component_is_told_apart_from_an_unknown_one():
         "1 component(s) changed; 1 change(s) outside every component, 1 with components not known"
     )
     assert summary["data"]["outside_every_component"] == 1
+
+
+def test_checklist_line_names_the_attention_kinds():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    line = _checklist_line({
+        "kept": True, "ok": 6, "attention": 1, "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [
+            {"kind": "health_delta", "status": "attention", "basis": "measured"},
+            {"kind": "owners", "status": "ok", "basis": "measured"},
+        ],
+    })
+    assert line == (
+        "6 ok, 1 attention (health_delta), 4 unknown; "
+        "built 2026-12-18T03:58:37+00:00"
+    )
+
+
+def test_checklist_line_without_attention_has_no_parenthesis():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    line = _checklist_line({
+        "kept": True, "ok": 6, "attention": 0, "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [{"kind": "owners", "status": "ok", "basis": "measured"}],
+    })
+    assert line == "6 ok, 0 attention, 4 unknown; built 2026-12-18T03:58:37+00:00"

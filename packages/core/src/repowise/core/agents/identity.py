@@ -39,12 +39,12 @@ stored slug is coerced to.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import threading
 from dataclasses import dataclass, field
 
 from repowise.core.platform.telemetry import network_disabled
+from repowise.core.programs import find_program
 
 #: The attribution used when evidence is absent or unrecognised. Reserved: no
 #: identity may claim it, because "we could not tell" and "this agent" have to
@@ -151,7 +151,7 @@ class AgentIdentity:
 
     def which(self) -> str | None:
         """Path to the agent's executable, or ``None`` when it is not on PATH."""
-        return shutil.which(self.executable) if self.executable else None
+        return find_program(self.executable) if self.executable else None
 
     def is_installed(self) -> bool:
         return self.which() is not None

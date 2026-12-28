@@ -98,10 +98,10 @@ rules:
     when:
       reaching_tests: missing
     action: require_tests
-  - name: no-silent-contract-breaks
+  - name: governed-code-needs-owner
     when:
-      contract_break: true
-    action: fail
+      decision_crossed: true
+    action: require_owner_review
   - name: no-new-secrets
     gate: security
     with: {fail_on: high}
@@ -110,7 +110,7 @@ rules:
 
 A rule selects [components](#components-and-ownership) by name, tag or criticality,
 then tests conditions over the change's [evidence checklist](CHANGES.md): provenance,
-reaching tests, contract breaks, decisions crossed and bus factor. A rule can also wrap
+reaching tests, decisions crossed and bus factor. A rule can also wrap
 an existing gate (`security`, `coverage`, `doc_drift` or `health`), which then runs
 exactly as the command does on its own. There is no risk-score condition, so rules
 rest on evidence you can check.
@@ -132,7 +132,7 @@ opens offline.
 | `report changes` | Every change merged in a period: components and owning teams, review record, reaching tests, policy verdict, provenance and later outcome, with a period summary | Auditor reviewing change management (SOC 2 CC8.1, ISO 27001 A.8.32, PCI DSS 6.5) |
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
-| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
+| `report estate` | The Workspace report: a workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`

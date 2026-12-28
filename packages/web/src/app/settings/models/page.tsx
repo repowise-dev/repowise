@@ -7,7 +7,7 @@ export default async function ModelsSettingsPage() {
   const t = await getTranslations("settings");
   const tg = await getTranslations("settings.groups");
   return (
-    <SettingsGroup title={tg("models.title")} description={t("provider.description")}>
+    <SettingsGroup className="gap-6" title={tg("models.title")} description={t("provider.description")}>
       <ProviderSection />
     </SettingsGroup>
   );

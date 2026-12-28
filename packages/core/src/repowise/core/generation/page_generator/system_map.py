@@ -49,6 +49,7 @@ def build_run_system_map(run: Any) -> SystemMap | None:
     )
     links, routes = _http_links(run, files, services)
     package_names = {path: services.name_of(path, run.repo_name) for path in services.paths}
+    generated = _generated_module_targets(run)
     return build_system_map(
         files,
         ((s, t, d.get("edge_type", "")) for s, t, d in graph.edges(data=True)),
@@ -65,8 +66,30 @@ def build_run_system_map(run: Any) -> SystemMap | None:
         pages=[
             (mg.key, frozenset(mg.context_paths or mg.file_paths))
             for mg in run.sel_module_groups
+            if mg.key in generated
         ],
     )
+
+
+def _generated_module_targets(run: Any) -> set[str]:
+    """Module targets whose page exists for the map to link to.
+
+    A selected module group is not necessarily a page: level 4 skips empty
+    modules and groups without file contexts, and a scoped run writes only the
+    pages it was asked for. The map shows a link only to a page written this
+    run (``module_page_content``/``completed_page_summaries``) or already
+    stored from an earlier run (``_prior_pages``, or ``completed_ids`` on a
+    resumed one), so a reader never lands on a page that does not exist.
+    """
+    targets: set[str] = set()
+    for attr in ("module_page_content", "completed_page_summaries"):
+        targets.update(getattr(run, attr, None) or ())
+    prior = getattr(getattr(run, "gen", None), "_prior_pages", None) or {}
+    for page_id in (*prior, *getattr(run, "completed_ids", ())):
+        page_type, _, target = str(page_id).partition(":")
+        if page_type == "module_page" and target:
+            targets.add(target)
+    return targets
 
 
 def _ships(run: Any, pf: Any) -> bool:
@@ -109,17 +132,24 @@ def _http_links(
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """``(calling file, route file)`` pairs between containers, and the route files."""
     from repowise.core.workspace.extractors import HttpExtractor
+    from repowise.core.workspace.extractors.base import decoded_source
     from repowise.core.workspace.matching import match_contracts
+    from repowise.core.workspace.repo_routes import shared_mounts
 
     owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
     sources = [
-        (path, suffix, run.source_map[path].decode("utf-8", errors="replace"))
+        (path, suffix, decoded_source(run.source_map[path]))
         for path in files
         if path in run.source_map and (suffix := Path(path).suffix) in suffixes
     ]
+    root = Path(run.repo_path or ".").resolve()
+    held = getattr(run.graph_builder, "held_routes", None)
     try:
-        contracts = HttpExtractor().extract(Path(run.repo_path or "."), files=sources)
+        route_reads, call_reads = shared_mounts(root, held) if run.repo_path else (None, None)
+        contracts = HttpExtractor().extract(
+            root, root.name, files=sources, route_reads=route_reads, call_reads=call_reads
+        )
     except Exception as exc:
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))

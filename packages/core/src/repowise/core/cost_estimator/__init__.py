@@ -21,19 +21,22 @@ from .estimator import (
     estimate_cost,
     estimate_first_look_cost,
 )
+from .heuristics import model_profile
 from .plans import build_generation_plan
 from .pricing import lookup_cost
-from .types import CostEstimate, CostRange, PageTypePlan
+from .types import CostEstimate, CostRange, ModuleSize, PageTypePlan
 
 __all__ = [
     "FIRST_LOOK_CALL_TYPE",
     "STRUCTURAL_PAGE_TYPES",
     "CostEstimate",
     "CostRange",
+    "ModuleSize",
     "PageTypePlan",
     "approximate_generation_plan",
     "build_generation_plan",
     "estimate_cost",
     "estimate_first_look_cost",
     "lookup_cost",
+    "model_profile",
 ]

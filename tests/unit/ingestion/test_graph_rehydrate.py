@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from repowise.core.ingestion.cycles import cycle_graph
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.graph._rehydrate import _NODE_ATTR_KEYS
 from repowise.core.ingestion.models import FileInfo, Import, ParsedFile, Symbol
@@ -265,5 +266,5 @@ def test_type_only_edges_survive_rehydration_and_suppress_cycles():
     hydrated = GraphBuilder.from_persisted(nodes, edges, builder.file_metrics_snapshot())
     assert hydrated.graph()["a.py"]["b.py"]["type_only"] is True
     assert hydrated.graph()["b.py"]["a.py"]["type_only"] is True
-    assert hydrated.cycle_subgraph().number_of_edges() == 0
+    assert cycle_graph(hydrated.graph()).number_of_edges() == 0
 

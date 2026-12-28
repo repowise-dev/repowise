@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from sqlalchemy import select
@@ -415,7 +416,11 @@ def _candidate_justification(h: dict) -> str:
     if summary:
         # First sentence only; the rest is mostly cache-write cost.
         first = summary.split(". ")[0]
-        return (first[:160].rstrip() + ".") if first else ""
+        # A generated summary opens with the file's own name, which the row gives.
+        own = f"`{PurePosixPath(hit_file_path(h) or '').name}` defines "
+        if first.startswith(own):
+            first = "Defines " + first[len(own) :]
+        return (first[:160].rstrip(". ") + ".") if first else ""
     title = h.get("title") or ""
     return title[:160]
 

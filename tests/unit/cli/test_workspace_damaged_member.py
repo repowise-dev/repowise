@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from pathlib import Path
 
@@ -162,3 +163,18 @@ def test_a_docs_member_with_a_held_prune_is_not_called_failed(
     assert (tally.updated, tally.failed, tally.changed) == (1, [], [])
     assert outcome == command.UpdateOutcome.PRUNE_REFUSED
     assert "failed to update" not in capsys.readouterr().out
+
+
+def test_status_names_the_damaged_member_and_its_way_out(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+
+    shown = " ".join(CliRunner().invoke(cli, ["status", str(tmp_path)]).output.split())
+    output = CliRunner().invoke(cli, ["status", str(tmp_path), "--format", "json"]).output
+
+    assert "1 with a damaged index" in shown
+    assert "Move wiki.db" in shown
+    assert "broken path mapping" not in shown
+    assert "repowise init bad" not in shown
+    rows = {r["alias"]: r for r in json.loads(output[output.index("{\n") :])["repos"]}
+    assert rows["bad"]["damage"]["remedy"].startswith("Move wiki.db")
+    assert rows["good"]["damage"] is None
