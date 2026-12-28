@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -80,8 +80,8 @@ def _strip_query(module_path: str) -> str:
     return head if sep and head else module_path
 
 
-def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
-    """Resolve a relative specifier (``./x``, ``../x``) to a file in the repository."""
+def relative_candidates(module_path: str, importer_path: str, *, sfc: bool) -> Iterator[str]:
+    """Every path a relative specifier (``./x``, ``../x``) can name, in probe order."""
     importer_dir = Path(importer_path).parent
     # Join + normalize via posixpath so ``../../helper/html`` collapses
     # against the importer's directory. ``pathlib`` doesn't normalize
@@ -89,15 +89,17 @@ def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext
     # step, every cross-directory relative import silently fails to
     # resolve and reads as an external dep.
     base_posix = posixpath.normpath(posixpath.join(importer_dir.as_posix(), module_path))
-    if base_posix in ctx.path_set:
-        return base_posix
-    for ext in _PROBED_WITH_SFC if ctx.has_sfc_files else _PROBED:
-        candidate = base_posix + ext
-        if candidate in ctx.path_set:
-            return candidate
+    yield base_posix
+    for ext in _PROBED_WITH_SFC if sfc else _PROBED:
+        yield base_posix + ext
     # An extension the compiler emits names the source file
     # (``./foo.js`` is ``./foo.ts``): the one rule of the alias resolver.
-    for candidate in source_names_of_written(base_posix):
+    yield from source_names_of_written(base_posix)
+
+
+def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
+    """Resolve a relative specifier to a file in the repository."""
+    for candidate in relative_candidates(module_path, importer_path, sfc=ctx.has_sfc_files):
         if candidate in ctx.path_set:
             return candidate
     return None

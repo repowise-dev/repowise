@@ -419,10 +419,11 @@ The code decides. Read the named modules when a list here disagrees.
 - **Xcode bridging headers.** An Objective-C header that a `project.pbxproj`
   names in `SWIFT_OBJC_BRIDGING_HEADER` is never reported. A path with a build
   variable other than `SRCROOT` or `PROJECT_DIR` is not read.
-- **Unindexed importers.** An unreachable file that a file Repowise could not
-  index imports by path (a generated registry index, for example) is capped at
-  `0.30` with an evidence line naming the import. Its unused exports keep their
-  own confidence.
+- **Unindexed importers.** An unreachable file that a JavaScript or TypeScript
+  file Repowise could not index (generated, or too large) imports by a relative
+  path is used, when the path fits exactly one file. Any other quoted path to it
+  in an unindexed file (an alias, for example) caps it at `0.30` with an evidence
+  line naming the import. Its unused exports keep their own confidence.
 - **Templates no grammar reads** (`.ftl`, `.jsp`, Facelets `.xhtml`, `.erb`, `.haml`, `.twig`,
   `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
