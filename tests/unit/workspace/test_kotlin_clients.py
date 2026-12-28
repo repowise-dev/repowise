@@ -207,6 +207,24 @@ suspend fun f(client: HttpClient) {
             "http::PUT::/widget/replace",
         ]
 
+    def test_a_path_built_from_segments_is_joined(self):
+        source = """package com.example.sync
+
+import io.ktor.client.*
+import io.ktor.client.request.*
+
+suspend fun run(client: HttpClient, id: String) {
+    client.get { url { path("widgets") } }
+    client.delete { url { path("api", "widgets", id) } }
+    client.put { url { path("/api/widgets") } }
+}
+"""
+        assert ids(source) == [
+            "http::DELETE::/api/widgets/{param}",
+            "http::GET::/widgets",
+            "http::PUT::/api/widgets",
+        ]
+
     def test_a_request_block_verb_becomes_the_contract_method(self):
         assert ids(REQUESTS) == [
             "http::GET::/api/accounts/search",
