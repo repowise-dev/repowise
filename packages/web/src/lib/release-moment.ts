@@ -24,10 +24,12 @@ const NEW_SURFACES_EVENT = "repowise:new-surfaces";
 const LAST_REPO_KEY = "repowise:last-repo";
 /** Set once, on the first visit of a browser with no earlier repowise use. */
 const NEW_BROWSER_KEY = "repowise:new-browser";
+/** The version a new browser started on. */
+const FIRST_VERSION_KEY = "repowise:first-version";
 /** One interruption per session: What's new, a patch note or the welcome. */
 const SESSION_MOMENT_KEY = "repowise:session-moment";
 /** Keys this module writes itself, which say nothing about earlier use. */
-const OWN_KEYS = new Set([LAST_SEEN_KEY, NEW_SURFACES_KEY, LAST_REPO_KEY, NEW_BROWSER_KEY]);
+const OWN_KEYS = new Set([LAST_SEEN_KEY, NEW_SURFACES_KEY, LAST_REPO_KEY, NEW_BROWSER_KEY, FIRST_VERSION_KEY]);
 export const NEW_MARK_DAYS = 14;
 
 export type UpgradeMoment = "none" | "dialog" | "notice";
@@ -116,7 +118,18 @@ export function takeUpgradeMoment(current: string, hasHighlights: boolean): Upgr
 export function markVersionSeen(version: string): void {
   // Whichever moment stores the first version records a new browser.
   recordNewBrowser();
+  if (isNewBrowser() && read(LAST_SEEN_KEY) === null) write(FIRST_VERSION_KEY, version);
   write(LAST_SEEN_KEY, version);
+}
+
+/** Whether this browser used repowise before release `version`, so a notice
+ *  about what that release changed means something to its reader. */
+export function usedBefore(version: string): boolean {
+  if (!isNewBrowser()) return true;
+  if (read(LAST_SEEN_KEY) === null) return false;
+  const first = read(FIRST_VERSION_KEY);
+  // A browser that was new before the first version was stored: an earlier release.
+  return first === null || isNewer(version, first);
 }
 
 /** Whether this browser started out with no repowise use: a first visit now,

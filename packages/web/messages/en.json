@@ -49,6 +49,30 @@
     "updateBannerCommand": "Run <code>{command}</code> to upgrade.",
     "updateBannerHighlights": "repowise <b>v{latest}</b> adds {titles}",
     "newMark": "New",
+    "pageNotices": {
+      "more": "What changed",
+      "less": "Hide",
+      "review": {
+        "title": "Review has a new look.",
+        "line": "It draws what a change reaches as a map of modules, with the tests to run.",
+        "detail": "Pick a branch, a commit or your uncommitted work. The map shows which modules depend on it, the tests to run are one line, and the review and test prompts copy in one click."
+      },
+      "overview": {
+        "title": "The Overview opens on what changed.",
+        "line": "The main changes come first, then what might break.",
+        "detail": "“Since you looked” names up to three main changes and the components they might break, and folds the rest behind Explore. Do next follows it."
+      },
+      "docs": {
+        "title": "The docs walk through how your code works.",
+        "line": "How It Works has a page for each main operation.",
+        "detail": "Each page starts where the operation starts, such as a command, a route or a job, and lists its steps in the order they run. Pages link to the pages they name. The new pages appear after your next docs update."
+      },
+      "systemMap": {
+        "title": "The System map has a new layout.",
+        "line": "Services stand in bands from front to data.",
+        "detail": "Open a part to see its callers, calls, data and outside systems, with the file and line on both sides. You can also ask what a change to it reaches, or follow a request across services."
+      }
+    },
     "updatedLabel": "Updated",
     "updatedNotice": "repowise is now <b>v{version}</b>.",
     "seeWhatChanged": "See what changed",

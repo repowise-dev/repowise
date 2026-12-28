@@ -217,7 +217,7 @@ type OpenBandProps = Omit<StepBandProps, "dismissed" | "onRestore"> & {
   ref: Ref<HTMLElement>;
 };
 
-/** The band itself. A stale step with no refresh of the host's opens on its command. */
+/** The band itself: one line. The dot in the payoff says that a step is stale. */
 function OpenBand({
   ref,
   step,
@@ -231,7 +231,7 @@ function OpenBand({
   className,
 }: OpenBandProps) {
   const stale = step.state === "stale";
-  const [showCommand, setShowCommand] = useState(stale && !onRefresh);
+  const [showCommand, setShowCommand] = useState(false);
   return (
     <section
       ref={ref}
@@ -239,8 +239,7 @@ function OpenBand({
       aria-label={step.title}
       data-state={step.state}
       className={cn(
-        "border-l-2 py-1.5 pl-3 focus:outline-none",
-        stale ? "border-[var(--color-warning)]" : "border-[var(--color-border-default)]",
+        "border-l-2 border-[var(--color-border-default)] py-1.5 pl-3 focus:outline-none",
         className,
       )}
     >
@@ -272,7 +271,8 @@ function OpenBand({
                 {showCommand ? labels.hideCommand : labels.showCommand}
               </button>
             )}
-            <BandExtras action={action} secondary={secondary} />
+            {/* Old data has one thing to do; the hosted tip waits for an open step. */}
+            <BandExtras action={action} secondary={stale ? undefined : secondary} />
           </div>
         </div>
         <button
