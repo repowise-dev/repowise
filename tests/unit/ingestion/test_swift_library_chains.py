@@ -52,6 +52,53 @@ func run(books: PassthroughSubject<Book, Error>, last: CurrentValueSubject<Page,
 """) == {"page": "Page.turn", "book": "Book.open", "now": "Page.turn"}
 
 
+_JOINED = """
+class Page { func turn() {} }
+class Slip: Error { func tell() {} }
+class Own { func hit() {} }
+func get() -> AnyPublisher<Page, Slip> { fatalError() }
+func sure() -> AnyPublisher<Page, Never> { fatalError() }
+func other() -> PassthroughSubject<Page, Slip> { fatalError() }
+"""
+
+
+@pytest.mark.parametrize(("kind", "chain"), [
+    ("Map", "get().map { $0 }.map { $0 }"),
+    ("TryMap", "get().map { $0 }.tryMap { $0 }.map { $0 }"),
+    ("CompactMap", "get().compactMap { $0 }.map { $0 }.compactMap { $0 }"),
+    ("Filter", "get().filter { _ in true }.filter { _ in true }"),
+    ("SetFailureType", "sure().setFailureType(to: Slip.self).setFailureType(to: Slip.self)"),
+    ("MergeMany", "get().merge(with: get()).merge(with: get())"),
+    ("SwitchToLatest", "get().map { _ in get() }.switchToLatest()"),
+    ("Merge", "get().merge(with: other())"),
+    ("Merge4", "get().merge(with: other()).merge(with: other()).merge(with: get())"),
+])
+def test_an_operator_joins_with_the_same_one_before_it(one, kind: str, chain: str) -> None:
+    joined = "" if kind in ("SwitchToLatest", "Merge", "Merge4") else f"{chain}.up().only().«up»turn()"
+    found = one(_JOINED + f"""
+extension AnyPublisher {{ func only() -> Output {{ fatalError() }} }}
+extension Publishers.{kind} {{
+    func own() -> Own {{ Own() }}
+    func up() -> Upstream {{ fatalError() }}
+}}
+func run() {{
+    {chain}.«kind»own().«it»hit()
+    {joined}
+}}
+""")
+    assert found == {"kind": f"Publishers.{kind}.own", "it": "Own.hit"} | ({"up": "Page.turn"} if joined else {})
+
+
+@pytest.mark.parametrize("chain", [
+    "sure().flatMap { _ in get() }", "sure().map { _ in get() }.switchToLatest()",
+    "get().flatMap { _ in get() }", "get().map { _ in get() }.switchToLatest()",
+])
+def test_a_publisher_that_never_fails_takes_the_failure_of_the_inner_one(one, chain: str) -> None:
+    assert one(_JOINED + f"""
+func run() {{ {chain}.catch {{ slip in slip.«slip»tell(); return get() }}.sink {{ $0.«page»turn() }} }}
+""") == {"slip": "Slip.tell", "page": "Page.turn"}
+
+
 def test_a_type_of_the_repository_goes_before_the_one_of_combine(one) -> None:
     assert one("""
 class Page { func turn() {} }
