@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
 from repowise.core.analysis.dead_code.name_occurrences import clamp_path_mentions
 from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
@@ -38,20 +39,20 @@ def _file(path: str, confidence: float = 1.0) -> DeadCodeFindingData:
 
 def _clamp(path: str, source: dict[str, str]) -> DeadCodeFindingData:
     finding = _file(path)
-    kept = clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()})
+    kept = clamp_path_mentions([finding], Mentions({p: s.encode() for p, s in source.items()}))
     assert kept == [finding], "the finding was dropped"
     return finding
 
 
 def test_a_file_already_under_the_review_tier_gets_the_line_and_keeps_its_number():
     finding = _file("src/loader.py", confidence=0.3)
-    clamp_path_mentions([finding], {"docs/usage.md": b"See `src/loader.py`."})
+    clamp_path_mentions([finding], Mentions({"docs/usage.md": b"See `src/loader.py`."}))
     assert finding.confidence == 0.3
     assert "docs/usage.md" in finding.evidence[-1]
 
 
 def _dropped(path: str, source: dict[str, str]) -> bool:
-    return clamp_path_mentions([_file(path)], {p: s.encode() for p, s in source.items()}) == []
+    return clamp_path_mentions([_file(path)], Mentions({p: s.encode() for p, s in source.items()})) == []
 
 
 def test_a_json_manifest_listing_example_files_caps_them():
@@ -170,7 +171,7 @@ def test_the_changesets_changelog_module_and_its_exports_are_used():
         "module.exports = fns\n",
     }
     findings = [_file(module), _export(module, "getReleaseLine")]
-    assert clamp_path_mentions(findings, {p: s.encode() for p, s in source.items()}) == []
+    assert clamp_path_mentions(findings, Mentions({p: s.encode() for p, s in source.items()})) == []
 
 
 def test_a_setup_file_a_config_runs_keeps_its_unused_exports():
@@ -179,20 +180,20 @@ def test_a_setup_file_a_config_runs_keeps_its_unused_exports():
     setup = "export function allowNetConnect() {}\nbeforeAll(() => {})\n"
     source = {"src/vitest.config.ts": config, "src/vitest.setup.ts": setup}
     finding = _export("src/vitest.setup.ts", "allowNetConnect")
-    assert clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()}) == [finding]
+    assert clamp_path_mentions([finding], Mentions({p: s.encode() for p, s in source.items()})) == [finding]
 
 
 def test_an_export_a_manifest_lists_keeps_its_confidence():
     # A coverage omit list in pyproject.toml names a file without loading it.
     finding = _export("pkg/contrib/plugin.py", "setup")
     source = {"pyproject.toml": b'omit = ["*pkg/contrib/plugin.py"]\n'}
-    assert clamp_path_mentions([finding], source) == [finding]
+    assert clamp_path_mentions([finding], Mentions(source)) == [finding]
 
 
 def test_an_export_a_doc_names_by_path_keeps_its_confidence():
     finding = _export("src/lib/api.ts", "helper")
     source = {"docs/api.md": b"See src/lib/api.ts for the client.\n"}
-    assert clamp_path_mentions([finding], source) == [finding]
+    assert clamp_path_mentions([finding], Mentions(source)) == [finding]
     assert finding.confidence == 1.0
 
 
@@ -260,7 +261,7 @@ def test_a_path_a_config_only_computes_with_is_not_loaded(config):
         assert not _dropped("src/old.ts", {name: config})
         finding = _export("src/old.ts", "default")
         source = {name: config, "src/old.ts": "export default 1;\n"}
-        assert clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()})
+        assert clamp_path_mentions([finding], Mentions({p: s.encode() for p, s in source.items()}))
 
 
 def test_a_plugin_in_a_plugins_array_loads_its_path():
@@ -341,7 +342,7 @@ def test_a_registry_listed_file_loses_its_default_export_and_keeps_the_others():
     source = {p: s.encode() for p, s in _registry_source().items()}
     page = f"{REGISTRY_ROOT}/blocks/login-01/page.tsx"
     default, other = _export(page, "Page"), _export(page, "meta")
-    assert clamp_path_mentions([_file(page), default, other], source) == [other]
+    assert clamp_path_mentions([_file(page), default, other], Mentions(source)) == [other]
 
 
 def test_a_registry_path_that_resolves_in_two_folders_keeps_the_cap():

@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -65,7 +65,6 @@ from ...ingestion.languages.js_config_values import (
     value_spans,
 )
 from ...ingestion.languages.registry import REGISTRY
-from ...ingestion.models import TS_JS_LANGUAGES
 from ...ingestion.source_mask import can_mask, mask_source
 from ...ingestion.ts_declarations import declaration_stem
 from .constants import (
@@ -80,37 +79,16 @@ from .constants import (
 from .entry_shape import export_shape
 from .finding_helpers import no_importers
 from .jvm_name_scope import JvmNameScope
+from .mentions import (
+    IDENTIFIER_RE,
+    JS_IDENTIFIER_RE,
+    Mentions,
+    _is_js_ts,
+    names_path,
+    searchable_token,
+)
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import Doubt
-from .token_cache import scanned
-
-#: Identifier shape, matched over raw bytes so nothing has to be decoded — the
-#: scan covers every indexed file, and decoding them all would dominate it.
-#: ASCII-only is deliberate: a non-ASCII identifier that fails to match can
-#: only under-suppress, which is the safe direction.
-IDENTIFIER_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
-
-#: Identifier shape for JavaScript / TypeScript family (.js, .ts, .jsx, .tsx, .mjs, .cjs, .svelte, .vue, .astro).
-#: Admits `$` anywhere in the identifier and allows length >= 1.
-JS_IDENTIFIER_RE = re.compile(rb"[A-Za-z_$][A-Za-z0-9_$]*")
-
-#: Shortest name this check can answer for. :data:`IDENTIFIER_RE` needs three
-#: characters, so a two-character name matches nowhere — including on its own
-#: declaration. Reading that as "the name appears nowhere" would turn the
-#: strongest verdict into the least reliable one, so a name this short is
-#: treated as a question we cannot ask rather than as an answer.
-MIN_ANSWERABLE_NAME_LEN = 3
-MIN_ANSWERABLE_NAME_LEN_JS = 1
-
-_JS_TS_EXTENSIONS: frozenset[str] = frozenset(
-    {".astro", ".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".svelte", ".ts", ".tsx", ".vue"}
-)
-
-
-def _is_js_ts(path: str | None) -> bool:
-    if not path:
-        return False
-    return PurePosixPath(path).suffix.lower() in _JS_TS_EXTENSIONS
 
 
 class _Answer(Enum):
@@ -140,40 +118,6 @@ class _Verdict:
 _NOT_SEARCHABLE = _Verdict(_Answer.NOT_SEARCHABLE)
 _SPAN_UNKNOWN = _Verdict(_Answer.SPAN_UNKNOWN)
 _ABSENT = _Verdict(_Answer.ABSENT)
-
-
-def file_identifiers(blob: bytes, path: str = "") -> frozenset[bytes]:
-    """The distinct identifier tokens of *blob*, scanned once per bytes."""
-    is_js = _is_js_ts(path)
-    regex = JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE
-    key = "js_identifiers" if is_js else "identifiers"
-    return scanned(key, blob, lambda: regex.findall(blob))
-
-
-def occurrence_files(
-    source_map: Mapping[str, bytes],
-    names: set[bytes],
-    identifiers: Callable[[str], frozenset[bytes]] | None = None,
-) -> dict[bytes, set[str]]:
-    """For each name in *names*, the indexed files whose source writes it.
-
-    One pass over the whole indexed source. The candidate names are known
-    before the scan starts, so the returned map only ever holds the few names
-    some finding actually asks about rather than every identifier in the
-    repository — which is what keeps this affordable on a large tree.
-
-    *identifiers* gives a path's tokens when the map's text is not what is
-    scanned as is (see ``c_name_uses._CodeOnly``).
-    """
-    found: dict[bytes, set[str]] = {}
-    if not names:
-        return found
-    for path in source_map:
-        tokens = identifiers(path) if identifiers else file_identifiers(source_map[path], path)
-        # The intersection runs in C over the smaller of the two sets.
-        for token in names.intersection(tokens):
-            found.setdefault(token, set()).add(path)
-    return found
 
 
 def _uses_in_own_file(
@@ -323,43 +267,6 @@ def _blank(match: re.Match[str]) -> str:
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
-def searchable_token(
-    name: str,
-    path: str | None = None,
-    language: str | None = None,
-) -> bytes:
-    """The searchable form of *name*, or empty when the scan cannot find it.
-
-    The one rule is that the result must be something the identifier scan
-    would actually match, because a token the scan cannot produce is absent
-    from every file including the one that declares it — and reading that as
-    "the name appears nowhere" would turn the strongest verdict into the least
-    reliable one. Two shapes fail it, for different reasons:
-
-    * a non-ASCII name, since ``encode(errors="ignore")`` drops characters
-      rather than failing and would search for ``caf`` on behalf of ``café``,
-      letting an unrelated ``caf`` elsewhere read as a use;
-    * a name carrying a character the identifier shape does not admit, such as
-      the ``$`` in a JVM synthetic name, which the scan would only ever see as
-      two shorter tokens (JavaScript and TypeScript admit ``$``).
-    """
-    encoded = name.encode("ascii", "ignore")
-    if encoded.decode("ascii") != name:
-        return b""
-    is_js = (
-        _is_js_ts(path)
-        if path is not None
-        else (language in TS_JS_LANGUAGES if language is not None else False)
-    )
-    if is_js:
-        if len(encoded) < MIN_ANSWERABLE_NAME_LEN_JS or not JS_IDENTIFIER_RE.fullmatch(encoded):
-            return b""
-        return encoded
-    if len(encoded) < MIN_ANSWERABLE_NAME_LEN or not IDENTIFIER_RE.fullmatch(encoded):
-        return b""
-    return encoded
-
-
 def _is_own_type_sibling(occurrence: str, declaring: str) -> bool:
     """True when *occurrence* is *declaring*'s own generated declaration file.
 
@@ -405,21 +312,18 @@ def _uses_elsewhere(
 
 
 def _verdicts(
-    source_map: dict[str, bytes],
+    mentions: Mentions,
     candidates: list[DeadCodeFindingData],
     scope: JvmNameScope | None = None,
 ) -> dict[int, _Verdict]:
-    """One verdict per candidate, from one repo-wide scan plus targeted reads.
+    """One verdict per candidate, from who writes its name plus targeted reads.
 
     With *scope*, another file's mention counts only when its bare name can
     refer to the candidate's own class.
     """
-    # Built from the candidates alone, which is what keeps a whole-repo scan
-    # affordable: the index only ever holds the names some finding asks about.
-    answerable = {
-        searchable_token(f.symbol_name, path=f.file_path) for f in candidates
-    } - {b""}
-    occurrences = occurrence_files(source_map, answerable)
+    occurrences = mentions.writers(
+        {searchable_token(f.symbol_name, path=f.file_path) for f in candidates}
+    )
 
     out: dict[int, _Verdict] = {}
     # A name occurring in no file but its own needs the declaration's span
@@ -446,12 +350,12 @@ def _verdicts(
             out[id(finding)] = _NOT_SEARCHABLE
 
     for path, pending in same_file_only.items():
-        out.update(_uses_in_own_file(source_map, path, pending))
+        out.update(_uses_in_own_file(mentions.source_map, path, pending))
     return out
 
 
 def clamp_unverified_absence(
-    findings: list[DeadCodeFindingData], source_map: dict[str, bytes]
+    findings: list[DeadCodeFindingData], mentions: Mentions
 ) -> list[DeadCodeFindingData]:
     """Cap findings whose symbol the repository names somewhere else.
 
@@ -467,7 +371,7 @@ def clamp_unverified_absence(
     With no source access there is no knowledge to add, so the pass declines
     rather than guessing in either direction.
     """
-    if not source_map:
+    if not mentions.source_map:
         return findings
 
     candidates = [
@@ -478,7 +382,7 @@ def clamp_unverified_absence(
     if not candidates:
         return findings
 
-    verdicts = _verdicts(source_map, candidates)
+    verdicts = _verdicts(mentions, candidates)
     # Keyed by identity, so a findings list that happens to hold one object
     # twice does not collect the same evidence line twice.
     for finding in {id(f): f for f in candidates}.values():
@@ -516,7 +420,7 @@ def _language(path: str) -> str | None:
 
 
 def drop_bare_name_uses(
-    findings: list[DeadCodeFindingData], source_map: dict[str, bytes]
+    findings: list[DeadCodeFindingData], mentions: Mentions
 ) -> list[DeadCodeFindingData]:
     """Drop unused exports whose name another code file, or their own, writes.
 
@@ -530,9 +434,9 @@ def drop_bare_name_uses(
     Returns a new list.
     """
     candidates = [f for f in findings if _uses_bare_names(f)]
-    if not candidates or not source_map:
+    if not candidates or not mentions.source_map:
         return findings
-    verdicts = _verdicts(source_map, candidates, JvmNameScope(source_map))
+    verdicts = _verdicts(mentions, candidates, JvmNameScope(mentions.source_map))
     used = {key for key, verdict in verdicts.items() if verdict.in_code}
     return [f for f in findings if id(f) not in used]
 
@@ -601,138 +505,13 @@ def drop_internals_used_in_own_file(
     return kept
 
 
-#: A path-shaped run of bytes: what a manifest, build script or doc writes when
-#: it names a file. It must hold a ``.`` or a ``/`` (every key does), so the
-#: regex engine skips plain words instead of handing each one to Python.
-#: Whether a run names a candidate is decided by the lookup. The lookbehind and
-#: possessive run only skip starts inside a word, which can never be leftmost:
-#: same matches, without rescanning each word from every one of its letters.
-_PATH_TOKEN_RE = re.compile(
-    rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*"
-)
-
-
-def _path_keys(path: str) -> list[str]:
-    """The spellings that name *path*: the repo-relative path, the path without
-    its extension, and its ``dir/basename.ext`` tail.
-
-    Never the bare stem. ``index``, ``main`` and ``utils`` name a file in every
-    directory, and a stem cannot tell a mention from a coincidence. So the
-    extension-less form is kept only while it still carries a directory, and a
-    root-level file with no extension (a bare word) has no key at all.
-    """
-    keys = [path] if ("/" in path or "." in path) else []
-    stem, dot, ext = path.rpartition(".")
-    if dot and "/" in stem and "/" not in ext:
-        keys.append(stem)
-    parent, slash, base = path.rpartition("/")
-    if slash:
-        keys.append(f"{parent.rpartition('/')[2]}/{base}")
-    return keys
-
-
-def _token_spellings(token: str) -> list[str]:
-    """What a path-shaped *token* could be naming.
-
-    Every suffix that starts after a ``/``, so ``./src/a.ts``, ``../src/a.ts``
-    and an absolute path all reach ``src/a.ts``; and each suffix without its
-    extension, so a build output (``src/a.js``) names its source (``src/a.ts``)
-    through the shared extension-less key.
-    """
-    token = token.strip(".")
-    out: list[str] = []
-    start = 0
-    while True:
-        suffix = token[start:]
-        if suffix:
-            out.append(suffix)
-            stem, dot, ext = suffix.rpartition(".")
-            if dot and stem and "/" not in ext:
-                out.append(stem)
-        slash = token.find("/", start)
-        if slash < 0:
-            return out
-        start = slash + 1
-
-
-def _files_naming(targets: set[str], source_map: dict[str, bytes]) -> dict[str, list[str]]:
-    """For each of *targets* other files name by path, those files in path order."""
-    wanted: dict[str, set[str]] = {}
-    for target in targets:
-        for key in _path_keys(target):
-            wanted.setdefault(key, set()).add(target)
-    # The last segment of every key, checked before any suffix work: nearly
-    # every path-shaped token in a repository names none of the candidates.
-    tails = {key.rpartition("/")[2] for key in wanted}
-
-    named_in: dict[str, list[str]] = {}
-    # Tokens whose last segment is no target's: the same paths recur across a
-    # repository, so each is ruled out once rather than once per file.
-    unnamed: set[bytes] = set()
-    for path, blob in sorted(source_map.items()):
-        base = path.rpartition("/")[0]
-        for target in _targets_in(blob, wanted, tails, base, unnamed) - {path}:
-            named_in.setdefault(target, []).append(path)
-    return named_in
-
-
-def _targets_in(
-    blob: bytes,
-    wanted: dict[str, set[str]],
-    tails: set[str],
-    base: str,
-    unnamed: set[bytes] | None = None,
-) -> set[str]:
-    """The targets any path-shaped token of *blob*, a file in *base*, names.
-
-    *unnamed*, shared across calls with the same *tails*, holds the tokens
-    whose tail names no target; it is read and filled here.
-    """
-    if unnamed is None:
-        unnamed = set()
-    found: set[str] = set()
-    for token in scanned("path_tokens", blob, lambda: _PATH_TOKEN_RE.findall(blob)) - unnamed:
-        text = token.decode("ascii")
-        if not _tail_wanted(text, tails):
-            unnamed.add(token)
-            continue
-        found.update(_targets_named_by(text, wanted, tails, base))
-    return found
-
-
-def _tail_wanted(token: str, tails: set[str]) -> bool:
-    """Whether *token*'s last segment, with or without its extension, is in *tails*."""
-    tail = token.strip(".").rpartition("/")[2]
-    return tail in tails or tail.rpartition(".")[0] in tails
-
-
-def _targets_named_by(
-    token: str, wanted: dict[str, set[str]], tails: set[str], base: str
-) -> set[str]:
-    """The targets one path-shaped *token* names, through any of its spellings.
-
-    A tool resolves a relative path against the directory of the file that
-    writes it (``setupFiles: ["./vitest.setup.ts"]`` in ``src/vitest.config.ts``
-    is ``src/vitest.setup.ts``), so that resolution is one more spelling.
-    """
-    if not _tail_wanted(token, tails):
-        return set()
-    spellings = _token_spellings(token)
-    if base and not token.startswith("/"):
-        # Not through ``_token_spellings``: its dot strip would eat the
-        # leading dot of a dot-directory (``.changeset/``).
-        resolved = posixpath.normpath(f"{base}/{token}")
-        spellings += [resolved, resolved.rpartition(".")[0]]
-    return {target for spelling in spellings for target in wanted.get(spelling, ())}
-
-
 #: What a file named by path can be used as: a file a runner loads, or a module
 #: whose exports a tool config reads.
 _PATH_LOADED_KINDS = frozenset({DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT})
 
 
 def clamp_path_mentions(
-    findings: list[DeadCodeFindingData], source_map: dict[str, bytes]
+    findings: list[DeadCodeFindingData], mentions: Mentions
 ) -> list[DeadCodeFindingData]:
     """Cap unreachable files another file names by path; drop those a runner names.
 
@@ -754,17 +533,16 @@ def clamp_path_mentions(
     registry lists is dropped with its default export (see
     ``_registry_listed``).
 
-    One scan over the indexed source. That already holds JSON, YAML, Markdown,
-    shell and ``package.json``: each has a language spec, so ingestion reads
-    it. A file's mention of itself is not a use. Returns a new list; never
+    The indexed source already holds JSON, YAML, Markdown, shell and
+    ``package.json``: each has a language spec, so ingestion reads it. A file's mention of itself is not a use. Returns a new list; never
     raises a confidence.
     """
     in_scope = [f for f in findings if f.kind in _PATH_LOADED_KINDS]
-    if not source_map or not in_scope:
+    if not mentions.source_map or not in_scope:
         return findings
 
-    named_in = _files_naming({f.file_path for f in in_scope}, source_map)
-    run = _loaded_findings(in_scope, named_in, source_map)
+    named_in = mentions.namers({f.file_path for f in in_scope})
+    run = _loaded_findings(in_scope, named_in, mentions.source_map)
     kept = [f for f in findings if id(f) not in run]
     for finding in kept:
         namers = named_in.get(finding.file_path)
@@ -820,7 +598,7 @@ def _names_outside_comments(namer: str, path: str, source_map: dict[str, bytes])
     """
     if not namer.endswith(VIEW_SUFFIXES):
         return True
-    return path in _files_naming({path}, {namer: VIEW_COMMENT.sub(b" ", source_map[namer])})
+    return names_path(VIEW_COMMENT.sub(b" ", source_map[namer]), namer, path)
 
 
 @dataclass
@@ -832,15 +610,12 @@ class _ConfigLoads:
 
     def loads(self, config: str, target: str) -> bool:
         """Whether *config* names *target* under a load key or as a plugin's path."""
-        wanted = {key: {target} for key in _path_keys(target)}
-        tails = {key.rpartition("/")[2] for key in wanted}
-        base = config.rpartition("/")[0]
-        return target in _targets_in(self._load_values(config), wanted, tails, base)
+        return names_path(self._load_values(config), config, target)
 
     def _load_values(self, config: str) -> bytes:
         if config not in self._values:
             text = self.source_map.get(config, b"")
-            # Re-quoted so _targets_in reads each as the one path token it is;
+            # Re-quoted so the path scan reads each as the one path token it is;
             # a bare word argument is a name, not a file, so it needs a "/".
             paths = [f'"{s}"'.encode() for s in plugin_path_arguments(text) if "/" in s]
             spans = value_spans(text, _TOOL_CONFIG_LOAD_KEYS)
@@ -960,17 +735,13 @@ def _is_reference_assembly(path: str) -> bool:
     return path.endswith(".cs") and "/ref/" in f"/{path}"
 
 
-def _writers(
-    source_map: dict[str, bytes], names: Mapping[int, frozenset[str]]
-) -> dict[bytes, set[str]]:
-    """For every searchable name in *names*, the files of *source_map* writing it."""
-    tokens = {searchable_token(name) for group in names.values() for name in group} - {b""}
-    return occurrence_files(source_map, tokens)
+def _tokens(names: Mapping[int, frozenset[str]]) -> set[bytes]:
+    return {searchable_token(name) for group in names.values() for name in group}
 
 
 def drop_reference_assembly_api(
     findings: list[DeadCodeFindingData],
-    source_map: dict[str, bytes],
+    mentions: Mentions,
     type_names: Mapping[str, frozenset[str]],
 ) -> list[DeadCodeFindingData]:
     """Drop C# findings whose type a reference assembly lists.
@@ -980,7 +751,7 @@ def drop_reference_assembly_api(
     neither the type nor the file declaring it is dead. *type_names* maps an
     unreachable file to the types it declares. Returns a new list.
     """
-    references = {p: b for p, b in source_map.items() if _is_reference_assembly(p)}
+    references = {p for p in mentions.source_map if _is_reference_assembly(p)}
     names = {
         id(f): _type_names_of(f, type_names)
         for f in findings
@@ -988,7 +759,8 @@ def drop_reference_assembly_api(
     }
     if not references or not names:
         return findings
-    listed = _writers(references, names)
+    writers = mentions.writers(_tokens(names))
+    listed = {name for name, files in writers.items() if not references.isdisjoint(files)}
     return [
         f
         for f in findings
@@ -998,7 +770,7 @@ def drop_reference_assembly_api(
 
 def clamp_named_types(
     findings: list[DeadCodeFindingData],
-    source_map: dict[str, bytes],
+    mentions: Mentions,
     type_names: Mapping[str, frozenset[str]],
 ) -> list[DeadCodeFindingData]:
     """Cap unreachable files whose types another file names.
@@ -1015,10 +787,10 @@ def clamp_named_types(
         if f.kind is DeadCodeKind.UNREACHABLE_FILE
         and type_names.get(f.file_path)
     ]
-    if not candidates or not source_map:
+    if not candidates or not mentions.source_map:
         return findings
     names = {id(f): type_names[f.file_path] for f in candidates}
-    writers = _writers(source_map, names)
+    writers = mentions.writers(_tokens(names))
     for finding in candidates:
         written = _first_writer(finding.file_path, names[id(finding)], writers)
         if written is None:

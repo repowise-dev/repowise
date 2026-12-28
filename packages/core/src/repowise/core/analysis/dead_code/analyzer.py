@@ -36,7 +36,9 @@ from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
     DeclarationSites,
+    declared_names,
     drop_preprocessed_named_elsewhere,
+    is_preprocessed,
 )
 from .constants import (
     _DEFAULT_DYNAMIC_PATTERNS,
@@ -90,12 +92,11 @@ from .godot_scripts import computed_loads
 from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
+from .mentions import Mentions, searchable_token, split_words
 from .meta_annotations import MetaAnnotations
 from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (
-    IDENTIFIER_RE,
-    JS_IDENTIFIER_RE,
     clamp_named_types,
     clamp_path_mentions,
     clamp_unverified_absence,
@@ -124,6 +125,7 @@ from .source_prepasses import (  # noqa: F401  (moved scans re-exported)
     _find_jsx_namespace_files,
     _find_ts_export_aliases,
     _posix_normpath,
+    relative_js_imports,
 )
 from .swift_reachability import (
     build_swift_named_files,
@@ -153,11 +155,6 @@ from .token_cache import token_cache
 
 if TYPE_CHECKING:
     from ...build_units import BuildUnitIndex
-
-#: The unindexed scan below and the repo-wide absence check ask the same
-#: question of different file sets, so they share one identifier shape rather
-#: than each carrying a copy. See :mod:`name_occurrences`, which owns it.
-_IDENTIFIER_RE = IDENTIFIER_RE
 
 #: Read budgets for the unindexed scan. These files are skipped *because* they
 #: are large — one corpus repo ships a 104 MB generated parser — so the scan is
@@ -220,11 +217,13 @@ class DeadCodeAnalyzer:
         self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
         self._unindexed_specifiers: set[str] = set()
+        self._unindexed_imports: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
         # the raw text of *every* indexed file rather than of a suffix-filtered
         # subset. Empty when a caller has no source access, which is what makes
         # that check skip rather than guess.
         self._source_map: dict[str, bytes] = source_map or {}
+        self.mentions = Mentions(self._source_map)
         # Three prepasses below each scan every indexed file for text markers.
         # ``source_map`` is ingestion's ``{repo_relative_path: raw bytes}`` for
         # the same file set, so passing it turns three full-repo disk passes
@@ -406,9 +405,13 @@ class DeadCodeAnalyzer:
         on_step: Any | None,
     ) -> list[DeadCodeFindingData]:
         """Run each enabled detection pass in order, reporting each stage to *on_step*."""
+        files = UnreachableFilePass(self)
+        unreachable: list[tuple[str, dict]] = []
+        if cfg.get("detect_unreachable_files", True):
+            unreachable = files.candidates(whitelist)
+            if on_step:
+                on_step("unreachable_files")
         passes: tuple[tuple[str, str, Callable[[], list[DeadCodeFindingData]]], ...] = (
-            ("detect_unreachable_files", "unreachable_files",
-             lambda: self._detect_unreachable_files(whitelist)),
             ("detect_unused_exports", "unused_exports",
              lambda: self._detect_unused_exports(dynamic_patterns, whitelist)),
             ("detect_unused_internals", "unused_internals",
@@ -422,7 +425,19 @@ class DeadCodeAnalyzer:
                 findings.extend(run())
                 if on_step:
                     on_step(stage)
-        return findings
+        # Scored last: the first question about a written name answers them all.
+        self._expect_mentions(findings)
+        return files.findings(unreachable) + findings
+
+    def _expect_mentions(self, findings: list[DeadCodeFindingData]) -> None:
+        """Announce the names and paths the settle steps ask about *findings*."""
+        for finding in findings:
+            path, name = finding.file_path, finding.symbol_name or ""
+            tokens = {searchable_token(name), searchable_token(name, path=path)}
+            if is_preprocessed(path):
+                declared = declared_names(finding, self._source_map.get(path, b""))
+                tokens.update(map(searchable_token, declared))
+            self.mentions.expect(tokens, [path] if finding.kind is DeadCodeKind.UNUSED_EXPORT else [])
 
     def _settle(self, findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:
         """Drop, demote and clamp the pass findings on evidence the graph does not carry."""
@@ -434,17 +449,17 @@ class DeadCodeAnalyzer:
         findings = drop_reflections_findings(findings, self.graph, self._source_map)
         findings = drop_preprocessed_named_elsewhere(
             findings,
-            self._source_map,
+            self.mentions,
             self._preprocessed_declaration_sites(),
             self._unindexed_identifier_tokens().keys(),
         )
         # Same for Go, scoped to the package and to importers naming it.
-        findings = drop_go_package_uses(findings, self._source_map, self.graph)
+        findings = drop_go_package_uses(findings, self.mentions, self.graph)
         # And Pascal, scoped to the unit and the units that ``uses`` it.
         findings = drop_pascal_name_uses(findings, self._source_map, self.graph)
         # And a script a page loads by URL, or a class a document includes.
         findings = drop_text_loaded(
-            findings, self._source_map, lambda: self._unread_texts(pages_too=True), self._repo_root
+            findings, self.mentions, lambda: self._unread_texts(pages_too=True), self._repo_root
         )
         # Before the confidence filter, not after: a finding an unread importer
         # could explain must be able to fall *below* min_confidence and drop
@@ -456,22 +471,22 @@ class DeadCodeAnalyzer:
         findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
         # name, which that search would read as a use elsewhere.
-        findings = settle_platform_declarations(findings, self._source_map)
+        findings = settle_platform_declarations(findings, self.mentions)
         # Same position and reason, asking the wider question: did we look
         # anywhere except the import graph.
-        findings = drop_bare_name_uses(findings, self._source_map)
+        findings = drop_bare_name_uses(findings, self.mentions)
         # Before the clamp, which would otherwise read a same-file use as
         # "named elsewhere" and leave the row in the default view.
         findings = demote_exports_used_in_own_code(findings, self._source_map)
-        findings = clamp_unverified_absence(findings, self._source_map)
+        findings = clamp_unverified_absence(findings, self.mentions)
         findings = drop_internals_used_in_own_file(findings, self._source_map)
-        findings = clamp_path_mentions(findings, self._source_map)
+        findings = clamp_path_mentions(findings, self.mentions)
         findings = drop_program_entries(
             findings, self._source_map, self._public_top_level_names(findings), self._repo_root
         )
         type_names = self._public_top_level_names(findings, kinds=_TYPE_DECLARATION_KINDS)
-        findings = drop_reference_assembly_api(findings, self._source_map, type_names)
-        findings = clamp_named_types(findings, self._source_map, type_names)
+        findings = drop_reference_assembly_api(findings, self.mentions, type_names)
+        findings = clamp_named_types(findings, self.mentions, type_names)
         findings = drop_named_modules(findings, self._source_map, self._dynamic_import_files)
         findings = clamp_entry_shaped(
             findings, self._source_map, self._public_top_level_names(findings)
@@ -565,13 +580,6 @@ class DeadCodeAnalyzer:
     # Detection methods
     # ------------------------------------------------------------------
 
-    def _detect_unreachable_files(
-        self,
-        whitelist: set[str],
-    ) -> list[DeadCodeFindingData]:
-        """Detect files nothing can reach that are not tests, fixtures, or config."""
-        return UnreachableFilePass(self).run(whitelist)
-
     def _detect_unused_internals(
         self,
         dynamic_patterns: tuple[str, ...],
@@ -623,17 +631,18 @@ class DeadCodeAnalyzer:
             return self._unindexed_tokens
 
         tokens: dict[str, str] = {}
+        unread = {path for path, _ in self._unindexed_source_files}
         for rel_path, blob, is_template in self._unread_texts():
-            # ``finditer`` rather than ``findall``: the latter materialises
-            # every match at once, roughly 500k bytes objects for a 4 MB blob.
-            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
-            if is_template:
-                # A script's name may hold ``$``, which the plain shape splits.
-                file_tokens |= {m.decode("ascii") for m in JS_IDENTIFIER_RE.findall(blob)}
+            # A template's script may write a name with ``$``, which the plain shape splits.
+            found = split_words(blob, is_js=is_template)
+            file_tokens = {name.decode("ascii") for name in found.names | found.parts}
             tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
                 for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
+            self._unindexed_imports.update(
+                relative_js_imports(rel_path, blob, lambda p: p in unread or p in self.graph)
             )
             # Swift's same-module type references can explain a whole-file
             # finding, but generated/vendor sources cannot vouch for liveness.
@@ -670,17 +679,24 @@ class DeadCodeAnalyzer:
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]
     ) -> list[DeadCodeFindingData]:
-        """Downgrade findings an unread file could explain.
+        """Drop the files an unread script imports; downgrade findings an unread file could explain.
 
-        Mutates in place and returns the same list. Never raises a finding's
-        confidence and never deletes one: a reader still sees the candidate,
-        but it stops claiming to be deletion-ready on evidence we do not have.
+        A relative import that fits one file uses that file, though not each of
+        its exports. Anything weaker is a doubt: a reader still sees the
+        candidate, but it stops claiming to be deletion-ready on evidence we do
+        not have. Never raises a finding's confidence.
         """
         if not self._unindexed_source_files:
             return findings
         tokens = self._unindexed_identifier_tokens()
         if not tokens:
             return findings
+        findings = [
+            f
+            for f in findings
+            if f.kind is not DeadCodeKind.UNREACHABLE_FILE
+            or f.file_path not in self._unindexed_imports
+        ]
 
         # Sorted so the same skipped set always yields the same evidence text.
         skipped = sorted(path for path, _ in self._unindexed_source_files)

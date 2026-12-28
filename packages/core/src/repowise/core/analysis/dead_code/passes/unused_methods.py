@@ -32,8 +32,8 @@ from ..csharp_members import CSharpMembers, last_name
 from ..csharp_mentions import NameSearch, Written, repository_texts
 from ..decorator_rules import csharp_attribute_caller
 from ..finding_helpers import _symbol_span
+from ..mentions import searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import searchable_token
 from ..risk_factors import Doubt
 from ..symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
 
