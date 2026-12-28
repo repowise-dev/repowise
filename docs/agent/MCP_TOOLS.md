@@ -124,6 +124,10 @@ Responses fit 24,000 characters (32,000 with a nonempty `include` for most tools
 
 A value outside a closed vocabulary (a misspelled `kind`, `include` key or `mode`) is dropped, never applied as a filter matching nothing, and named in `ignored_arguments` with the valid values. [Per-tool shapes](../reference/MCP_RESPONSE_FIELDS.md#ignored-arguments).
 
+### Private files
+
+The tools do not read `.git/`, `.repowise/`, `.env` and `.env.*`, private SSH keys (`id_rsa` and the like) or `secrets.yaml`, `.yml` and `.json`, in any folder. Asked for by path, they answer that the path is private; line searches skip them, also when `complete` is true. Templates (`.env.example`, `.env.sample`, `.env.template`) are read. The web UI's file view follows the same rule.
+
 ### Parameters accepted but not advertised
 
 A parameter or `include` value marked "Accepted, not advertised" below is left out of the schema to save tokens. The server still validates and applies it when a call passes it.
@@ -172,7 +176,7 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 | `identifiers` | list[string] | none | Fill it in on every call, guesses are fine: up to 12 code names (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments`. A name that stands only in files the reply does not list comes back with its line in `identifiers_elsewhere`, one that stands in no file in `identifiers_not_found` |
 | `repo` | string | default repo | `"all"` not supported |
 
-**Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
+**Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without a model set up for repowise it answers from retrieval, marked `degraded`; an API key only found in the environment is named in `unused_key`, not used.
 
 A question about speed adds `measured`: up to 3 measured functions from stored runs, the same rows `get_health(include=["performance"])` lists. With nothing to rank, `measured` carries `status` (`no_runtime_data`, `no_program_run`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`) and the `command` to run.
 

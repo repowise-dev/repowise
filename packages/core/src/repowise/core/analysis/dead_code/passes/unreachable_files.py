@@ -19,8 +19,8 @@ from ..constants import (
 from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import is_file_reachable
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
+from ..mentions import searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import file_identifiers, occurrence_files, searchable_token
 from ..risk_factors import (
     DOUBT_CONFIDENCE,
     NO_GIT_SIGNAL_CONFIDENCE,
@@ -28,7 +28,7 @@ from ..risk_factors import (
     path_risk_factors,
     risk_evidence,
 )
-from ..symbol_rules import _is_public_top_level
+from ..symbol_rules import _TYPE_DECLARATION_KINDS, _is_public_top_level
 
 if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
@@ -52,11 +52,8 @@ class UnreachableFilePass:
         self.graph = ctx.graph
         self._origins: dict[str, str] = {}
 
-    def run(
-        self,
-        whitelist: set[str],
-    ) -> list[DeadCodeFindingData]:
-        """Detect files nothing can reach that are not tests, fixtures, or config."""
+    def candidates(self, whitelist: set[str]) -> list[tuple[str, dict]]:
+        """The files nothing can reach that are not tests, fixtures, or config."""
         # The rescues do not vary by candidate: build them once per pass.
         rescues = self.ctx._reachability_rescues(whitelist)
         candidates: list[tuple[str, dict]] = []
@@ -86,7 +83,12 @@ class UnreachableFilePass:
             if is_file_reachable(str(node), self.graph, rescues):
                 continue
             candidates.append((str(node), node_data))
+        for path, _ in candidates:
+            self.ctx.mentions.expect(self._names_of(path) | self._types_of(path), [path])
+        return candidates
 
+    def findings(self, candidates: list[tuple[str, dict]]) -> list[DeadCodeFindingData]:
+        """One scored finding for each of *candidates*."""
         mentions = self._production_mentions(candidates)
         return [
             self._make_unreachable_finding(path, node_data, mentions.get(path))
@@ -107,13 +109,21 @@ class UnreachableFilePass:
         ]
         return {searchable_token(name) for name in names} - {b""}
 
+    def _types_of(self, path: str) -> set[bytes]:
+        """The names ``clamp_named_types`` asks about once the file has a finding."""
+        return {
+            searchable_token(sym["name"])
+            for _, sym in self.ctx._defined_symbols(path)
+            if _is_public_top_level(sym, _TYPE_DECLARATION_KINDS)
+        }
+
     def _production_mentions(
         self, candidates: list[tuple[str, dict]]
     ) -> dict[str, tuple[str, str]]:
         """``path -> (writer, name)`` for each candidate production code names.
 
-        One identifier scan over the indexed source. A writer counts only when
-        it is a file of the candidate's language whose origin is production
+        A writer counts only when
+        it is a code file of the candidate's language whose origin is production
         and that is not itself a candidate: a test naming its subject, a doc
         listing it, a file in another language or another unreachable file
         says nothing about runtime use. A name is not proof
@@ -125,9 +135,7 @@ class UnreachableFilePass:
             return {}
         wanted = {path: self._names_of(path) for path, _ in candidates}
         languages = {path: calling_family(data.get("language") or "") for path, data in candidates}
-        writers = occurrence_files(
-            self.ctx._source_map, set().union(*wanted.values()), self._code_identifiers
-        )
+        writers = self.ctx.mentions.writers(set().union(*wanted.values()), parts=True)
         mentions: dict[str, tuple[str, str]] = {}
         for path, names in wanted.items():
             found = sorted(
@@ -135,6 +143,7 @@ class UnreachableFilePass:
                 for name in names
                 for writer in writers.get(name, ())
                 if writer not in wanted
+                and self._is_code(writer)
                 and calling_family(self.graph.nodes[writer].get("language") or "") == languages[path]
                 and self._is_production(writer)
             )
@@ -142,12 +151,10 @@ class UnreachableFilePass:
                 mentions[path] = found[0]
         return mentions
 
-    def _code_identifiers(self, path: str) -> frozenset[bytes]:
-        """*path*'s identifiers, or none when it is not code (docs, data, config)."""
+    def _is_code(self, path: str) -> bool:
+        """Whether the graph reads *path* as code, not docs, data or config."""
         language = self.graph.nodes[path].get("language") if path in self.graph else None
-        if language is None or language in _NON_CODE_LANGUAGES:
-            return frozenset()
-        return file_identifiers(self.ctx._source_map[path])
+        return language is not None and language not in _NON_CODE_LANGUAGES
 
     def _is_production(self, path: str) -> bool:
         """Whether ``code_origin`` reads *path* as production code."""

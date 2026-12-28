@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.distill.budget import READ_DEFAULT_LINES, estimate_read_tokens, rangeless_read
+from repowise.core.private_paths import servable_path
 
 from . import interaction
 
@@ -47,13 +48,13 @@ def read_credit(root: Any, path: str, text: str) -> int:
 def file_read_tokens(root: Any, path: str) -> int | None:
     """:func:`read_tokens` for a repo file, or None when it cannot be read as text.
 
-    Reads only the lines a rangeless Read returns. Refuses a path outside
-    *root*: an index row or a citation is not a trust boundary.
+    Reads only the lines a rangeless Read returns. Refuses a private file or a
+    path outside *root*: an index row or a citation is not a trust boundary.
     """
+    abs_path = servable_path(str(root), path)
+    if abs_path is None:
+        return None
     try:
-        base = Path(str(root)).resolve()
-        abs_path = (base / path).resolve()
-        abs_path.relative_to(base)
         with abs_path.open(encoding="utf-8", errors="replace") as handle:
             text = "".join(islice(handle, READ_DEFAULT_LINES))
     except (OSError, ValueError):

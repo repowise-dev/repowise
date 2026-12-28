@@ -67,21 +67,9 @@ def unchosen_provider(
 
 def unused_key_note(provider: str, repo_path: Path | None, command: str) -> str:
     """One line: the key that was found, that it was not used, and how to use it."""
-    from repowise.core.providers.llm.registry import provider_required_envs
-    from repowise.core.providers.llm.resolve import resolve_api_key
+    from repowise.core.providers.llm.resolve import unused_key_line
 
-    _key, source = resolve_api_key(provider, repo_path)
-    if source is None:
-        # No key to name (Ollama is found by its URL).
-        found = next(iter(provider_required_envs(provider)), provider)
-    elif source.startswith("env:"):
-        found = source.removeprefix("env:")
-    else:
-        found = f"a key for {provider} in {source}"
-    return (
-        f"Found {found}. Not used, because no model was chosen. "
-        f"To use it: `{command} --provider {provider}`"
-    )
+    return unused_key_line(provider, repo_path, f"{command} --provider {provider}")
 
 
 def _provider_kwargs_or_error(selection: Any, repo_path: Path | None) -> dict[str, Any]:

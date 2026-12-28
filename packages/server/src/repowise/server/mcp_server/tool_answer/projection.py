@@ -1058,12 +1058,12 @@ def _file_size(root: Path, path: str) -> tuple[int | None, int] | None:
     :data:`_LINE_COUNT_MAX_BYTES` so a huge file is never read to count them.
     """
     try:
-        abs_path = (root / path).resolve()
-        # An index row is not a trust boundary; refuse anything outside the repo.
-        abs_path.relative_to(root.resolve())
         from repowise.core.ingestion.document_extractors import is_extracted_document
+        from repowise.core.private_paths import servable_path
 
-        if not abs_path.is_file():
+        # An index row is not a trust boundary.
+        abs_path = servable_path(root, path)
+        if abs_path is None or not abs_path.is_file():
             return None
         size = abs_path.stat().st_size
         if size > _LINE_COUNT_MAX_BYTES:

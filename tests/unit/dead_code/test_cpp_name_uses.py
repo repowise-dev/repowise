@@ -18,6 +18,7 @@ from repowise.core.analysis.dead_code.c_name_uses import (
     declared_names,
     drop_preprocessed_named_elsewhere,
 )
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from tests.unit.dead_code._helpers import _build_graph
 
@@ -68,7 +69,7 @@ def _finding(path, name, kind, start, end, finding_kind=DeadCodeKind.UNUSED_EXPO
 
 
 def _kept(findings, source_map, unread=frozenset(), declarations=None):
-    kept = drop_preprocessed_named_elsewhere(findings, source_map, declarations or {}, unread)
+    kept = drop_preprocessed_named_elsewhere(findings, Mentions(source_map), declarations or {}, unread)
     return {f.symbol_name for f in kept}
 
 

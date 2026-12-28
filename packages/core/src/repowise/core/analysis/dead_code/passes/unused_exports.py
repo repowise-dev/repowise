@@ -29,8 +29,8 @@ from ..jvm_reachability import (
     is_framework_handler,
     is_named_bean,
 )
+from ..mentions import searchable_token, words
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
     Doubt,
     path_risk_factors,
@@ -283,7 +283,7 @@ class UnusedExportPass:
             blob = self.ctx._source_map.get(path)
             if blob is None or _COMPUTED_ATTRIBUTE_RE.search(blob):
                 return None
-            tokens |= file_identifiers(blob, path)
+            tokens |= words(blob, path).names
         return frozenset(tokens)
 
     def _is_export_candidate(

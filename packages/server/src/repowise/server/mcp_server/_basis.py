@@ -34,6 +34,7 @@ from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 from repowise.core.persistence.crud import StoredOpenCalls, load_open_calls
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._graph_files import per_index
+from repowise.server.mcp_server._helpers import read_repo_file_text
 from repowise.server.mcp_server._symbol_lookup import is_header_declaration
 
 RESOLVED_NOTE = (
@@ -324,10 +325,10 @@ async def go_variant_basis(
 
 def _live_constraint(repo_root: str | Path | None, path: str) -> str | None:
     """*path*'s build constraint read from the working tree, or None when unreadable."""
-    if not repo_root:
+    text = read_repo_file_text(repo_root, path, allow_extracted=False) if repo_root else None
+    if text is None:
         return None
     try:
-        text = (Path(repo_root) / path).read_text(encoding="utf-8", errors="replace")
         return render(source_expr(path, text))
-    except (OSError, ConstraintError):
+    except ConstraintError:
         return None

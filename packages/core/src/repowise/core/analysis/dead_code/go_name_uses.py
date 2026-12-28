@@ -31,8 +31,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
+from .mentions import IDENTIFIER_RE, Mentions, searchable_token
 from .models import DeadCodeFindingData, drop_used
-from .name_occurrences import IDENTIFIER_RE, occurrence_files
 
 #: Comments and string literals, raw strings included, so ``"http://x"`` and a
 #: backquoted struct tag are not read as a comment and a doc comment opening
@@ -82,10 +82,10 @@ def _package_dir(path: str) -> str:
 class _GoUses:
     """Where the candidate names are written, read per file at most once."""
 
-    def __init__(self, source_map: Mapping[str, bytes], graph: Any, wanted: set[bytes]) -> None:
-        self._source = source_map
+    def __init__(self, mentions: Mentions, graph: Any, wanted: set[bytes]) -> None:
+        self._source = mentions.source_map
         self._graph = graph
-        self._writers = occurrence_files(source_map, wanted)
+        self._writers = mentions.writers(wanted)
         self._code: dict[str, bytes] = {}
         self._clauses: dict[str, bytes | None] = {}
         self._headers, self._bodies = _declarations(graph, {w.decode() for w in wanted})
@@ -259,13 +259,13 @@ def _go_symbols(graph: Any) -> Iterator[dict]:
 
 
 def drop_go_package_uses(
-    findings: list[DeadCodeFindingData], source_map: Mapping[str, bytes], graph: Any
+    findings: list[DeadCodeFindingData], mentions: Mentions, graph: Any
 ) -> list[DeadCodeFindingData]:
     """Drop Go symbol findings their package or an importer names. Returns a new list."""
     candidates = [f for f in findings if _is_candidate(f)]
-    if not candidates or not source_map:
+    if not candidates or not mentions.source_map:
         return findings
-    uses = _GoUses(source_map, graph, {f.symbol_name.encode() for f in candidates})
+    uses = _GoUses(mentions, graph, {searchable_token(f.symbol_name) for f in candidates})
     return drop_used(findings, candidates, uses.is_used)
 
 

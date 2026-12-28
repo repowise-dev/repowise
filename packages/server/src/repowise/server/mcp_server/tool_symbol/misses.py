@@ -12,6 +12,7 @@ from sqlalchemy import select
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
+from repowise.core.private_paths import servable_path
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_symbol as _pkg
@@ -293,10 +294,9 @@ def _bare_file_path(ctx: Any, symbol_id: str, exclude_spec: Any) -> str | None:
         return None
     if not ctx.path:
         return path if serves_no_source() else None
-    root = Path(str(ctx.path)).resolve()
-    target = (root / path).resolve()
-    # Only a file inside the checkout: the reply must not confirm one outside it.
-    return path if target.is_relative_to(root) and target.is_file() else None
+    target = servable_path(Path(str(ctx.path)), path)
+    # The reply must not confirm a private file or one outside the checkout.
+    return path if target is not None and target.is_file() else None
 
 
 async def _file_listing(
