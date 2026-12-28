@@ -114,6 +114,8 @@ def _unspelled(name: str, language: str | None = None) -> bool:
     """A member no call site names: a constructor or another dunder."""
     if name == "constructor":
         return language in _JS_CONSTRUCTOR_LANGUAGES
+    if language == "swift" and name in ("init", "deinit"):
+        return True
     return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
 
 

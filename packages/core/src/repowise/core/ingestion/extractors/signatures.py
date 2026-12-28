@@ -211,6 +211,12 @@ def build_signature(
         if len(first_line) > 160:
             first_line = first_line[:157] + "..."
         return first_line
+    if node_type == "typealias_declaration":
+        # Swift: with the aliased type, as Kotlin above.
+        word = next((c for c in def_node.children if c.type == "typealias"), def_node)
+        return " ".join(written[word.start_byte : def_node.end_byte].decode("utf-8", "replace").split())
+    if node_type == "init_declaration":
+        return _swift_init_signature(def_node, src, written)
     if node_type in ("lexical_declaration", "assignment_expression", "public_field_definition"):
         # Arrow function assigned to const/let, a function assigned to a
         # property (``obj.f = (a) => ...``), or a TS class field holding one.
@@ -261,6 +267,17 @@ def _kotlin_receiver(def_node: Node, src: str) -> str:
         elif after_fun:
             parts.append(node_text(child, src))
     return ""
+
+
+def _swift_init_signature(def_node: Node, src: str, written: bytes) -> str:
+    """``init?(x: Int = 0)``: ``init``, its failable mark and its parameter list."""
+    mark = ""
+    for child in def_node.children:
+        if child.type == "(":
+            break
+        if child.type in ("?", "bang"):
+            mark = node_text(child, src)
+    return f"init{mark}{swift.parameter_list(def_node, written)}"
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:

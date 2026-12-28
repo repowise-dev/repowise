@@ -80,6 +80,7 @@ from ..symbol_identity import (
     settle_rust_owners,
     split_generic_types,
     split_python_property_mutators,
+    split_swift_aliases,
     split_type_value_twins,
     symbol_discriminator,
 )
@@ -923,6 +924,8 @@ def _finalize_symbols(
         split_python_property_mutators(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
+    if lang == "swift":
+        split_swift_aliases(symbols)
     if lang == "rust":
         # Here and not at extraction: a macro block may hold one of the impls.
         settle_rust_owners(symbols)
