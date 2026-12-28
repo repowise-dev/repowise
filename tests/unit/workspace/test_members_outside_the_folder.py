@@ -16,7 +16,8 @@ from repowise.core.workspace.members import why_left_out
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True)
 
 
 def _repo(path: Path) -> Path:
