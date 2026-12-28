@@ -182,7 +182,7 @@ def _stage_wheels(
             f'"{sys.executable}" pip` or `"{sys.executable}" -m ensurepip`, then run again',
         )
     spec = f"repowise[{extras}]=={__version__}" if extras else f"repowise=={__version__}"
-    cmd = [sys.executable, "-m", "pip", "download", spec, "-d", str(target)]
+    cmd = [sys.executable, "-P", "-m", "pip", "download", spec, "-d", str(target)]
     cmd.append("--only-binary=:all:")
     for tag in _pip_platforms(platform_tag):
         cmd += ["--platform", tag]

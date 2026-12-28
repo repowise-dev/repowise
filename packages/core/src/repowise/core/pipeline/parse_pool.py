@@ -20,7 +20,6 @@ only bound.
 from __future__ import annotations
 
 import contextlib
-import multiprocessing
 import os
 import time
 from collections import deque
@@ -32,6 +31,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cancellation import check_cancelled
+from repowise.core.programs import spawn_context
 
 logger = structlog.get_logger(__name__)
 
@@ -50,7 +50,7 @@ __all__ = [
 # ``spawn``
 # starts clean workers that inherit no such runtime; it is already the default
 # on Windows/macOS.
-MP_SPAWN = multiprocessing.get_context("spawn")
+MP_SPAWN = spawn_context()
 
 _TIMEOUT_ENV = "REPOWISE_PARSE_TIMEOUT_S"
 # Normal files parse in well under a second, and the traverser caps parsed
