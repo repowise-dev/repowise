@@ -72,7 +72,7 @@ def test_an_update_names_the_model_calls_it_starts_in_the_background(repo: Path,
     [
         ("openai", "gpt-6-luna", "about $0.0"),
         ("claude_cli", "claude_cli/sonnet", "uses your Claude Code login"),
-        ("ollama", "llama3", None),
+        ("ollama", "gpt-6-luna", None),
         ("openai", "a-model-without-a-price", None),
     ],
 )

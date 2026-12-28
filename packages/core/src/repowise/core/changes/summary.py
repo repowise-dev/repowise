@@ -386,13 +386,13 @@ def background_spend_line(repo_path: Path | str, calls: int) -> str:
         spec = PROVIDER_SPECS.get(provider)
         if spec is not None and spec.agent:
             price = f" ({spec.note})"
-        else:
+        elif provider != "ollama":  # local and free, whatever its models are called
             plan = PageTypePlan(page_type=OPERATION, count=calls, level=0)
             usd = estimate_cost([plan], provider, model).estimated_cost_usd
-            if usd:  # nothing for a local model, nor for one without a known price
+            if usd:  # nothing for a model without a known price
                 amount = "under $0.01" if usd < 0.01 else f"about ${usd:.2f}"
                 price = f", {amount} with {model}"
-    count = "1 model call" if calls == 1 else f"up to {calls} model calls"
+    count = f"up to {calls} model call{'' if calls == 1 else 's'}"
     return (
         f"Change summaries: {count} in the background{price}, not part of this update's cost. "
         "Turn off: repowise config set changes.summaries false"
