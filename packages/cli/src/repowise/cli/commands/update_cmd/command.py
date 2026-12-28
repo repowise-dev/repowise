@@ -2096,11 +2096,16 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         stale_pages=load_stale_file_page_ages(run.repo_path),
     )
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages, stale_front_pages
+    from .stale_targets import (
+        stale_flow_pages,
+        stale_front_pages,
+        stale_pages_naming_gone_files,
+    )
 
     stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
     if not opts.dry_run:
         stale_front_pages(run, file_diffs)
+    stale_pages_naming_gone_files(run, file_diffs, opts)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
@@ -2822,6 +2827,22 @@ def _covered_paths(run: UpdateRun) -> list[str]:
     return persisted_paths(run.file_diffs, run.graph_builder)
 
 
+def _summary_sources(run: UpdateRun) -> list[str]:
+    """A file rewrite can remove a name still used by the pages above it.
+
+    Feed both writes the same cascade seeds. The index write marks summaries
+    pending before generation; the docs write keeps only unwritten ones stale.
+    A rename also appears in the symbol diff as a removal and an addition.
+    """
+    rewritten = set(run.affected.regenerate)
+    removed = [
+        diff.path
+        for diff in run.file_diffs
+        if diff.path in rewritten and diff.symbol_diff and diff.symbol_diff.removed
+    ]
+    return [*run.affected.decay_only, *removed]
+
+
 def _save_index(run: UpdateRun) -> IndexSave:
     """Commit the rebuilt index, its re-scores and its sync pointer.
 
@@ -2848,7 +2869,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         history_window_changed=run.config.git_changed,
         reconcile_full_scope=run.config.traversal_changed,
         rewritten_paths=run.affected.regenerate,
-        decayed_paths=run.affected.decay_only,
+        decayed_paths=_summary_sources(run),
         require_config_rebuild_success=run.config.rebuild_required,
         log=console.print,
         degraded=run.degraded,
@@ -2993,7 +3014,7 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
         provider=docs.provider,
         graph_builder=run.graph_builder,
         knowledge_graph_result=run.knowledge_graph_result,
-        decay_paths=run.affected.decay_only,
+        decay_paths=docs.index.decayed_paths,
         parsed_files=run.parsed_files,
         source_map=run.source_map,
         reconcile_full_generation=run.full_generation,

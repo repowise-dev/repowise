@@ -858,7 +858,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/flask.py": 1,
     # Split a route handler's path to reach a function name, and keep the
     # prefix to resolve the package it came from. Neither wants a type.
-    _PREFIX + "framework_edges/rust.py": 1,
     _PREFIX + "framework_edges/go.py": 1,
     _PREFIX + "framework_edges/flask.py": 1,
     # Takes the head of an `import a.b` path (twice: the module's bound names and

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
@@ -89,7 +89,7 @@ def _resolve_or_fall_back(run: InitRun) -> None:
             opts.provider_name,
             opts.model,
             run.repo_path,
-            interactive=sys.stdin.isatty() and not opts.yes and not opts.index_only,
+            interactive=stdin_is_console() and not opts.yes and not opts.index_only,
             save_key=opts.save_key,
         )
     except click.ClickException as exc:

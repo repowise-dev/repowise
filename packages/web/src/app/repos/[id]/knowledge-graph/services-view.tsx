@@ -5,7 +5,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { ScanSearch } from "lucide-react";
 import type { RunView } from "@repowise-dev/types/workspace";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
@@ -14,6 +13,7 @@ import { architecturePath } from "@/app/workspace/system-map/part-paths";
 import { useSystemPageCopy } from "@/app/workspace/system-map/use-system-page-copy";
 import { useUrlParams } from "@/lib/hooks/use-url-params";
 import { useIsWorkspaceMember } from "@/lib/hooks/use-workspace";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export function ServicesView({ repoId, run, switcher }: { repoId: string; run: RunView; switcher: ReactNode }) {
   const t = useTranslations("views.knowledgeGraph");
@@ -48,7 +48,7 @@ export function ServicesView({ repoId, run, switcher }: { repoId: string; run: R
   return (
     <PageShell
       title={t("title")}
-      icon={<ScanSearch />}
+      icon={<VIEW_ICONS.knowledgeGraph />}
       description={map("countOne", { parts, links: connections })}
       actions={switcher}
       maxWidth="wide"

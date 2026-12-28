@@ -87,14 +87,14 @@ class TestSwiftParser:
 
     def test_member_call_on_keyword_named_variable(self, parser: ASTParser) -> None:
         # The grammar reads `copy.remove(at: 0)` as the `copy` operator on `.remove(...)`.
-        # A chain keeps its first hop, as `x.remove(at: 0).foo(2)` does.
         src = (
             b"func use() {\n    var copy = xs\n    copy.remove(at: 0)\n    unsafe.run(1)\n"
             b"    consume.drain(2)\n    copy.insert(3).foo(4)\n}\n"
         )
         fi = _make_file_info("swift_pkg/Use.swift", "swift")
         result = parser.parse_file(fi, src)
-        assert sorted((c.receiver_name, c.target_name) for c in result.calls) == [
+        assert sorted((c.receiver_name or "", c.target_name) for c in result.calls) == [
+            ("", "foo"),
             ("consume", "drain"),
             ("copy", "insert"),
             ("copy", "remove"),

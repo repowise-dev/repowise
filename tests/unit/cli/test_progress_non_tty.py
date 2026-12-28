@@ -490,6 +490,7 @@ def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeyp
 
     monkeypatch.setenv("REPOWISE_OFFLINE", "1")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
     monkeypatch.setattr(
         _questions,
         "_ask_questions",

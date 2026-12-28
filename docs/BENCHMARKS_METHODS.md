@@ -629,7 +629,7 @@ keeps every error line, and restores anything it cut with `repowise expand`.
 | `git log -50` | 3,064 tokens | 331 | **89%** |
 | `git diff` (30 commits of history) | 62,833 tokens | 8,635 | **86%** |
 | `terraform plan` | full log | trimmed | **80.2%** |
-| `pytest -q` (11 failures) | 3,374 tokens | 1,317 | **61%**, all 11 `FAILED` lines kept |
+| `pytest -q` (6 failures, 1 error) | 1,696 tokens | 1,000 | **41%**, with every exception and its location |
 
 The median saving on test, build and lint output is at least 60%, with no error
 line lost, checked in CI on every change. Small output passes through untouched.

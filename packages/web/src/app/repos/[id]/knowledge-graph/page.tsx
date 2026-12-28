@@ -11,7 +11,6 @@ import { use, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useTranslations } from "next-intl";
 import { useSearchParams } from "next/navigation";
-import { ScanSearch } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
@@ -19,6 +18,7 @@ import { useUrlParams } from "@/lib/hooks/use-url-params";
 import { useZoomMap } from "@/lib/hooks/use-graph";
 import { useRepoRunView } from "@/lib/hooks/use-workspace";
 import { CodeMap } from "./code-map";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 // Most repositories open on their code, so only those with a services view load it.
 const ServicesView = dynamic(() => import("./services-view").then((m) => m.ServicesView), { loading: Waiting });
@@ -62,7 +62,7 @@ function useLasts(on: boolean, ms: number): boolean {
 function Waiting() {
   const t = useTranslations("views.knowledgeGraph");
   return (
-    <PageShell title={t("title")} icon={<ScanSearch />} maxWidth="wide">
+    <PageShell title={t("title")} icon={<VIEW_ICONS.knowledgeGraph />} maxWidth="wide">
       <Skeleton aria-hidden className="h-[520px] w-full rounded-lg" />
     </PageShell>
   );

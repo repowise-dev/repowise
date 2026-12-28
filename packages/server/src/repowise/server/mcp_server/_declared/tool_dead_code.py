@@ -44,7 +44,7 @@ async def get_dead_code(
         limit: max findings per tier (up to 25).
         directory, owner: path-prefix or primary-owner filter.
         group_by: "directory" | "owner".
-        include_internals: also scan private symbols.
+        include_internals: private symbols (withheld: only the CLI lists them).
         include_zombie_packages, no_unreachable, no_unused_exports,
             include_unverified: switch finding kinds on or off.
         finding_id: one finding by its ``id``, any status, every field.

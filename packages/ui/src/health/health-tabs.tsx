@@ -1,6 +1,7 @@
 "use client";
 
-import { HeartPulse, TestTubeDiagonal, Wrench, TrendingUp } from "lucide-react";
+import { TrendingUp } from "lucide-react";
+import { VIEW_ICONS } from "../view-icons";
 
 export type HealthTabKey = "overview" | "trend" | "coverage" | "refactoring";
 
@@ -23,10 +24,10 @@ export interface HealthTabsProps {
 }
 
 const TABS: { key: HealthTabKey; label: string; suffix: string; Icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: "overview", label: "Overview", suffix: "", Icon: HeartPulse },
+  { key: "overview", label: "Overview", suffix: "", Icon: VIEW_ICONS.codeHealth },
   { key: "trend", label: "Trend", suffix: "/trend", Icon: TrendingUp },
-  { key: "coverage", label: "Tests", suffix: "/coverage", Icon: TestTubeDiagonal },
-  { key: "refactoring", label: "Refactoring", suffix: "/refactoring-targets", Icon: Wrench },
+  { key: "coverage", label: "Tests", suffix: "/coverage", Icon: VIEW_ICONS.tests },
+  { key: "refactoring", label: "Refactoring", suffix: "/refactoring-targets", Icon: VIEW_ICONS.refactoring },
 ];
 
 export function HealthTabs({ repoId, active, basePath, renderLink }: HealthTabsProps) {

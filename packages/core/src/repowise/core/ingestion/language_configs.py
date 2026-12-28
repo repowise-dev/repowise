@@ -207,6 +207,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
     "go": LanguageConfig(
         symbol_node_types={
             "function_declaration": "function",
+            "func_literal": "function",  # Its locals stay local even in a package initializer.
             "method_declaration": "method",
             "method_elem": "method",  # interface method spec; bodiless
             "type_spec": "struct",  # refined in post-processing

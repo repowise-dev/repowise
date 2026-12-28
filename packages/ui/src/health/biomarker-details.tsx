@@ -211,6 +211,7 @@ export function BiomarkerDetails({
     const kind = str(details.boundary_kind);
     const label = kind ? (PERF_BOUNDARY_LABEL[kind as C4IoKind] ?? kind) : null;
     const crossFn = details.cross_function === true;
+    const batched = details.chunked_iteration === true;
     // The resolved caller -> ... -> sink chain (cross-function N+1 only). Each
     // segment is "file.py::Name"; render the bare function names.
     const path = Array.isArray(details.path)
@@ -225,10 +226,14 @@ export function BiomarkerDetails({
             <span className="font-medium text-[var(--color-text-secondary)]">{label}</span>
             {" boundary"}
             {crossFn
-              ? kind === "db"
-                ? " · cross-function N+1"
-                : " · cross-function, in loop"
-              : " · in loop body"}
+              ? batched
+                ? " · cross-function, once per batch"
+                : kind === "db"
+                  ? " · cross-function N+1"
+                  : " · cross-function, in loop"
+              : batched
+                ? " · once per batch"
+                : " · in loop body"}
           </div>
         ) : null}
         {path.length > 1 ? (
