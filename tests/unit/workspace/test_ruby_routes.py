@@ -343,7 +343,9 @@ end
             "get '/report', provides: 'json' do\nend\n"
             "get '/admin', host_name: 'admin.example.com' do\nend\n"
             "post('/orders', provides: :json) { create }\n"
-            "get '/not-a-route', params: { id: 1 }\n",
+            "get '/not-a-route', params: { id: 1 }\n"
+            "get '/search', params: { q: 'what to do now' }\n"
+            "get '/agents', agent: /to do now/\n",
         )
         assert _provider_ids(tmp_path) == {
             "http::GET::/report",
