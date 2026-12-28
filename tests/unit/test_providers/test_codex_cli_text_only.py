@@ -94,14 +94,18 @@ def test_servers_are_listed_from_the_repo_with_the_same_features_off(monkeypatch
     assert all(call[1]["stdin"] is subprocess.DEVNULL for call in calls)
 
 
-def test_codex_is_asked_once_until_its_config_changes(monkeypatch, tmp_path):
+@pytest.mark.parametrize("config", ["home", "repo/.codex", "repo/pkg/.codex"])
+def test_codex_is_asked_once_until_a_config_changes(monkeypatch, tmp_path, config):
     calls = _fake_codex(monkeypatch)
-    provider = CodexCliProvider(repo_path=tmp_path)
+    folder = tmp_path / "repo" / "pkg"
+    folder.mkdir(parents=True)
+    provider = CodexCliProvider(repo_path=folder)
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda _page: provider.build_command("sys", "auto"), range(4)))
     assert len(calls) == 2
 
-    (tmp_path / "home" / "config.toml").write_text("", encoding="utf-8")
+    (tmp_path / config).mkdir(exist_ok=True)
+    (tmp_path / config / "config.toml").write_text("", encoding="utf-8")
     provider.build_command("sys", "auto")
     assert len(calls) == 4
 

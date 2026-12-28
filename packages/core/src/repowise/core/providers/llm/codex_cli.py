@@ -204,7 +204,9 @@ def _query_codex(codex_cmd: str, args: list[str], cwd: str | None = None) -> str
 
 
 @lru_cache(maxsize=8)
-def _text_only_args(codex_cmd: str, repo_path: str, _config_mtime: int) -> tuple[str, ...]:
+def _text_only_args(
+    codex_cmd: str, repo_path: str, _config_mtimes: tuple[int, ...]
+) -> tuple[str, ...]:
     """Return the ``codex exec`` flags for a run that only writes text.
 
     The user's config still loads, since it holds their model, provider and proxy
@@ -240,11 +242,20 @@ def _text_only_args(codex_cmd: str, repo_path: str, _config_mtime: int) -> tuple
     return tuple(args)
 
 
-def _config_mtime() -> int:
-    try:
-        return Path(codex_home(), "config.toml").stat().st_mtime_ns
-    except OSError:
-        return 0
+def _config_mtimes(repo_path: Path) -> tuple[int, ...]:
+    """When each config Codex may read for this repo last changed, 0 for a missing one.
+
+    Codex reads the user's config and a ``.codex/config.toml`` in the repo's folder
+    and in the folders above it.
+    """
+    folders = (Path(codex_home()), *(p / ".codex" for p in (repo_path, *repo_path.parents)))
+    mtimes = []
+    for folder in folders:
+        try:
+            mtimes.append((folder / "config.toml").stat().st_mtime_ns)
+        except OSError:
+            mtimes.append(0)
+    return tuple(mtimes)
 
 
 def _codex_effort_for_reasoning(
@@ -440,7 +451,9 @@ class CodexCliProvider(AgentCliProvider):
 
     def build_command(self, system_prompt: str, reasoning: ReasoningMode) -> list[str]:
         with _SETUP_LOCK:
-            text_only = _text_only_args(self._executable, str(self._repo_path), _config_mtime())
+            text_only = _text_only_args(
+                self._executable, str(self._repo_path), _config_mtimes(self._repo_path)
+            )
         cmd = [
             self._executable,
             "exec",
