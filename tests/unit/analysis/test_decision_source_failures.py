@@ -77,3 +77,35 @@ def test_every_batch_failing_is_a_failed_source():
 
 def test_no_batches_is_not_a_failure():
     assert _collect_batches("pr", []) == []
+
+
+async def test_a_failed_call_in_a_source_that_went_on_is_counted(tmp_path):
+    """Markers fall back to their raw text and one lost batch is dropped; the report says so."""
+
+    class _Flaky:
+        async def generate(self, _system, prompt, **_kwargs):
+            raise RuntimeError("429")
+
+    extractor = DecisionExtractor(
+        tmp_path, provider=_Flaky(), source_map={"a.py": b"# WHY: ints are exact\nx = 1\n"}
+    )
+    report = await extractor.extract_all(enabled_sources=("inline_marker",))
+
+    assert report.by_source == {"inline_marker": 1}
+    assert report.failures == {}
+    assert report.failed_calls == {"inline_marker": 1}
+
+
+async def test_one_lost_batch_is_counted():
+    from collections import Counter
+
+    from repowise.core.analysis.decisions.model_answers import _run_batches
+
+    async def process(batch):
+        if 1 in batch:
+            raise RuntimeError("429")
+        return batch
+
+    failed: Counter[str] = Counter()
+    assert await _run_batches("pr", [1, 2, 3], 1, process, failed) == [2, 3]
+    assert failed == {"pr": 1}

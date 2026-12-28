@@ -72,6 +72,8 @@ class PipelineRun:
     decision_report: Any = None
     #: Decision extraction is still to be done, by the caller.
     decisions_deferred: bool = False
+    #: Fingerprint of the decision input a model read before this run was resumed.
+    decisions_read: str | None = None
     doc_drift_report: Any = None
     gen_dead_code_report: Any = None
     gen_decision_report: Any = None

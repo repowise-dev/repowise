@@ -6,9 +6,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.helpers import console, load_state, run_async
+from repowise.cli.helpers import (
+    console,
+    get_db_url_for_repo,
+    load_state,
+    run_async,
+    save_state,
+)
 from repowise.cli.ui import progress_steps
-from repowise.core.decision_lanes import DECISIONS_READ_KEY, IndexDecisions, plan_index_decisions
+from repowise.core.decision_lanes import (
+    DECISIONS_READ_KEY,
+    IndexDecisions,
+    plan_index_decisions,
+    record_decisions_read,
+)
 
 from ..decision_lanes import add_lane_cost, lane_estimate_line
 from ._exit import add_warning_gap
@@ -30,24 +41,34 @@ class DecisionStep:
     read: str | None = None
 
 
-def plan_decision_step(result: Any, repo_path: Path, *, force: bool) -> DecisionStep:
+def plan_decision_step(
+    result: Any, repo_path: Path, *, force: bool, dry_run: bool = False
+) -> DecisionStep:
     """What is left to extract for *result*, and whether a model read the same input before."""
     planned = plan_index_decisions(repo_path, result)
-    already_read = not getattr(result, "decisions_deferred", False) or (
-        not force
-        and load_state(repo_path).get(DECISIONS_READ_KEY) == planned.fingerprint
-        and run_async(_store_has_pages(repo_path))
-    )
+    state = load_state(repo_path)
+    read_before = state.get(DECISIONS_READ_KEY)
+    if read_before is not None and not run_async(_store_has_pages(repo_path)):
+        read_before = None
+        if not dry_run:
+            # Now: pages written before an interrupt would make the stamp look true again.
+            record_decisions_read(state, None)
+            save_state(repo_path, state)
+    already_read = not force and planned.fingerprint in (result.decisions_read, read_before)
     return DecisionStep(planned, already_read, planned.fingerprint if already_read else None)
 
 
 async def _store_has_pages(repo_path: Path) -> bool:
     """Whether the store the state file describes is still there, not deleted for a rebuild."""
     from sqlalchemy import select
+    from sqlalchemy.engine import make_url
 
     from repowise.core.persistence import get_session
     from repowise.core.persistence.models import Page
 
+    url = make_url(get_db_url_for_repo(repo_path))
+    if url.get_backend_name() == "sqlite" and not Path(url.database or "").exists():
+        return False  # opening it would create it
     engine, sf, repo_id = await open_repo_db(repo_path)
     try:
         async with get_session(sf) as session:
@@ -78,19 +99,19 @@ async def extract_and_save(
     if checkpoint:
         controller, engine = await build_resume_controller(repo_path, resume=False)
     try:
-        await extract_deferred_decisions(
+        read_all = await extract_deferred_decisions(
             result,
             repo_path,
             llm_client=model,
             progress=progress,
             no_model_reason=_DECLINED_REASON,
             resume_controller=controller,
+            fingerprint=step.planned.fingerprint,
         )
     finally:
         if engine is not None:
             await engine.dispose()
-    report = result.decision_report
-    if model is not None and report is not None and not report.failures:
+    if read_all:
         step.read = step.planned.fingerprint
 
 

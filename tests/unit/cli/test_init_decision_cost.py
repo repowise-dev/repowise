@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+from repowise.core.analysis.decisions.records import DecisionExtractionReport
 from repowise.core.providers.llm.base import GeneratedResponse, record_generation_cost
 
 
@@ -41,6 +42,7 @@ def _seen_pipeline(seen: dict[str, Any]) -> Any:
             file_count=1,
             symbol_count=1,
             decisions_deferred=defer_decisions,
+            decisions_read=None,
             index_persisted_incrementally=False,
             graph_builder=None,
             git_meta_map={},
@@ -61,7 +63,7 @@ async def _extraction(_repo_path: Any, *, llm_client: Any, **_: Any) -> Any:
         )
         with labelled:
             await llm_client.generate("system", "user")
-    return SimpleNamespace(decisions=[], by_source={}, failures={}, total_found=0)
+    return DecisionExtractionReport(total_found=0, decisions=[], by_source={})
 
 
 def _run(repo: Path, **overrides: Any) -> Any:
@@ -176,6 +178,23 @@ def test_a_failed_extraction_is_a_gap_and_is_tried_again(tmp_path, monkeypatch):
     assert run.decisions_read is None
 
 
+def test_one_failed_call_is_a_gap_and_is_tried_again(tmp_path, monkeypatch):
+    from repowise.core.pipeline import orchestrator
+
+    async def _partial(*_a: Any, **_k: Any) -> Any:
+        return DecisionExtractionReport(
+            total_found=0, decisions=[], by_source={}, failed_calls={"inline_marker": 1}
+        )
+
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _partial)
+    _extract(run, accepted=True)
+
+    assert run.gaps == ["1 warning(s) while reading decisions (see above)"]
+    assert run.decisions_read is None
+
+
 def test_decisions_a_model_already_read_are_not_extracted_again(tmp_path, monkeypatch):
     run = _run(tmp_path)
     _index(monkeypatch, run)
@@ -276,15 +295,16 @@ def test_workspace_init_bills_each_repos_decisions_after_its_price(tmp_path, mon
         index_only=False,
         dry_run=False,
     )
+    repo = SimpleNamespace(path=tmp_path, alias="r")
     monkeypatch.setattr(workspace, "plan_decision_step", lambda *_a, **_k: _step())
-    index = workspace._index_repo(SimpleNamespace(path=tmp_path, alias="r"), ctx, _Provider())
+    index = workspace._index_repo(repo, ctx, _Provider())
     assert seen.get("llm_client") is None
     assert _cost_rows(tmp_path) == []
 
     index.provider._cost_tracker = index.cost_tracker
     declined = workspace._RepoDocs(docs_mode="deterministic")
-    workspace._extract_repo_decisions(tmp_path, index, declined)
+    workspace._extract_repo_decisions(repo, ctx, index, declined)
     assert _cost_rows(tmp_path) == []
 
-    workspace._extract_repo_decisions(tmp_path, index, workspace._RepoDocs(docs_mode="llm"))
+    workspace._extract_repo_decisions(repo, ctx, index, workspace._RepoDocs(docs_mode="llm"))
     assert _cost_rows(tmp_path) == [("decision_extraction", 1)]

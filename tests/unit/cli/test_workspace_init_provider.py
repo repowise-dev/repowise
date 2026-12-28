@@ -157,6 +157,40 @@ def test_a_declined_price_reads_decisions_without_the_provider(
     assert "pr" in captured["saved_state"]["decision_lanes_pending"]
 
 
+def test_a_failed_extraction_is_a_gap_of_its_repo(
+    tmp_path: Path, captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing(*_a: Any, progress: Any, **_k: Any) -> None:
+        progress.on_message("warning", "Decision extraction skipped: boom")
+
+    monkeypatch.setattr(ws_mod, "extract_and_save", failing)
+    monkeypatch.setattr(ws_mod, "_run_workspace_generation", lambda **_k: [])
+    repo = _fake_repo(tmp_path / "repo")
+    (repo.path / ".repowise").mkdir(parents=True)
+    provider = SimpleNamespace(provider_name="omp", model_name="omp/m")
+    ctx = _ctx(repo.path, provider=provider, run_mode="standard")
+    _ingest_and_generate_repo(repo, 1, 1, ctx)
+
+    assert ctx.gaps == ["repo: 1 warning(s) while reading decisions (see above)"]
+
+
+def test_pages_written_without_reading_decisions_leave_them_pending(tmp_path: Path) -> None:
+    """``workspace add`` indexes without a model, then writes the pages with one."""
+    index = ws_mod._RepoIndex(
+        result=_fake_result(), callback=None, provider=None, indexed_commit="c0ffee"
+    )
+    provider = SimpleNamespace(provider_name="omp", model_name="omp/m")
+    state: dict[str, Any] = {}
+    ws_mod._stamp_repo_scope(
+        state,
+        tmp_path,
+        _ctx(tmp_path, provider=provider),
+        index,
+        ws_mod._RepoDocs(docs_mode="llm"),
+    )
+    assert "pr" in state["decision_lanes_pending"]
+
+
 def test_workspace_member_stores_its_read_snapshots(
     tmp_path: Path, captured: dict[str, Any]
 ) -> None:

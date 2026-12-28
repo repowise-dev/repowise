@@ -379,7 +379,9 @@ def _render_template_wiki(run: InitRun, *, embedder_was_requested: bool) -> None
 def _generate_with_model(run: InitRun) -> bool:
     """The priced branch. True when it was a dry run and init should stop."""
     opts = run.opts
-    run.decision_step = plan_decision_step(run.result, run.repo_path, force=opts.force)
+    run.decision_step = plan_decision_step(
+        run.result, run.repo_path, force=opts.force, dry_run=opts.dry_run
+    )
     gen_stop, cost_declined = _run_generation_phase(
         repo_path=run.repo_path,
         result=run.result,

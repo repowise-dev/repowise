@@ -335,16 +335,16 @@ class ResumeController:
         )
         logger.info("resume_checkpoint_analysis", repo_id=self._repo_id)
 
-    async def has_completed_decision_extraction(self, *, by_model: bool = False) -> bool:
-        """True iff the completed ANALYSIS phase recorded that decision extraction ran.
+    async def decisions_read(self) -> str | None:
+        """Fingerprint of the input a model read every decision from, saved with ANALYSIS."""
+        job = await self._ledger.get_completed_job(ResumePhase.ANALYSIS)
+        return job.metadata.get("decisions_read") if job is not None else None
 
-        With *by_model* only an extraction that had a model counts.
-        """
+    async def has_completed_decision_extraction(self) -> bool:
+        """True iff the completed ANALYSIS phase recorded that decision extraction ran."""
         job = await self._ledger.get_completed_job(ResumePhase.ANALYSIS)
         if job is None:
             return False
-        if by_model:
-            return job.metadata.get("decisions_by_model") is True
         if job.metadata.get("decision_extraction_completed") is True:
             return True
         if job.metadata.get("decisions_deferred") is True:
@@ -370,7 +370,7 @@ class ResumeController:
         git_metadata_list: Sequence[dict] = (),
         vector_store: Any | None = None,
         repo_path: str | None = None,
-        by_model: bool = False,
+        decisions_read: str | None = None,
     ) -> bool:
         """Persist decisions extracted after the analysis checkpoint and record completion.
 
@@ -394,7 +394,9 @@ class ResumeController:
             decisions_count = len(getattr(decision_report, "decisions", []) or [])
             # Only on a completed analysis: the mark must not stand in for a failed one.
             if await self._ledger.get_completed_job(ResumePhase.ANALYSIS) is not None:
-                await self.mark_decision_extraction_completed(decisions_count, by_model=by_model)
+                await self.mark_decision_extraction_completed(
+                    decisions_count, decisions_read=decisions_read
+                )
             return True
         except Exception as exc:
             logger.warning("resume_backfill_decision_persist_failed", error=str(exc))
@@ -406,7 +408,7 @@ class ResumeController:
             return False
 
     async def mark_decision_extraction_completed(
-        self, count: int = 0, *, by_model: bool = False
+        self, count: int = 0, *, decisions_read: str | None = None
     ) -> None:
         """Update the completed ANALYSIS job record to reflect that decision extraction finished."""
         await self._ledger.mark_completed(
@@ -414,7 +416,7 @@ class ResumeController:
             metadata={
                 "decision_extraction_completed": True,
                 "decisions_count": count,
-                "decisions_by_model": by_model,
+                "decisions_read": decisions_read,
             },
         )
 

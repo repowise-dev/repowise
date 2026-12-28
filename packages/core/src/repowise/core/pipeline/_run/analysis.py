@@ -68,11 +68,11 @@ async def _rehydrate_analysis(run: PipelineRun) -> bool:
     except Exception as exc:
         logger.warning("resume_rehydrate_analysis_failed_recomputing", error=str(exc))
         return False
-    if not await controller.has_completed_decision_extraction(by_model=run.defer_decisions):
-        if run.defer_decisions:
-            run.decisions_deferred = True
-        else:
-            await _backfill_decisions(run)
+    if run.defer_decisions:
+        run.decisions_deferred = True
+        run.decisions_read = await controller.decisions_read()
+    elif not await controller.has_completed_decision_extraction():
+        await _backfill_decisions(run)
     return True
 
 

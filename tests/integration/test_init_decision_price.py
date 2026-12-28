@@ -82,6 +82,33 @@ def test_a_deleted_store_is_read_again(repo: Path, init: Any) -> None:
     assert init() == [True]
 
 
+def test_a_deleted_store_is_read_again_after_an_interrupt(
+    repo: Path, init: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.commands.init_cmd import command
+
+    assert init() == [True]
+    for path in (repo / ".repowise").glob("wiki.db*"):
+        path.unlink()
+
+    def _interrupt(_run: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        # The pages are saved by now, the decisions are not.
+        patch.setattr(command, "extract_decisions", _interrupt)
+        with pytest.raises(AssertionError):
+            init()
+    assert init("--resume") == [True]
+
+
+def test_a_resumed_run_reads_input_that_arrived_since(repo: Path, init: Any) -> None:
+    assert init() == [True]
+    assert init("--resume") == []
+    _commit(repo, "# WHY: floats are fast\nX = 1.0\n")
+    assert init("--resume") == [True]
+
+
 @pytest.mark.parametrize("flags", [(), ("--resume",)])
 def test_a_declined_price_leaves_the_decisions_for_a_later_yes(
     repo: Path, init: Any, flags: tuple[str, ...]

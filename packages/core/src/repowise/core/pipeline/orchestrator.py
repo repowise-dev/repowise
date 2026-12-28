@@ -181,8 +181,11 @@ class PipelineResult:
     run never wipes curated pages it could not reproduce)."""
 
     decisions_deferred: bool = False
-    """True when ``defer_decisions`` left decision extraction to the caller. False
-    on a resumed run whose earlier attempt already finished it."""
+    """True when ``defer_decisions`` left decision extraction to the caller."""
+
+    decisions_read: str | None = None
+    """On a resumed run, the fingerprint of the input a model already read decisions
+    from and saved; the caller compares it with the input of this run."""
 
     issue_links: tuple[Any, ...] = ()
     """``FetchedIssueLinks`` passed to ``run_pipeline`` and counted in its git
@@ -399,6 +402,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         dead_code_failed=run.dead_code_failed,
         decision_report=run.decision_report,
         decisions_deferred=run.decisions_deferred,
+        decisions_read=run.decisions_read,
         health_report=run.health_report,
         doc_drift_report=run.doc_drift_report,
         execution_flow_report=run.execution_flow_report,

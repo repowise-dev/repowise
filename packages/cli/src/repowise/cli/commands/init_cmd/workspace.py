@@ -468,7 +468,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
 
     docs = _generate_repo_docs(repo, ctx, index)
     if not ctx.dry_run:
-        _extract_repo_decisions(repo.path, index, docs)
+        _extract_repo_decisions(repo, ctx, index, docs)
     docs_outcome = (docs.pages_kept or len(result.generated_pages or []), docs.skip_reason)
 
     # A dry run writes nothing for this repo: the index was computed in memory
@@ -585,7 +585,9 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     )
 
 
-def _extract_repo_decisions(repo_path: Path, index: _RepoIndex, docs: _RepoDocs) -> None:
+def _extract_repo_decisions(
+    repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex, docs: _RepoDocs
+) -> None:
     """The decisions indexing left out, with the model only when it wrote the documentation."""
     step = index.decision_step
     if step is None or step.already_read:
@@ -595,8 +597,12 @@ def _extract_repo_decisions(repo_path: Path, index: _RepoIndex, docs: _RepoDocs)
         progress = index.callback.rebind(steps)
         run_async(
             extract_and_save(
-                index.result, repo_path, step, model=model, progress=progress, checkpoint=False
+                index.result, repo.path, step, model=model, progress=progress, checkpoint=False
             )
+        )
+    if steps.warnings:
+        ctx.gaps.append(
+            f"{repo.alias}: {len(steps.warnings):,} warning(s) while reading decisions (see above)"
         )
     if model is not None and index.cost_tracker is not None:
         flush_cost_tracker(index.cost_tracker)
@@ -817,8 +823,10 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
+    # Without a provider on the index a model wrote the pages only (workspace add).
+    mined = docs.by_model and repo_provider is not None
     record_decision_lanes(
-        state, repo_path, ran_with_model=index.decisions_read is not None or docs.by_model
+        state, repo_path, ran_with_model=mined or index.decisions_read is not None
     )
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
