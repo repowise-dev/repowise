@@ -563,3 +563,9 @@ def test_the_map_group_scan_starts_only_at_the_front_of_a_word():
     call = 'orders.MapGroup("/v1")'
     starts = [i for i in range(len(call)) if _MAP_GROUP_RE.match(call, i)]
     assert starts == [0]
+
+
+def test_a_map_group_prefix_is_read_to_its_closing_quote():
+    match = _MAP_GROUP_RE.match(r'app.MapGroup("/a\"b").MapGet("/c", Get)')
+    assert match is not None
+    assert match["prefix"] == r"/a\"b"
