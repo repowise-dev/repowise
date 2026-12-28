@@ -717,9 +717,9 @@ async def _recompute_full_tier_health(
                 await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
                 await recompute_git_percentiles(session, repo_id)
                 # Before the findings: the queue composed from them reads the blame.
-                await replace_git_function_blame_for_files(
-                    session, repo_id, health_report.function_blame_rows
-                )
+                blame_rows = getattr(health_report, "function_blame_rows", None)
+                if blame_rows:
+                    await replace_git_function_blame_for_files(session, repo_id, blame_rows)
                 saved = await save_scores_and_findings(
                     session,
                     repo_id,
