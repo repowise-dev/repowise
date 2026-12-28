@@ -250,6 +250,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _resolve_reasoning_for_answer,
     _unused_key_note,
     has_small_window,
+    log_no_synthesis,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -1360,10 +1361,7 @@ async def get_answer(
     if provider is None:
         # Retrieval-only mode, logged loudly so nobody has to diff payload
         # shapes to notice synthesis is unplugged.
-        _log.warning(
-            "get_answer running WITHOUT synthesis: no LLM provider is set up "
-            "(`repowise config set provider <name>`, and its API key)."
-        )
+        log_no_synthesis(getattr(ctx, "path", None))
         return await _degrade("no-llm-provider", _NO_SYNTHESIS_NOTE)
 
     prompt = await _user_prompt(

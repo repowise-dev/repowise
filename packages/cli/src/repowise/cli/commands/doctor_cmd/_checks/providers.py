@@ -105,13 +105,7 @@ def _provider_checks(repo_path: _DoctorPath) -> list[DoctorCheck]:
     config_detail = "No misconfigured provider keys" if config_ok else "; ".join(config_warnings)
     checks.append(_check("Provider config", config_ok, config_detail, check_id="provider-config"))
 
-    from repowise.core.providers.llm.registry import provider_available_for_repo
-
-    llm_available = provider_available_for_repo(repo_path)
-    llm_detail = "Resolves for this repository" if llm_available else _no_provider_detail(repo_path)
-    # Keyless operation is supported, so this is informational rather than a
-    # failing health check.  The detail tells users what init will actually do.
-    checks.append(_check("LLM provider", True, llm_detail, check_id="llm-provider"))
+    checks.append(_llm_provider_check(repo_path))
     extra_row = _provider_extra_check(repo_path)
     if extra_row is not None:
         checks.append(extra_row)
@@ -119,6 +113,43 @@ def _provider_checks(repo_path: _DoctorPath) -> list[DoctorCheck]:
     if embedder_row is not None:
         checks.append(embedder_row)
     return checks
+
+
+def _llm_provider_check(repo_path: _DoctorPath) -> DoctorCheck:
+    """Whether a provider resolves here, failing on an address ``update`` would stop on."""
+    from repowise.core.providers.llm.registry import provider_available_for_repo
+
+    name, check_id = "LLM provider", "llm-provider"
+    refusal = _unconfirmed_address(repo_path)
+    if refusal is not None:
+        # No `fix`: the detail names the command, which the user runs themselves.
+        return _check(name, False, refusal, check_id=check_id)
+    available = provider_available_for_repo(repo_path)
+    detail = "Resolves for this repository" if available else _no_provider_detail(repo_path)
+    # Keyless operation is supported, so this is informational rather than a
+    # failing health check.  The detail tells users what init will actually do.
+    return _check(name, True, detail, check_id=check_id)
+
+
+def _unconfirmed_address(repo_path: _DoctorPath) -> str | None:
+    """The message ``update`` stops with, unless only a key nothing uses here was found."""
+    from repowise.core.providers.llm.resolve import (
+        answers_allowed,
+        resolve_llm,
+        unconfirmed_address,
+    )
+
+    try:
+        selection = resolve_llm(repo_path)
+        refusal = unconfirmed_address(selection, repo_path)
+        if refusal is None:
+            return None
+        used = selection.provider_source != "autodetect" or answers_allowed(
+            selection.provider, repo_path
+        )
+    except Exception:
+        return None  # the provider-config row reports a broken config
+    return str(refusal) if used else None
 
 
 def _provider_extra_check(repo_path: _DoctorPath) -> DoctorCheck | None:
