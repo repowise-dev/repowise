@@ -922,7 +922,7 @@ class CppReader:
         self._note(site, _UNKNOWN)
         if is_unseen(scope) and scope[2] and name in _MAKES:
             return scope
-        return self._cast_by_name(ref)
+        return self._given_by_name(ref, given)
 
     def _call_param(self, callee: Any, args: list[Argument], given: Sequence[Expr]) -> Type:
         """A call of a name that stands for a type here, as a type parameter does."""
@@ -972,11 +972,16 @@ class CppReader:
         self._note(site, _NOT_FOUND)
         if t is not None and self._names.is_ahead(ref[1], self._at):
             return t
-        return self._cast_by_name(ref)
+        return self._given_by_name(ref, given)
 
-    def _cast_by_name(self, ref: Any) -> Type:
-        """What ``some_cast<T>(x)`` of a library gives: named like the casts of the language,
-        it makes a ``T`` as they do."""
+    def _given_by_name(self, ref: Any, given: Sequence[Expr]) -> Type:
+        """What a function that the repo does not hold gives, where its name says it: a text of
+        Qt, or a ``T`` for ``some_cast<T>(x)``, named like the casts of the language."""
+        if ref[1].startswith('operator""') and (len(given) < 2 or self._names.is_declared(ref[1])):
+            # Of a number or a character, or the repo's own in a header out of reach.
+            return None
+        if ref[1] in _QT_TEXTS:
+            return self._type(("n", _QT_TEXTS[ref[1]], None, None))
         return self._type(ref[2][0]) if ref[2] and ref[1].endswith("_cast") else None
 
     def _macros(self, name: str, site: int | None) -> tuple[MemberInfo, ...]:
@@ -1213,6 +1218,12 @@ def _is_variable(bound: Bound) -> bool:
     return not bound.param or bound.param.isidentifier()
 
 
+#: The class of a text that Qt makes.
+_QT_TEXTS = {
+    **dict.fromkeys(("QString", "QStringLiteral", "tr", "qtTrId", 'operator""_s'), "QString"),
+    **dict.fromkeys(("QLatin1String", "QLatin1StringView"), "QLatin1String"),
+    'operator""_L1': "QLatin1String",
+}
 #: What makes a ``Pointer<T>`` as its static member.
 _MAKES = frozenset({"create", "make"})
 _GIVES_POINTER = frozenset({"data", "get"})

@@ -62,6 +62,9 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     receiver_name = None
     if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
+    elif receiver is not None and receiver.type == "selector_expression":
+        # Go ``h.store.New().Run()``: without ``h.store`` the inner call reads as a bare ``New()``.
+        receiver_name = _receiver_text("go", receiver, src)
     return CallReceiver(target_name, receiver_name, argument_count)
 
 

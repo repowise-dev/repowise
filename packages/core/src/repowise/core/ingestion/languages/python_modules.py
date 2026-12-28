@@ -153,6 +153,18 @@ def dotted_module_for(path: str, path_set: frozenset[str] | set[str]) -> str | N
     return ".".join(parts)
 
 
+def import_root_of(path: str, path_set: frozenset[str] | set[str]) -> str | None:
+    """The directory *path* is imported from under :func:`dotted_module_for`'s name for it.
+
+    ``""`` is the repository root, ``None`` a file that has no such name.
+    """
+    dotted = dotted_module_for(path, path_set)
+    if not dotted:
+        return None
+    parts = module_parts(path)
+    return "/".join(parts[: len(parts) - dotted.count(".") - 1])
+
+
 def source_roots(path_set: frozenset[str] | set[str]) -> set[str]:
     """Directories a Python import root sits at, as the package layout shows.
 
