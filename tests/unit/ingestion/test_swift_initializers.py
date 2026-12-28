@@ -47,7 +47,7 @@ def test_a_construction_links_to_the_type_and_an_initializer_calls(tmp_path: Pat
             "protocol P {\n init(z: Int)\n}\n"
             "class A: P {\n required init(z: Int) { go() }\n init(y: Int) { self.init(z: y) }\n"
             " func go() {}\n deinit { go() }\n}\n"
-            "class B: A {\n required init(z: Int) { super.init(z: z) }\n}\n"
+            "class B: A {\n required init(z: Int) { super.init(z: z) }\n deinit {}\n}\n"
             "func make() { _ = A(z: 1) ; _ = A.init(y: 1) ; let a: A = .init(z: 2) }\n"
         )
     }
