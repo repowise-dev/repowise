@@ -40,7 +40,7 @@ import structlog
 from ..entry_points import rank_entry_point_paths
 from ..nav_titles import recase
 from ..onboarding.grounding import check_grounding
-from .grouping import ConceptGroup
+from .grouping import ConceptGroup, _dirs_of
 
 logger = structlog.get_logger(__name__)
 
@@ -109,6 +109,10 @@ def _humanise(segment: str) -> str:
         if word in _WHOLE_WORDS or word[0].isupper() or _BRAND_SHAPE.fullmatch(word):
             out.append(word)
             continue
+        # ``k8s``, ``i18n``: a number between letters is part of one word.
+        if re.fullmatch(r"[a-z]\d+[a-z]", word):
+            out.append(word.capitalize())
+            continue
         parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+", word) or [word]
         cased = [p.capitalize() if p.islower() else p for p in parts]
         # A trailing number belongs to the word it was written against: the
@@ -141,7 +145,7 @@ _GENERIC_TAILS = frozenset(
 )
 
 
-def _subject_title(directory: str) -> str:
+def subject_title(directory: str) -> str:
     """The directory's own name, with its parent's when its own is generic.
 
     The last segment is what a reader calls the directory ("Dead Code", not
@@ -158,6 +162,11 @@ def _subject_title(directory: str) -> str:
 
 
 def sibling_runs(group: ConceptGroup) -> list[tuple[str, int]]:
+    """:func:`sibling_dirs` of a group."""
+    return sibling_dirs(group.target_path, group.members)
+
+
+def sibling_dirs(target: str, members: Sequence[str]) -> list[tuple[str, int]]:
     """``(directory, files)`` for a group gathered from sibling directories.
 
     The grouper merges thin sibling directories into one page and targets it
@@ -168,13 +177,12 @@ def sibling_runs(group: ConceptGroup) -> list[tuple[str, int]]:
     savings. Counted per directory directly under the members' shared parent,
     largest first. Empty for a group its target contains.
     """
-    target = group.target_path
-    if all(m.startswith(target + "/") for m in group.members):
+    if all(m.startswith(target + "/") for m in members):
         return []
-    parent = _common_prefix(group.dirs)
+    parent = _common_prefix(_dirs_of(members))
     cut = len(parent) + 1 if parent else 0
     counts: Counter[str] = Counter()
-    for member in group.members:
+    for member in members:
         head, sep, _rest = member[cut:].partition("/")
         counts[f"{parent}/{head}".lstrip("/") if sep else parent] += 1
     if len(counts) < 2:
@@ -202,7 +210,7 @@ def deterministic_title(group: ConceptGroup, layer_label: str = "") -> str:
     if group.packages:
         return recase(_package_rollup_title(group.packages))
     runs = sibling_runs(group)
-    title = _subject_title(runs[0][0] if runs else group.target_path)
+    title = subject_title(runs[0][0] if runs else group.target_path)
     if not title:
         # The repository root has no path segments to name it by. It is a real
         # place and a common one — top-level entry points live there — so it
@@ -331,41 +339,6 @@ def chapter_titles(leaves: dict[str, str], chapters: Sequence[str]) -> dict[str,
         reserved={t for path, t in leaves.items() if path not in keys},
     )
     return dict(zip(ordered, (recase(_respell(t, spelling)) for t in named), strict=True))
-
-
-def scc_where(members: list[str], *, max_parts: int = 2) -> str:
-    """Where a dependency cycle lives, from its members' directories.
-
-    A cycle page was titled by the hash of its member list — ``Circular
-    Dependency: scc-0fa5536d91fc``. Nothing a reader could search for names a
-    hash, which is why every one of them on this repository's index had no
-    inbound link at all: the title said only that the page existed.
-
-    Naming it after the place it happens in is the cheapest fix that keeps the
-    page and its id. Structural and repo-agnostic: the directories the members
-    share, or the two most-represented ones when they share nothing, which is
-    the honest description of a cycle that spans subsystems.
-
-    Returns an empty string when there is nothing to say, so the caller keeps
-    the id rather than rendering a title that claims less than the id does.
-    """
-    dirs = [m.rsplit("/", 1)[0] for m in members if "/" in m]
-    if not dirs:
-        return ""
-
-    common = _common_prefix(dirs)
-    if common:
-        # Everything is under one directory, so name that directory. The last
-        # two segments for the same reason concept titles use them: the tail
-        # carries the meaning and the head is usually a container.
-        return _tail_title(common)
-
-    # No shared root: the cycle crosses subsystems, which is the interesting
-    # thing about it. Name the biggest two, in size order, ties on path so the
-    # title does not move between runs on an unchanged repository.
-    counts = Counter(d.split("/")[0] for d in dirs)
-    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_parts]
-    return " and ".join(_humanise(seg) for seg, _n in top)
 
 
 def disambiguate_titles(

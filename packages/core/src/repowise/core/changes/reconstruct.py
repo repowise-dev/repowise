@@ -10,7 +10,9 @@ A merge that names no change of its own (``Merge branch 'main' of …``, a
 release branch brought back) often carries changes that do: squash commits
 and PR merges made on the other side. Those come out as their own changes, and
 the merge keeps only the commits nothing else claims; a merge left with none
-is bookkeeping and is dropped.
+is bookkeeping and is dropped. Every change's ``merged_at`` is when it reached
+the main line: a change split out of a merge takes the merge's time, not the
+time it landed on the branch the merge brought in.
 
 Identity, first that applies: the Perforce changelist a git-p4 or p4-fusion
 mirror wrote into the message (:mod:`repowise.core.changelist`), the PR or MR
@@ -19,7 +21,8 @@ a Gerrit ``Change-Id`` trailer, the merge commit, the commit.
 
 Git calls per run: the first-parent walk with ``--numstat``; when it met a
 merge, one metadata walk over the commits merges brought in; and when a merge
-was split, one ``--numstat`` read of the commits split out of it.
+was split, one ``--numstat`` read of the commits split out of it. A read of the
+whole window takes the rows the index already holds from there.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from repowise.core.changelist import (
@@ -221,23 +225,55 @@ def _merged_files(*file_lists: list[tuple[str, int, int]]) -> list[tuple[str, in
     return _folded_files([f"{a}\t{d}\t{p}" for files in file_lists for p, a, d in files])
 
 
-def _first_parent_records(repo: Any, rev: str, limit: int) -> list[tuple[dict, list[str]]]:
-    from repowise.core.ingestion.git_indexer.records import (
-        _LOG_FORMAT,
-        _RECORD_SEP,
-        _parse_commit_record,
-    )
+def _first_parent_records(
+    repo: Any, rev: str, limit: int, kept: Mapping[str, str]
+) -> list[tuple[dict, list[str]]]:
+    """The newest *limit* first-parent commits of *rev*, each with its numstat rows.
+
+    *kept* are raw records of non-merge commits by sha, from the index's own
+    walk of the same history; only the commits it lacks are diffed.
+    """
+    from repowise.core.ingestion.git_commit_index import _record_sha
+    from repowise.core.ingestion.git_indexer.records import _parse_commit_record
+
+    raw = None
+    if kept:
+        order = repo.git.rev_list(f"-{limit}", "--first-parent", rev).split()
+        records = {sha: kept[sha] for sha in order if sha in kept}
+        lacking = [sha for sha in order if sha not in kept]
+        for i in range(0, len(lacking), _SHA_BATCH):
+            chunk = lacking[i : i + _SHA_BATCH]
+            for record in _against_first_parent(repo, "--no-walk=unsorted", *chunk):
+                records[_record_sha(record)] = record
+        if len(records) == len(order):
+            raw = [records[sha] for sha in order]
+    if raw is None:
+        raw = _against_first_parent(repo, f"-{limit}", rev)
+    return [parsed for record in raw if (parsed := _parse_commit_record(record)) is not None]
+
+
+def _kept_records(repo: Any, cache_dir: Path | None, head: str, limit: int) -> dict[str, str]:
+    """The index's records of the newest *limit* first-parent commits and all they merged."""
+    from repowise.core.ingestion.git_commit_index import cached_records
+
+    if cache_dir is None:
+        return {}
+    line = repo.git.rev_list(f"-{limit}", "--first-parent", head).split()
+    if not line:
+        return {}
+    merged = repo.git.rev_list("--no-merges", head, f"^{line[-1]}").split()
+    return cached_records(repo, cache_dir, head, [*line, *merged])
+
+
+def _against_first_parent(repo: Any, *revisions: str) -> list[str]:
+    """Raw ``--numstat`` records, a merge's against its first parent."""
+    from repowise.core.ingestion.git_indexer.records import _LOG_FORMAT, _RECORD_SEP
 
     # ``-m`` with ``--first-parent`` diffs a merge against its first parent
     # only, on old and new git alike.
-    raw = repo.git.log(
-        f"-{limit}", "--first-parent", "-m", "-M", "--numstat", f"--format={_LOG_FORMAT}", rev
-    )
-    out = []
-    for record in raw.split(_RECORD_SEP):
-        if record.strip() and (parsed := _parse_commit_record(record)) is not None:
-            out.append(parsed)
-    return out
+    options = ("-m", "--first-parent", "-M", "--numstat", f"--format={_LOG_FORMAT}")
+    raw = repo.git.log(*options, *revisions)
+    return [record for record in raw.split(_RECORD_SEP) if record.strip()]
 
 
 def _graph(repo: Any, head: str, exclude: list[str]) -> dict[str, _Commit]:
@@ -265,9 +301,14 @@ def _graph(repo: Any, head: str, exclude: list[str]) -> dict[str, _Commit]:
     return graph
 
 
-def _numstats(repo: Any, shas: list[str]) -> dict[str, list[tuple[str, int, int]]]:
-    """Each commit's files against its first parent."""
-    out: dict[str, list[tuple[str, int, int]]] = {}
+def _numstats(
+    repo: Any, shas: list[str], kept: Mapping[str, str]
+) -> dict[str, list[tuple[str, int, int]]]:
+    """Each commit's files against its first parent; *kept* as in :func:`_first_parent_records`."""
+    from repowise.core.ingestion.git_indexer.records import _diff_rows
+
+    out = {sha: _folded_files(_diff_rows(kept[sha])) for sha in shas if sha in kept}
+    shas = [sha for sha in shas if sha not in out]
     for i in range(0, len(shas), _SHA_BATCH):
         raw = repo.git.log(
             "--no-walk=unsorted",
@@ -293,6 +334,40 @@ def _is_ancestor(repo: Any, sha: str, head: str) -> bool:
     return True
 
 
+def _landed_by(repo: Any, sha: str, head: str) -> str:
+    """The first-parent commit of *head* that landed *sha*: *sha* itself when
+    it is on the main line, else the merge that brought it in.
+
+    The newest stored change can be one split out of a merge (it shares the
+    merge's time), so its head is off the main line. Reading ``sha..head``
+    from there would read that merge again and store it a second time.
+    """
+    try:
+        path = repo.git.rev_list("--first-parent", "--ancestry-path", f"{sha}..{head}").split()
+    except Exception:
+        return sha
+    if not path:
+        return sha
+    oldest = path[-1]
+    try:
+        first_parent = repo.git.rev_parse(f"{oldest}^1")
+    except Exception:
+        return sha
+    return sha if first_parent == sha else oldest
+
+
+def _landed_at(repo: Any, sha: str, when: datetime | None) -> bool:
+    """Whether first-parent commit *sha* is the merge a split-out change stored
+    at *when* landed with (it takes the merge's time; see :meth:`_Builder._emit`)."""
+    if when is None:
+        return False
+    try:
+        stamp = int(repo.git.log("-1", "--format=%ct", sha).strip())
+    except Exception:
+        return False
+    return stamp == int(when.timestamp())
+
+
 def reconstruct_changes(
     repo: Any,
     forge: ForgeKind | str,
@@ -300,15 +375,21 @@ def reconstruct_changes(
     limit: int,
     since_sha: str | None = None,
     taken: Mapping[str, str] | None = None,
+    since_at: datetime | None = None,
+    cache_dir: Path | None = None,
 ) -> list[ReconstructedChange] | None:
     """Changes landed on HEAD's first-parent line, newest first.
 
     *limit* bounds the first-parent commits read. With *since_sha* only
     changes after it are read; ``None`` is returned when it is no longer an
     ancestor of HEAD (a rebase or branch switch), and the caller rebuilds.
+    *since_at* is that change's stored ``merged_at``: when *since_sha* is off
+    the main line (a change split out of a merge), the merge that lands it must
+    have that time, else the history was rewritten and ``None`` is returned.
     *taken* maps stored change ids to their head sha, so a repeated identity
     (a PR number cherry-picked twice) gets a distinct id while the change that
-    holds it keeps its own across runs.
+    holds it keeps its own across runs. *cache_dir* is where the index keeps its
+    commit records, which a read of the whole window takes its rows from.
     """
     try:
         head = repo.head.commit.hexsha
@@ -319,8 +400,18 @@ def reconstruct_changes(
             return []
         if not _is_ancestor(repo, since_sha, head):
             return None
+        landing = _landed_by(repo, since_sha, head)
+        if landing != since_sha and not _landed_at(repo, landing, since_at):
+            # Off the main line and brought in by a merge other than the one
+            # it was stored from: the main line was rewritten around it.
+            return None
+        since_sha = landing
+        if since_sha == head:
+            return []
     rev = f"{since_sha}..{head}" if since_sha else head
-    records = _first_parent_records(repo, rev, limit)
+    # Not for the few new commits of an update: opening the records costs more.
+    kept = {} if since_sha else _kept_records(repo, cache_dir, head, limit)
+    records = _first_parent_records(repo, rev, limit, kept)
     if not records:
         return []
 
@@ -329,7 +420,7 @@ def reconstruct_changes(
         oldest_parents = records[-1][0]["parents"]
         graph = _graph(repo, head, [*oldest_parents[:1], *([since_sha] if since_sha else [])])
 
-    builder = _Builder(repo, forge, graph, taken)
+    builder = _Builder(repo, forge, graph, taken, kept)
     builder.claimed.update(header["sha"] for header, _ in records)
     # Oldest first: a branch merged twice belongs to the first merge, and the
     # first holder of a repeated identity keeps the plain id.
@@ -339,6 +430,10 @@ def reconstruct_changes(
     return builder.out
 
 
+def _moment(ts: int) -> datetime | None:
+    return datetime.fromtimestamp(ts, tz=UTC) if ts > 0 else None
+
+
 class _Builder:
     def __init__(
         self,
@@ -346,8 +441,10 @@ class _Builder:
         forge: ForgeKind | str,
         graph: Mapping[str, _Commit],
         taken: Mapping[str, str] | None,
+        kept: Mapping[str, str],
     ) -> None:
         self.repo = repo
+        self.kept = kept
         self.forge = forge
         self.graph = graph
         self.ids = dict(taken or {})
@@ -368,6 +465,18 @@ class _Builder:
             found.append(sha)
             stack.extend(self.graph[sha].parents)
         return found
+
+    def _reach(self, start: str, within: set[str]) -> set[str]:
+        """Commits of *within* reachable from *start*, *start* included."""
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            sha = stack.pop()
+            if sha in seen or sha not in within:
+                continue
+            seen.add(sha)
+            stack.extend(self.graph[sha].parents)
+        return seen
 
     def _own(self, shas: list[str]) -> list[str]:
         own = [s for s in shas if not self.graph[s].is_merge]
@@ -422,15 +531,22 @@ class _Builder:
                 continue
             self.claimed.add(sha)
             node = self.graph[sha]
-            inner = self._members(node.parents[1:], pool) if node.is_merge else []
+            inner = []
+            if node.is_merge:
+                # ``M^1..M^2``: what was already on the branch it merged into
+                # (a squash landed there before, say) is not this merge's.
+                inner = self._members(node.parents[1:], pool - self._reach(node.parents[0], pool))
             groups.append((node, inner))
         rest = self._own([s for s in members if s not in self.claimed])
         self.claimed.update(pool)
-        stats = _numstats(self.repo, [node.sha for node, _ in groups] + rest)
+        stats = _numstats(self.repo, [node.sha for node, _ in groups] + rest, self.kept)
         for node, inner in groups:
             k, v, r = self._identity(node)
             commits = self._own(inner) if node.is_merge else [node.sha]
-            self._emit(node, k, v, r, commits, stats.get(node.sha, []))
+            # Landed on the main line when the outer merge did: a PR merged into
+            # a release branch in November that reaches main in December belongs
+            # to December's window, not to a window the reader already saw.
+            self._emit(node, k, v, r, commits, stats.get(node.sha, []), landed=merge.ts)
         if rest:
             self._emit(merge, kind, value, ref, rest, _merged_files(*(stats.get(s, []) for s in rest)))
 
@@ -438,6 +554,14 @@ class _Builder:
         return change_identity(
             commit.subject, commit.body, commit.sha, commit.is_merge, self.forge, commit.changelist
         )
+
+    def _title(self, head: _Commit, kind: str, value: str, commits: list[str]) -> str:
+        title = _shown_title(head, kind, value)
+        if kind == KIND_MERGE and commits and title.startswith(_BOILERPLATE_MERGE):
+            # A plain ``git merge`` leaves only git's own subject. The oldest
+            # commit on the branch names the work, as its author opened it.
+            return self.graph[commits[-1]].subject.strip() or title
+        return title
 
     def _emit(
         self,
@@ -447,7 +571,11 @@ class _Builder:
         ref: str | None,
         commits: list[str],
         files: list[tuple[str, int, int]],
+        *,
+        landed: int | None = None,
     ) -> None:
+        """Record one change; *landed* is when it reached the main line, when
+        that was a later first-parent commit than *head* (a split merge)."""
         change_id = f"{_ID_PREFIX[kind]}-{value}"
         if self.ids.get(change_id, head.sha) != head.sha:
             change_id = f"{change_id}-{head.sha[:12]}"
@@ -464,7 +592,7 @@ class _Builder:
             shape = SHAPE_SQUASH
         else:
             shape = SHAPE_COMMIT
-        title = _shown_title(head, kind, value)
+        title = self._title(head, kind, value, commits)
         self.out.append(
             ReconstructedChange(
                 change_id=change_id,
@@ -474,7 +602,7 @@ class _Builder:
                 forge=str(ForgeKind(self.forge)),
                 forge_ref=ref,
                 title=title,
-                merged_at=datetime.fromtimestamp(head.ts, tz=UTC) if head.ts > 0 else None,
+                merged_at=_moment(head.ts if landed is None else landed),
                 head_sha=head.sha,
                 author_name=author_name,
                 author_email=author_email,

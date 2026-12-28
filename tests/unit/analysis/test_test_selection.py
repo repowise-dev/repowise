@@ -1342,6 +1342,53 @@ def test_perl_tests_are_collected_and_their_helpers_are_code() -> None:
     assert not is_runnable_test("t/lib/Helper.pm")
 
 
+@pytest.mark.parametrize("suffix", [".h", ".hh", ".hpp", ".hxx", ".cxx"])
+def test_c_and_cpp_headers_are_code(suffix: str) -> None:
+    assert is_code_file(f"include/shape/area{suffix}")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "tests/shape_test_helpers.h",
+        "tests/area_test.hpp",
+        "tests/test_area.hxx",
+        "include/shape/test_macros.hh",
+    ],
+)
+def test_a_header_named_like_a_test_is_a_helper(header: str) -> None:
+    """A runner builds the source file including it, never the header."""
+    assert is_test_helper(header)
+    assert not is_runnable_test(header)
+    assert not is_runnable_test(header, is_test=True)
+
+
+def test_a_cxx_source_named_like_a_test_is_still_one() -> None:
+    assert is_runnable_test("tests/area_test.cxx")
+
+
+def test_a_changed_test_header_no_test_includes_runs_everything() -> None:
+    """Selecting the header itself would run no test at all."""
+    path = "include/shape/test_macros.hpp"
+    sel = _select([path], _tiers(inferred=[_inferred(path, path, "changed-test")]))
+    assert sel.run_all
+    assert sel.reasons[0].startswith(f"{path} is a test helper no test imports")
+
+
+def test_a_changed_test_header_selects_the_tests_that_include_it() -> None:
+    path = "tests/shape_test_helpers.h"
+    tiers = _tiers(
+        inferred=[
+            _inferred(path, path, "changed-test"),
+            _inferred(path, "tests/volume_test.cc", "call-graph"),
+        ]
+    )
+    tiers["helper_importers"] = {path: ["tests/volume_test.cc"]}
+    sel = _select([path], tiers, known_tests=["tests/area_test.cc", "tests/volume_test.cc"])
+    assert not sel.run_all, sel.reasons
+    assert sel.test_files == ("tests/volume_test.cc",)
+
+
 # -- changes inside function bodies ----------------------------------------------
 
 
@@ -1472,7 +1519,6 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
 
     from repowise.core.analysis.test_collection import (
         Checkout,
-        _checkout_tests,
         empty_result,
         select,
     )
@@ -1490,7 +1536,7 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
         read=texts.get,
         exists=lambda path: path in texts,
     )
-    tests, unreadable = _checkout_tests(checkout)
+    tests, unreadable = checkout.tests
     assert tests == ["generic/parser.test", "tests/test_py.py"]
     assert unreadable == ["tests/missing.test"]
 
@@ -1509,3 +1555,9 @@ def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
     assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
     assert _add_import_check("tests/conftest.py", chosen, scope) is None
     assert chosen == {"tests/a.test": "conftest-import-check"}
+
+
+@pytest.mark.parametrize("path", ["src/Button.stories.tsx", "packages/ui/.storybook/preview.ts"])
+def test_storybook_material_does_not_force_a_full_run(path: str) -> None:
+    assert full_run_reason(path) is None
+    assert full_run_reason(path, extra=[path]) == "it matches tests.full_run_on"

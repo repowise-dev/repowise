@@ -39,6 +39,7 @@ from typing import Any
 CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("get_overview", "default", {}),
     ("get_overview", "all-includes", {"include": ["modules", "entry_points", "hotspots"]}),
+    ("get_overview", "changes", {"include": ["changes"]}),
     ("get_context", "one-file", {"targets": ["{file}"]}),
     ("get_context", "many-targets", {"targets": ["{file}", "{file2}"], "include": ["skeleton", "callers"]}),
     ("get_context", "change-card", {"targets": ["change:{change}"]}),

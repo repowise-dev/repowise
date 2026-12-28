@@ -11,7 +11,6 @@ import { FilePath } from "../../shared/file-path";
 import { InfoTip } from "../../shared/info-tip";
 import { CLICKABLE_ROW_CLS, clickableRowProps } from "../../shared/responsive-table";
 import { RowPromptAction } from "../row-prompt-action";
-import { MICRO } from "../tokens";
 import { ActionabilityMark } from "./actionability-mark";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
@@ -29,6 +28,7 @@ import {
 } from "./presentation";
 import { OpportunityTags } from "./tags";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * Action-first rows: what to change, what it buys and what it costs, then the
@@ -89,7 +89,6 @@ function ActionLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   }
   return (
     <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-      <span className={`${MICRO} mr-1.5`}>Action</span>{" "}
       <span>{fixStrategyLabel(fix.strategy)}</span>
       {gain ? <span>, saves {gain}</span> : null}
     </p>
@@ -109,12 +108,7 @@ function MetaLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   if (effort) parts.push(<span key="effort">{effort} effort</span>);
   if (fix) {
     parts.push(
-      <span key="safety" className="inline-flex items-center gap-1">
-        {fix.safety === "proven" ? (
-          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--color-success)]" />
-        ) : null}
-        {FIX_SAFETY_LABEL[fix.safety]}
-      </span>,
+      <span key="safety">{FIX_SAFETY_LABEL[fix.safety]}</span>,
     );
   }
   parts.push(<span key="reach">{affectedSummary(opportunity)}</span>);
@@ -131,9 +125,9 @@ function MetaLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   );
 }
 
-/** A quiet link: secondary ink at rest, the accent only on hover and focus. */
+/** A quiet link: secondary ink at rest, primary on hover. */
 export const QUIET_LINK_CLS =
-  "rounded text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline focus-visible:text-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  "rounded text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /**
  * Memoized because a page is up to a hundred of these and the surrounding
@@ -197,7 +191,7 @@ const OpportunityRow = memo(function OpportunityRow({
               <a
                 href={planHref}
                 onClick={(event) => event.stopPropagation()}
-                className={QUIET_LINK_CLS}
+                className={ACTION_LINK}
               >
                 Open plan
               </a>

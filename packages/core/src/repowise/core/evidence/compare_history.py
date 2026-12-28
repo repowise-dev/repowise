@@ -166,6 +166,7 @@ async def _callees(
 
     from ..ids import SYMBOL_SEP
     from ..ingestion.models import EXECUTION_EDGE_TYPES
+    from ..ingestion.resolution_basis import supports_claim
     from ..ingestion.symbol_identity import file_of_symbol
     from ..persistence.batches import chunked
     from ..persistence.models import GraphEdge
@@ -179,14 +180,19 @@ async def _callees(
             targets[node] = set()
         for batch in chunked(wanted):
             result = await session.execute(
-                select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                select(
+                    GraphEdge.source_node_id,
+                    GraphEdge.target_node_id,
+                    GraphEdge.resolution_origin,
+                ).where(
                     GraphEdge.repository_id == repository_id,
                     GraphEdge.source_node_id.in_(batch),
                     GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
                 )
             )
-            for source, target in result:
-                targets[source].add(target)
+            for source, target, origin in result:
+                if supports_claim(origin, source):
+                    targets[source].add(target)
 
     origins: dict[str, str] = {}
 

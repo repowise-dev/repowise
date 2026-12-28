@@ -61,7 +61,7 @@ describe("DecisionAgentPrompts", () => {
 describe("DecisionAgentHero", () => {
   const discover = {
     kind: "discover",
-    text: "Check the background decision records.\n\nRecords to check (12, busiest files first):\n- `f77b06bc` Make update reconcile",
+    text: "Seed this repository's decisions.\n\nRecords to check (12, best evidence on busy production files first):\n- `f77b06bc` Make update reconcile",
     count: 12,
   };
 
@@ -74,10 +74,10 @@ describe("DecisionAgentHero", () => {
       screen.getByRole("heading", { name: "Check 12 background records on the busiest files" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Prompt preview" })).toHaveTextContent(
-      "Records to check (12, busiest files first):",
+      "Records to check (12, best evidence on busy production files first):",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("Copied. Paste it into your agent."),
@@ -91,7 +91,7 @@ describe("DecisionAgentHero", () => {
     });
     render(<DecisionAgentHero prompt={discover} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Couldn't copy/));
   });
@@ -139,7 +139,7 @@ describe("DecisionAgentHero", () => {
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Check every background record."));
     // The main prompt stays the primary action.
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
   });
 
   it("tells the host which prompt was copied", async () => {
@@ -153,7 +153,7 @@ describe("DecisionAgentHero", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(onCopy.mock.calls).toEqual([["prompt"]]));
     fireEvent.click(screen.getByRole("button", { name: "Review all records" }));
     await waitFor(() => expect(onCopy.mock.calls).toEqual([["prompt"], ["review_all"]]));

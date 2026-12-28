@@ -173,7 +173,7 @@ def test_the_connect_line_comes_last(monkeypatch) -> None:
     monkeypatch.setattr(health_module, "_load_measured_costs", lambda _path: None)
     monkeypatch.setattr(health_module, "_load_evidence_freshness", lambda _path: {})
     for name in ("_render_files_table", "_render_findings_table", "_render_connect_line"):
-        monkeypatch.setattr(health_module, name, lambda *_a, _n=name: calls.append(_n))
+        monkeypatch.setattr(health_module, name, lambda *_a, _n=name, **_k: calls.append(_n))
     _run(monkeypatch)
     assert calls == ["_render_files_table", "_render_findings_table", "_render_connect_line"]
 

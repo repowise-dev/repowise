@@ -20,6 +20,7 @@ from typing import ClassVar
 import pytest
 
 import repowise.server.mcp_server as mcp_pkg
+from repowise.core.persistence.page_key import PageKeyError
 from repowise.server.mcp_server import _server, _state
 from repowise.server.mcp_server._server import StoreUnavailableError
 
@@ -195,15 +196,39 @@ async def test_configured_database_failure_names_the_url_not_the_directory(
 
 
 @pytest.mark.asyncio
-async def test_workspace_default_store_failure_is_served(
+async def test_a_page_key_that_cannot_move_is_served_with_its_own_remedy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite:///{(tmp_path / 'elsewhere.db').as_posix()}")
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (None, None, None))
+    real_init_db = _server.init_db
+
+    async def _locked(engine) -> None:
+        if ":memory:" not in str(engine.url):
+            raise PageKeyError("wiki_pages is locked. End the long-running queries.")
+        await real_init_db(engine)
+
+    monkeypatch.setattr(_server, "init_db", _locked)
+
+    async with _server._lifespan(_server.mcp):
+        result = await _tool_answer()
+
+    assert "End the long-running queries" in result["error"]
+    assert "repowise init" not in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", (OSError, PageKeyError))
+async def test_workspace_default_store_failure_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
     class _Registry:
         def __init__(self, **_kw) -> None:
             pass
 
         async def get_default(self):
-            raise OSError("permission denied")
+            raise error("permission denied")
 
         async def close(self) -> None:
             pass

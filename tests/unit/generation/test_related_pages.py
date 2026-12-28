@@ -44,6 +44,21 @@ def _related(page: GeneratedPage) -> list[dict]:
     return page.metadata["related_pages"]
 
 
+def test_equal_ranks_go_by_name_whatever_the_order_of_the_edges():
+    """An update's ranks differ from a full index's in the last bit."""
+    targets = [f"t{i}.py" for i in range(7)]
+    pages = [_make_page("file_page", p) for p in ("a.py", *targets)]
+    last_bit = dict.fromkeys(targets, 0.0002665372584594538) | {"t0.py": 0.0002665372584594537}
+
+    attach_related_pages(
+        pages, import_edges=[("a.py", t) for t in reversed(targets)], pagerank=last_bit
+    )
+
+    assert [r["target_page_id"] for r in _related(pages[0])] == [
+        f"file_page:t{i}.py" for i in range(5)
+    ]
+
+
 def test_import_edges_connect_pages_without_prose_mentions():
     """A page whose prose never names its imports still gets related entries."""
     pages = [
@@ -291,6 +306,18 @@ class TestModulePages:
         assert [(r["target_page_id"], r["weight"]) for r in _related(pages[0])] == [
             ("module_page:src/store", 2.0)
         ]
+
+    def test_a_chapter_above_a_chapter_counts_each_edge_once(self):
+        """Whichever of the two is filled first."""
+        pages = [
+            _module("src", []),
+            _module("src/ingest", []),
+            _module("src/ingest/lang", ["src/ingest/lang/a.py"]),
+            _module("lib", ["lib/db.py"]),
+        ]
+        for order in (pages, pages[::-1]):
+            attach_related_pages(order, import_edges=[("src/ingest/lang/a.py", "lib/db.py")])
+            assert [[r["weight"] for r in _related(p)] for p in pages[:2]] == [[1.0], [1.0]]
 
     def test_an_inherited_neighbour_inside_the_subtree_is_dropped(self):
         """It already links down to that page; repeating it across is not news."""

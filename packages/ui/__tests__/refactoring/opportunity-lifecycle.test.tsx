@@ -53,7 +53,9 @@ describe("OpportunityRows", () => {
     expect(screen.getByText("packages/core/src/big.py")).toBeTruthy();
     expect(screen.getByText("3 steps, 2 mechanical")).toBeTruthy();
     // The lead cause, in words, not a token.
-    expect(screen.getByText(/Split File, against deep nesting/)).toBeTruthy();
+    expect(screen.getByText("Against deep nesting")).toBeTruthy();
+    // The type is said once, in its column.
+    expect(screen.getAllByText(/Split File/)).toHaveLength(1);
   });
 
   it("keeps addresses_primary_problem in three states", () => {
@@ -121,18 +123,14 @@ describe("OpportunityRows", () => {
     expect(screen.getByText("False positive")).toBeTruthy();
   });
 
-  it("states the status on every row, including an untouched one", () => {
-    // It used to appear only once a row left `open`, so the list had no column
-    // to scan for what had already been dealt with, and marking a row changed
-    // its height. An always-present value is quieter, not louder: `open` is
-    // rendered in the tertiary ink and only a decision takes the accent.
+  it("says nothing about the status of an untouched row", () => {
     render(<OpportunityRows opportunities={[opportunity()]} onOpen={() => {}} />);
-    expect(screen.getByText("Open")).toBeTruthy();
+    expect(screen.queryByText("Open")).toBeNull();
   });
 
-  it("labels its columns, because six unlabelled values is a jumble", () => {
+  it("labels its columns, because unlabelled values are a jumble", () => {
     render(<OpportunityRows opportunities={[opportunity()]} onOpen={() => {}} />);
-    for (const heading of ["Type", "File", "Work", "Health", "Status"]) {
+    for (const heading of ["Type", "File", "Work", "Health"]) {
       expect(screen.getByText(heading)).toBeTruthy();
     }
   });
@@ -155,7 +153,7 @@ describe("OpportunityRows", () => {
     const onAiPrompt = vi.fn();
     const row = opportunity();
     render(<OpportunityRows opportunities={[row]} onOpen={() => {}} onAiPrompt={onAiPrompt} />);
-    fireEvent.click(screen.getByRole("button", { name: `Agent prompt: ${row.file_path}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Copy prompt: ${row.file_path}` }));
     expect(onAiPrompt).toHaveBeenCalledWith(row);
     // Nothing else to put in the overflow without a file link or triage.
     expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();

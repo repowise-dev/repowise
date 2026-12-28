@@ -1,14 +1,8 @@
 import { getTranslations } from "next-intl/server";
-import { StatGridSkeleton } from "@repowise-dev/ui/shared/loading-skeletons";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { SkeletonRegion, Skeleton } from "@repowise-dev/ui/ui/skeleton";
 
-/**
- * Mirrors the docs coverage layout: the docs header band, then the donut
- * beside its three stat cards, then the page list. The cards are real
- * `MetricCard` boxes via `StatGridSkeleton`, so they do not resize on
- * arrival the way a guessed height would.
- */
+/** Mirrors the page: the docs header band, the figure beside its sentence, the page list. */
 export default async function DocsCoverageLoading() {
   const t = await getTranslations("loading");
   return (
@@ -17,14 +11,11 @@ export default async function DocsCoverageLoading() {
         <Skeleton className="h-6 w-56 max-w-full" />
       </div>
       <PageFrame maxWidth="wide" className="flex-1">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-          <div className="flex shrink-0 flex-col items-center gap-4 lg:w-56">
-            <Skeleton className="h-40 w-40 rounded-full" />
-            <Skeleton className="h-5 w-40" />
-          </div>
-          <StatGridSkeleton count={3} className="flex-1" />
+        <div className="flex flex-col gap-5 lg:flex-row lg:gap-12">
+          <Skeleton className="h-20 w-full max-w-[220px]" />
+          <Skeleton className="h-20 w-full max-w-[62ch]" />
         </div>
-        <Skeleton className="h-72 w-full rounded-xl" />
+        <Skeleton className="h-72 w-full" />
       </PageFrame>
     </SkeletonRegion>
   );

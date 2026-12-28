@@ -2,6 +2,7 @@ import { useEffect, type MutableRefObject } from "react";
 import type Sigma from "sigma";
 import type Graph from "graphology";
 import type { SigmaNodeAttributes, SigmaEdgeAttributes } from "./types";
+import { reindexingHints } from "./batch-hints";
 
 /**
  * First slice of the `useSigmaRenderer` split (#6565): the focus and
@@ -99,7 +100,7 @@ export function useSigmaFocusEffects(
         if (attrs.hidden === shouldHide) return attrs;
         return { ...attrs, hidden: shouldHide };
       },
-      { attributes: ["hidden"] },
+      reindexingHints("hidden"),
     );
     // The focused file's revealed edges follow the same toggles.
     applyFocusRef.current(false);

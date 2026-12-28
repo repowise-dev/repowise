@@ -47,23 +47,15 @@ def resolve_accepter(repo_path: Path | str, *, override: str = "") -> str:
         return _FALLBACK
 
 
-def is_tracked(repo_path: Path | str, rel_path: str) -> bool:
-    """Whether *rel_path* is committed, so somebody other than this machine saw it.
+def _git(repo_path: Path | str, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """``git *args`` in *repo_path*; ``None`` when there is no git binary to ask.
 
-    The tracked-artifact acceptance rests entirely on this: an ADR a coding
-    agent wrote and never committed is a file on one machine, not a statement
-    the team reviewed.
-
-    Only an actual "git tracks this repository and not this file" is a refusal.
-    Where there is no git to ask — an unversioned directory, no git binary —
-    there is no commit gate to fail, and the document is exactly as
-    authoritative as anything else the user put on disk.
+    A timeout raises: git was there and did not answer, which is not the same
+    as no git at all.
     """
-    if not rel_path:
-        return False
     try:
-        proc = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", rel_path],
+        return subprocess.run(
+            ["git", *args],
             cwd=Path(repo_path),
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -71,7 +63,38 @@ def is_tracked(repo_path: Path | str, rel_path: str) -> bool:
             timeout=10,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return True
-    # 0 tracked, 1 untracked, 128 not a repository.
-    return proc.returncode != 1
+    except OSError:
+        return None
+
+
+def is_tracked(repo_path: Path | str, rel_path: str) -> bool:
+    """Whether *rel_path* is committed as it stands, so somebody other than this machine saw it.
+
+    The tracked-artifact acceptance rests entirely on this: an ADR a coding
+    agent wrote and never committed is a file on one machine, not a statement
+    the team reviewed. Staged is not committed, and neither is an edit to a
+    committed file: the bytes on disk, through git's own filters, must hash
+    to the blob at ``HEAD``. Comparing hashes rather than asking the index
+    keeps index flags (``assume-unchanged``, ``skip-worktree``) and pathspec
+    magic out of it, and a symlink, whose blob is the link, never matches the
+    file it points to.
+
+    Only an actual "git tracks this repository and not this file" is a refusal.
+    Where there is no git to ask (an unversioned directory, no git binary)
+    there is no commit gate to fail, and the document is exactly as
+    authoritative as anything else the user put on disk. A git that does not
+    answer in time is a refusal: the gate could not be checked.
+    """
+    if not rel_path:
+        return False
+    try:
+        inside = _git(repo_path, "rev-parse", "--is-inside-work-tree")
+        if inside is None or inside.returncode != 0:
+            return True
+        committed = _git(repo_path, "rev-parse", "--verify", "--quiet", f"HEAD:{rel_path}")
+        on_disk = _git(repo_path, "hash-object", f"--path={rel_path}", "--", rel_path)
+    except subprocess.TimeoutExpired:
+        return False
+    if not committed or not on_disk or committed.returncode or on_disk.returncode:
+        return False
+    return committed.stdout.strip() == on_disk.stdout.strip()

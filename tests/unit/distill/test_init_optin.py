@@ -9,10 +9,17 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from repowise.cli import _stdio
 from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 from repowise.cli.commands.init_cmd._interactive import offer_distill_rewrite_hook
 from repowise.cli.editor_integrations import claude_config
 from repowise.cli.helpers import HOOK_REPLACEMENT_SURFACES
+
+
+@pytest.fixture(autouse=True)
+def _faked_tty_is_a_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stdin whose ``isatty()`` is faked true counts as a console on every OS."""
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: True)
 
 
 @pytest.fixture
@@ -56,7 +63,9 @@ def _installed_commands(settings_path) -> list[str]:
 
 class TestOfferDistillRewriteHook:
     def test_explicit_optin_installs_and_enables(self, settings_path, repo) -> None:
-        offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        written = offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+        assert written == [settings_path]
+        assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []  # already there
         assert settings_path.exists()
         data = json.loads(settings_path.read_text(encoding="utf-8"))
         commands = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
@@ -93,6 +102,20 @@ class TestOfferDistillRewriteHook:
         assert not (repo / ".repowise" / "config.yaml").exists()
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
         assert "--distill-hook" in printed and "repowise hook rewrite install" in printed
+
+    def test_no_flag_and_windows_nul_stdin_installs_nothing(
+        self, settings_path, repo, monkeypatch
+    ) -> None:
+        """``< NUL`` passes ``isatty()`` on Windows, but no one is there to answer."""
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+        monkeypatch.setattr(ClaudeCodeAdapter, "detect", lambda self: True)
+        console = MagicMock()
+        offer_distill_rewrite_hook(console, [repo], flag=None)
+        assert not settings_path.exists()
+        printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
+        assert "--distill-hook" in printed
 
     def test_no_flag_without_claude_code_does_nothing(self, settings_path, repo, monkeypatch) -> None:
         monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
@@ -251,7 +274,8 @@ def test_a_plugin_that_ships_the_rewrite_hook_is_not_doubled(settings_path, repo
     assert claude_config._settings_rewrite_matcher() is not None
     _enable_plugin(settings_path, shipped.read_text(encoding="utf-8"))
 
-    offer_distill_rewrite_hook(MagicMock(), [repo], flag=True)
+    # The plugin's own file is not one init wrote.
+    assert offer_distill_rewrite_hook(MagicMock(), [repo], flag=True) == []
 
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     assert not data.get("hooks", {}).get("PreToolUse")

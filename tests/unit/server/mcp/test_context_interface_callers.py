@@ -97,6 +97,24 @@ async def test_file_target_rolls_up_callers_through_the_interface(setup_mcp, ses
 
 
 @pytest.mark.asyncio
+async def test_a_core_session_note_does_not_compare_with_get_risk(setup_mcp, session):
+    """get_risk is not listed on the core profile, so the note leaves its count out."""
+    from repowise.core.registry.tool_selection import CORE_TOOLS
+    from repowise.server.mcp_server import _tool_selection
+
+    await _seed(session)
+    token = _tool_selection.call_listing.set(lambda name: name in CORE_TOOLS)
+    try:
+        t = await _ctx(IMPL)
+    finally:
+        _tool_selection.call_listing.reset(token)
+
+    assert t["callers_via_interface"] == N_CALLERS
+    assert "via: interface" in t["_call_graph_note"]
+    assert "get_risk" not in t["_call_graph_note"]
+
+
+@pytest.mark.asyncio
 async def test_symbol_target_lists_interface_callers_after_direct_ones(setup_mcp, session):
     await _seed(session)
 
@@ -117,9 +135,7 @@ async def test_symbol_target_lists_interface_callers_after_direct_ones(setup_mcp
 async def test_interface_callers_alone_still_fill_callers(setup_mcp, session):
     """No direct call edge at all: the implementation is still called."""
     await _seed(session)
-    await session.execute(
-        GraphEdge.__table__.delete().where(GraphEdge.source_node_id == TEST)
-    )
+    await session.execute(GraphEdge.__table__.delete().where(GraphEdge.source_node_id == TEST))
     await session.flush()
 
     t = await _ctx(IMPL_RUN)

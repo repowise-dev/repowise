@@ -217,6 +217,21 @@ def release_parts(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
+def is_newer_version(latest: str, current: str) -> bool:
+    """Return ``True`` if *latest* is a strictly newer release than *current*.
+
+    Unparsable versions yield ``False`` (no update decision) rather than raising.
+    """
+    lat = release_parts(latest)
+    cur = release_parts(current)
+    if lat is None or cur is None:
+        return False
+    length = max(len(lat), len(cur))
+    lat = lat + (0,) * (length - len(lat))
+    cur = cur + (0,) * (length - len(cur))
+    return lat > cur
+
+
 # A bare version is exact in Poetry and Pipenv tables (PEP 508 always has an operator).
 _PYPI_EXACT = re.compile(r"^\s*(?:===?)?\s*([^,;*\s<>=!~^]+)\s*$")
 _NPM_EXACT = re.compile(r"^\s*=?\s*v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\s*$")
@@ -226,6 +241,16 @@ _BRACKET_EXACT = re.compile(r"^\s*\[\s*([^\s,\[\]()]+)\s*\]\s*$")
 _BARE = re.compile(r"^\s*([^\s,\[\]()*]+)\s*$")
 #: The manifest whose bare Maven version is the one the build uses.
 _POM = "pom.xml"
+
+
+def _npm_alias_spec(spec: str, package: str | None) -> str:
+    """*spec* with an alias's ``npm:<package>@`` dropped; empty for an alias of another package."""
+    if not spec.startswith("npm:"):
+        return spec
+    aliased, _, rest = spec[4:].rpartition("@")
+    if not aliased or package is None or aliased.casefold() != package.casefold():
+        return ""
+    return rest
 
 
 def _declaration_pins(ecosystem: str, manifest: str | None) -> bool:
@@ -244,7 +269,10 @@ def _declaration_pins(ecosystem: str, manifest: str | None) -> bool:
 
 
 def exact_version(
-    ecosystem: str | None, spec: str | None, manifest: str | None = None
+    ecosystem: str | None,
+    spec: str | None,
+    manifest: str | None = None,
+    package: str | None = None,
 ) -> str | None:
     """The one version a declared *spec* pins, or ``None`` for a range or an unknown form.
 
@@ -252,14 +280,15 @@ def exact_version(
     bare ``1.2.3`` means ``^1.2.3``), and ``[1.2.3]`` or a bare ``1.2.3`` in a
     NuGet project or a ``pom.xml`` (*manifest*, the declaring file). A go.mod
     ``require`` and a Gradle version are minimums that the build may raise, so
-    they pin nothing here.
+    they pin nothing here. An npm alias (``npm:pg@1.2.3``) pins its registry
+    package only: ``None`` unless that is *package*.
     """
     if not spec or not isinstance(spec, str):
         return None
     if ecosystem == "pypi":
         m = _PYPI_EXACT.match(spec)
     elif ecosystem == "npm":
-        m = _NPM_EXACT.match(spec)
+        m = _NPM_EXACT.match(_npm_alias_spec(spec, package))
     elif ecosystem == "cargo":
         m = _CARGO_EXACT.match(spec)
     elif ecosystem in ("maven", "nuget"):

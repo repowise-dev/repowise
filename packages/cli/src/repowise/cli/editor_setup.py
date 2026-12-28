@@ -635,13 +635,15 @@ def register_editor_clients(
     *,
     no_editor_setup: bool = False,
     integrations: tuple[InstallLifecycle, ...] | None = None,
-) -> None:
-    """Register editor clients with repowise MCP and hooks where supported."""
+) -> list[Path]:
+    """Register editor clients with repowise MCP and hooks where supported; the files written."""
 
     if is_editor_setup_disabled(no_editor_setup):
-        return
+        return []
+    written: list[Path] = []
     for integration in _resolve_integrations(integrations):
-        integration.register_client(console_obj, repo_path)
+        written.extend(integration.register_client(console_obj, repo_path) or [])
+    return written
 
 
 def refresh_editor_project_files(
@@ -670,6 +672,29 @@ def refresh_editor_project_files(
 
     with contextlib.suppress(Exception):
         heal(repo_path)
+
+
+def refresh_agent_files(repo_path: Path, console_obj: Any) -> None:
+    """Re-render the managed CLAUDE.md / AGENTS.md sections now, best-effort,
+    after a write that changes what they say, instead of at the next update.
+
+    Only a file that already carries repowise's section is refreshed: setup
+    decides which agent files a repo has (none after ``init --no-editor-setup``),
+    and a new untracked file would also make the tree read dirty.
+    """
+    try:
+        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
+        from repowise.cli.editor_integrations.codex import CodexSetup
+
+        # The agent instruction files only: no editor config, no hooks. Each
+        # refresh skips a file that has no repowise section.
+        refresh_editor_project_files(
+            console_obj, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
+        )
+    except Exception:  # the write is stored; a stale agent file never fails it
+        import logging
+
+        logging.getLogger(__name__).debug("agent file refresh skipped", exc_info=True)
 
 
 def unresolved_hook_scripts(repo_path: Path | None = None) -> list[tuple[str, str]]:

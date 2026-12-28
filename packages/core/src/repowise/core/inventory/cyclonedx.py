@@ -101,11 +101,13 @@ async def cyclonedx_bom(
 
     index = await load_usage_index(session, repository_id)
     names: dict[tuple[str, str], str] = {}
-    for d in sorted(index.declarations, key=lambda d: d.name):
-        names.setdefault((d.ecosystem, lookup_key(d.ecosystem, d.name)), d.name)
+    for d in sorted(index.declarations, key=lambda d: d.package or d.name):
+        name = d.package or d.name
+        names.setdefault((d.ecosystem, lookup_key(d.ecosystem, name)), name)
     keys = sorted((eco, name) for (eco, _key), name in names.items())
+    queries = [(name, eco) for eco, name in keys]
     docs = await package_usages(
-        session, repository_id, repo_root, [(name, eco) for eco, name in keys], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     return {
         "bomFormat": "CycloneDX",

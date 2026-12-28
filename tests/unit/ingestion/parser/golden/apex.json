@@ -600,25 +600,29 @@
         "child_name": "AccountService",
         "parent_name": "BaseService",
         "kind": "extends",
-        "line": 4
+        "line": 4,
+        "written": ""
       },
       {
         "child_name": "AccountService",
         "parent_name": "Queueable",
         "kind": "implements",
-        "line": 4
+        "line": 4,
+        "written": "Queueable"
       },
       {
         "child_name": "AccountService",
         "parent_name": "AllowsCallouts",
         "kind": "implements",
-        "line": 4
+        "line": 4,
+        "written": "Database.AllowsCallouts"
       },
       {
         "child_name": "Notifier",
         "parent_name": "Callable",
         "kind": "extends",
-        "line": 44
+        "line": 44,
+        "written": "Callable"
       }
     ],
     "docstring": null,

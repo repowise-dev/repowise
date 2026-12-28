@@ -28,12 +28,20 @@ def _parse_since(value: str | None) -> datetime | None:
         return None
     m = _RELATIVE.match(value.strip())
     if m:
-        n, unit = int(m.group(1)), m.group(2)
-        return datetime.now(UTC) - (timedelta(days=n) if unit == "d" else timedelta(hours=n))
+        try:
+            n, unit = int(m.group(1)), m.group(2)
+            window = timedelta(days=n) if unit == "d" else timedelta(hours=n)
+            return datetime.now(UTC) - window
+        except (ValueError, OverflowError) as exc:
+            raise click.BadParameter(
+                "relative window is outside the supported date range", param_hint="--since"
+            ) from exc
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise click.BadParameter(f"expected 7d, 12h or an ISO date, got {value!r}") from exc
+        raise click.BadParameter(
+            f"expected 7d, 12h or an ISO date, got {value!r}", param_hint="--since"
+        ) from exc
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
@@ -41,7 +49,7 @@ async def _read(root: Path, since: datetime | None, kinds: tuple[str, ...], limi
     """``(events, snapshot runs stored)``, or ``None`` without an index."""
     from repowise.core.events.store import list_events, snapshot_run_count
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened

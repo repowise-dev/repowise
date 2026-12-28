@@ -312,10 +312,12 @@ def risk_summary(
     bus_note = ""
     if card["bus_factor"] == 1 and (meta.commit_count_total or 0) > 20:
         bus_note = f", bus factor risk (sole maintainer: {owner})"
+    # "stable" as a risk type means no warning, but here it reads as a trend.
+    risk_type = "" if card["risk_type"] == "stable" else f"{card['risk_type']}, "
     return (
         f"{target} — {_fix_clause(defect_profile)}"
         f"{_churn_clause(card['hotspot_score'], card['is_hotspot'], card['trend'])}"
-        f"{dep_count} direct dependents, {card['risk_type']}, {card['change_pattern']}, "
+        f"{dep_count} direct dependents, {risk_type}{card['change_pattern']}, "
         f"{co_changes_total} co-change partners"
         f"{f' since {co_change_since}' if co_change_since else ''}, "
         f"{_owner_clause(owner, card['owner_pct'], card['owner_line_pct'])}"

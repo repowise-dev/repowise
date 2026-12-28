@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronUp } from "lucide-react";
 import { cn } from "../lib/cn";
 import { ModelCombobox, type ModelChoice } from "../settings/model-combobox";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface ModelSelectorProvider {
   id: string;
@@ -233,7 +234,7 @@ export function ModelSelector({
               {configured.length < providers.length && (
                 <p className="flex items-center justify-between gap-2 px-1 text-[11px] text-[var(--color-text-tertiary)]">
                   <span>{labels.needsSetup}</span>
-                  <a href={settingsHref} className="text-[var(--color-accent-primary)] hover:underline">
+                  <a href={settingsHref} className={ACTION_LINK}>
                     {labels.configure}
                   </a>
                 </p>

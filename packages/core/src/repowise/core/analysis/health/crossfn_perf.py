@@ -21,7 +21,6 @@ from .perf import (
 from .perf.lazy_load import collect_lazy_loads
 from .perf.orm_models import build_model_index
 from .perf.table_scale import settle_small_table_loops
-from .perf.unbounded_reduction import collect_unbounded_reductions
 from .source_reader import SourceReader
 
 log = structlog.get_logger(__name__)
@@ -60,8 +59,8 @@ class CrossFunctionPerfStage:
             self.apply_crossfn(walked)
         with timed(timings, "analysis.health.promotions"):
             apply_perf_promotions(walked, dataflow=dataflow)
-        with timed(timings, "analysis.health.unbounded_reduction"):
-            collect_unbounded_reductions(walked, read_source=self._read_source)
+        for _pf, fcx in walked:
+            fcx.perf_hits.extend(fcx.unbounded_reductions)
         with timed(timings, "analysis.health.lazy_load"):
             index = build_model_index(self._parsed_files, self._read_source)
             collect_lazy_loads(walked, self._parsed_files, read_source=self._read_source, index=index)

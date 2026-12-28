@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.editor_integrations import claude_config
 
 logger = logging.getLogger(__name__)
@@ -223,7 +223,9 @@ def confirm_global_mcp(
 
     if is_editor_setup_disabled(no_editor_setup):
         return False
-    if not yes and not sys.stdin.isatty():
+    # Not ``isatty()``: on Windows it is true for ``< NUL``, how agents start a
+    # command, and the question would take its default with nobody there.
+    if not yes and not stdin_is_console():
         console_obj.print(
             "  [dim]No terminal to ask, so the user-level Claude config (MCP entry "
             "and hooks) is left as is. Re-run init with --yes, or run "

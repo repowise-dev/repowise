@@ -20,14 +20,24 @@ Run the full repowise stack (API + Web UI) in a single container.
 docker build -t repowise -f docker/Dockerfile .
 
 # Run with a mounted .repowise directory
-docker run -p 7337:7337 -p 3000:3000 \
+docker run -p 127.0.0.1:7337:7337 -p 127.0.0.1:3000:3000 \
   -v /path/to/your-repo/.repowise:/data \
+  -e REPOWISE_API_KEY=choose-a-long-random-key \
   -e GEMINI_API_KEY=your-key \
   -e REPOWISE_EMBEDDER=gemini \
   repowise
 ```
 
-Open http://localhost:3000 for the Web UI, http://localhost:7337 for the API.
+Open http://localhost:3000 for the Web UI and paste the same key under
+Settings, Connection. The API is at http://localhost:7337 and takes the key as
+`Authorization: Bearer <key>`.
+
+The container needs `REPOWISE_API_KEY`. A request through a published port
+comes from outside the container, and without a key the server answers only
+requests made inside it, so the web UI then listens inside the container only.
+The `127.0.0.1:` prefix keeps the ports on this machine. Publish them wider only
+on a network you trust: anyone who can reach port 3000 sees the pages the UI
+renders with the key.
 
 ## Air-gapped deployments
 

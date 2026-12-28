@@ -10,6 +10,7 @@ import pytest
 
 from repowise.server.mcp_server.tool_answer import projection
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
+from repowise.server.mcp_server.tool_answer.withheld import cut_body_step, whole_body_step
 
 _BUDGET = projection._KEYLESS_BODY_CHARS
 
@@ -192,8 +193,7 @@ def test_the_note_and_hint_point_at_the_new_continuation(tmp_path: Path) -> None
         "you named, so answer from that rather than re-reading the file."
     )
     raw["next_action_hint"] = (
-        "Router was served through line 120; call get_symbol id='src/router.ts:121-200' "
-        "for the rest of it."
+        "Router was served through line 120; read src/router.ts:121-200 for the rest of it."
     )
 
     out = project_answer_payload(raw, question="q", repo_root=tmp_path)
@@ -201,4 +201,65 @@ def test_the_note_and_hint_point_at_the_new_continuation(tmp_path: Path) -> None
 
     assert "continuation" in out["note"] and "rather than re-reading" not in out["note"]
     assert f"served through line {top['lines'][1]};" in out["next_action_hint"]
-    assert f"id='{top['continuation']}'" in out["next_action_hint"]
+    assert f"read {top['continuation']} for" in out["next_action_hint"]
+    assert "121-200" not in out["next_action_hint"]
+
+
+def test_a_whole_body_the_budget_cuts_is_no_longer_called_the_full_source(tmp_path: Path) -> None:
+    raw = _raw(tmp_path)
+    for row in raw["symbol_bodies"]:
+        for key in ("truncated", "continuation"):
+            row.pop(key)
+    # The step is always about the first body, which the budget then sorts second.
+    hinted = raw["symbol_bodies"][0]
+    raw["next_action_hint"] = whole_body_step(hinted)
+
+    out = project_answer_payload(raw, question="which file resolves", repo_root=tmp_path)
+    cut = next(row for row in out["symbol_bodies"] if row["path"] == hinted["path"])
+
+    assert out["symbol_bodies"][0]["name"] == "Router"
+    end = cut["lines"][1]
+    assert out["next_action_hint"] == (
+        f"{cut['name']} was served through line {end}; "
+        f"read {cut['path']}:{end + 1}-120 for the rest of it."
+    )
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("counts", [(10, 200), (110, 110)])
+def test_the_hint_follows_its_own_body_not_one_of_the_same_name(
+    tmp_path: Path, counts: tuple[int, int], first: int
+) -> None:
+    """``run`` in two files, the second cut and the first whole or cut too."""
+    rows = []
+    for path, count in zip(("a.ts", "b.ts"), counts, strict=True):
+        lines = [f"  step({i:09});" for i in range(1, count + 1)]
+        (tmp_path / path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        body = {"path": path, "name": "run", "lines": [1, count], "source": "\n".join(lines)}
+        rows.append(body)
+    raw = _raw(tmp_path)
+    raw["symbol_bodies"] = [rows[first], rows[1 - first]]
+    raw["next_action_hint"] = whole_body_step(rows[first])
+    raw["best_guesses"] = [{"file": "a.ts"}]
+
+    out = project_answer_payload(raw, question="which file runs", repo_root=tmp_path)
+    served = {row["path"]: row for row in out["symbol_bodies"]}
+    assert ["continuation" in served[p] for p in ("a.ts", "b.ts")] == [counts[0] > 10, True]
+
+    hinted = served[rows[first]["path"]]
+    if "continuation" in hinted:
+        assert out["next_action_hint"] == cut_body_step(hinted)
+    else:
+        assert out["next_action_hint"] == whole_body_step(hinted)
+
+
+def test_one_line_over_the_budget_stays_whole_and_keeps_its_hint(tmp_path: Path) -> None:
+    line = "function run(){" + "step();" * 2_000 + "}"
+    raw = _raw(tmp_path)
+    raw["symbol_bodies"] = [{"path": "a.js", "name": "run", "lines": [1, 1], "source": line}]
+    raw["next_action_hint"] = whole_body_step(raw["symbol_bodies"][0])
+
+    out = project_answer_payload(raw, question="which file runs", repo_root=tmp_path)
+
+    assert out["symbol_bodies"][0]["source"] == line
+    assert out["next_action_hint"] == whole_body_step(raw["symbol_bodies"][0])

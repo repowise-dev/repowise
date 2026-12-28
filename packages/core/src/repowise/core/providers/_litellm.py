@@ -7,7 +7,6 @@ gateway.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from typing import Any
 
 from repowise.core.platform.offline import apply_offline_env
@@ -28,6 +27,9 @@ def import_litellm(what: str = "The litellm provider", *, bundled_price_map: boo
     and leaves the choice to the user.
     """
     apply_offline_env()
+    # In its default mode, "DEV", litellm loads the nearest .env on import.
+    # repowise reads its settings itself.
+    os.environ["LITELLM_MODE"] = "PRODUCTION"
     if bundled_price_map:
         os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     try:
@@ -43,12 +45,13 @@ def import_litellm(what: str = "The litellm provider", *, bundled_price_map: boo
 def gateway_url(
     api_base: str | None = None,
     base_url: str | None = None,
-    *,
-    getenv: Callable[[str], str | None] = os.environ.get,
 ) -> str | None:
-    """*api_base* > *base_url* > ``LITELLM_API_BASE`` > ``LITELLM_BASE_URL``.
+    """*api_base* > *base_url* > the exported variables, in the spec's order.
 
-    Only orders values. It never reads a repo's ``config.yaml``: a URL from
+    Only orders values. It never reads a repo's own settings: a URL from
     there goes through ``check_repo_base_url`` before it is passed in.
     """
-    return api_base or base_url or getenv("LITELLM_API_BASE") or getenv("LITELLM_BASE_URL") or None
+    from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+    exported = (os.environ.get(var) for var in PROVIDER_SPECS["litellm"].base_url_envs)
+    return api_base or base_url or next(filter(None, exported), None)

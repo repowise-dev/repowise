@@ -16,11 +16,18 @@ import click
 import pytest
 from rich.console import Console
 
+from repowise.cli import _stdio
 from repowise.cli.editor_integrations import claude_config, global_mcp
 from repowise.cli.mcp_config import generate_mcp_config
 
 _REAL_HOME = Path.home()
 _LAUNCH_DIR_ARGS = ["mcp", "--transport", "stdio"]
+
+
+@pytest.fixture(autouse=True)
+def _faked_tty_is_a_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stdin whose ``isatty()`` is faked true counts as a console on every OS."""
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: True)
 
 
 class _Tty(io.StringIO):
@@ -115,6 +122,7 @@ def _run(repo: Path, *, yes: bool, consent: bool | None = None) -> SimpleNamespa
         repo_path=repo,
         opts=SimpleNamespace(yes=yes, editor_setup=True),
         global_mcp_consent=consent,
+        files_written=[],
     )
 
 
@@ -142,6 +150,16 @@ def test_fresh_machine_writes_launch_dir_code_entry_and_desktop_path(
     assert _stored(desktop)["args"][1] == _arg(repo)
     assert "Claude Code repowise MCP entry will be added, serving the repo it is started in" in out
     assert f"Claude Desktop MCP registered for {repo}" in out
+
+
+def test_the_home_files_registering_wrote_are_recorded(home: Path, repo: Path, monkeypatch) -> None:
+    from repowise.cli.commands.init_cmd import _finish
+
+    _no_desktop(monkeypatch)
+    run = _run(repo, yes=True)
+    monkeypatch.setattr(_finish, "console", _console()[0])
+    _finish.register_clients(run)
+    assert run.files_written == [_code(home), _settings(home)]
 
 
 def test_entry_for_another_live_repo_is_never_moved(
@@ -400,6 +418,21 @@ def test_no_terminal_without_yes_writes_no_user_level_file(
     assert not _code(home).exists()
     assert not _settings(home).exists()
     assert "--yes" in out and global_mcp.REGISTER_LATER_COMMAND in out
+
+
+def test_windows_nul_stdin_writes_no_user_level_file(home: Path, repo: Path, monkeypatch) -> None:
+    """``< NUL`` passes ``isatty()`` on Windows but no one can answer: nothing user-level."""
+    _no_desktop(monkeypatch)
+    monkeypatch.setattr("sys.stdin", _Tty())
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(click, "confirm", _no_prompt)
+
+    out = _register(repo, monkeypatch, yes=False)
+
+    assert not _code(home).exists()
+    assert not _settings(home).exists()
+    assert "--yes" in out
 
 
 def test_no_terminal_with_yes_still_registers(home: Path, repo: Path, monkeypatch) -> None:

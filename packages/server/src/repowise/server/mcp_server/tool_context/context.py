@@ -79,12 +79,11 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.test_reachability import warm_test_reach
 from repowise.core.distill.budget import estimate_tokens
 from repowise.core.ingestion.symbol_identity import id_segment_name
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, register_post_enforce
 from repowise.server.mcp_server._changes import change_cards, is_change_target, suspects_block
@@ -115,6 +114,7 @@ from repowise.server.mcp_server.tool_context.enrichment import attach_doc_refere
 from repowise.server.mcp_server.tool_context.errors import attach_errors
 from repowise.server.mcp_server.tool_context.measured import MEASURED_TARGET, attach_measured
 from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
+from repowise.server.repo_paths import stored_target
 
 _log = logging.getLogger("repowise.mcp.context")
 
@@ -151,18 +151,6 @@ _INCLUDE_BLOCKS = frozenset(
 )
 
 
-@mcp.tool(
-    surface_order=20,
-    artifact_type="context",
-    presentation="context",
-    recipes=(
-        ToolRecipe(
-            "read_file_shape",
-            'get_context(targets=["path"], include=["skeleton"])',
-            ("get_context",),
-        ),
-    ),
-)
 async def get_context(
     targets: list[str],
     include: list[str] | None = None,
@@ -171,26 +159,7 @@ async def get_context(
     symptom: str | None = None,
     rename_to: str | None = None,
 ) -> dict:
-    """Triage card for files, modules or symbols: relationships, not source bytes.
-
-    Returns summary, signatures with lines, hotspot, fix_history and
-    decision titles; either risk cue means get_risk. Batch targets in one
-    call. Whole file, body-elided and line-verified: include=["skeleton"]
-    in ONE call, or Read it; do not call get_symbol per signature. Rename:
-    include=["references"] is the whole edit set when `complete`. Which
-    files in a directory lack tests: include=["files"] on it.
-
-    Args:
-        targets: Paths, "path::Symbol", "component:<name>", "change:<pr-123 or sha>",
-            "package:<name>".
-        include: callers | callees | references | skeleton | files | symbols
-            | decisions | full_doc | ownership | last_change | health | doc_drift
-            | changes | suspects (pass symptom=) | errors.
-        compact: False adds structure, imports, docstrings.
-        symptom: Issue text or stack trace.
-        rename_to: New name: adds references with old/new text per line.
-        repo: Usually omitted.
-    """
+    """Answer ``get_context``. Agents read the signature and text in ``_declared.tool_context``."""
     if repo == "all":
         return _unsupported_repo_all("get_context")
     ignored: list[dict[str, Any]] = []
@@ -211,6 +180,8 @@ async def get_context(
             ),
         )
     ctx = await _resolve_repo_context(repo)
+    stored = {t: stored_target(t, ctx.path) for t in targets}
+    targets = list(dict.fromkeys(stored.values()))
     collector = OmissionCollector("get_context", repo_root=ctx.path)
     include_set = _wanted(include, symptom, rename_to, ignored)
     exclude_spec = _get_exclude_spec(ctx.path)
@@ -281,7 +252,20 @@ async def get_context(
     attach_ignored_arguments(response, ignored)
     collector.attach(response)
     await asyncio.to_thread(_declare_replaced_reads, response, ctx.path)
+    _key_as_written(response, stored)
     return response
+
+
+def _key_as_written(response: dict[str, Any], stored: dict[str, str]) -> None:
+    """Key each card by the caller's spelling of its target; *stored* maps that to the card's."""
+    spellings: dict[str, list[str]] = {}
+    for written, target in stored.items():
+        spellings.setdefault(target, []).append(written)
+    response["targets"] = {
+        written: card
+        for target, card in response["targets"].items()
+        for written in spellings.get(target, [target])
+    }
 
 
 async def _context_by_repo(
@@ -411,6 +395,9 @@ async def _resolve_cards(
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
     )
+    if "files" in include_set and len(targets) > 1:
+        # The targets below share this session at the same time.
+        await warm_test_reach(session, repository.id)
     gathered = await asyncio.gather(
         *[
             _resolve_one_target(
@@ -559,7 +546,6 @@ async def _component_cards(
             repository,
             targets,
             repo_root=ctx.path,
-            alias=ctx.alias,
             exclude_spec=exclude_spec,
             ownership=ownership,
         )

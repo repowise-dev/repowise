@@ -39,6 +39,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from repowise.core.config_text import load_json
+
 if TYPE_CHECKING:
     from .context import ResolverContext
 
@@ -79,10 +81,10 @@ def build_rojo_index(repo_path: Path | None) -> dict[tuple[str, ...], str]:
     if not project_file.is_file():
         return {}
     try:
-        data = json.loads(project_file.read_text(encoding="utf-8", errors="ignore"))
+        data = load_json(project_file.read_text(encoding="utf-8", errors="ignore"), project_file)
     except (OSError, json.JSONDecodeError):
         return {}
-    tree = data.get("tree")
+    tree = data.get("tree") if isinstance(data, dict) else None
     if not isinstance(tree, dict):
         return {}
     out: dict[tuple[str, ...], str] = {}
@@ -155,10 +157,10 @@ def _read_luaurc(path: Path) -> dict[str, str]:
         return {}
     text = _BLOCK_COMMENT_RE.sub("", _LINE_COMMENT_RE.sub("", text))
     try:
-        data = json.loads(text)
+        data = load_json(text, path)
     except json.JSONDecodeError:
         return {}
-    aliases = data.get("aliases")
+    aliases = data.get("aliases") if isinstance(data, dict) else None
     if not isinstance(aliases, dict):
         return {}
     return {str(k): str(v) for k, v in aliases.items() if isinstance(v, str)}

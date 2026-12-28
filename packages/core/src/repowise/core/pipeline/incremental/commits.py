@@ -14,8 +14,10 @@ from ._common import logger
 
 async def persist_incremental_commits(
     session: Any, repo_id: str, repo_path: Any, *, timings: PhaseTimings | None = None
-) -> None:
+) -> list[str]:
     """Capture + upsert ``git_commits`` rows for commits new since the last index.
+
+    Returns the shas captured.
 
     Foundation 1 only populated the per-commit table on the full orchestrator
     index; without this, the commits/change-risk surface goes stale between full
@@ -124,6 +126,7 @@ async def persist_incremental_commits(
 
     with timed(timings, "persist.commits.fix_events"):
         await persist_incremental_fix_events(session, repo_id, indexer)
+    return [row["sha"] for row in rows]
 
 
 def _churn_prior(repo_row: Any) -> Any:

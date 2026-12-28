@@ -142,9 +142,13 @@ def schedule_setup_refresh(result: Any) -> None:
         _settled.add(root)
         return
     _mark_called(root)
-    # The task must not write into the finished call's interaction.
+    # The task must not write into the finished call's interaction, nor read
+    # the calling session's repo: it refreshes the served root's setup.
+    from repowise.server.mcp_server import _caller_repo
+
     context = contextvars.copy_context()
     context.run(interaction._CURRENT.set, None)
+    context.run(_caller_repo.bind, None)
     task = asyncio.get_running_loop().create_task(_refresh(root), context=context)
     # Marked after the task exists (it cannot start before this returns), so a
     # failed start never leaves the checkout marked running.

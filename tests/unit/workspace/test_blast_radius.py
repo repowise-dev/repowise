@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.blast_radius import (
     BEHAVIORAL_EDGE_WEIGHT,
     MAX_IMPACTED,
@@ -15,7 +16,6 @@ from repowise.core.workspace.cross_repo import (
     CrossRepoOverlay,
     CrossRepoPackageDep,
 )
-from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
 from repowise.core.workspace.system_graph import build_system_graph
 
 # ---------------------------------------------------------------------------
@@ -108,17 +108,14 @@ def test_resolve_target_by_node_id():
 
 
 def test_resolve_target_by_repo_alias_expands_to_all_nodes():
-    boundaries = {
-        "mono": [
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-            ServiceBoundary(service_path="services/billing", service_name="billing"),
-        ]
+    services = {
+        "mono": RepoServices.from_paths(["services/auth", "services/billing"])
     }
     contracts = [
         _provider("mono", "http::a", file="services/auth/h.py"),
         _provider("mono", "http::b", file="services/billing/h.py"),
     ]
-    graph = build_system_graph(contracts, [], CrossRepoOverlay(), boundaries)
+    graph = build_system_graph(contracts, [], CrossRepoOverlay(), services)
     resolved, unresolved = resolve_targets(graph, ["mono"])
     assert set(resolved) == {"mono::services/auth", "mono::services/billing"}
     assert unresolved == []
