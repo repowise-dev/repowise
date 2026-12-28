@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.decorator_rules import written_marks
 from repowise.core.analysis.dead_code.mentions import Mentions, any_casing
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeReport
 from repowise.core.analysis.dead_code.risk_factors import (
@@ -31,7 +32,11 @@ def _analyze(root: Path, files: dict[str, str]) -> Found:
         root, [], collect_sources=True, read_only=True
     )
     report = DeadCodeAnalyzer(
-        builder.graph(), parsed_files=builder._parsed_files, source_map=source_map, repo_root=root
+        builder.graph(),
+        parsed_files=builder._parsed_files,
+        source_map=source_map,
+        repo_root=root,
+        build_units=builder.build_units,
     ).analyze({"min_confidence": 0.0})
     return {(f.file_path, f.symbol_name): f for f in report.findings}
 
@@ -52,7 +57,7 @@ def test_a_file_nothing_speaks_for_is_listed(tmp_path):
 
 # -- folder ----------------------------------------------------------------------
 
-_FOLDER_LINE = "No file in its folder is reached"
+_FOLDER_LINE = "No python file in its folder is reached"
 
 
 def test_a_folder_where_nothing_is_reached_is_in_doubt_with_its_exports(tmp_path):
@@ -171,6 +176,11 @@ def test_a_template_event_is_no_mark(tmp_path):
     assert _says(found["src/Two.vue", None], "Carries @Component")
 
 
+def test_an_astro_file_carries_the_marks_of_its_front_matter():
+    text = "---\n@Register()\nexport class Card {}\n---\n<b @click='go'>x</b>\n"
+    assert written_marks("src/Card.astro", "astro", lambda: text) == [(2, "@Register")]
+
+
 # -- languages -------------------------------------------------------------------
 
 
@@ -217,6 +227,8 @@ def test_swift_init_deinit_and_typealias_are_never_judged_alone(tmp_path):
         ("static async Task<int> Main()", True),
         ("public void Main()", False),
         ("static void MainLoop()", False),
+        ("static void Main(int count)", False),
+        ("/* static void Main() */ void Go()", False),
     ],
 )
 def test_a_csharp_file_with_a_static_main_is_a_program(tmp_path, main, is_program):
@@ -266,8 +278,33 @@ def test_source_that_another_language_reads_as_data_is_in_doubt(tmp_path):
             "app/stubs/library.cs": "namespace System { public class Console { } }\n",
         },
     )
-    assert found["app/stubs/library.cs", None].confidence == RISK_CAP_CONFIDENCE
-    assert found["app/stubs/library.cs", "Console"].confidence == RISK_CAP_CONFIDENCE
+    line = "Its path is written in app/main.py"
+    assert _says(found["app/stubs/library.cs", None], line)
+    assert _says(found["app/stubs/library.cs", "Console"], f"Its file may be in use. {line}")
+
+
+@pytest.mark.parametrize(("manifest", "is_data"), [("app/pyproject.toml", True), (None, False)])
+def test_source_no_build_unit_compiles_is_in_doubt(tmp_path, manifest, is_data):
+    files = {
+        "app/pyproject.toml": '[project]\nname = "demo"\n',
+        "app/main.py": "import glob\nprint(glob.glob('*'))\n",
+        "app/lib/Library.kt": "package lib\n\nclass Console {\n    fun write() {}\n}\n",
+    }
+    if manifest is None:
+        files["app/lib/build.gradle.kts"] = 'plugins { kotlin("jvm") }\n'
+        files["settings.gradle.kts"] = 'include(":app:lib")\n'
+    found = _analyze(tmp_path, files)
+    inside = [f for (path, _name), f in found.items() if path == "app/lib/Library.kt"]
+    assert inside
+    for finding in inside:
+        assert _says(finding, "it lies in 'demo' (python), which may read it as data") is is_data
+        assert not is_data or finding.confidence <= RISK_CAP_CONFIDENCE
+
+
+def test_a_name_with_a_dot_is_found_without_its_suffix(tmp_path):
+    loader = {"app/main.py": 'from app.core import run\nrun("user.avatar")\n'}
+    found = _analyze(tmp_path, {**_APP, **loader, "app/user.avatar.py": "def draw(): ...\n"})
+    assert _says(found["app/user.avatar.py", None], "Its path is written in app/main.py")
 
 
 def test_the_summary_counts_from_the_floor_of_the_list(tmp_path):
@@ -322,6 +359,7 @@ def test_a_name_its_own_file_only_comments_on_or_exports_is_a_weak_doubt(tmp_pat
     ("rel", "text"),
     [
         ("app/core.py", 'def run(): ...\ndef lonely_one(): ...\nHANDLERS = ["lonely_one"]\n'),
+        ("app/core.py", "def run(): ...\ndef lonely_one(): ...\n__all__ = [pick('lonely_one')]\n"),
         ("src/core.ts", 'export const run = 1;\nexport const lonely_one = 2;\nadd("lonely_one");\n'),
     ],
 )

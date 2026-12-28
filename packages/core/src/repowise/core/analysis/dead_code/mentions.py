@@ -241,12 +241,13 @@ class _Targets:
 
     def __init__(self, targets: Iterable[str], files: Mapping[str, int] | None = None) -> None:
         targets = list(targets)
-        bases = {target.rpartition("/")[2]: target for target in targets}
-        self._alone = {
-            base: target
-            for base, target in bases.items()
-            if files and files[base] == 1 and "." in base.strip(".")
-        }
+        self._alone: dict[str, str] = {}
+        for target in targets if files else ():
+            base = target.rpartition("/")[2]
+            if files[base] == 1:
+                # Without its suffix too, when that still looks like a file (``user.avatar``).
+                names = (base, base.rpartition(".")[0])
+                self._alone.update((name, target) for name in names if "." in name.strip("."))
         self._wanted: dict[str, set[str]] = {}
         for target in targets:
             for key in _path_keys(target):

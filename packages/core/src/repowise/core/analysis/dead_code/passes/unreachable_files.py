@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
+from itertools import islice
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -130,12 +131,18 @@ class UnreachableFilePass:
         """
         wanted = {path: self._names_of(path) for path, _ in candidates}
         spellers = self.ctx.mentions.spellers({name for names in wanted.values() for name in names})
+        # Two are enough: one of them is not the file itself. A common stem has
+        # thousands of files and as many writers.
+        first = {
+            spelling: list(islice((w for w in writers if not _is_prose(w)), 2))
+            for spelling, writers in spellers.items()
+        }
         found = {
             path: [
                 (writer, name)
                 for spelling, name in names.items()
-                for writer in spellers.get(spelling, ())
-                if writer != path and not _is_prose(writer)
+                for writer in first.get(spelling, ())
+                if writer != path
             ]
             for path, names in wanted.items()
         }
@@ -244,8 +251,11 @@ def unreached_folders(findings: Iterable[DeadCodeFindingData], graph: Any) -> di
         if data.get("node_type") == "symbol" or data.get("is_test") or node in unreached:
             continue
         wanted.discard((_folder(str(node)), data.get("language") or ""))
-    line = "No file in its folder is reached, so something may load the folder"
-    return {path: line for key in wanted for path in folders[key]}
+    return {
+        path: f"No {key[1]} file in its folder is reached, so something may load the folder"
+        for key in wanted
+        for path in folders[key]
+    }
 
 
 def _folder(path: str) -> str:

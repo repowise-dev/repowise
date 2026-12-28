@@ -255,7 +255,10 @@ _EXPORT_CLAUSES = (
     _TS_EXPORT_ASSIGN_RE,
     re.compile(r"\bmodule\.exports\s*=\s*\{[\w$\s,]*\}"),
 )
-_PY_ALL_RE = re.compile(r"^__all__\b[^=\n]*=\s*(?:\[[^\]]*\]|\([^)]*\))", re.MULTILINE)
+#: Names as strings alone: a computed entry (``[make()]``) is code.
+_PY_ALL_RE = re.compile(
+    r"""^__all__\b[^=\n]*=\s*[\[(](?:[\s,]|"\w+"|'\w+')*[\])]""", re.MULTILINE
+)
 
 
 #: Languages :func:`mask_source` does not read, whose comments are ``//`` and ``/* */``.

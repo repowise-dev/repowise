@@ -37,6 +37,7 @@ from repowise.core.pyparse import parse_python
 from ...ingestion.commonjs_exports import EXPORTS_DEFAULT_RE, EXPORTS_MEMBER_RE, EXPORTS_WRITE_RE
 from ...ingestion.extractors.visibility import _TS_BLOCK_COMMENT
 from ...ingestion.languages.registry import REGISTRY
+from ..security.masking import mask_comments_and_strings, mask_dialect
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import Doubt
 
@@ -54,9 +55,16 @@ _DEFAULT_EXPORT_RE = re.compile(
 )
 # Where a C# program starts, whatever its class or file is named.
 _CSHARP_MAIN_RE = re.compile(
-    rb"\bstatic\s+(?:async\s+)?(?:void|int|(?:[\w.]+\.)?Task(?:\s*<\s*int\s*>)?)\s+Main\s*\("
+    r"\bstatic\s+(?:async\s+)?(?:void|int|(?:[\w.]+\.)?Task(?:\s*<\s*int\s*>)?)\s+Main"
+    r"\s*\(\s*(?:\)|(?:params\s+)?[Ss]tring\b)"
 )
 _LOOPS_AND_BLOCKS = (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)
+
+
+def _csharp_code(path: str, blob: bytes) -> str:
+    return mask_comments_and_strings(
+        blob.decode("utf-8", "replace"), hash_comments=False, **mask_dialect(path)
+    )
 
 
 def export_shape(path: str, public_names: frozenset[str], blob: bytes | None) -> frozenset[str]:
@@ -100,7 +108,7 @@ def _program_reason(path: str, blob: bytes) -> str | None:
     # ``#![`` opens a Rust inner attribute (``#![doc = ...]``), not a shebang.
     if blob.startswith(b"#!") and not blob.startswith(b"#!["):
         return "Starts with a shebang, so it is run directly rather than imported"
-    if path.endswith(".cs") and _CSHARP_MAIN_RE.search(blob):
+    if path.endswith(".cs") and b"Main" in blob and _CSHARP_MAIN_RE.search(_csharp_code(path, blob)):
         return "Declares a static `Main`, so it is started rather than referenced"
     tree = _parse_python(path, blob) if b"__main__" in blob else None
     if tree is not None and any(

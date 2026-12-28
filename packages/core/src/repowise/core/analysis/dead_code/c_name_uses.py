@@ -308,9 +308,10 @@ def _macro_building(
 ) -> str | None:
     """The macro that may build *name*, from ``{prefix: {suffix: macro}}`` or ``{prefix: macro}``."""
     for cut in range(len(name)):
-        for suffix, macro in pasted.get(name[:cut], {}).items():
-            if name.endswith(suffix) and len(name) > cut + len(suffix):
-                return macro
+        if endings := pasted.get(name[:cut]):
+            for end in range(cut + 1, len(name) + 1):
+                if macro := endings.get(name[end:]):
+                    return macro
         if name[cut : cut + 1] == b"_" and name[:cut] in given:
             return f"The macro {given[name[:cut]].decode()} in its file"
     return None

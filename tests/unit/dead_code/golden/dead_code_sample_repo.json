@@ -23,7 +23,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -48,7 +48,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -96,7 +96,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -122,7 +122,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
           "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -243,7 +243,7 @@
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
           "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -267,7 +267,7 @@
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
           "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -291,7 +291,7 @@
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -314,7 +314,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -429,7 +429,7 @@
           "No file imports symbol 'Calculator' from Calculator.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -454,7 +454,7 @@
           "No file imports symbol 'Operation' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -479,7 +479,7 @@
           "No file imports symbol 'CalculationRecord' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -504,7 +504,7 @@
           "No file imports symbol 'Computable' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -774,7 +774,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -799,7 +799,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -847,7 +847,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -873,7 +873,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
           "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -994,7 +994,7 @@
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1017,7 +1017,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1132,7 +1132,7 @@
           "No file imports symbol 'Calculator' from Calculator.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1157,7 +1157,7 @@
           "No file imports symbol 'Operation' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1182,7 +1182,7 @@
           "No file imports symbol 'CalculationRecord' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1207,7 +1207,7 @@
           "No file imports symbol 'Computable' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1400,7 +1400,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1425,7 +1425,7 @@
           "in_degree=0 (no files import this)",
           "Imported by namespace, not by file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1451,7 +1451,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1477,7 +1477,7 @@
           "Some php references resolve to no file, so having no importer is weak evidence",
           "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
           "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
-          "No file in its folder is reached, so something may load the folder"
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1598,7 +1598,7 @@
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
           "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1622,7 +1622,7 @@
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
           "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1646,7 +1646,7 @@
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1669,7 +1669,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1740,7 +1740,7 @@
           "No file imports symbol 'Calculator' from Calculator.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1765,7 +1765,7 @@
           "No file imports symbol 'Operation' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1790,7 +1790,7 @@
           "No file imports symbol 'CalculationRecord' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1815,7 +1815,7 @@
           "No file imports symbol 'Computable' from Models.php",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
-          "Its file may be in use. No file in its folder is reached, so something may load the folder"
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
