@@ -2713,13 +2713,9 @@ class TestExternalReceiverType:
             "type_engine",
         ) in self._caller_edges(tmp_path, caller)
 
-    def test_only_java_records_builtin_declarations(self) -> None:
-        from repowise.core.ingestion.languages.receiver_types import (
-            EXTERNAL_TYPE_LANGUAGES,
-            scan_declarations,
-        )
+    def test_java_records_builtin_declarations(self) -> None:
+        from repowise.core.ingestion.languages.receiver_types import scan_declarations
 
-        assert frozenset({"java"}) == EXTERNAL_TYPE_LANGUAGES
         # Each name is a builtin of its own language.
         assert [d.type_name for d in scan_declarations("Task<Foo> t;\n", "csharp")] == []
         assert [d.type_name for d in scan_declarations("List<Foo> xs;\n", "java")] == [

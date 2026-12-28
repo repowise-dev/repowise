@@ -168,7 +168,7 @@ class BodyReader(SyntaxReader):
         call = self.ids.called.get(start)
         if call is None and how != "name":
             call = self.ids.called[start] = CallSite(
-                text(node), None, self.ids.around(line), line, args,
+                text(node), None, self.ids.around(placed), line, args,
                 start_byte=start, is_construction=how == "make",
             )  # fmt: skip
             self.ids.calls.append(call)

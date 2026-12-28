@@ -208,7 +208,7 @@ class BodyReader(SyntaxReader):
             made = CallSite(
                 target_name=name,
                 receiver_name=None,
-                caller_symbol_id=self.ids.around(line),
+                caller_symbol_id=self.ids.around(node),
                 line=line,
                 argument_count=args,
                 start_byte=start,

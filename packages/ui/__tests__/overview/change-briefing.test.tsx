@@ -256,6 +256,52 @@ describe("the written briefing", () => {
   });
 });
 
+describe("an older written briefing", () => {
+  const older = {
+    prose: "## The short version\nCalls resolve [pr-90].\n## Shape of the code\nx\n\n- `src/old.ts` [pr-90]\n## Keep in mind\n- Reindex once.",
+    writtenAt: "2026-05-01T12:00:00Z",
+    refs: { "pr-90": "#90" },
+  };
+  const card = (b: Briefing, open: string | null = null) =>
+    render(
+      <ChangeBriefing
+        briefing={b}
+        links={links}
+        older={older}
+        offer={<button type="button">Write it up</button>}
+        sheet={{ open, onOpen: vi.fn(), title: "What changed", summary: "40 changes" }}
+      />,
+    );
+
+  it("stands with its date and the offer while the current changes have none", () => {
+    card(briefing({ might_break: [row("core", "gone")], might_break_total: 1 }));
+    expect(screen.getByText(/^Written May 1, 2026, before the latest changes/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Write it up" })).toBeTruthy();
+    // It cites a change the current briefing no longer holds.
+    expect(screen.getByText(/^Calls resolve/).textContent).toBe("Calls resolve #90.");
+    // The breaks are the current ones, though the older prose names none.
+    expect(screen.getByRole("button", { name: /Might break for you/ }).textContent).toContain("1");
+  });
+
+  it("gives way to a current one", () => {
+    card(briefing({ prose_status: "ready", prose: "## The short version\nThe new one." }));
+    expect(screen.getByText("The new one.")).toBeTruthy();
+    expect(screen.queryByText(/before the latest changes/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Write it up" })).toBeNull();
+  });
+
+  it("stays away when the current one is ready, even with no text", () => {
+    card(briefing({ prose_status: "ready", prose: "" }));
+    expect(screen.queryByText(/before the latest changes/)).toBeNull();
+  });
+
+  it("says its date in the sheet, and lists none of its files under the current shape", () => {
+    card(briefing({ shape: { files: { added: 2 }, files_added: [], dependencies: [], links: [] } }), "shape-of-the-code");
+    expect(within(screen.getByRole("dialog")).getByText(/before the latest changes/)).toBeTruthy();
+    expect(document.getElementById("briefing-shape-of-the-code")!.textContent).not.toContain("src/old.ts");
+  });
+});
+
 describe("the sheet", () => {
   it("says the shape from the facts, with the added files the prose lists", () => {
     render(

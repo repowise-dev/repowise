@@ -77,9 +77,14 @@ rows are checked in the order shown and the first match wins:
 | No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
+What speaks against a finding of any kind is a `Doubt`, raised with
+`finding.doubt(Doubt.X, "evidence line")` (`models.py`). `DOUBT_CONFIDENCE` in
+`risk_factors.py` holds the ceiling of each one: the lowest doubt sets the
+confidence, whatever the order, and any doubt clears `safe_to_delete`.
+
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
 factor, a namespace-import language (C#). Caps to `0.50`
-(`UNPROVEN_FILE_CONFIDENCE`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
+(`Doubt.WEAK_LANGUAGE`, `Doubt.NAMED_IN_PRODUCTION`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
 tag whose `import_support` is not `full`, plus PHP, Ruby and Swift), or a file
 whose stem or public top-level module name another production file of the same
 language family writes (`_production_mentions`: one identifier scan, writers
@@ -125,13 +130,13 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 (Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
 `graphene`), same-file TS/JS type uses, and Python and Swift local references.
 
-Base confidence (`_unused_export_confidence`):
+Confidence before the caps (`_doubt_unused_export`):
 
 - `0.30` if deprecated (name suffix `_DEPRECATED` / `_LEGACY` / `_COMPAT`, or a
   deprecation annotation in any supported form).
 - `1.00` when an importer of the file names specific symbols, so absence is
   evidence.
-- `0.60` (`UNPROVEN_EXPORT_CONFIDENCE`) otherwise: no importer names symbols (a
+- `0.60` (`Doubt.UNPROVEN_ABSENCE`) otherwise: no importer names symbols (a
   C `#include`, a C# `using`, no importer), C, C++ and Objective-C symbols, C#
   extension-method classes.
 

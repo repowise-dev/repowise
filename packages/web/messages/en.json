@@ -3118,6 +3118,7 @@
       "structureFailed": "The structure of {count, plural, one {# change} other {# changes}} could not be read, so its facts are unknown.",
       "proseWriting": "The repository's model is writing a summary of these changes.",
       "proseFailed": "The model's summary could not be written this time, so this is the briefing built from the index.",
+      "olderBriefing": "Written {date}, before the latest changes. The measured facts and possible breaks are current.",
       "readMore": "Read the full briefing",
       "writtenByModel": "Written by the repository's model from the measured changes. Each reference opens its change.",
       "onMap": "Show {name} on the knowledge graph",
