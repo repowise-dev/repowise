@@ -55,7 +55,10 @@ class SqlAlchemyDjangoDialect:
         r"|'(?P<d>(?:[^'\\\n]|\\.)*)'",
         re.DOTALL,
     )
-    _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
+    _SQLMODEL_RE = re.compile(
+        r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)"
+        r"(?!(?:(?!\nclass\s)[\s\S])*?\n\s+__tablename__\b)"
+    )
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
 

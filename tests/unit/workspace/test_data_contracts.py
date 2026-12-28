@@ -385,6 +385,21 @@ class TestOrmProviders:
         # SQLModel default table name is the class name lower-cased.
         assert any(c.contract_id == "data::heroteam" for c in contracts)
 
+    def test_sqlmodel_tablename_replaces_the_default(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models.py",
+            "class Team(SQLModel, table=True):\n"
+            '    __tablename__ = "sales_teams"\n'
+            "    id: int\n"
+            "\n"
+            "\n"
+            "class Hero(SQLModel, table=True):\n"
+            "    id: int\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::sales_teams", "data::hero"}
+
     def test_django_db_table(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
