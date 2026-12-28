@@ -23,9 +23,9 @@ ecosystem: str = "npm"
 
 _DEP_FIELDS: tuple[tuple[str, bool], ...] = (
     ("dependencies", False),
-    ("devDependencies", True),
     ("peerDependencies", False),
     ("optionalDependencies", False),
+    ("devDependencies", True),
 )
 
 
