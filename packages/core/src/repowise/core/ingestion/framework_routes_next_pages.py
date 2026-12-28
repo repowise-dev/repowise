@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from repowise.core.brackets import drop_bracketed
+
 from .framework_routes import NEXT_APP_ROUTER_EXTS, match_paren
 
 # `[id]`, `[...slug]`, `[[...slug]]` -> `{id}` / `{slug}`.
@@ -40,7 +42,6 @@ _METHOD_CASE_RE = re.compile(rf"""\bcase\s+['"`](?P<verb>{_VERBS})['"`]\s*:""")
 _DESTRUCTURE_RE = re.compile(r"\b(?:const|let|var)\s*(?P<brace>\{)")
 # A key, not a value: `{ query: method }` binds `query`, not the method.
 _METHOD_KEY_RE = re.compile(r"(?:^|,)\s*method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?=[,}])")
-_INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 # The object destructured: a bare name, so it can be checked to be the request.
 _ASSIGNED_RE = re.compile(r"\s*=(?!=)\s*(?P<source>[\w$]+)\s*(?:;|$)", re.MULTILINE)
 # The default-exported handler's first parameter, which names the request:
@@ -154,10 +155,8 @@ def _method_locals(content: str) -> set[str]:
         source = _ASSIGNED_RE.match(content, close + 1)
         if source is None or source.group("source") not in requests:
             continue
-        pattern = content[m.start("brace") + 1 : close]
         # Only the pattern's own keys: `query: { method }` is not the request's.
-        while (flat := _INNER_OBJECT_RE.sub("", pattern)) != pattern:
-            pattern = flat
+        pattern = drop_bracketed(content[m.start("brace") + 1 : close], "{", "}")
         for key in _METHOD_KEY_RE.finditer(pattern + "}"):
             names.add(key.group("alias") or "method")
     return names

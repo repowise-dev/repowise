@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
 
+from repowise.core.brackets import drop_bracketed
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
 from repowise.core.fs_walk import PYTHON_ENV_DIRS
@@ -2712,9 +2713,6 @@ def _cpp_definitions(
     return defs, classes
 
 
-_CPP_PARENS_RE = re.compile(r"\([^()]*\)")
-
-
 def _cpp_has_body(lines: Sequence[str], name: str) -> bool:
     """Whether a callable's lines hold a body: a ``{`` after its own parameter list.
 
@@ -2725,10 +2723,8 @@ def _cpp_has_body(lines: Sequence[str], name: str) -> bool:
     at = re.search(re.escape(name) + r"\(", text)
     if at is None:
         return False
-    text = text[at.end() - 1 :]
-    while (cut := _CPP_PARENS_RE.sub("", text)) != text:
-        text = cut  # a default ``= {}`` argument sits inside the parentheses
-    return "{" in text
+    # A default ``= {}`` argument sits inside the parentheses.
+    return "{" in drop_bracketed(text[at.end() - 1 :], "(", ")")
 
 
 def _cpp_definition(

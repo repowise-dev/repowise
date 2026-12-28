@@ -24,6 +24,7 @@ from functools import cached_property, lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, TypeVar
 
+from repowise.core.brackets import drop_bracketed
 from repowise.core.rust_test_code import rust_code, rust_item_end, rust_test_line_ranges
 
 from ..base import line_at
@@ -90,7 +91,6 @@ _OWNER_RE = re.compile(
     r"(?:^|(?<=[;{}\]]))\s*(?:(?:pub(?:\s*\([^)]*\))?|unsafe)\s+)*"
     r"(?P<kind>impl|mod)\b(?P<head>[^;{}]*)(?=\{)"
 )
-_GENERICS_RE = re.compile(r"<[^<>]*>")
 _TYPE_RE = re.compile(r"[\w:]+")
 #: The types the three frameworks build routes in.
 _ROUTER_RE = re.compile(r"->.*\b(?:Router|Scope|Resource|Route|Rocket|App)\b", re.DOTALL)
@@ -463,8 +463,7 @@ def _functions(source: str) -> tuple[_Fn, ...]:
 
 def _owner(kind: str, head: str) -> str:
     """The module's name, or the type an ``impl`` is of: `Api` for `impl<T> Show for v1::Api<T>`."""
-    while (plain := _GENERICS_RE.sub("", head)) != head:
-        head = plain
+    head = drop_bracketed(head, "<", ">")
     if kind == "impl":
         head = re.split(r"\bfor\b", head)[-1]
     named = _TYPE_RE.search(head)

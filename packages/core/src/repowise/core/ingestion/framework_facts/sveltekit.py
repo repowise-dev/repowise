@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from repowise.core.brackets import drop_bracketed
+
 from .base import FrameworkFacts, _inside, _js
 
 if TYPE_CHECKING:
@@ -64,7 +66,6 @@ _FILES_RE = re.compile(r"\bfiles\s*:\s*\{")
 _HOOKS_RE = re.compile(r"\bhooks\s*:\s*\{")
 # Block and line comments; ``//`` after ``:`` or a word character is a URL.
 _COMMENT_RE = re.compile(r"/\*.*?\*/|(?<![:\w])//[^\n]*", re.S)
-_INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 
 
 def _object_after(pattern: re.Pattern[str], text: str, *, top_only: bool = True) -> str:
@@ -89,9 +90,7 @@ def _object_after(pattern: re.Pattern[str], text: str, *, top_only: bool = True)
 
 def _top_level(text: str) -> str:
     """*text* with every nested object removed, so only its own keys remain."""
-    while (flat := _INNER_OBJECT_RE.sub("", text)) != text:
-        text = flat
-    return text
+    return drop_bracketed(text, "{", "}")
 
 
 def _literal(key: str, text: str) -> str | None:
