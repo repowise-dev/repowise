@@ -148,7 +148,7 @@ def ask_command(
     The same answer the get_answer MCP tool gives: hybrid retrieval, then a
     written answer over what it found. The writing costs one LLM call and needs
     a model set up for repowise (`repowise config set provider`). Without one
-    the ranked evidence is printed and nothing is sent. An API key that is only
+    the ranked evidence is printed and no model writes an answer. An API key that is only
     found in the environment is named, not used.
     """
     fmt = _ta.resolve_format_for(fmt, full)

@@ -216,10 +216,13 @@ def test_a_key_only_found_is_named_and_not_used(tmp_path, monkeypatch, variable,
     )
 
 
-def test_the_note_names_the_repo_when_the_server_runs_elsewhere(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cwd", [".", "repo/nested"], ids=["outside", "below"])
+def test_the_note_names_the_repo_unless_run_at_its_root(tmp_path, monkeypatch, cwd):
+    # A folder below the root can be an indexed repo of its own.
     repo = _write_repo(tmp_path / "repo")
+    (repo / "nested").mkdir()
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path / cwd)
 
     note = _unused_key_note(repo)
     assert f"--path {repo.as_posix()}" in note.replace("'", "")
@@ -231,9 +234,10 @@ def test_a_found_key_does_not_stand_in_for_the_chosen_provider(tmp_path, monkeyp
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
     assert _resolve_provider_for_answer(repo) is None
-    assert "Found OPENAI_API_KEY. Not used, because gemini is the chosen provider." in (
-        _unused_key_note(repo)
-    )
+    assert (
+        "Found OPENAI_API_KEY. Not used, because gemini is the chosen provider and is "
+        "not ready to use."
+    ) in _unused_key_note(repo)
 
 
 @pytest.mark.parametrize("set_up", ["repo_env", "key_store", "global_default", "env", "doc_model", "wiki"])

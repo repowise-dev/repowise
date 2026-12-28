@@ -245,11 +245,26 @@ def _unused_key_note(repo_path: Path | None) -> str | None:
     chosen = resolve_llm(repo_path, autodetect=False).provider
     for name in credentialed_providers(repo_path):
         if name != chosen and not answers_allowed(name, repo_path):
-            # A server is often started outside the repo it serves.
-            here = repo_path is None or Path.cwd().is_relative_to(Path(repo_path).resolve())
-            path = None if here else Path(repo_path).as_posix()
-            return unused_key_line(name, repo_path, set_command("provider", name, path))
+            return unused_key_line(
+                name, repo_path, set_command("provider", name, _path_to_name(repo_path))
+            )
     return None
+
+
+def _path_to_name(repo_path: Path | None) -> str | None:
+    """The ``--path`` a command for this repo needs: none when run at its root.
+
+    A folder below the root may belong to another indexed repo, which would take
+    the setting instead.
+    """
+    if repo_path is None:
+        return None
+    try:
+        if Path.cwd() == Path(repo_path).resolve():
+            return None
+    except OSError:  # the folder the server was started in is gone
+        pass
+    return Path(repo_path).as_posix()
 
 
 def has_small_window(provider) -> bool:

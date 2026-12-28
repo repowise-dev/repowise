@@ -938,7 +938,7 @@ def unused_key_line(provider: str, repo_path: Path | str | None, command: str) -
     else:
         named = f"a key for {provider} in {source}"
     chosen = resolve_llm(repo_path, autodetect=False).provider
-    why = f"{chosen} is the chosen provider" if chosen else "no model was chosen"
+    why = f"{chosen} is the chosen provider and is not ready to use" if chosen else "no model was chosen"
     return f"Found {named}. Not used, because {why}. To use it: `{command}`"
 
 
