@@ -52,8 +52,6 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
 _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
-# A line comment, not the ``//`` of a repository's URL.
-_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
     r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
 )
@@ -76,8 +74,10 @@ _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
     r"^\s*(application|java-library|maven-publish|signing|java|war|ear)\s*$", re.MULTILINE
 )
-_GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# A string is matched first: ``'**/*.class'`` opens no comment.
+_GRADLE_COMMENT_RE = re.compile(
+    r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*""", re.DOTALL
+)
 # One plugin entry ending in ``apply false``, with its optional ``version``.
 _APPLY_FALSE_RE = re.compile(
     r"""(?:\bid\s*\(?\s*["'][^"']+["']\s*\)?|\balias\s*\([^)]*\)|`[^`]+`)"""
@@ -173,10 +173,7 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
 
     # Drop comments first: a comment between two items would otherwise end
     # the list, and a commented-out include would still register.
-    include_text = _GRADLE_BLOCK_COMMENT_RE.sub(
-        lambda m: "\n" * m.group(0).count("\n"), text
-    )
-    include_text = _GRADLE_LINE_COMMENT_RE.sub("", include_text)
+    include_text = strip_gradle_comments(text)
 
     modules: list[str] = []
     for match in _INCLUDE_RE.finditer(include_text):
@@ -209,7 +206,7 @@ def included_builds(settings_text: str) -> list[str]:
 def plugin_builds(settings_text: str) -> list[str]:
     """The :func:`included_builds` a settings script composes in only for their
     Gradle plugins: those inside ``pluginManagement { }``."""
-    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    text = strip_gradle_comments(settings_text)
     opening = _PLUGIN_MANAGEMENT_RE.search(text)
     if opening is None:
         return []
@@ -627,8 +624,7 @@ def _read_build_script(module_dir: Path) -> str:
             text = (module_dir / build_name).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-        texts.append(_GRADLE_LINE_COMMENT_RE.sub("", text))
+        texts.append(strip_gradle_comments(text))
     return "\n".join(texts)
 
 
@@ -895,8 +891,7 @@ def strip_gradle_comments(text: str) -> str:
 
     The same syntax as Java, Kotlin and Groovy sources, so a plugin class reads the same way.
     """
-    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+    return _GRADLE_COMMENT_RE.sub(lambda m: m.group(1) or "\n" * m.group(0).count("\n"), text)
 
 
 def plugins_in_script(text: str) -> frozenset[str]:
