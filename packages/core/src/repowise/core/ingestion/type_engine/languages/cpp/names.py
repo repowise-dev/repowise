@@ -1094,12 +1094,7 @@ class Names:
         """Whether *a* and *b* have the same parameters. A type nobody knows is the same
         where it is written the same."""
         types = zip(self.signature(a)[0], self.signature(b)[0], a.decl.params, b.decl.params, strict=True)
-        return all(
-            unscoped(x.type) == unscoped(y.type)
-            if any(bare(t) is None or is_unseen(bare(t)) for t in (p, q))
-            else agrees_apart(p, q)
-            for p, q, x, y in types
-        )
+        return all(_is_one_type(p, q, x.type, y.type) for p, q, x, y in types)
 
     # -- Bodies ------------------------------------------------------------------------------
 
@@ -1190,6 +1185,39 @@ class Names:
 
 def _is_header(path: str) -> bool:
     return PurePosixPath(path).suffix.lower().startswith((".h", ".i", ".t"))
+
+
+def _is_one_type(a: Type, b: Type, written: TRef, other: TRef) -> bool:
+    """Whether the parameters *a* and *b*, so written, are the same. Two pointers to types
+    nobody knows are no more alike than the types."""
+    (around, mine), (outside, theirs) = _unwrapped(a), _unwrapped(b)
+    if is_unseen(mine) and is_unseen(theirs):
+        assert mine is not None and theirs is not None
+        short, long = sorted((mine[1][1:].split("::"), theirs[1][1:].split("::")), key=len)
+        return (
+            around == outside
+            and long[-len(short) :] == short
+            and len(mine[2]) == len(theirs[2])
+            and all(map(agrees_apart, mine[2], theirs[2]))
+        )
+    if mine is None or theirs is None or is_unseen(mine) or is_unseen(theirs):
+        return unscoped(_not_const(written)) == unscoped(_not_const(other))
+    return agrees_apart(a, b)
+
+
+def _unwrapped(t: Type) -> tuple[tuple[str, ...], Type]:
+    """The pointers and references around a type, and the type."""
+    around = []
+    t = t[1] if t is not None and t[0] == "k" else t
+    while t is not None and t[0] in ("&", "k", "a"):
+        around.append(t[2] if t[0] == "&" else t[0])
+        t = t[1]
+    return tuple(around), t
+
+
+def _not_const(ref: TRef) -> TRef:
+    """*ref* without ``const`` on the value itself, which makes no other function."""
+    return ref[1] if ref is not None and ref[0] == "const" else ref
 
 
 def unscoped(ref: TRef) -> TRef:
