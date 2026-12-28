@@ -1,0 +1,298 @@
+[
+  {
+    "id": "GO-2026-6810",
+    "aliases": [
+      "CVE-2026-116587",
+      "GHSA-mgcc-cww5-fp2q"
+    ],
+    "summary": "Denial of service when parsing JWKs with RSA keys in github.com/go-jose/go-jose",
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "github.com/go-jose/go-jose",
+          "purl": "pkg:golang/github.com/go-jose/go-jose"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "github.com/go-jose/go-jose/v3",
+          "purl": "pkg:golang/github.com/go-jose/go-jose/v3"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "github.com/go-jose/go-jose/v4",
+          "purl": "pkg:golang/github.com/go-jose/go-jose/v4"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "4.1.6"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "CVE-2026-116587",
+    "aliases": [
+      "GHSA-mgcc-cww5-fp2q",
+      "GO-2026-6810"
+    ],
+    "summary": "Go JOSE: DoS when parsing JWKs that contain RSA keys",
+    "severity": [
+      {
+        "type": "CVSS_V3",
+        "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      }
+    ],
+    "affected": []
+  },
+  {
+    "id": "GO-2026-7051",
+    "aliases": [
+      "BIT-golang-2026-97044",
+      "CVE-2026-97044"
+    ],
+    "summary": "Excessive CPU consumption in IDNA processing in net/http",
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "stdlib",
+          "purl": "pkg:golang/stdlib"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.26.12"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "stdlib",
+          "purl": "pkg:golang/stdlib"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "1.27.0-0"
+              },
+              {
+                "fixed": "1.27.5"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "golang.org/x/net",
+          "purl": "pkg:golang/golang.org/x/net"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "0.64.0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "BIT-golang-2026-97044",
+    "aliases": [
+      "CVE-2026-97044",
+      "GO-2026-7051"
+    ],
+    "summary": "Excessive CPU consumption in IDNA processing in net/http",
+    "database_specific": {
+      "severity": "High"
+    },
+    "affected": [
+      {
+        "package": {
+          "name": "golang",
+          "ecosystem": "Bitnami",
+          "purl": "pkg:bitnami/golang"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.26.12"
+              },
+              {
+                "introduced": "1.27.0-0"
+              },
+              {
+                "fixed": "1.27.5"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "GO-2026-5932",
+    "summary": "The golang.org/x/crypto/openpgp package is unmaintained, unsafe by design, and has known security issues",
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "golang.org/x/crypto",
+          "purl": "pkg:golang/golang.org/x/crypto"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "0.58.1-0.20261009181718-2f1f834330b2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "Go",
+          "name": "golang.org/x/crypto/openpgp",
+          "purl": "pkg:golang/golang.org/x/crypto/openpgp"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "GHSA-78xj-cgh5-2h22",
+    "aliases": [
+      "CVE-2023-42282"
+    ],
+    "summary": "NPM IP package incorrectly identifies some private IP addresses as public",
+    "database_specific": {
+      "severity": "LOW"
+    },
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "ip",
+          "purl": "pkg:npm/ip"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "2.0.0"
+              },
+              {
+                "fixed": "2.0.1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "ip",
+          "purl": "pkg:npm/ip"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.1.9"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "CVE-2023-42282",
+    "aliases": [
+      "GHSA-78xj-cgh5-2h22"
+    ],
+    "severity": [
+      {
+        "type": "CVSS_V3",
+        "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+      }
+    ],
+    "affected": []
+  }
+]

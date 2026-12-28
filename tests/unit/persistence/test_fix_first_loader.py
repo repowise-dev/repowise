@@ -25,7 +25,7 @@ def no_tests(path, function, start, end) -> dict:
     """What the loader's test lookup answers for a finding no seeded test reaches."""
     return {
         "prerequisite": (
-            f"No test reaches `{function}`; add a characterization test before the edit."
+            f"Check whether a test runs `{function}`; if none does, add a characterization test before the edit."
         )
     }
 
@@ -115,7 +115,7 @@ async def test_loader_orders_by_the_stored_function_history(async_session) -> No
     )
     assert loaded == built
     facts = [{f.factor: f.value for f in i.why_ranked} for i in loaded.items]
-    assert {"9 commits", "3 commits"} <= {f.get("function changed in") for f in facts}
+    assert {"at least 9 commits", "at least 3 commits"} <= {f.get("function changed in") for f in facts}
 
 
 async def test_loader_without_function_history_keeps_the_file_weight(async_session) -> None:
@@ -376,7 +376,7 @@ async def test_a_finding_item_with_no_tests_stays_unknown(async_session) -> None
     assert (walk.verify.tests, walk.verify.basis, walk.verify.command) == ((), "unknown", None)
     # The step to take before the edit, since no test pins today's behaviour.
     assert walk.verify.prerequisite == (
-        "No test reaches `walk`; add a characterization test before the edit."
+        "Check whether a test runs `walk`; if none does, add a characterization test before the edit."
     )
 
 

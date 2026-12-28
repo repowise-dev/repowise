@@ -1,3 +1,4 @@
+import { formatScore } from "@repowise-dev/types/health";
 import { splitByOrigin } from "../biomarker-glossary";
 import type { HealthWorkItem } from "../refactoring-card";
 import {
@@ -71,7 +72,7 @@ function targetFindings(t: HealthWorkItem): PromptFinding[] {
 
 function healthSnapshot(t: HealthWorkItem): string {
   return bulletList([
-    `Health score: **${t.score.toFixed(1)}/10** (lower is worse; 10.0 is clean)`,
+    `Health score: **${formatScore(t.score)}/10** (lower is worse; 10.0 is clean)`,
     `Total impact across this file: **−${t.total_impact.toFixed(2)} points** from ${t.finding_count} finding${pluralS(t.finding_count)}`,
     `File size: ${t.nloc} NLOC — ${EFFORT_HINT[t.effort_bucket]}`,
     t.module ? `Module: \`${t.module}\`` : null,

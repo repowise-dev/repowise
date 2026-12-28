@@ -37,6 +37,7 @@ from typing import Any, Protocol
 
 import yaml
 
+from repowise.core.config_text import load_yaml_all
 from repowise.core.ownership.codeowners import (
     CodeownersMatcher,
     CodeownersRule,
@@ -152,7 +153,8 @@ def _read_teams(path: Path, issues: list[str]) -> list[Team]:
         if path.stat().st_size > _MAX_TEAMS_BYTES:
             issues.append(f"{TEAMS_FILE}: larger than {_MAX_TEAMS_BYTES} bytes; not read")
             return []
-        docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if d is not None]
+        text = path.read_text(encoding="utf-8")
+        docs = [d for d in load_yaml_all(text, path) if d is not None]
     except yaml.YAMLError as exc:
         # A fixed message: PyYAML quotes the source, which holds member emails.
         mark = getattr(exc, "problem_mark", None)

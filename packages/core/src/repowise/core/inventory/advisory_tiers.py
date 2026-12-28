@@ -35,7 +35,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from repowise.core.ingestion.external_calls import CALL_KINDS, ExternalCallSite
+from repowise.core.ingestion.external_calls import (
+    CALL_KINDS,
+    ExternalCallSite,
+    only_declares_types,
+)
 from repowise.core.inventory.advisories import (
     Advisory,
     PackageAdvisories,
@@ -423,7 +427,13 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     out: list[TieredAdvisory] = []
     for p in joined.packages:
         # A type an on-demand import may supply is not proof enough for a call.
-        pkg_calls = [c for c in calls if c.external_node in p.nodes and c.binding != "wildcard"]
+        pkg_calls = [
+            c
+            for c in calls
+            if c.external_node in p.nodes
+            and c.binding != "wildcard"
+            and not only_declares_types(c.package)
+        ]
         known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(
@@ -437,7 +447,11 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
                 origins=joined.facts.origins,
                 call_sites_known=known,
             )
-            fix = pick_fixed(p.ecosystem, advisory.fixed, version) if version else None
+            fix = (
+                pick_fixed(p.ecosystem, advisory.fixed, version, package=p.pkg.name)
+                if version
+                else None
+            )
             out.append(
                 TieredAdvisory(p.ecosystem, p.pkg.name, advisory, affected, version, fix, tier)
             )
@@ -557,7 +571,11 @@ def check_package(
         if affected is False:
             continue
         found.append(
-            (advisory, affected, pick_fixed(eco, advisory.fixed, version) if version else None)
+            (
+                advisory,
+                affected,
+                pick_fixed(eco, advisory.fixed, version, package=pkg.name) if version else None,
+            )
         )
     verdict = "has_advisories" if found else "ok"
     return PackageCheck(eco, pkg.name, version, verdict, tuple(found))

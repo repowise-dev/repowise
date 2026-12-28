@@ -145,7 +145,11 @@ async def test_prune_removes_stale_file_rows(async_session):
         KEPT
     }
     assert await _paths(async_session, HealthFinding, HealthFinding.file_path, repo.id) == {KEPT}
-    assert await _paths(async_session, CoverageFile, CoverageFile.file_path, repo.id) == {KEPT}
+    # Coverage waits for the file: no run can measure it again.
+    assert await _paths(async_session, CoverageFile, CoverageFile.file_path, repo.id) == {
+        KEPT,
+        STALE,
+    }
     assert await _paths(async_session, GitMetadata, GitMetadata.file_path, repo.id) == {KEPT}
 
 

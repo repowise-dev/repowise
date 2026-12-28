@@ -15,7 +15,7 @@ one-declaring-file rule and the edge emission; this one supplies the package
 index, the default-import skip list and the JVM shadowing rule.
 
 For each JVM file A in a multi-file package, every capitalized
-identifier in A's source is checked against the package's declared
+identifier in A's source, comments left out, is checked against the package's declared
 top-level types (from :class:`~..resolvers.jvm_workspace.JvmWorkspaceIndex`).
 An edge A → B is emitted only when ALL of:
 
@@ -45,6 +45,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ..cohesion import SAME_PACKAGE_HINT
+from ..source_mask import drop_jvm_comments
 from .scope_scan import FileScope, ScopeTier, collect_source_texts, emit_scope_edges
 
 if TYPE_CHECKING:
@@ -189,7 +190,7 @@ def resolve_jvm_same_package_refs(
 
     return emit_scope_edges(
         graph,
-        texts.items(),
+        ((path, drop_jvm_comments(text)) for path, text in texts.items()),
         plan,
         skip_names=_JAVA_LANG_TYPES | _KOTLIN_DEFAULT_TYPES | _SCALA_DEFAULT_TYPES,
         may_link=may_link,

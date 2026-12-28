@@ -92,14 +92,12 @@ def components_check(repo: str | None, fmt: str) -> None:
 async def _list(root: Path) -> dict[str, Any]:
     from repowise.core.components import read_catalog, resolve_components
     from repowise.core.components.resolve import derive_from_directories, repo_wide_when_flat
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
 
     async with repo_index_session(root) as opened:
         if opened is not None:
             session, repo_id = opened
-            found = await load_repo_components(
-                session, repo_id, root, services=workspace_services(root)
-            )
+            found = await load_repo_components(session, repo_id, root)
             return {"indexed": True, "catalog": found.catalog, "resolved": found.resolved}
     files = _tracked(root)
     catalog = read_catalog(root)
@@ -134,12 +132,18 @@ def components_list(repo: str | None, fmt: str) -> None:
         }
         for c in resolved.components
     ]
+    renamed = [
+        c.renaming.sentence(c.declared_in or "catalog", c.name)
+        for c in resolved.components
+        if c.renaming
+    ]
     if fmt == "json":
         emit_json(
             {
                 "components": rows,
                 "unassigned_files": len(resolved.unassigned),
                 "catalog_errors": len(data["catalog"].errors),
+                "renamed": renamed,
             }
         )
         return
@@ -157,6 +161,8 @@ def components_list(repo: str | None, fmt: str) -> None:
             escape(", ".join(r.get("tags") or [])),
         )
     console.print(table)
+    for line in renamed:
+        console.print(f"[yellow]{escape(line)}[/yellow]")
     if resolved.unassigned:
         console.print(f"[dim]{len(resolved.unassigned)} file(s) belong to no component.[/dim]")
     if not data["indexed"]:
@@ -174,16 +180,13 @@ async def _ownership(root: Path) -> dict[str, Any]:
         component_ownership,
         component_rollups,
         load_repo_components,
-        workspace_services,
     )
     from repowise.core.ownership.directory import team_directories
 
     async with repo_index_session(root) as opened:
         if opened is not None:
             session, repo_id = opened
-            found = await load_repo_components(
-                session, repo_id, root, services=workspace_services(root)
-            )
+            found = await load_repo_components(session, repo_id, root)
             files = found.resolved.files
             rollups = await component_rollups(
                 session, repo_id, {n: p for n, p in files.items() if p}, found.test_files

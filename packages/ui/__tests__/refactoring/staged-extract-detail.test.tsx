@@ -127,7 +127,7 @@ describe("PlanDetail with fewer than two valid stages", () => {
     const single = { ...plan, plan: { ...plan.plan, stages: [first] } } satisfies RefactoringPlan;
     render(<PlanDetail plan={single} />);
     expect(screen.queryByText(/helpers it calls in order/)).toBeNull();
-    expect(screen.getByText("Extract span")).toBeTruthy();
+    expect(screen.getByText(/^lines \d+–\d+$/)).toBeTruthy();
   });
 
   it("renders the single-span view when invalid bounds leave one stage", () => {

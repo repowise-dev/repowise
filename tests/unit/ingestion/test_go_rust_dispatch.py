@@ -259,10 +259,9 @@ def test_two_rust_traits_sharing_a_method_name_each_keep_their_own(tmp_path: Pat
             "impl Control for Fan {\n    fn name(&self) -> u8 { 1 }\n}\n"
         ),
     }
-    # Both ``name`` bodies share one id; the node keeps the first, Sensor's,
-    # so Control's ``name`` is left without a target rather than given it.
     assert _dispatch(_build(tmp_path, sources)) == {
-        ("src/lib.rs::Sensor::name", "src/lib.rs::Fan::name"),
+        ("src/lib.rs::Sensor::name", "src/lib.rs::Fan::name#impl(Sensor)"),
+        ("src/lib.rs::Control::name", "src/lib.rs::Fan::name#impl(Control)"),
     }
 
 

@@ -59,6 +59,11 @@ class ObservationFacts:
         return str(self.resolution_basis)
 
     @property
+    def test_code(self) -> bool:
+        """Whether the function is test code inside a production file (Rust ``#[cfg(test)]``)."""
+        return bool(self.details.get("test_code"))
+
+    @property
     def terminal_sink(self) -> str | None:
         """The last resolved node on the path, or nothing if none survived.
 

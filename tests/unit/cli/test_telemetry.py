@@ -825,6 +825,9 @@ class TestSpawnFlusherFlags:
             def __init__(self, args, **kwargs):
                 captured_kwargs.update(kwargs)
 
+            def wait(self) -> int:
+                return 0
+
         monkeypatch.setattr(subprocess, "Popen", FakePopen)
 
         result = emitter._spawn_flusher()

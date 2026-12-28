@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { getTranslations } from "next-intl/server";
 import { OverviewSection } from "@repowise-dev/ui/overview";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { formatDate } from "@repowise-dev/ui/lib/format";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
 import { evidenceValueText, evidenceWord, type ChangesTranslator } from "@/lib/changes";
@@ -27,7 +28,7 @@ function CheckRow({ item, t }: { item: EvidenceItem; t: ChangesTranslator }) {
         </span>
       )}
       <span className="min-w-[10rem] flex-1 break-words text-[var(--color-text-secondary)]">
-        {evidenceValueText(t, item)}
+        {withInlineCode(evidenceValueText(t, item))}
       </span>
       {/* An unresolved basis repeats what the unknown mark already says. */}
       {item.basis !== "unresolved" && (
