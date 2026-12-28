@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from repowise.core.brackets import drop_bracketed
+from repowise.core.ingestion.source_mask import drop_bracketed
 
 from .base import FrameworkFacts, _inside, _js
 

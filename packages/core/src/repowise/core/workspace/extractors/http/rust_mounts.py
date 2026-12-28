@@ -24,7 +24,7 @@ from functools import cached_property, lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, TypeVar
 
-from repowise.core.brackets import drop_bracketed
+from repowise.core.ingestion.source_mask import drop_bracketed
 from repowise.core.rust_test_code import rust_code, rust_item_end, rust_test_line_ranges
 
 from ..base import line_at

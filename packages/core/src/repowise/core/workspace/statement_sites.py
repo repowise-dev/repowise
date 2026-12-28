@@ -65,7 +65,6 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from repowise.core.brackets import drop_bracketed
 from repowise.core.evidence.statement_join import (
     UNREAD_FILTER,
     Clauses,
@@ -75,6 +74,7 @@ from repowise.core.evidence.statement_join import (
     select_list,
     statement_shape,
 )
+from repowise.core.ingestion.source_mask import drop_bracketed
 from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 

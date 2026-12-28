@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from repowise.core.brackets import drop_bracketed
+from repowise.core.ingestion.source_mask import drop_bracketed
 
 from .framework_routes import NEXT_APP_ROUTER_EXTS, match_paren
 

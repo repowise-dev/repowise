@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from repowise.core.brackets import drop_bracketed
+from repowise.core.ingestion.source_mask import drop_bracketed
 
 
 def _level_by_level(text: str, opening: str, closing: str) -> str:

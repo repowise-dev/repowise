@@ -27,10 +27,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
 
-from repowise.core.brackets import drop_bracketed
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
 from repowise.core.fs_walk import PYTHON_ENV_DIRS
+from repowise.core.ingestion.source_mask import drop_bracketed
 from repowise.core.jinja_setup import ALL_LAYOUTS, JinjaSetup, Layout, run_layouts
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
