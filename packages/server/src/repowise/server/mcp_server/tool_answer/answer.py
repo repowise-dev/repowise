@@ -1302,6 +1302,9 @@ async def get_answer(
                 repo_id=ask.repo_id,
                 qhash=qhash,
             )
+        # After the reply is kept: the line depends on the settings of each call.
+        if payload.get("degraded") == "no-llm-provider":
+            _with_unused_key(payload, ctx)
         # An off-topic reply ranks nothing: the pool is where stray words landed.
         return _with_candidates(payload, resolved_pool if candidates else [])
 
@@ -1361,7 +1364,7 @@ async def get_answer(
             "get_answer running WITHOUT synthesis: no LLM provider is set up "
             "(`repowise config set provider <name>`, and its API key)."
         )
-        return _with_unused_key(await _degrade("no-llm-provider", _NO_SYNTHESIS_NOTE), ctx)
+        return await _degrade("no-llm-provider", _NO_SYNTHESIS_NOTE)
 
     prompt = await _user_prompt(
         ask,
