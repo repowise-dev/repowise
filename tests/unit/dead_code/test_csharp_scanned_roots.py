@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.csharp_scans import _is_type_finder, read_scans
@@ -827,3 +828,61 @@ def test_a_view_names_a_component_class_without_the_ending(tmp_path: Path) -> No
         )
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Components/Banner.cs"}
+
+
+_ATTRIBUTE_FILES = {
+    "Route.cs": (
+        "namespace App;\npublic class RouteAttribute : Attribute {}\n"
+        "public class GetRouteAttribute : RouteAttribute {}\n"
+    ),
+    "Marked.cs": '[Route("/a,b")]\npublic class Marked {}\n',
+    "Qualified.cs": "[App.RouteAttribute]\npublic class Qualified {}\n",
+    "Listed.cs": "[Serializable, Route]\npublic class Listed {}\n",
+    "Targeted.cs": "[type: Route]\npublic class Targeted {}\n",
+    "Derived.cs": "[GetRoute]\npublic class Derived {}\n",
+    "Static.cs": "[Route]\npublic static class Static {}\n",
+    "Child.cs": "public class Child : Marked {}\n",
+    "Part.cs": "public partial class Part {}\n",
+    "Part.Routes.cs": "[Route]\npublic partial class Part {}\n",
+    "Other.cs": "[Obsolete, Column]\npublic class Other {}\n",
+    "Plain.cs": "public class Plain {}\n",
+}
+_SCAN = (
+    "public class Host {{\n  public void Run(System.Reflection.Assembly asm) {{\n"
+    "    foreach (Type type in asm.GetTypes()) {{ if ({}) Add(type); }}\n  }}\n}}\n"
+)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "type.GetCustomAttributes(typeof(RouteAttribute), true).Length > 0",
+        "type.GetCustomAttribute<RouteAttribute>() != null",
+        "type.GetCustomAttributes<App.RouteAttribute>().Any()",
+        "type.IsDefined(typeof(RouteAttribute), false)",
+        "Attribute.GetCustomAttribute(type, typeof(RouteAttribute)) != null",
+        "Attribute.IsDefined(type.GetTypeInfo(), typeof(RouteAttribute))",
+        "type.CustomAttributes.Any(a => a.AttributeType == typeof(RouteAttribute))",
+    ],
+)
+def test_types_carrying_an_attribute_a_scan_reads_are_used(tmp_path: Path, read: str) -> None:
+    sources = {rel: text.encode() for rel, text in _ATTRIBUTE_FILES.items()}
+    sources["Host.cs"] = _SCAN.format(read).encode()
+    flagged = _flagged(_report(tmp_path, sources))
+    assert flagged & _ATTRIBUTE_FILES.keys() - {"Route.cs"} == {"Other.cs", "Plain.cs"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # One type in hand is no scan, and a filter on an inert mark looks for the others.
+        "object Of(object o) => o.GetType().GetCustomAttribute<ColumnAttribute>();",
+        "object All(Assembly a) => a.GetTypes().Where(t => !t.IsDefined(typeof(ObsoleteAttribute)));",
+    ],
+)
+def test_reading_an_attribute_that_finds_no_type_keeps_nothing(tmp_path: Path, body: str) -> None:
+    sources = {
+        "Other.cs": _ATTRIBUTE_FILES["Other.cs"].encode(),
+        "Host.cs": f"public class Host {{ public {body} }}\n".encode(),
+    }
+    assert "Other.cs" in _flagged(_report(tmp_path, sources))

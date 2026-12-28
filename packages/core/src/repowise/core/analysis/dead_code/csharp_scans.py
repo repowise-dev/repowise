@@ -70,6 +70,7 @@ _TYPE_ENUMERATION = re.compile(
 #: A variable that runs over a set: ``t => ...`` or ``foreach (var t in ...)``.
 _LOOP_VARIABLE = re.compile(r"\b(\w+)\s*=>|\bforeach\s*\(\s*[\w.]+\s+(\w+)\s+in\b")
 _TEST_HINTS: tuple[bytes, ...] = (b"IsAssignable", b"IsSubclassOf")
+_ATTRIBUTE_HINTS: tuple[bytes, ...] = (b"GetCustomAttribute", b"IsDefined", b"AttributeType")
 #: Two more tests of a reflection loop. A comparison of an implemented
 #: interface or a base with a type it spells out
 #: (``i.GetGenericTypeDefinition() == typeof(IHandler<>)``, ``t.BaseType ==
@@ -89,6 +90,14 @@ _TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?
 #: finder by variable (``foreach (var t in openTypes) ...AsClosedTypesOf(t)``).
 _TYPEOF_ELEMENT = re.compile(
     r"(?<=[\[{,])\s*typeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?\)(?=\s*[,}\]])"
+)
+#: Reading an attribute a type or member carries: ``t.GetCustomAttribute<FooAttribute>()``,
+#: ``t.IsDefined(typeof(FooAttribute), false)``, ``Attribute.GetCustomAttribute(t, typeof(Foo))``
+#: and ``a.AttributeType == typeof(Foo)``.
+_ATTRIBUTE_READ = re.compile(
+    r"\b(?:GetCustomAttributes?|IsDefined)\s*"
+    r"(?:<\s*([A-Za-z_][\w.]*)|\((?:[^();]|\([^();]*\))*?\btypeof\s*\(\s*([A-Za-z_][\w.]*))"
+    r"|\bAttributeType\s*==\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
 )
 _VARIABLE = re.compile(r"\s*[A-Za-z_]\w*\s*")
 #: A ``Name.EndsWith(...)`` call, read in code with strings blanked, so a filter
@@ -231,6 +240,8 @@ class Scans(NamedTuple):
     #: interface it implements, so a class implementing one that code uses is
     #: reachable.
     by_interface: bool = False
+    #: Simple names of attributes read off the types of an assembly.
+    attributes: frozenset[str] = frozenset()
 
 
 def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
@@ -245,7 +256,10 @@ def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
     by_interface = any(
         _registers_by_interface(source) for source in sources if _INTERFACE_HINT.search(source.blob)
     )
-    return Scans(frozenset(types), tuple(sorted(suffixes)), by_interface)
+    attributes = {name for source in sources for name in _read_attributes(source)}
+    return Scans(
+        frozenset(types), tuple(sorted(suffixes)), by_interface, frozenset(attributes)
+    )
 
 
 def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:
@@ -255,6 +269,20 @@ def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:
         name = bare_type_name(raw)
         if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
             yield name
+
+
+def _read_attributes(source: _Source) -> Iterator[str]:
+    """The attributes a member enumerating types reads.
+
+    Which of the types, or of their members, it reads them off is not tracked:
+    a wider match only widens a rescue.
+    """
+    if not any(hint in source.blob for hint in _ATTRIBUTE_HINTS):
+        return
+    for code, _text in source.regions():
+        reads = _ATTRIBUTE_READ.finditer(code) if _TYPE_ENUMERATION.search(code) else ()
+        names = {bare_type_name(match[match.lastindex or 0]) for match in reads}
+        yield from names - _UNSCANNED_TYPES
 
 
 def _is_run(graph: Any, path: str) -> bool:

@@ -9,9 +9,11 @@ C# and C++ attributes arrive with their brackets already stripped by the parser.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 
 from ...ingestion.decorator_names import decorator_base as _decorator_base
+from ...ingestion.source_mask import mask_source
+from ..security.masking import mask_comments_and_strings, mask_dialect
 from .constants import (
     _DELIBERATELY_UNUSED_ANNOTATIONS,
     _FRAMEWORK_DECORATOR_SUFFIXES,
@@ -46,14 +48,128 @@ _QUOTED_STR_RE: re.Pattern[str] = re.compile(r'"[^"]*"')
 _ARGUMENTS_RE: re.Pattern[str] = re.compile(r"\([^()]*\)|<[^<>]*>")
 
 
-#: C# attributes that say something about a method and make nobody call it. Any other
-#: one may: a route, a test, a command, a serializer hook.
-_CSHARP_INERT_ATTRIBUTES: frozenset[str] = frozenset({
+_DOTNET_INERT: frozenset[str] = frozenset({
     "AggressiveInlining", "CanBeNull", "CanIgnoreReturnValue", "Conditional", "DebuggerHidden",
     "DebuggerNonUserCode", "DebuggerStepThrough", "DoesNotReturn", "ExcludeFromCodeCoverage",
-    "MemberNotNull", "MemberNotNullWhen", "MethodImpl", "MustUseReturnValue", "NotNull", "Obsolete",
-    "Pure", "SuppressMessage", "SupportedOSPlatform", "UnsupportedOSPlatform",
+    "Flags", "MemberNotNull", "MemberNotNullWhen", "MethodImpl", "MustUseReturnValue", "NotNull",
+    "Obsolete", "Pure", "Serializable", "SuppressMessage", "SupportedOSPlatform",
+    "UnsupportedOSPlatform",
 })  # fmt: skip
+_JAVA_INERT: frozenset[str] = frozenset({
+    "Deprecated", "FunctionalInterface", "NonNull", "Nonnull", "Nullable", "Override", "SafeVarargs",
+    "SuppressWarnings",
+})  # fmt: skip
+_C_INERT: frozenset[str] = frozenset({
+    "always_inline", "deprecated", "fallthrough", "format", "likely", "maybe_unused", "nodiscard",
+    "noinline", "noreturn", "packed", "unlikely", "unused",
+})  # fmt: skip
+#: Marks (attributes, annotations, decorators) that make nobody look for what they sit on, by
+#: language. Any other one may: a route, a test, a command, a serializer hook. A missing entry
+#: withholds a right finding; a wrong one makes "safe to delete" wrong, so leave the unsure out.
+_INERT_MARKS: Mapping[str, frozenset[str]] = {
+    "c": _C_INERT,
+    "cpp": _C_INERT,
+    "csharp": _DOTNET_INERT,
+    "dart": frozenset({"Deprecated", "deprecated", "immutable", "mustCallSuper", "override", "protected"}),
+    "java": _JAVA_INERT,
+    "kotlin": _JAVA_INERT | {
+        "Composable", "Immutable", "JvmField", "JvmOverloads", "JvmStatic", "OptIn",
+        "ReadOnlyComposable", "Stable", "Suppress", "Throws",
+    },
+    "python": _PURE_WRAPPER_DECORATOR_ATTRS | {
+        "abstractmethod", "contextmanager", "dataclass", "final", "lru_cache", "overload",
+        "runtime_checkable", "total_ordering", "wraps",
+    },
+    # A derive counts as the traits it names.
+    "rust": frozenset({
+        "Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd",
+        "allow", "cfg", "cold", "deny", "deprecated", "doc", "expect", "inline", "must_use",
+        "repr", "track_caller", "warn",
+    }),
+    "vbnet": _DOTNET_INERT,
+}  # fmt: skip
+
+_AT_MARK = re.compile(r"(?<![\w$.])(@(?:\w+:)?(?:[\[(]|(?!interface\b)[A-Za-z_$][\w$.]*))")
+
+
+def _js_code(path: str, text: str) -> str:
+    # ArkTS is TypeScript under its own suffix.
+    suffix = path[path.rfind(".") :]
+    return mask_source(text, ".ts" if suffix == ".ets" else suffix, strings=True)
+
+
+def _c_like_code(path: str, text: str) -> str:
+    return mask_comments_and_strings(text, hash_comments=False, **mask_dialect(path))
+
+
+def _as_written(_path: str, text: str) -> str:
+    return text
+
+
+#: How a mark is written, and what blanks a file's comments and strings first, for the languages
+#: whose symbol nodes do not carry every mark: the parser keeps none of a TypeScript class, and a
+#: Java field is no symbol. Python and C# nodes carry them all. Text no masker reads for certain
+#: stays as written, which only finds more.
+_WRITTEN_MARKS: Mapping[str, tuple[re.Pattern[str], Callable[[str, str], str]]] = {
+    **dict.fromkeys(("arkts", "javascript", "typescript"), (_AT_MARK, _js_code)),
+    **dict.fromkeys(("dart", "java", "kotlin"), (_AT_MARK, _c_like_code)),
+    **dict.fromkeys(("astro", "gdscript", "svelte", "vue"), (_AT_MARK, _as_written)),
+    **dict.fromkeys(
+        ("c", "cpp"),
+        (
+            re.compile(
+                r"\[\[([^\[\]]*)"
+                r"|\b(?:__attribute__\s*\(|__declspec\s*)\(((?:[^()]|\([^()]*\))*)"
+            ),
+            _as_written,
+        ),
+    ),
+    "pascal": (re.compile(r"^[ \t]*\[([A-Za-z_][^\]]{0,500})\]", re.MULTILINE), _as_written),
+    "rust": (re.compile(r"#!?\[([^\]]*)"), _c_like_code),
+    "vbnet": (re.compile(r"^[ \t]*<([A-Za-z_][^>]{0,500})>", re.MULTILINE), _as_written),
+}
+#: Languages whose marks are ``@name``. In any other one a list in brackets may hold several.
+_AT_LANGUAGES: frozenset[str] = frozenset(
+    {"python", *(tag for tag, (mark, _) in _WRITTEN_MARKS.items() if mark is _AT_MARK)}
+)
+
+
+def written_marks(path: str, language: str, read: Callable[[], str]) -> list[tuple[int, str]]:
+    """``(line, mark)`` of what the source at *path* carries beyond its symbol nodes'
+    ``decorators``, spelled as those are. *read* is called only where nodes miss some."""
+    if language not in _WRITTEN_MARKS:
+        return []
+    mark, code_of = _WRITTEN_MARKS[language]
+    code = code_of(path, read())
+    marks: list[tuple[int, str]] = []
+    line, read_to = 1, 0
+    for match in mark.finditer(code):
+        start = match.start(match.lastindex or 0)
+        line += code.count("\n", read_to, start)
+        read_to = start
+        marks.append((line, match[match.lastindex or 0]))
+    return marks
+
+
+def unknown_mark(language: str, marks: Iterable[str]) -> str | None:
+    """The first of *marks* not known to be inert, as its language writes it.
+
+    Something may look for what carries it: a reflection scan, a container, a build step.
+    """
+    inert = _INERT_MARKS.get(language, frozenset())
+    if language in _AT_LANGUAGES:
+        names = {base.rpartition(":")[2] for base in _decorator_bases(marks)}
+        if language == "python":
+            names = {n for n in names if n.partition(".")[0] not in _PURE_WRAPPER_DECORATOR_MODULES}
+        shown = "@{}"
+    else:
+        names, shown = attribute_names(marks, on_return=True), "[{}]"
+    if inert is _C_INERT:
+        names = {re.sub(r"^__(\w+)__$", r"\1", n) for n in names}
+    first = min((n for n in names if n.rpartition(".")[2] not in inert), default=None)
+    return None if first is None else shown.format(first)
+
+
 #: C# attributes on a type whose reader reaches members that carry no mark of their own.
 _CSHARP_MEMBER_READERS: frozenset[str] = frozenset({
     "ApiController", "ComImport", "ComVisible", "Guid", "HubName", "InterfaceType",
@@ -61,15 +177,20 @@ _CSHARP_MEMBER_READERS: frozenset[str] = frozenset({
 })  # fmt: skip
 
 
-def _csharp_attributes(decorators: Iterable[str]) -> set[str]:
-    """Each attribute's own name, ``Route`` for ``[Microsoft.AspNetCore.Mvc.RouteAttribute("x")]``
-    and two for ``[ComImport, Guid("x")]``. One on the return value is left out."""
+#: ``derive(Debug, Clone)``: the names inside are the marks.
+_DERIVE_RE: re.Pattern[str] = re.compile(r"\s*derive\s*\((.*)\)\s*", re.DOTALL)
+
+
+def attribute_names(decorators: Iterable[str], *, on_return: bool = False) -> set[str]:
+    """Each bracketed attribute's own name, ``Route`` for
+    ``[Microsoft.AspNetCore.Mvc.RouteAttribute("x")]`` and two for ``[ComImport, Guid("x")]``.
+    One on the return value is left out unless *on_return*."""
     out: set[str] = set()
     for raw in decorators:
-        text = _QUOTED_STR_RE.sub("", str(raw))
+        text = _DERIVE_RE.sub(r"\1", _QUOTED_STR_RE.sub("", str(raw)))
         while (bare := _ARGUMENTS_RE.sub("", text)) != text:
             text = bare
-        if not text.lstrip().startswith("return:"):
+        if on_return or not text.lstrip().startswith("return:"):
             for one in text.split(","):
                 name = one.rpartition(":")[2].strip()
                 out.add(name.rpartition(".")[2].removesuffix("Attribute"))
@@ -78,8 +199,8 @@ def _csharp_attributes(decorators: Iterable[str]) -> set[str]:
 
 def csharp_attribute_caller(method: Iterable[str], owner: Iterable[str]) -> str | None:
     """The attribute of a C# *method*, or of the type around it, whose reader may call it."""
-    calling = _csharp_attributes(method) - _CSHARP_INERT_ATTRIBUTES
-    calling |= _csharp_attributes(owner) & _CSHARP_MEMBER_READERS
+    calling = attribute_names(method) - _DOTNET_INERT
+    calling |= attribute_names(owner) & _CSHARP_MEMBER_READERS
     return min(calling, default=None)
 
 
