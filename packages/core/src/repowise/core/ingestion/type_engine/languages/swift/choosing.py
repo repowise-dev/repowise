@@ -473,7 +473,7 @@ class Chooser:
         return self._index.answer_in(
             path,
             ("sw extends", key, tuple(fixed.values()), self._relate.rigid, path),
-            lambda: self._program.satisfied(key, asks, fixed, self._relate),
+            lambda: self._program.satisfied(key, asks, fixed, self._relate, extension=True),
             True,
         )
 

@@ -213,7 +213,7 @@ def _same(x: Type, y: Type, relations: Relations, program: Program) -> int | Non
     return None if there is None or back is None else SAME if x == y else FREE
 
 
-def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
+def _parameter(a: Any, p: Any, relations: Relations, *, extension: bool = False) -> int | None:
     held = relations.index.ancestors(a)
     for found, _, depth in held.chain:
         if found is not None and found[0] == p[0] and found[1] == p[1]:
@@ -222,9 +222,15 @@ def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
         return FREE
     if a[1] not in relations.rigid:
         return FREE
-    # A generic body can rely only on declared bounds of its type parameters.
-    # An unwritten conformance of a concrete library type says nothing about T.
-    return None
+    # An unwritten library conformance can keep a call viable, but cannot
+    # establish that a constrained extension is available on an abstract T.
+    return None if extension else _unwritten(relations.index.info(p), False)
+
+
+def meets_extension_bound(a: Any, p: Any, relations: Relations) -> bool:
+    if a[0] == "v" and p[0] == "c":
+        return _parameter(a, p, relations, extension=True) is not None
+    return relations.converts(a, p) is not None
 
 
 class SwiftRelations(Relations):
