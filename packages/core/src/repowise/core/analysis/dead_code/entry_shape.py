@@ -15,8 +15,7 @@ never imported in the first place:
 
 Each caps the finding to the review tier, except a program: a file whose
 first line is a shebang, that runs under a ``__main__`` guard, that declares a
-C# ``Main`` or that writes
-the ``python <its path>`` command running it is an entry point, so
+C# ``Main`` or that writes the ``python <its path>`` command running it is an entry point, so
 :func:`drop_program_entries` removes it, as it does a developer-tooling file
 that runs statements or exports nothing. Shape is not proof of use, so the
 file stays listed as a candidate for a person to check.

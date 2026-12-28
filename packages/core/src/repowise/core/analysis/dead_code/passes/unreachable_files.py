@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....ingestion.languages.registry import REGISTRY
+from ....support_paths import DOC_EXTENSIONS
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
@@ -40,12 +41,7 @@ _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
 #: Languages where the folder is the unit of use, so an unreached one is one unused package.
 _FOLDER_IS_UNIT: frozenset[str] = frozenset({"go"})
 
-
-_PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".adoc", ".asciidoc", ".txt")
-
-
-def _is_prose(path: str) -> bool:
-    return path.lower().endswith(_PROSE_SUFFIXES)
+_PROSE_SUFFIXES = tuple(DOC_EXTENSIONS | {".markdown", ".asciidoc"})
 
 
 class UnreachableFilePass:
@@ -134,7 +130,9 @@ class UnreachableFilePass:
         # Two are enough: one of them is not the file itself. A common stem has
         # thousands of files and as many writers.
         first = {
-            spelling: list(islice((w for w in writers if not _is_prose(w)), 2))
+            spelling: list(
+                islice((w for w in writers if not w.lower().endswith(_PROSE_SUFFIXES)), 2)
+            )
             for spelling, writers in spellers.items()
         }
         found = {

@@ -2384,7 +2384,8 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
 
     True only when every changed file is prose that names the same files by path
     as before, no analyzer, parser, renderer, history or config change forces a
-    re-score, and no page render in this run consumes the report. (The knowledge graph takes the report but does not read it.)
+    re-score, and no page render in this run consumes the report. (The knowledge
+    graph takes the report but does not read it.)
     """
     config = run.config
     if rework_pending(run) or config.changed:
