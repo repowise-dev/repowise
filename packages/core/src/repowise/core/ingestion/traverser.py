@@ -237,6 +237,9 @@ class TraversalStats:
     list above, which a repo full of ``.xml`` or ``.properties`` fills.
     """
 
+    cython_files: list[str] = field(default_factory=list)
+    """Cython sources (``CYTHON_EXTENSIONS``), uncapped and kept apart as ``template_files`` is."""
+
     repo_read_files: list[str] = field(default_factory=list)
     """Files no grammar reads that a later read of the repository takes
     (``REPO_READ_EXTENSIONS``), so it need not walk the tree again for them.
@@ -252,7 +255,8 @@ class TraversalStats:
         being generated, not for naming nothing, so a header function called
         only from a jnigen ``.c`` is used. Sorted, so a read budget that runs
         out skips the same files every run. Templates come first, so that
-        budget never runs out before them.
+        budget never runs out before them, and Cython last, so that it takes
+        none from the others.
         """
         return [
             *((path, TEMPLATE_REASON) for path in sorted(self.template_files)),
@@ -264,6 +268,7 @@ class TraversalStats:
                 )
             ),
             *((path, "generated") for path in sorted(self.generated_files)),
+            *((path, "unknown_language") for path in sorted(self.cython_files)),
         ]
 
 
@@ -284,6 +289,9 @@ _MAX_NESTED_REPO_PATHS = 50
 #: Cap on the unknown-language records retained in :class:`TraversalStats`.
 #: Larger than the one above because this list is machine-read, not printed.
 _MAX_UNKNOWN_LANGUAGE_PATHS = 500
+
+#: Cython sources: Python code and C headers used from them have no other user in sight.
+CYTHON_EXTENSIONS: frozenset[str] = frozenset({".pxd", ".pxi", ".pyx"})
 
 #: Unparsed formats whose job is to name code (doc includes, API dumps,
 #: markup that binds handlers), so a symbol named in one is reached from
@@ -1249,6 +1257,8 @@ class FileTraverser:
             suffix = abs_path.suffix.lower()
             if suffix in _TEMPLATE_EXTENSIONS:
                 self.stats.template_files.append(rel_str)
+            elif suffix in CYTHON_EXTENSIONS:
+                self.stats.cython_files.append(rel_str)
             elif suffix in _REFERENCE_BEARING_EXTENSIONS and (
                 not self._record_skipped_source(
                     self.stats.unknown_language_files,

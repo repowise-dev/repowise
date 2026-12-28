@@ -90,6 +90,10 @@ Weak doubts, which leave it at `0.60` with a line that says so: a
 dynamic-import marker in the same directory, a path risk factor, a
 namespace-import language (C#).
 
+Cython files (`.pyx`, `.pxd`, `.pxi`) are not indexed, but every search for a
+name or a path reads them like indexed code. A Python file they import or a header
+they declare from is in doubt, and a C name they write outside its header is used.
+
 A C/C++ source no build file lists has `0.30`. `unreachable_file` is in
 `REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.

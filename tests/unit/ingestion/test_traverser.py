@@ -2084,6 +2084,26 @@ class TestUnknownLanguageFileRecording:
         ]
         assert len(unread) == 4
 
+    def test_cython_has_its_own_list_and_is_read_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A full capped list, and a reader that stops early, lose nothing to it.
+        monkeypatch.setattr(traverser_mod, "_MAX_UNKNOWN_LANGUAGE_PATHS", 2)
+        for name in ("a.pyx", "b.xml", "c.PXD", "d.xml", "e.pxi", "f.ftl"):
+            (tmp_path / name).write_text("text\n")
+        traverser = FileTraverser(tmp_path)
+        assert list(traverser.traverse()) == []
+
+        assert traverser.stats.unknown_language_files_truncated is False
+        assert traverser.stats.unindexed_source_files() == [
+            ("f.ftl", "template"),
+            ("b.xml", "unknown_language"),
+            ("d.xml", "unknown_language"),
+            ("a.pyx", "unknown_language"),
+            ("c.PXD", "unknown_language"),
+            ("e.pxi", "unknown_language"),
+        ]
+
     def test_stays_off_the_size_skip_list(self, tmp_path: Path) -> None:
         # The two lists are separate so unparsed docs never crowd the
         # oversized-source records, which are shown to the user.
