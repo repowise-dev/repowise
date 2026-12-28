@@ -297,6 +297,10 @@ def _rows(node: Node) -> range:
     return range(node.start_point[0], node.end_point[0] + 1)
 
 
+def _is_code_kind(kind: str) -> bool:
+    return any(part in kind for part in _CODE_PARTS)
+
+
 def _is_data_node(node: Node) -> bool:
     """A literal's text, a name, a number, a table or member access: no call, operator or function."""
     kind = node.type
@@ -304,7 +308,7 @@ def _is_data_node(node: Node) -> bool:
         return True
     if "unary" in kind or "prefix" in kind:
         return node.children[0].text in _SIGNS
-    if any(part in kind for part in _CODE_PARTS):
+    if _is_code_kind(kind):
         return False
     return any(part in kind for part in _DATA_PARTS)
 
@@ -552,10 +556,6 @@ _CALLBACK_KINDS = frozenset({"block", "do_block", "block_argument"})
 #: chain is far more often the latter, so only a big chain counts. Naming the
 #: builder roots per framework would be the upgrade.
 _MIN_CHAIN_CALLS = 8
-
-
-def _is_code_kind(kind: str) -> bool:
-    return any(part in kind for part in _CODE_PARTS)
 
 
 def _call_arguments(call: Node) -> Node | None:
