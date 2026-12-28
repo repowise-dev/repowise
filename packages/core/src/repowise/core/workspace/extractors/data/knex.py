@@ -128,14 +128,19 @@ class KnexDialect:
     def _migrations(self, ctx: ScanContext) -> list[Contract]:
         found: dict[str, list[tuple[str, float, int]]] = {"create": [], "alter": []}
         for _call, args, m, strings in call_sites(ctx, (_SCHEMA_CALL,)):
+            close = match_paren(ctx.content, m.end() - 1)
+            links = list(call_chain(ctx.content, close)) if close >= 0 else []
+            schema = [m.group("schema")] if m.group("schema") is not None else []
+            # The builder holds one schema: the last `withSchema` is every table's.
+            for link in links:
+                if link.name == "withSchema":
+                    schema = link.args[:1]
             prefix = ""
-            if m.group("schema") is not None:
-                schemas, refused = strings.resolve([m.group("schema")], _FIRST)
+            if schema:
+                schemas, refused = strings.resolve(schema, _FIRST)
                 if refused or not schemas:
                     continue
                 prefix = f"{schemas[0]}."
-            close = match_paren(ctx.content, m.end() - 1)
-            links = call_chain(ctx.content, close) if close >= 0 else ()
             for link in (ChainLink(m.group("op"), args, m.start()), *links):
                 names, refused = strings.resolve(link.args[:1], _FIRST)
                 if link.name not in _SCHEMA_OPS or refused or not names:

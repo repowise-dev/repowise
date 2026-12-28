@@ -239,6 +239,16 @@ class TestKnex:
             ("provider", "users", "alter"),
         ]
 
+    def test_a_later_with_schema_qualifies_the_whole_chain(self, tmp_path: Path) -> None:
+        text = (
+            "exports.up = (knex) =>\n"
+            "  knex.schema.createTable('a', (t) => {}).withSchema('audit').createTable('b', (t) => {});\n"
+        )
+        assert _rows(_write(tmp_path, {"migrations/1.js": text}), "knex") == [
+            ("provider", "audit.a", "create"),
+            ("provider", "audit.b", "create"),
+        ]
+
     def test_migrations_create_and_alter(self, tmp_path: Path) -> None:
         text = (
             "exports.up = async function (knex) {\n"
