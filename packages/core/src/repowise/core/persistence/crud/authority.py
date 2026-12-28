@@ -211,6 +211,25 @@ async def accepted_evidence(session: AsyncSession, decision_id: str) -> list[str
     return []
 
 
+async def accepted_scope(session: AsyncSession, decision_id: str) -> list[str]:
+    """The scope the latest acceptance that named any rests on, or ``[]``.
+
+    A record's own file list is pruned when those files stop being indexed, so
+    an accepted decision can end up naming nothing. What it was accepted over
+    is still on its acceptance rows, which is where a later action has to look
+    before it decides the decision can no longer be retired.
+    """
+    a = acceptances()
+    rows = await session.scalars(
+        select(a.scope_json).where(a.decision_id == decision_id).order_by(a.seq.desc())
+    )
+    for raw in rows:
+        scope = [item for item in json.loads(raw or "[]") if isinstance(item, str) and item]
+        if scope:
+            return scope
+    return []
+
+
 async def is_accepted(session: AsyncSession, decision_id: str) -> bool:
     """Whether *decision_id* has ever been accepted."""
     return await latest_acceptance(session, decision_id) is not None
@@ -679,6 +698,10 @@ async def record_acceptance(
         # What an earlier acceptance was given still stands behind the record.
         evidence = await accepted_evidence(session, record.id) or None
 
+    if scope is None and not _record_scope(record):
+        # A scope whose files are no longer indexed is pruned to [], and a
+        # decision naming nothing could never be reaffirmed or retired again.
+        scope = await accepted_scope(session, record.id) or None
     req = requirement(
         decision_fields(record),
         reason=reason,
