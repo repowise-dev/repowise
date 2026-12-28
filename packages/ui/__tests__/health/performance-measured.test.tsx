@@ -77,7 +77,11 @@ describe("PerformanceView runtime evidence", () => {
 
     const header = document.querySelector("[data-run-overview]") as HTMLElement;
     expect(within(header).getByText("cli build")).toBeTruthy();
-    expect(within(header).getByText(/^measured /).title).toContain("at 4f9c2a1, the indexed commit");
+    expect(within(header).getByText(/^measured /)).toBeTruthy();
+    fireEvent.focus(within(header).getByRole("button", { name: "About this run" }));
+    expect(
+      (await screen.findAllByText("entry point · pyinstrument · 5,312 samples · at 4f9c2a1, the indexed commit")).length,
+    ).toBeGreaterThan(0);
     // The split says how much is repo code, and nothing repeats it.
     expect(document.body.textContent).not.toContain("Repo code explains");
     expect(screen.queryByRole("list", { name: /spent its time/ })).toBeNull();

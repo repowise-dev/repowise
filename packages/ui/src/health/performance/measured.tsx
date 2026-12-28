@@ -1013,7 +1013,14 @@ function LeadRun({
           // The run's header is not read yet, or the host cannot list runs.
           <p className="text-sm text-[var(--color-text-secondary)]">
             <code className="font-mono text-[13px] text-[var(--color-text-primary)]">{run.workload_name}</code>
-            {run.repo_self_share != null ? `, ${shareText(run.repo_self_share)} in your code` : null}
+            {[
+              run.repo_self_share != null ? `${shareText(run.repo_self_share)} in your code` : null,
+              run.samples != null ? plural(run.samples, "sample") : null,
+              run.measured_at ? `measured ${formatRelativeTimeOrNull(run.measured_at)}` : null,
+              run.commit ? `at ${sha7(run.commit)}` : null,
+            ]
+              .filter(Boolean)
+              .map((part) => ` · ${part}`)}
           </p>
         )}
         <WindowClaim claim={run.window?.claim} className="mt-2" />

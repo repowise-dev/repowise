@@ -6,10 +6,12 @@ import type {
 } from "@repowise-dev/types/runtime-evidence";
 
 import { formatPercent, formatRelativeTimeOrNull } from "../../lib/format";
+import { InfoTip } from "../../shared/info-tip";
 import { ProportionBar } from "../../shared/proportion-bar";
 import { AiPromptButton } from "../ai-prompt-button";
 import { buildRichProfilePrompt } from "../ai-prompts/runtime-evidence-prompts";
 import { MICRO } from "../tokens";
+import { plural, workloadClassLabel } from "./measured-format";
 import {
   changeMark,
   changeText,
@@ -187,6 +189,14 @@ export function RunOverview({
   const causes = lowSignalCauses(summary, measured);
   const total = seconds != null ? secondsText(seconds) : null;
   const where = positionText(summary, runs, reference);
+  const about = [
+    workloadClassLabel(summary.class),
+    summary.tool,
+    measured?.samples != null ? plural(measured.samples, "sample") : null,
+    where,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const measuredAt = formatRelativeTimeOrNull(measured?.measured_at ?? null, "");
   return (
     <div className="space-y-3" data-run-overview={summary.run_id}>
@@ -199,7 +209,8 @@ export function RunOverview({
           </span>
         ) : null}
         <code className="font-mono text-[13px] text-[var(--color-text-primary)]">{summary.workload}</code>
-        {measuredAt ? <span title={where ?? undefined}>measured {measuredAt}</span> : null}
+        {measuredAt ? <span>measured {measuredAt}</span> : null}
+        {!heading && about ? <InfoTip content={about} label="About this run" /> : null}
         {change ? (
           <span className="font-mono text-xs tabular-nums">
             {changeText(change, summary.unit)} vs the previous run

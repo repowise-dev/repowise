@@ -11,7 +11,7 @@
  *   request (with the step's full account). The page never repeats it.
  *   Dismissed, it folds to a small chip that brings it back.
  * - Stale: the step's own `_stale` rule is open (data measured at another
- *   commit). Same band, warning tone, and the action is the refresh.
+ *   commit). Same band with a warning dot, no hosted link.
  * - Empty: the page has nothing without the step. `StepEmpty` makes the step
  *   the body, beside what the page shows once it is done.
  *

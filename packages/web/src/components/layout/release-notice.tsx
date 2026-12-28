@@ -43,8 +43,8 @@ export function PageReleaseNotice({ page, className }: { page: NoticePage; class
   );
 }
 
-/** Whether the page opened with its notice up, so another tip can wait for the
- *  next visit. True until read, and it stays as read when the notice closes. */
+/** Whether the page opened with its notice up, so another tip can wait until
+ *  the visit after it is closed. True until read, and it stays as read when the notice closes. */
 export function usePageNoticeUp(page: NoticePage): boolean {
   const [up, setUp] = useState(true);
   useEffect(
