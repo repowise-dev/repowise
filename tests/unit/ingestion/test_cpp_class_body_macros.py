@@ -158,3 +158,16 @@ def test_macro_used_in_a_class_body_counts_as_a_use_of_its_define() -> None:
     )
 
     assert drop_preprocessed_named_elsewhere([define], files, declarations) == []
+
+
+@pytest.mark.parametrize("behind", ["", "  // no copies", "\n    /* none */"])
+def test_a_last_macro_without_a_semicolon_keeps_the_class(behind: str) -> None:
+    source = (
+        "class Player {\npublic:\n    void play();\n    static Player* make();\n"
+        "    struct Job {\n        void stop();\n     private:\n        Q_DISABLE_COPY(Job)\n    };\n"
+        f"    QMap<short, QColor> colors_;\n    Q_DISABLE_COPY(Player){behind}\n}};\n"
+        "Q_DECLARE_METATYPE(PlayerList)\n"
+    )
+    members = _members(source)
+
+    assert members == {"Player": {"play", "make", "Job"}, "Job": {"stop"}}

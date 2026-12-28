@@ -380,7 +380,8 @@ _CPP_PREFIX_MACRO_RE = re.compile(
 # or a parenthesized group (``RTTI(Widget, "{guid}", Base);``,
 # ``RTTI((Box, "{guid}", T), Base)``): the grammar reads it as a member
 # declaration whose parameters cannot parse and loses the whole class. The
-# arguments may span lines. Group 2 is the name.
+# arguments may span lines. So does one without a ``;`` ahead of the ``}`` that
+# ends the class (``Q_DISABLE_COPY(Widget)``), in some headers. Group 2 is the name.
 _CPP_ARG_STRING = rb'"(?:[^"\\\r\n]|\\.)*"'
 _CPP_MEMBER_MACRO_RE = re.compile(
     rb"^[ \t]*(([A-Z][A-Z0-9_]+)\((?:"
@@ -390,6 +391,7 @@ _CPP_MEMBER_MACRO_RE = re.compile(
     + rb"|[^()\";{}])*\))*\)[ \t]*;?)[ \t]*(?=//|\r?$)",
     re.MULTILINE,
 )
+_CPP_BODY_END_RE = re.compile(rb"(?:\s|//[^\r\n]*+|/\*.*?\*/)*+\}", re.DOTALL)
 # What precedes a class body's ``{``: no parens or ``=`` once head runs are gone.
 _CPP_CLASS_OPENER_RE = re.compile(rb"(?<!enum )\b(?:class|struct|union)\b[^()=;{}]*\Z")
 # Every name a ``class``/``struct``/``union`` keyword introduces: an all-caps
@@ -713,7 +715,7 @@ def _member_macro_spans(source: bytes) -> list[tuple[int, int]]:
     candidates = [
         m
         for m in _CPP_MEMBER_MACRO_RE.finditer(source)
-        if any(c in m.group(1)[len(m.group(2)) + 1 :] for c in b'"(')
+        if any(c in m.group(1)[len(m.group(2)) + 1 :] for c in b'"(') or _is_last_of_body(source, m)
     ]
     if not candidates:
         return []
@@ -724,6 +726,11 @@ def _member_macro_spans(source: bytes) -> list[tuple[int, int]]:
         for m, inside in zip(candidates, in_class, strict=True)
         if inside and m.group(2) not in types
     ]
+
+
+def _is_last_of_body(source: bytes, macro: re.Match[bytes]) -> bool:
+    """Whether nothing but the ``}`` of its scope follows *macro*, which has no ``;``."""
+    return not macro.group(1).endswith(b";") and _CPP_BODY_END_RE.match(source, macro.end()) is not None
 
 
 def _in_class_body(source: bytes, positions: list[int]) -> list[bool]:
