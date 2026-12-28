@@ -31,7 +31,7 @@ _ENV_ASSIGN_RE = re.compile(r"^\w+=\S+\s+")
 _WHOLE_QUOTED_RE = re.compile(r'^"([^"]*)"$')
 
 # A unified diff's file header and a hunk header, anywhere in an output.
-_DIFF_HEADER_RE = re.compile(r"^diff --git a/", re.MULTILINE)
+_DIFF_HEADER_RE = re.compile(r'^diff --git "?a/', re.MULTILINE)
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d", re.MULTILINE)
 #: Filters whose rendering would drop a diff printed by a later command in a
 #: chain. Others (a file read, test or search output) keep their own filter
