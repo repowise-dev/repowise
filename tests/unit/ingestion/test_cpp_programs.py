@@ -93,6 +93,17 @@ def test_the_shipped_body_is_taken_beside_a_mock(tmp_path: Path) -> None:
     assert _links(tmp_path, files) == {"main.cpp::main -> api.cpp::start"}
 
 
+@pytest.mark.parametrize("path", ["examples/one.cpp", "tools/one.c", "benchmarks/one.cpp"])
+def test_a_mock_is_no_body_for_an_example_or_a_tool(tmp_path: Path, path: str) -> None:
+    links = _links(tmp_path, {
+        "include/api.h": API,
+        "lib/api.cpp": BODY,
+        "tests/mock.cpp": BODY,
+        path: "#include <api.h>\nvoid one() { start(); }\n",
+    })  # fmt: skip
+    assert links == {f"{path}::one -> lib/api.cpp::start"}
+
+
 def test_a_test_runs_its_own_mock(tmp_path: Path) -> None:
     links = _links(tmp_path, {
         "api.h": API, "api.cpp": BODY,

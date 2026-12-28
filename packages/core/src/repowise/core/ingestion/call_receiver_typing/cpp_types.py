@@ -13,7 +13,10 @@ from ..parser.flow import library_header
 from ..type_engine.engine import TypeEngine
 from ..type_engine.languages.cpp.frontend import cpp_engine
 
-_UNSHIPPED_ORIGINS = frozenset({"test", "tooling", "docs_example"})
+#: How far from shipped code a file is: a tool or an example is built with what ships, a test
+#: with its mocks too.
+_SHIPPED, _BESIDE, _TESTED = range(3)
+_ORIGINS = {"test": _TESTED, "tooling": _BESIDE, "docs_example": _BESIDE}
 #: A folder of code that stands in for other code, and the word of a file name that may say so.
 _STAND_INS = re.compile(r"(?:^|/)(?:[Mm]ock|[Ff]ake|[Ss]tub)s?/")
 _STAND_IN = re.compile(r"(?:(?<![A-Za-z])(?:mock|fake|stub)|Mock|Fake|Stub)s?(?![a-z])")
@@ -61,20 +64,22 @@ class CppTypes:
         )
 
     @cached_property
-    def _shipped_cpp(self) -> dict[str, bool]:
+    def _cpp_builds(self) -> dict[str, int]:
         return {}
 
-    def _is_shipped_cpp(self, path: str) -> bool:
-        """Is the C or C++ file *path* no test, tool, example or mock?"""
-        shipped = self._shipped_cpp.get(path)
-        if shipped is None:
-            shipped = self._shipped_cpp[path] = not (
+    def _cpp_build(self, path: str) -> int:
+        """Whether the C or C++ file *path* ships, is a tool or an example, or a test or a mock."""
+        build = self._cpp_builds.get(path)
+        if build is None:
+            is_tested = (
                 self._is_test_code(path)  # type: ignore[attr-defined]
-                or path_origin(path) in _UNSHIPPED_ORIGINS
                 or _STAND_INS.search(path)
                 or path in self._cpp_stand_ins
             )
-        return shipped
+            build = self._cpp_builds[path] = (
+                _TESTED if is_tested else _ORIGINS.get(path_origin(path), _SHIPPED)
+            )
+        return build
 
     @cached_property
     def _cpp_stand_ins(self) -> frozenset[str]:
@@ -82,8 +87,9 @@ class CppTypes:
         return stand_ins([path for path, parsed in files if parsed.file_info.language in C_FAMILY])
 
     def _built_apart(self, path: str, other: str) -> bool:
-        """Is *path* shipped, and *other* what shipped code is not built with?"""
-        return not self._is_shipped_cpp(other) and self._is_shipped_cpp(path)
+        """Is *other* what *path* is not built with: a mock for all but tests, and a tool or an
+        example for shipped code?"""
+        return self._cpp_build(other) > self._cpp_build(path)
 
     def _included_together(self, path: str, other: str) -> bool:
         """Does a written include lead *path* to *other*, or one file that *path* is built

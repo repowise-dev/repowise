@@ -1082,17 +1082,17 @@ class LanguageStrategiesMixin:
         A test's stand-in is linked with that test alone, so other code never
         means it, which may leave one body.
         """
-        tested = not self._is_shipped_cpp(file_path)
-        known = self._c_prototype_bodies.get((callee_id, tested))
+        build = self._cpp_build(file_path)
+        known = self._c_prototype_bodies.get((callee_id, build))
         if known is not None:
             return known
         bodies = self._linked_bodies(callee_id)
         if len(bodies) < 2:
             bodies = set()
-        elif not tested:
+        else:
             shipped = {b for b in bodies if not self._built_apart(file_path, self._symbol_paths_by_id[b])}
             bodies = shipped or bodies
-        found = self._c_prototype_bodies[callee_id, tested] = tuple(sorted(bodies))
+        found = self._c_prototype_bodies[callee_id, build] = tuple(sorted(bodies))
         return found
 
     def _linked_bodies(self, callee_id: str) -> set[str]:
