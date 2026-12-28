@@ -15,7 +15,7 @@ from ...types import NULL, Type
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, _Function
 from .calling import OF_THEIRS, Caller, Level, is_open_form
-from .choosing import Given
+from .choosing import Given, unconverted
 from .known import (
     ARRAY,
     BOOL,
@@ -39,6 +39,7 @@ from .known import (
     literal,
     optional,
     stripped,
+    sure,
 )
 from .names import names_a_type
 from .relations import common, starts_with_dot
@@ -314,7 +315,8 @@ class SwiftReader(Caller):
         free = [Hit(m, {}, rank) for rank, m in self.program.names.members(op, self.path, self.index)]
         if None not in types:
             above = {h.member.id: h for t in types for h in self.members(t, op)}
-            fits = self.chooser.fitting([*above.values(), *free], args, ())
+            # The library has its own for two of a kind, so none that converts one is meant.
+            fits = unconverted(self.chooser.fitting([*above.values(), *free], args, ()))
             best = self._best(fits, args) if fits else []
             rets = {fit.ret for fit in best}
             return bool(best), rets.pop() if len(rets) == 1 else None
@@ -342,7 +344,8 @@ class SwiftReader(Caller):
         return self._library_operator(op, a, b)
 
     def _library_operator(self, op: str, a: Type, b: Type) -> Type:
-        """What an operator of the library gives for an *a* and a *b*."""
+        """What an operator of the library gives for an *a* and a *b*, neither one optional."""
+        a, b = sure(a), sure(b)
         held = common(self.relations, self.program, [a, b])
         if op in ("..<", "..."):
             t = self.program.reduced(held)
@@ -406,7 +409,7 @@ class SwiftReader(Caller):
             if gives is None and not self.index.runs_own(callee[1]):
                 around = next(self._around(env), None)
                 if around is not None and around[0] == "x":
-                    return around if callee[1] in LIKE_ITSELF else self.another(around)
+                    return around if callee[1] in LIKE_ITSELF else self.another(around, callee[1])
             return gives
         if form in ("member", "dot"):
             return self._call_member(callee, written, env, wanted)
@@ -448,6 +451,7 @@ class SwiftReader(Caller):
         t = receiver.type if isinstance(receiver, TypeName) else self.type_of(receiver)
         if t is not None and t[0] == "y":
             receiver, t = TypeName(t[1]), t[1]
+        t = self.with_member(t, name)
         if t == NULL or t is None:
             return self._unread(name, site, args)
         if name == INIT:
@@ -480,7 +484,7 @@ class SwiftReader(Caller):
         if t[0] == "x" and name in same and not any(at.hits for at in levels):
             # ``X.default()`` is that of a class of Objective-C.
             return t
-        return None if isinstance(receiver, TypeName) else self.another(t)
+        return None if isinstance(receiver, TypeName) else self.another(t, name)
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
         found = [Level(), *self.levels(name, Env(env.at, env.function))]
@@ -551,6 +555,7 @@ class SwiftReader(Caller):
                 self.read(expr, env)
                 continue
             t = self.plain(self.read(expr, env))
+            t = sure(t) if unwraps else t
             if unwraps and is_optional(t):
                 t = t[2][0] if t is not None else None
             self.bind(pattern, t, env)

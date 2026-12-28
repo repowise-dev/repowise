@@ -1,5 +1,5 @@
-// The part of Swift's standard library, of Foundation's additions to its types and of XCTest that
-// calls are typed through.
+// The part of Swift's standard library, of Foundation's additions to its types, of Combine and
+// of XCTest that calls are typed through.
 //
 // A signature says what a call takes and gives, nothing more: `rethrows`, `mutating`,
 // availability and most `where` clauses are left out, and a lazy or a type-erased view
@@ -29,7 +29,7 @@ public protocol CodingKey: CustomStringConvertible { var stringValue: String { g
 public protocol Encodable { func encode(to encoder: any Encoder) throws }
 public protocol Decodable { init(from decoder: any Decoder) throws }
 public typealias Codable = Encodable & Decodable
-public protocol Strideable: Comparable { func advanced(by n: Int) -> Self; func distance(to other: Self) -> Int }
+public protocol Strideable: Comparable { associatedtype Stride; func advanced(by n: Stride) -> Self; func distance(to other: Self) -> Stride }
 
 public protocol ExpressibleByIntegerLiteral { associatedtype IntegerLiteralType; init(integerLiteral value: IntegerLiteralType) }
 public protocol ExpressibleByFloatLiteral { associatedtype FloatLiteralType; init(floatLiteral value: FloatLiteralType) }
@@ -81,6 +81,7 @@ public protocol AdditiveArithmetic: Equatable { static var zero: Self { get } }
 public protocol Numeric: AdditiveArithmetic, ExpressibleByIntegerLiteral { init?<T: BinaryInteger>(exactly source: T); var magnitude: Self { get } }
 public protocol SignedNumeric: Numeric { mutating func negate() }
 public protocol BinaryInteger: Numeric, Hashable, Strideable, CustomStringConvertible {
+  associatedtype Stride = Int
   init()
   init<T: BinaryInteger>(_ source: T)
   init<T: BinaryFloatingPoint>(_ source: T)
@@ -119,6 +120,7 @@ public protocol FixedWidthInteger: BinaryInteger, LosslessStringConvertible {
 public protocol SignedInteger: BinaryInteger, SignedNumeric {}
 public protocol UnsignedInteger: BinaryInteger {}
 public protocol FloatingPoint: SignedNumeric, Strideable, Hashable {
+  associatedtype Stride = Self
   init<T: BinaryInteger>(_ value: T)
   static var infinity: Self { get }
   static var nan: Self { get }
@@ -133,7 +135,7 @@ public protocol FloatingPoint: SignedNumeric, Strideable, Hashable {
   func squareRoot() -> Self
   func truncatingRemainder(dividingBy other: Self) -> Self
 }
-public protocol BinaryFloatingPoint: FloatingPoint, ExpressibleByFloatLiteral {}
+public protocol BinaryFloatingPoint: FloatingPoint, ExpressibleByFloatLiteral { init<T: BinaryFloatingPoint>(_ value: T) }
 public enum FloatingPointRoundingRule { case up; case down; case towardZero; case awayFromZero; case toNearestOrEven; case toNearestOrAwayFromZero }
 public struct Int: FixedWidthInteger, SignedInteger, Codable {}
 public struct Int8: FixedWidthInteger, SignedInteger, Codable {}
@@ -587,6 +589,7 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public func lowercased() -> String {}
   public func uppercased() -> String {}
   public init()
+  public init(_ other: String)
   public init(_ c: Character)
   public init(_ c: Unicode.Scalar)
   public init(_ s: Substring)
@@ -865,6 +868,114 @@ public func withThrowingTaskGroup<C, R>(of childTaskResultType: C.Type, returnin
 public func withCheckedContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, Never>) -> Void) async -> T {}
 public func withCheckedThrowingContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, any Error>) -> Void) async throws -> T {}
 public func withTaskCancellationHandler<T>(operation: () async throws -> T, onCancel handler: () -> Void) async throws -> T {}
+
+// -- Combine ---------------------------------------------------------------------------
+
+public protocol Publisher<Output, Failure> { associatedtype Output; associatedtype Failure }
+extension Publisher {
+  public func map<T>(_ transform: @escaping (Output) -> T) -> Publishers.Map<Self, T> {}
+  public func tryMap<T>(_ transform: @escaping (Output) throws -> T) -> Publishers.TryMap<Self, T> {}
+  public func compactMap<T>(_ transform: @escaping (Output) -> T?) -> Publishers.CompactMap<Self, T> {}
+  public func flatMap<P: Publisher>(maxPublishers: Subscribers.Demand = .unlimited, _ transform: @escaping (Output) -> P) -> Publishers.FlatMap<P, Self> {}
+  public func flatMap<P: Publisher>(maxPublishers: Subscribers.Demand = .unlimited, _ transform: @escaping (Output) -> P) -> Publishers.FlatMap<P, Publishers.SetFailureType<Self, P.Failure>> where Failure == Never {}
+  public func switchToLatest() -> Publishers.SwitchToLatest<Output, Self> {}
+  public func switchToLatest() -> Publishers.SwitchToLatest<Output, Publishers.SetFailureType<Self, Output.Failure>> where Failure == Never {}
+  public func filter(_ isIncluded: @escaping (Output) -> Bool) -> Publishers.Filter<Self> {}
+  public func removeDuplicates() -> Publishers.RemoveDuplicates<Self> {}
+  public func removeDuplicates(by predicate: @escaping (Output, Output) -> Bool) -> Publishers.RemoveDuplicates<Self> {}
+  public func first() -> Publishers.First<Self> {}
+  public func first(where predicate: @escaping (Output) -> Bool) -> Publishers.FirstWhere<Self> {}
+  public func dropFirst(_ count: Int = 1) -> Publishers.Drop<Self> {}
+  public func scan<T>(_ initialResult: T, _ nextPartialResult: @escaping (T, Output) -> T) -> Publishers.Scan<Self, T> {}
+  public func collect() -> Publishers.Collect<Self> {}
+  public func share() -> Publishers.Share<Self> {}
+  public func handleEvents(receiveSubscription: ((any Subscription) -> Void)? = nil, receiveOutput: ((Output) -> Void)? = nil, receiveCompletion: ((Subscribers.Completion<Failure>) -> Void)? = nil, receiveCancel: (() -> Void)? = nil, receiveRequest: ((Subscribers.Demand) -> Void)? = nil) -> Publishers.HandleEvents<Self> {}
+  public func receive<S>(on scheduler: S, options: S.SchedulerOptions? = nil) -> Publishers.ReceiveOn<Self, S> {}
+  public func subscribe<S>(on scheduler: S, options: S.SchedulerOptions? = nil) -> Publishers.SubscribeOn<Self, S> {}
+  public func debounce<S>(for dueTime: S.SchedulerTimeType.Stride, scheduler: S, options: S.SchedulerOptions? = nil) -> Publishers.Debounce<Self, S> {}
+  public func throttle<S>(for interval: S.SchedulerTimeType.Stride, scheduler: S, latest: Bool) -> Publishers.Throttle<Self, S> {}
+  public func delay<S>(for interval: S.SchedulerTimeType.Stride, tolerance: S.SchedulerTimeType.Stride? = nil, scheduler: S, options: S.SchedulerOptions? = nil) -> Publishers.Delay<Self, S> {}
+  public func merge(with other: Self) -> Publishers.MergeMany<Self> {}
+  public func merge<P: Publisher>(with other: P) -> Publishers.Merge<Self, P> {}
+  public func combineLatest<P: Publisher>(_ other: P) -> Publishers.CombineLatest<Self, P> {}
+  public func combineLatest<P: Publisher, T>(_ other: P, _ transform: @escaping (Output, P.Output) -> T) -> Publishers.Map<Publishers.CombineLatest<Self, P>, T> {}
+  public func combineLatest<P: Publisher, Q: Publisher>(_ publisher1: P, _ publisher2: Q) -> Publishers.CombineLatest3<Self, P, Q> {}
+  public func zip<P: Publisher>(_ other: P) -> Publishers.Zip<Self, P> {}
+  public func zip<P: Publisher, T>(_ other: P, _ transform: @escaping (Output, P.Output) -> T) -> Publishers.Map<Publishers.Zip<Self, P>, T> {}
+  public func zip<P: Publisher, Q: Publisher>(_ publisher1: P, _ publisher2: Q) -> Publishers.Zip3<Self, P, Q> {}
+  public func mapError<E>(_ transform: @escaping (Failure) -> E) -> Publishers.MapError<Self, E> {}
+  public func setFailureType<E>(to failureType: E.Type) -> Publishers.SetFailureType<Self, E> {}
+  public func replaceError(with output: Output) -> Publishers.ReplaceError<Self> {}
+  public func `catch`<P: Publisher>(_ handler: @escaping (Failure) -> P) -> Publishers.Catch<Self, P> {}
+  public func eraseToAnyPublisher() -> AnyPublisher<Output, Failure> {}
+  public func sink(receiveCompletion: @escaping (Subscribers.Completion<Failure>) -> Void, receiveValue: @escaping (Output) -> Void) -> AnyCancellable {}
+  public func sink(receiveValue: @escaping (Output) -> Void) -> AnyCancellable {}
+  public func assign<Root>(to keyPath: ReferenceWritableKeyPath<Root, Output>, on object: Root) -> AnyCancellable {}
+}
+public enum Publishers {
+  public struct Map<Upstream: Publisher, Output>: Publisher { public typealias Failure = Upstream.Failure }
+  public struct TryMap<Upstream: Publisher, Output>: Publisher { public typealias Failure = any Error }
+  public struct CompactMap<Upstream: Publisher, Output>: Publisher { public typealias Failure = Upstream.Failure }
+  public struct FlatMap<NewPublisher: Publisher, Upstream: Publisher>: Publisher { public typealias Output = NewPublisher.Output; public typealias Failure = Upstream.Failure }
+  public struct SwitchToLatest<P: Publisher, Upstream: Publisher>: Publisher { public typealias Output = P.Output; public typealias Failure = Upstream.Failure }
+  public struct Filter<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct RemoveDuplicates<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct First<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct FirstWhere<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Drop<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct HandleEvents<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public final class Share<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct ReceiveOn<Upstream: Publisher, Context>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct SubscribeOn<Upstream: Publisher, Context>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Debounce<Upstream: Publisher, Context>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Throttle<Upstream: Publisher, Context>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Delay<Upstream: Publisher, Context>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Scan<Upstream: Publisher, Output>: Publisher { public typealias Failure = Upstream.Failure }
+  public struct Collect<Upstream: Publisher>: Publisher { public typealias Output = [Upstream.Output]; public typealias Failure = Upstream.Failure }
+  public struct MapError<Upstream: Publisher, Failure>: Publisher { public typealias Output = Upstream.Output; }
+  public struct SetFailureType<Upstream: Publisher, Failure>: Publisher { public typealias Output = Upstream.Output; }
+  public struct ReplaceError<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Never }
+  public struct Catch<Upstream: Publisher, NewPublisher: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = NewPublisher.Failure }
+  public struct Merge<A: Publisher, B: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct MergeMany<Upstream: Publisher>: Publisher { public typealias Output = Upstream.Output; public typealias Failure = Upstream.Failure }
+  public struct Merge3<A: Publisher, B: Publisher, C: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct Merge4<A: Publisher, B: Publisher, C: Publisher, D: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct Merge5<A: Publisher, B: Publisher, C: Publisher, D: Publisher, E: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct Merge6<A: Publisher, B: Publisher, C: Publisher, D: Publisher, E: Publisher, F: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct Merge7<A: Publisher, B: Publisher, C: Publisher, D: Publisher, E: Publisher, F: Publisher, G: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct Merge8<A: Publisher, B: Publisher, C: Publisher, D: Publisher, E: Publisher, F: Publisher, G: Publisher, H: Publisher>: Publisher { public typealias Output = A.Output; public typealias Failure = A.Failure }
+  public struct CombineLatest<A: Publisher, B: Publisher>: Publisher { public typealias Output = (A.Output, B.Output); public typealias Failure = A.Failure }
+  public struct CombineLatest3<A: Publisher, B: Publisher, C: Publisher>: Publisher { public typealias Output = (A.Output, B.Output, C.Output); public typealias Failure = A.Failure }
+  public struct Zip<A: Publisher, B: Publisher>: Publisher { public typealias Output = (A.Output, B.Output); public typealias Failure = A.Failure }
+  public struct Zip3<A: Publisher, B: Publisher, C: Publisher>: Publisher { public typealias Output = (A.Output, B.Output, C.Output); public typealias Failure = A.Failure }
+}
+// The operators that join with the one before.
+extension Publishers.Map {
+  public func map<T>(_ transform: @escaping (Output) -> T) -> Publishers.Map<Upstream, T> {}
+  public func tryMap<T>(_ transform: @escaping (Output) throws -> T) -> Publishers.TryMap<Upstream, T> {}
+}
+extension Publishers.TryMap {
+  public func map<T>(_ transform: @escaping (Output) -> T) -> Publishers.TryMap<Upstream, T> {}
+  public func tryMap<T>(_ transform: @escaping (Output) throws -> T) -> Publishers.TryMap<Upstream, T> {}
+}
+extension Publishers.CompactMap {
+  public func map<T>(_ transform: @escaping (Output) -> T) -> Publishers.CompactMap<Upstream, T> {}
+  public func compactMap<T>(_ transform: @escaping (Output) -> T?) -> Publishers.CompactMap<Upstream, T> {}
+}
+extension Publishers.Filter { public func filter(_ isIncluded: @escaping (Output) -> Bool) -> Publishers.Filter<Upstream> {} }
+extension Publishers.SetFailureType { public func setFailureType<E>(to failure: E.Type) -> Publishers.SetFailureType<Upstream, E> {} }
+extension Publishers.MergeMany { public func merge(with other: Upstream) -> Publishers.MergeMany<Upstream> {} }
+extension Publishers.Merge { public func merge<P: Publisher>(with other: P) -> Publishers.Merge3<A, B, P> {} }
+extension Publishers.Merge3 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge4<A, B, C, P> {} }
+extension Publishers.Merge4 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge5<A, B, C, D, P> {} }
+extension Publishers.Merge5 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge6<A, B, C, D, E, P> {} }
+extension Publishers.Merge6 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge7<A, B, C, D, E, F, P> {} }
+extension Publishers.Merge7 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge8<A, B, C, D, E, F, G, P> {} }
+public enum Subscribers { public enum Completion<Failure> { case finished; case failure(Failure) } }
+public struct AnyPublisher<Output, Failure>: CustomStringConvertible, Publisher { public init<P: Publisher>(_ publisher: P) where P.Output == Output, P.Failure == Failure }
+public final class PassthroughSubject<Output, Failure>: Publisher, Subject { public init(); public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
+public final class CurrentValueSubject<Output, Failure>: Publisher, Subject { public init(_ value: Output); public var value: Output { get }; public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
+public final class AnyCancellable: Cancellable, Hashable { public init(_ cancel: @escaping () -> Void); public func cancel() {}; public func store<C: RangeReplaceableCollection>(in collection: inout C) {}; public func store(in set: inout Set<AnyCancellable>) {} }
 
 // -- XCTest ----------------------------------------------------------------------------
 
