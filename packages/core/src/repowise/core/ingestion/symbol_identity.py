@@ -955,6 +955,10 @@ def same_parameters(declared: Symbol, defined: Symbol) -> bool:
     )
 
 
+#: ``ARGUMENTS`` alone, or ``IF_DEBUG(, int line)`` behind a parameter.
+_MACRO_PARAMETERS = re.compile(r"\A\s*[A-Z][A-Z\d_]+\s*\Z|\b[A-Z][A-Z\d_]+\s*\(")
+
+
 def may_define(decl: Symbol, body: Symbol) -> bool:
     """Can C or C++ *body*, in another file than prototype *decl*, be what it declares?
 
@@ -977,7 +981,7 @@ def _takes_another(declared: Symbol, defined: Symbol) -> bool:
         return False
     if len(ours) != len(theirs):
         both = declared.language == defined.language == "cpp"
-        return both and not any(p.strip().isupper() for p in (*ours, *theirs))
+        return both and not any(map(_MACRO_PARAMETERS.search, (*ours, *theirs)))
     pairs = ((_builtin_type(a), _builtin_type(b)) for a, b in zip(ours, theirs, strict=True))
     return any(a is not None and b is not None and a != b for a, b in pairs)
 

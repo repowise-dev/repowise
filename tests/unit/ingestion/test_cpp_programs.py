@@ -217,6 +217,7 @@ def test_a_body_that_stays_in_its_file_is_none_of_a_declaration(tmp_path: Path, 
         ("long int", "long", True),
         ("int", "Number", True),
         ("int", "ARGUMENTS", True),
+        ("int, char", "int IF_DEBUG(, char)", True),
     ],
 )  # fmt: skip
 def test_a_body_takes_what_its_declaration_says(
