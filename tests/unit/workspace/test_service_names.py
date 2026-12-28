@@ -561,6 +561,17 @@ def test_an_absent_map_changes_nothing() -> None:
     assert link.strategy == LinkStrategy.EXACT_ID
 
 
+def test_aspire_commented_out_project_places_nothing(tmp_path: Path) -> None:
+    from repowise.core.workspace.service_names.aspire import read
+    from repowise.core.workspace.service_names.base import SourceFile
+
+    text = (
+        'b.AddProject("cart", "../Cart/Cart.csproj"); // b.AddProject("old", "../Old/Old.csproj");\n'
+        '/*\nb.AddProject("older", "../Older/Older.csproj");\n*/\n'
+    )
+    assert {c.name for c in read(SourceFile(tmp_path / "AppHost.cs", text))} == {"cart"}
+
+
 def test_aspire_launch_profile_is_not_a_path(tmp_path: Path) -> None:
     host = tmp_path / "host"
     host.mkdir()
