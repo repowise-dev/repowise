@@ -29,7 +29,7 @@ from typing import Any
 from ...models import CallSite
 from ...type_engine.facts import Bound, Expr, TRef, plain
 from ..calls import _cpp_reads_as_comparison
-from .cpp_syntax import SPECIFIERS, SyntaxReader, child_of, final, first, text, unscoped
+from .cpp_syntax import SPECIFIERS, Declared, SyntaxReader, child_of, final, first, text, unscoped
 from .symbols import SymbolIds
 
 #: A deeper expression is not read, so that the lowering stays inside Python's own limit.
@@ -471,34 +471,27 @@ class BodyReader(SyntaxReader):
     ) -> Expr:
         """One variable of a declaration, None where a function is declared. *later*: not
         the first, so the place of the type is taken."""
-        given = None
-        if node is not None and node.type == "init_declarator":
-            given = node.child_by_field_name("value")
-        elif around is not None and node is not None:
-            # ``if (T t = f())`` has the value beside the declarator.
-            given = around.child_by_field_name("value") or around.child_by_field_name("default_value")
         made = self.wrapped(base, node)
-        init: Any = None
-        if made.function is not None:
-            args = self._as_arguments(made.function)
-            if args is None or made.node.type != "identifier":
-                return None
-            init = ("(", args)
-        elif given is not None:
-            how = {"argument_list": "(", "initializer_list": "{"}.get(given.type)
-            init = (how, self.values(given)) if how else ("=", (self.expression(given),))
-        if made.node is None:
+        init = self._first_value(made, _given(node, around))
+        if made.node is None or (made.function is not None and init is None):
             return None
         if made.node.type == "structured_binding_declarator":
             names = tuple(text(c) for c in made.node.named_children)
             return ("bindings", names, made.type, init[1][0] if init and init[1] else None)
         site = None
-        if init is not None and init[0] != "=" and written is not None and made.type is base:
-            named = written.type not in ("primitive_type", "sized_type_specifier", *SPECIFIERS)
-            if named and written.type not in ("placeholder_type_specifier", "decltype"):
-                last = self.last(written)
-                site = self.site(last, len(init[1]), "make", made.node if later else None)
+        if init is not None and init[0] != "=" and made.type is base and _names_a_class(written):
+            site = self.site(self.last(written), len(init[1]), "make", made.node if later else None)
         return ("var", text(made.node), made.type, init, site)
+
+    def _first_value(self, made: Declared, given: Any) -> Expr:
+        """What a variable starts as, with how that is written: ``(``, ``{`` or ``=``."""
+        if made.function is not None:
+            args = self._as_arguments(made.function)
+            return ("(", args) if args is not None and made.node.type == "identifier" else None
+        if given is None:
+            return None
+        how = {"argument_list": "(", "initializer_list": "{"}.get(given.type)
+        return (how, self.values(given)) if how else ("=", (self.expression(given),))
 
     def _as_arguments(self, function: Any) -> tuple[Expr, ...] | None:
         """``T v(a, b)`` reads as a function that takes an *a* and a *b*. The arguments,
@@ -509,26 +502,32 @@ class BodyReader(SyntaxReader):
             return None
         args: list[Expr] = []
         for param in params:
-            written = param.child_by_field_name("type")
-            if param.type != "parameter_declaration" or written is None or child_of(param, "type_qualifier"):
+            arg = self._as_argument(param)
+            if arg is None:
                 return None
-            declarator = param.child_by_field_name("declarator")
-            shape = declarator.type if declarator is not None else None
-            if written.type not in _NAMES or shape not in _ARGUMENT_SHAPES:
-                return None
-            named: Expr = ("name", self.ref(written), None)
-            if declarator is not None and shape == "abstract_array_declarator":
-                index = self.expression(declarator.child_by_field_name("size"))
-                named = ("item", named, (index,))
-            elif declarator is not None:
-                inner = self._as_arguments(declarator)
-                empty = declarator.child_by_field_name("parameters")
-                if inner is None and empty is not None and empty.named_children:
-                    return None
-                count = len(inner or ())
-                named = ("call", ("name", self.ref(written), self.site(self.last(written), count)), inner or ())
-            args.append(named)
+            args.append(arg)
         return tuple(args)
+
+    def _as_argument(self, param: Any) -> Expr:
+        """The expression that reads as the parameter *param*, None for a real one."""
+        written = param.child_by_field_name("type")
+        if param.type != "parameter_declaration" or written is None or child_of(param, "type_qualifier"):
+            return None
+        declarator = param.child_by_field_name("declarator")
+        shape = declarator.type if declarator is not None else None
+        if written.type not in _NAMES or shape not in _ARGUMENT_SHAPES:
+            return None
+        if declarator is None:
+            return ("name", self.ref(written), None)
+        if shape == "abstract_array_declarator":
+            index = self.expression(declarator.child_by_field_name("size"))
+            return ("item", ("name", self.ref(written), None), (index,))
+        inner = self._as_arguments(declarator)
+        listed = declarator.child_by_field_name("parameters")
+        if inner is None and listed is not None and listed.named_children:
+            return None
+        inner = inner or ()
+        return ("call", ("name", self.ref(written), self.site(self.last(written), len(inner))), inner)
 
     def _alias(self, node: Any) -> Expr:
         return ("alias", text(node.child_by_field_name("name")), (), self.type(node.child_by_field_name("type")))
@@ -579,6 +578,22 @@ def _seq(read: list[Expr]) -> Expr:
     if not read:
         return None
     return read[0] if len(read) == 1 else ("seq", tuple(read))
+
+
+def _given(node: Any, around: Any) -> Any:
+    """The value that the declarator *node* of the declaration *around* is written with."""
+    if node is not None and node.type == "init_declarator":
+        return node.child_by_field_name("value")
+    if node is None or around is None:
+        return None
+    # ``if (T t = f())`` has the value beside the declarator.
+    return around.child_by_field_name("value") or around.child_by_field_name("default_value")
+
+
+def _names_a_class(written: Any) -> bool:
+    """Whether the type *written* may be one that has constructors."""
+    plain_types = ("primitive_type", "sized_type_specifier", "placeholder_type_specifier", "decltype")
+    return written is not None and written.type not in (*plain_types, *SPECIFIERS)
 
 
 def _is_function(node: Any) -> bool:

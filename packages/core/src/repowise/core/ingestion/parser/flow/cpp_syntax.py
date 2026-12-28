@@ -250,8 +250,7 @@ class SyntaxReader:
             base = ("const", scope) if base is not None and base[0] == "const" else scope
         read = base
         while node is not None:
-            kind = node.type
-            if kind in _FUNCTIONS:
+            if node.type in _FUNCTIONS:
                 inner = node.child_by_field_name("declarator")
                 pointed = self._pointed(inner)
                 if inner is not None and pointed is None:
@@ -259,23 +258,11 @@ class SyntaxReader:
                 params = node.child_by_field_name("parameters")
                 read = ("fn", tuple(p.type for p in self.parameters(params)), self._returned(node, read))
                 node = pointed
-                continue
-            shape = _ABSTRACT.get(kind)
-            if shape is not None:
-                read = (shape, read)
-                if any(c.type == "type_qualifier" and c.text == b"const" for c in node.children):
-                    read = ("const", read)
-            elif kind in _REFERENCES:
-                read = ("ref", read, "&&" if any(c.type == "&&" for c in node.children) else "&")
-            elif kind == "variadic_declarator":
-                read = ("pack", read)
-            elif kind not in _WRAPPERS:
+            elif node.type in _ABSTRACT or node.type in _REFERENCES or node.type in _WRAPPERS:
+                read = _wrapped_in(node, read)
+                node = _declarator_in(node)
+            else:
                 return Declared(unscoped(node), read)
-            inner = node.child_by_field_name("declarator")
-            if inner is None:
-                named = [c for c in node.named_children if c.type not in ("type_qualifier", "comment")]
-                inner = named[0] if named and kind != "abstract_array_declarator" else None
-            node = inner
         return Declared(None, read)
 
     def _scope_of(self, node: Any, name: Any) -> TRef:
@@ -328,6 +315,25 @@ class SyntaxReader:
         if len(read) == 1 and read[0] == Param("", ("prim", "void")):
             return ()
         return tuple(read)
+
+
+def _wrapped_in(node: Any, read: TRef) -> TRef:
+    """What the pointer, array, reference or pack *node* makes of *read*."""
+    shape = _ABSTRACT.get(node.type)
+    if shape is not None:
+        fixed = any(c.type == "type_qualifier" and c.text == b"const" for c in node.children)
+        return ("const", (shape, read)) if fixed else (shape, read)
+    if node.type in _REFERENCES:
+        return ("ref", read, "&&" if any(c.type == "&&" for c in node.children) else "&")
+    return ("pack", read) if node.type == "variadic_declarator" else read
+
+
+def _declarator_in(node: Any) -> Any:
+    """The declarator that *node* is written around."""
+    inner = node.child_by_field_name("declarator")
+    if inner is not None or node.type == "abstract_array_declarator":
+        return inner
+    return next((c for c in node.named_children if c.type not in ("type_qualifier", "comment")), None)
 
 
 def _behind_a_macro(node: Any) -> Any:

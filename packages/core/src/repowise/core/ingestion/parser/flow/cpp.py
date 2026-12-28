@@ -56,6 +56,9 @@ from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, firs
 from .symbols import SymbolIds
 
 GLOBAL = "::"
+#: The parameters of a template and what is known of them.
+_Templates = tuple[tuple[str, ...], tuple[Bound, ...]]
+_NO_TEMPLATES: _Templates = ((), ())
 _KINDS = {
     "class_specifier": "class", "struct_specifier": "struct",
     "union_specifier": "union", "enum_specifier": "enum",
@@ -290,37 +293,64 @@ class _File(BodyReader):
         """The type the specifier *node* defines, declared in the scope around it. *name*
         for one that only a ``typedef`` names."""
         body = node.child_by_field_name("body")
-        named = node.child_by_field_name("name")
         if body is None:
             return None
-        if misread := (named is None and name is None):
-            self._at.unnamed += 1
-            name = f"{{{self._at.unnamed}}}"
-        at = self._at
-        target: TRef = None
-        qualifier: TRef = None
-        mods: tuple[str, ...] = ()
-        shown = name
-        if named is not None:
-            ref = self.ref(named)
-            if ref is None or ref[0] != "n":
-                return UNREAD
-            name, qualifier = ref[1], ref[3]
-            shown = self._shown(named)
-            if ref[2] is not None:
-                target = ("n", name, ref[2], None)
-                name = "".join(text(self.last(named).parent).split())
-                mods = ("special",)
-        assert name is not None and shown is not None
+        written = self._type_name(node, name)
+        if written is None:
+            return UNREAD
+        name, shown, target, qualifier = written
         plain = str(target[1]) if target is not None else name
-        symbol = self._symbol(shown, *templates, node, *((node.parent,) if named is None else ()))
+        named = node.child_by_field_name("name") is not None
+        symbol = self._symbol(shown, *templates, node, *(() if named else (node.parent,)))
         kind = _KINDS[node.type]
-        if kind == "enum" and any(c.type in ("class", "struct") for c in node.children):
-            mods = (*mods, "scoped")
-        elif kind == "enum" and node.child_by_field_name("base") is not None:
-            mods = (*mods, "sized")
         tparams, bounds = self._parameters(templates)
-        local = self._inside
+        at, space, outer, local = self._place_of(qualifier)
+        number = len(self._types)
+        made = TypeDecl(
+            name, kind, space, tparams,
+            bounds=bounds,
+            bases=self._bases(node) if kind != "enum" else (),
+            outer=outer,
+            mods=(*_type_mods(node, target), "local") if local else _type_mods(node, target),
+            symbol_id=symbol,
+            line=node.start_point[0] + 1,
+            target=target,
+        )  # fmt: skip
+        self._types.append(made)
+        if at.number is not None or not local:
+            kind_here = "special" if target is not None else "type"
+            at.members.append(Member(plain, kind_here, mods=self._arms, value=(name, len(tparams))))
+        inner = self._classes[number] = _Scope(at.space, number, plain)
+        self._read_type(made, node, inner, at)
+        if local and at.number is None:
+            inside = space if outer is None else f"{space}.impl#{outer}"
+            return ("local", name, inside, len(tparams))
+        return ("n", name, None, None)
+
+    def _type_name(self, node: Any, name: str | None) -> tuple[str, str, TRef, TRef] | None:
+        """How the type that *node* defines is called: its name, that of its symbol, the
+        template it is a specialisation of and what stands in front. None for what is no
+        name. *name* as in :meth:`based_on`."""
+        named = node.child_by_field_name("name")
+        if named is None:
+            if name is None:
+                self._at.unnamed += 1
+                name = f"{{{self._at.unnamed}}}"
+            return name, name, None, None
+        ref = self.ref(named)
+        if ref is None or ref[0] != "n":
+            return None
+        _, name, args, qualifier = ref
+        shown = self._shown(named)
+        if args is None:
+            return name, shown, None, qualifier
+        special = "".join(text(self.last(named).parent).split())
+        return special, shown, ("n", name, args, None), qualifier
+
+    def _place_of(self, qualifier: TRef) -> tuple[_Scope, str, int | None, bool]:
+        """Where a type defined here belongs: the scope, its name, the number of the type
+        around, and whether it is known in a function only."""
+        at, local = self._at, self._inside
         space = f"{at.space}@{self._functions}" if local and at.number is None else at.space
         if qualifier is not None and at.number is None and qualifier[0] == "n":
             # ``struct A::B { }``
@@ -329,35 +359,7 @@ class _File(BodyReader):
         outer = at.number
         if local and outer is None and self._around is not None:
             outer = self._around_local(at, space)
-        number = len(self._types)
-        bases = child_of(node, "base_class_clause") if kind != "enum" else None
-        made = TypeDecl(
-            name, kind, space, tparams,
-            bounds=bounds,
-            bases=self._bases(bases) if bases is not None else (),
-            outer=outer,
-            mods=(*mods, "local") if local else mods,
-            symbol_id=symbol,
-            line=node.start_point[0] + 1,
-            target=target,
-        )  # fmt: skip
-        self._types.append(made)
-        if at.number is not None or not local:
-            kind_here = "special" if "special" in mods else "type"
-            at.members.append(Member(plain, kind_here, mods=self._arms, value=(name, len(tparams))))
-        inner = self._classes[number] = _Scope(at.space, number, plain)
-        base: TRef = ("n", name, None, None)
-        if kind == "enum":
-            self._enumerators(body, inner, at if "scoped" not in mods else None, base)
-        else:
-            self._read_class(body, inner, at)
-        if misread and kind in ("struct", "union") and self._bare(node):
-            # What an unnamed one holds belongs to the scope around it.
-            at.members.extend(m for m in inner.members if m.kind == "field")
-        if local and at.number is None:
-            inside = space if outer is None else f"{space}.impl#{outer}"
-            return ("local", name, inside, len(tparams))
-        return base
+        return at, space, outer, local
 
     def _shown(self, named: Any) -> str:
         """The name that the symbol of a type has."""
@@ -372,9 +374,18 @@ class _File(BodyReader):
         self._classes[outer] = _Scope(at.space, outer)
         return outer
 
-    def _read_class(self, body: Any, inner: _Scope, at: _Scope) -> None:
+    def _read_type(self, made: TypeDecl, node: Any, inner: _Scope, at: _Scope) -> None:
+        """What the type *made* by *node* holds."""
+        body = node.child_by_field_name("body")
+        if made.kind == "enum":
+            around = at if "scoped" not in made.mods else None
+            self._enumerators(body, inner, around, ("n", made.name, None, None))
+            return
         # A field of a local class starts when the class is made, not in the function around it.
         self._read_items(body.named_children, inner, at)
+        if made.name.startswith("{") and made.kind != "class" and self._bare(node):
+            # What an unnamed one holds belongs to the scope around it.
+            at.members.extend(m for m in inner.members if m.kind == "field")
 
     @staticmethod
     def _bare(node: Any) -> bool:
@@ -394,9 +405,10 @@ class _File(BodyReader):
                 return found
         return None
 
-    def _bases(self, clause: Any) -> tuple[TRef, ...]:
+    def _bases(self, node: Any) -> tuple[TRef, ...]:
+        clause = child_of(node, "base_class_clause")
         read: list[TRef] = []
-        for i, child in enumerate(clause.children):
+        for i, child in enumerate(clause.children if clause is not None else ()):
             if child.type in ("type_identifier", "qualified_identifier", "template_type", "decltype"):
                 base = self.type(child)
                 after = clause.children[i + 1 : i + 2]
@@ -429,32 +441,35 @@ class _File(BodyReader):
                 bounds.append(Bound("?", UNREAD))
             listed = template.child_by_field_name("parameters")
             for child in listed.named_children if listed is not None else ():
-                kind = child.type
-                if kind == "comment":
-                    continue
-                if kind == "template_template_parameter_declaration":
-                    child = final(child) or child
-                default = child.child_by_field_name("default_type") or child.child_by_field_name(
-                    "default_value"
-                )
-                if kind.endswith("type_parameter_declaration") or (child is not None and child.type.endswith(
-                    "type_parameter_declaration"
-                )):
-                    named = child.child_by_field_name("name") or child_of(child, "type_identifier")
-                    name = text(named)
-                else:
-                    made = self.wrapped(self.based(child), child.child_by_field_name("declarator"))
-                    name = text(made.node)
-                    bounds.append(Bound(f"#{name or len(names)}", made.type))
-                name = name or f"#{len(names)}"
-                if kind.startswith("variadic"):
-                    bounds.append(Bound(f"...{name}", UNREAD))
-                if default is not None:
-                    is_type = child.child_by_field_name("default_type") is not None
-                    ref: TRef = self.descriptor(default) if is_type else ("val", "".join(text(default).split()))
-                    bounds.append(Bound(f"={name}", ref))
-                names.append(name)
+                if child.type != "comment":
+                    name, known = self._parameter(child, len(names))
+                    names.append(name)
+                    bounds += known
         return tuple(names), tuple(bounds)
+
+    def _parameter(self, node: Any, position: int) -> tuple[str, list[Bound]]:
+        """The name of one template parameter, ``#`` and its *position* for none, and what
+        is known of it."""
+        kind = node.type
+        if kind == "template_template_parameter_declaration":
+            node = final(node) or node
+        known: list[Bound] = []
+        if any(k.endswith("type_parameter_declaration") for k in (kind, node.type)):
+            name = text(node.child_by_field_name("name") or child_of(node, "type_identifier"))
+        else:
+            made = self.wrapped(self.based(node), node.child_by_field_name("declarator"))
+            name = text(made.node)
+            known.append(Bound(f"#{name or position}", made.type))
+        name = name or f"#{position}"
+        if kind.startswith("variadic"):
+            known.append(Bound(f"...{name}", UNREAD))
+        default = node.child_by_field_name("default_type")
+        value = node.child_by_field_name("default_value")
+        if default is not None:
+            known.append(Bound(f"={name}", self.descriptor(default)))
+        elif value is not None:
+            known.append(Bound(f"={name}", ("val", "".join(text(value).split()))))
+        return name, known
 
     # -- What the parser nests wrongly ---------------------------------------------
 
@@ -514,40 +529,44 @@ class _File(BodyReader):
 
     def _declaration(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         """What a declaration declares: a type, functions, variables or fields."""
-        written = node.child_by_field_name("type")
-        base = self._typed(node, written, templates)
+        base = self._typed(node, node.child_by_field_name("type"), templates)
         mods = self._mods(node)
         declarators = node.children_by_field_name("declarator")
         if not declarators and not self._inside and base is not None and base[0] == "n":
             # ``class Node;``
             at.members.append(Member(base[1], "forward"))
         for declarator in declarators:
-            value = None
-            braces = bodied(declarator)
-            if declarator.type == "init_declarator":
-                value = declarator.child_by_field_name("value")
-                declarator = declarator.child_by_field_name("declarator")
-            made = self.wrapped(base, declarator)
-            if made.node is None:
-                if declarator is not None and declarator.type == "operator_cast":
-                    self._function(node, declarator, made, at, templates, mods)
-                continue
-            if made.function is not None or made.node.type == "operator_cast":
-                self._function(node, declarator, made, at, templates, mods, braces)
-                continue
-            value = value or node.child_by_field_name("default_value")
-            if value is None:
-                value = child_of(node, "initializer_list", "argument_list")
-            params = self._misread_parameters(value) if made.node.type == "identifier" else None
-            if params is not None:
-                name = text(made.node)
-                symbol, line = self.ids.at(node, name), node.start_point[0] + 1
-                kind = "method" if at.number is not None else "function"
-                at.members.append(
-                    Member(name, kind, params, ret=made.type, mods=(*mods, "declared"), symbol_id=symbol, line=line)
-                )
-                continue
-            self._value(node, made, at, mods, value, written)
+            self._declared(node, declarator, base, at, templates, mods)
+
+    def _declared(
+        self, node: Any, declarator: Any, base: TRef, at: _Scope,
+        templates: tuple[Any, ...], mods: tuple[str, ...],
+    ) -> None:  # fmt: skip
+        """What one *declarator* of the declaration *node* declares."""
+        value = None
+        braces = bodied(declarator)
+        if declarator.type == "init_declarator":
+            value = declarator.child_by_field_name("value")
+            declarator = declarator.child_by_field_name("declarator")
+        made = self.wrapped(base, declarator)
+        if made.node is None:
+            return
+        if made.function is not None or made.node.type == "operator_cast":
+            self._function(node, declarator, made, at, templates, mods, braces)
+            return
+        value = value or node.child_by_field_name("default_value")
+        if value is None:
+            value = child_of(node, "initializer_list", "argument_list")
+        params = self._misread_parameters(value) if made.node.type == "identifier" else None
+        if params is None:
+            self._value(node, made, at, mods, value)
+            return
+        name = text(made.node)
+        symbol, line = self.ids.at(node, name), node.start_point[0] + 1
+        kind = "method" if at.number is not None else "function"
+        at.members.append(
+            Member(name, kind, params, ret=made.type, mods=(*mods, "declared"), symbol_id=symbol, line=line)
+        )
 
     def _misread_parameters(self, given: Any) -> tuple[Param, ...] | None:
         """The parameters of ``void f(T&& a = {});``, which the grammar takes for a variable and
@@ -596,32 +615,13 @@ class _File(BodyReader):
                     found.append(word)
         return tuple(found)
 
-    def _value(
-        self, node: Any, made: Declared, at: _Scope, mods: tuple[str, ...], value: Any, written: Any
-    ) -> None:
+    def _value(self, node: Any, made: Declared, at: _Scope, mods: tuple[str, ...], value: Any) -> None:
+        """A variable or a field, and what its first *value* calls."""
         name, held = made.node, made.type
         if name.type == "structured_binding_declarator":
             return
-        body = None
-        kept: Expr = None
-        if value is not None:
-            if _is_auto(held):
-                kept = self._apart(value)
-            sites = self.sites
-            self.sites = []
-            how = {"argument_list": "(", "initializer_list": "{"}.get(value.type)
-            args = self.values(value) if how else (self._reference(value),)
-            site = None
-            plain_type = written is not None and written.type in (
-                "type_identifier", "qualified_identifier", "template_type"
-            )  # fmt: skip
-            if how and plain_type and not _wrapped(held):
-                site = self.site(self.last(written), len(args), "make")
-            if self.sites:
-                root = ("var", text(name), held, (how or "=", args), site)
-                body = len(self._bodies)
-                self._bodies.append(Body(root, tuple(self.sites)))
-            self.sites = sites
+        kept = self._apart(value) if value is not None and _is_auto(held) else None
+        body = self._starts(node, made, value) if value is not None else None
         if name.type == "qualified_identifier":
             # ``int A::count = f();`` is declared in its class already.
             if body is not None:
@@ -635,6 +635,25 @@ class _File(BodyReader):
             Member(text(name), kind, ret=held, mods=mods, symbol_id=symbol, line=name.start_point[0] + 1,
                    body=body, value=kept)
         )  # fmt: skip
+
+    def _starts(self, node: Any, made: Declared, value: Any) -> int | None:
+        """The body that gives the variable *made* its first *value*, None where it calls nothing."""
+        written = node.child_by_field_name("type")
+        sites, self.sites = self.sites, []
+        how = {"argument_list": "(", "initializer_list": "{"}.get(value.type)
+        args = self.values(value) if how else (self._reference(value),)
+        site = body = None
+        plain_type = written is not None and written.type in (
+            "type_identifier", "qualified_identifier", "template_type"
+        )  # fmt: skip
+        if how and plain_type and not _wrapped(made.type):
+            site = self.site(self.last(written), len(args), "make")
+        if self.sites:
+            body = len(self._bodies)
+            root = ("var", text(made.node), made.type, (how or "=", args), site)
+            self._bodies.append(Body(root, tuple(self.sites)))
+        self.sites = sites
+        return body
 
     def _apart(self, node: Any) -> Expr:
         """The expression *node* for the header: without sites."""
@@ -698,64 +717,67 @@ class _File(BodyReader):
         self, node: Any, declarator: Any, made: Declared, at: _Scope,
         templates: tuple[Any, ...], mods: tuple[str, ...], braces: Any = None,
     ) -> None:  # fmt: skip
-        named, function = made.node, made.function
+        named = made.node
         last = self.last(named)
         if last is None or not self.ids.keeps(node):
             return
-        if last.type == "operator_cast":
-            # ``operator T() const``
-            ret, function = self._cast_to(last)
-            if function is None:
-                return
-            name, shown = ".conv", "operator " + text(last.child_by_field_name("type"))
-        else:
-            ret = made.type
-            ref = self.ref(last)
-            assert ref is not None
-            name, shown = str(ref[1]), text(last)
-        mods = (*mods, *self._marks(node, named, last, function))
+        ret, function = self._cast_to(last) if last.type == "operator_cast" else (made.type, made.function)
+        if function is None:
+            return
         qualified = named.type == "qualified_identifier" and at.number is None
-        owner = at.name if at.number is not None else None
-        kind = "method" if at.number is not None else "function"
-        if name == owner or (qualified and _names_itself(self.ref(named))):
-            name, kind = ".ctor", "constructor"
-        elif node.child_by_field_name("type") is None and last.type != "operator_cast" and not qualified:
-            # A macro that declares something: ``TEST(a, b) { }``.
-            mods = (*mods, "unread") if not name.startswith(("~", "operator")) else mods
-        if self._hidden and at.number is None:
-            mods = (*mods, "static")
-        written = braces or node.child_by_field_name("body")
-        written = written or child_of(node, "try_statement", "constructor_try_statement")
-        apart = sum(1 for _ in templates)
-        own = templates
-        around: tuple[tuple[str, ...], tuple[Bound, ...]] = ((), ())
-        if qualified and apart:
-            # The first ones are the class's: ``template<T> template<U> A<T>::f``.
-            ref = self.ref(named)
-            count = _templated(ref[3] if ref is not None else None)
-            own, around = templates[count:], self._parameters(templates[:count])
+        name, kind, marks = self._function_name(node, named, at, qualified)
+        mods = (*mods, *self._marks(node, named, last, function), *marks)
+        written = braces or _body_of(node)
+        own, around = self._own_templates(named, templates) if qualified else (templates, _NO_TEMPLATES)
         tparams, bounds = self._parameters(own)
         params = self._read_parameters(function, at)
-        value: Expr = None
-        if written is not None and _is_auto(ret):
-            value = self._gives(written)
-        nodes = (node, declarator, function, *templates)
-        symbol = self._symbol(shown if name != ".ctor" else text(last), *nodes)
+        value = self._gives(written) if written is not None and _is_auto(ret) else None
+        symbol = self._symbol(_shown_name(last), node, declarator, function, *templates)
         body = None
         if written is not None:
-            ref = self.ref(named) if qualified and around == ((), ()) else None
-            of = ref[3] if ref is not None else self._class_ref(at.number)
+            plain = qualified and around == _NO_TEMPLATES
+            of = self._qualifier(named) if plain else self._class_ref(at.number)
             body = self._body(node, written, of, symbol)
+        else:
+            mods = (*mods, "declared")
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
         )  # fmt: skip
-        if written is None:
-            member = member._replace(mods=(*mods, "declared"))
         if qualified:
             self._outside(named, member, at, around)
         else:
             at.members.append(member)
+
+    def _function_name(
+        self, node: Any, named: Any, at: _Scope, qualified: bool
+    ) -> tuple[str, str, tuple[str, ...]]:
+        """The name and the kind of the member a function is, and what its place says of it."""
+        ref = self.ref(self.last(named))
+        assert ref is not None
+        name, held = str(ref[1]), at.number is not None
+        hidden = ("static",) if self._hidden and not held else ()
+        if (held and name == at.name) or (qualified and _names_itself(self.ref(named))):
+            return ".ctor", "constructor", hidden
+        kind = "method" if held else "function"
+        typed = node.child_by_field_name("type") is not None or name == ".conv"
+        if typed or qualified or name.startswith(("~", "operator")):
+            return name, kind, hidden
+        # A macro that declares something: ``TEST(a, b) { }``.
+        return name, kind, ("unread", *hidden)
+
+    def _own_templates(self, named: Any, templates: tuple[Any, ...]) -> tuple[tuple[Any, ...], _Templates]:
+        """Those of *templates* that a function outside its class has itself, and what the
+        others say of the class: ``template<T> template<U> A<T>::f``."""
+        if not templates:
+            return templates, _NO_TEMPLATES
+        count = _templated(self._qualifier(named))
+        return templates[count:], self._parameters(templates[:count])
+
+    def _qualifier(self, named: Any) -> TRef:
+        """What stands in front of the name in *named*."""
+        ref = self.ref(named)
+        return ref[3] if ref is not None else None
 
     def _cast_to(self, last: Any) -> tuple[TRef, Any]:
         """The type an ``operator T()`` gives, and its declarator."""
@@ -1010,6 +1032,29 @@ def _defaults_to_braces(node: Any) -> bool:
     while node is not None and node.type in ("binary_expression", "assignment_expression"):
         node = node.child_by_field_name("right")
     return node is not None and node.type == "initializer_list"
+
+
+def _type_mods(node: Any, target: TRef) -> tuple[str, ...]:
+    """What the definition *node* of a type says of it. *target*: what it specialises."""
+    special = ("special",) if target is not None else ()
+    if node.type != "enum_specifier":
+        return special
+    if any(c.type in ("class", "struct") for c in node.children):
+        return (*special, "scoped")
+    return (*special, "sized") if node.child_by_field_name("base") is not None else special
+
+
+def _body_of(node: Any) -> Any:
+    """What the function *node* runs, None for a declaration."""
+    body = node.child_by_field_name("body")
+    return body or child_of(node, "try_statement", "constructor_try_statement")
+
+
+def _shown_name(last: Any) -> str:
+    """The name that the symbol of a function has."""
+    if last.type == "operator_cast":
+        return "operator " + text(last.child_by_field_name("type"))
+    return text(last)
 
 
 def _is_auto(ref: TRef) -> bool:
