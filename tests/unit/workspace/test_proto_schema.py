@@ -42,6 +42,22 @@ def test_parse_messages_captures_fields_and_excludes_nested():
     assert [f.name for f in messages["Nested"]] == ["ignore_me"]
 
 
+def test_a_field_with_options_is_still_a_field():
+    _pkg, _svcs, messages = _parse_proto_file(
+        "message Req {\n"
+        "  string id = 1 [deprecated = true];\n"
+        "  map<string, string> tags = 2 [deprecated = true];\n"
+        "  oneof by { int32 age = 3 [(rules).int32 = { gte: 0, in: [1, 2] }]; string name = 4; }\n"
+        "}\n"
+    )
+    assert [(f.name, f.number) for f in messages["Req"]] == [
+        ("id", 1),
+        ("age", 3),
+        ("name", 4),
+        ("tags", 2),
+    ]
+
+
 def test_parse_rpc_resolves_request_and_response_types():
     _pkg, svcs, _messages = _parse_proto_file(PROTO)
     method = svcs[0].methods[0]

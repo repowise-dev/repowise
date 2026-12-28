@@ -82,15 +82,18 @@ _MAP_FIELD_RE = re.compile(
 #: members ARE the message's fields) by :data:`_ONEOF_RE`.
 _NESTED_BLOCK_RE = re.compile(r"\b(?:message|enum)\s+\w+\s*\{[^{}]*\}")
 _ONEOF_RE = re.compile(r"\boneof\s+\w+\s*\{([^{}]*)\}")
+#: A field's options: ``[deprecated = true]``, ``[(rules).int32 = { gte: 0 }]``.
+_OPTIONS_RE = re.compile(r"\[[^;]*\](?=\s*;)")
 
 
 def _flatten_message_body(body: str) -> str:
-    """Drop nested message/enum blocks, unwrap oneof groups.
+    """Drop field options and nested message/enum blocks, unwrap oneof groups.
 
     Leaves a flat body whose remaining ``;``-terminated statements are exactly
     the message's own fields (including oneof members), so the field regex never
     misattributes a nested type's fields or trips over block braces.
     """
+    body = _OPTIONS_RE.sub("", body)
     prev = ""
     while prev != body:
         prev = body
