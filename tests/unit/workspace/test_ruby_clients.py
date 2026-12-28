@@ -183,6 +183,18 @@ class TestRubyClientsRecognition:
         rows = list(net_http_calls(NET_HTTP_OPAQUE_RB))
         assert [(r.method, r.url) for r in rows] == [("GET", "uri")]
 
+    def test_restclient_request_execute_reads_its_keywords(self) -> None:
+        content = (
+            "RestClient::Request.execute(method: :put, url: 'https://hub.example.com/api/jobs/1',\n"
+            "                            payload: body, timeout: 5)\n"
+            "RestClient::Request.execute(:method => :delete, :url => \"#{BASE}/api/jobs/#{id}\")\n"
+            "RestClient::Request.execute(method: verb, url: '/api/any')\n"
+        )
+        assert [c.contract_id for c in _contracts(content)] == [
+            "http::PUT::/api/jobs/1",
+            "http::DELETE::/api/jobs/{param}",
+        ]
+
     def test_connection_receiver_comes_from_faraday_new(self) -> None:
         rows = list(faraday_connection_calls(FARADAY_RB))
         assert [(r.method, r.origin) for r in rows] == [("GET", ContractOrigin.NAME_HEURISTIC)]
