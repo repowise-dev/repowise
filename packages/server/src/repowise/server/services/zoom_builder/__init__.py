@@ -339,11 +339,13 @@ async def build_zoom_map(
     *,
     max_depth: int | None = None,
     focus: str | None = None,
+    cut: dict | None = None,
 ) -> ZoomMap:
-    """Derive the zoom map for ``repo_id`` from the persisted graph."""
+    """Derive the zoom map for ``repo_id`` from the persisted graph; *cut* is the
+    dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
     from repowise.core.persistence import crud
 
-    view = await build_architecture_view(session, repo_id, include_symbols=False)
+    view = await build_architecture_view(session, repo_id, include_symbols=False, cut=cut)
     modules = await _load_module_names(session, repo_id)
     # The view is file-only, so the whole symbol-level execution graph was
     # filtered out of it. Read it back and project it onto file pairs.

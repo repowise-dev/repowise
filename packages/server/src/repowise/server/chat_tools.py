@@ -167,7 +167,7 @@ async def execute_entry(
         _scope_repo_arg(entry, scoped_arguments, repo, pinned)
         if (
             principal is not None
-            and principal.repo_scope is not None
+            and restricted
             and reads_every_repo(entry.name, scoped_arguments)
             and not await may_read_workspace(principal)
         ):

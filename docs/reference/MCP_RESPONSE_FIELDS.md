@@ -742,11 +742,12 @@ Counts of different windows are listed side by side, never summed. No message, u
 
 | Field | Meaning |
 |-------|---------|
-| `headline` | What is shown, of how many match, how many were withheld, and the production languages no pass judges with their file counts |
+| `headline` | What is shown, of how many match, how many were withheld, how many more need a look, and the production languages no pass judges with their file counts |
 | `coverage` | When the tiers list every match: the languages judged, what no pass judges, and the languages not judged at all |
-| `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
+| `tiers` | `high` (0.7+), `medium` (0.5 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
-| `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
+| `summary` | Totals over the listed open findings in production code: `filtered_findings`, `filters`, `scope` |
+| `summary.need_a_look` | Stored findings under 0.5, counted and not listed. `min_confidence=0.4` lists them. Absent at zero |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
 | `summary.withheld_types` | Finding types held back, with their count. `kind=` shows a provisional one, marked unverified; a hidden one (`unused_internal`) stays out |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |

@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     KnowledgeMatrixResponse,
     OwnerAliases,
@@ -153,6 +153,7 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
 @router.get("/{repo_id}/owners", response_model=Paginated[OwnerListEntry])
 async def list_owners(
     repo_id: str,
+    request: Request,
     q: str = Query("", description="Substring filter on name or email"),
     sort: str = Query(
         "files_owned",
@@ -167,7 +168,9 @@ async def list_owners(
 ) -> Paginated[OwnerListEntry]:
     """Directory of contributors with rollup stats — engineering-leader view."""
 
-    accs, module_totals = await aggregate_owners(session, repo_id)
+    accs, module_totals = await aggregate_owners(
+        session, repo_id, cross_repo_cut_inputs(request, repo_id)
+    )
     entries = [
         _to_list_entry(a, module_totals)
         for a in accs.values()
@@ -205,19 +208,21 @@ async def list_owners(
 @router.get("/{repo_id}/owners/summary", response_model=OwnersSummaryResponse)
 async def get_owners_summary(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Truck factor, single-owner files, silos, concentration and activity, people only."""
-    return await owner_summary(session, repo_id)
+    return await owner_summary(session, repo_id, cross_repo_cut_inputs(request, repo_id))
 
 
 @router.get("/{repo_id}/owners/knowledge-matrix", response_model=KnowledgeMatrixResponse)
 async def get_knowledge_matrix(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Every code file's top authors and risk facts, for client-side off-boarding."""
-    return await knowledge_matrix(session, repo_id)
+    return await knowledge_matrix(session, repo_id, cross_repo_cut_inputs(request, repo_id))
 
 
 @router.get(
@@ -227,6 +232,7 @@ async def get_knowledge_matrix(
 async def get_owner(
     repo_id: str,
     owner_key: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> OwnerProfileResponse:
     """Full profile for one contributor.
@@ -237,7 +243,9 @@ async def get_owner(
     """
 
     key = unquote(owner_key).strip().lower() if "@" in owner_key else unquote(owner_key)
-    accs, module_totals = await aggregate_owners(session, repo_id)
+    accs, module_totals = await aggregate_owners(
+        session, repo_id, cross_repo_cut_inputs(request, repo_id)
+    )
     acc = accs.get(key)
     if acc is None:
         # Last-ditch fallback: case-insensitive lookup by name.

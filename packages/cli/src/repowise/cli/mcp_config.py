@@ -107,12 +107,13 @@ def repo_shared_repowise_command(script: str = "repowise") -> str:
     machine-specific detail.
     """
     import os
-    import shutil
+
+    from repowise.core.programs import find_program
 
     pinned = resolve_repowise_command(script)
     if pinned == script:
         return script
-    found = shutil.which(script)
+    found = find_program(script)
     if found is None:
         return pinned
     # An activated virtualenv or conda environment is on this shell's PATH only.

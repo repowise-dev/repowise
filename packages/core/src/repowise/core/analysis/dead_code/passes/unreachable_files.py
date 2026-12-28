@@ -2,28 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections import defaultdict
+from collections.abc import Iterable
+from itertools import islice
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from ....code_origin import code_origin
-from ....ingestion.languages.families import calling_family
 from ....ingestion.languages.registry import REGISTRY
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
-    _NON_CODE_LANGUAGES,
     _WEAK_RESOLVER_LANGUAGES,
     _is_fixture_path,
+    is_prose,
 )
 from ..cpp_reachability import is_cpp_source_path
-from ..file_reachability import is_file_reachable
+from ..file_reachability import ReachabilityRescues, is_file_reachable, is_only_exempt
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
-from ..mentions import searchable_token
+from ..mentions import any_casing, searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import (
-    DOUBT_CONFIDENCE,
-    NO_GIT_SIGNAL_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
     Doubt,
     path_risk_factors,
     risk_evidence,
@@ -34,15 +33,14 @@ if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
 
 
-#: ``(days, confidence)`` rungs for a file with no commit in 90 days, oldest
-#: first. ``_is_old`` uses strict >, so days-1 gives >= semantics: a year or
-#: more untouched is 1.0, very likely dead.
-_GIT_AGE_RUNGS: tuple[tuple[int, float], ...] = ((364, 1.0), (179, 0.9), (89, 0.8))
-
 #: Declarations whose name another file writes to use the file: a module
 #: (Elixir ``defmodule``, Ruby ``module``). A type's name is
 #: ``clamp_named_types``' question, asked after the passes.
 _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
+
+#: Languages where the folder is the unit of use, so an unreached one is one unused package.
+_FOLDER_IS_UNIT: frozenset[str] = frozenset({"go"})
+
 
 class UnreachableFilePass:
     """Scores each file the shared reachability predicate cannot reach."""
@@ -50,7 +48,6 @@ class UnreachableFilePass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
-        self._origins: dict[str, str] = {}
 
     def candidates(self, whitelist: set[str]) -> list[tuple[str, dict]]:
         """The files nothing can reach that are not tests, fixtures, or config."""
@@ -84,19 +81,20 @@ class UnreachableFilePass:
                 continue
             candidates.append((str(node), node_data))
         for path, _ in candidates:
-            self.ctx.mentions.expect(self._names_of(path) | self._types_of(path), [path])
+            self.ctx.mentions.expect(self._types_of(path), [path], self._names_of(path))
         return candidates
 
     def findings(self, candidates: list[tuple[str, dict]]) -> list[DeadCodeFindingData]:
         """One scored finding for each of *candidates*."""
-        mentions = self._production_mentions(candidates)
+        writers = self._name_writers(candidates)
         return [
-            self._make_unreachable_finding(path, node_data, mentions.get(path))
+            self._make_unreachable_finding(path, node_data, writers.get(path))
             for path, node_data in candidates
         ]
 
-    def _names_of(self, path: str) -> set[bytes]:
-        """What another file writes to use *path*: its stem and its declared names.
+    def _names_of(self, path: str) -> dict[bytes, str]:
+        """What another file writes to use *path*, by :func:`any_casing`: its stem
+        and its declared names.
 
         A dotted module name (``AppWeb.HealthController``) is searched by its
         last segment, the part every spelling of it shares.
@@ -107,7 +105,7 @@ class UnreachableFilePass:
             for _, sym in self.ctx._defined_symbols(path)
             if _is_public_top_level(sym, _NAMED_DECLARATION_KINDS)
         ]
-        return {searchable_token(name) for name in names} - {b""}
+        return {folded: name for name in names if (folded := any_casing(name))}
 
     def _types_of(self, path: str) -> set[bytes]:
         """The names ``clamp_named_types`` asks about once the file has a finding."""
@@ -117,55 +115,32 @@ class UnreachableFilePass:
             if _is_public_top_level(sym, _TYPE_DECLARATION_KINDS)
         }
 
-    def _production_mentions(
-        self, candidates: list[tuple[str, dict]]
-    ) -> dict[str, tuple[str, str]]:
-        """``path -> (writer, name)`` for each candidate production code names.
+    def _name_writers(self, candidates: list[tuple[str, dict]]) -> dict[str, tuple[str, str]]:
+        """``path -> (writer, name)`` for each candidate whose name another file writes.
 
-        A writer counts only when
-        it is a code file of the candidate's language whose origin is production
-        and that is not itself a candidate: a test naming its subject, a doc
-        listing it, a file in another language or another unreachable file
-        says nothing about runtime use. A name is not proof
-        of use, so this caps a finding and never drops it. Ceiling: a common
-        stem (``utils``) matches by coincidence, which can only cap a dead file
-        too low, the safe direction.
+        A plugin list, a template or a loader in another language uses a file by
+        its name, in the casing of its own conventions. Prose does not: a doc
+        writes a name without using it. A name is no proof of use either, so
+        this is a doubt; a common stem (``utils``) is in doubt by coincidence.
         """
-        if not candidates or not self.ctx._source_map:
-            return {}
         wanted = {path: self._names_of(path) for path, _ in candidates}
-        languages = {path: calling_family(data.get("language") or "") for path, data in candidates}
-        writers = self.ctx.mentions.writers(set().union(*wanted.values()), parts=True)
-        mentions: dict[str, tuple[str, str]] = {}
-        for path, names in wanted.items():
-            found = sorted(
-                (writer, name.decode())
-                for name in names
-                for writer in writers.get(name, ())
-                if writer not in wanted
-                and self._is_code(writer)
-                and calling_family(self.graph.nodes[writer].get("language") or "") == languages[path]
-                and self._is_production(writer)
-            )
-            if found:
-                mentions[path] = found[0]
-        return mentions
-
-    def _is_code(self, path: str) -> bool:
-        """Whether the graph reads *path* as code, not docs, data or config."""
-        language = self.graph.nodes[path].get("language") if path in self.graph else None
-        return language is not None and language not in _NON_CODE_LANGUAGES
-
-    def _is_production(self, path: str) -> bool:
-        """Whether ``code_origin`` reads *path* as production code."""
-        if path not in self._origins:
-            self._origins[path] = code_origin(
-                path,
-                self.ctx._source_map.get(path),
-                is_test=self.graph.nodes[path].get("is_test"),
-                repo_root=self.ctx._repo_root,
-            )
-        return self._origins[path] == "production"
+        spellers = self.ctx.mentions.spellers({name for names in wanted.values() for name in names})
+        # Two are enough: one of them is not the file itself. A common stem has
+        # thousands of files and as many writers.
+        first = {
+            spelling: list(islice((w for w in writers if not is_prose(w)), 2))
+            for spelling, writers in spellers.items()
+        }
+        found = {
+            path: [
+                (writer, name)
+                for spelling, name in names.items()
+                for writer in first.get(spelling, ())
+                if writer != path
+            ]
+            for path, names in wanted.items()
+        }
+        return {path: min(writers) for path, writers in found.items() if writers}
 
     def _make_unreachable_finding(
         self,
@@ -173,28 +148,11 @@ class UnreachableFilePass:
         node_data: dict,
         mention: tuple[str, str] | None = None,
     ) -> DeadCodeFindingData:
-        """Create an unreachable file finding with confidence scoring.
+        """The finding for one file nothing reaches, with every doubt the graph shows.
 
-        *mention* is ``(writer, name)`` when production code writes the file's
-        name (see :meth:`_production_mentions`).
+        *mention* is ``(writer, name)`` when another file writes the file's name
+        (see :meth:`_name_writers`).
         """
-        git_meta = self.ctx.git_meta_map.get(node)
-        # No row at all is not "no commits in 90 days": that rung is for a
-        # file git has data on. Scored below the deletion-ready threshold and
-        # said so in the evidence, on every path that builds this map.
-        no_git_signal = not git_meta
-        git_meta = git_meta or {}
-        commit_90d = git_meta.get("commit_count_90d", 0)
-        last_commit = git_meta.get("last_commit_at")
-        age_days = git_meta.get("age_days")
-        primary_owner = git_meta.get("primary_owner_name")
-
-        confidence = (
-            NO_GIT_SIGNAL_CONFIDENCE
-            if no_git_signal
-            else self._git_age_confidence(commit_90d, last_commit, age_days)
-        )
-
         # A compilation unit reaching here is one no build file claims (a
         # claimed one is rescued as build_listed).
         compilation_unit = is_cpp_source_path(node)
@@ -205,14 +163,12 @@ class UnreachableFilePass:
             file_path=node,
             symbol_name=None,
             symbol_kind=None,
-            confidence=confidence,
+            confidence=WEAK_DOUBT_CONFIDENCE,
             reason=(
                 "No build file lists this source file"
                 if compilation_unit
                 else "File has no importers (in_degree=0)"
             ),
-            last_commit_at=last_commit if isinstance(last_commit, datetime) else None,
-            commit_count_90d=commit_90d,
             lines=lines,
             evidence=[
                 "No build file the index reads (CMake, MSBuild, SCons, setup.py, "
@@ -222,18 +178,11 @@ class UnreachableFilePass:
                 else "in_degree=0 (no files import this)"
             ],
             # A whole file is a review candidate, never deletion-ready: see
-            # ``REVIEW_ONLY_KINDS``. Confidence still ranks it.
+            # ``REVIEW_ONLY_KINDS``.
             safe_to_delete=False,
-            primary_owner=primary_owner,
-            age_days=age_days,
             risk_factors=list(risk_factors),
+            **self.ctx._git_fields(node),
         )
-        if no_git_signal:
-            finding.evidence.append("No git history recorded for this file")
-        elif commit_90d == 0:
-            finding.evidence.append("No commits in last 90 days")
-        elif commit_90d:
-            finding.evidence.append("Changed in the last 90 days")
         self._doubt_missing_importer(finding, node_data.get("language"), mention)
         # Nothing ever includes a ``.c``/``.cpp``: the build compiles it, and a
         # Makefile wildcard or a Bazel glob the index cannot read may list it.
@@ -264,9 +213,6 @@ class UnreachableFilePass:
                 Doubt.NAMESPACE_IMPORT,
                 "Imported by namespace, not by file, so having no importer is weak evidence",
             )
-        # The two below are said only where they hold the confidence down.
-        if finding.confidence <= DOUBT_CONFIDENCE[Doubt.WEAK_LANGUAGE]:
-            return
         if language in _WEAK_RESOLVER_LANGUAGES:
             finding.doubt(
                 Doubt.WEAK_LANGUAGE,
@@ -275,27 +221,43 @@ class UnreachableFilePass:
             )
         if mention:
             finding.doubt(
-                Doubt.NAMED_IN_PRODUCTION,
+                Doubt.FILE_NAMED,
                 f"Its name '{mention[1]}' is written in {mention[0]}, "
                 "which may use it without an import",
             )
+        elif self.ctx.mentions.source_map and not any_casing(PurePosixPath(path).stem):
+            finding.doubt(Doubt.FILE_NAMED, "Its name could not be searched for")
 
-    def _git_age_confidence(
-        self, commit_90d: int, last_commit: Any, age_days: int | None
-    ) -> float:
-        """The git-age evidence ladder for a file no edge reaches."""
-        if commit_90d != 0:
-            return 0.4
-        if last_commit:
-            for days, confidence in _GIT_AGE_RUNGS:
-                if self._is_old(last_commit, days=days):
-                    return confidence
-        if age_days is not None and age_days < 30:
-            return 0.55  # Recently created: may be work in progress
-        return 0.7
 
-    def _is_old(self, dt: Any, days: int = 180) -> bool:
-        """Return True if datetime is more than `days` before the indexed commit."""
-        if isinstance(dt, datetime):
-            return self.ctx.days_since(dt) > days
-        return False
+def unreached_folders(
+    findings: Iterable[DeadCodeFindingData], graph: Any, rescues: ReachabilityRescues
+) -> dict[str, str]:
+    """``{path: line}`` for each unreachable file in a folder where nothing is reached.
+
+    One unreached file among used ones was left behind; a whole unreached folder
+    says as much about what the graph can see. It takes two files of one language.
+    A test does not count as reached, nor does a file that is only never judged
+    (``__init__.py``, a tool config).
+    """
+    unreached = {f.file_path for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE}
+    folders: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for path in unreached:
+        folders[_folder(path), graph.nodes[path].get("language") or ""].append(path)
+    wanted = {
+        key for key, paths in folders.items() if len(paths) > 1 and key[1] not in _FOLDER_IS_UNIT
+    }
+    for node, data in graph.nodes(data=True) if wanted else ():
+        if data.get("node_type") == "symbol" or data.get("is_test") or node in unreached:
+            continue
+        key = (_folder(str(node)), data.get("language") or "")
+        if key in wanted and not is_only_exempt(str(node), graph, rescues):
+            wanted.discard(key)
+    return {
+        path: f"No {key[1]} file in its folder is reached, so something may load the folder"
+        for key in wanted
+        for path in folders[key]
+    }
+
+
+def _folder(path: str) -> str:
+    return path.rpartition("/")[0]

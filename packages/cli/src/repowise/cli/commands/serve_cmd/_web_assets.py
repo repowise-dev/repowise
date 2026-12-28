@@ -21,6 +21,7 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.fsutils import replace_with_retry
 from repowise.core.platform.offline import OfflineError, is_offline, require_online
 from repowise.core.procutils import try_lock_file, unlock_file
+from repowise.core.programs import find_program
 from repowise.core.source_checkout import checkout_root
 
 _GITHUB_REPO = "repowise-dev/repowise"
@@ -38,7 +39,7 @@ _NODE_MIN_MAJOR = 20  # Next.js 15 (see packages/web/package.json engines.node)
 
 def _node_available() -> str | None:
     """Return the path to node binary, or None."""
-    return shutil.which("node")
+    return find_program("node")
 
 
 def _node_major_version(node: str) -> int | None:
@@ -68,7 +69,7 @@ def _node_major_version(node: str) -> int | None:
 
 def _npm_available() -> str | None:
     """Return the path to npm binary, or None."""
-    return shutil.which("npm")
+    return find_program("npm")
 
 
 def _web_is_cached(version: str) -> bool:

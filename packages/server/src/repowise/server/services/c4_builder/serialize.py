@@ -137,11 +137,14 @@ async def build_architecture_view_response(
     session: AsyncSession,
     repo_id: str,
     include_symbols: bool = False,
+    cut: dict | None = None,
 ) -> ArchitectureViewResponse:
     """Build + serialize the architecture view in one call.
 
     The single entry point for both the HTTP endpoint and artifact
     precomputation.
     """
-    view = await build_architecture_view(session, repo_id, include_symbols=include_symbols)
+    view = await build_architecture_view(
+        session, repo_id, include_symbols=include_symbols, cut=cut
+    )
     return architecture_view_response(view)

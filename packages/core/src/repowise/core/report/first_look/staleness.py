@@ -75,7 +75,12 @@ def compare(
 
 
 async def staleness(
-    session: Any, repository_id: str, report: FirstLookReport, repo_root: Path | None = None
+    session: Any,
+    repository_id: str,
+    report: FirstLookReport,
+    repo_root: Path | None = None,
+    *,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> Staleness:
     """*report* against the index as it is now (read only, no model call)."""
     from repowise.core.persistence.models import Repository
@@ -83,7 +88,7 @@ async def staleness(
     from .collect import collect_sections
     from .context import load_context
 
-    ctx = await load_context(session, repository_id, repo_root)
+    ctx = await load_context(session, repository_id, repo_root, cross_repo=cross_repo)
     collected, unavailable = await collect_sections(ctx)
     repo = await session.get(Repository, repository_id)
     return compare(

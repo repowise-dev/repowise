@@ -56,6 +56,26 @@ _DECISION_SOURCE_LABELS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _dead_code_line(report: Any) -> str:
+    """The progress line's counts: the default list, and how many it leaves out."""
+    from repowise.core.analysis.dead_code.serving import (
+        NEED_A_LOOK_COMMAND,
+        headline_counts,
+        need_a_look_text,
+    )
+
+    # Health has not stored the origins yet: the path decides.
+    counts = headline_counts(report.findings, {})
+    kinds = counts["by_kind"]
+    line = (
+        f"→ {kinds.get('unreachable_file', 0)} unreachable files · "
+        f"{kinds.get('unused_export', 0)} unused exports · "
+        f"~{counts['deletable_lines']:,} deletable lines"
+    )
+    more = need_a_look_text(counts["need_a_look"], NEED_A_LOOK_COMMAND)
+    return f"{line} · {more}" if more else line
+
+
 async def _run_dead_code_analysis(
     graph_builder: Any,
     git_meta_map: dict[str, dict],
@@ -98,13 +118,7 @@ async def _run_dead_code_analysis(
         report = await asyncio.to_thread(analyzer.analyze, None, on_step=_step)
 
         if progress:
-            unreachable = sum(1 for f in report.findings if f.kind.value == "unreachable_file")
-            unused_exports = sum(1 for f in report.findings if f.kind.value == "unused_export")
-            progress.on_message(
-                "info",
-                f"→ {unreachable} unreachable files · "
-                f"{unused_exports} unused exports · ~{report.deletable_lines:,} deletable lines",
-            )
+            progress.on_message("info", _dead_code_line(report))
 
         _phase_done(progress, "dead_code")
         return report

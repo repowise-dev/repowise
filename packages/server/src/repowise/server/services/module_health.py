@@ -37,8 +37,11 @@ from repowise.core.persistence.models import (
 top_level_module = module_label
 
 
-async def aggregate_modules(session: AsyncSession, repo_id: str) -> dict[str, ModuleAccumulator]:
-    """Fetch the four inputs for *repo_id* and fold them by top-level module."""
+async def aggregate_modules(
+    session: AsyncSession, repo_id: str, cut: dict | None = None
+) -> dict[str, ModuleAccumulator]:
+    """Fetch the four inputs for *repo_id* and fold them by top-level module; *cut*
+    is the dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
 
     # Each git row carries its file's stored origin, so the fold counts hotspots
     # in the hotspot list's scope (a file with no health row reads its path).
@@ -57,7 +60,7 @@ async def aggregate_modules(session: AsyncSession, repo_id: str) -> dict[str, Mo
             )
         )
     ).all()
-    dead_rows, _outside = await shown_production_findings(session, repo_id)
+    dead_rows, _outside = await shown_production_findings(session, repo_id, **(cut or {}))
     decisions = (
         await session.execute(
             select(DecisionRecord.id, DecisionRecord.affected_modules_json).where(
@@ -69,7 +72,7 @@ async def aggregate_modules(session: AsyncSession, repo_id: str) -> dict[str, Mo
 
 
 async def build_single_file_health(
-    session: AsyncSession, repo_id: str, file_path: str
+    session: AsyncSession, repo_id: str, file_path: str, cut: dict | None = None
 ) -> dict | None:
     """Build a ModuleHealthDetail-compatible dict for a single file.
 
@@ -100,7 +103,9 @@ async def build_single_file_health(
     ).scalar_one_or_none()
 
     # 3. dead_code_findings for this file
-    findings, _outside = await shown_production_findings(session, repo_id, file_paths=[file_path])
+    findings, _outside = await shown_production_findings(
+        session, repo_id, file_paths=[file_path], **(cut or {})
+    )
     dead_code_count = len(findings)
     dead_code_lines = sum(f.lines or 0 for f in findings)
 

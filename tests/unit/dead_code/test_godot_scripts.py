@@ -141,7 +141,7 @@ def test_a_parent_scene_connects_a_handler_of_an_instance(tmp_path: Path, inheri
     assert found == {("part.gd", "_on_miss"), ("twin.gd", "_on_hit")}
 
 
-def _confidence(root: Path, loader: str) -> dict[str, float]:
+def _doubted(root: Path, loader: str) -> dict[str, bool]:
     files = {
         "game/project.godot": '[autoload]\nMain="*res://main.gd"\n',
         "game/main.gd": f"extends Node\nfunc _ready(kind):\n\tvar x = {loader}\n",
@@ -151,15 +151,16 @@ def _confidence(root: Path, loader: str) -> dict[str, float]:
     }
     found = [f for f in _findings(root, files) if f.kind is DeadCodeKind.UNREACHABLE_FILE]
     assert not any(f.safe_to_delete for f in found)
-    return {f.file_path: f.confidence for f in found}
+    return {f.file_path: any("dynamic imports" in line for line in f.evidence) for f in found}
 
 
 def test_a_computed_load_is_a_doubt_about_every_script_of_its_project(tmp_path: Path) -> None:
-    computed = _confidence(tmp_path / "a", 'load("res://kinds/%s.gd" % kind)')
-    literal = _confidence(tmp_path / "b", 'load("res://none.gd")')
-    assert computed["game/kinds/fire.gd"] == 0.4
-    assert literal["game/kinds/fire.gd"] > 0.4
-    assert computed["other/lost.gd"] == literal["other/lost.gd"] > 0.4
+    computed = _doubted(tmp_path / "a", 'load("res://kinds/%s.gd" % kind)')
+    literal = _doubted(tmp_path / "b", 'load("res://none.gd")')
+    assert computed["game/kinds/fire.gd"]
+    assert not literal["game/kinds/fire.gd"]
+    assert not computed["other/lost.gd"]
+    assert not literal["other/lost.gd"]
 
 
 @pytest.mark.parametrize(
