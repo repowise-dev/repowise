@@ -325,3 +325,22 @@ def test_a_client_that_leaves_during_the_load_leaves_no_process(tmp_path):
     server.stdin.close()
     assert server.wait(60) == 0
     assert "get_answer" in (tmp_path / "not_loaded").read_text()
+
+
+def test_every_built_in_tool_is_named_where_no_tool_module_is_imported():
+    import repowise.server.mcp_server as server
+    from repowise.core.registry import mcp_tool_registry
+    from repowise.core.registry.tool_selection import (
+        BUILTIN_TOOLS,
+        LEAN_WORKSPACE_EXTRAS,
+        OPT_IN_WORKSPACE_TOOLS,
+    )
+
+    assert set(server._TOOL_MODULES) == BUILTIN_TOOLS
+    server.ensure_full_surface()
+    workspace_only = {
+        e.name
+        for e in mcp_tool_registry.entries()
+        if e.requires_workspace and e.name in BUILTIN_TOOLS
+    }
+    assert workspace_only == LEAN_WORKSPACE_EXTRAS | OPT_IN_WORKSPACE_TOOLS
