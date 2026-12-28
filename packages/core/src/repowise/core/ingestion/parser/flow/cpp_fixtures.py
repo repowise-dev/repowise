@@ -25,10 +25,9 @@ _FIXTURE_AT: dict[str, int | None] = {
 }
 _SUITE = b"BOOST_FIXTURE_TEST_SUITE"
 _SUITE_RE = re.compile(
-    rb"^[ \t]*BOOST_(?:(FIXTURE|AUTO)_TEST_SUITE[ \t]*\(\s*\w+\s*(?:,\s*([\w:]+)\s*[,)])?|(AUTO_TEST_SUITE_END)\b)",
-    re.MULTILINE,
+    rb"\bBOOST_(?:(FIXTURE|AUTO)_TEST_SUITE[ \t]*\(\s*\w+\s*(?:,\s*([\w:]+)\s*[,)])?|(AUTO_TEST_SUITE_END)\b)"
 )
-_NAME_RE = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+_NAME_RE = re.compile(r"(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
 
 
 class Fixtures:
@@ -47,8 +46,8 @@ class Fixtures:
             if m.group(3):
                 del around[max(len(around) - 1, 1) :]
             else:
-                named = _named((m.group(2) or b"").decode()) if m.group(1) == b"FIXTURE" else None
-                around.append(named or around[-1])
+                own = m.group(1) == b"FIXTURE"
+                around.append(_named((m.group(2) or b"").decode()) if own else around[-1])
             self._starts.append(m.end())
             self._held.append(around[-1])
 
@@ -81,7 +80,7 @@ class Fixtures:
 def _named(name: str) -> TRef:
     if not _NAME_RE.fullmatch(name):
         return None
-    ref: TRef = None
-    for part in name.split("::"):
+    ref: TRef = ("root",) if name.startswith("::") else None
+    for part in name.removeprefix("::").split("::"):
         ref = ("n", part, None, ref)
     return ref

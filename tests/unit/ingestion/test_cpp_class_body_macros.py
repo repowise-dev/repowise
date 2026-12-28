@@ -19,6 +19,7 @@ from repowise.core.analysis.dead_code.c_name_uses import drop_preprocessed_named
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, GraphBuilder
 from repowise.core.ingestion.graph_warmups import _mark_cpp_entry_point_files
+from repowise.core.ingestion.lang_helpers.source_prep import prepare_cpp_source
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
 
@@ -160,14 +161,37 @@ def test_macro_used_in_a_class_body_counts_as_a_use_of_its_define() -> None:
     assert drop_preprocessed_named_elsewhere([define], files, declarations) == []
 
 
-@pytest.mark.parametrize("behind", ["", "  // no copies", "\n    /* none */"])
-def test_a_last_macro_without_a_semicolon_keeps_the_class(behind: str) -> None:
+@pytest.mark.parametrize(
+    "last",
+    [
+        "Q_DISABLE_COPY(Player)", "Q_DISABLE_COPY(Player)  // no copies", "Q_DISABLE_COPY(Player)\n    /* none */",
+        "Q_DISABLE_COPY(Player) /* none */", "Q_DISABLE_COPY (Player)", "Q_DISABLE_COPY(Player)\n    Q_INFO(Player)",
+        "Q_DISABLE_COPY(Player) Q_INFO(Player)",
+    ],
+)  # fmt: skip
+def test_a_last_macro_without_a_semicolon_keeps_the_class(last: str) -> None:
     source = (
         "class Player {\npublic:\n    void play();\n    static Player* make();\n"
         "    struct Job {\n        void stop();\n     private:\n        Q_DISABLE_COPY(Job)\n    };\n"
-        f"    QMap<short, QColor> colors_;\n    Q_DISABLE_COPY(Player){behind}\n}};\n"
+        f"    QMap<short, QColor> colors_;\n    {last}\n}};\n"
         "Q_DECLARE_METATYPE(PlayerList)\n"
     )
     members = _members(source)
 
     assert members == {"Player": {"play", "make", "Job"}, "Job": {"stop"}}
+
+
+def test_a_last_macro_may_share_the_line_of_the_brace() -> None:
+    source = "class A {\n  void go();\n  int n; Q_DISABLE_COPY(A) };\nclass B {\n  void run();\n};\n"
+    assert _members(source) == {"A": {"go"}, "B": {"run"}}
+
+
+def test_a_value_in_braces_is_no_last_macro() -> None:
+    source = b"struct Foo one{ MAX(1) };\nstruct Foo two{ 1, MAX(2) };\nenum class E { A(1) };\n"
+    assert prepare_cpp_source(source) == source
+
+
+@pytest.mark.parametrize("call", ["emit (next());", "emit (a, g (b));", "if (b) emit (1);", "x = a &&\n    emit and f(1);"])
+def test_a_name_emit_that_no_name_follows_stays(call: str) -> None:
+    source = f"void run() {{\n  {call}\n}}\n".encode()
+    assert prepare_cpp_source(source) == source

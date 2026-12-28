@@ -92,6 +92,21 @@ def test_a_suite_that_is_not_compiled_gives_no_fixture(asked: Asked, hidden: str
     assert asked(f"{text}  /*it*/hit();\n}}\n") == {"it": "2"}
 
 
+@pytest.mark.parametrize(
+    ("suites", "line"),
+    [
+        ("BOOST_FIXTURE_TEST_SUITE(in, Tp<3>)", None),
+        ("BOOST_FIXTURE_TEST_SUITE(in, ::Other)", "1"),
+        ("BOOST_AUTO_TEST_CASE(a) {} BOOST_AUTO_TEST_SUITE_END()", None),
+        ("BOOST_FIXTURE_TEST_SUITE(in, Other) BOOST_AUTO_TEST_SUITE_END()", "2"),
+    ],
+)
+def test_a_suite_has_its_own_fixture(asked: Asked, suites: str, line: str | None) -> None:
+    text = f"{_FIXTURES}BOOST_FIXTURE_TEST_SUITE(all, Fixture)\n{suites}\nBOOST_AUTO_TEST_CASE(one)\n{{\n"
+    found = asked(f"{text}  /*it*/hit();\n}}\n")["it"]
+    assert found == line if line else found.startswith("?")
+
+
 def test_a_signal_is_called_behind_emit(asked: Asked) -> None:
     found = asked("""struct Part { void moved(int a); };
 class Panel {
