@@ -81,8 +81,10 @@ class _Package:
         if spec.type == "type_alias":
             self.aliases.add(name)
         self.underlying[name] = _type(body)
-        if body.type != "struct_type":
-            return
+        if body.type == "struct_type":
+            self._declare_fields(name, body)
+
+    def _declare_fields(self, name: str, body: Node) -> None:
         for group in body.named_children:
             for member in group.named_children:
                 typ = _type(member.child_by_field_name("type"))
