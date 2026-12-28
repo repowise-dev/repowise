@@ -33,6 +33,7 @@ from repowise.core.analysis.decisions.policy import (
 )
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.forges import detect_forge, get_forge
+from repowise.core.fsutils import link_leaves
 
 from .adr import (
     _ADR_STATUS_MAP,
@@ -962,7 +963,7 @@ class DecisionExtractor:
             if source is not None:
                 return source.decode("utf-8", errors="replace")
         abs_path = self._repo_path / rel_path
-        if not abs_path.is_file():
+        if not abs_path.is_file() or link_leaves(abs_path, self._repo_path):
             return None
         try:
             return abs_path.read_text(encoding="utf-8", errors="replace")

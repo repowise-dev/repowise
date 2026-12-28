@@ -187,6 +187,21 @@ def repo_relative(
         return None
 
 
+def link_leaves(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+    """Whether *path* is a link (symlink or Windows junction) to something not under *root*.
+
+    One ``lstat`` for a plain file or folder; only a link is resolved.
+    """
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return False
+    is_link = stat.S_ISLNK(found.st_mode) or (
+        os.name == "nt" and found.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
+    return is_link and repo_relative(path, root, resolve=True) is None
+
+
 def strip_dir_prefix(path: str, base: str) -> str:
     """POSIX *path* relative to directory *base*; unchanged outside it or when *base* is empty."""
     if base and path.startswith(base + "/"):

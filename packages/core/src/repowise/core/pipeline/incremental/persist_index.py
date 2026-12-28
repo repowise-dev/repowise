@@ -190,13 +190,16 @@ async def mark_tombstones(ctx: IncrementalPersist) -> None:
     # next full regeneration.
     from repowise.core.pipeline.persist import (
         mark_tombstone_pages,
+        outside_link_candidates,
         tombstone_candidates,
     )
 
     with timed(ctx.timings, "persist.tombstones"):
-        ctx.tombstoned_page_ids += await mark_tombstone_pages(
-            ctx.session, ctx.repo_id, tombstone_candidates(ctx.file_diffs)
+        gone = tombstone_candidates(ctx.file_diffs)
+        gone += await outside_link_candidates(
+            ctx.session, ctx.repo_id, _outside_links(ctx) - {path for path, _ in gone}
         )
+        ctx.tombstoned_page_ids += await mark_tombstone_pages(ctx.session, ctx.repo_id, gone)
 
 
 async def rebuild_tree(ctx: IncrementalPersist) -> None:
@@ -479,8 +482,11 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     from repowise.core.persistence.crud import (
         purge_proposed_decisions_by_source,
     )
+    from repowise.core.persistence.crud.decisions import purge_proposed_decisions_in_files
 
     await purge_proposed_decisions_by_source(ctx.session, ctx.repo_id, "code_comment")
+    if outside := _outside_links(ctx):
+        await purge_proposed_decisions_in_files(ctx.session, ctx.repo_id, outside)
     # Mined git archaeology records are kept here even on a history-window
     # change: this path never re-mines them, so purging would only lose them.
     # The docs update replaces them when it re-mines (see ``upsert_decisions``).
@@ -508,14 +514,21 @@ def _files_came_or_went(ctx: IncrementalPersist) -> bool:
     return any(fd.status != "modified" for fd in ctx.file_diffs or [])
 
 
+def _outside_links(ctx: IncrementalPersist) -> set[str]:
+    """The links this run's walk left out for leading out of the repository."""
+    stats = getattr(ctx.graph_builder, "traversal_stats", None)
+    return set(getattr(stats, "outside_links", None) or ())
+
+
 def _left_index(ctx: IncrementalPersist) -> set[str]:
-    """Documents the change detector dropped as no longer indexable, though on disk.
+    """Files no longer indexable though on disk: documents the change detector dropped,
+    and links that lead out of the repository.
 
     Only those: any other deleted path that still exists keeps its rows, as the
     disk-and-git liveness rule intends.
     """
     traversed = set(getattr(ctx.graph_builder, "traversed_file_paths", None) or ())
-    return {
+    return _outside_links(ctx) | {
         fd.path
         for fd in ctx.file_diffs or []
         if fd.status == "deleted" and getattr(fd, "unindexable", False)

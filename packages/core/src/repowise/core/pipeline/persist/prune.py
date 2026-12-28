@@ -374,7 +374,8 @@ async def prune_deleted_file_rows(
 
     *left_index* names plugin-extracted documents that are still on disk but
     can no longer be indexed (a source or its Markdown over its size ceiling, or
-    newly excluded). They count as gone whatever the disk says.
+    newly excluded), and links to files outside the repository. They count as
+    gone whatever the disk says.
 
     A file a commit deleted is never held back, however many went with it. Only
     files that are missing with no commit to say so count towards the floor.

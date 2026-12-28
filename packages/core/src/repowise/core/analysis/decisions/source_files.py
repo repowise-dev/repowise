@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.ingestion.traverser import is_output_dir
 
 # fs_walk's never-source set. The decision walks also pass ``is_output_dir``
@@ -117,6 +118,8 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
             if fpath.suffix.lower() in _BINARY_EXTENSIONS:
                 continue
             if tracked is not None and not _is_tracked(fpath, tracked):
+                continue
+            if link_leaves(fpath, repo_path):
                 continue
             yield fpath
 
