@@ -833,8 +833,6 @@ _MAVEN_DEPLOYS = ("<distributionManagement>", "maven-gpg-plugin")
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: The plugin of an app, which ships no library although a parent deploys.
 _MAVEN_APP_PLUGIN = "spring-boot-maven-plugin"
-#: A module that opts out of what a parent deploys.
-_MAVEN_SKIPS_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -922,7 +920,7 @@ def _pom(text: str) -> _Build:
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in (*_MAVEN_DEPLOYS, *UPLOAD_PLUGINS)),
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING or _MAVEN_APP_PLUGIN in own,
-        skips=_MAVEN_SKIPS_RE.search(own) is not None,
+        skips=re.search(rf"<{re.escape(DEPLOY_SKIP_PROPERTY)}>\s*true\s*<", own) is not None,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
             packaging != "pom"
