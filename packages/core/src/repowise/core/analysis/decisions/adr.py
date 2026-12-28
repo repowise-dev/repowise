@@ -7,6 +7,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from repowise.core.fs_walk import walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.ingestion.traverser import is_output_dir, load_gitignore_spec
 
@@ -132,7 +133,7 @@ def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
     try:
         line = (dirpath / _ADR_DIR_FILE).read_text(encoding="utf-8-sig").strip().splitlines()
         target = (dirpath / line[0].strip()).resolve().relative_to(repo_path.resolve())
-    except (OSError, UnicodeDecodeError, IndexError, ValueError):
+    except (OSError, RuntimeError, UnicodeDecodeError, IndexError, ValueError):
         return None
     rel = target.as_posix()
     return None if rel == "." else rel
@@ -245,7 +246,9 @@ def find_adr_files(repo_path: Path, restrict_to_files: Collection[str] | None = 
     conventional: list[Path] = []
     loose: list[Path] = []
     for dirpath, dirnames, filenames in walk_repo(
-        repo_path, prune_dirs=_SKIP_DIRS, prune=is_output_dir
+        repo_path,
+        prune_dirs=_SKIP_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_path),
     ):
         rel_dir = dirpath.relative_to(repo_path).as_posix()
         rel_dir = "" if rel_dir == "." else rel_dir
@@ -276,7 +279,7 @@ def find_adr_files(repo_path: Path, restrict_to_files: Collection[str] | None = 
             # A full loose bucket can never reach the output, so skip it.
             if bucket is loose and len(loose) >= _MAX_ADR_FILES:
                 continue
-            if ignore.match_file(relative):
+            if ignore.match_file(relative) or link_leaves(dirpath / fname, repo_path):
                 continue
             (found_here if bucket is conventional else loose).append(dirpath / fname)
         conventional.extend(_newest_first(found_here))
