@@ -57,6 +57,12 @@ async def run_cross_repo_hooks(
     the workspace store (:mod:`.store`).
     """
     if len(ws_config.repos) < 2:
+        from ..contracts import pending_contract_store_path
+
+        pending = pending_contract_store_path(workspace_root)
+        if pending.exists():
+            _stamp_path(workspace_root).unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
         return
 
     from ..repo_index import WorkspaceIndex, open_workspace_index
@@ -123,15 +129,15 @@ def analysis_config_changed(ws_config: WorkspaceConfig, workspace_root: Path) ->
 
     With the formats, an upgrade takes effect without waiting for a commit. No
     stamp counts as changed: the analysis never ran, or ran before stamps
-    existed, and one run settles it. A workspace too small for the analysis
-    never changes.
+    existed, and one run settles it. A workspace with fewer than two members
+    can still have a pending comparison to discard.
     """
     from ..contracts import pending_contract_store_path
 
-    if len(ws_config.repos) < 2:
-        return False
     if pending_contract_store_path(workspace_root).exists():
         return True
+    if len(ws_config.repos) < 2:
+        return False
     try:
         stamp = _json.loads(_stamp_path(workspace_root).read_text(encoding="utf-8"))
     except (OSError, ValueError):

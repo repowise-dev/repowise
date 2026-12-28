@@ -73,7 +73,7 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
 
     # Gate on wire-incompatible changes that endanger another repo. A warning
     # severity is source-compat only and must not fail a build.
-    bc_report, pending = _load_breaking_report(ws_root, breaking)
+    bc_report, pending = _load_breaking_report(ws_root, breaking and len(ws_config.repos) >= 2)
     bc_ran = bc_report is not None and bc_report.ran
     breaking_changes = _cross_repo_breaking_changes(bc_report) if bc_ran else []
 

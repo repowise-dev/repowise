@@ -80,3 +80,26 @@ def test_retry_keeps_the_removed_endpoint(tmp_path: Path, monkeypatch, failed_wr
     assert json.loads(result.output)["breaking_changes_available"] is True
     assert not pending.exists()
     assert not analysis_config_changed(config, tmp_path)
+
+
+def test_removing_a_member_settles_a_pending_comparison(tmp_path: Path) -> None:
+    from repowise.core.workspace.system_graph import SystemGraph, save_system_graph
+
+    config = WorkspaceConfig(repos=[RepoEntry(path=name, alias=name) for name in ("api", "web")])
+    save_system_graph(SystemGraph(), tmp_path)
+    phases.stamp_analysis_config(config, tmp_path)
+    pending = contracts.pending_contract_store_path(tmp_path)
+    pending.touch()
+    config.remove_repo("web")
+    config.save(tmp_path)
+    assert analysis_config_changed(config, tmp_path)
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, []))
+    assert not pending.exists()
+    assert not analysis_config_changed(config, tmp_path)
+    assert not phases._stamp_path(tmp_path).exists()
+
+    result = CliRunner().invoke(cli, ["workspace", "check", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert not data["breaking_changes_available"]
+    assert "breaking_changes_pending" not in data
