@@ -21,6 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from repowise.core.damaged_index import damaged_index
 from repowise.core.persistence.database import (
     create_engine,
     get_configured_db_url,
@@ -1309,7 +1310,8 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """The leaf that says what ended the run.
 
     An interrupt first, so Ctrl-C is still a stop whatever else failed beside
-    it. Then the first error that is not a hang-up, then any error. A
+    it. Then a damaged index, the only error with recovery steps to show. Then
+    the first error that is not a hang-up, then any error. A
     SystemExit, a cancellation or a broken pipe that rode along beside a real
     error is not the explanation: raised first, it filed the crash under the
     group's wrapper class, or as a closed pipe. A group with none of these
@@ -1317,6 +1319,7 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """
     ranked = (
         lambda leaf: isinstance(leaf, KeyboardInterrupt),
+        lambda leaf: damaged_index(leaf) is not None,
         lambda leaf: isinstance(leaf, Exception) and not is_client_closure(leaf),
         lambda leaf: isinstance(leaf, Exception),
     )
@@ -1341,7 +1344,9 @@ def _raise_group_leaf(
     for leaf in found:
         # A cancelled run is how a client-initiated shutdown looks, not a fault.
         if isinstance(leaf, Exception):
-            _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=leaf)
+            # A damaged index is named with its way out by the caller: no traceback.
+            trace = None if damaged_index(leaf) else leaf
+            _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=trace)
     first = _leaf_to_raise(found)
     log_outcome(SERVER_FAULT, transport, type(first).__name__)
     # Best effort: a leaf class with __slots__ refuses the attribute, and the

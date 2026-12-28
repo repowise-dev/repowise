@@ -7,11 +7,13 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 from sqlalchemy import text
+from sqlalchemy.dialects.sqlite.aiosqlite import AsyncAdapt_aiosqlite_cursor
 from sqlalchemy.exc import DBAPIError
 
 from repowise.cli._helpers.db import _note_damage, repo_index_session
@@ -101,6 +103,31 @@ async def test_a_locked_index_is_not_damaged(repo: Path) -> None:
     assert damaged_index(error) is None
 
 
+async def test_damage_shows_where_a_cursor_cannot_be_closed_after_its_connection(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLAlchemy 2.1 raises there and 2.0 does not, so the test holds 2.0 to it too."""
+    close = AsyncAdapt_aiosqlite_cursor.close
+
+    def strict_close(self: AsyncAdapt_aiosqlite_cursor) -> None:
+        _ = self._adapt_connection.driver_connection.in_transaction  # raises when closed
+        close(self)
+
+    monkeypatch.setattr(AsyncAdapt_aiosqlite_cursor, "close", strict_close)
+    db = await _store(repo)
+    _overwrite_pages(db)
+    problem, _ = damaged_index(await _read(db)) or ("", "")
+    assert str(db) in problem
+
+
+async def test_an_index_that_cannot_be_opened_is_not_damaged(repo: Path) -> None:
+    db = get_repo_db_path(repo)
+    db.mkdir()
+    error = await _read(db)
+    assert "unable to open" in str(error)
+    assert damaged_index(error) is None
+
+
 def test_another_damaged_sqlite_file_is_not_the_index(tmp_path: Path) -> None:
     (tmp_path / ".coverage").write_text("not a database", encoding="utf-8")
     with pytest.raises(sqlite3.DatabaseError) as failed:
@@ -143,6 +170,34 @@ def test_doctor_gives_the_way_out_as_the_fix(repo: Path) -> None:
     assert "Next: Move wiki.db" in table
     assert "setup step" not in table
     assert "Evidence freshness" not in table
+
+
+def test_the_mcp_server_ends_with_the_message_and_no_traceback(repo: Path) -> None:
+    db = get_repo_db_path(repo)
+    db.write_text("not a database", encoding="utf-8")
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        },
+    }
+    ended = subprocess.run(
+        [sys.executable, "-c", "from repowise.cli.main import cli; cli()", "mcp", str(repo)],
+        input=json.dumps(hello) + "\n",
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert ended.returncode == 1, ended.stderr
+    assert "is damaged and cannot be read" in ended.stderr
+    assert "Next: Move wiki.db" in ended.stderr
+    assert "Traceback" not in ended.stderr
+    assert db.read_text(encoding="utf-8") == "not a database"
 
 
 _READERS = [
