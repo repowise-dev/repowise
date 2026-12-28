@@ -171,7 +171,10 @@ _JS_ROUTER_CTORS: tuple[tuple[str, str], ...] = (
     # express(), express.Router(), require('express').Router(), bare Router().
     # The dotted prefix is `[\w$.]*` so a router built off a nested namespace
     # (`services.http.Router()`) still binds, as it did before this table.
-    ("express", r"(?:[\w$.]*\s*\.\s*)?Router\s*\(|express\s*\("),
+    (
+        "express",
+        r"(?:(?:require\s*\(\s*['\"]express['\"]\s*\)|[\w$.]*)\s*\.\s*)?Router\s*\(|express\s*\(",
+    ),
     ("hono", r"new\s+Hono\s*[(<]"),
     ("fastify", r"[Ff]astify\s*\(|require\s*\(\s*['\"]fastify['\"]\s*\)\s*\("),
     ("koa", r"new\s+[Kk]oa\s*\("),

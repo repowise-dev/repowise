@@ -390,6 +390,11 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    def test_a_router_built_off_an_inline_require_is_bound(self) -> None:
+        assert js_router_bindings("const users = require('express').Router();") == {
+            "users": "express"
+        }
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.
