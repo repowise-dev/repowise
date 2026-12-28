@@ -1038,11 +1038,10 @@ class CallResolver(
         """
         if self._cpp_includer_map is None:
             includers: dict[str, list[str]] = defaultdict(list)
-            for path, parsed in self._parsed_files.items():
-                if parsed.file_info.language in C_FAMILY:
-                    for target in dict.fromkeys(self._cpp_written_includes(path)):
-                        if target != path and target in self._parsed_files:
-                            includers[target].append(path)
+            sources = [p for p, parsed in self._parsed_files.items() if parsed.file_info.language in C_FAMILY]
+            for path in sources:
+                for target in self._parsed_files.keys() & set(self._cpp_written_includes(path)) - {path}:
+                    includers[target].append(path)
             self._cpp_includer_map = includers
         return self._cpp_includer_map
 

@@ -774,12 +774,16 @@ class CppReader:
             # ``template <> void f<int>()`` is no node: the template it is one of is.
             run = next((h.member for h in hits if h.member.decl.tparams), run)
         answer = self._run(run, choice.fit.bindings)
-        if choice.guessed and self._member is not None and answer.symbols == (self._member.decl.symbol_id,):
+        if choice.guessed and self._is_around(answer):
             # ``size_t hash(const Key& k) { return ::hash(k.text()); }``: one of a library is meant.
             self._note(site, _NOT_FOUND)
             return None
         self._note(site, answer)
         return self._given(choice)
+
+    def _is_around(self, answer: Answer) -> bool:
+        """Whether *answer* is the function that is read."""
+        return self._member is not None and answer.symbols == (self._member.decl.symbol_id,)
 
     def _given_for(self, ref: TRef) -> Type:
         """What a written template argument is: a type, or a value where a name is one's."""

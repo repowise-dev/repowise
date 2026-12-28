@@ -637,15 +637,19 @@ class Chooser:
             return None, False
         wanted = bare(self._names.applied(self._names.signature(hit.member)[0][0], hit.bindings))
         if decl.tparams:
-            # What the parameters are is read off *a* as it is, or off a base of it.
-            fits = a is None or wanted is None or self._deduced(wanted, a, a, False, {}, hit.member.id)
-            return _OPEN if fits else None, False
+            return self._may_deduce(wanted, a, hit.member.id), False
         if wanted is None or wanted[0] in ("v", "p"):
             return _OPEN, False
         rank = self._as_class(a, wanted, p) if wanted[0] == "c" else self.converts(a, wanted)
         if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
             return (MADE, 0, 0), True
         return rank, False
+
+    def _may_deduce(self, wanted: Type, a: Type, owner: str) -> Rank | None:
+        """Whether the template *owner* may take an *a* as its *wanted*: what its parameters are
+        is read off *a* as it is, or off a base of it."""
+        fits = a is None or wanted is None or self._deduced(wanted, a, a, False, {}, owner)
+        return _OPEN if fits else None
 
     def _as_class(self, a: Type, wanted: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         """How an *a* is the class *wanted* that a constructor of *p* takes: only as it is,
