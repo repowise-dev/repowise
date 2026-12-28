@@ -200,14 +200,26 @@ class JpaDialect:
     extensions = JAVA | KOTLIN
     requires = ("@Table", "@Entity")
 
-    _TABLE_RE = re.compile(r"@Table\s*\(\s*name\s*=\s*\"([^\"]+)\"")
+    _TABLE_RE = re.compile(r"@Table\s*\(")
+    _ATTRIBUTE_RE = re.compile(r"(name|schema)\s*=\s*\"([^\"]+)\"")
     # @Entity (optionally parameterized) followed by its class declaration.
     _ENTITY_CLASS_RE = re.compile(
         r"@Entity\b(?:\s*\([^)]*\))?[\s\S]{0,200}?\bclass\s+(\w+)",
     )
 
+    def _tables(self, content: str) -> list[_Found]:
+        found: list[_Found] = []
+        for m in self._TABLE_RE.finditer(content):
+            args = call_arguments(content, m.end() - 1) or []
+            attributes = dict(a.groups() for a in map(self._ATTRIBUTE_RE.fullmatch, args) if a)
+            table, schema = attributes.get("name"), attributes.get("schema")
+            if table is not None:
+                raw = f"{schema}.{table}" if schema else table
+                found.append((raw, ContractOrigin.EXPLICIT_TABLE, line_at(content, m.start())))
+        return found
+
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        found = found_names(self._TABLE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
+        found = self._tables(ctx.content)
         if not found:
             # Only fall back to the class-name convention when no explicit
             # @Table names the table (one entity per file is the JPA norm).
