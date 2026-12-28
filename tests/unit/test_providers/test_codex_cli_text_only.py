@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from repowise.core.providers.llm import codex_cli
+from repowise.core.providers.llm import agent_cli, codex_cli
 from repowise.core.providers.llm.base import ProviderError
 from repowise.core.providers.llm.codex_cli import CodexCliProvider
 
@@ -37,7 +37,6 @@ def real_setup_queries(monkeypatch, tmp_path, no_codex_setup_queries):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
     _text_only_args.cache_clear()
-    monkeypatch.setattr(codex_cli, "_setup_failures", {})
 
 
 def _fake_codex(monkeypatch, *, features=FEATURES, servers=SERVERS, failing=()):
@@ -126,7 +125,7 @@ def test_a_failed_query_stops_the_pages_and_is_not_repeated_for_each(
     asked = len(calls)
     page()
     assert len(calls) == asked
-    monkeypatch.setattr(codex_cli, "_SETUP_RETRY_SECONDS", 0)
+    monkeypatch.setattr(agent_cli, "SETUP_RETRY_SECONDS", 0)
     page()
     assert len(calls) == 2 * asked
 
@@ -135,7 +134,7 @@ def test_an_unreadable_answer_stops_the_page(monkeypatch, tmp_path):
     _fake_codex(monkeypatch, features="")
     with pytest.raises(ProviderError, match="shell_tool"):
         CodexCliProvider(repo_path=tmp_path).build_command("sys", "auto")
-    codex_cli._setup_failures.clear()
+    _text_only_args.cache_clear()
     _fake_codex(monkeypatch, servers=[{"nope": 1}])
     with pytest.raises(ProviderError, match="mcp list"):
         CodexCliProvider(repo_path=tmp_path).build_command("sys", "auto")
