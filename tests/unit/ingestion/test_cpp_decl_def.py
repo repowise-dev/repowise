@@ -102,6 +102,15 @@ class TestCallAttachesToDefinition:
         graph = _build(tmp_path)
         assert graph.nodes["orphan.h::Vanished"].get("defined_by") is None
 
+    def test_a_function_of_another_language_is_no_definition(self, tmp_path: Path) -> None:
+        (tmp_path / "api.h").write_text("int start(int x);\n")
+        (tmp_path / "a.py").write_text("def start(x):\n    return x\n")
+        (tmp_path / "m.cpp").write_text('#include "api.h"\nint run() { return start(1); }\n')
+        graph = _build(tmp_path)
+        assert graph.nodes["api.h::start"].get("defined_by") is None
+        assert not _callers_of(graph, "a.py::start")
+        assert _callers_of(graph, "api.h::start") == {"m.cpp::run"}
+
     def test_overload_set_across_files_is_left_alone(self, tmp_path: Path) -> None:
         # Two definitions of ``Area`` in different translation units, neither
         # including the header: the pairing is genuinely ambiguous, so no

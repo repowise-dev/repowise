@@ -916,7 +916,12 @@ class CallResolver(
         """
         # ``struct buf`` and ``buf()`` live in two C name spaces: only a function defines one.
         is_function = decl.kind in _FUNCTION_KINDS
-        rows = [row for row in rows if (row[2].kind in _FUNCTION_KINDS) == is_function]
+        rows = [
+            row
+            for row in rows
+            if (row[2].kind in _FUNCTION_KINDS) == is_function
+            and row[2].language in C_LINKAGE_LANGUAGES
+        ]
         # A same-file definition shares the prototype's id: already defined.
         if any(sym.id == decl.id for _f, _i, sym in rows):
             return None
