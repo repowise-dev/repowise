@@ -66,6 +66,12 @@ async def test_workspace_view(tmp_path: Path) -> None:
     # As stored: a key that was left out, like ``unread``, is not sent as null.
     assert stored.json() == {"available": True, **VIEW}
 
+    # The marks that ``visible_run_view`` reads are in the file only.
+    evidence = [{**e, "says_own": "db runs"} for e in EVIDENCE]
+    node = {**VIEW["nodes"][0], "named_by": [], "provides_own": {}, "evidence": evidence}
+    save_run_view({**VIEW, "nodes": [node]}, tmp_path / ".repowise-workspace")
+    assert (await _get(app, "/api/workspace/run-view")).json() == stored.json()
+
 
 @pytest.mark.asyncio
 async def test_repo_view(app: FastAPI, session_factory: Any, tmp_path: Path) -> None:

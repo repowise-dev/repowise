@@ -1,3 +1,4 @@
+import { formatScore } from "@repowise-dev/types/health";
 import {
   bulletList,
   closingSections,
@@ -91,7 +92,7 @@ function coverageState(row: CoverageFilePromptInput): string {
     row.total_coverable_lines ? `Coverable lines: ${row.total_coverable_lines}` : null,
     row.nloc ? `File size: ${row.nloc} NLOC` : null,
     row.health_score != null
-      ? `Current health score: ${row.health_score.toFixed(1)}/10 — stronger defect indicators make focused tests especially valuable.`
+      ? `Current health score: ${formatScore(row.health_score)}/10 — stronger defect indicators make focused tests especially valuable.`
       : null,
     row.module ? `Module: \`${row.module}\`` : null,
     row.source_format ? `Coverage source: ${row.source_format.toUpperCase()}` : null,
@@ -162,7 +163,7 @@ export function buildCoverageBatchAiPrompt({
       shown.map(
         (r) =>
           `\`${r.file_path}\` — line coverage ${pct(r.line_coverage_pct)}${
-            r.health_score != null ? `, health ${r.health_score.toFixed(1)}/10` : ""
+            r.health_score != null ? `, health ${formatScore(r.health_score)}/10` : ""
           }`,
       ),
     ),

@@ -55,7 +55,7 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[0]!).getByText("3+ tests")).toBeTruthy();
   });
 
-  it("shows the run's strip, its split in the lede and its ranked functions", async () => {
+  it("shows the run's strip, its split once and its ranked functions", async () => {
     render(<PerformanceView adapter={adapter(evidenceAdapter())} />);
     const rows = within(await table()).getAllByRole("listitem");
     expect(rows).toHaveLength(5);
@@ -75,7 +75,7 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(strip).getByText("3 runs")).toBeTruthy();
     // The lede names how much of the run repo code can move.
     expect(screen.getByText(/a fix in repo code moves that share and the library calls/)).toBeTruthy();
-    expect(screen.getByRole("list", { name: "Where the cli build run spent its time" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /spent its time/ })).toBeNull();
     expect(
       screen.getByText(/41 functions measured in test and tooling code are counted, not listed/),
     ).toBeTruthy();
@@ -553,7 +553,7 @@ describe("PerformanceView runtime evidence", () => {
     );
     expect(await screen.findByText("Ranked by code shape.")).toBeTruthy();
     expect(screen.queryByText("Add runtime evidence to rank by measured time")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
     unmount();

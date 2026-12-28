@@ -150,8 +150,7 @@ def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) ->
     assert [(r.path, r.handler, r.handler_symbol_id) for r in _rows(contracts, index)] == [
         ("/users", "user.list", "user.js::list"),
         ("/", None, None),
-        # A call wrapping the handler names the wrapper's result, not a function.
-        ("/w", None, None),
+        ("/w", "user.list", "user.js::list"),
     ]
 
 
@@ -752,3 +751,76 @@ def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
 def test_a_go_module_path_can_move_a_route() -> None:
     assert routes_relevant(["api/go.mod"])
     assert not routes_relevant(["README.md"])
+
+
+async def test_a_changed_composer_file_rereads_the_routes_as_an_index_does(tmp_path: Path) -> None:
+    repo, controller = tmp_path / "shop", "app/Http/UserController.php"
+    for rel, text in {
+        "composer.json": '{"autoload": {"psr-4": {"Shop\\\\": "app/"}}}',
+        "routes/web.php": "<?php\nRoute::get('/me', [\\App\\Http\\UserController::class, 'show']);\n",
+        controller: "<?php\nnamespace App\\Http;\nclass UserController\n{\n    function show() {}\n}\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    owner, method = f"{controller}::UserController", f"{controller}::UserController::show"
+    symbols = [
+        Symbol(
+            id=symbol_id,
+            name=symbol_id.rpartition("::")[2],
+            qualified_name=symbol_id,
+            kind=kind,
+            signature="",
+            start_line=start,
+            end_line=end,
+            docstring=None,
+            visibility="public",
+            language="php",
+        )
+        for symbol_id, kind, start, end in ((owner, "class", 3, 6), (method, "method", 5, 5))
+    ]
+    index = await make_repo_index(repo, {controller: symbols})
+    session, repo_id = index.session, index.repo_id
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        # Nothing in the repo autoloads the class's namespace.
+        assert (await list_http_routes(session, repo_id))[0].handler_symbol_id is None
+
+        (repo / "composer.json").write_text('{"autoload": {"psr-4": {"App\\\\": "app/"}}}')
+        changed = ["composer.json"]
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=changed) == 1
+        updated = await list_http_routes(session, repo_id)
+        assert updated[0].handler_symbol_id == method
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await list_http_routes(session, repo_id) == updated
+    finally:
+        await index.close()
+
+
+async def test_a_renamed_crate_rereads_the_routes_as_an_index_does(tmp_path: Path) -> None:
+    repo = tmp_path / "shop"
+    for rel, text in {
+        "Cargo.toml": '[workspace]\nmembers = ["app", "users"]\n',
+        "app/Cargo.toml": '[package]\nname = "app"\n',
+        "app/src/main.rs": 'fn app() -> Router { Router::new().nest("/api", users::router()) }\n',
+        "users/Cargo.toml": '[package]\nname = "user-routes"\n',
+        "users/src/lib.rs": 'pub fn router() -> Router { Router::new().route("/me", get(me)) }\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    (repo / ".repowise").mkdir()
+    index = await make_repo_index(repo, {})
+    session, repo_id = index.session, index.repo_id
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        # No crate is called `users`, so nothing is known to mount its router.
+        assert (await list_http_routes(session, repo_id))[0].path == "/me"
+
+        (repo / "users/Cargo.toml").write_text('[package]\nname = "users"\n')
+        changed = ["users/Cargo.toml"]
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=changed) == 1
+        updated = await list_http_routes(session, repo_id)
+        assert updated[0].path == "/api/me"
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await list_http_routes(session, repo_id) == updated
+    finally:
+        await index.close()

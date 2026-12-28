@@ -9,15 +9,20 @@ the way health scores do.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from sqlalchemy import text
 
+from repowise.cli.commands.update_cmd import persistence
 from repowise.cli.commands.update_cmd.persistence import (
     run_full_security_rescan,
     security_scanner_changed,
 )
+from repowise.cli.helpers import load_state, release_update_lock, save_state
+from repowise.cli.main import cli
 from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
 
@@ -111,7 +116,7 @@ class TestFullSecurityRescan:
         before = asyncio.run(_rows(tmp_path))
         assert ("a.py", "hardcoded_secret", 1, "") in before
 
-        assert run_full_security_rescan(tmp_path, []) is True
+        assert run_full_security_rescan(tmp_path, [], {}) is True
 
         after = asyncio.run(_rows(tmp_path))
         # The stale row named a finding the current scanner does not make for
@@ -122,8 +127,84 @@ class TestFullSecurityRescan:
         import asyncio
 
         asyncio.run(_seed_repo_with_a_stale_row(tmp_path, with_history_row=True))
-        assert run_full_security_rescan(tmp_path, []) is True
+        assert run_full_security_rescan(tmp_path, [], {}) is True
 
         after = asyncio.run(_rows(tmp_path))
         # replace_findings only ever touches commit_sha='' (working-tree) rows.
         assert ("a.py", "hardcoded_secret", 1, "deadbeef") in after
+
+    @pytest.mark.parametrize("missing", ["a.py", "b.py"])
+    def test_a_file_without_its_text_means_a_parse_of_its_own(
+        self, tmp_path: Path, missing: str
+    ) -> None:
+        import asyncio
+
+        asyncio.run(_seed_repo_with_a_stale_row(tmp_path, with_history_row=False))
+        (tmp_path / "b.py").write_text(_HASH, encoding="utf-8")
+        parsed, sources, *_ = persistence._build_repo_graph(tmp_path, [], collect_sources=True)
+        del sources[missing]
+
+        assert run_full_security_rescan(
+            tmp_path, [], {}, parsed_files=parsed, source_map=sources
+        )
+
+        assert asyncio.run(_rows(tmp_path)) == [("b.py", "weak_hash", 5, "")]
+
+
+_HASH = "import hashlib\n\n\ndef f(x):\n    return hashlib.md5(x)\n"
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("mode", [["--index-only"], ["--no-prose"]])
+def test_an_update_that_builds_the_index_rescans_from_that_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: list[str]
+) -> None:
+    """The first update after an upgrade reads the repo once, not a second time to rescan."""
+    import asyncio
+
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text(_HASH, encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "one")
+    result = CliRunner().invoke(cli, ["init", str(tmp_path), "--yes", *mode])
+    release_update_lock(tmp_path)
+    assert result.exit_code == 0, result.output
+    # As an older scanner left it: b.py's finding is one it did not make.
+    _execute(tmp_path, "DELETE FROM security_findings WHERE file_path = 'b.py'")
+    state = load_state(tmp_path)
+    save_state(tmp_path, {**state, "security_scanner_version": SECURITY_SCANNER_VERSION - 1})
+    (tmp_path / "a.py").write_text("X = 1\n" + _HASH, encoding="utf-8")
+    _git(tmp_path, "commit", "-qam", "two")
+
+    def second_build(*_args, **_kwargs):
+        raise AssertionError("the rescan must use the files this update already parsed")
+
+    monkeypatch.setattr(persistence, "_build_repo_graph", second_build)
+    options = mode if mode == ["--index-only"] else []
+    result = CliRunner().invoke(cli, ["update", str(tmp_path), *options])
+    release_update_lock(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert "rescan skipped" not in result.output
+    assert asyncio.run(_rows(tmp_path)) == [
+        ("a.py", "weak_hash", 6, ""),
+        ("b.py", "weak_hash", 5, ""),
+    ]
+    assert load_state(tmp_path)["security_scanner_version"] == SECURITY_SCANNER_VERSION
+
+
+def _execute(repo_path: Path, statement: str) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(repo_path / ".repowise" / "wiki.db")) as db, db:
+        db.execute(statement)

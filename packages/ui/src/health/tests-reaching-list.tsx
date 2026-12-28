@@ -3,6 +3,8 @@
 import useSWR from "swr";
 import type { ReachedVia, TestsReachingFile } from "@repowise-dev/types/health";
 
+import { FoldedList } from "../shared/folded-list";
+import { PathText } from "../shared/path-text";
 import { Skeleton } from "../ui/skeleton";
 
 export interface TestsReachingListProps {
@@ -67,6 +69,19 @@ export function TestsReachingList({
     );
   }
 
+  if (data?.cannot_tell) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        {heading ? <Heading>Tests reaching this file</Heading> : null}
+        <p className="max-w-[62ch] text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+          The graph cannot tell. No test calls into this file or imports it, but a
+          longer chain of imports leads here from one, so it may be tested. A
+          coverage report answers it.
+        </p>
+      </div>
+    );
+  }
+
   // A file no test reaches is the honest answer, not an error, and it is the
   // one the reader most needs: it is the whole left column of the chart.
   if (!data || !data.reached || data.tests.length === 0) {
@@ -74,8 +89,8 @@ export function TestsReachingList({
       <div className="flex flex-col gap-1.5">
         {heading ? <Heading>Tests reaching this file</Heading> : null}
         <p className="max-w-[62ch] text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          No test reaches this file through the graph: none calls into it or
-          imports it, directly or through any chain of imports.
+          No test reaches this file through the graph: none calls into it,
+          imports it or is named for it.
           That is a floor, not a verdict. Code a framework invokes, such as a
           route handler, a CLI command or a plugin registry, and names looked up
           at run time are invisible to it.
@@ -88,7 +103,6 @@ export function TestsReachingList({
   // 124 tests ships 50 of them, and printing that 50 as the answer would be a
   // silent truncation of exactly the kind this tab exists to avoid.
   const count = data.total ?? data.tests.length;
-  const shown = data.tests.length;
 
   return (
     <div className="flex flex-col gap-2">
@@ -97,34 +111,29 @@ export function TestsReachingList({
         <strong className="font-semibold text-[var(--color-text-primary)]">
           {count} {count === 1 ? "test file" : "test files"}
         </strong>{" "}
-        {viaSentence(data.via)}
+        {viaSentence(data.via, count === 1)}
       </p>
-      <ul className="flex flex-col">
+      <FoldedList total={count}>
         {data.tests.map((t) => (
-          <li key={t} className="border-t border-[var(--color-border-default)]">
+          <li key={t}>
             {onSelect ? (
               <button
                 type="button"
                 onClick={() => onSelect(t)}
-                className="w-full truncate py-1.5 text-left font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
-                title={t}
+                className="group w-full py-2 text-left"
               >
-                {t}
+                <PathText path={t} />
               </button>
             ) : (
-              <span
-                className="block truncate py-1.5 font-mono text-xs text-[var(--color-text-secondary)]"
-                title={t}
-              >
-                {t}
+              <span className="block py-2">
+                <PathText path={t} />
               </span>
             )}
           </li>
         ))}
-      </ul>
-      <p className="border-t border-[var(--color-border-default)] pt-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {TIER_LABEL[data.via ?? "call-graph"]} · no report needed
-        {count > shown ? ` · listing ${shown} of ${count}` : ""}
+      </FoldedList>
+      <p className="text-xs text-[var(--color-text-tertiary)]">
+        Found by: {TIER_LABEL[data.via ?? "call-graph"]}. No coverage report needed.
       </p>
     </div>
   );
@@ -142,6 +151,7 @@ const TIER_LABEL: Record<ReachedVia, string> = {
   "call-graph": "call graph",
   "import-graph": "import graph",
   "indirect-import": "indirect import",
+  "name-match": "file name",
   "mocked-only": "only tests that replace it",
 };
 
@@ -149,15 +159,26 @@ const TIER_LABEL: Record<ReachedVia, string> = {
  * Names the claim rather than the tier. "Reached via call-graph" is our word for
  * it; "runs into this file" is what it means to the person reading.
  */
-function viaSentence(via: ReachedVia | null): string {
+function viaSentence(via: ReachedVia | null, one: boolean): string {
   if (via === "import-graph") {
-    return "import this file. Nothing calls into it, so they load it without necessarily running any of it.";
+    return one
+      ? "imports this file. Nothing calls into it, so the test loads it without necessarily running any of it."
+      : "import this file. Nothing calls into it, so they load it without necessarily running any of it.";
   }
   if (via === "mocked-only") {
-    return "reach this file only to replace it with a double, so none of them runs its code.";
+    return one
+      ? "reaches this file only to replace it with a double, so it never runs the code."
+      : "reach this file only to replace it with a double, so none of them runs its code.";
+  }
+  if (via === "name-match") {
+    return "named for this file. The graph finds no call or direct import from there to here.";
   }
   if (via === "indirect-import") {
-    return "import a file that imports this one: a test helper, a package entry file, or a longer import chain. None imports or calls it directly, so they load it without necessarily running any of it.";
+    return one
+      ? "imports a file that imports this one: a test helper or a package entry file. It neither imports nor calls this file directly, so it loads it without necessarily running any of it."
+      : "import a file that imports this one: a test helper or a package entry file. None imports or calls it directly, so they load it without necessarily running any of it.";
   }
-  return "run into this file: their calls reach code defined here, within three hops.";
+  return one
+    ? "runs into this file: its calls reach code defined here, within three hops."
+    : "run into this file: their calls reach code defined here, within three hops.";
 }

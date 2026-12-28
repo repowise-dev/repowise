@@ -74,6 +74,20 @@ async def engine(_store_template, tmp_path_factory):
     await eng.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _scans_run_to_the_end(monkeypatch):
+    """The line scan stops after half a second and serves what it has by then.
+
+    On a starved machine that changes the answer, so only the tests about the
+    budget have one: they set their own.
+    """
+    from repowise.server.mcp_server import _line_hits
+    from repowise.server.mcp_server.tool_answer import named_lines
+
+    for module in (_line_hits, named_lines):
+        monkeypatch.setattr(module, "MAX_SCAN_SECONDS", 3600.0)
+
+
 @pytest.fixture
 async def factory(engine):
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -609,11 +623,30 @@ async def populated_db(session: AsyncSession, repo_id: str) -> str:
     return rid
 
 
+def _reset_mcp_globals(mcp_mod) -> None:
+    """Clear the MCP module's global state, workspace state included."""
+    for name in (
+        "_session_factory",
+        "_fts",
+        "_vector_store",
+        "_decision_store",
+        "_repo_path",
+        "_registry",
+        "_workspace_root",
+        "_embedder_status",
+        "_release_check",
+        "_release_announced",
+    ):
+        setattr(mcp_mod, name, None)
+
+
 @pytest.fixture
 async def setup_mcp(factory, fts, vector_store, populated_db, tmp_path):
     """Configure the MCP module's global state for testing."""
     import repowise.server.mcp_server as mcp_mod
 
+    # Before as well as after: a test outside this folder may have left some set.
+    _reset_mcp_globals(mcp_mod)
     mcp_mod._session_factory = factory
     mcp_mod._fts = fts
     mcp_mod._vector_store = vector_store
@@ -622,17 +655,7 @@ async def setup_mcp(factory, fts, vector_store, populated_db, tmp_path):
 
     yield populated_db
 
-    # Reset globals (including workspace state)
-    mcp_mod._session_factory = None
-    mcp_mod._fts = None
-    mcp_mod._vector_store = None
-    mcp_mod._decision_store = None
-    mcp_mod._repo_path = None
-    mcp_mod._registry = None
-    mcp_mod._workspace_root = None
-    mcp_mod._embedder_status = None
-    mcp_mod._release_check = None
-    mcp_mod._release_announced = None
+    _reset_mcp_globals(mcp_mod)
 
 
 @pytest.fixture
@@ -660,7 +683,9 @@ async def pr_checkout(setup_mcp, session, tmp_path):
     git("add", "src", "tests")
     git("-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-qm", "seed")
     head = git("rev-parse", "HEAD")
-    await session.execute(update(Repository).where(Repository.id == "repo1").values(head_commit=head))
+    await session.execute(
+        update(Repository).where(Repository.id == "repo1").values(head_commit=head)
+    )
     # Stamped by the indexer: an ordinary test that walks nothing.
     await session.execute(
         update(GraphNode).where(GraphNode.is_test == True).values(always_run_reason="")  # noqa: E712
@@ -719,7 +744,12 @@ async def health_data(session: AsyncSession, populated_db: str) -> str:
                 "function_name": "authenticate",
                 "line_start": 10,
                 "line_end": 80,
-                "details": {"ccn": 15, "cognitive": 30, "nloc": 70, "deepest_block": {"start": 40, "end": 52}},
+                "details": {
+                    "ccn": 15,
+                    "cognitive": 30,
+                    "nloc": 70,
+                    "deepest_block": {"start": 40, "end": 52},
+                },
                 "health_impact": 1.2,
                 "reason": "authenticate has cyclomatic complexity 15",
             },
@@ -866,6 +896,15 @@ def _fresh_keyless_replies(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_leg_record():
+    """Each test starts with no retrieval legs recorded: a test that begins a record
+    outside a task leaves it behind, and a later "timeout" in it stops the answer cache."""
+    from repowise.server.mcp_server._answer_pipeline import leg_record
+
+    leg_record._LEG_RECORD.set(None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_origin_walks(monkeypatch):
     """Each test walks git itself; a kept origin walk would hide it."""
     from collections import OrderedDict
@@ -883,3 +922,12 @@ def _fresh_episode_verdicts(monkeypatch):
     from repowise.server.mcp_server.tool_answer import episodes
 
     monkeypatch.setattr(episodes, "_VERDICTS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _lexical_legs_run_to_the_end(monkeypatch):
+    """A busy machine can hold every lexical leg past its limit at once, and the
+    reply then rightly lacks their rows. A test of those rows waits for the legs."""
+    from repowise.server.mcp_server import _answer_pipeline
+
+    monkeypatch.setattr(_answer_pipeline, "_LEG_TIMEOUT_S", None)

@@ -49,4 +49,6 @@ export interface DeadCodeSummaryResponse {
   judged_languages?: string[];
   /** Production files in languages no dead-code pass judges, by language. */
   not_judged?: Record<string, number>;
+  /** Which kinds were judged and what no pass judges, in words. */
+  coverage?: string | null;
 }

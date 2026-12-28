@@ -103,7 +103,7 @@ your-repo/
 │   ├── config.yaml       # provider, model, embedder, excludes
 │   ├── .env              # saved API keys (gitignored)
 │   └── ...               # search indexes and caches
-├── .mcp.json             # MCP server entry for Claude Code and other clients
+├── .mcp.json             # MCP server entry for clients that read a project file
 ├── .claude/CLAUDE.md     # generated Claude Code context
 ├── .vscode/mcp.json      # VS Code MCP entry
 ├── AGENTS.md             # generated agent context, with --codex or --agents
@@ -116,8 +116,9 @@ a git post-commit hook that runs `repowise update`. `--no-editor-setup` (or
 `REPOWISE_SKIP_EDITOR_SETUP=1`) skips all of that and writes only `.repowise/`;
 `--no-hook` skips only the post-commit hook.
 
-`.repowise/` is safe to delete and rebuild, and safe to gitignore. A team that
-wants everyone on the same index without each person generating it can commit it.
+The index in `.repowise/` can be deleted and rebuilt at any time. Keep the files you
+wrote there yourself: `config.yaml`, `decisions.yaml`, `components.yaml` and
+`policies.yaml`. Commit `decisions.yaml` so the whole team shares it.
 
 ## Common workflows
 
@@ -125,7 +126,7 @@ wants everyone on the same index without each person generating it can commit it
 |---|---|---|
 | Before you open a pull request | `repowise risk main..HEAD`, `repowise impacted-tests main..HEAD`, `repowise health --trend` | [Change risk](../layers/CHANGE_RISK.md) |
 | Reviewing someone else's pull request | `repowise risk origin/main..their-branch`, `repowise health --file <path>` | [CI](CI.md) for the same checks on every pull request |
-| Onboarding someone new | `repowise init --provider anthropic`, then `repowise serve` | [Modes, costs and providers](MODES.md) |
+| Onboarding someone new | `repowise init`, then `repowise serve` | [Modes, costs and providers](MODES.md) |
 | Changing provider or model | `repowise init --provider <name> --model <id> --force` to regenerate, `repowise update --provider <name>` for future updates | [Config](../reference/CONFIG.md) |
 | Cutting cost on a large repo | `repowise init --dry-run` shows the estimate before anything is spent | [Troubleshooting](TROUBLESHOOTING.md#indexing) |
 

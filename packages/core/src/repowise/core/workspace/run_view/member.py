@@ -15,7 +15,13 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..repo_index import load_libraries_by_repo, load_services_by_repo, services_or_last
+from ..part_kinds import code_kinds
+from ..repo_index import (
+    load_libraries_by_repo,
+    load_services_by_repo,
+    load_starts_by_repo,
+    services_or_last,
+)
 from .build import build_run_view
 from .one_repo import one_repo_store
 
@@ -48,7 +54,14 @@ async def read_run_view(
     """
     services = services_or_last(services_by_repo, repos, store.contracts, named)
     libraries = await load_libraries_by_repo(repos, services)
-    return build_run_view(store, services, libraries, repos)
+    starts = await load_starts_by_repo(repos, services)
+    try:
+        shipped = {repo: set().union(*by.values()) for repo, by in libraries.items()}
+        kinds = code_kinds(store, services, shipped, starts)
+    except Exception:  # a kind only says how a part is drawn
+        _log.warning("The kinds of the parts are not known", exc_info=True)
+        kinds = {}
+    return build_run_view(store, services, libraries, repos, kinds)
 
 
 async def member_run_view(
@@ -113,9 +126,10 @@ async def _read(contracts: Path, repo: str, repo_path: Path) -> dict[str, Any] |
     if repo not in store.service_names.get("repos", ()):
         return None
     repos = {repo: repo_path}
-    services = await load_services_by_repo(repos)
-    named = None if repo in services else _last_named(contracts)
-    return await read_run_view(one_repo_store(store, repo), services, repos, named)
+    loaded = await load_services_by_repo(repos)
+    named = None if repo in loaded else _last_named(contracts)
+    services = services_or_last(loaded, repos, store.rows_for_repo(repo), named)
+    return await read_run_view(one_repo_store(store, repo, services), services, repos, named)
 
 
 def _last_named(contracts: Path) -> Mapping[str, RepoServices] | None:

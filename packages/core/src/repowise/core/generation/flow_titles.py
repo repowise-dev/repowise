@@ -8,8 +8,9 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.entries.model import API, CLI, ROUTE, TOOL, Entry
+from repowise.core.entries.model import API, CLI, PROGRAM, ROUTE, TOOL, Entry
 
+from .flow_entries import route_path
 from .flow_trace import FlowStep
 
 if TYPE_CHECKING:
@@ -28,14 +29,23 @@ _TITLE_CHARS = 72
 _NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|\b_\w+_\b|^\W|^\w+:")
 
 
+def joined_route(names: Sequence[str]) -> str:
+    """One name for a path under every method: ``GET or POST /orders``."""
+    methods = [name.rpartition(" ")[0] for name in names]
+    path = route_path(names[0])
+    if not all(methods):  # a name without a method is the path under all of them
+        return path
+    return f"{' or '.join(filter(None, (', '.join(methods[:-1]), methods[-1])))} {path}"
+
+
 def public_title(entry: Entry) -> str | None:
     """The title a declared entry reads by: what the user types or calls."""
     if entry.kind == TOOL:
-        return f"How the {entry.public} tool answers a call"
+        return f"How the {entry.name} tool answers a call"
     if entry.kind == ROUTE:
-        return f"How a request to {entry.public} is handled"
-    if entry.kind in (CLI, API):
-        return f"How {entry.public} works"
+        return f"How a request to {entry.name} is handled"
+    if entry.kind in (PROGRAM, CLI, API):
+        return f"How {entry.name} works"
     return None
 
 

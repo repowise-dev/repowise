@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types";
 import { buildSearchIndex, routeHits, searchMap, type SystemMapRouteLink } from "../../src/workspace/system-map/search-index";
+import { buildSystemView } from "../../src/workspace/system-map/system-view";
 import { shortcutFor } from "../../src/workspace/system-map/shortcuts";
 
 function node(id: string, over: Partial<SystemNode> = {}): SystemNode {
@@ -58,7 +59,7 @@ const grouped: SystemGraph = {
 };
 
 describe("search ranking", () => {
-  const index = buildSearchIndex(grouped);
+  const index = buildSearchIndex(grouped, buildSystemView(grouped));
 
   it("ranks the closest service name first, services before groups, and needs two characters", () => {
     const hits = searchMap(index, "ordering");
@@ -75,8 +76,8 @@ describe("search ranking", () => {
   });
 
   it("caps each section", () => {
-    const many = { nodes: Array.from({ length: 20 }, (_, i) => node(`svc-${i}`)), groups: [] };
-    expect(searchMap(buildSearchIndex(many), "svc", 4)).toHaveLength(4);
+    const many = { nodes: Array.from({ length: 20 }, (_, i) => node(`svc-${i}`)), groups: [], edges: [] } as unknown as SystemGraph;
+    expect(searchMap(buildSearchIndex(many, buildSystemView(many)), "svc", 4)).toHaveLength(4);
   });
 });
 
@@ -89,7 +90,7 @@ describe("route hits", () => {
     consumer_repo,
     consumer_file: "b.cs",
   });
-  const resolve = buildSearchIndex(grouped).resolve;
+  const resolve = buildSearchIndex(grouped, buildSystemView(grouped)).resolve;
 
   it("groups links per route and provider, names the top caller, and orders by links", () => {
     const hits = routeHits(

@@ -27,7 +27,7 @@ from .known import (
     UNSIGNED,
     library_key,
 )
-from .names import Names, Rank, Sees, is_neighbour
+from .names import Names, Rank, Sees
 from .reading import KotlinReader
 
 if TYPE_CHECKING:
@@ -165,8 +165,7 @@ class Kotlin:
         return Ancestors(tuple(chain.values()), unseen, unknown, len(chain) if unseen else None)
 
     def constructors(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
-        """The constructors *info* writes. A Java one has the name of its class."""
-        return index.own(info, info.name if is_neighbour(info) else ".ctor")
+        return index.own(info, ".ctor")
 
     def conversions(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
         return ()
@@ -230,7 +229,7 @@ class Kotlin:
         if info.kind != "interface" or "fun" not in info.mods:
             return None
         index.log.ask(info.asked)
-        held = [m for same in info.members.values() for m in same if "abstract" in m.decl.mods]
+        held = [m for _, same in info.members.each() for m in same if "abstract" in m.decl.mods]
         return held[0] if len(held) == 1 else None
 
     def unwrapped(self, t: Type) -> Type:

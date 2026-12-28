@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from repowise.core.entries.model import CLI, ROUTE, Entry
+from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
 from repowise.core.fs_walk import walk_repo
 from repowise.core.support_paths import DOC_EXTENSIONS
 
@@ -143,15 +143,25 @@ def doc_sections(repo_root: Path | str | None) -> tuple[DocSection, ...]:
     return _sections_cached(str(root), tuple(stamp))
 
 
+# A path parameter as docs write it: ``{id}``, ``:id``, ``<id>``.
+_PARAMETER = r"(?:\{[^{}/]+\}|:\w+|<[^<>/]+>)"
+
+
+def route_path(name: str) -> str:
+    """The path of a route's name: ``/orders`` of ``GET /orders``."""
+    return name.rpartition(" ")[2]
+
+
 def mention_pattern(entry: Entry) -> re.Pattern[str]:
     """How a doc's code names *entry* the way a user types or calls it."""
-    public = entry.public
-    if entry.kind == CLI:
+    public = entry.name
+    if entry.kind in (PROGRAM, CLI):
         return re.compile(rf"^{re.escape(public)}(\s|$)")
     if entry.kind == ROUTE:
-        # The whole path, not the tail of a longer one: a router-relative
-        # ``/{id}`` must not match every ``/api/items/{id}`` in the docs.
-        return re.compile(rf"(?<![\w/{{}}-]){re.escape(public)}(?![\w/{{}}-])")
+        # The whole path, not the tail of a longer one: ``/{param}`` must not
+        # match every ``/api/items/{id}`` in the docs. Docs name the parameter.
+        path = re.escape(route_path(public)).replace(re.escape("{param}"), _PARAMETER)
+        return re.compile(rf"(?<![\w/{{}}-]){path}(?![\w/{{}}-])")
     if "." in public:
         method = re.escape(public.rsplit(".", 1)[1])
         return re.compile(rf"(^|\.){method}(\(|$)|^{re.escape(public)}")

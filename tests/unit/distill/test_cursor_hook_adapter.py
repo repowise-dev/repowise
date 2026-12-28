@@ -142,8 +142,10 @@ class TestMain:
         (tmp_path / ".repowise").mkdir()
         settings = Path.home() / ".claude" / "settings.json"
         settings.parent.mkdir(parents=True, exist_ok=True)
+        # Cursor names no shell; the hook takes PowerShell on Windows.
+        tool = "PowerShell" if sys.platform == "win32" else "Bash"
         settings.write_text(
-            json.dumps({"permissions": {"allow": ["Bash(pytest *)"]}}), encoding="utf-8"
+            json.dumps({"permissions": {"allow": [f"{tool}(pytest *)"]}}), encoding="utf-8"
         )
         payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
         out = json.loads(_run_main(monkeypatch, payload))

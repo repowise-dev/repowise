@@ -22,11 +22,11 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
+from sqlalchemy import case, false, func, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....utc import as_utc
-from ...batches import chunked
+from ...batches import chunked, scalars_in
 from ...models import (
     HealthFileMetric,
     HealthFinding,
@@ -37,7 +37,7 @@ from ...models import (
     _now_utc,
 )
 from ...sql import json_text, order_by, rule_predicate
-from .refactoring import _refactoring_row_kwargs
+from .refactoring import finalize_refactoring_suggestions, plan_is_gone
 from .shown import gated_counts, ungated
 
 if TYPE_CHECKING:
@@ -317,7 +317,7 @@ async def finalize_performance_opportunities(
         statement_rows=await _statement_led_rows(session, repository_id),
     )
 
-    plan_states, plans = await _replace_plans(session, repository_id, opportunities, policy)
+    plan_states, plans = await _reconcile_plans(session, repository_id, opportunities, policy)
     verdicts = await _reconcile_opportunities(
         session, repository_id, opportunities, plan_states, analyzed_commit, plans
     )
@@ -574,42 +574,40 @@ async def _restamp_findings(
         )
 
 
-async def _replace_plans(
+async def _reconcile_plans(
     session: AsyncSession,
     repository_id: str,
     opportunities: list[OpportunityModel],
     policy: PerformancePlanPolicy,
 ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-    """Write the authoritative plans; report each opportunity's plan state and facts.
+    """Reconcile the authoritative plans; report each opportunity's plan state and facts.
 
     Plans are generated here rather than from an analysis report because the
     report sees one run's findings while this sees the merged stored set, and a
-    partial run must not be allowed to publish a plan built from a subset.
+    partial run must not be allowed to publish a plan built from a subset. The
+    writer every plan type shares stores them, so what a person decided about a
+    plan is kept here too. The state says that a plan exists, not what was
+    decided about it.
     """
 
     from ....analysis.health.refactoring.performance_fix import performance_fix_suggestions
 
-    await session.execute(
-        delete(RefactoringSuggestion).where(
-            RefactoringSuggestion.repository_id == repository_id,
-            RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
-        )
+    suggestions = (
+        performance_fix_suggestions(opportunities, min_confidence=policy.min_confidence)
+        if policy.enabled
+        else []
+    )
+    await finalize_refactoring_suggestions(
+        session, repository_id, suggestions, refactoring_type=_PLAN_TYPE
     )
     states = {
         item.opportunity_id: ("no_safe_plan" if item.fix is None else "not_persisted")
         for item in opportunities
     }
-    if not policy.enabled:
-        return states, {}
-
-    suggestions = performance_fix_suggestions(opportunities, min_confidence=policy.min_confidence)
-    rows = []
-    for suggestion in suggestions:
-        row = RefactoringSuggestion(**_refactoring_row_kwargs(suggestion, repository_id))
-        session.add(row)
-        rows.append(row)
-        states[suggestion.plan["opportunity_id"]] = "available"
-    await session.flush()
+    planned = [suggestion.plan["opportunity_id"] for suggestion in suggestions]
+    states.update(dict.fromkeys(planned, "available"))
+    stored = await get_performance_plan_rows(session, repository_id, planned)
+    rows = [stored[opportunity_id] for opportunity_id in planned]
     return states, await _plan_facts(session, repository_id, rows)
 
 
@@ -1229,31 +1227,23 @@ async def performance_file_rollups(
 async def get_performance_plan_rows(
     session: AsyncSession, repository_id: str, opportunity_ids: list[str]
 ) -> dict[str, RefactoringSuggestion]:
-    """The plans for one page of opportunities, in one indexed batch."""
-    if not opportunity_ids:
-        return {}
-    rows = (
-        (
-            await session.execute(
-                select(RefactoringSuggestion).where(
-                    RefactoringSuggestion.repository_id == repository_id,
-                    RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
-                    RefactoringSuggestion.opportunity_id.in_(opportunity_ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    """The plans the last analysis built for these opportunities, whatever a
+    person decided about them, in one indexed batch per id chunk."""
+    rows = await scalars_in(
+        session,
+        select(RefactoringSuggestion).where(
+            RefactoringSuggestion.repository_id == repository_id,
+            RefactoringSuggestion.refactoring_type == _PLAN_TYPE,
+        ),
+        RefactoringSuggestion.opportunity_id,
+        opportunity_ids,
     )
     matches: dict[str, RefactoringSuggestion] = {}
-    for row in rows:
-        # The writer replaces every plan for the repository, so one per cause is
-        # what a store this writer produced holds. Choosing deterministically
-        # keeps a store an older writer left with two from returning a different
-        # plan on every read.
-        key = row.opportunity_id
-        if key and (key not in matches or row.id < matches[key].id):
-            matches[key] = row
+    # A plan someone decided under an older plan model stays stored beside the
+    # current one; the newest model's row is the plan.
+    for row in sorted(rows, key=lambda row: (row.model_version, row.id)):
+        if not plan_is_gone(row.status, row.status_reason):
+            matches[row.opportunity_id] = row
     return matches
 
 
@@ -1753,6 +1743,8 @@ class _FunctionContext(NamedTuple):
     benchmark: dict[str, str]
     # Per constructor, the callers reaching it only by constructing its class.
     constructs: dict[str, set[str]]
+    # The callers whose every link to the function is a guess.
+    guessed: dict[str, set[str]]
 
 
 class _Costed(NamedTuple):
@@ -1787,7 +1779,7 @@ async def _function_context(
     """
     from ....evidence.function_tests import benchmark_command, is_benchmark, row_tests
     from ....evidence.ingest import load_origins
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.models import CALLER_EDGE_TYPES
     from ....ingestion.symbol_identity import file_of_symbol
     from ..git import function_owner_history
     from ..graph import get_node_degree_counts_bulk
@@ -1795,23 +1787,28 @@ async def _function_context(
     from .health import health_exclude_spec
 
     if not symbol_ids:
-        return _FunctionContext({}, {}, {}, {}, {}, {})
+        return _FunctionContext({}, {}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
     exclude_spec = await health_exclude_spec(session, repository_id)
     degrees = await get_node_degree_counts_bulk(
         session,
         repository_id,
         symbol_ids,
-        edge_types=sorted(SYMBOL_USE_EDGE_TYPES),
+        edge_types=sorted(CALLER_EDGE_TYPES),
         exclude_spec=exclude_spec,
     )
     constructs: dict[str, set[str]] = {}
-    sources = await _callers_of(session, repository_id, symbol_ids, constructs)
+    guessed: dict[str, set[str]] = {}
+    sources = await _callers_of(session, repository_id, symbol_ids, constructs, guessed)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(s) for found in sources.values() for s in found}
     )
     production = {
-        sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
+        # A guess after every known caller.
+        sid: sorted(
+            (s for s in found if origins.get(file_of_symbol(s)) == "production"),
+            key=guessed[sid].__contains__,
+        )
         for sid, found in sources.items()
     }
     # A benchmark reaches a function by its direct calls, as before constructions were listed.
@@ -1848,6 +1845,7 @@ async def _function_context(
         },
         benchmark=benchmark,
         constructs=constructs,
+        guessed=guessed,
     )
 
 
@@ -1893,8 +1891,8 @@ async def measured_in_change(
     A function is edited when a changed line falls inside it and in no
     narrower callable. Lines are the change's new side, read against the
     indexed spans: a change far ahead of the index can miss a function that
-    moved (the upgrade is mapping lines through the diff since the indexed
-    commit, as ``direct_test_selectors`` notes too). Functions outside
+    moved (the upgrade is moving the lines to the indexed commit's numbers
+    with ``indexed_lines``). Functions outside
     production code (``code_origin``) are never measured. Empty when the
     index holds no evidence, after two one-row reads.
     """
@@ -2063,6 +2061,7 @@ async def _callers_of(
     repository_id: str,
     symbol_ids: list[str],
     constructs: dict[str, set[str]] | None = None,
+    guessed: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
@@ -2071,13 +2070,18 @@ async def _callers_of(
     Given *constructs*, a Python ``__init__`` is also called by whatever
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
+    Given *guessed*, it gets the callers whose every link to the function is a guess.
     """
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.models import CALLER_EDGE_TYPES
+    from ....ingestion.resolution_basis import is_guess
     from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
-    for link in await get_links_into(session, repository_id, symbol_ids, SYMBOL_USE_EDGE_TYPES):
+    known: dict[str, set[str]] = {}
+    for link in await get_links_into(session, repository_id, symbol_ids, CALLER_EDGE_TYPES):
         out.setdefault(link.target, []).append(link.source)
+        if not is_guess(link.origin, link.source):
+            known.setdefault(link.target, set()).add(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None
@@ -2086,9 +2090,16 @@ async def _callers_of(
     for target, edges in built.items():
         direct = set(out.get(target, ()))
         added = [e.source_node_id for e in edges if e.source_node_id not in direct]
+        known.setdefault(target, set()).update(
+            e.source_node_id
+            for e in edges
+            if not is_guess(e.resolution_origin, e.source_node_id)
+        )
         out.setdefault(target, []).extend(added)
         if added:
             constructs[target] = set(added)
+    if guessed is not None:
+        guessed.update({t: set(found) - known.get(t, set()) for t, found in out.items()})
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}
 
@@ -2322,6 +2333,7 @@ def _measured_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         drivers_json=drivers_json,
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
@@ -3116,6 +3128,7 @@ def _window_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
         static_causes=covered.get(symbol_id, ()),

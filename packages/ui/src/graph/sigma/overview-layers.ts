@@ -22,6 +22,7 @@
  * layer has nothing to show.
  */
 import type Sigma from "sigma";
+import { formatNumber } from "../../lib/format";
 import type { CommunityFamily } from "../../shared/use-theme-tokens";
 import type { OverviewMeta } from "./files-overview";
 import { LABEL_FONT } from "./constants";
@@ -48,6 +49,8 @@ export interface OverviewLayerState {
   meta: OverviewMeta;
   family: (communityId: number) => CommunityFamily;
   labelFor: (communityId: number) => string;
+  /** All files of a community, drawn or not. Undefined when not known. */
+  sizeOf: (communityId: number) => number | undefined;
   palette: OverviewPalette;
   focus: OverviewFocus | null;
   /** Bands stand for the cross-community edges, so that edge toggle owns them. */
@@ -134,7 +137,9 @@ function placeNames(
     const p = sigma.graphToViewport({ x: c.cx, y: c.cy }, override);
     const r = c.r * scale;
     const name = state.labelFor(c.communityId);
-    const count = String(c.count);
+    // The map can draw fewer files than a community holds: then say both.
+    const size = state.sizeOf(c.communityId) ?? 0;
+    const count = size > c.count ? `${formatNumber(c.count)} of ${formatNumber(size)}` : formatNumber(c.count);
     ctx.font = `600 12px ${LABEL_FONT}`;
     const nameW = ctx.measureText(name).width;
     ctx.font = `400 11px ${LABEL_FONT}`;

@@ -9,6 +9,7 @@ import { useTranslations } from "next-intl";
 import type { AskSuggestion } from "@/lib/overview-ask";
 import { providerSetupHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Copy keys, resolved inside the component so the row follows the locale. */
 const PLACEHOLDER_KEY = "ask.placeholder";
@@ -195,7 +196,7 @@ export function AskAnythingRow({
             <Link
               key={key}
               href={href}
-              className="text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+              className={ACTION_LINK}
             >
               {t(`ask.explore.${key}`)}
             </Link>

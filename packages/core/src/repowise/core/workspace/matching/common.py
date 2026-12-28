@@ -68,6 +68,8 @@ class MatchState:
     own_index: dict[str, dict[str, list[Contract]]] = field(default_factory=dict)
     #: The index keys an id reaches, read once: a gRPC or wildcard id scans them all.
     keys_of: dict[str, list[str]] = field(default_factory=dict)
+    #: HTTP providers by path without mount prefixes, built on first use by :mod:`.http`.
+    http_mounts: dict[str, list[Contract]] | None = None
     #: What each repo's own protos call a gRPC service (:func:`declared_grpc_names`).
     grpc_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
@@ -128,6 +130,10 @@ class MatchState:
             if c.contract_type == contract_type and id(c) not in self.matched
         ]
 
+    def is_matched(self, consumer: Contract) -> bool:
+        """Whether a pass has already linked, served or refused *consumer*."""
+        return id(consumer) in self.matched
+
     def mark_served(self, consumer: Contract) -> None:
         """Mark *consumer* as served internally so later matching passes skip it."""
         self.matched.add(id(consumer))
@@ -164,13 +170,18 @@ class MatchState:
         One queue bound to two exchanges is two links, so an aliased key names
         the provider's id too.
         """
+        mqtt = "mqtt" in (consumer.meta.get("broker"), provider.meta.get("broker"))
         dedup_key = (
-            normalize_contract_id(consumer.contract_id),
+            consumer.contract_id if mqtt else normalize_contract_id(consumer.contract_id),
             consumer.repo,
             consumer.file_path,
             provider.repo,
             provider.file_path,
-            normalize_contract_id(provider.contract_id) if via_alias else "",
+            provider.contract_id
+            if mqtt
+            else normalize_contract_id(provider.contract_id)
+            if via_alias
+            else "",
         )
         if dedup_key in self.seen:
             # The same call written twice in one file: already linked, so later

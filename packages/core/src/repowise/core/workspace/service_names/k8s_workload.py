@@ -26,9 +26,14 @@ from .yaml_docs import load_yaml_docs
 _KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "CronJob", "Job"})
 _KIND_RE = re.compile(rf"^\s*(?:- )?kind:\s*(?:{'|'.join(sorted(_KINDS))})\b", re.MULTILINE)
 _CONTROL_RE = re.compile(r"^\s*\{\{.*?\}\}\s*$", re.MULTILINE)
-_EXPRESSION_RE = re.compile(r"\{\{.*?\}\}")
+# One not closed on its line takes the rest of it, so no line is scanned again from each opening.
+_EXPRESSION_RE = re.compile(r"\{\{.*?(?:\}\}|$)", re.MULTILINE)
 _UNKNOWN = "$value"
 _DOCUMENT_RE = re.compile(r"^---.*$", re.MULTILINE)
+
+
+def _filled(expression: re.Match[str]) -> str:
+    return _UNKNOWN if expression.group().endswith("}}") else expression.group()
 
 
 def _docs(text: str) -> Iterator[Any]:
@@ -36,7 +41,7 @@ def _docs(text: str) -> Iterator[Any]:
         yield from load_yaml_docs(text)
         return
     # One document at a time: a template that still does not parse loses only itself.
-    for part in _DOCUMENT_RE.split(_EXPRESSION_RE.sub(_UNKNOWN, _CONTROL_RE.sub("", text))):
+    for part in _DOCUMENT_RE.split(_EXPRESSION_RE.sub(_filled, _CONTROL_RE.sub("", text))):
         yield from load_yaml_docs(part)
 
 

@@ -125,6 +125,35 @@ def test_nothing_of_the_other_members_is_left(tmp_path: Path, repos: tuple[str, 
     assert set(cut.extraction_stats) == set(cut.repo_provenance) == {"mono"}
 
 
+def test_a_call_leads_where_the_workspace_says(tmp_path: Path) -> None:
+    """The program that has the setting is found only by the name of a service's folder."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    (repo / "compose.yml").write_text(
+        "services:\n  cart:\n    image: acme/cart:1\n"
+        "    environment: {API_URL: 'https://api.partner.example/v1'}\n",
+        encoding="utf-8",
+    )
+    names = build_service_name_map({"shop": repo})
+    services = {"shop": RepoServices(("apps/cart", "apps/pay"))}
+    rows = [
+        _http("shop", "apps/cart", "consumer", "/v1/x", host="localhost", base_token="API_URL"),
+        _http("shop", "apps/pay", "provider", "/v1/x"),
+    ]
+    rows[0].meta["default_base"] = "/v1"
+    links = link_contracts(rows, {}, names, services).links
+    store = ContractStore(contracts=rows, contract_links=links, service_names=names.to_dict())
+    assert store.contract_links == one_repo_store(store, "shop", services).contract_links == []
+
+    # Also when the member's index cannot be read, and its rows are all that names the folders.
+    member._builds.clear()
+    save_contract_store(store, tmp_path)
+    (repo / ".repowise").mkdir()
+    (repo / ".repowise" / "wiki.db").write_text("not a database", encoding="utf-8")
+    view = asyncio.run(member_run_view(tmp_path, "shop", repo))
+    assert view is not None and not [e for e in view["edges"] if e["kind"] == "calls"]
+
+
 @pytest.fixture
 def builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The members built, one entry for each build."""
@@ -132,9 +161,9 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     made: list[str] = []
     real = member.one_repo_store
 
-    def spy(store: ContractStore, repo: str) -> ContractStore:
+    def spy(store: ContractStore, repo: str, services: Any) -> ContractStore:
         made.append(repo)
-        return real(store, repo)
+        return real(store, repo, services)
 
     monkeypatch.setattr(member, "one_repo_store", spy)
     return made

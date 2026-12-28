@@ -1,5 +1,5 @@
 /**
- * Map search as data: services and groups matched over the loaded graph with
+ * Map search as data: parts and systems matched over the page's view with
  * Fuse (the Architecture graph's search, `use-graph-search.ts`), routes from
  * contract links the host loads, resolved to the services that serve and call
  * them. Pure, no React.
@@ -9,6 +9,7 @@ import Fuse from "fuse.js";
 import type { SystemGraph, WorkspaceContractLinkEntry } from "@repowise-dev/types";
 import { routeName } from "./link-evidence";
 import { serviceResolver, type ServiceResolver } from "./system-map-model";
+import type { SystemView } from "./system-view";
 
 /** The link fields a route hit reads; the contracts endpoint's link rows fit. */
 export type SystemMapRouteLink = Pick<
@@ -59,16 +60,17 @@ export const SEARCH_MIN_CHARS = 2;
 const byLabel = (a: Omit<Entry, "detail">, b: Omit<Entry, "detail">) => (a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : 1);
 
 /**
- * One index per graph. Entries are fed in label order, so equal scores keep
+ * One index per view. Entries are fed in label order, so equal scores keep
  * a stable, alphabetical order. The name weighs most; the id and repo let
  * `ordering.api::src` or a repo alias find a service too.
  */
-export function buildSearchIndex(graph: Pick<SystemGraph, "nodes" | "groups">): MapSearchIndex {
-  const services = graph.nodes
-    .map((n) => ({ id: n.id, label: n.name, detail: n.service_path ? `${n.repo}/${n.service_path}` : n.repo }))
+export function buildSearchIndex(graph: Pick<SystemGraph, "nodes">, view: SystemView): MapSearchIndex {
+  const services = view.parts
+    .map((p) => ({ id: p.id, label: p.name, detail: [p.repo, p.path].filter(Boolean).join("/") }))
     .sort(byLabel);
-  const groups = (graph.groups ?? [])
-    .map((g) => ({ id: g.id, label: g.label, parts: g.member_count }))
+  const groups = view.systems
+    .filter((s) => s.parts.length > 1)
+    .map((s) => ({ id: s.id, label: s.label, parts: s.parts.length }))
     .sort(byLabel);
   const options = {
     keys: [
@@ -82,14 +84,27 @@ export function buildSearchIndex(graph: Pick<SystemGraph, "nodes" | "groups">): 
   return {
     services: new Fuse(services, options),
     groups: new Fuse(groups, { ...options, keys: options.keys.slice(0, 2) }),
-    resolve: onMap(serviceResolver(graph), new Set(graph.nodes.map((n) => n.id))),
+    resolve: onMap(serviceResolver({ nodes: [...graph.nodes, ...servicesOf(view)] }), view),
   };
 }
 
-function onMap(resolve: ServiceResolver, known: ReadonlySet<string>) {
+/** The services a run view names, by repository and path: it can be drawn without the system graph. */
+function servicesOf(view: SystemView) {
+  const ids = view.parts.flatMap((p) => [p.service, ...(p.run?.libraries.map((l) => l.service) ?? [])]);
+  return ids.flatMap((id) => {
+    const [repo, service_path] = id?.split("::") ?? [];
+    return repo && service_path ? [{ repo, service_path }] : [];
+  });
+}
+
+/** The part whose code a file is: the one that runs its service, or the only one that ships it as a library. */
+function onMap(resolve: ServiceResolver, view: SystemView) {
   return (repo: string, file: string) => {
-    const id = resolve(repo, file);
-    return known.has(id) ? id : null;
+    const service = resolve(repo, file);
+    const own = view.byService.get(service)?.[0];
+    if (own) return own.id;
+    const [only, ...more] = view.parts.filter((p) => p.run?.libraries.some((l) => l.service === service));
+    return only && !more.length ? only.id : null;
   };
 }
 

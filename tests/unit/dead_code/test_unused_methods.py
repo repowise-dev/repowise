@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.finding_helpers import _one_per_place
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -15,7 +17,7 @@ from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 _MAIN = "public static class Program {{\n  public static void Main() {{ {} }}\n}}\n"
 
 
-def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str, DeadCodeFindingData]:
+def _findings(root: Path, files: dict[str, str], floor: float) -> list[DeadCodeFindingData]:
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text, encoding="utf-8")
@@ -28,7 +30,73 @@ def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str,
         builder.build(), parsed_files=parsed, repo_root=root, source_map=sources
     )
     report = analyzer.analyze({"min_confidence": floor})
-    return {f.symbol_name: f for f in report.findings if f.kind is DeadCodeKind.UNUSED_METHOD}
+    return [f for f in report.findings if f.kind is DeadCodeKind.UNUSED_METHOD]
+
+
+def _methods(root: Path, files: dict[str, str], floor: float = 0.0) -> dict[str, DeadCodeFindingData]:
+    return {f.symbol_name: f for f in _findings(root, files, floor)}
+
+
+def test_overloads_on_one_line_are_one_finding(tmp_path: Path) -> None:
+    source = (
+        "public class Cache {\n"
+        "  public void Purge(int a) { } public void Purge(string s) { }\n"
+        "  public void Expire(int a) { }\n"
+        "  public void Expire(string s) { }\n}\n"
+    )
+    found = _findings(tmp_path, {"Cache.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    assert sorted((f.symbol_name, f.start_line) for f in found) == [
+        ("Expire", 3),
+        ("Expire", 4),
+        ("Purge", 2),
+    ]
+
+
+def test_overloads_on_one_line_get_the_lowest_confidence(tmp_path: Path) -> None:
+    files = {
+        "README.md": "Call `cache.Purge(1)` to clear it.\n",
+        "Program.cs": _MAIN.format(""),
+    }
+    public, private = "public void Purge(int a) { }", "private void Purge(string s) { }"
+    for order in ((public, private), (private, public)):
+        source = f"public class Cache {{\n  {' '.join(order)}\n}}\n"
+        root = tmp_path / order[0].split()[0]
+        (found,) = _findings(root, files | {"Cache.cs": source}, 0.0)
+        assert found.confidence == 0.3
+        # The other overload still shows when this one is under the threshold.
+        (shown,) = _findings(root, files | {"Cache.cs": source}, 0.4)
+        assert shown.confidence > 0.3
+
+
+def test_findings_without_a_span_are_not_merged() -> None:
+    lost = DeadCodeFindingData(
+        kind=DeadCodeKind.UNUSED_EXPORT,
+        file_path="a.py",
+        symbol_name="run",
+        symbol_kind="function",
+        confidence=0.7,
+        reason="",
+        last_commit_at=None,
+        commit_count_90d=0,
+        lines=0,
+        evidence=[],
+        safe_to_delete=False,
+        primary_owner=None,
+        age_days=None,
+    )
+    assert len(_one_per_place([lost, lost], 0.4)) == 2
+    known = replace(lost, start_line=3, end_line=4)
+    assert _one_per_place([known, known], 0.4) == [known]
+
+
+def test_signatures_the_repository_marks_as_vendored_are_not_judged(tmp_path: Path) -> None:
+    files = {
+        "engine/stubs/net/list.cs": "public class List {\n  public void Sort() { }\n}\n",
+        "Program.cs": _MAIN.format(""),
+    }
+    assert set(_methods(tmp_path / "plain", files)) == {"Sort"}
+    marks = {".gitattributes": "engine/stubs/** linguist-vendored\n"}
+    assert not _methods(tmp_path / "marked", files | marks)
 
 
 def test_a_method_only_dead_methods_use_is_dead(tmp_path: Path) -> None:

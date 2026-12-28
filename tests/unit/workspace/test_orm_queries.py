@@ -7,8 +7,11 @@ ambiguous and is never named for another function.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from repowise.core.evidence.statement_join import match_statement, statement_shape
 from repowise.core.workspace.statement_sites import (
+    _touches,
     attach_functions,
     graph_calls,
     read_python_sites,
@@ -1119,3 +1122,24 @@ def test_a_joined_load_keeps_the_queries_where_columns() -> None:
     }
     site = next(s for s in _sites({"app/models.py": joined, **texts}) if s.line == 6)
     assert site.filters is not None and site.filters.required == {"shop_id"}
+
+
+def test_a_change_of_a_file_that_only_stores_a_method_reads_the_sites_again(
+    tmp_path: Path,
+) -> None:
+    texts = {
+        "app/models.py": MODELS,
+        "app/repo.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "class Offers:\n    def listing(self, db, shop):\n"
+            "        stmt = select(Offer.id, Offer.price).where(Offer.shop_id == shop)\n"
+            "        self.check(stmt)\n        return db.execute(stmt).all()\n\n"
+            "    def check(self, stmt):\n        return stmt is not None\n"
+        ),
+        "app/other.py": "def ship(crate, make):\n    crate.check = make\n",
+    }
+    inputs: dict[str, list[str]] = {}
+    read_python_sites(texts, inputs)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/other.py").write_text("def ship(crate, make):\n    return make\n")
+    assert _touches(tmp_path, ["app/other.py"], inputs)

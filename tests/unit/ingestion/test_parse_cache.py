@@ -375,3 +375,41 @@ def test_parse_without_grammar_is_not_cached(repo, monkeypatch):
     assert cache.get(fi, content_hash) is None
     parsed = ASTParser().parse_file(fi, source)
     assert not parsed.grammar_missing and parsed.symbols
+
+
+def test_a_record_that_takes_slots_invalidates_cache(monkeypatch):
+    """A pickle of a record with a ``__dict__`` does not load into one with slots."""
+    import dataclasses
+
+    from repowise.core.ingestion import models, parse_cache
+
+    before = parse_cache.parser_fingerprint.__wrapped__()
+    open_record = dataclasses.make_dataclass(
+        "CallSite",
+        [(f.name, f.type, dataclasses.field(default=None)) for f in dataclasses.fields(models.CallSite)],
+        namespace={"__module__": models.__name__},
+    )
+    monkeypatch.setattr(models, "CallSite", open_record)
+    assert parse_cache.parser_fingerprint.__wrapped__() != before
+
+
+def test_files_of_a_graph_share_the_names_they_write(repo):
+    (repo / "one.py").write_text("from other import some_long_name\nsome_long_name()\n")
+    (repo / "two.py").write_text("from other import some_long_name\nsome_long_name()\n")
+    parsed = {held.file_info.path: held for held in _build(repo)[0]}
+    one, two = parsed["one.py"], parsed["two.py"]
+    assert one.calls[0].target_name is two.calls[0].target_name
+    assert one.imports[0].raw_statement is two.imports[0].raw_statement
+    assert one.imports[0].bindings[0].local_name is two.calls[0].target_name
+
+
+def test_a_parse_as_another_language_is_a_miss(tmp_path):
+    """The same bytes at the same path read as C by one caller, C++ by another."""
+    from repowise.core.analysis.change_health.analyzer import _file_info
+    from repowise.core.ingestion.parser import parse_file
+
+    raw = b"int one(void);\n"
+    cache = ParseCache(tmp_path)
+    cache.put(parse_file(_file_info("a.h", "cpp", raw), raw, None), compute_content_hash(raw))
+    assert cache.get(_file_info("a.h", "cpp", raw), compute_content_hash(raw)) is not None
+    assert cache.get(_file_info("a.h", "c", raw), compute_content_hash(raw)) is None

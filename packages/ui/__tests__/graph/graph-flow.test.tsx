@@ -65,14 +65,14 @@ describe("GraphFlow shell", () => {
     expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
   });
 
-  it("shows the empty state alone: no key, search or trace over nothing", () => {
+  it("shows the empty state alone: no key, search or path finder over nothing", () => {
     // The key listed six stock communities and the toolbar offered search and
-    // trace over a canvas with nothing on it. The node filter stays, as the
+    // path finding over a canvas with nothing on it. The node filter stays, as the
     // way back from an empty dead or hot view.
-    render(<GraphFlow {...baseProps} initialViewMode="full" fullGraph={{ nodes: [], links: [] } as never} />);
+    render(<GraphFlow {...baseProps} initialViewMode="full" renderPathFinder={() => null} fullGraph={{ nodes: [], links: [] } as never} />);
     expect(screen.getByText("Try another scope or view above.")).toBeTruthy();
     expect(screen.queryByText(/re-index/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Trace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find dependency path" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Search graph nodes" })).toBeNull();
     expect(screen.queryByText(/^Community \d/)).toBeNull();
     expect(screen.getByRole("radio", { name: /^Dead/ })).toBeTruthy();
@@ -91,33 +91,44 @@ describe("GraphFlow shell", () => {
     expect(screen.getByTestId("sigma-canvas")).toBeTruthy();
   });
 
-  it("closes an open flow panel with the canvas, so it does not reopen on refill", () => {
-    const flows = {
-      total_entry_points: 1,
-      flows: [
-        {
-          entry_point: "app.py::main",
-          entry_point_name: "main",
-          entry_point_score: 1,
-          trace: ["app.py::main"],
-          depth: 1,
-          crosses_community: false,
-          communities_visited: [0],
-        },
-      ],
-    };
+  it("closes an open path finder with the canvas, so it does not reopen on refill", () => {
     const full = { nodes: [fileNode("app.py", "python")], links: [] } as never;
-    const { rerender } = render(
-      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />,
+    const props = {
+      ...baseProps,
+      initialViewMode: "full" as const,
+      renderPathFinder: () => <div>Pick two files</div>,
+    };
+    const { rerender } = render(<GraphFlow {...props} fullGraph={full} />);
+    fireEvent.click(screen.getByRole("button", { name: "Find dependency path" }));
+    expect(screen.getByText("Pick two files")).toBeTruthy();
+    rerender(<GraphFlow {...props} fullGraph={{ nodes: [], links: [] } as never} />);
+    rerender(<GraphFlow {...props} fullGraph={full} />);
+    expect(screen.queryByText("Pick two files")).toBeNull();
+  });
+
+  it("closes the path finder on Escape", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        renderPathFinder={() => <div>Pick two files</div>}
+        fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
+      />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Trace" }));
-    fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
-    expect(screen.getByText("Execution Flows")).toBeTruthy();
-    rerender(
-      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={{ nodes: [], links: [] } as never} />,
+    fireEvent.click(screen.getByRole("button", { name: "Find dependency path" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("Pick two files")).toBeNull();
+  });
+
+  it("offers no path control where the host has no path finder", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
+      />,
     );
-    rerender(<GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />);
-    expect(screen.queryByText("Execution Flows")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find dependency path" })).toBeNull();
   });
 
   it("draws a small repo whose files link to nothing but third-party code", () => {
@@ -178,25 +189,26 @@ describe("GraphFlow shell", () => {
   it("keeps the toolbar mounted across the load and puts the banner below the map", () => {
     const banner = <p>Showing the 1,500 most-connected files.</p>;
     const { rerender } = render(
-      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
+      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} renderPathFinder={() => null} />,
     );
     // The toolbar is there from the first paint, so it never fills the title
     // row late; the banner waits for the map it describes.
     const search = screen.getByRole("textbox", { name: "Search graph nodes" });
     expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
-    // Trace stays inert until there is a graph to trace: a panel opened early
+    // The path finder stays inert until there is a graph: a panel opened early
     // would land beside the map and squeeze it.
-    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Find dependency path" }) as HTMLButtonElement).disabled).toBe(true);
     rerender(
       <GraphFlow
         {...baseProps}
         viewMode="full"
         fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
         banner={banner}
+        renderPathFinder={() => null}
       />,
     );
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
-    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Find dependency path" }) as HTMLButtonElement).disabled).toBe(false);
     // Below the canvas, so arriving with the graph pushes nothing down.
     const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
     const caption = screen.getByText("Showing the 1,500 most-connected files.");
@@ -241,15 +253,16 @@ describe("GraphFlow shell", () => {
     expect(screen.queryByText("Python")).toBeNull();
   });
 
-  it("keeps the header row to Trace and Search: no layout, colour or fit glyphs", () => {
+  it("keeps the header row to the path finder and Search: no layout, colour or fit glyphs", () => {
     render(
       <GraphFlow
         {...baseProps}
         initialViewMode="full"
+        renderPathFinder={() => null}
         fullGraph={{ nodes: [fileNode("a.py", "python")], links: [] } as never}
       />,
     );
-    expect(screen.getByRole("button", { name: "Trace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Find dependency path" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBeTruthy();
     for (const gone of ["Hierarchical", "Force (FA2)", "Language", "Community", "Fit view"]) {
       expect(screen.queryByRole("button", { name: gone })).toBeNull();
@@ -298,115 +311,6 @@ describe("GraphFlow shell", () => {
     );
     fireEvent.click(screen.getByRole("radio", { name: /^Dead/ }));
     expect(screen.getByText("No dead files in this repo")).toBeTruthy();
-  });
-
-  it("highlights the FILES an execution flow runs through, not its symbols", () => {
-    // `calls` edges only ever join symbol nodes, so a trace is a list of
-    // `file::symbol` ids while this canvas draws files. The trace head focused
-    // must therefore be the containing file, or the picker silently does
-    // nothing on every repo.
-    vi.useFakeTimers();
-    render(
-      <GraphFlow
-        {...baseProps}
-        initialViewMode="full"
-        fullGraph={{
-          nodes: [fileNode("app.py", "python"), fileNode("core.py", "python")],
-          links: [{ source: "app.py", target: "core.py", imported_names: ["run"] }],
-        }}
-        executionFlows={{
-          total_entry_points: 1,
-          flows: [
-            {
-              entry_point: "app.py::main",
-              entry_point_name: "main",
-              entry_point_score: 1,
-              trace: ["app.py::main", "core.py::run"],
-              depth: 1,
-              crosses_community: false,
-              communities_visited: [0],
-            },
-          ],
-        }}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Trace" }));
-    fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
-    expect(screen.getByText("Execution Flows")).toBeTruthy();
-
-    fireEvent.click(screen.getByText("main"));
-    act(() => {
-      vi.advanceTimersByTime(900);
-    });
-    expect(focusNodeSpy).toHaveBeenCalledWith("app.py");
-  });
-
-  it("focuses the flow trace head once the graph gains it, exactly once", () => {
-    vi.useFakeTimers();
-    const flows = {
-      total_entry_points: 1,
-      flows: [
-        {
-          entry_point: "app.py::main",
-          entry_point_name: "main",
-          entry_point_score: 1,
-          trace: ["app.py::main", "core.py::run"],
-          depth: 1,
-          crosses_community: false,
-          communities_visited: [0],
-        },
-      ],
-    };
-    // The graph drawn first does not hold the trace head yet.
-    const { rerender } = render(
-      <GraphFlow
-        {...baseProps}
-        initialViewMode="full"
-        executionFlows={flows}
-        fullGraph={{ nodes: [fileNode("other.py", "python")], links: [] } as never}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Trace" }));
-    fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
-    fireEvent.click(screen.getByText("main"));
-
-    // The focus timer fires before the graph holds the trace head, so
-    // nothing is focused.
-    act(() => {
-      vi.advanceTimersByTime(800);
-    });
-    expect(focusNodeSpy).not.toHaveBeenCalled();
-
-    // The full graph lands: the deferred focus fires once for the trace head's
-    // containing FILE (the trace itself names symbols, which this canvas has
-    // no nodes for).
-    const nodes = flows.flows[0]!.trace.map((id) =>
-      fileNode(id.split("::")[0]!, "python"),
-    );
-    const links = [{ source: "app.py", target: "core.py", imported_names: ["run"] }];
-    rerender(
-      <GraphFlow
-        {...baseProps}
-        initialViewMode="full"
-        executionFlows={flows}
-        fullGraph={{ nodes, links }}
-      />,
-    );
-    expect(focusNodeSpy).toHaveBeenCalledWith("app.py");
-    expect(focusNodeSpy).toHaveBeenCalledTimes(1);
-
-    // Later graph changes must not re-steer the camera for the same flow.
-    rerender(
-      <GraphFlow
-        {...baseProps}
-        initialViewMode="full"
-        executionFlows={flows}
-        fullGraph={{ nodes: [...nodes], links }}
-      />,
-    );
-    expect(focusNodeSpy).toHaveBeenCalledTimes(1);
   });
 
 });

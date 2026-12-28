@@ -7,7 +7,8 @@ knows, first source that yields any:
    (a ``.csproj``, a Gradle or Maven module, a ``package.json`` workspace
    package, a Go module, a Python package), plus each folder that keeps its
    members in type folders (``app/cbl``, ``app/cpy``, ``app/jcl``: a mainframe
-   application, which no build file declares). They are used when the units
+   application, which no build file declares) and each service with a
+   Dockerfile and no package (``build_units/services.py``). They are used when the units
    below the repo root hold at least half of the repo's code files (a root
    unit alone, such as a tooling ``package.json``, divides nothing). Files
    outside every unit go to one component, ``outside-build-units``, so they
@@ -57,6 +58,7 @@ from repowise.core.build_units.names import (
 )
 from repowise.core.components.catalog import Component
 from repowise.core.empty_matchers import Renaming
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 
 @dataclass
@@ -107,8 +109,10 @@ def derive_from_build_units(
     """Components for ``(name, root)`` build units, or none when they hold under half the code.
 
     A unit whose root is in *services* has the name given there, and the others
-    are named by the same rule (:mod:`repowise.core.build_units.names`). *checkout*
-    is the repo's own folder, which named the repo up to 0.65.
+    are named by the same rule (:mod:`repowise.core.build_units.names`). A service
+    no unit declares (a folder with a Dockerfile and code) is a component too, and
+    does not count toward the half. *checkout* is the repo's own folder, which named
+    the repo up to 0.65.
 
     A unit at the repo root (``""``) takes every file no deeper unit holds and
     is named after the repo. Folders that keep their
@@ -126,6 +130,9 @@ def derive_from_build_units(
     if not _holds_most_code(named, files):
         return []
     former = _former_names(named, checkout or repo_name)
+    for path in services:
+        if not REGISTRY.is_package_manifest(path):
+            named.setdefault(path, "")
     comps = [
         Component(
             name=name,
@@ -133,7 +140,7 @@ def derive_from_build_units(
             paths=(),
             source="build-unit",
             root=root or REPO_ROOT,
-            former=former[root],
+            former=former.get(root, ()),
         )
         for root, name in _unit_names(named, repo_name, services).items()
     ]
@@ -294,8 +301,6 @@ def repo_wide_when_flat(
 
 @cache
 def _code_suffixes() -> tuple[str, ...]:
-    from repowise.core.ingestion.languages.registry import REGISTRY
-
     return tuple(sorted(s.lower() for s in REGISTRY.all_code_extensions()))
 
 

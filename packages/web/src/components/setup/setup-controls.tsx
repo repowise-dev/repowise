@@ -2,22 +2,19 @@
 
 import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Button } from "@repowise-dev/ui/ui/button";
 import { Switch } from "@repowise-dev/ui/ui/switch";
 import { ConfirmDialog } from "@repowise-dev/ui/ui/confirm-dialog";
-import { useAiPromptAction } from "@repowise-dev/ui/health/ai-prompt-action";
-import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
 import type { SetupAction, SetupRow } from "./setup-rows";
-import { useSetupText } from "./setup-row";
+import { SETUP_ACTION, useSetupText } from "./setup-row";
 import { useSetupData, useSetupWrites } from "./use-setup";
 
 /** Green when on, the same switch everywhere Setup rows render. */
 const SWITCH_ON = "data-[state=checked]:bg-[var(--color-success)]";
 
 /**
- * Everything a Setup row's controls need: the writes, the sync-off confirm,
- * the model sheet and the prompt modal. Render `dialogs` once and call
+ * Everything a Setup row's controls need: the writes, the sync-off confirm and
+ * the model sheet. Render `dialogs` once and call
  * `actionFor(row)` per row. Shared by the Setup page and repo settings.
  */
 export function useSetupControls(repoId: string) {
@@ -26,7 +23,6 @@ export function useSetupControls(repoId: string) {
   const { data, mutate } = useSetupData(repoId);
   const writes = useSetupWrites(repoId);
   const model = useModelUpgrade(repoId, { onGenerated: () => void mutate() });
-  const { openPrompt, promptModal } = useAiPromptAction();
   const [confirmSyncOff, setConfirmSyncOff] = useState(false);
 
   const writesAllowed = data?.writes_allowed ?? false;
@@ -57,62 +53,50 @@ export function useSetupControls(repoId: string) {
         return hookSwitch(row, action);
       case "connect":
         return (
-          <Button
-            variant="outline"
-            size="sm"
+          <button
+            type="button"
+            className={SETUP_ACTION}
             disabled={!writesAllowed || writes.busy !== null}
             title={writesOffTitle}
             onClick={() => void writes.connect(action.agentId)}
           >
             {t("connect", { agent: action.agentName })}
-          </Button>
+          </button>
         );
       case "disconnect":
         return (
-          <Button
-            variant="ghost"
-            size="sm"
+          <button
+            type="button"
+            className={SETUP_ACTION}
             disabled={!writesAllowed || writes.busy !== null}
             title={writesOffTitle}
             aria-label={t("disconnectAgent", { agent: action.agentName })}
             onClick={() => void writes.disconnect(action.agentId)}
           >
             {t("disconnect")}
-          </Button>
+          </button>
         );
       case "coverage":
         return (
-          <Button
-            variant="outline"
-            size="sm"
+          <button
+            type="button"
+            className={SETUP_ACTION}
             disabled={!writesAllowed || writes.busy !== null}
             title={writesOffTitle}
             onClick={() => void writes.addCoverage(action.path)}
           >
             {t("useReport")}
-          </Button>
+          </button>
         );
       case "model":
         return (
-          <Button
-            size="sm"
-            className="bg-[var(--color-model)] text-[var(--color-text-on-model)] hover:bg-[var(--color-model-hover)]"
-            onClick={model.openSheet}
-          >
+          <button type="button" className={SETUP_ACTION} onClick={model.openSheet}>
             {action.hasModel ? t("changeModel") : t("addModel")}
-          </Button>
+          </button>
         );
       default:
         return null;
     }
-  }
-
-  function openRowPrompt(row: SetupRow) {
-    openPrompt({
-      title: text(row.title),
-      description: t("promptDescription"),
-      getPrompt: (flavor) => (row.buildPrompt ? row.buildPrompt(flavor) : buildSetupAiPrompt(row.prompt, flavor)),
-    });
   }
 
   const dialogs = (
@@ -131,9 +115,8 @@ export function useSetupControls(repoId: string) {
         }}
       />
       {model.sheet}
-      {promptModal}
     </>
   );
 
-  return { actionFor, openRowPrompt, dialogs, writes, writesAllowed };
+  return { actionFor, dialogs, writes, writesAllowed };
 }

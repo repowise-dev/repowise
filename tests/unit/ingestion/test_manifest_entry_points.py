@@ -71,6 +71,7 @@ def _index(repo: Path) -> SimpleNamespace:
         info={pf.file_info.path: pf.file_info for pf in parsed},
         graph=graph,
         project=kg.project,
+        tags={n["filePath"]: n["tags"] for n in kg.nodes if n["id"].startswith("file:")},
     )
 
 
@@ -113,11 +114,14 @@ def test_pnpm_bin_dist_to_src(pnpm_bin_dist_to_src: Path) -> None:
     for path in declared:
         assert idx.info[path].is_entry_point
         assert idx.graph.nodes[path]["is_entry_point"]
-    # Declared entries lead, the deep glue ``index.ts`` included; the stem
-    # guesses (``run.mjs``, a keyring ``entry.ts``) follow.
-    assert set(idx.project["entry_points"][:3]) == declared
-    assert idx.project["entry_points"][2] == "packages/tools/cli/src/index.ts"
-    assert "harness/run.mjs" in idx.project["entry_points"][3:]
+    # The CLI's service and the root each show their best file first; then the
+    # rest of what the package declares, its deep glue ``index.ts`` included.
+    shown = idx.project["entry_points"]
+    assert shown[0] == "packages/tools/cli/src/cli.ts"
+    root = {"harness/run.mjs", "packages/keyring/src/entry.ts"}
+    assert shown[1] in root
+    assert set(shown) == declared | root
+    assert shown[-1] == "packages/tools/cli/src/index.ts"
 
 
 def test_npm_exports_only_dist(tmp_path: Path) -> None:
@@ -248,7 +252,7 @@ def test_fixture_pkg_under_tests(tmp_path: Path) -> None:
     for hidden in ("tests/e2e/pkg/tool.js", "examples/demo/start.js"):
         assert idx.info[hidden].is_manifest_entry
         assert is_reachability_root(idx.graph.nodes[hidden])
-        assert hidden not in idx.project["entry_candidates"]
+        assert hidden not in idx.project["entry_points"]
     assert not idx.info["tests/e2e/pkg/tool.js"].is_entry_point
     assert not idx.graph.nodes["tests/e2e/pkg/tool.js"].get("is_entry_point")
     assert idx.graph.nodes["examples/demo/start.js"]["is_entry_point"]
@@ -419,7 +423,7 @@ def test_android_launcher_activity_is_an_application_main(tmp_path: Path) -> Non
     launch = "app/src/main/java/com/acme/flash/ui/Launch.kt"
     assert structure.application_mains == [launch]
     assert launch in structure.entry_points
-    assert _archetype(structure) == "service"
+    assert _archetype(structure) == "application"
 
 
 def test_flutter_host_activity_is_not_an_application_main(tmp_path: Path) -> None:
@@ -445,7 +449,7 @@ def test_android_launcher_is_stamped_on_the_file(tmp_path: Path) -> None:
 def test_android_library_only_has_no_application_main(tmp_path: Path) -> None:
     structure = _structure(_android_repo(tmp_path, None))
     assert structure.application_mains == []
-    assert _archetype(structure) != "service"
+    assert _archetype(structure) not in ("application", "service")
 
 
 def test_commented_out_launcher_is_not_an_application_main(tmp_path: Path) -> None:
@@ -582,3 +586,100 @@ def test_nested_main_key_is_not_the_plugin_main(tmp_path: Path) -> None:
         },
     )
     assert not any(p.startswith("shop/") for p in _structure(repo).application_mains)
+
+
+def _service(name: str, *more: str) -> dict[str, str]:
+    guard = "\n\nif __name__ == '__main__':\n    run()\n"
+    files = {f"{name}/Dockerfile": 'FROM python:3\nCMD ["python", "server.py"]\n'}
+    for stem in ("server", *more):
+        files[f"{name}/{stem}.py"] = f"def run():\n    print('{name}'){guard}"
+    return files
+
+
+def test_each_service_shows_its_best_program_first(tmp_path: Path) -> None:
+    files = _service("services/s0", "seed", "worker")
+    for i in range(1, 9):
+        files |= _service(f"services/s{i}")
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    # Nine services, nine places to start: no service takes a second before.
+    assert sorted(shown) == [f"services/s{i}/server.py" for i in range(9)]
+
+
+def test_a_repo_of_one_service_shows_its_other_programs(tmp_path: Path) -> None:
+    shown = _index(_write(tmp_path, _service("app", "seed", "worker"))).project["entry_points"]
+    assert shown[0] == "app/server.py"
+    assert sorted(shown) == ["app/seed.py", "app/server.py", "app/worker.py"]
+
+
+def test_a_java_application_in_a_package_named_samples_is_shown(tmp_path: Path) -> None:
+    root = "src/main/java/org/acme/samples/shop"
+    text = """package org.acme.samples.shop;
+
+@SpringBootApplication
+public class ShopApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(ShopApplication.class, args);
+    }
+}
+"""
+    repo = _write(tmp_path, {f"{root}/ShopApplication.java": text})
+    assert _index(repo).project["entry_points"] == [f"{root}/ShopApplication.java"]
+
+
+def test_a_helper_program_does_not_hide_the_front_of_a_library(tmp_path: Path) -> None:
+    server = "const http = require('http');\nhttp.createServer().listen(80);\n"
+    files = {
+        "package.json": json.dumps({"name": "lib", "main": "src/index.js"}),
+        "src/index.js": "export { add } from './add';\n",
+        "src/add.js": "export function add(a, b) {\n  return a + b;\n}\n",
+        "dev/server.js": server,
+        "website/server.js": server,
+    }
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert shown == ["src/index.js", "dev/server.js"]
+
+
+def test_a_service_whose_first_program_is_tooling_keeps_its_turn(tmp_path: Path) -> None:
+    files = _service("services/s0", "scripts/main", "seed")
+    for i in range(1, 8):
+        files |= _service(f"services/s{i}", "seed")
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert sorted(shown) == [f"services/s{i}/server.py" for i in range(8)]
+
+
+def test_an_index_file_that_is_run_is_shown_and_is_no_barrel(tmp_path: Path) -> None:
+    idx = _index(
+        _write(
+            tmp_path,
+            {
+                "public/index.php": "<?php\nrequire __DIR__ . '/../app/kernel.php';\n",
+                "app/kernel.php": "<?php\nfunction boot() {\n    return 1;\n}\n",
+            },
+        )
+    )
+    assert idx.project["entry_points"] == ["public/index.php"]
+    assert "barrel" not in idx.tags["public/index.php"]
+
+
+def _node_package(name: str) -> dict[str, str]:
+    return {
+        f"{name}/package.json": json.dumps({"name": name.rpartition("/")[2], "main": "index.js"}),
+        f"{name}/index.js": "export { add } from './add';\n",
+        f"{name}/add.js": "export function add(a, b) {\n  return a + b;\n}\n",
+    }
+
+
+def test_programs_come_before_fronts_and_libraries(tmp_path: Path) -> None:
+    server = "const http = require('http');\nhttp.createServer().listen(80);\n"
+    files = _node_package("libs/shared")
+    for i in range(9):
+        files |= _node_package(f"services/s{i}") | {f"services/s{i}/server.js": server}
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert sorted(shown) == [f"services/s{i}/server.js" for i in range(9)]
+
+
+def test_at_most_fifteen_are_shown(tmp_path: Path) -> None:
+    files: dict[str, str] = {}
+    for i in range(20):
+        files |= _service(f"services/s{i:02}")
+    assert len(_index(_write(tmp_path, files)).project["entry_points"]) == 15

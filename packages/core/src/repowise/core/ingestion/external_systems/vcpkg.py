@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from repowise.core.config_text import load_json
+
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -33,7 +35,7 @@ def _dependency(value: object) -> tuple[str, str | None, bool] | None:
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     """Extract declared packages; features and version overrides are not packages."""
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = load_json(manifest_path.read_text(encoding="utf-8"), manifest_path)
     except (OSError, UnicodeError, json.JSONDecodeError):
         return []
     dependencies = data.get("dependencies") if isinstance(data, dict) else None

@@ -124,18 +124,34 @@ def _report_reason(exc: BaseException) -> None:
         telemetry.add_command_outcome(failure_reason=reason)
 
 
-def _unlistable_folder_stop(exc: BaseException) -> click.ClickException | None:
-    """The message alone for a walk that stopped at a folder it could not list, else ``None``.
+def _plain_stop(exc: BaseException, ctx: click.Context) -> Exception | None:
+    """The message alone for a failure that says what to do, else ``None``.
 
-    The message says what to do; a traceback would bury it.
+    A folder the walk could not list, a damaged index, or a dependency that
+    ``PYTHONPATH`` hides. A traceback would bury it. A run that owes stdout a JSON
+    document gets the message as one, already printed.
     """
     # Imported here: only a failed run pays for loading them.
-    from repowise.cli.errors import reasoned_error
+    from repowise.cli._hidden_dependency import hidden_dependency
+    from repowise.cli.errors import failed_exit, reasoned_error
+    from repowise.cli.output import emit_json, owes_document
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.fs_walk import UnlistableDirectoryError
 
-    if not isinstance(exc, UnlistableDirectoryError):
-        return None
-    return reasoned_error(str(exc), reason="unlistable_folder")
+    if isinstance(exc, UnlistableDirectoryError):
+        return reasoned_error(str(exc), reason="unlistable_folder")
+    if damage := damaged_index(exc):
+        if owes_document(ctx):
+            emit_json({"error": damage[0], "remedy": damage[1]})
+            return failed_exit("store_unreadable")
+        return reasoned_error(damage[0], reason="store_unreadable", next_step=damage[1])
+    if hidden := hidden_dependency(exc):
+        what = f"Repowise cannot run this command: {hidden[0]}"
+        if owes_document(ctx):
+            emit_json({"error": what, "remedy": hidden[1]})
+            return failed_exit("missing_dependency")
+        return reasoned_error(what, reason="missing_dependency", next_step=hidden[1])
+    return None
 
 
 def _option_names(cmd: click.Command | None) -> set[str]:
@@ -156,6 +172,17 @@ def _own_args(argv: list[str]) -> list[str]:
     they are never recorded. The ``--`` itself stays, as the sign one was given.
     """
     return argv[: argv.index("--") + 1] if "--" in argv else argv
+
+
+#: What a first-time user runs, in order, shown above the full listing.
+START_HERE = (
+    ("init", "Index this repo and build its documentation"),
+    ("agents add", "Connect your coding agent"),
+    ("status", "See what the index holds"),
+    ("next", "See what is worth doing first"),
+    ("serve", "Open the dashboard in a browser"),
+    ("doctor", "Check the install when something is wrong"),
+)
 
 
 class InstrumentedGroup(click.Group):
@@ -223,6 +250,15 @@ class InstrumentedGroup(click.Group):
         """Every command name, resolved and unresolved, importing nothing."""
         self._load_plugin_commands()
         return sorted({*super().list_commands(ctx), *self._lazy_commands})
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        """The full listing, after the few commands to start with."""
+        names = self.list_commands(ctx)
+        start = [(f"repowise {cmd}", text) for cmd, text in START_HERE if cmd.split()[0] in names]
+        if start:
+            with formatter.section("Start here"):
+                formatter.write_dl(start)
+        super().format_commands(ctx, formatter)
 
     def get_command(self, ctx: click.Context, name: str) -> click.Command | None:
         """Resolve one command, importing its module on first use."""
@@ -349,8 +385,14 @@ class InstrumentedGroup(click.Group):
             # Only the exception that actually ends the command reports its
             # reason. Recording at the raise site instead attributed a failure
             # to runs that caught it and went on to succeed.
-            _report_reason(exc)
             _record_group_leaves(exc)
+            from repowise.core.damaged_index import damaged_index
+
+            # A command may have put its own message around the damage.
+            stop = _plain_stop(exc, ctx) if damaged_index(exc) else None
+            _report_reason(stop or exc)
+            if stop is not None:
+                raise stop from exc
             raise
         except Exception as exc:
             if _stdout_closed(exc):
@@ -370,7 +412,7 @@ class InstrumentedGroup(click.Group):
             # task group is covered and an interrupt - handled above, and not a
             # failure - never lands in the failure dimension.
             _record_group_leaves(exc)
-            stop = _unlistable_folder_stop(exc)
+            stop = _plain_stop(exc, ctx)
             if stop is not None:
                 _report_reason(stop)
                 raise stop from exc

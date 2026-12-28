@@ -23,6 +23,7 @@ from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
 from repowise.core.workspace.reads import _consumer_id, _link_haystack, _matches_terms, link_row
 from repowise.core.workspace.system_graph import (
     edge_kind_for_contract_type,
+    gateway_file,
     resolve_service_id,
     services_from_nodes,
 )
@@ -122,19 +123,31 @@ def build_links_index(graph: dict, store: dict, overlay: dict | None = None) -> 
     )
     services = services_from_nodes(nodes)
 
-    def resolve(repo: str, file_path: str | None) -> str:
-        return resolve_service_id(repo, file_path, services)
+    def resolve(repo: str, file_path: str | None, known: str | None = None) -> str:
+        return resolve_service_id(repo, file_path, services, known)
 
     for lk in _rows(
         [*store.get("contract_links", []), *store.get("service_links", [])],
         "consumer_repo",
         "provider_repo",
     ):
-        # A service link has no provider file, so it lands on the repo-root node.
+        # A service link has no provider file: it lands on the service it names, else on
+        # the repo-root node.
         index._add(
             _Entry(
-                source=resolve(lk["consumer_repo"], lk.get("consumer_file")),
-                target=resolve(lk["provider_repo"], lk.get("provider_file") or None),
+                source=resolve(
+                    lk["consumer_repo"],
+                    gateway_file(
+                        lk.get("strategy", ""),
+                        lk.get("provider_file") or "",
+                        lk.get("consumer_file") or "",
+                        lk.get("consumer_service"),
+                    ),
+                    lk.get("consumer_service"),
+                ),
+                target=resolve(
+                    lk["provider_repo"], lk.get("provider_file"), lk.get("provider_service")
+                ),
                 kind=edge_kind_for_contract_type(lk.get("contract_type", "")),
                 evidence="contract",
                 raw=lk,

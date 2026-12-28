@@ -72,9 +72,12 @@ from .knowledge_graph import (
     refresh_knowledge_graph,
 )
 from .loaders import (
+    as_full_index_git_rows,
     load_stored_coverage_map,
+    load_stored_file_signals,
     load_stored_function_mod_p80,
     load_stored_git_meta,
+    load_stored_git_rows,
     load_stored_performance_callers,
 )
 from .persist_index import (
@@ -103,11 +106,14 @@ __all__ = [
     "_recompute_commit_experience",
     "_record_structural_episodes",
     "_refreshed_metric",
+    "as_full_index_git_rows",
     "build_filtered_changed_paths",
     "build_repo_graph",
     "load_stored_coverage_map",
+    "load_stored_file_signals",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",
+    "load_stored_git_rows",
     "load_stored_performance_callers",
     "logger",
     "persist_incremental_commits",

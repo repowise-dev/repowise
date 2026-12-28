@@ -10,6 +10,7 @@ from ...facts import Param
 from ...index import MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit
+from .library_members import library_declares
 from .program import Program, from_library, is_method, of_class, self_type
 from .values import A_MODULE, BY_NAME, OFF_OBJECT, SOME_CLASS, builtin
 
@@ -227,6 +228,40 @@ class Operations:
             if held is not None:
                 return held[0], held[1], above
         return None
+
+    def behind_unread(self, t: Any, name: str) -> Type:
+        """The method *name* of the class *t*, or of an instance, where just one class of the
+        repo in its line has the name, behind a class nobody has read that is not known to."""
+        on_class = t[0] == "y"
+        receiver = t[1] if on_class else t
+        whole = self.bound(receiver)
+        if whole is None or whole[0] != "c" or name.startswith("__"):
+            return None
+        found = self._one_behind_unread(whole, name)
+        if found is None:
+            return None
+        read = self._on_class(found, receiver) if on_class else self.read_on(found, receiver, whole)
+        return read if read is not None and read[0] in ("b", "f") else None
+
+    def _one_behind_unread(self, whole: Type, name: str) -> Found | None:
+        line = self.program.index.ancestors(whole).chain
+        having = [
+            (at, info, held)
+            for at, (_, info, _) in enumerate(line)
+            if info is not None and (held := self.program.own_member(info, name)) is not None
+        ]
+        ours = [one for one in having if not from_library(one[1].home)]
+        if len(ours) != 1 or having[0] is not ours[0]:
+            return None
+        at, _, held = ours[0]
+        unread = [(place, above) for place, (above, info, _) in enumerate(line) if info is None]
+        # A base without a name may be any class of the repo.
+        if any(above is None or above[0] != "x" for _, above in unread):
+            return None
+        first = [above[1] for place, above in unread if place < at and above is not None]
+        if not first or any(library_declares(one, name) for one in first):
+            return None
+        return held[0], held[1], line[at].type
 
     def read_on(self, found: Found, receiver: Type, whole: Type) -> Type:
         """A member as an instance has it: a method bound, a property computed."""

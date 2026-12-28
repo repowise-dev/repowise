@@ -1,33 +1,21 @@
 "use client";
 
 /**
- * The plan inspector, as a right-hand drawer.
- *
- * It was a centred `max-w-4xl` dialog with six sections, a generated diff and a
- * sticky footer — a reading surface wearing a modal. A drawer keeps the list on
- * screen behind it, and lets the host put the open plan in the URL so a plan
- * can be linked rather than only navigated to.
- *
- * The before-and-after itself is unchanged: `PlanComparison`, the evidence row
- * and the blast list are the strongest work on this surface and the rework does
- * not touch what they show. What changed is the frame. The header used to paint
- * a gradient wash, an icon tile and the "After" panel's border from a per-type
- * accent, which meant six hues separating categories where two types are 96% of
- * the data — and Extract Helper's green was the same green as the health badge
- * next to it. The type is a word now. Effort, confidence, blast radius and
- * recovered health were three chip shapes across two sections; they are one
- * line of prose under the title.
+ * The plan inspector: one step of a refactoring, as a side sheet. A drawer
+ * keeps the list on screen behind it and lets the host put the open plan in
+ * the URL.
  */
 
 import type { ReactNode } from "react";
-import { Layers, TrendingUp, Wand2 } from "lucide-react";
 import { AiPromptButton } from "../health/ai-prompt-button";
+import { AGENT_PROMPT_LABEL } from "../health/ai-prompt-action";
 
 import { CollapsibleSection } from "../shared/collapsible-section";
 import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { disambiguateBasenames, formatNumber } from "../lib/format";
 import { FilePath } from "../shared/file-path";
+import { ACTION_LINK } from "../shared/link-styles";
 import { PlanComparison } from "./plan-comparison";
 import { GenerateCodePanel } from "./generate-code-panel";
 import { RefactoringModelToggle, type RefactoringModelToggleProps } from "./refactoring-settings-card";
@@ -74,14 +62,7 @@ export function RefactoringDrawer({
 }: RefactoringDrawerProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        closeLabel="Close plan"
-        // Wider than the nav sheet this primitive was written for: the
-        // before-and-after is two columns at rest, and the reading floor for the
-        // code block is what sets the minimum.
-        className="w-full max-w-[680px] sm:w-[92vw]"
-      >
+      <SheetContent side="right" closeLabel="Close plan">
         {plan ? (
           <DrawerBody
             plan={plan}
@@ -162,7 +143,7 @@ function DrawerBody({
       <div className="border-b border-[var(--color-border-default)] px-5 py-4 pr-12">
         <div className="text-[11px] text-[var(--color-text-secondary)]">{meta.label}</div>
         <SheetTitle className="mt-0.5 break-words font-mono text-[15px] font-semibold text-[var(--color-text-primary)]">
-          {plan.target_symbol || name}
+          {plan.target_symbol?.split("::").pop() || name}
         </SheetTitle>
         <FilePath
           path={plan.file_path}
@@ -178,7 +159,7 @@ function DrawerBody({
           <span key={f}>{f}</span>
         ))}
         {plan.impact_delta > 0 ? (
-          <span className="font-medium tabular-nums text-[var(--color-success)]">
+          <span className="font-medium tabular-nums text-[var(--color-text-primary)]">
             +{plan.impact_delta.toFixed(1)} health
           </span>
         ) : (
@@ -199,12 +180,8 @@ function DrawerBody({
               {plan.risks.map((risk) => (
                 <li
                   key={`${risk.kind}:${risk.ref ?? risk.text}`}
-                  className="flex items-start gap-2 text-sm text-[var(--color-text-secondary)]"
+                  className="text-sm text-[var(--color-text-secondary)]"
                 >
-                  <span
-                    className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-warning)]"
-                    aria-hidden
-                  />
                   {risk.text}
                 </li>
               ))}
@@ -222,14 +199,13 @@ function DrawerBody({
         {onGenerateCode ? (
           <section>
             <div className="mb-3 flex items-center justify-between gap-3">
-              <h4 className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-                <Wand2 className="h-3.5 w-3.5" />
+              <h4 className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
                 Generate the code
               </h4>
               {settingsHref ? (
                 <a
                   href={settingsHref}
-                  className="text-[11px] text-[var(--color-text-tertiary)] underline-offset-2 transition-colors hover:text-[var(--color-text-secondary)] hover:underline"
+                  className={`text-xs ${ACTION_LINK}`}
                 >
                   Change model
                 </a>
@@ -245,24 +221,19 @@ function DrawerBody({
 
         {wins.length > 0 ? (
           <section>
-            <h4 className="mb-2.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-              <TrendingUp className="h-3.5 w-3.5" />
+            <h4 className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
               What you gain
             </h4>
             <ul className="space-y-1">
               {wins.map((w) => (
                 <li
                   key={w.label}
-                  className={`flex items-start gap-2 text-sm ${
+                  className={`text-sm ${
                     w.hero
                       ? "font-medium text-[var(--color-text-primary)]"
                       : "text-[var(--color-text-secondary)]"
                   }`}
                 >
-                  <span
-                    className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-[var(--color-text-tertiary)]"
-                    aria-hidden
-                  />
                   {w.label}
                 </li>
               ))}
@@ -292,12 +263,7 @@ function DrawerBody({
 
         {blast.length > 0 ? (
           <CollapsibleSection
-            title={
-              <span className="flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                Also affected
-              </span>
-            }
+            title="Also affected"
             hint={formatNumber(blast.length)}
           >
             <ul className="space-y-1">
@@ -308,7 +274,7 @@ function DrawerBody({
                     {href ? (
                       <a
                         href={href}
-                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         <FilePath path={f} mode="distinguishing" labels={blastLabels} />
                       </a>
@@ -329,7 +295,7 @@ function DrawerBody({
           hint={
             plan.validation
               ? plan.validation.total > 0
-                ? `${formatNumber(plan.validation.total)} tests`
+                ? `${formatNumber(plan.validation.total)} ${plan.validation.total === 1 ? "test" : "tests"}`
                 : "none guarding"
               : undefined
           }
@@ -337,6 +303,7 @@ function DrawerBody({
         >
           <ValidationSummary
             validation={plan.validation}
+            listed={[plan.file_path, ...blast]}
             fileHref={(path) => fileHref?.(path, null)}
           />
         </CollapsibleSection>
@@ -347,11 +314,8 @@ function DrawerBody({
       </div>
 
       {onAiPrompt ? (
-        <div className="flex items-center gap-3 border-t border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-5 py-3.5">
-          <AiPromptButton onClick={() => onAiPrompt(plan)} />
-          <span className="hidden text-xs text-[var(--color-text-tertiary)] sm:block">
-            The steps, the blast radius, and a completion contract.
-          </span>
+        <div className="border-t border-[var(--color-border-default)] px-5 py-3.5">
+          <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => onAiPrompt(plan)} />
         </div>
       ) : null}
     </>
