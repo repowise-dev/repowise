@@ -871,9 +871,9 @@ async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, mon
     await ctx.session.flush()
     fold, batches = store.component_rollups, []
 
-    async def counted(session, repo_id, files, tests):
+    async def counted(session, repo_id, files, tests, **kwargs):
         batches.append(files)
-        return await fold(session, repo_id, files, tests)
+        return await fold(session, repo_id, files, tests, **kwargs)
 
     monkeypatch.setattr(store, "component_rollups", counted)
     rolled = await ctx.rollups()

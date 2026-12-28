@@ -282,8 +282,8 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
 
         from repowise.core.analysis.dead_code.models import DeadCodeKind
 
-        def _f(path, kind):
-            return SimpleNamespace(file_path=path, kind=kind)
+        def _f(path, kind, confidence=0.9):
+            return SimpleNamespace(file_path=path, kind=kind, confidence=confidence)
 
         return SimpleNamespace(
             findings=[
@@ -291,6 +291,8 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
                 _f("changed.py", DeadCodeKind.UNUSED_EXPORT),
                 _f("elsewhere.py", DeadCodeKind.UNREACHABLE_FILE),
                 _f("elsewhere2.py", DeadCodeKind.UNUSED_EXPORT),
+                # Off the default list: neither count holds it.
+                _f("changed.py", DeadCodeKind.UNUSED_EXPORT, 0.4),
             ]
         )
 
@@ -307,8 +309,10 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
 
         report = SimpleNamespace(
             findings=[
-                SimpleNamespace(file_path="examples/demo/run.py", kind=DeadCodeKind.UNREACHABLE_FILE),
-                SimpleNamespace(file_path="src/old.py", kind=DeadCodeKind.UNREACHABLE_FILE),
+                SimpleNamespace(
+                    file_path=path, kind=DeadCodeKind.UNREACHABLE_FILE, confidence=0.9
+                )
+                for path in ("examples/demo/run.py", "src/old.py")
             ]
         )
         assert reporting._dead_code_counts(report, None) == (1, 0)
@@ -319,10 +323,10 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
     def test_the_panel_line_names_its_scope_beside_the_repo_wide_total(self):
         # The run log prints the repo-wide total; the scoped line must not contradict it.
         assert reporting._dead_code_line(self._report(), ["changed.py"]) == (
-            "1 unreachable · 1 unused exports in changed files · 4 findings repo-wide"
+            "1 unreachable · 1 unused exports in changed files · 5 findings repo-wide"
         )
         assert reporting._dead_code_line(self._report(), ["other.py"]) == (
-            "0 unreachable · 0 unused exports in changed files · 4 findings repo-wide"
+            "0 unreachable · 0 unused exports in changed files · 5 findings repo-wide"
         )
         assert reporting._dead_code_line(None, ["changed.py"]) == (
             "0 unreachable · 0 unused exports in changed files"

@@ -490,8 +490,9 @@ describe("DeadCodeView", () => {
 
 describe("DeadCodeView findings that need a look", () => {
   const DOUBT: DeadCodeFinding = {
-    ...FINDINGS[1]!,
+    ...FINDINGS[0]!,
     id: "f4",
+    file_path: "src/app/plugin.ts",
     symbol_name: "calledByName",
     confidence: 0.4,
     safe_to_delete: false,
@@ -508,7 +509,7 @@ describe("DeadCodeView findings that need a look", () => {
     renderView(<DeadCodeView adapter={adapter} />);
 
     expect(await screen.findByText("1 more needs a look.")).toBeVisible();
-    fireEvent.click(await screen.findByRole("tab", { name: /Unused exports/ }));
+    await screen.findByRole("table", FINDINGS_TABLE);
     expect(screen.queryByText("calledByName")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Show them" }));
@@ -544,11 +545,11 @@ describe("DeadCodeView findings that need a look", () => {
     renderView(<DeadCodeView adapter={adapter} />);
 
     fireEvent.click(await screen.findByRole("radio", { name: "Resolved" }));
-    fireEvent.click(await findRowButton("Reopen src/util/helpers.ts"));
+    fireEvent.click(await findRowButton("Reopen src/app/plugin.ts"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen" }));
     await waitFor(() => expect(adapter.patchFinding).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("radio", { name: "Open" }));
-    fireEvent.click(await screen.findByRole("tab", { name: /Unused exports/ }));
-    expect(screen.getAllByText("unusedHelper").length).toBeGreaterThan(0);
+    await screen.findByRole("table", FINDINGS_TABLE);
     expect(screen.queryByText("calledByName")).not.toBeInTheDocument();
   });
 

@@ -410,7 +410,7 @@ async def build_model(
 
 
 async def _per_file_signals(
-    session: AsyncSession, repo_id: str, cut: dict | None
+    session: AsyncSession, repo_id: str, cut: dict | None = None
 ) -> dict[str, dict]:
     """Read the per-file health, ownership and layer sources, once each."""
     git_rows = (
