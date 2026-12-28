@@ -942,3 +942,25 @@ class TestCsChainedFieldCalls:
         )
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
         assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::Leaf::Get")]
+
+
+def test_a_go_chain_that_starts_on_a_field_links_every_call(tmp_path: Path) -> None:
+    edges = _edges(tmp_path, {
+        "query/query.go": (
+            "go",
+            "package query\n\ntype Store struct{}\n\ntype Query struct{}\n\n"
+            "func (s *Store) NewQuery() *Query { return nil }\n"
+            "func (q *Query) Limit(n int) *Query { return q }\n"
+            "func (q *Query) Run() {}\n",
+        ),
+        "api/api.go": (
+            "go",
+            'package api\n\nimport "m/query"\n\ntype handler struct{ store *query.Store }\n\n'
+            "func (h *handler) list() {\n\th.store.NewQuery().Limit(1).Run()\n}\n",
+        ),
+    }, {"api/api.go": {"m/query": "query/query.go"}})  # fmt: skip
+    assert {callee for caller, callee, *_ in edges if caller.endswith("list")} == {
+        "query/query.go::Store::NewQuery",
+        "query/query.go::Query::Limit",
+        "query/query.go::Query::Run",
+    }
