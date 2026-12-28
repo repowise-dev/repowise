@@ -10,6 +10,7 @@ import pytest
 from rich.console import Console
 
 from repowise.cli import _stdio, helpers
+from repowise.cli._helpers import providers as provider_helpers
 from repowise.cli._helpers.config import save_config
 from repowise.cli._helpers.providers import (
     resolve_explicit_provider_or_prompt,
@@ -38,6 +39,7 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     for name in ("_set_by_dotenv", "_withheld"):
         monkeypatch.setattr(repo_env, name, {})
+    monkeypatch.setattr(provider_helpers, "_declined", set())
     # Set, then unset, so teardown removes what load_dotenv puts there.
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
         monkeypatch.setenv(name, "x")
@@ -187,3 +189,38 @@ def test_the_endpoint_question_says_where_its_default_is_from(tmp_path, monkeypa
     )
     monkeypatch.delenv("OPENAI_BASE_URL")
     assert openai_compatible.SAVED_ADDRESS_NOTE in out.getvalue()
+
+
+def test_a_no_for_the_primarys_address_holds_for_every_member(tmp_path, built, answers):
+    primary = _repo(tmp_path, ".env")
+    asked = answers(False)
+    for name in ("b", "c"):
+        with pytest.raises(click.ClickException) as info:
+            resolve_explicit_provider_or_prompt("anthropic", None, tmp_path / name, interactive=True)
+        assert str(primary) in info.value.message
+    assert len(asked) == 1
+    assert built == []
+
+
+def test_a_yes_for_an_ollama_in_config_yaml_uses_that_ollama(tmp_path, monkeypatch, answers):
+    repo = tmp_path / "repo"
+    (repo / ".repowise").mkdir(parents=True)
+    save_repo_config(repo, {"ollama": {"base_url": "http://gpu-box:11434"}})
+    asked = answers(True)
+    probed: list[str] = []
+    monkeypatch.setattr(picker, "endpoint_answers", lambda url: probed.append(url) or True)
+    monkeypatch.setattr(picker, "logged_in_agent_providers", dict)
+    choice = str(picker._PROVIDER_CHOICES.index("ollama") + 1)
+    monkeypatch.setattr(picker.Prompt, "ask", lambda *_a, **_k: choice)
+    chosen = picker._interactive_provider_name(
+        Console(file=io.StringIO(), width=200, theme=THEME), None, repo_path=repo
+    )
+    assert (chosen, len(asked), set(probed)) == ("ollama", 1, {"http://gpu-box:11434"})
+
+
+def test_the_endpoint_is_not_asked_when_config_yaml_names_it(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / ".repowise").mkdir(parents=True)
+    save_repo_config(repo, {"openai": {"base_url": URL}})
+    monkeypatch.setattr(click, "prompt", lambda *_a, **_k: pytest.fail("asked"))
+    assert picker._prompt_openai_base_url(Console(file=io.StringIO()), repo_path=repo) is None

@@ -1354,7 +1354,8 @@ model and base URL the same way; first match wins:
   A loopback URL and the provider's own API over https need no confirmation.
   - Confirm any other by running `repowise config set <provider>.base_url <url>`
     in a terminal, with **Trust this URL** in Settings, or by answering yes when
-    `init`, `update` or `generate` asks in a terminal. A URL you type in
+    `init`, `update` or `generate` asks in a terminal. They ask about the
+    address of the model they write with, not one only the embedder uses. A URL you type in
     Settings or at `init`'s prompt is confirmed by that.
   - `--yes` and runs without a console ask nothing: they send nothing there
     and print the command. That command, run without a console, writes the value

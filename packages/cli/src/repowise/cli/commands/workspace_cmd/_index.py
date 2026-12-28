@@ -256,7 +256,8 @@ def _resolve_docs_provider(
         )
     except Exception as exc:
         console.print(
-            f"  [yellow]Provider unavailable ({escape(str(exc))}); building documentation from code.[/yellow]"
+            f"  [yellow]Provider unavailable ({escape(str(exc))}); building documentation from code.[/yellow]",
+            soft_wrap=True,
         )
         return None
     console.print(

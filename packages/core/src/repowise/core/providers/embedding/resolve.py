@@ -369,6 +369,16 @@ def _base_url(name: str, repo_path: Path | str | None) -> tuple[str | None, str 
     )
 
 
+def embedder_model_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
+    """The part of :func:`embedder_kwargs` that says which model, not where it is called."""
+    model = embedding_model_for(name, repo_path)
+    kwargs: dict[str, Any] = {"model": model} if model else {}
+    extra = _EXTRA_KWARGS.get(name)
+    if extra is not None:
+        kwargs.update(extra(repo_path))
+    return kwargs
+
+
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
     """Constructor kwargs for *name*: model, width, endpoint, key.
 
@@ -377,11 +387,7 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` or
     ``.env`` points the embedder at a host nobody confirmed on this machine.
     """
-    model = embedding_model_for(name, repo_path)
-    kwargs: dict[str, Any] = {"model": model} if model else {}
-    extra = _EXTRA_KWARGS.get(name)
-    if extra is not None:
-        kwargs.update(extra(repo_path))
+    kwargs = embedder_model_kwargs(name, repo_path)
     # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
     url, source = _base_url(name, repo_path)
     # Passed explicitly so a key in the repo's .env or the global config
@@ -403,6 +409,7 @@ __all__ = [
     "KeyLookup",
     "detect_embedder",
     "embedder_kwargs",
+    "embedder_model_kwargs",
     "embedder_reason",
     "embedding_model_for",
     "global_config_embedder",

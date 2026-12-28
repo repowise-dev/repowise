@@ -80,8 +80,8 @@ def _provider_kwargs_or_error(selection: Any, repo_path: Path | None) -> dict[st
     try:
         kwargs = llm_provider_kwargs(selection, repo_path)
     except ValueError as exc:
-        # A base URL the repo's config.yaml sets that is malformed, or that
-        # nobody on this machine confirmed for a key from elsewhere.
+        # A base URL from the repo's files that is malformed, or that nobody
+        # on this machine confirmed.
         raise reasoned_error(str(exc), reason="provider_setup_failed") from exc
     if selection.provider_source != "autodetect" and "api_key" not in kwargs:
         # A configured provider whose key is nowhere still gets built: the
@@ -162,6 +162,11 @@ def _address_refusal(error: BaseException) -> Any:
     return error.__cause__ if isinstance(error.__cause__, UntrustedBaseUrlError) else None
 
 
+#: ``(repository, address)`` pairs this run was told not to use: one primary repo's
+#: address serves every workspace member, and a no holds for all of them.
+_declined: set[tuple[str, str]] = set()
+
+
 def _resolve_or_confirm(provider_name: str | None, model: str | None, repo_path: Path) -> Any:
     """:func:`resolve_provider`, asking once about an address nobody here confirmed."""
     from repowise.cli import helpers as _facade  # patch point for tests
@@ -171,13 +176,15 @@ def _resolve_or_confirm(provider_name: str | None, model: str | None, repo_path:
         return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
     except click.ClickException as error:
         refusal = _address_refusal(error)
-        if refusal is None:
+        pair = (str(refusal.repo_path), refusal.url) if refusal else None
+        if pair is None or pair in _declined:
             raise
         try:
             confirmed = confirm_address(_facade.console, refusal)
         except (EOFError, click.Abort):
             confirmed = False
         if not confirmed:
+            _declined.add(pair)
             raise
     return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
 
