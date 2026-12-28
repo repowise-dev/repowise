@@ -117,6 +117,15 @@ KAFKA = TopicDialect(
             requires=("@KafkaListener",),
         ),
         TopicCall(
+            # `@KafkaListener(topicPartitions = @TopicPartition(topic = "orders", ...))`
+            head=re.compile(r"@TopicPartition\s*\("),
+            role="consumer",
+            label="@KafkaListener",
+            extensions=JAVA,
+            name=Arg(keys=("topic",)),
+            requires=("@KafkaListener",),
+        ),
+        TopicCall(
             head=re.compile(r"kafkaTemplate\.send\s*\("),
             role="provider",
             label="kafkaTemplate.send",

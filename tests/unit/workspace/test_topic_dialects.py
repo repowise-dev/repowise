@@ -43,6 +43,23 @@ class TestKafka:
         )
         assert sorted(c.contract_id for c in rows) == ["topic::orders", "topic::refunds"]
 
+    def test_kafka_listener_reads_assigned_partitions(self, tmp_path: Path) -> None:
+        src = (
+            '@KafkaListener(id = "a", topicPartitions = @TopicPartition(topic = "orders", partitions = "0"))\n'
+            "void f() {}\n"
+            "@KafkaListener(topicPartitions = {\n"
+            '    @TopicPartition(topic = "refunds", partitions = {"0", "1"}),\n'
+            '    @TopicPartition(topic = "returns", partitions = "0")\n'
+            "})\n"
+            "void g() {}\n"
+        )
+        rows = _extract(tmp_path, "Consumer.java", src)
+        assert sorted((c.role, c.contract_id) for c in rows) == [
+            ("consumer", "topic::orders"),
+            ("consumer", "topic::refunds"),
+            ("consumer", "topic::returns"),
+        ]
+
     def test_kafka_template_provider(self, tmp_path: Path) -> None:
         c = _one(
             _extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider"
