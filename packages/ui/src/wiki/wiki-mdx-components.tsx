@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { INLINE_LINK } from "../shared/link-styles";
 
 function slugify(text: string): string {
   return text
@@ -95,7 +96,7 @@ export const wikiMdxComponents = {
   hr: () => <hr className="my-6 border-[var(--color-border-default)]" />,
   a: (props: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
     <a
-      className="text-[var(--color-accent-primary)] underline underline-offset-2 hover:opacity-80 transition-opacity"
+      className={INLINE_LINK}
       {...props}
     />
   ),
@@ -104,7 +105,7 @@ export const wikiMdxComponents = {
   ),
   code: (props: React.HTMLAttributes<HTMLElement>) => (
     <code
-      className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-[0.85em] font-mono text-[var(--color-accent-primary)]"
+      className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-[0.85em] font-mono text-[var(--color-text-primary)]"
       {...props}
     />
   ),

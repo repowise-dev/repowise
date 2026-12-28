@@ -126,20 +126,20 @@ export function ModuleCoverageList({ modules, onSelectModule }: ModuleCoverageLi
               <button
                 type="button"
                 onClick={() => toggle(g.key)}
-                className="flex w-full items-center gap-3 px-2 py-3 text-left hover:bg-[var(--color-bg-elevated)]"
+                className="flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 px-2 py-3 text-left sm:flex-nowrap hover:bg-[var(--color-bg-elevated)]"
                 aria-expanded={expanded}
               >
                 <ChevronRight
                   className={`h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] transition-transform ${expanded ? "rotate-90" : ""}`}
                 />
-                <span className="font-mono text-sm text-[var(--color-text-primary)] truncate">
+                <span className="min-w-0 font-mono text-sm text-[var(--color-text-primary)] [overflow-wrap:anywhere] max-sm:flex-1 max-sm:basis-[70%]">
                   {g.key}
                 </span>
-                <span className="ml-auto shrink-0 text-xs text-[var(--color-text-tertiary)] tabular-nums">
+                <span className="shrink-0 text-xs max-sm:ml-[26px] sm:ml-auto text-[var(--color-text-tertiary)] tabular-nums">
                   {g.children.length} dir{g.children.length === 1 ? "" : "s"} ·{" "}
                   {g.total > 0 ? `${formatNumber(g.covered)}/${formatNumber(g.total)} lines` : "no coverable lines"}
                 </span>
-                <div className="w-40 shrink-0">
+                <div className="w-28 shrink-0 max-sm:ml-auto sm:w-40">
                   <CoverageBar value={g.pct} size="sm" />
                 </div>
               </button>
@@ -155,7 +155,7 @@ export function ModuleCoverageList({ modules, onSelectModule }: ModuleCoverageLi
                         onClick={onSelectModule ? () => onSelectModule(c.module) : undefined}
                       >
                         <span
-                          className="font-mono text-xs text-[var(--color-text-secondary)] truncate"
+                          className="min-w-0 font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]"
                           title={c.module}
                         >
                           {relLabel(c.module, g.key)}
@@ -163,7 +163,7 @@ export function ModuleCoverageList({ modules, onSelectModule }: ModuleCoverageLi
                         <span className="ml-auto shrink-0 text-[11px] text-[var(--color-text-tertiary)] tabular-nums">
                           {c.files} file{c.files === 1 ? "" : "s"}
                         </span>
-                        <div className="w-40 shrink-0">
+                        <div className="w-28 shrink-0 sm:w-40">
                           <CoverageBar value={cPct} size="sm" />
                         </div>
                       </div>

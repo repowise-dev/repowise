@@ -21,13 +21,14 @@ report = detect_clones(parsed_files, git_meta_map)
    normalized token stream (identifiers collapse to `ID`, literals to
    `LIT`, operators/keywords pass through). Renaming a variable does
    not break a match; restructuring control flow does.
-2. **Hash windows** — `rabin_karp.rolling_hashes` produces a 64-bit
+2. **Hash windows** — `rabin_karp.window_rows` produces a 64-bit
    polynomial hash for every sliding window of `window_tokens` (default
    50). Constants are pinned so hashes are reproducible across
    processes.
-3. **Bucket + verify** — equal hashes inside a bucket are candidate
-   matches. `detector._tokens_equal` walks the two token kind sequences
-   to rule out hash collisions before emitting a `ClonePair`.
+3. **Bucket + verify** — only windows whose hash occurs again are
+   grouped (`detector._shared_windows`). `detector._verify_bucket` compares
+   the token kinds, to rule out hash collisions, and the identifier names
+   before emitting a `ClonePair`.
 4. **Merge adjacent windows** — adjacent or overlapping clone windows
    between the same `(file_a, file_b)` collapse into one contiguous
    region. A region shared by two non-test files of one directory with no

@@ -247,3 +247,51 @@ def test_a_selection_that_raises_still_decays_by_file(run):
     assert stale_targets.stale_flow_pages(run) == 2
     assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
     assert [entry.split(":")[0] for entry in run.degraded] == ["Flow page selection"]
+
+
+@pytest.mark.parametrize("renders", [True, False])
+@pytest.mark.parametrize(
+    "diff",
+    [
+        SimpleNamespace(path="pkg/new.py", old_path="pkg/old.py", status="renamed"),
+        SimpleNamespace(path="pkg/old.py", old_path=None, status="deleted"),
+    ],
+    ids=["renamed", "deleted"],
+)
+def test_a_page_that_names_a_file_that_is_gone_is_not_fresh(run, monkeypatch, diff, renders):
+    monkeypatch.setattr(stale_targets, "can_regenerate_pages", lambda *_: renders)
+    run.stale_db_paths = ["z.py"]
+    texts = {
+        "file_page:used.py": "Used by `pkg/old.py`.",
+        "module_page:pkg": "- `pkg/old.py`: loads.",
+        "file_page:other.py": "Used by `src/pkg/old.py` and `pkg/old.pyi`.",
+        "file_page:pkg/old.py": "# pkg/old.py",
+    }
+    for page_id, text in texts.items():
+        asyncio.run(_seed(run.repo_path, {page_id: ("template", [])}, content=text))
+    opts = SimpleNamespace(dry_run=False)
+
+    stale_targets.stale_pages_naming_gone_files(run, [diff], opts)
+
+    freshness = asyncio.run(_freshness(run.repo_path))
+    assert {page_id for page_id in texts if freshness[page_id] == "stale"} == {
+        "file_page:used.py",
+        "module_page:pkg",
+    }
+    assert run.stale_db_paths == (["z.py", "used.py"] if renders else ["z.py"])
+    assert run.degraded == []
+
+
+@pytest.mark.parametrize(("gone", "marked"), [("run", False), ("run.py", True), ("bin/run", True)])
+def test_only_what_is_certainly_a_path_marks_a_page(run, monkeypatch, gone, marked):
+    monkeypatch.setattr(stale_targets, "can_regenerate_pages", lambda *_: False)
+    asyncio.run(
+        _seed(run.repo_path, {"module_page:pkg": ("template", [])}, content=f"Calls `{gone}`.")
+    )
+    diff = SimpleNamespace(status="deleted", path=gone, old_path=None)
+
+    stale_targets.stale_pages_naming_gone_files(run, [diff], SimpleNamespace(dry_run=False))
+
+    stale = asyncio.run(_freshness(run.repo_path))["module_page:pkg"] == "stale"
+    assert stale is marked
+    assert run.degraded == []

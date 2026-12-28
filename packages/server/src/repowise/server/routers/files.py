@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
 from repowise.core.analysis.finding_registry import excluded_types, split_gated
 from repowise.core.analysis.health.aggregation import NLOC_NULL_REASON
+from repowise.core.analysis.health.marks import counts_in_score
 from repowise.core.analysis.health.signals import file_signals
 from repowise.core.analysis.health.trends import file_trend
 from repowise.core.analysis.patch_coverage import file_on_disk_freshness
@@ -420,16 +421,21 @@ async def file_detail(
     )
 
     # --- Health -----------------------------------------------------------
-    findings = await crud.get_health_findings(
-        session, repo_id, file_path=file_path, include_unverified=True
+    detected = await crud.get_health_findings(
+        session, repo_id, file_path=file_path, status="all", include_unverified=True
     )
+    findings = [f for f in detected if f.status == "open"]
     # The score counts every finding; one a gate or file hold keeps back is left
     # out of the list and breakdown, and ``gated`` says how many and why.
     # History markers are held from the list only: the breakdown and the lead
     # sum what the score counted.
     held_files = {metric.file_path: metric} if metric is not None else None
     scored, _ = split_gated(
-        "health", findings, kind="biomarker_type", files=held_files, hold_history=False
+        "health",
+        [f for f in detected if counts_in_score(f)],
+        kind="biomarker_type",
+        files=held_files,
+        hold_history=False,
     )
     findings, gated = split_gated("health", findings, kind="biomarker_type", files=held_files)
     snapshots = await crud.list_health_snapshots(

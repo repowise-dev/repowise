@@ -220,30 +220,6 @@ _KT_CONSTRUCTED_LAMBDA = re.compile(
     r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)[ \t]*(?=\{)"
 )
 
-# Swift annotates after the name: `let x: Foo`, `var x: Foo` and every parameter
-# spelling are `name: Type`. Anchored on the colon, not the opening bracket,
-# because in `f(label x: Foo)` the declared name is the identifier next to the
-# colon, not the label.
-#
-# `some`/`any`, `?` and `!` are consumed: the value is still a `Foo`. `[Foo]`
-# and `[K: V]` match nothing (an Array or Dictionary), and `]` is not a closer
-# so a dictionary's inner `k: V` cannot close.
-#
-# The `let`/`var` keyword is captured as in Kotlin: an `init(timeout: ... = ...)`
-# parameter closes on `=` at type scope but is not a property.
-_SWIFT_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?:(?P<keyword>let|var)\s+)?(?P<name>[a-z_]\w*)\s*:\s*"
-    rf"(?:(?:some|any)\s+)?(?P<type>{_TYPE})[?!]?\s*(?=(?P<closer>[=,)\n{{]))"
-)
-
-# `let x = Foo(...)`. Bare-named, and refusing a chain, for the reasons
-# `_KT_CONSTRUCTED` gives: `let x = Foo.bar()` is a call on a class, and
-# `let x = Builder().build()` makes `x` whatever `build()` returns.
-_SWIFT_CONSTRUCTED = re.compile(
-    r"(?<![\w.])(?:let|var)\s+(?P<name>[a-z_]\w*)\s*(?P<closer>=)\s*(?P<type>[A-Z]\w*)\s*"
-    r"\((?![^()]*\)\s*\.)"
-)
-
 # Dart writes the C family's `Type name`, plus a nullable `Api? api` and a named
 # parameter closing on `}`. Fields close on `;` or `=` as Java's do. A
 # constructor is no symbol here, so its parameters sit at class scope; nothing
@@ -361,7 +337,6 @@ _JAVA_PATTERN_VARIABLE = re.compile(
 # so it types a chain hop and never a bare name.
 _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_FIELD)
 _KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
-_SWIFT_FAMILY = (_SWIFT_ANNOTATED, _SWIFT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -380,7 +355,6 @@ _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     ),
     "kotlin": _KT_FAMILY,
     "pascal": (_PASCAL_DECLARATION,),
-    "swift": _SWIFT_FAMILY,
 }
 
 RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
@@ -389,13 +363,13 @@ RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
 # class-scope declaration may answer for a bare receiver. Membership rests
 # on the scan actually finding typed fields in the language's idiom.
 IMPLICIT_FIELD_LANGUAGES = frozenset(
-    {"apex", "cpp", "csharp", "dart", "java", "kotlin", "pascal", "swift"}
+    {"apex", "cpp", "csharp", "dart", "java", "kotlin", "pascal"}
 )
 
 # Languages whose scan keeps a declaration of a builtin type, marked external,
 # so the resolver can refuse a call on it instead of matching the method name.
 # Only where nothing in the repo can add a method to a builtin type: C#
-# extension methods, Kotlin and Swift extensions and Rust trait impls all can.
+# extension methods, Kotlin extensions and Rust trait impls all can.
 EXTERNAL_TYPE_LANGUAGES = frozenset({"java"})
 # Those, and Kotlin, whose scan keeps the marked declaration without refusing:
 # a call on it may still reach a repo extension of the builtin. Apex keeps it so
@@ -498,20 +472,6 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
         ),
         (re.compile(r"\{[ \t]*(?P<lhs>[\w \t,:?()]*?)->"),),
     ),
-    "swift": (
-        # `guard let client else` and `if let client = self.client {` unwrap
-        # the field itself, so the name keeps the field's type.
-        (
-            re.compile(
-                r"(?<![\w.])(?:let|var)\s+(?P<name>[a-z_]\w*)\b"
-                r"(?!\s*(?:=\s*(?:self\.)?(?P=name)\s*)?(?:[,{]|else\b))"
-            ),
-        ),
-        (
-            re.compile(r"\{[ \t]*(?:\[[^\]\n]*\][ \t]*)?(?P<lhs>[\w \t,:?()]*?)[ \t]+in\b"),
-            re.compile(r"\bfor\s+(?:case\s+(?:let\s+)?)?(?P<lhs>\([^()\n]*\)|[a-z_]\w*)\s+in\b"),
-        ),
-    ),
 }
 
 
@@ -541,8 +501,8 @@ def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, st
 
 
 # Languages where a parameter or local hides a bare call of its name from every
-# repo symbol of that name. Swift and Dart read their own shapes below.
-CALL_SHADOW_LANGUAGES = frozenset({"dart", "swift"})
+# repo symbol of that name. Dart reads its own shapes below.
+CALL_SHADOW_LANGUAGES = frozenset({"dart"})
 
 # Kotlin properties that hold a function: `onClick: () -> Unit`,
 # `r: Call.() -> T`, `val f = { .. }`. Ceiling: a class type with
@@ -553,9 +513,6 @@ _KT_INVOKABLE = (
         r"(?:suspend\s+)?(?:[\w.]+(?:<[^\n]*?>)?\??\.)?\("
     ),
     re.compile(r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*=\s*\{"),
-)
-_SWIFT_INVOKABLE = re.compile(
-    r"(?<![\w.])(?:let|var)\s+(?P<name>[a-z_]\w*)\s*(?::\s*(?:@\w+\s+)*\(|=\s*\{)"
 )
 
 # C# reads a member typed as a delegate (`Func<int> f;`, `System.Action? a;`,
@@ -595,7 +552,6 @@ _PASCAL_INVOKABLE = (
 )
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
-    "swift": (_SWIFT_INVOKABLE,),
     "csharp": _CS_INVOKABLE,
     "vbnet": _VB_INVOKABLE,
     "pascal": _PASCAL_INVOKABLE,
@@ -628,7 +584,6 @@ def holds_function(declaration: str, name: str, language: str) -> bool:
 # Where a declared parameter list opens. Dart's header is told from a call by
 # the body that follows its list (`_DART_BODY`).
 _GENERIC = r"(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?"
-_SWIFT_HEADER = re.compile(rf"(?<![\w.])(?:func\s+[^\s(<]+|init[?!]?|subscript)\s*{_GENERIC}\s*\(")
 _DART_HEADER = re.compile(rf"(?<![\w$.])(?P<fn>[A-Za-z_$][\w$]*)\s*{_GENERIC}\s*\(")
 _DART_BODY = re.compile(r"\s*(?:async\*?|sync\*)?\s*(?:\{|=>)")
 _DART_NOT_HEADERS = frozenset({"if", "for", "while", "switch", "catch", "super", "this", "assert"})
@@ -662,12 +617,6 @@ def _parameter_pieces(cleaned: str, open_paren: int) -> tuple[list[tuple[int, st
     return pieces, index
 
 
-def _swift_parameter(piece: str) -> str | None:
-    """The name a Swift parameter binds in the body: the last word before its type."""
-    words = piece.partition(":")[0].split()
-    return words[-1] if words and words[-1] != "_" and words[-1].isidentifier() else None
-
-
 def _dart_parameter(piece: str) -> str | None:
     """The name a Dart parameter binds; a `this.x` / `super.x` one binds no new name."""
     # An optional group's brackets (`{required T name}`, `[T name]`) are not the name.
@@ -678,18 +627,16 @@ def _dart_parameter(piece: str) -> str | None:
     return found.group("name") if found else None
 
 
-def _listed_parameters(
-    cleaned: str, header: re.Pattern[str], name_of: Callable[[str], str | None], body: bool
-) -> set[tuple[int, str]]:
+def _listed_parameters(cleaned: str) -> set[tuple[int, str]]:
     found: set[tuple[int, str]] = set()
-    for match in header.finditer(cleaned):
-        if body and match.group("fn") in _DART_NOT_HEADERS:
+    for match in _DART_HEADER.finditer(cleaned):
+        if match.group("fn") in _DART_NOT_HEADERS:
             continue
         pieces, end = _parameter_pieces(cleaned, match.end() - 1)
-        if body and not _DART_BODY.match(cleaned, end + 1):
+        if not _DART_BODY.match(cleaned, end + 1):
             continue
         for offset, piece in pieces:
-            name = name_of(piece)
+            name = _dart_parameter(piece)
             if name is not None:
                 found.add((offset + piece.find(name), name))
     return found
@@ -698,15 +645,12 @@ def _listed_parameters(
 def scan_call_shadows(text: str, language: str) -> tuple[tuple[int, str], ...]:
     """Every ``(line, name)`` binding in *text* that hides a bare call of that name.
 
-    Everything ``scan_bindings`` reads; Swift and Dart add their declared parameters.
+    Everything ``scan_bindings`` reads; Dart adds its declared parameters.
     """
     if language not in CALL_SHADOW_LANGUAGES:
         return ()
     cleaned = _without_comments(text, language)
-    if language == "swift":
-        found = _listed_parameters(cleaned, _SWIFT_HEADER, _swift_parameter, body=False)
-    else:
-        found = _listed_parameters(cleaned, _DART_HEADER, _dart_parameter, body=True)
+    found = _listed_parameters(cleaned)
     starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
     lines = {(bisect_right(starts, offset), name) for offset, name in found}
     lines.update(scan_bindings(text, language))
@@ -757,7 +701,6 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "java": _LINE_COMMENT,
     "kotlin": _LINE_COMMENT,
     "pascal": _LINE_COMMENT,
-    "swift": _LINE_COMMENT,
 }
 
 # Mask Pascal comments and strings together so quotes inside comments stay inert.
@@ -808,13 +751,12 @@ class Declaration(NamedTuple):
 _FIELD_CLOSERS = frozenset({";", "="})
 
 # Where a class-scope annotation may end its line: a semicolon-free TypeScript
-# ``x: T`` is a field too. Kotlin and Swift keep a closer only on a `val`/`var`/`let` match, so no parameter reaches here: a
+# ``x: T`` is a field too. Kotlin keeps a closer only on a `val`/`var` match, so no parameter reaches here: a
 # Kotlin constructor property (`class R @Inject constructor(private val api:
-# Api)`) closes on `,` or `)`, a Swift computed property on `{`, as a C# one does.
+# Api)`) closes on `,` or `)`, a C# property on `{`.
 _LANGUAGE_FIELD_CLOSERS: dict[str, frozenset[str]] = {
     "csharp": frozenset({";", "=", "{"}),
     "kotlin": frozenset({"=", "\n", ",", ")"}),
-    "swift": frozenset({"=", "\n", "{"}),
 }
 
 
@@ -891,7 +833,7 @@ def _inside_parentheses(cleaned: str) -> Callable[[int], bool]:
     return inside
 
 
-# Kotlin, Swift and C# run code at class scope that is not a function: an
+# Kotlin and C# run code at class scope that is not a function: an
 # ``init`` block, a lambda or closure a property holds, a property accessor. A
 # declaration there is a local of that block, so only one directly in a type's
 # body may be a field. C# has its own keywords: ``object`` is a type there.
@@ -902,7 +844,6 @@ _TYPE_HEADER = re.compile(r"\b(?:class|object|interface|struct|enum|extension|pr
 _TYPE_HEADERS: dict[str, re.Pattern[str]] = {
     "csharp": re.compile(r"\b(?:class|interface|struct|enum|record)\b"),
     "kotlin": _TYPE_HEADER,
-    "swift": _TYPE_HEADER,
 }
 
 
@@ -1139,16 +1080,11 @@ class CallAssignment(NamedTuple):
     awaited: bool = False
 
 
-# The call a local is assigned from: ``[receiver.]target(``. A Swift or
+# The call a local is assigned from: ``[receiver.]target(``. A
 # Dart local annotated with its type is typed by its declaration instead.
 _CALL_HEAD = r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*\("
 
-# ``let x = try await obj.f(..)``, ``final x = await f(..);``.
-# Swift's ``try?`` value still calls the callee type's methods. A Dart
-# ``await`` unwraps the ``Future`` the callee declares.
-_SWIFT_CALL_ASSIGNMENT = re.compile(
-    rf"(?<![\w.])(?:let|var)\s+(?P<name>[a-z_]\w*)\s*=\s*(?:try[?!]?\s+)?(?:await\s+)?{_CALL_HEAD}"
-)
+# ``final x = await f(..);``. A Dart ``await`` unwraps the ``Future`` the callee declares.
 _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
@@ -1162,16 +1098,10 @@ _CPP_CALL_ASSIGNMENT = re.compile(
     r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
 )
 
-_JAVA_CALL_ASSIGNMENT = re.compile(
-    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
-)
-
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
-    "java": _JAVA_CALL_ASSIGNMENT,
-    "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
 # Languages whose locals may be typed from a call's declared return type.
@@ -1183,17 +1113,12 @@ _STATEMENT_ENDS = frozenset("\n;}")
 _LANGUAGE_STATEMENT_ENDS = {
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
-    "java": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java"})
-# Kotlin and Swift may carry a statement onto a line that starts with a member
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart"})
+# Kotlin may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
-_NEXT_LINE_CONTINUES = {
-    language: re.compile(r"[.?:+\-*/%&|=!<>]|(?:as|is)\b") for language in ("kotlin", "swift")
-}
-_SWIFT_OPTIONAL_BINDING_PREFIX = re.compile(r"(?:\b(?:if|guard|while)|,)\s*$")
-_SWIFT_BINDING_ENDS = re.compile(r"[{,]|\belse\b")
+_NEXT_LINE_CONTINUES = {"kotlin": re.compile(r"[.?:+\-*/%&|=!<>]|(?:as|is)\b")}
 
 
 def _call_end(text: str, index: int) -> int:
@@ -1235,23 +1160,17 @@ def _lambda_end(text: str, index: int) -> int:
     return -1
 
 
-def _call_ends_statement(cleaned: str, opened: int, language: str, start: int = 0) -> bool:
+def _call_ends_statement(cleaned: str, opened: int, language: str) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    return _ends_statement(cleaned, end, language, start)
+    return _ends_statement(cleaned, end, language)
 
 
-def _ends_statement(cleaned: str, end: int, language: str, start: int = 0) -> bool:
+def _ends_statement(cleaned: str, end: int, language: str) -> bool:
     """Does the expression ending at *end* end its statement (-1: it never ends)?"""
     if end < 0:
         return False
     rest = cleaned[end:].lstrip(" \t\r\n" if language in _NEWLINE_BLIND_LANGUAGES else " \t")
-    if (
-        language == "swift"
-        and _SWIFT_OPTIONAL_BINDING_PREFIX.search(cleaned[:start])
-        and _SWIFT_BINDING_ENDS.match(rest)
-    ):
-        return True
     if rest and rest[0] not in _LANGUAGE_STATEMENT_ENDS.get(language, _STATEMENT_ENDS):
         return False
     continues = _NEXT_LINE_CONTINUES.get(language)
@@ -1439,7 +1358,7 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
     found: list[CallAssignment] = []
     for match in pattern.finditer(cleaned):
         awaited = bool(match.groupdict().get("awaited"))
-        if not _call_ends_statement(cleaned, match.end(), language, match.start()):
+        if not _call_ends_statement(cleaned, match.end(), language):
             continue
         found.append(
             CallAssignment(

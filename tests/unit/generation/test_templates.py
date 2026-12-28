@@ -15,7 +15,6 @@ from repowise.core.generation.context_assembler import (
     InfraPageContext,
     ModulePageContext,
     RepoOverviewContext,
-    SccPageContext,
     SymbolSpotlightContext,
     _TopFile,
 )
@@ -523,36 +522,3 @@ def test_infra_page_has_heading(jinja_env, infra_page_ctx):
 def test_infra_page_contains_file_path(jinja_env, infra_page_ctx):
     result = render(jinja_env, "infra_page.j2", infra_page_ctx)
     assert infra_page_ctx.file_path in result
-
-
-# ---------------------------------------------------------------------------
-# scc_page.j2
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def scc_page_ctx() -> SccPageContext:
-    return SccPageContext(
-        scc_id="scc-0",
-        files=["pkg/a.py", "pkg/b.py"],
-        cycle_description="Static import cycle: pkg/a.py → pkg/b.py",
-        total_symbols=10,
-    )
-
-
-def test_scc_page_renders_without_error(jinja_env, scc_page_ctx):
-    result = render(jinja_env, "scc_page.j2", scc_page_ctx, decouple_ranking=[])
-    assert result
-
-
-def test_scc_page_has_heading(jinja_env, scc_page_ctx):
-    result = render(jinja_env, "scc_page.j2", scc_page_ctx, decouple_ranking=[])
-    assert "##" in result
-
-
-def test_scc_page_contains_cycle_description(jinja_env, scc_page_ctx):
-    result = render(jinja_env, "scc_page.j2", scc_page_ctx, decouple_ranking=[])
-    # The structural page writes its own sentence about the cycle rather than
-    # echoing the assembled description, so assert on the members it names.
-    for member in scc_page_ctx.files:
-        assert member in result

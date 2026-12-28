@@ -10,6 +10,7 @@ import yaml
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from tests.unit._cli_runner import split_runner
 
 WORKSPACE_CONFIG_FILENAME = ".repowise-workspace.yaml"
 
@@ -661,6 +662,25 @@ class TestWorkspaceDiagnostics:
         assert result.exit_code != 0
         assert "has no cross-repo graph yet" in result.output
         assert "Next: repowise update --workspace" in result.output
+
+    @pytest.mark.parametrize("fmt", ["table", "json"])
+    def test_diagnostics_unknown_repo_errors(self, runner, tmp_path, fmt):
+        self._setup(tmp_path)
+        result = runner.invoke(
+            cli,
+            ["workspace", "diagnostics", str(tmp_path), "--repo", "backnd", "--format", fmt],
+        )
+        assert result.exit_code == 1, result.output
+        assert "has the alias 'backnd'" in result.output
+        assert "backend, frontend" in result.output
+
+    def test_diagnostics_known_repo_with_no_findings_passes(self, runner, tmp_path):
+        self._setup(tmp_path)
+        result = runner.invoke(
+            cli, ["workspace", "diagnostics", str(tmp_path), "--repo", "frontend"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "no orphan providers" in result.output
 
     def test_diagnostics_help(self, runner):
         result = runner.invoke(cli, ["workspace", "diagnostics", "--help"])
@@ -1693,23 +1713,9 @@ class TestWorkspaceImpactedTests:
         assert "Provider Files" in flattened
         assert "app/routers/users.py" in flattened
 
-    def _split_runner(self):
-        """A runner that keeps stderr out of ``stdout``.
-
-        ``mix_stderr`` exists on click 8.1 and was removed in 8.2, where the
-        two streams are already separate.
-        """
-        import inspect
-
-        from click.testing import CliRunner
-
-        if "mix_stderr" in inspect.signature(CliRunner.__init__).parameters:
-            return CliRunner(mix_stderr=False)
-        return CliRunner()
-
     def test_list_format_explains_an_empty_answer_on_stderr(self, empty_workspace):
         """A pipeline reading stdout must never get silence with exit 0."""
-        result = self._split_runner().invoke(
+        result = split_runner().invoke(
             cli,
             [
                 "workspace",
@@ -1725,3 +1731,45 @@ class TestWorkspaceImpactedTests:
         assert result.stdout.strip() == ""
         assert "No tests found" in result.stderr
         assert "contract map" in result.stderr
+
+    @pytest.mark.parametrize("fmt", ["table", "json", "list"])
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["backend:a.py", "backnd:b.py"],
+            ["backend:a.py", "--target-repo", "frontend", "--target-repo", "backnd"],
+        ],
+        ids=["changed-file", "target-repo"],
+    )
+    def test_unknown_alias_errors(self, runner, empty_workspace, args, fmt):
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "impacted-tests",
+                *args,
+                "--path",
+                str(empty_workspace),
+                "--format",
+                fmt,
+            ],
+        )
+        assert result.exit_code == 1, result.output
+        assert "has the alias 'backnd'" in result.output
+        assert "backend, frontend" in result.output
+
+    def test_known_target_repo_with_no_tests_passes(self, runner, empty_workspace):
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "impacted-tests",
+                "backend:a.py",
+                "--target-repo",
+                "frontend",
+                "--path",
+                str(empty_workspace),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "No tests found" in result.output

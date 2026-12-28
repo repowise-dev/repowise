@@ -147,6 +147,11 @@ def doc_sections(repo_root: Path | str | None) -> tuple[DocSection, ...]:
 _PARAMETER = r"(?:\{[^{}/]+\}|:\w+|<[^<>/]+>)"
 
 
+def route_path(name: str) -> str:
+    """The path of a route's name: ``/orders`` of ``GET /orders``."""
+    return name.rpartition(" ")[2]
+
+
 def mention_pattern(entry: Entry) -> re.Pattern[str]:
     """How a doc's code names *entry* the way a user types or calls it."""
     public = entry.name
@@ -155,7 +160,7 @@ def mention_pattern(entry: Entry) -> re.Pattern[str]:
     if entry.kind == ROUTE:
         # The whole path, not the tail of a longer one: ``/{param}`` must not
         # match every ``/api/items/{id}`` in the docs. Docs name the parameter.
-        path = re.escape(public.rpartition(" ")[2]).replace(re.escape("{param}"), _PARAMETER)
+        path = re.escape(route_path(public)).replace(re.escape("{param}"), _PARAMETER)
         return re.compile(rf"(?<![\w/{{}}-]){path}(?![\w/{{}}-])")
     if "." in public:
         method = re.escape(public.rsplit(".", 1)[1])

@@ -51,6 +51,7 @@ from repowise.core.empty_matchers import (
 )
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    CONFORMANCE_FILENAME,
     WORKSPACE_DATA_DIR,
     ConformanceRule,
     WorkspaceConfig,
@@ -65,8 +66,6 @@ _log = logging.getLogger("repowise.workspace.conformance")
 # ---------------------------------------------------------------------------
 # Constants (single source of truth)
 # ---------------------------------------------------------------------------
-
-CONFORMANCE_FILENAME = "conformance.json"
 
 #: A rule violation always reads as an error; cycles read as a warning by default
 #: (a cycle is a smell, a denied dependency is an explicit policy breach).

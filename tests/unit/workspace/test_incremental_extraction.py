@@ -21,6 +21,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -286,6 +287,25 @@ async def test_dirty_working_tree_forces_re_extraction(
 
     assert sorted(extracted) == ["alpha", "beta"]
     assert any("uncommitted" in c.contract_id for c in second.rows_for_repo("beta"))
+
+
+async def test_after_a_format_change_only_uncommitted_edits_are_changes(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    from repowise.core.workspace.breaking_change import detect_breaking_changes
+
+    older = await _first_run(workspace, tmp_path)
+    older.version -= 1
+    # The older version read a route in beta that this one does not.
+    route = next(c for c in older.contracts if c.repo == "beta" and c.role == "provider")
+    older.contracts.append(replace(route, contract_id="http::GET::/beta/ghost"))
+    api = tmp_path / "alpha" / "svc" / "api.py"
+    api.write_text(api.read_text(encoding="utf-8").replace("/users", "/people"), "utf-8")
+    current = await run_contract_extraction(workspace, tmp_path, [], previous_store=older)
+    changes = detect_breaking_changes(older, current).changes
+    assert [(c.kind, c.contract_id) for c in changes] == [
+        ("removed_endpoint", "http::GET::/alpha/users")
+    ]
 
 
 async def test_changed_contract_config_forces_re_extraction(

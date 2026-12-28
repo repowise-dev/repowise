@@ -19,9 +19,9 @@ from repowise.cli.cost_estimator.heuristics import heuristic_tokens
         ("gpt-5.4-nano", 0.0002, 0.00125),
         ("gpt-5.4-mini", 0.00075, 0.0045),
         ("gpt-5.4", 0.0025, 0.015),
+        ("gpt-5.6-luna", 0.0002, 0.0012),
         # The default. An unpriced model is estimated as free (lookup_cost
         # returns None), so this row is the guard.
-        ("gpt-5.6-luna", 0.0002, 0.0012),
         ("gpt-6-luna", 0.0001, 0.0005),
         ("gpt-6-sol", 0.002, 0.010),
         ("gpt-6.2-sol", 0.002, 0.010),

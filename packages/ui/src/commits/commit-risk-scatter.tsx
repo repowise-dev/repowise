@@ -4,6 +4,7 @@ import * as React from "react";
 import type { Commit, ReviewPriority } from "@repowise-dev/types/git";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
+import { withInlineCode } from "../shared/inline-code";
 import { NOT_RANKED } from "./risk-copy";
 
 /**
@@ -207,7 +208,7 @@ export function CommitRiskScatter({
         {hovered && (
           <div className="pointer-events-none absolute left-1/2 top-0 max-w-[280px] -translate-x-1/2 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] px-2.5 py-1.5 text-xs shadow-md">
             <p className="truncate font-medium text-[var(--color-text-primary)]">
-              {hovered.commit.subject}
+              {withInlineCode(hovered.commit.subject)}
             </p>
             <p className="tabular-nums text-[var(--color-text-secondary)]">
               {formatNumber(hovered.churn)} lines ·{" "}

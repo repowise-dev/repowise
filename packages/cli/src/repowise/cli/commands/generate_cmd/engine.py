@@ -9,6 +9,8 @@ in core so the OSS server and hosted share it.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from repowise.core.generation.models import (
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.generation.scope import (
     ScopePlan,
+    has_model_written_page,
     narrow_to_model_written,
     resolve_scope,
     unwritten_model_page_count,
@@ -86,6 +89,8 @@ class GenerateOutcome:
     marked_stale: int
     remaining_template_pages: int
     plan: ScopePlan
+    #: Whether a model wrote any page of the wiki, in this run or an earlier one.
+    has_model_page: bool
     swept_page_ids: list[str] = field(default_factory=list)
     cost_usd: float = 0.0
     tokens: int = 0
@@ -107,13 +112,15 @@ async def run_scoped_generation(
     yes: bool,
     dry_run: bool,
     gate_cost: Any,
+    check_provider: Callable[[], None],
     interactive: bool = False,
 ) -> GenerateOutcome | None:
     """Resolve the scope, gate on cost, generate, persist, and heal.
 
     Returns ``None`` when there was nothing to do (empty scope) or the run was a
     ``--dry-run``. ``gate_cost`` is injected (the upgrade flow's estimator +
-    confirm) so this module stays free of the cost-gate UI.
+    confirm) so this module stays free of the cost-gate UI. ``check_provider``
+    raises when the provider refuses a call; it runs once there is work to do.
     """
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.cli.providers import (
@@ -155,9 +162,8 @@ async def run_scoped_generation(
 
     try:
         async with _get_session(sf) as session:
-            repo = await upsert_repository(
-                session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-            )
+            # Not a sync: the graph is reused, so the row keeps its indexed commit.
+            repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
             repo_id = repo.id
 
         # Honor the persisted submodule/nested-repo semantics of the original
@@ -228,6 +234,8 @@ async def run_scoped_generation(
         )
         if not proceed:
             return None
+        # In a thread, because the check runs its own event loop.
+        await asyncio.to_thread(check_provider)
 
         # Construct the tracker directly (we are already in the event loop, so
         # the run_async-based build_cost_tracker helper would fail here).
@@ -296,12 +304,15 @@ async def run_scoped_generation(
         )
 
         total_pages, remaining_templates, stale_ids = await _page_stats(sf, repo_id)
+        async with _get_session(sf) as session:
+            has_model_page = await has_model_written_page(session, repo_id)
         return GenerateOutcome(
             generated_pages=result.generated_pages,
             total_pages=total_pages,
             marked_stale=result.marked_stale,
             remaining_template_pages=remaining_templates,
             plan=plan,
+            has_model_page=has_model_page,
             swept_page_ids=result.swept_page_ids,
             cost_usd=cost_tracker.session_cost,
             tokens=cost_tracker.session_tokens,

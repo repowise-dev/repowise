@@ -32,8 +32,6 @@ from .resolved_call import ResolvedCall
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
     build_source_set_graph,
-    declaration_rank,
-    source_set_dir,
 )
 from .resolvers.perl import is_perl_pragma
 from .return_types import signature_parameter_range
@@ -127,10 +125,6 @@ _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
 _BUILD_ROOT_LANGUAGES = frozenset({"dart", "java", "kotlin", "scala", "swift"})
 
 _TYPED_RECEIVER = ("_resolve_typed_receiver",)
-
-# Kotlin Multiplatform's common declaration.
-_EXPECT = "expect"
-
 
 _FRIEND = re.compile(r"\bfriend\b")
 
@@ -289,16 +283,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
         member_fallback=_TYPED_RECEIVER,
     ),
-    # A Java member call never reaches the bare-name tiers: measured on jsoup
-    # and gson, they bound such calls at 0.38 site precision.
-    "java": _LanguageCallStrategies(
-        free=("_resolve_java_same_package_unique",),
-        member=("_resolve_java_member_type_call", "_resolve_jvm_receiver_same_package"),
-        member_fallback=_TYPED_RECEIVER,
-        member_bare_fallback=False,
-        inherited_typed_receiver=True,
-        inherited_fields=True,
-    ),
+    "java": _LanguageCallStrategies(inherited_fields=True, engine="_java_engine"),
     "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),
     "csharp": _LanguageCallStrategies(
         inherited_fields=True,
@@ -313,7 +298,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # resolved by its inner call's return type or not at all: on pub its bare
     # name bound `File(p).statSync()` and `.then()` to repo functions. The
     # flag reaches chains only, since no Dart member call has a bare twin.
-    "swift": _LanguageCallStrategies(member_fallback=_TYPED_RECEIVER),
+    "swift": _LanguageCallStrategies(engine="_swift_engine"),
     "dart": _LanguageCallStrategies(
         constructor=("_resolve_dart_named_constructor",),
         member_fallback=_TYPED_RECEIVER,
@@ -401,7 +386,6 @@ class LanguageStrategiesMixin:
         self._go_index_built = False
 
         # Whether any symbol is a Kotlin Multiplatform ``expect``; None until asked.
-        self._has_expect: bool | None = None
 
         # Kotlin Multiplatform source-set dependencies; None until asked.
         self._source_set_graph: SourceSetGraph | None = None
@@ -424,6 +408,9 @@ class LanguageStrategiesMixin:
         # Rails / Zeitwerk autoload index (lazy RailsIndex; None outside Rails)
         self._rails_index: Any = None
         self._rails_index_built = False
+
+        # Names Ruby files declare as constants, built on first use.
+        self._ruby_constants: frozenset[str] | None = None
 
         # C/C++ same-target resolution (lazy CppWorkspaceIndex)
         self._cpp_index: Any = None
@@ -1494,14 +1481,6 @@ class LanguageStrategiesMixin:
             )
         return seen
 
-    def _same_package_siblings(self, index: Any, file_path: str) -> list[str]:
-        """*file_path*'s JVM package siblings within its own build."""
-        return [
-            sibling
-            for sibling in index.same_package_files(file_path)
-            if self._in_reach_of_build(file_path, sibling)
-        ]
-
     def _get_jvm_index(self) -> Any:
         """Lazily build the JvmWorkspaceIndex (or None if unavailable)."""
         if self._jvm_index_built:
@@ -1523,58 +1502,6 @@ class LanguageStrategiesMixin:
         self._jvm_index = build_jvm_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._jvm_index
 
-    def _resolve_java_same_package_unique(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """A bare call to a symbol one same-package sibling declares, with no import.
-
-        Refused where two declare it, since a Java bare name is no package
-        lookup: it is a static import, an inherited member, or a member call
-        whose receiver the grammar dropped. Refusing is not deleting: the chain
-        continues into the import tiers.
-        """
-        index = self._get_jvm_index()
-        if index is None:
-            return None
-        found = (
-            (sibling, sym_id)
-            for sibling in self._same_package_siblings(index, file_path)
-            if (sym_id := self._package_symbol(sibling, call.target_name, caller_id)) is not None
-        )
-        # Two siblings declare it and nothing here can tell them apart.
-        first, second = next(found, None), next(found, None)
-        sym_id = first[1] if first is not None and second is None else None
-        if sym_id is None:
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")
-
-    def _most_visible(self, file_path: str, found: Iterator[tuple[str, str]]) -> str | None:
-        """The first of *found*'s ``(file, symbol id)`` declarations *file_path* sees most directly.
-
-        A Kotlin Multiplatform name has one declaration per source set; see
-        ``declaration_rank``. *found* is read lazily: the first declaration
-        answers when no rank can tell them apart, and one in the caller's own
-        source set ends the search. A declaration in a source set the caller
-        cannot see is skipped.
-        """
-        if source_set_dir(file_path) is None and not self._repo_declares_expect():
-            return next(found, (None, None))[1]
-        graph = self._get_source_set_graph()
-        best: str | None = None
-        best_rank: int | None = None
-        for path, sym_id in found:
-            rank = declaration_rank(file_path, path, self._is_expect(sym_id), graph)
-            if rank is None:
-                continue
-            if rank == 0:
-                return sym_id
-            if best_rank is None or rank < best_rank:
-                best, best_rank = sym_id, rank
-        return best
-
     def _get_source_set_graph(self) -> SourceSetGraph:
         """The repository's Kotlin Multiplatform source-set dependencies. Built once."""
         if self._source_set_graph is None:
@@ -1584,95 +1511,6 @@ class LanguageStrategiesMixin:
                 self._parsed_files, Path(self._repo_path) if self._repo_path else None
             )
         return self._source_set_graph
-
-    def _is_expect(self, sym_id: str) -> bool:
-        """Is *sym_id* an ``expect`` declaration, or a member of an ``expect`` type?"""
-        symbol = self._symbols_by_id[sym_id]
-        if _EXPECT in symbol.modifiers:
-            return True
-        if symbol.parent_name is None:
-            return False
-        owner = self._symbols_by_id.get(self._caller_class_id(sym_id))
-        return owner is not None and _EXPECT in owner.modifiers
-
-    def _repo_declares_expect(self) -> bool:
-        """Does any repository symbol carry ``expect``? Asked once."""
-        if self._has_expect is None:
-            self._has_expect = any(_EXPECT in s.modifiers for s in self._symbols_by_id.values())
-        return self._has_expect
-
-    def _package_symbol(self, sibling: str, name: str, caller_id: str) -> str | None:
-        """What *name* means in *sibling* to a bare call from another package file.
-
-        The package shares top-level names, not members: a data class's
-        synthesized ``copy`` or a ViewModel's ``onClick`` is reached through a
-        receiver, an ancestor or a scope function, never by the package alone.
-        A nested type and a constructor (named for its class) are not members.
-        A member indexed last under the name hides no top-level symbol of it.
-        """
-        sym_id = self._file_symbols.get(sibling, {}).get(name)
-        if sym_id is None:
-            return None
-        symbol = self._symbols_by_id[sym_id]
-        parent = symbol.parent_name
-        if parent is not None and symbol.name != parent and symbol.kind not in _TYPE_KINDS:
-            sym_id = self._file_top_level.get(sibling, {}).get(name)
-        return None if sym_id == caller_id or sym_id in self._non_callable_ids else sym_id
-
-    def _resolve_jvm_receiver_same_package(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """Resolve ``Receiver.method()`` where the receiver is a package sibling.
-
-        JVM files in the same package see each other's types with no import,
-        so the receiver may name a class declared in any sibling file.
-        """
-        key = (call.receiver_name or "", call.target_name)
-        if key not in self._global_methods:
-            return None
-        index = self._get_jvm_index()
-        if index is None:
-            return None
-        found = (
-            (sibling, sym_id)
-            for sibling in self._same_package_siblings(index, file_path)
-            if (sym_id := self._file_methods.get(sibling, {}).get(key)) is not None
-        )
-        sym_id = self._most_visible(file_path, found)
-        if sym_id is None:
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.90, call.line, "receiver_same_package")
-
-    def _resolve_java_member_type_call(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """``Outer.Inner.method()``: the method of the type the whole path names.
-
-        The path is read as Java reads it from the caller, so the ``Inner`` of
-        another imported type that also nests one is never taken, and a type
-        that lacks the method answers nothing. A path naming no repository
-        type (an enum constant, an external type) is resolved as its
-        receiver-less copy was before the grammar captured the path.
-        """
-        receiver = call.receiver_name or ""
-        if "." not in receiver or not receiver[:1].isupper():
-            return None
-        type_id = self._java_written_type(file_path, caller_id, receiver)
-        if type_id is None:
-            return self._free_call_tiers(file_path, replace(call, receiver_name=None), caller_id)
-        found = self._java_member_target(file_path, call, caller_id, type_id)
-        if found is None:
-            return None
-        sym_id, scope = found
-        # ``receiver_same_file`` / ``_same_package`` / ``_import``: the type is written here.
-        confidence = {"same_file": 0.93, "same_package": 0.90}.get(scope, 0.88)
-        return ResolvedCall(caller_id, sym_id, confidence, call.line, f"receiver_{scope}")
 
     def _resolve_go_package_call(
         self,
@@ -1725,12 +1563,13 @@ class LanguageStrategiesMixin:
         if pkg is None:
             return None
         clause = pkg.file_heads.get(file_path, (None,))[0]
+        table = self._file_top_level if self._go_bare_call(file_path, call) else self._file_symbols
         for sibling in pkg.files:
             if sibling == file_path:
                 continue
             if clause and pkg.file_heads.get(sibling, (clause,))[0] != clause:
                 continue
-            syms = self._file_symbols.get(sibling, {})
+            syms = table.get(sibling, {})
             sym_id = syms.get(call.target_name)
             if sym_id is not None and sym_id != caller_id:
                 return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")
@@ -1874,6 +1713,20 @@ class LanguageStrategiesMixin:
         pattern = rf"((?:::)?(?:[A-Z]\w*::)*{receiver})\s*\.\s*{re.escape(call.target_name)}\b"
         m = re.search(pattern, text)
         return m.group(1) if m else (call.receiver_name or "")
+
+    def _ruby_constant_is_external(self, file_path: str, call: CallSite) -> bool:
+        """Is ``File.join``'s receiver a constant no Ruby file of the repo declares?"""
+        receiver = call.receiver_name or ""
+        if not receiver[:1].isupper() or self._language_of(file_path) != "ruby":
+            return False
+        if self._ruby_constants is None:
+            ruby = [s for s in self._symbols_by_id.values() if s.language == "ruby"]
+            # An assigned constant is ``constant`` or ``variable`` by its casing.
+            declared = {s.name for s in ruby if s.kind in ("class", "module", "constant", "variable")}
+            # ``class ::File`` is no symbol of its own; only its methods name it.
+            owners = {s.parent_name.rpartition("::")[2] for s in ruby if s.parent_name}
+            self._ruby_constants = frozenset(declared | owners)
+        return receiver not in self._ruby_constants
 
     def _resolve_ruby_conventional_receiver(
         self,

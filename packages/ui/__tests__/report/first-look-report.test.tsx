@@ -5,7 +5,7 @@ import type {
   FirstLookLivingReport,
 } from "@repowise-dev/types/first-look";
 
-import { FirstLookReport, RepoReportCard, contourPaths } from "../../src/report/first-look";
+import { FirstLookReport, RepoReportCard } from "../../src/report/first-look";
 
 function item(id: string, section: string, over: Partial<FirstLookLivingItem> = {}): FirstLookLivingItem {
   return {
@@ -179,15 +179,14 @@ describe("FirstLookReport", () => {
     // The deletion-ready count every dead-code surface quotes; the check-first file is not in it.
     expect(within(strip).getByRole("link", { name: /Dead code/ })).toHaveTextContent("10");
     const order = [...container.querySelectorAll("[data-section]")].map((s) => s.getAttribute("data-section"));
-    expect(order).toEqual(["security", "performance", "health", "dead_code", "docs", "tests", "hygiene"]);
+    expect(order).toEqual(["security", "performance", "health", "dead_code", "tests", "docs", "hygiene"]);
     expect(screen.getByRole("heading", { name: "Start here" })).toBeInTheDocument();
   });
 
   it("prints only the report's prose, with backtick names as code", () => {
     renderReport();
-    expect(screen.getByText("Health is 7.7/10. Security comes first.")).toBeInTheDocument();
+    expect(screen.getByText("Health is 7.7/10.")).toHaveTextContent("Health is 7.7/10. Security comes first.");
     expect(screen.getByText(/16 of the 20 lowest-health files/)).toHaveTextContent("measured");
-    expect(screen.getByText("8.3×")).toBeInTheDocument();
     const perfRow = document.getElementById("fl_perf")!;
     expect(within(perfRow).getByText("scan_rows").tagName).toBe("CODE");
     expect(perfRow.textContent).not.toContain("`");
@@ -197,8 +196,8 @@ describe("FirstLookReport", () => {
     renderReport();
     const row = within(document.getElementById("fl_secret")!);
     expect(row.getByText("Rotate 2 hard-coded credentials.")).toBeInTheDocument();
-    expect(row.getByRole("link", { name: /scripts\/seed\.py\s?:\s?20/ })).toHaveAttribute("href", "/r/files/scripts/seed.py?line=20");
-    expect(row.getByRole("link", { name: /scripts\/admin\.py\s?:\s?27/ })).toBeInTheDocument();
+    expect(row.getByRole("link", { name: /scripts\/\s?seed\.py\s?:\s?20/ })).toHaveAttribute("href", "/r/files/scripts/seed.py?line=20");
+    expect(row.getByRole("link", { name: /scripts\/\s?admin\.py\s?:\s?27/ })).toBeInTheDocument();
     expect(row.getByText(/values redacted/)).toBeInTheDocument();
   });
 
@@ -222,10 +221,28 @@ describe("FirstLookReport", () => {
     expect(within(health as HTMLElement).getByRole("link", { name: "2 more in the app" })).toHaveAttribute("href", "/r/health_file");
     const dead = document.querySelector('[data-section="dead_code"]') as HTMLElement;
     expect(within(dead).getByText("429")).toBeInTheDocument();
-    // The row's 10 symbols, and the header's deletion-ready count of 10.
-    expect(within(dead).getAllByText("10")).toHaveLength(2);
+    expect(within(dead).getByText("10")).toBeInTheDocument();
     const docs = document.querySelector('[data-section="docs"]') as HTMLElement;
     expect(within(docs).getByRole("columnheader", { name: "Broken" })).toBeInTheDocument();
+  });
+
+  it("labels a row about a whole file, not with its rule", () => {
+    const file = (id: string, rule: string) =>
+      item(id, "health", { rule, locations: [{ path: "web/api.ts", line: null, symbol: null }], title_facts: { ccn: 40, nloc: 900 } });
+    const base = report();
+    renderReport({
+      report: {
+        ...base,
+        sections: base.sections.map((s) =>
+          s.key === "health" ? { ...s, items: [file("fl_hot", "fragile_file"), fns[0]!] } : s,
+        ),
+      },
+    });
+    const health = document.querySelector('[data-section="health"]') as HTMLElement;
+    expect(within(health).getAllByRole("row")).toHaveLength(3); // head + the file + the function
+    expect(within(health).getAllByText("Whole file")).toHaveLength(1);
+    expect(within(health).queryByText("fragile_file")).toBeNull();
+    expect(within(health).getByText("Board0")).toBeInTheDocument();
   });
 
   it("copies the section's prompt from its header and an item's from its row", async () => {
@@ -233,14 +250,14 @@ describe("FirstLookReport", () => {
     Object.assign(navigator, { clipboard: { writeText } });
     const { loadPrompt } = renderReport();
     const security = document.querySelector('[data-section="security"]') as HTMLElement;
-    await act(async () => fireEvent.click(within(security).getAllByRole("button", { name: /Fix with agent/ })[0]!));
+    await act(async () => fireEvent.click(within(security).getByRole("button", { name: "Copy prompt: Security" })));
     expect(loadPrompt).toHaveBeenCalledWith({ section: "security" }, "generic");
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("PROMPT TEXT"));
     await act(async () =>
       fireEvent.click(within(document.getElementById("fl_secret")!).getByRole("button", { name: /^Copy prompt for this item:/ })),
     );
     expect(loadPrompt).toHaveBeenCalledWith({ item: "fl_secret" }, "generic");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Hand to agent" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy prompt" })));
     expect(loadPrompt).toHaveBeenCalledWith(null, "generic");
   });
 
@@ -263,7 +280,7 @@ describe("FirstLookReport", () => {
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     renderReport({ onMark: vi.fn().mockResolvedValue(undefined) });
     // Every control carries the class the export view and print hide.
-    const controls = screen.getAllByRole("button", { name: /Fix with agent|Hand to agent|Copy prompt|^Mark|Share/ });
+    const controls = screen.getAllByRole("button", { name: /Copy prompt|^Mark|Share/ });
     expect(controls.length).toBeGreaterThan(5);
     for (const c of controls) expect(c.closest(".first-look-control")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Share/ }));
@@ -272,7 +289,7 @@ describe("FirstLookReport", () => {
     const rules = [...document.querySelectorAll("style")].map((s) => s.textContent).join("");
     expect(rules).toContain("[data-export] .first-look-control{display:none!important}");
     // The page's own rule hides them: nothing to press, nothing announced.
-    expect(screen.queryAllByRole("button", { name: /Fix with agent|Hand to agent|Copy prompt|^Mark/ })).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /Copy prompt|^Mark/ })).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Back to the app view" }));
     expect(document.querySelector("[data-export]")).toBeNull();
   });
@@ -297,17 +314,17 @@ describe("FirstLookReport", () => {
     expect(onRewrite).toHaveBeenCalledOnce();
   });
 
-  it("spends orange on one point only, the measured lift, and keeps the rewrite violet", () => {
+  it("draws nothing in orange, and keeps the rewrite violet", () => {
     const { container } = renderReport({ canRewrite: true, onRewrite: vi.fn(), rewriteCost: 0.01 });
-    const orange = [...container.querySelectorAll("[class*='accent-primary'], [class*='accent-muted']")];
-    expect(orange.map((el) => el.textContent)).toEqual(["8.3×"]);
-    expect(screen.getByText("measured").className).toContain("text-tertiary");
+    expect(container.querySelector("[class*='accent-primary'], [class*='accent-muted']")).toBeNull();
     expect(screen.getByRole("button", { name: /Write it/ }).className).toContain("color-model");
   });
 
-  it("draws the header contours from the commit, the same every time", () => {
-    expect(contourPaths("c1203324")).toEqual(contourPaths("c1203324"));
-    expect(contourPaths("c1203324")).not.toEqual(contourPaths("9f2e1aa0"));
+  it("leaves the headline out where a section already says it", () => {
+    const r = report();
+    r.prose.sections = { ...r.prose.sections, health: `${r.prose.headline} Start with the lowest.` };
+    renderReport({ report: r });
+    expect(screen.getAllByText(/16 of the 20 lowest-health files/)).toHaveLength(1);
   });
 });
 
@@ -357,7 +374,7 @@ describe("Code health without recorded numbers", () => {
       <FirstLookReport report={partial} hrefFor={hrefFor} overviewHref="/r/overview" loadPrompt={vi.fn()} />,
     );
     let section = document.querySelector('[data-section="health"]') as HTMLElement;
-    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["File", "Max CCN"]);
+    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["Function or file", "Max CCN"]);
     unmount();
 
     const bare = report();
@@ -408,6 +425,22 @@ describe("Report fixes: names, lists and the ribbon", () => {
     });
     const strip = screen.getByRole("navigation", { name: "Repo report" });
     expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("2");
+  });
+
+  it("prints a lone measured share only when the intro does not state it", () => {
+    const only = (intro: string) => {
+      const base = report();
+      const sections = base.sections.map((s) => (s.key === "tests" ? { ...s, facts: { line_pct: 92.4 } } : s));
+      return { ...base, sections, prose: { ...base.prose, sections: { tests: intro } } } as FirstLookLivingReport;
+    };
+    const { unmount } = renderReport({ report: only("The suite covers the parser well.") });
+    expect(screen.getByText("92.4%")).toBeInTheDocument();
+    unmount();
+    const other = renderReport({ report: only("192.4% more tests than last year.") });
+    expect(screen.getByText("92.4%")).toBeInTheDocument();
+    other.unmount();
+    renderReport({ report: only("92.4% of lines covered.") });
+    expect(screen.queryByText("92.4%")).toBeNull();
   });
 
   it("lists the files the coverage section names", () => {

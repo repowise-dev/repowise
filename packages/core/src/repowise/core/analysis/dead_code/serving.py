@@ -36,6 +36,7 @@ from repowise.core.analysis.finding_registry import (
 )
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
@@ -239,7 +240,18 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("methods", frozenset({"method"})),
     ("fields", frozenset({"field", "property"})),
     ("constants", frozenset({"constant", "variable"})),
+    ("interfaces", frozenset({"interface"})),
 )
+
+#: Languages whose parser reads ``type X = ...``, an alias no pass judges. Pascal
+#: tells one from its other type declarations in code, not in the node table.
+_TYPE_ALIAS_LANGUAGES: frozenset[str] = frozenset(
+    lang for lang, cfg in LANGUAGE_CONFIGS.items() if "type_alias" in cfg.symbol_node_types.values()
+) | {"pascal"}
+
+#: What the export pass skips in one language because a loader stands for a use
+#: of the whole file. Rust stores ``mod x;`` as an import of every name in it.
+_UNJUDGED_FILES: dict[str, str] = {"rust": "items in files declared with `mod`"}
 
 #: What the coverage line says of a language whose methods the method pass judges.
 _JUDGED_METHODS: dict[str, str] = {"csharp": "C# methods (private ones too, no Unity code)"}
@@ -306,7 +318,7 @@ def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
 
 
 def _unjudged_members(judged: list[str]) -> list[str]:
-    """Each member group no pass judges, with its languages when only some skip it."""
+    """What no pass judges, each with its languages when only some skip it."""
     groups = []
     for word, kinds in _MEMBER_GROUPS:
         methods_pass = _JUDGED_METHODS if word == "methods" else ()
@@ -315,10 +327,20 @@ def _unjudged_members(judged: list[str]) -> list[str]:
             for lang in judged
             if kinds & _non_importable_kinds(lang) and lang not in methods_pass
         ]
-        if langs:
-            labels = ", ".join(language_label(lang) for lang in langs)
-            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
-    return groups
+        groups += _group(word, langs, judged)
+    groups += _group("type aliases", [x for x in judged if x in _TYPE_ALIAS_LANGUAGES], judged)
+    for lang, what in _UNJUDGED_FILES.items():
+        groups += _group(what, [x for x in judged if x == lang], judged)
+    # The export pass skips a file the graph reads as an entry point.
+    return [*groups, "exports of entry-point files"]
+
+
+def _group(word: str, langs: list[str], judged: list[str]) -> list[str]:
+    """*word*, with its *langs* when they are only some of the *judged* ones; nothing for none."""
+    if not langs:
+        return []
+    labels = ", ".join(language_label(lang) for lang in langs)
+    return [word if len(langs) == len(judged) else f"{word} ({labels})"]
 
 
 def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
@@ -326,7 +348,7 @@ def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: st
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
     groups = _unjudged_members(judged)
-    members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
+    members = ", ".join(groups[:-1]) + " and " + groups[-1]
     private = _private_clause(judged, private_listed, private_opt_in)
     methods = "".join(f", {_JUDGED_METHODS[lang]}" for lang in judged if lang in _JUDGED_METHODS)
     return (

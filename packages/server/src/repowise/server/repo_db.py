@@ -34,6 +34,7 @@ from repowise.core.persistence.database import (
 )
 from repowise.core.persistence.models import Repository
 from repowise.core.persistence.search import FullTextSearch
+from repowise.core.repo_config import create_repowise_dir
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,7 @@ async def ensure_repo_registration(
     engines = _state_list(app_state, "workspace_engines")
 
     db_file = repo_db_file(resolved)
-    db_file.parent.mkdir(parents=True, exist_ok=True)
+    create_repowise_dir(resolved)
 
     engine = create_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
     await init_db(engine)

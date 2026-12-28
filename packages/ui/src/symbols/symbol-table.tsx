@@ -1,28 +1,20 @@
 "use client";
 
 import { type ReactNode } from "react";
-import {
-  BookOpen,
-  Bug,
-  Flame,
-  GitBranch,
-  Globe2,
-  Lock,
-  Rocket,
-  Sparkles,
-  TrendingUp,
-} from "lucide-react";
+import { BookOpen, GitBranch } from "lucide-react";
 import { Input } from "../ui/input";
-import { Badge } from "../ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton } from "../ui/skeleton";
 import { EmptyState } from "../shared/empty-state";
 import { ResultsFooter } from "../shared/results-footer";
+import { MoreFilters } from "../shared/more-filters";
 import { RowActions } from "../shared/row-actions";
 import { VirtualizedTable } from "../shared/virtualized-table";
 import { docsPagePath, filePageId } from "../shared/entity/routes";
+import { TABLE_HEAD } from "../shared/table-styles";
 import { FilePath } from "../shared/file-path";
 import { cn } from "../lib/cn";
+import { importancePercent, symbolWords } from "./symbol-words";
 import type { CodeSymbol } from "@repowise-dev/types/symbols";
 
 const KINDS = ["function", "class", "method", "interface", "variable", "module"];
@@ -65,119 +57,112 @@ export interface SymbolTableProps {
   drawer?: ReactNode;
 }
 
-function ImportanceBar({ score }: { score: number | null | undefined }) {
-  const pct = Math.min(100, Math.max(0, Math.round((score ?? 0) * 100)));
-  const color =
-    pct >= 70
-      ? "bg-[var(--color-progress-fill)]"
-      : pct >= 40
-        ? "bg-[var(--color-warning)]"
-        : "bg-[var(--color-text-tertiary)]";
-  return (
-    <div className="flex items-center gap-1.5">
-      <div className="h-1.5 w-16 rounded-full bg-[var(--color-bg-inset)] overflow-hidden">
-        <div className={cn("h-full rounded-full transition-all", color)} style={{ width: `${pct}%` }} />
-      </div>
-      <span className="text-[10px] tabular-nums text-[var(--color-text-tertiary)]">{pct}</span>
-    </div>
-  );
-}
+/** Where code health calls a method critical, bar its allowance for flat dispatch. */
+const VERY_COMPLEX = 25;
 
-/**
- * Compact signal chips that summarise the row's most important non-name
- * properties at a glance. Kept terse so the table stays scannable.
- */
-function SignalChips({ sym }: { sym: CodeSymbol }) {
-  const isPublic = sym.visibility === "public";
-  const isPrivate = sym.visibility === "private";
-  const complex = (sym.complexity_estimate ?? 0) >= 15;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1">
-      <span
-        className={cn(
-          "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium",
-          isPublic
-            ? "bg-[var(--color-success)]/15 text-[var(--color-success)]"
-            : isPrivate
-              ? "bg-[var(--color-bg-inset)] text-[var(--color-text-tertiary)]"
-              : "bg-[var(--color-warning)]/15 text-[var(--color-warning)]",
-        )}
-        title={`Visibility: ${sym.visibility}`}
-      >
-        {isPublic ? <Globe2 className="h-2.5 w-2.5" /> : isPrivate ? <Lock className="h-2.5 w-2.5" /> : null}
-        {sym.visibility}
-      </span>
-      {sym.is_entry_point && (
-        <span
-          className="inline-flex items-center gap-0.5 rounded bg-[var(--color-info)]/15 px-1 py-0.5 text-[10px] font-medium text-[var(--color-info)]"
-          title="Lives in an entry-point file"
-        >
-          <Rocket className="h-2.5 w-2.5" />
-          entry
-        </span>
-      )}
-      {sym.file_is_hotspot && (
-        <span
-          className="inline-flex items-center gap-0.5 rounded bg-[var(--color-error)]/15 px-1 py-0.5 text-[10px] font-medium text-[var(--color-error)]"
-          title="File is a churn hotspot"
-        >
-          <Flame className="h-2.5 w-2.5" />
-          hot
-        </span>
-      )}
-      {(sym.fix_count ?? 0) > 0 && (
-        <span
-          className="inline-flex items-center gap-0.5 rounded bg-[var(--color-error)]/15 px-1 py-0.5 text-[10px] font-medium text-[var(--color-error)]"
-          title={`${sym.fix_count} bug fix(es) landed here in the last 6 months (approximate: matched by line range)`}
-        >
-          <Bug className="h-2.5 w-2.5" />
-          {sym.fix_count} fix
-          {sym.fix_count === 1 ? "" : "es"}
-        </span>
-      )}
-      {complex && (
-        <span
-          className="inline-flex items-center gap-0.5 rounded bg-[var(--color-caution)]/15 px-1 py-0.5 text-[10px] font-medium text-[var(--color-caution)]"
-          title="High complexity"
-        >
-          <Sparkles className="h-2.5 w-2.5" />
-          complex
-        </span>
-      )}
-    </span>
-  );
-}
+const HEAD_CELL = cn("py-2 text-left", TABLE_HEAD);
 
-/**
- * Toggle pill — used for boolean filter facets ("in hot files",
- * "entry points only"). Lifted into a tiny helper so the toolbar reads
- * declaratively.
- */
+/** One yes/no filter. */
 function FacetToggle({
   active,
   onClick,
   label,
-  icon,
 }: {
   active: boolean;
   onClick: () => void;
   label: string;
-  icon: ReactNode;
 }) {
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
+        "rounded px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
         active
-          ? "border-[var(--color-selection-border)] bg-[var(--color-selection-wash)] text-[var(--color-text-primary)]"
-          : "border-[var(--color-border-default)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]",
+          ? "bg-[var(--color-selection-wash)] text-[var(--color-text-primary)]"
+          : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
       )}
     >
-      {icon}
       {label}
     </button>
+  );
+}
+
+function SymbolRow({
+  sym,
+  index,
+  measureRef,
+  prefix,
+  onSelect,
+}: {
+  sym: CodeSymbol;
+  index: number;
+  /** Names and paths wrap, so the windowing measures each row. */
+  measureRef: (el: HTMLElement | null) => void;
+  prefix: string | undefined;
+  onSelect: (sym: CodeSymbol) => void;
+}) {
+  return (
+    <tr
+      ref={measureRef}
+      data-index={index}
+      className="group cursor-pointer border-b border-[var(--color-table-divider)] align-top transition-colors last:border-0 hover:bg-[var(--color-bg-elevated)]"
+      onClick={() => onSelect(sym)}
+    >
+      <td className="py-2.5 pr-6">
+        {/* The row takes the pointer; this button is its keyboard and screen reader way in. */}
+        <button
+          type="button"
+          title={sym.qualified_name || sym.name}
+          className="block rounded text-left font-mono text-xs text-[var(--color-text-primary)] underline-offset-2 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] group-hover:underline"
+        >
+          {sym.name}
+        </button>
+        <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{symbolWords(sym)}</p>
+        <FilePath
+          path={sym.file_path}
+          line={sym.start_line}
+          mode="full"
+          className="mt-0.5 block text-[11px] text-[var(--color-text-tertiary)] sm:hidden"
+        />
+      </td>
+      <td className="hidden py-2.5 pr-6 font-mono text-xs text-[var(--color-text-secondary)] sm:table-cell">
+        <FilePath path={sym.file_path} line={sym.start_line} fold className="flex" />
+      </td>
+      <td
+        className={cn(
+          "py-2.5 pr-6 text-right text-xs tabular-nums",
+          sym.complexity_estimate >= VERY_COMPLEX
+            ? "text-[var(--color-error)]"
+            : "text-[var(--color-text-secondary)]",
+        )}
+      >
+        {sym.complexity_estimate}
+      </td>
+      <td className="hidden py-2.5 text-right text-xs tabular-nums text-[var(--color-text-secondary)] sm:table-cell">
+        {sym.importance_score != null ? importancePercent(sym.importance_score) : ""}
+      </td>
+      {prefix && (
+        <td className="hidden w-32 py-2 pl-6 md:table-cell" onClick={(e) => e.stopPropagation()}>
+          <RowActions
+            className="justify-end opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            actions={[
+              {
+                icon: GitBranch,
+                label: "Graph",
+                href: `${prefix}/architecture?view=files&node=${encodeURIComponent(sym.file_path)}`,
+              },
+              {
+                icon: BookOpen,
+                label: "Docs",
+                href: docsPagePath(prefix, filePageId(sym.file_path)),
+              },
+            ]}
+          />
+        </td>
+      )}
+    </tr>
   );
 }
 
@@ -201,83 +186,94 @@ export function SymbolTable({
     onFiltersChange({ ...filters, ...p });
   }
 
+  const hiddenFilters = [
+    filters.kind !== "all",
+    filters.language !== "all",
+    filters.visibility !== "all",
+    filters.inHotFiles,
+    filters.inEntryPoints,
+    filters.bugFixed,
+  ].filter(Boolean).length;
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          placeholder="Search symbols…"
-          value={filters.q}
-          onChange={(e) => patch({ q: e.target.value })}
-          className="max-w-xs"
-        />
-        <Select value={filters.kind} onValueChange={(v) => patch({ kind: v })}>
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="Kind" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All kinds</SelectItem>
-            {KINDS.map((k) => (
-              <SelectItem key={k} value={k}>
-                {k}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={filters.language} onValueChange={(v) => patch({ language: v })}>
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="Language" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All languages</SelectItem>
-            {LANGUAGES.map((l) => (
-              <SelectItem key={l} value={l}>
-                {l}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={filters.visibility} onValueChange={(v) => patch({ visibility: v })}>
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="Visibility" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All visibilities</SelectItem>
-            {VISIBILITIES.map((v) => (
-              <SelectItem key={v} value={v}>
-                {v}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FacetToggle
-          active={filters.inHotFiles}
-          onClick={() => patch({ inHotFiles: !filters.inHotFiles })}
-          label="In hot files"
-          icon={<Flame className="h-3 w-3" />}
-        />
-        <FacetToggle
-          active={filters.inEntryPoints}
-          onClick={() => patch({ inEntryPoints: !filters.inEntryPoints })}
-          label="Entry points"
-          icon={<Rocket className="h-3 w-3" />}
-        />
-        <FacetToggle
-          active={filters.bugFixed}
-          onClick={() => patch({ bugFixed: !filters.bugFixed })}
-          label="Bug-fixed"
-          icon={<Bug className="h-3 w-3" />}
-        />
-        <Select value={filters.sort} onValueChange={(v) => patch({ sort: v as SymbolSortKey })}>
-          <SelectTrigger className="w-40">
-            <SelectValue placeholder="Sort" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="importance">Importance</SelectItem>
-            <SelectItem value="name">Name (A→Z)</SelectItem>
-            <SelectItem value="complexity">Complexity</SelectItem>
-            <SelectItem value="kind">Kind</SelectItem>
-          </SelectContent>
-        </Select>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            placeholder="Search symbols…"
+            aria-label="Search symbols"
+            value={filters.q}
+            onChange={(e) => patch({ q: e.target.value })}
+            className="max-w-xs"
+          />
+          <Select value={filters.sort} onValueChange={(v) => patch({ sort: v as SymbolSortKey })}>
+            <SelectTrigger className="w-40" aria-label="Sort by">
+              <SelectValue placeholder="Sort" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="importance">Importance</SelectItem>
+              <SelectItem value="name">Name (A→Z)</SelectItem>
+              <SelectItem value="complexity">Complexity</SelectItem>
+              <SelectItem value="kind">Kind</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <MoreFilters active={hiddenFilters} label="Filter">
+          <Select value={filters.kind} onValueChange={(v) => patch({ kind: v })}>
+            <SelectTrigger className="w-36" aria-label="Kind">
+              <SelectValue placeholder="Kind" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All kinds</SelectItem>
+              {KINDS.map((k) => (
+                <SelectItem key={k} value={k}>
+                  {k}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={filters.language} onValueChange={(v) => patch({ language: v })}>
+            <SelectTrigger className="w-36" aria-label="Language">
+              <SelectValue placeholder="Language" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All languages</SelectItem>
+              {LANGUAGES.map((l) => (
+                <SelectItem key={l} value={l}>
+                  {l}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={filters.visibility} onValueChange={(v) => patch({ visibility: v })}>
+            <SelectTrigger className="w-36" aria-label="Visibility">
+              <SelectValue placeholder="Visibility" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All visibilities</SelectItem>
+              {VISIBILITIES.map((v) => (
+                <SelectItem key={v} value={v}>
+                  {v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <FacetToggle
+            active={filters.inHotFiles}
+            onClick={() => patch({ inHotFiles: !filters.inHotFiles })}
+            label="In hot files"
+          />
+          <FacetToggle
+            active={filters.inEntryPoints}
+            onClick={() => patch({ inEntryPoints: !filters.inEntryPoints })}
+            label="Entry points"
+          />
+          <FacetToggle
+            active={filters.bugFixed}
+            onClick={() => patch({ bugFixed: !filters.bugFixed })}
+            label="Bug-fixed"
+          />
+        </MoreFilters>
       </div>
 
       {isLoading && items.length === 0 ? (
@@ -289,115 +285,42 @@ export function SymbolTable({
       ) : items.length === 0 ? (
         <EmptyState title="No symbols found" description="Try adjusting your filters." />
       ) : (
-        <div className="border border-[var(--color-border-default)] overflow-hidden">
+        <div>
           <VirtualizedTable
             rows={items}
             rowKey={(sym) => sym.id}
-            estimateRowHeight={48}
+            estimateRowHeight={56}
+            aria-label="Symbols"
             className="overflow-x-auto"
-            tableClassName="w-full text-sm"
-            headerClassName="border-b border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
             header={
-              <tr className="border-b border-[var(--color-border-default)] bg-[var(--color-bg-surface)]">
-                <th className="px-4 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider w-32">
-                  <span className="inline-flex items-center gap-1">
-                    <TrendingUp className="h-3 w-3" />
-                    Importance
-                  </span>
-                </th>
-                <th className="px-4 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider">
+              <tr className="border-b border-[var(--color-border-default)]">
+                <th scope="col" className={cn(HEAD_CELL, "pr-6")}>
                   Name
                 </th>
-                <th className="px-4 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider">
-                  Signals
-                </th>
-                <th className="px-4 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider hidden sm:table-cell">
-                  Kind
-                </th>
-                <th className="px-4 py-2.5 text-left text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider hidden sm:table-cell">
+                <th scope="col" className={cn(HEAD_CELL, "hidden pr-6 sm:table-cell")}>
                   File
                 </th>
-                <th className="px-4 py-2.5 text-right text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider hidden md:table-cell">
+                <th scope="col" className={cn(HEAD_CELL, "pr-6 text-right")}>
                   Complexity
                 </th>
-                {prefix && <th className="px-2 py-2.5 w-12" />}
-              </tr>
-            }
-            renderRow={(sym) => (
-              <tr
-                className="group border-b border-[var(--color-table-divider)] hover:bg-[var(--color-bg-elevated)] transition-colors last:border-0 cursor-pointer focus:outline-none focus:bg-[var(--color-bg-elevated)]"
-                tabIndex={0}
-                role="button"
-                aria-label={`View ${sym.qualified_name || sym.name}`}
-                onClick={() => onSelect(sym)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelect(sym);
-                  }
-                }}
-              >
-                <td className="px-4 py-2.5">
-                  <ImportanceBar score={sym.importance_score} />
-                </td>
-                <td className="px-4 py-2.5 font-mono text-xs text-[var(--color-text-primary)] min-w-[200px] max-w-[420px]">
-                  <span className="truncate block group-hover:underline underline-offset-2" title={sym.qualified_name || sym.name}>
-                    {sym.name}
-                  </span>
-                  {sym.parent_name && (
-                    <span
-                      className="block truncate text-[var(--color-text-tertiary)]"
-                      title={sym.parent_name}
-                    >
-                      .{sym.parent_name}
-                    </span>
-                  )}
-                </td>
-                <td className="px-4 py-2.5">
-                  <SignalChips sym={sym} />
-                </td>
-                <td className="px-4 py-2.5 hidden sm:table-cell">
-                  <Badge variant={sym.kind === "class" ? "accent" : "default"}>{sym.kind}</Badge>
-                </td>
-                <td className="px-4 py-2.5 font-mono text-xs text-[var(--color-text-tertiary)] min-w-[200px] max-w-[420px] hidden sm:table-cell">
-                  <FilePath path={sym.file_path} line={sym.start_line} fold className="flex" />
-                </td>
-                <td className="px-4 py-2.5 text-xs text-[var(--color-text-secondary)] tabular-nums hidden md:table-cell text-right">
-                  <span
-                    className={cn(
-                      sym.complexity_estimate > 15
-                        ? "text-[var(--color-error)]"
-                        : sym.complexity_estimate > 8
-                          ? "text-[var(--color-warning)]"
-                          : "",
-                    )}
-                  >
-                    {sym.complexity_estimate}
-                  </span>
-                </td>
+                <th scope="col" className={cn(HEAD_CELL, "hidden text-right sm:table-cell")}>
+                  Importance
+                </th>
                 {prefix && (
-                  <td className="px-2 py-2.5" onClick={(e) => e.stopPropagation()}>
-                    <RowActions
-                      actions={[
-                        {
-                          icon: GitBranch,
-                          label: "Graph",
-                          href: `${prefix}/architecture?view=files&node=${encodeURIComponent(sym.file_path)}`,
-                        },
-                        {
-                          icon: BookOpen,
-                          label: "Docs",
-                          // `?file=` was read by nothing, so this opened the
-                          // repo overview. `?page=` is the docs reader's
-                          // parameter and takes a wiki page id; a file with no
-                          // page gets told so by name.
-                          href: docsPagePath(prefix, filePageId(sym.file_path)),
-                        },
-                      ]}
-                    />
-                  </td>
+                  <th scope="col" className="hidden w-32 md:table-cell">
+                    <span className="sr-only">Links</span>
+                  </th>
                 )}
               </tr>
+            }
+            renderRow={(sym, index, measureRef) => (
+              <SymbolRow
+                sym={sym}
+                index={index}
+                measureRef={measureRef}
+                prefix={prefix}
+                onSelect={onSelect}
+              />
             )}
           />
           <ResultsFooter
@@ -407,6 +330,7 @@ export function SymbolTable({
             loading={isValidating}
             onLoadMore={onLoadMore}
             noun="symbols"
+            className="px-0"
           />
         </div>
       )}

@@ -352,9 +352,6 @@ class Import:
     # Python: in a ``try`` body with an ``except ImportError`` handler; runs at
     # load, but the module already survives it failing.
     guarded: bool = False
-    # Python: ``import b`` / ``import a.b`` (not ``from``) whose bound name no
-    # module-level code mentions, so it cannot fail at import inside a cycle.
-    module_form: bool = False
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
@@ -383,13 +380,16 @@ class Import:
 
 @dataclass(slots=True)
 class GlobImport(Import):
-    """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
+    """An import by pattern: a Vite ``import.meta.glob`` call, or a template path.
 
     ``module_path`` is the first pattern; ``glob_patterns`` holds all of them in
-    order, ``!`` negations included.
+    order, ``!`` negations included. ``computed`` marks a template path
+    (``import(`./langs/${code}.ts`)``, one ``*`` per hole): it says which files
+    may load, not that each one does.
     """
 
     glob_patterns: tuple[str, ...] = ()
+    computed: bool = False
 
 
 @dataclass(slots=True)
@@ -403,9 +403,6 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
-    # that resolves it is still no bare ``m()``.
-    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -469,17 +466,14 @@ class CallSite:
     spawned: bool = False
     # COBOL ``CALL`` / ``LINK`` / ``XCTL``: names a PROGRAM-ID, never a paragraph.
     program_call: bool = False
-    # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
-    # ``"null"``), a class literal (``"Class"``), a String concatenation or a
-    # lambda (``"->0:value"``), else None; None overall when no argument is one.
+    # Apex, C++: each argument's type where it is a literal (``"String"``), else
+    # None; None overall when no argument is one.
     # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
-    # Java: each argument that is a bare name (``start``), else None; None overall
+    # Apex, C++: each argument that is a bare name (``start``), else None; None overall
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
-    # Swift: the argument labels written in parentheses, then those of the trailing closures.
-    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
@@ -488,8 +482,7 @@ class CallSite:
     def on_unnamed_object(self) -> bool:
         """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds a Java one, and only the object's type a
-        C# one. A call with a receiver never is one.
+        Only the object's type binds one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
@@ -758,6 +751,11 @@ FILE_DEPENDENCY_EDGE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# File -> file edges an import loop can run through: the ones the source writes
+# out. A framework that wires two files together and a file loaded while running
+# are left out, since neither file names the other.
+CYCLE_EDGE_TYPES: frozenset[str] = frozenset({"imports", "type_use", "reads"})
+
 # Symbol → symbol references. "Something reaches this symbol", so containment
 # is excluded: a class containing a method is not the method being used.
 SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
@@ -883,6 +881,7 @@ class TypeReference:
         "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
         "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
+    qualifier: str | None = None  # Rust: the path before the name ("crate::a")
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both

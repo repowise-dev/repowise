@@ -2740,3 +2740,104 @@ def test_a_symbol_in_a_file_the_query_names_is_matched_by_suffix():
     assert _in_named_file("source/common/router/router.cc", ["router/router.cc"])
     assert not _in_named_file("source/common/router/router.h", ["router/router.cc"])
     assert not _in_named_file("src/myrouter.cc", ["router.cc"])
+
+
+class TestPlainWordFallback:
+    """One word that names no symbol is answered from concept search, and says so."""
+
+    @staticmethod
+    def _pages(monkeypatch):
+        import repowise.server.mcp_server as mcp_mod
+
+        async def fake_search(q, limit=10):
+            return [_mk_result("file_page:src/db/models.py", "DB", "file_page", "", 0.9)]
+
+        monkeypatch.setattr(mcp_mod._vector_store, "search", fake_search)
+
+    @pytest.mark.asyncio
+    async def test_a_word_no_symbol_has_returns_pages_and_says_so(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication")
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]
+        assert res["mode"] == "concept"
+        assert res["exact_match"] is False
+        assert "No indexed symbol is named 'replication'" in res["note"]
+        assert "concept search" in res["note"]
+        assert "grep_hint" not in res
+        assert res["fallback"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_mode_falls_back_as_auto_does(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication", mode="autoo")
+        assert res["results"] == (await search_codebase("replication"))["results"] != []
+        assert res["ignored_arguments"][0]["values"] == ["autoo"]
+
+    @pytest.mark.asyncio
+    async def test_a_symbol_outside_the_scope_is_named_beside_the_pages(
+        self, setup_mcp, monkeypatch
+    ):
+        from repowise.server.mcp_server import search_codebase
+
+        await _seed_symbol("Replication")
+        self._pages(monkeypatch)
+        res = await search_codebase("Replication", scope="src/db")
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]
+        assert "'Replication' is an indexed symbol, but not under src/db" in res["note"]
+        assert "pages from a concept search" in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_a_filter_is_named_beside_the_missing_symbol(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication", kind="implementation")
+        assert res["results"]
+        assert "No indexed symbol with kind=implementation is named" in res["note"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["getUserByIdx", "foo_bar", "HttpClient", "Cache.evict", "_routing"])
+    async def test_a_name_that_can_only_be_code_stays_not_found(self, setup_mcp, monkeypatch, name):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase(name)
+        assert res["results"] == []
+        assert res["exact_match"] is False
+        assert f"No indexed symbol is named '{name}'" in res["note"]
+        assert "fuzzy neighbours" not in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_asking_for_symbols_gets_no_pages(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        for res in (
+            await search_codebase("replication", mode="symbol"),
+            await search_codebase("replication", symbol_kind="class"),
+        ):
+            assert res["results"] == []
+            assert "fuzzy neighbours" not in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_a_word_with_symbol_hits_keeps_them_alone(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("service")
+        assert res["mode"] == "symbol"
+        assert {r["type"] for r in res["results"]} == {"symbol"}
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_search_falls_back_too(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        _federate_one_repo(monkeypatch)
+        res = await search_codebase("replication", repo="all")
+        assert res["mode"] == "concept"
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]

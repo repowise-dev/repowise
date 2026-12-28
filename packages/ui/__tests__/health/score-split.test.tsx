@@ -84,7 +84,7 @@ describe("HealthFileDrawer score split", () => {
     expect(screen.queryByRole("group", { name: "What the score lost" })).not.toBeInTheDocument();
   });
 
-  it("shows a part that lost nothing as a zero loss", () => {
+  it("shows a part that lost nothing as 0", () => {
     render(
       <HealthFileDrawer
         open
@@ -94,7 +94,7 @@ describe("HealthFileDrawer score split", () => {
       />,
     );
     const split = screen.getByRole("group", { name: "What the score lost" });
-    expect(split).toHaveTextContent("Change history−0.00");
+    expect(split).toHaveTextContent("Change history0");
   });
 
   it("stays quiet about history when it is long enough", () => {
@@ -139,7 +139,7 @@ describe("FilePageHeader score split", () => {
 });
 
 describe("ScoreSplit values", () => {
-  it("prints a part that cost nothing as a loss of zero, not a bare 0.00", () => {
+  it("prints a part that cost nothing as 0, with no minus", () => {
     render(
       <ScoreSplit
         categories={[category("structural_complexity", 0.42), category("test_coverage", 0)]}
@@ -149,6 +149,6 @@ describe("ScoreSplit values", () => {
     const values = Array.from(split.querySelectorAll("dl > div")).map(
       (row) => row.querySelector("dd")?.textContent,
     );
-    expect(values).toEqual(["−0.42", "−0.00", "−0.00"]);
+    expect(values).toEqual(["−0.42", "0", "0"]);
   });
 });

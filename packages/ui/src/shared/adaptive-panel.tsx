@@ -4,9 +4,10 @@ import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn";
+import { SHEET_BACKDROP, SIDE_SHEET_GROUND, SIDE_SHEET_WIDTH } from "../ui/sheet";
 
 /**
- * AdaptivePanel — one overlay surface for entity context everywhere.
+ * AdaptivePanel: the one shell for a detail that opens from the right.
  *
  * Desktop (md+): right-side slide-in panel.
  * Mobile: bottom sheet with a drag handle; swipe down past the threshold to
@@ -27,7 +28,7 @@ export interface AdaptivePanelProps {
   /** Small uppercase label rendered above the title (e.g. entity kind). */
   eyebrow?: React.ReactNode | undefined;
   children: React.ReactNode;
-  /** Desktop width classes. Default: `md:max-w-[520px]`. */
+  /** Desktop width classes. Leave it out: every detail sheet has the same width. */
   widthClassName?: string | undefined;
   /** Mobile sheet max height. Default: `max-h-[85dvh]`. */
   sheetHeightClassName?: string | undefined;
@@ -39,6 +40,10 @@ export interface AdaptivePanelProps {
   modal?: boolean | undefined;
   /** Radix's outside-interaction hook; `preventDefault()` keeps a non-modal panel open. */
   onInteractOutside?: ((event: Event) => void) | undefined;
+  /** Accessible name of the close button. */
+  closeLabel?: string | undefined;
+  /** Radix's hook for where focus goes on close; the trigger by default. */
+  onCloseAutoFocus?: ((event: Event) => void) | undefined;
   className?: string | undefined;
 }
 
@@ -51,11 +56,13 @@ export function AdaptivePanel({
   titleClassName,
   eyebrow,
   children,
-  widthClassName = "md:max-w-[520px]",
+  widthClassName = SIDE_SHEET_WIDTH,
   sheetHeightClassName = "max-h-[85dvh]",
   hideHeader,
   modal = true,
   onInteractOutside,
+  closeLabel = "Close panel",
+  onCloseAutoFocus,
   className,
 }: AdaptivePanelProps) {
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -85,11 +92,11 @@ export function AdaptivePanel({
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange} modal={modal}>
       <DialogPrimitive.Portal>
         {modal ? (
-          <DialogPrimitive.Overlay className="fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+          <DialogPrimitive.Overlay className={SHEET_BACKDROP} />
         ) : (
           open && (
             <div
-              className="fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-[1px] md:hidden"
+              className={cn(SHEET_BACKDROP, "md:hidden")}
               onClick={() => onOpenChange(false)}
               aria-hidden
             />
@@ -99,17 +106,10 @@ export function AdaptivePanel({
           ref={contentRef}
           aria-describedby={undefined}
           {...(onInteractOutside ? { onInteractOutside } : {})}
+          {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
           className={cn(
-            // The page's own plane, so a drawer reads as part of the page it
-            // opens over; the hairline edge and shadow separate it.
-            // The page's plane, so the drawer reads as more of the page. Two
-            // planes are then too close to root to show inside it: dark inset
-            // wells (about 1.03:1 on root) and light elevated hovers (about
-            // 1.02:1). Inside the panel, wells take the overlay ground in dark
-            // and hovers take the translucent selection wash, which shows on
-            // root in both themes.
-            "dark:[--color-bg-inset:var(--color-bg-overlay)] [--color-bg-elevated:var(--color-bg-selected)]",
-            "fixed z-[var(--z-modal)] flex flex-col bg-[var(--color-bg-root)] shadow-2xl",
+            SIDE_SHEET_GROUND,
+            "fixed z-[var(--z-modal)] flex flex-col shadow-2xl",
             "data-[state=open]:animate-in data-[state=closed]:animate-out",
             // Mobile: bottom sheet.
             "inset-x-0 bottom-0 rounded-t-2xl border-t border-[var(--color-border-default)]",
@@ -151,7 +151,7 @@ export function AdaptivePanel({
                 </DialogPrimitive.Title>
               </div>
               <DialogPrimitive.Close
-                aria-label="Close panel"
+                aria-label={closeLabel}
                 className="shrink-0 rounded-md p-1.5 text-[var(--color-text-tertiary)] transition hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
               >
                 <X className="h-4 w-4" />

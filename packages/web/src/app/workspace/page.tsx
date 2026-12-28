@@ -1,14 +1,14 @@
 import { Suspense, type ReactNode } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Layers, ListChecks } from "lucide-react";
+import { Layers } from "lucide-react";
 import type { WorkspaceRepoEntry } from "@repowise-dev/api-client/types";
 import type { JobResponse } from "@/lib/api/types";
 import { PageFrame, PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import type { RepoRow } from "@repowise-dev/ui/overview";
+import { hasActNow, OverviewSection, type RepoRow } from "@repowise-dev/ui/overview";
 import { healthMark } from "@repowise-dev/ui/health/tokens";
-import { INK_LINK, PageSection } from "@repowise-dev/ui/workspace/page-section";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { techName } from "@repowise-dev/ui/zoom/tech-names";
 import { orderRepositories } from "@/lib/repo-order";
 import { getRepoOrder } from "@/lib/repo-order.server";
@@ -21,9 +21,11 @@ import { WorkspaceWelcomeMoment, type WorkspaceWelcomeFacts } from "@/components
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
 import { byAttention, latestJobByRepo, rowAction, statusOf, toRow } from "./repo-state";
 import { IndexingProgress } from "./indexing-progress";
+import { OverviewBar } from "./overview-bar";
 import { getLocale, getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { WorkspaceOverviewView } from "./overview-view";
+import { OVERVIEW_ROWS } from "./work-items";
 
 const WORKSPACE_DOCS_HREF =
   "https://github.com/repowise-dev/repowise/blob/main/docs/start/QUICKSTART.md";
@@ -34,6 +36,9 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export const revalidate = 30;
+
+const FOCUS =
+  "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /** The minimal translator shape the sentence helpers below need; next-intl's `t` fits. */
 type Translator = (key: string, values?: Record<string, string | number>) => string;
@@ -53,7 +58,7 @@ const notServed = (r: PromiseSettledResult<unknown>) =>
 
 /**
  * The workspace overview, for someone coming back to it: what the
- * repositories are together, what changed, what to do next, then each one.
+ * repositories are together, each one, what changed, then what to do next.
  * This reads the workspace and words its state; `WorkspaceOverviewView` reads
  * the briefing in the browser, where the last visit is kept.
  */
@@ -151,83 +156,86 @@ export default async function WorkspaceDashboardPage() {
   const primary = repos.find((r) => r.is_primary)?.repo_id ?? repos[0]!.repo_id;
 
   return (
-    <PageFrame>
-      {/* Reads the URL (`?tour=1`), so it sits behind its own boundary. */}
-      <Suspense fallback={null}>
-        <WorkspaceWelcomeMoment facts={welcome} />
-      </Suspense>
-      <WorkspaceOverviewView
-        name={workspace.workspace_name ?? t("title")}
-        seenId={`workspace:${primary ?? workspace.workspace_name ?? ""}`}
-        status={statusLine(t, repos.length, files, byNeed)}
-        notice={
-          (attention || unregistered) && (
-            <div className="mt-3 flex max-w-[72ch] flex-col gap-1 text-[13px] leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
-              {attention && (
-                <p className="flex items-baseline gap-2">
-                  <span
-                    aria-hidden
-                    className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--color-warning)]"
-                  />
-                  <span>{attention}</span>
-                </p>
-              )}
-              {unregistered}
-            </div>
-          )
-        }
-        rows={rows.map((repo) => ({
-          repo,
-          repoId: repo.href ? (repoIds.get(repo.id) ?? null) : null,
-          size: sizes.get(repo.id),
-        }))}
-        // A repository with nothing to do is synced with the rest, from the heading.
-        actions={Object.fromEntries(
-          rows
-            .filter((row) => rowAction(row) !== "sync")
-            .map((row) => [row.id, rowActions(t, row, jobs, repos)]),
-        )}
-        next={
-          actions ? (
-            <WorkspaceNextActionsPanel data={actions} />
-          ) : (
-            actionsFailed && (
-              <PageSection icon={ListChecks} title={t("next.title")}>
-                <div className="mt-3">
+    <>
+      <OverviewBar />
+      <PageFrame>
+        {/* Reads the URL (`?tour=1`), so it sits behind its own boundary. */}
+        <Suspense fallback={null}>
+          <WorkspaceWelcomeMoment facts={welcome} />
+        </Suspense>
+        <WorkspaceOverviewView
+          name={workspace.workspace_name ?? t("title")}
+          seenId={`workspace:${primary ?? workspace.workspace_name ?? ""}`}
+          status={statusLine(t, repos.length, files, byNeed)}
+          notice={
+            (attention || unregistered) && (
+              <div className="flex max-w-[72ch] flex-col gap-1 text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+                {attention && (
+                  <p className="flex items-baseline gap-2">
+                    <span
+                      aria-hidden
+                      className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--color-warning)]"
+                    />
+                    <span>{attention}</span>
+                  </p>
+                )}
+                {unregistered}
+              </div>
+            )
+          }
+          rows={rows.map((repo) => ({
+            repo,
+            repoId: repo.href ? (repoIds.get(repo.id) ?? null) : null,
+            size: sizes.get(repo.id),
+          }))}
+          first={byNeed.slice(0, OVERVIEW_ROWS).map((r) => r.id)}
+          // A repository with nothing to do is synced with the rest, from the heading.
+          actions={Object.fromEntries(
+            rows
+              .filter((row) => rowAction(row) !== "sync")
+              .map((row) => [row.id, rowActions(t, row, jobs, repos)]),
+          )}
+          actNow={actions?.repos.some(hasActNow) ?? false}
+          next={
+            actions ? (
+              <WorkspaceNextActionsPanel data={actions} />
+            ) : (
+              actionsFailed && (
+                <OverviewSection title={t("next.title")}>
                   <SectionLoadError
                     title={t("next.loadFailedTitle")}
                     message={t("next.loadFailed")}
                     retryLabel={t("retry")}
                   />
-                </div>
-              </PageSection>
+                </OverviewSection>
+              )
             )
-          )
-        }
-        sync={<SyncButton label={t("syncWorkspace")} />}
-        footer={
-          <div className="mt-3 flex flex-wrap items-baseline gap-x-5 gap-y-2 text-xs text-[var(--color-text-secondary)]">
-            <Link href="/workspace/setup" className={INK_LINK}>
-              {t("detailsSetupLink")}
-            </Link>
-            <span>
-              {[
-                t("status.symbols", { symbols: sum((r) => r.symbol_count) }),
-                t("status.pages", { pages: sum((r) => r.page_count) }),
-              ].join(" · ")}
-            </span>
-            {workspace.workspace_root && (
-              // Behind a deliberate click: the absolute path carries the
-              // local account name, which a screenshot should not.
-              <details>
-                <summary className={`${INK_LINK} w-fit cursor-pointer`}>{t("detailsShowRoot")}</summary>
-                <p className="mt-1 font-mono [overflow-wrap:anywhere]">{workspace.workspace_root}</p>
-              </details>
-            )}
-          </div>
-        }
-      />
-    </PageFrame>
+          }
+          sync={<SyncButton variant="primary" label={t("syncWorkspace")} />}
+          footer={
+            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2 border-t border-[var(--color-border-default)] pt-4 text-xs text-[var(--color-text-tertiary)]">
+              <Link href="/workspace/setup" className={`${FOCUS} ${ACTION_LINK}`}>
+                {t("detailsSetupLink")}
+              </Link>
+              <span>
+                {[
+                  t("status.symbols", { symbols: sum((r) => r.symbol_count) }),
+                  t("status.pages", { pages: sum((r) => r.page_count) }),
+                ].join(" · ")}
+              </span>
+              {workspace.workspace_root && (
+                // Behind a deliberate click: the absolute path carries the
+                // local account name, which a screenshot should not.
+                <details>
+                  <summary className={`${FOCUS} ${ACTION_LINK} w-fit cursor-pointer`}>{t("detailsShowRoot")}</summary>
+                  <p className="mt-1 font-mono [overflow-wrap:anywhere]">{workspace.workspace_root}</p>
+                </details>
+              )}
+            </div>
+          }
+        />
+      </PageFrame>
+    </>
   );
 }
 
@@ -280,7 +288,8 @@ function rowActions(
     syncNow: t("syncNow"),
     sync: t("sync"),
   }[verb];
-  return <SyncButton alias={row.id} label={label} />;
+  const routine = verb === "syncNow" || verb === "sync";
+  return <SyncButton alias={row.id} label={label} variant={routine ? "text" : "ghost"} />;
 }
 
 /**

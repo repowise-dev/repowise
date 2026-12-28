@@ -107,13 +107,9 @@ def resolve_indexed_target(
     from repowise.cli.helpers import REPOWISE_DIR
 
     if not (repo_path / REPOWISE_DIR).is_dir():
-        from repowise.cli.errors import reasoned_error
+        from repowise.cli.errors import no_index_error
 
-        raise reasoned_error(
-            f"{repo_path} has no repowise index, here or in a folder above it. Run "
-            "`repowise init` at the repository root, or pass --path <indexed repo>.",
-            reason="no_index",
-        )
+        raise no_index_error(repo_path, otherwise="pass --path <indexed repo>")
     return repo_path, target.ws_root
 
 
@@ -192,6 +188,17 @@ _TOOL_TO_COMMAND = {
     "get_symbol": "repowise symbol",
     "get_why": "repowise why",
     "search_codebase": "repowise search",
+}
+
+#: The same for a tool name typed as a command (``_usage_hints``). The added names
+#: are common in user code, so prose is not searched for them.
+TOOL_TO_COMMAND = {
+    **_TOOL_TO_COMMAND,
+    "get_risk": "repowise risk --target <file>",
+    "get_change_risk": "repowise risk",
+    "get_health": "repowise health",
+    "get_dead_code": "repowise dead-code",
+    "list_repos": "repowise workspace list",
 }
 
 

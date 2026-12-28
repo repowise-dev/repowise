@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from .credentials import _string_end
+from .credentials import _assignment_name, _is_secret_value, _string_end, _value_span
 
 # ``fstring_sql`` asks for a query (``SELECT`` with its ``FROM``) that
 # interpolates a value where a bound parameter belongs: after a comparison or
@@ -216,11 +216,29 @@ def _is_html_type_annotation(line: str, match: re.Match) -> bool:
     return False
 
 
-def _match_starting_in(pattern: re.Pattern, line: str, kept: str) -> re.Match | None:
-    """First match of *pattern* on *line* whose first character survived masking in *kept*."""
+def _matches_starting_in(pattern: re.Pattern, line: str, kept: str) -> Iterator[re.Match]:
+    """The matches of *pattern* on *line* whose first character survived masking in *kept*."""
     for match in pattern.finditer(line):
         start = match.start()
         if start < len(kept) and not kept[start].isspace():
+            yield match
+
+
+def _match_starting_in(pattern: re.Pattern, line: str, kept: str) -> re.Match | None:
+    """The first of :func:`_matches_starting_in`."""
+    return next(_matches_starting_in(pattern, line, kept), None)
+
+
+def _match_keyword_secret(
+    pattern: re.Pattern, kind: str, line: str, kept: str
+) -> re.Match | None:
+    """The first match of a keyword *kind* that starts in code and holds a credential.
+
+    An empty default or a placeholder earlier on the line hides nothing after it.
+    """
+    for match in _matches_starting_in(pattern, line, kept):
+        start, end = _value_span(kind, match, line)
+        if _is_secret_value(kind, line[start:end], _assignment_name(line[:start])):
             return match
     return None
 

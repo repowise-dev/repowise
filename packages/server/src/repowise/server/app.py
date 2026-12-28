@@ -19,6 +19,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -119,7 +120,11 @@ def _build_embedder():
     name, _source = resolve_embedder_name(detect=False)
     if name in list_embedders() and name != DEFAULT_EMBEDDER:
         try:
-            return get_embedder(name, **embedder_kwargs(name))
+            # ``repowise serve`` runs from the repo it serves, whose settings
+            # name the endpoint the index was written through.
+            cwd = Path.cwd()
+            repo_path = cwd if (cwd / ".repowise").is_dir() else None
+            return get_embedder(name, **embedder_kwargs(name, repo_path))
         except Exception as exc:
             logger.warning(
                 "embedder.fallback_keyless: %s could not be built (%s: %s); serving without semantic search",
@@ -364,8 +369,9 @@ class _KeylessBrowserGuard:
                     status_code=403,
                     content={
                         "detail": "This server has no API key, so it answers only its own "
-                        "web UI and local tools. Set REPOWISE_API_KEY to call it from "
-                        "another page."
+                        "web UI and local tools. If this is the web UI, opened at localhost "
+                        "on another port, start the API with REPOWISE_UI_PORT set to that "
+                        "port. To call it from anywhere else, set REPOWISE_API_KEY."
                     },
                 )
                 await response(scope, receive, send)

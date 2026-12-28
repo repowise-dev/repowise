@@ -32,7 +32,8 @@ _IMPORT = '"github.com/gorilla/mux'
 # re-read as a chain of its own; an assignment before it binds a subrouter.
 _CHAIN_HEAD_RE = re.compile(
     r"(?:(?P<var>\w+)\s*:?=\s*)?(?<!\w)(?P<receiver>\w+)\s*\.\s*"
-    r"(?P<link>Methods|Path|PathPrefix|Name|Schemes|Headers|Queries)\s*\("
+    r"(?P<link>Methods|Path|PathPrefix|Host|Name|Schemes|Headers|HeadersRegexp|Queries"
+    r"|MatcherFunc)\s*\("
 )
 _LINK_RE = re.compile(r"\s*\.\s*(?P<link>\w+)\s*\(")
 _LITERAL_RE = re.compile(r"""\s*(?P<q>["`])(?P<body>[^"`]*)(?P=q)\s*""")
