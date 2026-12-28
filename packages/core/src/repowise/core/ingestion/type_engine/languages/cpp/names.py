@@ -36,6 +36,8 @@ _WIDTHS = {
 #: What the compiler supplies under a name of the C library.
 _PLAIN = frozenset({"bool", "char", "double", "float", "int", "long", "short", "void"})
 _PLAIN |= {"wchar_t", "char8_t", "char16_t", "char32_t"}
+#: Names without a ``_`` ahead that compilers and build tools define unasked.
+_COMPILERS = frozenset({"WIN32", "WIN64", "NDEBUG", "DEBUG", "linux", "unix"})
 _BUILT_IN = frozenset({"va_list", "FILE"})
 #: What says how the object of a method has to be.
 ON_OBJECT = frozenset({"const", "&", "&&"})
@@ -694,18 +696,21 @@ class Names:
             hits = tuple(own) or hits
         # Each ``#if`` arm may name another one: only a build tells which.
         found = {self.typed(hit, args, at) for hit in hits}
-        if len(found) > 1 and (read := tuple(filter(self._is_read, hits))):
+        if len(found) > 1 and (read := tuple(h for h in hits if self._is_read(h.member))):
             hits, found = read, {self.typed(hit, args, at) for hit in read}
         if len(found) == 1:
             return found.pop()
         return _of_arms(hits, found) if len({h.member.place.path for h in hits}) == 1 else None
 
-    def _is_read(self, hit: Hit) -> bool:
-        """Whether a build can read the ``#if`` arm that *hit* is in."""
-        for mod in hit.member.decl.mods:
+    def _is_read(self, member: MemberInfo, usual: bool = False) -> bool:
+        """Whether a build can read the ``#if`` arm that *member* is in. *usual*: a build
+        that defines no name but those the repo does."""
+        for mod in member.decl.mods:
             if mod.startswith("if "):
                 name = mod[3:].lstrip("!")
                 given = self._flag(name)
+                if given is None and usual and not name.startswith("_") and name not in _COMPILERS:
+                    given = False
                 if given is False and any(
                     m.decl.kind == "macro" for i in self.index.declaring(name) for m in self.index.own(i, name)
                 ):
@@ -1111,6 +1116,14 @@ class Names:
     def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
         owner = member.owner
         assert owner is not None
+        found = self._same_parameters(owner, member)
+        if len(found) > 1 and len({m.place.path for m in found}) == 1:
+            # One for each ``#if`` arm, as a stub for a build without the feature.
+            found = tuple(m for m in found if self._is_read(m, usual=True)) or found
+        return self._linked(found, member.place.path) if owner.kind == "namespace" else found
+
+    def _same_parameters(self, owner: TypeInfo, member: MemberInfo) -> tuple[MemberInfo, ...]:
+        """The bodies whose parameters are those of *member*, the general one of a template."""
         same = self._alike(owner, member)
         # One of two that are declared may have no body, as a pure virtual one.
         if len(same) > 1 or (same and (owner.kind == "namespace" or self._has_twin(owner, member))):
@@ -1120,8 +1133,7 @@ class Names:
             same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
             # ``template <> void A<int>::f()`` stands in for the body for one argument only.
             same = [(m, f) for m, f in same if all(t and t[0] == "v" for t in f.values())] or same
-        found = tuple(m for m, _ in same)
-        return self._linked(found, member.place.path) if owner.kind == "namespace" else found
+        return tuple(m for m, _ in same)
 
     def _alike(self, owner: TypeInfo, member: MemberInfo) -> list[tuple[MemberInfo, dict[Any, Type]]]:
         """The functions with a body, written outside *owner*, that may be its *member*."""

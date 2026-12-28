@@ -232,3 +232,25 @@ def test_a_body_takes_what_its_declaration_says(
         })
     }  # fmt: skip
     assert found == {"main.cpp::main -> " + ("other.cpp::put" if linked else "api.h::put")}
+
+
+@pytest.mark.parametrize(
+    ("test", "defines", "body"),
+    [
+        ("ifdef NO_DISK", "", "a::probe"),
+        ("ifndef NO_DISK", "", "probe"),
+        ("ifdef NO_DISK", "#define NO_DISK\n", None),
+        ("ifdef __arm__", "", None),
+        ("ifdef WIN32", "", None),
+    ],
+)
+def test_the_arm_that_is_read_without_a_flag_has_the_body(
+    tmp_path: Path, test: str, defines: str, body: str | None
+) -> None:
+    links = _links(tmp_path, {
+        "disk.h": f"{defines}namespace a {{ int probe(int at); }}\n",
+        "main.cpp": '#include "disk.h"\nint main() { return a::probe(1); }\n',
+        "disk.cpp": f'#include "disk.h"\n#{test}\nnamespace a {{ int probe(int at) {{ return 0; }} }}\n'
+        "#else\nint a::probe(int at) { return 1; }\n#endif\n",
+    })  # fmt: skip
+    assert links == ({f"main.cpp::main -> disk.cpp::{body}"} if body else set())

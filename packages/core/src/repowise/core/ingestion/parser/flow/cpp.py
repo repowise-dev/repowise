@@ -738,6 +738,7 @@ class _File(BodyReader):
             plain = qualified and around == _NO_TEMPLATES
             of = self._qualifier(named) if plain else self._class_ref(at.number)
             body = self._body(node, written, of, symbol)
+            mods = (*mods, *self._arms)
         else:
             mods = (*mods, "declared")
         member = Member(
