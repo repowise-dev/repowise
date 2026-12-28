@@ -94,6 +94,34 @@ async def test_deleted_file_is_pruned_from_every_table(async_session, repo_with_
         assert await _paths(async_session, model, column, repo.id) == {KEPT}, model.__name__
 
 
+@pytest.mark.parametrize(
+    ("left", "git_row_stays"),
+    [({"left_index": {"web/own.py"}}, False), ({"outside_links": {"web/own.py"}}, True)],
+)
+async def test_a_path_that_left_the_index_is_matched_in_each_tables_own_spelling(
+    async_session, tmp_path: Path, left: dict, git_row_stays: bool
+):
+    """Git rows start at the git root, the other tables at the indexed folder."""
+    root = tmp_path / "web"
+    for path in (root / "own.py", root / "web" / "own.py"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    repo = await insert_repo(async_session)
+    for path in ("web/own.py", "web/web/own.py"):
+        async_session.add(GitMetadata(repository_id=repo.id, file_path=path))
+    for path in ("own.py", "web/own.py"):
+        async_session.add(GraphMetric(repository_id=repo.id, node_id=path))
+    await async_session.flush()
+
+    await prune_deleted_file_rows(async_session, repo.id, root, **left)
+
+    assert await _paths(async_session, GraphMetric, GraphMetric.node_id, repo.id) == {"own.py"}
+    kept = {"web/own.py", "web/web/own.py"} if git_row_stays else {"web/own.py"}
+    assert await _paths(async_session, GitMetadata, GitMetadata.file_path, repo.id) == kept
+
+
 async def test_transient_parse_failure_prunes_nothing(async_session, repo_with_kept_file):
     """A run where nothing parsed must not read as a run where everything was deleted.
 

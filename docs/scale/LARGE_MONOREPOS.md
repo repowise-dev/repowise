@@ -166,7 +166,8 @@ repowise update --index-only --defer-docs --refresh-git
 ### Files left out
 
 Parsed source files over 8 MB, minified bundles, files with no parser over
-500 KB, and files with a generator banner or suffix are left out of the index.
+500 KB, files with a generator banner or suffix, and links to files outside the
+repository are left out of the index.
 The console names the first few source files. Every one, with its size and reason, is in
 `.repowise/skipped_files.txt`, rewritten on each `init` and `update`:
 

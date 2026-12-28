@@ -428,7 +428,7 @@ async def _reads_workspace(principal: Principal) -> bool:
     # Here, not at the top: it loads the MCP SDK, which the web app starts without.
     from repowise.server.mcp_server._http_auth import may_read_workspace
 
-    return principal.repo_scope is None or await may_read_workspace(principal)
+    return not checks_repo_access(principal) or await may_read_workspace(principal)
 
 
 async def _session_scope(

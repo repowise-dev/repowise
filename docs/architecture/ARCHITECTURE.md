@@ -346,7 +346,7 @@ expensive, one-time operation that builds the full wiki from scratch.
 ### 5.1 File Traversal
 
 `FileTraverser` walks the repository tree and produces a `FileInfo` for every
-file that should be documented. It respects six layers of exclusion, applied in
+file that should be documented. It respects these layers of exclusion, applied in
 priority order:
 
 1. `.gitignore` (parsed with `pathspec`, not simple glob matching)
@@ -374,6 +374,7 @@ priority order:
 6. Auto-detection of generated files (files with `// Code generated` headers)
 7. Binary files (detected by null bytes in first 8KB)
 8. Files over `max_file_size_kb` (default: 500KB)
+9. Links to a file outside the repository (a link to a file inside it is read)
 
 **Constructor signature:**
 ```python

@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from repowise.core.source_checkout import checkout_root
 from repowise.core.upgrade.changelog import (
     UNRELEASED,
     ChangelogEntry,
@@ -51,9 +52,9 @@ _LAST_SEEN_FILENAME = "last-seen-version"
 def find_changelog_path() -> Path | None:
     """Locate *repowise's* changelog.
 
-    Order: ``REPOWISE_CHANGELOG`` override, then the source ``docs/CHANGELOG.md``
-    reachable from this package (a dev/editable checkout, freshest), then the
-    copy bundled into the installed wheel.
+    Order: ``REPOWISE_CHANGELOG`` override, then ``docs/CHANGELOG.md`` of the
+    checkout repowise runs from (freshest), then the copy bundled into the
+    installed wheel.
 
     Deliberately does NOT search the current working directory: an installed
     user running ``repowise`` inside their own project must never have that
@@ -62,14 +63,9 @@ def find_changelog_path() -> Path | None:
     override = os.environ.get("REPOWISE_CHANGELOG")
     if override and Path(override).is_file():
         return Path(override)
-    # Walk up from this module; in a source/editable checkout a parent holds
-    # docs/CHANGELOG.md. In an installed wheel the package lives under
-    # site-packages with no such parent, so this finds nothing and we fall
-    # through to the bundled copy.
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / "docs" / "CHANGELOG.md"
-        if candidate.is_file():
-            return candidate
+    root = checkout_root()
+    if root and (source := root / "docs" / "CHANGELOG.md").is_file():
+        return source
     if _BUNDLED_CHANGELOG.is_file():
         return _BUNDLED_CHANGELOG
     return None

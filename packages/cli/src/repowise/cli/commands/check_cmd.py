@@ -217,7 +217,7 @@ def _run_gate(root: Path, rule: Any, revspec: str) -> Any:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "repowise.cli.main", *argv],
+            [sys.executable, "-P", "-m", "repowise.cli.main", *argv],
             cwd=root,
             env=env,
             capture_output=True,

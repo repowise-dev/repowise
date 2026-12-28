@@ -141,7 +141,6 @@ function buildComponents(
   LinkComponent: WikiLinkComponent,
   pathIndex: PathIndex,
   buildPathHref: ((pageId: string) => string) | undefined,
-  mermaidSecurity: "strict" | "loose" = "loose",
 ): Components {
   const Link = LinkComponent;
   return {
@@ -205,7 +204,7 @@ function buildComponents(
       const trimmed = code.replace(/\n$/, "");
 
       if (lang === "mermaid") {
-        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} flush />;
+        return <MermaidDiagram chart={trimmed} flush />;
       }
 
       return <ClientCodeBlock code={trimmed} language={lang} />;
@@ -394,9 +393,8 @@ function extractText(node: unknown): string {
 
 interface WikiMarkdownProps {
   /**
-   * The repository's own Markdown, not a generated page: diagrams render in
-   * Mermaid's strict mode, images show their alt text (`/file-content` serves
-   * text only).
+   * The repository's own Markdown, not a generated page: images show their
+   * alt text (`/file-content` serves text only).
    */
   repositoryFile?: boolean;
   content: string;
@@ -451,7 +449,6 @@ export function WikiMarkdown({
       LinkComponent,
       pathIndex,
       buildPathHref,
-      repositoryFile ? "strict" : "loose",
     );
     if (repositoryFile) {
       renderers.img = ({ alt }) => <>{alt}</>;

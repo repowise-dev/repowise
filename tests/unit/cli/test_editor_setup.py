@@ -1671,7 +1671,7 @@ def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) ->
     from repowise.cli.agent_targets.targets import claude_code, vscode
 
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
     monkeypatch.setattr(claude_code, "desktop_config_path", lambda: None)
     home = Path.home()
     (home / ".claude").mkdir()

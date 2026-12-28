@@ -23,6 +23,8 @@ import functools
 import hashlib
 import os
 import re
+import stat as stat_mode
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -55,7 +57,9 @@ from ..fs_walk import (
     UNITY_STATE_DIR_NAMES,
     UnlistableDirectoryError,
     is_unity_state_dir,
+    walk_repo,
 )
+from ..fsutils import link_leaves
 from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, js_test_config, js_test_roots
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
@@ -164,6 +168,7 @@ class TraversalStats:
     skipped_repowise_output: int = 0
     skipped_submodule: int = 0
     skipped_nested_repo: int = 0
+    skipped_outside_link: int = 0
     unlistable_dirs: list[str] = field(default_factory=list)
     """Repo-relative folders git tracks nothing in that could not be listed."""
     lang_counts: dict[str, int] = field(default_factory=dict)
@@ -218,6 +223,13 @@ class TraversalStats:
     workers would name a different subset on every run.
     """
 
+    outside_links: list[str] = field(default_factory=list)
+    """Paths behind ``skipped_outside_link``: links to something outside the root.
+
+    Uncapped, like ``generated_files``. An update reads it to drop the rows of a
+    file that is on disk and in git, yet no part of the repository.
+    """
+
     template_files: list[str] = field(default_factory=list)
     """Page and text templates no grammar reads (``_TEMPLATE_EXTENSIONS``).
 
@@ -267,6 +279,9 @@ REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
 
 #: The :meth:`TraversalStats.unindexed_source_files` reason of a template.
 TEMPLATE_REASON = "template"
+
+#: ``os.walk`` does not enter a symlinked folder, but it does enter a Windows junction.
+_WALK_ENTERS_JUNCTIONS = sys.platform == "win32"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
@@ -760,11 +775,13 @@ class FileTraverser:
         found = 0
         for abs_path in self._walk():
             try:
-                stat = abs_path.stat()
+                stat = self._stat_inside(abs_path)
             except FileNotFoundError:
                 continue
             except OSError:
                 return None
+            if stat is None:
+                continue
             rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
             if self._excluding_rule(abs_path, rel_str) is None:
                 found = _with_file(found, rel_str, stat)
@@ -884,6 +901,10 @@ class FileTraverser:
             for d in dirnames:
                 child = rel_dir / d
                 skipped = self._should_skip_dir(d, child, dir_ignore)
+                if _WALK_ENTERS_JUNCTIONS and not skipped:
+                    skipped = link_leaves(dirpath_obj / d, self.repo_root)
+                    if skipped and not (dirpath_obj / d).is_symlink():
+                        self._note_outside_folder(dirpath_obj / d)
                 self._dir_skipped[child.as_posix()] = skipped
                 if not skipped:
                     kept.append(d)
@@ -1281,9 +1302,29 @@ class FileTraverser:
                 with self._count_lock:
                     self.stats.listed = None
 
+    def _stat_inside(self, abs_path: Path) -> os.stat_result | None:
+        """The file's stat, or None for a link to a file outside the repository."""
+        stat = abs_path.lstat()
+        if not stat_mode.S_ISLNK(stat.st_mode):
+            return stat
+        target = abs_path.stat()
+        return None if link_leaves(abs_path, self.repo_root) else target
+
+    def _note_outside_link(self, rel_str: str) -> None:
+        with self._count_lock:
+            self.stats.skipped_outside_link += 1
+            self.stats.outside_links.append(rel_str)
+
+    def _note_outside_folder(self, folder: Path) -> None:
+        """Note each file under a linked folder: an earlier index holds them one by one."""
+        for dirpath, _dirs, filenames in walk_repo(folder):
+            here = dirpath.relative_to(self.repo_root)
+            for name in sorted(filenames):
+                self._note_outside_link((here / name).as_posix())
+
     def _judge(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
         try:
-            stat = abs_path.stat()
+            stat = self._stat_inside(abs_path)
         except FileNotFoundError:
             return None
         except OSError:
@@ -1293,6 +1334,12 @@ class FileTraverser:
         # the root off is ``relative_to`` without a Path per file.
         rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
 
+        if stat is None:
+            if (counter := self._excluding_rule(abs_path, rel_str)) is not None:
+                self._count(counter)
+            else:
+                self._note_outside_link(rel_str)
+            return None
         if self._skip_oversized(abs_path, rel_str, stat.st_size):
             if self._excluding_rule(abs_path, rel_str) is None:
                 self._note_listed(rel_str, stat)
@@ -2318,8 +2365,6 @@ def _package_files(
     is_pruned: Callable[[Path], bool],
 ) -> Iterator[Path]:
     """Every file under *directory* that the walk reaches; an OSError ends the listing."""
-    from repowise.core.fs_walk import walk_repo
-
     try:
         for dirpath, dirnames, filenames in walk_repo(directory, prune_nested_git=prune_nested_git):
             # Prune in place so the walk never descends, matching
