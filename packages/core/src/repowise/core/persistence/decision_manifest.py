@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from sqlalchemy import or_, select
+from sqlalchemy import not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.lifecycle import (
@@ -41,6 +41,7 @@ from .crud.authority import (
     record_acceptance,
     resolve_decision_id,
 )
+from .crud.decision_private import servable_rows
 from .crud.decisions import _rederive_headline, list_decision_evidence
 from .decision_graph import set_record_scope
 from .decision_id_migration import repair_superseded_aliases
@@ -128,7 +129,8 @@ async def export_manifest(
     Returns the number exported and whether the file's bytes changed. Dismissed
     decisions are exported too: a withdrawn constraint is part of the record a
     reviewer needs, and dropping it would make the file re-import as though the
-    withdrawal never happened.
+    withdrawal never happened. One mined from a private file is left out: the
+    file is committed.
     """
     # Read before writing: the version gate and the empty-overwrite guard both
     # live on what is already committed, and a blind write is how a rebuilt
@@ -148,6 +150,7 @@ async def export_manifest(
                 select(DecisionRecord).where(
                     DecisionRecord.repository_id == repository_id,
                     DecisionRecord.id.in_(accepted),
+                    await servable_rows(session),
                 )
             )
         )
@@ -670,6 +673,18 @@ async def _store_moved_past(session: AsyncSession, entry: ManifestDecision) -> b
     return False
 
 
+async def _not_exported(session: AsyncSession, repository_id: str) -> set[str]:
+    """The decisions :func:`export_manifest` leaves out as mined from a private file."""
+    return set(
+        await session.scalars(
+            select(DecisionRecord.id).where(
+                DecisionRecord.repository_id == repository_id,
+                not_(await servable_rows(session)),
+            )
+        )
+    )
+
+
 async def refresh_manifest(
     session: AsyncSession, repository_id: str, repo_path: Path | str
 ) -> tuple[str, int]:
@@ -709,8 +724,11 @@ async def refresh_manifest(
         if entry is None or not await _store_moved_past(session, entry):
             return "held", 0
     committed = _committed_ids(repo_path)
-    if committed and committed - {e.id for e in entries}:
-        return "held", 0
+    if committed:
+        dropped = committed - {e.id for e in entries}
+        # Export leaves these out itself, so nobody removed them.
+        if dropped - await _not_exported(session, repository_id):
+            return "held", 0
     try:
         count, changed = await export_manifest(
             session, repository_id, repo_path, expected_raw=raw

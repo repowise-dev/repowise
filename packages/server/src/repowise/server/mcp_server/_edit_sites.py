@@ -39,7 +39,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
-from repowise.core.private_paths import is_private_path
+from repowise.core.private_paths import NOT_SEARCHED, is_private_path
 from repowise.core.pyparse import parse_python
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.server._test_flags import FileTestFlags, file_test_flags
@@ -2370,6 +2370,7 @@ async def edit_set_block(
         _report_left(collector, node.node_id, "references.files", rest)
     out: dict[str, Any] = {
         "complete": not reasons,
+        "not_searched": NOT_SEARCHED,
         "sites_total": sum(len(n) for kinds in by_file.values() for n in kinds.values()),
     }
     if cut:

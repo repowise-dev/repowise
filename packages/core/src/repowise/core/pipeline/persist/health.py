@@ -569,6 +569,7 @@ async def refresh_governance_findings(
         get_scored_file_paths,
         replace_governance_findings,
     )
+    from repowise.core.persistence.crud.decision_private import servable_rows
     from repowise.core.persistence.models import DecisionRecord
 
     # One savepoint: the replace deletes before it inserts, and the queue
@@ -577,7 +578,9 @@ async def refresh_governance_findings(
         decisions = list(
             (
                 await session.execute(
-                    select(DecisionRecord).where(DecisionRecord.repository_id == repo_id)
+                    select(DecisionRecord).where(
+                        DecisionRecord.repository_id == repo_id, await servable_rows(session)
+                    )
                 )
             )
             .scalars()

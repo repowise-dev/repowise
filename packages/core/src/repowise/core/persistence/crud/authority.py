@@ -70,6 +70,7 @@ from ..models import (
     _now_utc,
 )
 from ..sql import LIKE_ESCAPE, escape_like
+from .decision_private import servable_rows
 from .host_authority import acceptances, regranted_fields
 
 __all__ = [
@@ -325,7 +326,7 @@ async def governing_decisions_by_file(
         for record in (
             await session.execute(
                 select(DecisionRecord)
-                .where(DecisionRecord.repository_id == repository_id)
+                .where(DecisionRecord.repository_id == repository_id, await servable_rows(session))
                 .order_by(DecisionRecord.id)
             )
         ).scalars()
@@ -446,6 +447,7 @@ async def count_decisions_by_lane(
                 # the History lane promises. Both carry the same statuses, so
                 # the acceptance row is what tells them apart.
                 or_(_not_retired(), accepted_predicate()),
+                await servable_rows(session),
             )
         )
     ).all()
@@ -1443,6 +1445,7 @@ async def list_candidates(
         .where(
             DecisionRecord.repository_id == repository_id,
             DecisionRecord.id.notin_(accepted),
+            await servable_rows(session),
         )
     )
     if review_state is not None:

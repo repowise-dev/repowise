@@ -39,7 +39,7 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
-from repowise.core.private_paths import is_private_path, servable_path
+from repowise.core.private_paths import NOT_SEARCHED, is_private_path, servable_path
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
 from repowise.server._test_flags import FileTestFlags
@@ -1341,6 +1341,7 @@ def _serve_lines(
     if NO_SOURCE_PREFIX not in "".join(reasons):
         reasons += _spelled_in_another_case(response, query, empty=not (rows or mixed))
     response["complete"] = not reasons
+    response["not_searched"] = NOT_SEARCHED
     if reasons:
         response["reasons"] = reasons
         # Lines from one name's edit set that may miss sites; the regex scan
@@ -1864,6 +1865,7 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
     if "lines_total" not in result and not dropped:
         return
     result["complete"] = False
+    result["not_searched"] = NOT_SEARCHED
     reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
     result["reasons"] = [
         *(r.removeprefix(_ALL_BUT_TESTS) for r in reasons),

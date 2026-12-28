@@ -9,6 +9,7 @@ from pathlib import Path
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.fsutils import link_leaves
 from repowise.core.ingestion.traverser import is_output_dir
+from repowise.core.private_paths import is_private_path
 
 # fs_walk's never-source set. The decision walks also pass ``is_output_dir``
 # as ``prune``: a bundled ``dist``/``build`` copy of a source file would double
@@ -117,6 +118,8 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
 
         for fname in filenames:
             fpath = Path(dirpath) / fname
+            if is_private_path(fpath.relative_to(repo_path).as_posix()):
+                continue
             if fpath.suffix.lower() in _BINARY_EXTENSIONS:
                 continue
             if tracked is not None and not _is_tracked(fpath, tracked):
@@ -135,6 +138,8 @@ def _is_tracked(fpath: Path, tracked: set[Path]) -> bool:
 
 def extract_leading_prose(repo_path: Path, file_path: str) -> str:
     """Return the leading module docstring / header comment block of a file."""
+    if is_private_path(file_path):
+        return ""
     p = repo_path / file_path
     try:
         text = p.read_text(encoding="utf-8", errors="replace")

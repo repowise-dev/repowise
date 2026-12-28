@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import DecisionRecord
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
@@ -85,6 +86,7 @@ async def _decision_refs(
                 select(DecisionRecord).where(
                     DecisionRecord.repository_id == repo_id,
                     DecisionRecord.id.in_(decision_ids),
+                    await servable_rows(session),
                 )
             )
         )
