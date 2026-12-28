@@ -53,7 +53,8 @@ _WIDENED = frozenset({("float", "double"), ("long long", "long"), ("unsigned lon
 #: Classes of the library that no value becomes unasked but by a constructor on record.
 _WHOLE_CLASSES = frozenset({"__string", "__view", "vector", "deque", "list", "forward_list"}
                            | {"map", "multimap", "unordered_map", "unordered_multimap"}
-                           | {"set", "multiset", "unordered_set", "unordered_multiset"})  # fmt: skip
+                           | {"set", "multiset", "unordered_set", "unordered_multiset"}
+                           | {"shared_ptr", "unique_ptr"})  # fmt: skip
 #: From this many functions of one name, those that take just what is given go first.
 _MANY = 12
 #: More that are left are not weighed against each other.
@@ -499,8 +500,17 @@ class Chooser:
         if p[0] == "x":
             return _to_library(a, p)
         if p[0] == "f":
-            return None if a[0] not in ("f", "c", "x", "a") or is_number(a) else _OPEN
+            return self._to_function(a)
         return _OPEN
+
+    @staticmethod
+    def _to_function(a: Type) -> Rank | None:
+        """How an *a* becomes a pointer to a function or a ``std::function``."""
+        pointed_at = a is not None and a[0] == "a"
+        held = bare(a[1]) if a is not None and pointed_at else a
+        if held is None or is_number(held):
+            return _OPEN if held is None else None
+        return None if pointed_at and held[0] in ("c", "a") else _OPEN
 
     def _to_class(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if a[0] != "c":
@@ -592,6 +602,8 @@ class Chooser:
             info = self._index.info(p)
             if info is None or info.kind == "enum":
                 return None if info is not None else _OPEN
+            if info.library and info.name == "function" and self._to_function(a) is None:
+                return None
             found = self._names.members(p, ".ctor")
             best: Rank | None = None
             for hit in found.hits:
@@ -623,9 +635,11 @@ class Chooser:
         decl = hit.member.decl
         if "explicit" in decl.mods or "deleted" in decl.mods or _least(decl) > 1 or not decl.params:
             return None, False
-        if decl.tparams:
-            return _OPEN, False
         wanted = bare(self._names.applied(self._names.signature(hit.member)[0][0], hit.bindings))
+        if decl.tparams:
+            # What the parameters are is read off *a* as it is, or off a base of it.
+            fits = a is None or wanted is None or self._deduced(wanted, a, a, False, {}, hit.member.id)
+            return _OPEN if fits else None, False
         if wanted is None or wanted[0] in ("v", "p"):
             return _OPEN, False
         rank = self._as_class(a, wanted, p) if wanted[0] == "c" else self.converts(a, wanted)
@@ -766,7 +780,8 @@ def _to_library(a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
     """How an *a* becomes the type *p* of a library, of which only the name is known."""
     if a[0] == "x" and a[1] not in NUMBERS and is_open(a) and a[1] == p[1]:
         return _OPEN
-    return None if p[1] in ("void", "va_list", "FILE") else _OPEN
+    # Of ``nullptr`` only the word becomes one.
+    return None if p[1] in ("void", "va_list", "FILE", "nullptr_t") else _OPEN
 
 
 def _gives(ret: tuple[Any, ...], p: tuple[Any, ...]) -> bool:

@@ -634,3 +634,48 @@ size_t hash(const Key& key) { return ::/*other*/hash(key./*text*/text()) + /*num
 size_t rest(const Key& key, int n) { return n ? /*itself*/rest(key, n - 1) : /*guessed*/hash(n); }
 """)
     assert found == {"other": "?name", "text": "1", "number": "?name", "itself": "4", "guessed": "3"}
+
+
+def test_a_plain_pointer_becomes_no_smart_pointer_and_no_function(asked: Asked) -> None:
+    found = asked("""#include <functional>
+#include <memory>
+#include <string>
+struct Panel { void tick(); };
+struct Main : Panel {};
+void push(Panel* one) {}
+void push(const std::shared_ptr<Panel>& one) {}
+void own(Panel* one) {}
+void own(std::unique_ptr<Panel> one) {}
+void run(Panel* one) {}
+void run(std::function<void()> one) {}
+void show(const Panel& one) {}
+void show(std::shared_ptr<Panel> one) {}
+void name(const std::string& one) {}
+void name(std::shared_ptr<Panel> one) {}
+void call(int one) {}
+void call(std::function<void()> one) {}
+void act() {}
+void f(Main* main, std::shared_ptr<Main> held, std::unique_ptr<Main> owned, void (*code)()) {
+  /*new*/push(new Main()); /*held*/push(held); /*moved*/push(std::move(owned));
+  /*raw*/own(main); /*made*/own(std::make_unique<Main>());
+  /*object*/run(main); /*code*/call(code); /*named*/call(act);
+  /*value*/show(Main()); /*text*/name("a"); /*shared*/name(held);
+}
+""")
+    assert found == {
+        "new": "6", "held": "7", "moved": "7", "raw": "8", "made": "9", "object": "10",
+        "code": "17", "named": "17", "value": "12", "text": "14", "shared": "15",
+    }  # fmt: skip
+
+
+def test_a_pointer_to_a_method_is_a_parameter(asked: Asked) -> None:
+    found = asked("""#include <functional>
+#include <string>
+struct Panel {
+  void close() {}
+  template <class T> static void ask(T* on, void (T::*then)(), std::string text, int width = 0) {}
+  static void ask(std::function<void()> then, std::string text, int button, int width = 0) {}
+  void go(std::string text) { /*method*/ask(this, &Panel::close, text); /*function*/ask([] {}, text, 1); }
+};
+""")
+    assert found == {"method": "5", "function": "6"}

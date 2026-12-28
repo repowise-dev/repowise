@@ -276,10 +276,15 @@ class SyntaxReader:
 
     @staticmethod
     def _pointed(node: Any) -> Any:
-        """What stands behind the ``*`` in ``(*name)``, None for the name of a function."""
+        """What stands behind the ``*`` in ``(*name)`` or ``(T::*name)``, None for the name of
+        a function."""
         if node is None or node.type not in ("parenthesized_declarator", "abstract_parenthesized_declarator"):
             return None
         inner = first(node)
+        while inner is not None and inner.type == "qualified_identifier":
+            inner = inner.child_by_field_name("name")
+        if inner is not None and inner.type == "pointer_type_declarator":
+            return final(inner)
         if inner is None or not inner.type.endswith(("pointer_declarator", "reference_declarator")):
             return None
         return inner.child_by_field_name("declarator") or final(inner)
@@ -309,7 +314,7 @@ class SyntaxReader:
             if kind.startswith("variadic"):
                 t = _unpacked(t)
                 mode = REST
-            named = made.node is not None and made.node.type == "identifier"
+            named = made.node is not None and made.node.type in ("identifier", "type_identifier")
             default = GIVEN if kind.startswith("optional") else None
             read.append(Param(text(made.node) if named else "", t, mode, default))
         if len(read) == 1 and read[0] == Param("", ("prim", "void")):

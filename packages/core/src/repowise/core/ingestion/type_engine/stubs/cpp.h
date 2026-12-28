@@ -165,7 +165,7 @@ template <class T, class D = void> class unique_ptr {
 template <class T> class shared_ptr {
  public:
   using element_type = T;
-  shared_ptr(); shared_ptr(nullptr_t p); template <class U> explicit shared_ptr(U* p); template <class U> shared_ptr(const shared_ptr<U>& o);
+  shared_ptr(); shared_ptr(nullptr_t p); template <class U> explicit shared_ptr(U* p); template <class U> shared_ptr(const shared_ptr<U>& o); template <class U> shared_ptr(unique_ptr<U>&& o);
   T& operator*() const; T* operator->() const; T* get() const; void reset(); template <class U> void reset(U* p);
   long use_count() const; explicit operator bool() const;
 };
