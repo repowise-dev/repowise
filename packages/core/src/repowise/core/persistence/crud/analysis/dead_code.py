@@ -379,7 +379,7 @@ async def shown_production_findings(
     the cross-repo cut first. ``file_paths`` scopes the read to those files and
     ``kinds`` to those finding kinds.
     """
-    production, outside = await _production_findings(
+    production, outside = await stored_production_findings(
         session,
         repository_id,
         include_unverified=include_unverified,
@@ -391,7 +391,7 @@ async def shown_production_findings(
     return split_listed(production)[0], outside
 
 
-async def _production_findings(
+async def stored_production_findings(
     session: AsyncSession,
     repository_id: str,
     *,
@@ -506,7 +506,7 @@ async def get_dead_code_summary(
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
-    production, outside_production = await _production_findings(
+    production, outside_production = await stored_production_findings(
         session, repository_id, include_unverified=include_unverified, lookup=lookup, alias=alias
     )
     findings, rest = split_listed(production)
