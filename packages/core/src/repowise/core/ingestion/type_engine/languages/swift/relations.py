@@ -76,7 +76,8 @@ def _whole(a: Any, p: Any, relations: Relations, program: Program) -> int | None
     if a[0] == p[0] == "c":
         return _class(a, p, relations, program)
     if a[0] in ("v", "p") and p[0] in ("c", "x"):
-        return _parameter(a, p, relations)
+        score = _parameter(a, p, relations)
+        return score if score is not None else _unwritten(relations.index.info(p), False)
     return UNDECIDED
 
 
@@ -213,7 +214,7 @@ def _same(x: Type, y: Type, relations: Relations, program: Program) -> int | Non
     return None if there is None or back is None else SAME if x == y else FREE
 
 
-def _parameter(a: Any, p: Any, relations: Relations, *, extension: bool = False) -> int | None:
+def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
     held = relations.index.ancestors(a)
     for found, _, depth in held.chain:
         if found is not None and found[0] == p[0] and found[1] == p[1]:
@@ -222,14 +223,14 @@ def _parameter(a: Any, p: Any, relations: Relations, *, extension: bool = False)
         return FREE
     if a[1] not in relations.rigid:
         return FREE
+    return None
+
+
+def meets_bound(a: Any, p: Any, relations: Relations, *, extension: bool) -> bool:
     # An unwritten library conformance can keep a call viable, but cannot
     # establish that a constrained extension is available on an abstract T.
-    return None if extension else _unwritten(relations.index.info(p), False)
-
-
-def meets_extension_bound(a: Any, p: Any, relations: Relations) -> bool:
-    if a[0] == "v" and p[0] == "c":
-        return _parameter(a, p, relations, extension=True) is not None
+    if extension and a[0] == "v" and p[0] == "c":
+        return _parameter(a, p, relations) is not None
     return relations.converts(a, p) is not None
 
 

@@ -19,7 +19,7 @@ from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
 from .known import ABOVE, is_optional, is_unsure
 from .names import Names
-from .relations import meets_extension_bound
+from .relations import meets_bound
 
 if TYPE_CHECKING:
     from ...values import Hit
@@ -706,10 +706,7 @@ class Program:
                 if wanted[0] == "x" and (held := self.index.info(t)) is not None and held.library:
                     # An outside module may make a type of the library whatever it declares.
                     continue
-                if extension:
-                    if not meets_extension_bound(t, wanted, relations):
-                        return False
-                elif relations.converts(t, wanted) is None:
+                if not meets_bound(t, wanted, relations, extension=extension):
                     return False
                 if name.startswith(EQUAL) and relations.converts(wanted, t) is None:
                     return False
