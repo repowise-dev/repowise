@@ -131,3 +131,46 @@ def test_luau_capture_does_not_duplicate_a_call_site(tmp_path: Path) -> None:
     parsed = _parse(tmp_path, "src/m.luau", "luau", LUAU_SRC)
     sites = [(c.line, c.target_name) for c in parsed["src/m.luau"].calls]
     assert len(sites) == len(set(sites)), f"duplicate call sites: {sites}"
+
+
+def test_luau_self_and_table_calls_resolve_against_the_table_class(tmp_path: Path) -> None:
+    """``self:helper()`` and ``M.new()`` inside ``M:run`` must resolve onto ``M``'s methods,
+    while a bare ``helper()`` call must not bind to ``M:helper`` without an explicit receiver.
+    """
+    src = LUAU_SRC + "\nfunction M:bareCaller()\n    helper()\nend\n"
+    parsed = _parse(tmp_path, "src/m.luau", "luau", src)
+    resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+    edges = {
+        (rc.caller_id, rc.callee_id): (rc.confidence, rc.origin)
+        for rc in resolver.resolve_file("src/m.luau", parsed["src/m.luau"].calls)
+    }
+    assert edges.get(("src/m.luau::M::run", "src/m.luau::M::helper")) == (0.95, "self_scope")
+    assert edges.get(("src/m.luau::M::run", "src/m.luau::M::new")) == (
+        0.93,
+        "receiver_same_file",
+    )
+    assert ("src/m.luau::M::bareCaller", "src/m.luau::M::helper") not in edges
+
+
+def test_luau_returned_table_field_does_not_shadow_bare_calls(tmp_path: Path) -> None:
+    """An anonymous ``return { run = function() ... end }`` field is not in lexical bare-name scope."""
+    src = """local function caller()
+    return run()
+end
+
+return {
+    run = function()
+        return 1
+    end,
+    caller = caller,
+}
+"""
+    parsed = _parse(tmp_path, "src/anon.luau", "luau", src)
+    resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+    edges = {
+        (rc.caller_id, rc.callee_id)
+        for rc in resolver.resolve_file("src/anon.luau", parsed["src/anon.luau"].calls)
+    }
+    assert ("src/anon.luau::caller", "src/anon.luau::run") not in edges
+
+
