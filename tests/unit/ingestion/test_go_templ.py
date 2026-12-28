@@ -187,3 +187,15 @@ templ Card(n int) {
         },
     )
     assert set(g["a.templ::Card"]) == {"a.templ::admin"}
+
+
+def test_only_unquoted_attribute_expressions_call_helpers(tmp_path):
+    source = """package views
+func literal(x string) string { return x }
+func dynamic(x string) string { return x }
+templ Link(x string) {
+    <a href="{ literal(x) }" title='{ literal(x) }' data-url={ dynamic(x) }>Link</a>
+}
+"""
+    graph = _graph(tmp_path, {"link.templ": source})
+    assert set(graph["link.templ::Link"]) == {"link.templ::dynamic"}

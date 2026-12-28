@@ -19,9 +19,11 @@ _CONTROL = re.compile(rb"(?m)^[ \t]*(?:}\s*else\s+)?(?:if|for|switch)\b([^\n{]*)
 _ELSE = re.compile(rb"}\s*else\s*\{")
 _CASE = re.compile(rb"(?m)^[ \t]*case\s+([^:\n]+):")
 _HELPER = re.compile(rb"(?<![\w.])\w+(?:\.\w+)*\s*\(")
-# Quotes delimit attribute values, but are ordinary text around interpolations.
+# In templ, href="{ url(x) }" is constant text. Only href={ url(x) } evaluates Go.
+# Single-quoted HTML values can span more than one character, unlike Go runes.
+_ATTRIBUTE = rb"""=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)"""
 _SITE = re.compile(
-    _COMMENTS + rb"|=\s*(?:" + _STRING + rb")|(?<![\w.])@(?P<name>\w+(?:\.\w+)*)\s*\(|(?P<expr>\{)",
+    _COMMENTS + b"|" + _ATTRIBUTE + rb"|(?<![\w.])@(?P<name>\w+(?:\.\w+)*)\s*\(|(?P<expr>\{)",
     re.S | re.I,
 )
 _BLOCK = re.compile(rb"[ \t]*\{")
