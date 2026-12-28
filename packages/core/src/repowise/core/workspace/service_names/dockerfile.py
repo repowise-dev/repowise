@@ -20,6 +20,8 @@ from collections.abc import Iterable, Iterator
 
 from .base import Claim, Image, ServiceNameSource, SourceFile, env_claims, port_numbers
 
+# Docker drops these first, so one neither ends a continued line nor is continued.
+_COMMENT_RE = re.compile(r"^[ \t]*#.*\n?", re.MULTILINE)
 _CONTINUATION_RE = re.compile(r"\\\r?\n")
 _ENV_RE = re.compile(r"^\s*ENV\s+(.+)$", re.IGNORECASE | re.MULTILINE)
 
@@ -75,7 +77,7 @@ def _image(text: str) -> Image | None:
 
 
 def read(file: SourceFile) -> Iterable[Claim | Image]:
-    text = _CONTINUATION_RE.sub(" ", file.text)
+    text = _CONTINUATION_RE.sub(" ", _COMMENT_RE.sub("", file.text))
     if (image := _image(text)) is not None:
         yield image
     for m in _ENV_RE.finditer(text):
