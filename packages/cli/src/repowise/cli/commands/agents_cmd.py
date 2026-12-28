@@ -487,7 +487,26 @@ def _note_hand_off(payload: dict, repo_path: Path) -> None:
         for a in wired
         if any(f["action"] in _WROTE and not f["path"].endswith(".md") for f in files(a))
     ]
-    payload["first_prompt"] = first_prompt(repo_path.name) if wired else None
+    payload["first_prompt"] = (
+        first_prompt(repo_path.name, hotspot=_hotspot(repo_path)) if wired else None
+    )
+
+
+def _hotspot(repo_path: Path) -> str | None:
+    """The file ``init``'s first question names; ``None`` without an index that has one."""
+    from repowise.cli._helpers.db import repo_index_session
+    from repowise.cli.helpers import run_async
+
+    async def read() -> str | None:
+        from repowise.core.persistence.crud.history import busiest_hotspot
+
+        async with repo_index_session(repo_path, reconcile=False) as opened:
+            return await busiest_hotspot(*opened) if opened else None
+
+    try:
+        return run_async(read())
+    except Exception:  # the tour question needs no index
+        return None
 
 
 def _save_tools(repo_path: Path, value: str) -> None:

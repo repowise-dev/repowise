@@ -54,12 +54,14 @@ export function useRange({ briefing }: Report): string | null {
   const format = useFormatter();
   const w = briefing?.window;
   if (!w?.since || !w.until) return null;
-  return format.dateTimeRange(parseDate(w.since), parseDate(w.until), {
+  const range = format.dateTimeRange(parseDate(w.since), parseDate(w.until), {
     day: "numeric",
     month: "long",
     year: "numeric",
     timeZone: getDisplayTimeZone(),
   });
+  // Node sets thin spaces around the dash and Chrome plain ones: hydration needs one text.
+  return range.replace(/\s/g, " ");
 }
 
 /** The report's sentence on health, and the one on what changed. */

@@ -166,6 +166,30 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
         (".github/scripts/label.js", "tooling"),
+        # Skills, hooks and plugins installed for a coding agent.
+        (".claude/skills/x/lib/a.js", "tooling"),
+        (".claude/hooks/a.py", "tooling"),
+        (".agents/skills/x/helper.py", "tooling"),
+        (".codex/skills/x/helper.py", "tooling"),
+        (".cursor/skills/x/a.js", "tooling"),
+        (".gemini/hooks/a.js", "tooling"),
+        (".kiro/skills/x/a.py", "tooling"),
+        (".opencode/plugins/a.ts", "tooling"),
+        (".windsurf/skills/x/a.py", "tooling"),
+        (".claude/hooks/pre-commit", "tooling"),
+        (".claude/skills/x/schema.sql", "tooling"),
+        ("apps/web/.claude/skills/x/a.js", "tooling"),
+        (".claude/hooks/tests/test_a.py", "test"),
+        (".claude/skills/x/examples/a.py", "docs_example"),
+        (".claude/skills/x/vendor/a.js", "vendored"),
+        (".claude/skills/x/build/generated/a.ts", "generated"),
+        # The source of a repository that publishes skills or plugins.
+        ("skills/x/a.py", "production"),
+        # The project's own prose in an agent folder.
+        (".claude/skills/x/SKILL.md", "production"),
+        (".kiro/specs/login/design.md", "production"),
+        ("plugins/x/skills/y/a.py", "production"),
+        ("src/agents/claude.py", "production"),
         # Browser scripts a served static tree ships are product code.
         ("src/main/resources/static/scripts/pages/OwnerDetailsPage.js", "production"),
         ("src/Shop.Web/wwwroot/Scripts/checkout.js", "production"),
@@ -2307,3 +2331,13 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin(path, mixed + "using System;", project="playnite") == "production"
     bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
     assert code_origin(path, bare, project="playnite") == "production"
+
+
+def test_owes_a_test_exempts_infra_languages_like_dockerfile() -> None:
+    from repowise.core.code_origin import owes_a_test, path_origin
+
+    assert path_origin("Dockerfile") == "production"
+    assert owes_a_test("Dockerfile") is False
+    assert owes_a_test("deploy/Dockerfile") is False
+    assert owes_a_test("src/app.py") is True
+    assert owes_a_test("src/core.clj") is True

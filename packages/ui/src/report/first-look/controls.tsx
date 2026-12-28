@@ -10,22 +10,24 @@ import {
   Eye,
   Link2,
   Printer,
-  Share,
 } from "lucide-react";
 import type { FirstLookMark } from "@repowise-dev/types/first-look";
 import { writeClipboard } from "../../health/ai-prompt-button";
 import { cn } from "../../lib/cn";
+import { ACTION_LINK } from "../../shared/link-styles";
+import { Button } from "../../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover";
 import type { FirstLookCopy } from "./copy";
 
 /** Every control on the page carries this, so print and the export view drop them all. */
 export const CONTROL = "first-look-control print:hidden";
 
-export const GHOST =
-  "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-inset)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+/** The report's body copy, as the workspace report sets it. */
+export const BODY =
+  "text-[13.5px] leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]";
 
-export const BUTTON =
-  "inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3 py-1.5 text-xs text-[var(--color-text-primary)] hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+const GHOST =
+  "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-inset)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 const MENU_ROW =
   "flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-inset)] focus-visible:bg-[var(--color-bg-inset)] focus-visible:outline-none";
@@ -94,17 +96,10 @@ export function ShareMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            BUTTON,
-            "border-[var(--color-action-primary)] bg-[var(--color-action-primary)] text-[var(--color-text-on-action)] hover:border-[var(--color-action-primary-hover)] hover:bg-[var(--color-action-primary-hover)]",
-          )}
-        >
-          <Share aria-hidden className="size-4" />
+        <Button size="sm" variant="secondary">
           {copy.share}
-          <ChevronDown aria-hidden className="size-4" />
-        </button>
+          <ChevronDown aria-hidden />
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="grid w-[260px] gap-0.5 rounded-xl p-1.5">
         <MenuRow icon={<Link2 />} label={copy.copyLink} hint={copy.copyLinkHint} onSelect={pick("link")} />
@@ -127,7 +122,7 @@ export function ShareMenu({
   );
 }
 
-/** "Fix with agent" in a section header: one prompt for the section's open items. */
+/** "Copy prompt" in a section header: one prompt for the section's open items. */
 export function SectionPromptButton({
   copy,
   label,
@@ -141,12 +136,11 @@ export function SectionPromptButton({
   return (
     <button
       type="button"
-      className={cn(GHOST, CONTROL)}
+      className={cn(CONTROL, "rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]", ACTION_LINK)}
       title={copy.fixWithAgentHint}
       aria-label={`${copy.fixWithAgent}: ${label}`}
       onClick={onCopy}
     >
-      <Bot aria-hidden className="size-4" />
       {copy.fixWithAgent}
     </button>
   );
@@ -238,9 +232,9 @@ export function MarkMenu({
               <button type="button" className={GHOST} onClick={() => setAsking(null)}>
                 {copy.cancel}
               </button>
-              <button type="submit" className={BUTTON}>
+              <Button type="submit" size="sm">
                 {copy.save}
-              </button>
+              </Button>
             </div>
           </form>
         ) : (

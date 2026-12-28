@@ -390,6 +390,27 @@ async def test_binary_holding_the_token_and_undecodable_text_are_reported(tree):
 
 
 @pytest.mark.asyncio
+async def test_tracked_latin1_match_is_incomplete_even_if_argv_loses_surrogates(tree, monkeypatch):
+    (tree / "deploy/config.yaml").write_bytes(b"name: caf\xe9\n")
+    real_run = subprocess.run
+
+    def lossy_argv(cmd, *args, **kwargs):
+        if "grep" in cmd:
+            cmd = [
+                arg.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+                for arg in cmd
+            ]
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", lossy_argv)
+    out = await search_codebase("café")
+
+    assert out["lines"] == []
+    assert out["complete"] is False
+    assert "1 non-UTF-8 text files not scanned" in out["reasons"]
+
+
+@pytest.mark.asyncio
 async def test_explicit_excludes_make_the_scan_incomplete(tree):
     (tree / ".repowise").mkdir(exist_ok=True)
     (tree / ".repowise" / "config.yaml").write_text(
@@ -907,9 +928,37 @@ def test_one_call_lists_the_untracked_files_once(scan_repo, monkeypatch):
     assert len(listings) == 2
 
 
-@pytest.mark.parametrize("needle", ["a\nb", "a\0b"])
-def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, needle):
+@pytest.mark.parametrize("needle", ["a\nb", "a\0b", "café\r"])
+def test_needles_git_cannot_match_literally_use_the_python_scan(scan_repo, needle):
     assert _line_hits._files_holding(scan_repo, needle) is None
+
+
+def test_empty_needle_still_lists_every_nonempty_file(scan_repo):
+    assert sorted(_line_hits._files_holding(scan_repo, "")) == sorted(_SCAN_TREE)
+
+
+@pytest.mark.parametrize("needle", ["--café", "日本語", "café\rfoo"])
+def test_non_ascii_patterns_match_literal_bytes_in_tracked_files(scan_repo, needle):
+    (scan_repo / "docs/guide.md").write_bytes(needle.encode() + b"\n")
+    (scan_repo / "docs/api/retry.md").write_bytes("café\n".encode())
+
+    assert _line_hits._files_holding(scan_repo, needle) == ["docs/guide.md"]
+
+
+def test_non_ascii_word_and_glob_apply_to_both_encodings(scan_repo):
+    (scan_repo / "docs/guide.md").write_text("café\n", encoding="utf-8")
+    (scan_repo / "docs/api/retry.md").write_bytes(b"caf\xe9\n")
+    (scan_repo / "README.md").write_bytes(b"caf\xe9\n")
+    (scan_repo / "src/net/client.py").write_bytes(b"caf\xe9\n")
+    (scan_repo / "src/core/retry.ts").write_text("cafés\n", encoding="utf-8")
+    (scan_repo / "long.md").write_bytes(b"caf\xe9s\n")
+
+    globs = ("*.md", "*.ts")
+    held = _line_hits._files_holding(scan_repo, "café", globs=globs)
+    words = _line_hits._files_holding(scan_repo, "café", word=True, globs=globs)
+
+    assert sorted(words) == ["README.md", "docs/api/retry.md", "docs/guide.md"]
+    assert sorted(held) == sorted([*words, "long.md", "src/core/retry.ts"])
 
 
 def test_non_ascii_needle_narrows_like_an_ascii_one(scan_repo, monkeypatch):
@@ -1129,7 +1178,6 @@ def test_the_small_set_bound_is_inclusive(tmp_path):
 
 
 def test_oversized_text_is_streamed_for_its_lines(tmp_path, monkeypatch):
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     lines = [f"let row{i} = {i}" for i in range(200_000)]
     lines[150_000] = 'let banner = "section1234"'
     (tmp_path / "Big.swift").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1187,6 +1235,19 @@ async def test_an_alternation_names_the_parts_that_match_nowhere(tree):
     assert [r[0] for r in _rows(out)] == ["pkg/catalog.py", "app/widget.py", "app/widget.py"]
     assert out["unmatched"] == ["nowhere_at_all"]
     assert out["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["authSERVICE", "authSERVICE|GREETING"])
+async def test_a_name_spelled_in_another_case_is_not_complete(tree, query):
+    """The symbol stage finds it case-blind while no line spells it so."""
+    out = await search_codebase(query)
+
+    assert "AuthService" in {r.get("name") for r in out["results"]}
+    assert out["complete"] is False
+    assert out["reasons"] == [
+        "authSERVICE is spelled AuthService in the index, and lines match case: search that"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1634,7 +1695,6 @@ def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, mo
         return real(root, rel)
 
     monkeypatch.setattr(_line_hits, "_load", slow)
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
     assert [r["path"] for r in rows] == names
     assert reasons == []

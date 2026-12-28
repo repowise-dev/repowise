@@ -61,7 +61,8 @@ def _code(text: Any) -> str:
 
 
 def _title(document: dict[str, Any]) -> str:
-    kind = str(document.get("kind") or "assessment").capitalize()
+    kind = str(document.get("kind") or "assessment")
+    kind = "Workspace report" if kind == "estate" else kind.capitalize()
     return f"{kind}: {document['scope'].get('name') or document['scope']['kind']}"
 
 

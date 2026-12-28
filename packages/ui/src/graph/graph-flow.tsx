@@ -70,6 +70,7 @@ import type GraphologyGraph from "graphology";
 import { useEgoFilter } from "./sigma/use-ego-filter";
 import { filterOverviewData, getOverviewMeta, layoutFilesOverview } from "./sigma/files-overview";
 import { CommunityColorContext, communityColorSlots } from "./community-colors";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface GraphFlowCopy {
   toolbar?: Partial<GraphToolbarCopy> | undefined;
@@ -529,6 +530,10 @@ export function GraphFlow(props: GraphFlowProps) {
     for (const c of communities) m.set(c.community_id, c.label);
     return m;
   }, [communities]);
+  const communitySizes = useMemo(
+    () => (communities ? new Map(communities.map((c) => [c.community_id, c.member_count])) : undefined),
+    [communities],
+  );
 
   // Constellation legend data: label + member count per community, ranked by
   // size, sourced from the architecture payload (independent of /communities).
@@ -884,8 +889,8 @@ export function GraphFlow(props: GraphFlowProps) {
         title: `No ${kind} files in this repo`,
         description:
           kind === "dead"
-            ? "No open dead-code findings — nothing to overlay."
-            : "No files are flagged as hotspots — nothing to overlay.",
+            ? "No open dead-code findings, so nothing to overlay."
+            : "No files are flagged as hotspots, so nothing to overlay.",
       };
     }
     if (total != null && total > 0) {
@@ -1492,7 +1497,7 @@ export function GraphFlow(props: GraphFlowProps) {
                     type="button"
                     onClick={() => setShowExternal(true)}
                     aria-label={legendCopy.showThirdParty}
-                    className="rounded px-1 py-0.5 font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    className={`rounded px-1 py-0.5 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
                   >
                     {legendCopy.show}
                   </button>
@@ -1541,7 +1546,7 @@ export function GraphFlow(props: GraphFlowProps) {
           {hasCanvasStatus && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               {isEgoActive && selectedNodeId ? (
-                <span className="flex items-center gap-2 text-[11px] text-[var(--color-accent-primary)]">
+                <span className="flex items-center gap-2 text-[11px] text-[var(--color-text-primary)]">
                   <span role="status" aria-live="polite">
                     Showing {egoVisibleCount} nodes within {egoDepth} hop{egoDepth === 1 ? "" : "s"} of{" "}
                     <span className="font-mono font-medium">{selectedNodeId.split("/").pop()}</span>
@@ -1622,6 +1627,7 @@ export function GraphFlow(props: GraphFlowProps) {
             isConstellation || isEnteringCommunity ? constellationRingRadii : null
           }
           communityLabels={communityLabels}
+          communitySizes={communitySizes}
           activeCommunities={activeCommunities}
         />
       ) : !isLoading ? (

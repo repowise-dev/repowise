@@ -19,7 +19,7 @@ def test_recording_and_resolving_prune_debt(tmp_path):
         "from_commit": "earlier-head",
         "steps": ["Deleted-file prune (refused)", "Git persist", "Graph nodes persist", "Symbol persist"],
     }
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, tmp_path)
     assert "prune_refused_at" not in state
     assert state["pending_repair"] == {
         "from_commit": "earlier-head",

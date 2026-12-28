@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....code_origin import code_origin
@@ -218,7 +218,8 @@ class UnreachableFilePass:
         # below are tier boundaries and read the constants.
 
         # Reduce confidence when dynamic imports exist in the same package.
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        dynamic_package = self.ctx._in_dynamic_package(node)
+        if dynamic_package:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
         # Runtime-load risk factors (config, bootstrap, scripts, assets) make
@@ -264,11 +265,9 @@ class UnreachableFilePass:
             evidence.append("No git history recorded for this file")
         elif commit_90d == 0:
             evidence.append("No commits in last 90 days")
-        if (
-            self.ctx._dynamic_import_files
-            and confidence <= RISK_CAP_CONFIDENCE
-            and not compilation_unit
-        ):
+        elif commit_90d:
+            evidence.append("Changed in the last 90 days")
+        if dynamic_package and not compilation_unit:
             evidence.append("Package uses dynamic imports or runtime-resolved edges")
         risk_line = risk_evidence(risk_factors)
         if risk_line:

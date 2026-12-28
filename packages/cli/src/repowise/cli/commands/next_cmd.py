@@ -61,7 +61,7 @@ async def _read_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | N
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -83,7 +83,7 @@ async def _dismiss_setup(root: Path, dismissed: bool = True) -> bool:
     from repowise.core.persistence.crud.analysis.setup_facts import dismiss_setup
     from repowise.core.setup_state import write_setup_state
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened
@@ -135,11 +135,16 @@ def load_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | None:
 
     The loader already reports a store missing from an older index as
     ``unavailable``; this guard is for everything else, so ``status`` can call
-    it without risking its own output.
+    it without risking its own output. A damaged index raises: "no index" would
+    name a command that cannot fix it.
     """
+    from repowise.core.damaged_index import damaged_index
+
     try:
         return run_async(_read_view(root, keep_setup))
-    except Exception:
+    except Exception as exc:
+        if damaged_index(exc):
+            raise
         return None
 
 
@@ -445,7 +450,7 @@ async def _dismiss_seed(root: Path, dismissed: bool) -> bool:
     take it back; ``False`` with no index to write."""
     from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened

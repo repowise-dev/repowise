@@ -13,7 +13,13 @@ because an exception can only be one thing; the leaf set travels beside it.
 
 from __future__ import annotations
 
-from repowise.server.mcp_server._server import group_leaves
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from repowise.core.damaged_index import damaged_index, mark_damage
+from repowise.server.mcp_server._server import _raise_group_leaf, group_leaves
 
 
 def test_a_plain_exception_is_its_own_leaf():
@@ -63,3 +69,24 @@ def test_pathological_nesting_stops_at_the_depth_cap():
     leaves = group_leaves(exc)
     assert len(leaves) == 1
     assert isinstance(leaves[0], BaseExceptionGroup)
+
+
+def test_a_damaged_index_is_raised_over_an_error_beside_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """Its recovery steps are printed from the error raised, so another would lose them."""
+    db = tmp_path / "wiki.db"
+    db.write_text("not a database", encoding="utf-8")
+    with pytest.raises(sqlite3.DatabaseError) as failed:
+        sqlite3.connect(db).execute("SELECT 1 FROM t")
+    damage = failed.value
+    mark_damage(damage, str(db))
+
+    with pytest.raises(sqlite3.DatabaseError) as raised:
+        _raise_group_leaf(ExceptionGroup("g", [RuntimeError("beside it"), damage]), "stdio")
+
+    assert raised.value is damage
+    assert damaged_index(raised.value) is not None
+    traced = {r.getMessage().split(": ", 1)[1]: bool(r.exc_info) for r in caplog.records}
+    assert traced[repr(damage)] is False
+    assert traced["RuntimeError('beside it')"] is True

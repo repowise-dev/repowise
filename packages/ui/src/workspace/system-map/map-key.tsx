@@ -22,7 +22,7 @@ export function MapKey({ drawing, copy }: { drawing: Drawing; copy: SystemPageCo
   ].filter((k) => k.shown);
   // Only a run-time link has a direction to miss.
   const undirected = lines.some((l) => l.arrows === "none" && RUN_ROLES.includes(l.role));
-  if (!key.length) return null;
+  if (!key.length && !drawing.dots) return null;
   return (
     <p className="m-0 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--color-text-secondary)]">
       {key.map(({ label, dash, dots }) => (
@@ -35,6 +35,8 @@ export function MapKey({ drawing, copy }: { drawing: Drawing; copy: SystemPageCo
         </span>
       ))}
       {undirected && <span>{copy.noDirection}</span>}
+      {drawing.dots && <span>{copy.keyDot}</span>}
+      {drawing.crowded && <span>{copy.keyCrowded}</span>}
     </p>
   );
 }

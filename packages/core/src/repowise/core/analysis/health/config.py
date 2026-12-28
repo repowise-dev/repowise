@@ -349,6 +349,18 @@ class HealthConfig:
             refactoring_min_confidence=floor,
         )
 
+    @classmethod
+    def analyzer_config(
+        cls, repo_path: Path | str, file_paths: list[str]
+    ) -> dict[str, object] | None:
+        """The repository's settings as analyzer config; ``None`` without any.
+
+        Every pass that scores stored rows reads them here, so an update cannot
+        honour fewer of them than a full index.
+        """
+        cfg = cls.load(repo_path)
+        return cfg.to_analyzer_config(file_paths) if cfg.has_overrides() else None
+
     def has_overrides(self) -> bool:
         """True when this config carries any analysis-time override.
 

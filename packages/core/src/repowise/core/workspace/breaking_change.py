@@ -37,9 +37,14 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.fsutils import atomic_write_text
-from repowise.core.workspace.config import WORKSPACE_DATA_DIR, ensure_workspace_data_dir
+from repowise.core.workspace.config import (
+    BREAKING_CHANGES_FILENAME,
+    WORKSPACE_DATA_DIR,
+    ensure_workspace_data_dir,
+)
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import (
+    EDITED_KEY,
     INDEXED_KEY,
     Contract,
     ContractLink,
@@ -54,7 +59,6 @@ _log = logging.getLogger("repowise.workspace.breaking_change")
 # Constants (single source of truth)
 # ---------------------------------------------------------------------------
 
-BREAKING_CHANGES_FILENAME = "breaking_changes.json"
 BREAKING_CHANGES_VERSION = 1
 
 #: Severity levels. ``breaking`` = wire/contract-incompatible (consumers break);
@@ -865,6 +869,22 @@ def _repos_not_compared(previous: ContractStore, current: ContractStore) -> set[
     return out
 
 
+def _repos_only_reread(previous: ContractStore, current: ContractStore) -> set[str]:
+    """Repos at the same commit, with no uncommitted change, in stores of two formats.
+
+    What differs there is what each version of repowise reads, not the code.
+    """
+    if previous.version == current.version:
+        return set()
+    return {
+        repo
+        for repo, stamp in current.repo_provenance.items()
+        if (head := stamp.get("head"))
+        and head == previous.repo_provenance.get(repo, {}).get("head")
+        and not stamp.get(EDITED_KEY)
+    }
+
+
 def _still_provided(
     prev_providers: dict[tuple[_Owner, str], Contract], current: list[Contract]
 ) -> dict[tuple[_Owner, str], Contract]:
@@ -899,7 +919,7 @@ def _pair_providers(
     previous: ContractStore, current: ContractStore
 ) -> list[tuple[str, Contract | None, Contract | None]]:
     """``(normalized id, previous, current)`` for each provider of a compared repo."""
-    skipped = _repos_not_compared(previous, current)
+    skipped = _repos_not_compared(previous, current) | _repos_only_reread(previous, current)
     compared = [c for c in current.contracts if c.repo not in skipped]
     prev_providers = _index_providers(previous.contracts)
     still = _still_provided(prev_providers, compared)
@@ -981,9 +1001,11 @@ def detect_breaking_changes(
     """Diff *previous* vs *current* provider contracts into a report (pure).
 
     Walks every provider (repo, service, contract id) seen in either store,
-    leaving out repos the current run did not read, dispatches the contract-level
-    and (when both sides carry a schema) field-level rules, and attaches each
-    change's direct cross-repo consumers from the matched links.
+    leaving out repos the current run did not read or only read again in a new
+    format, dispatches the contract-level and (when both sides carry a schema)
+    field-level rules, and attaches each change's direct cross-repo consumers
+    from the matched links. Schemas are compared only within one format: another
+    version may read them from another function.
 
     Producing a report *is* running detection, so ``generated_at`` defaults to
     now. An unstamped report is one that was never built.
@@ -991,12 +1013,13 @@ def detect_breaking_changes(
     current_links = _index_links(current.contract_links, _index_providers(current.contracts))
     previous_links = _index_links(previous.contract_links, _index_providers(previous.contracts))
 
+    same_format = previous.version == current.version
     changes: list[BreakingChange] = []
     for norm_id, prev_c, curr_c in _pair_providers(previous, current):
         raws: list[_RawChange] = []
         for rule in _CONTRACT_RULES:
             raws.extend(rule(prev_c, curr_c))
-        if prev_c is not None and curr_c is not None:
+        if same_format and prev_c is not None and curr_c is not None:
             prev_schema = prev_c.schema
             curr_schema = curr_c.schema
             raws.extend(_compare_schemas(prev_schema, curr_schema))

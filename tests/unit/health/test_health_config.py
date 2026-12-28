@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.health.config import (
     HealthConfig,
     glob_narrowed_by_gitignore_semantics,
@@ -430,3 +432,19 @@ class TestAMalformedFieldNeverRaises:
         assert "src/keep/a.py" not in disabled
         # The good rule beside it is unaffected.
         assert disabled["src/legacy/b.py"] == {"dry_violation"}
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [{"severity_overrides": {"complex_method": "low"}}, {"profile": "small-team"}],
+    ids=("severity", "profile"),
+)
+def test_a_recomputed_score_reads_rules_that_switch_nothing_off(tmp_path: Path, rules: dict):
+    """``health --score`` and ``--recompute`` dropped them, unlike an index."""
+    from repowise.cli.commands.health_cmd.live_score import analyzer_config
+
+    assert analyzer_config(tmp_path, ["a.py"]) is None
+    _write(tmp_path, rules)
+    config = analyzer_config(tmp_path, ["a.py"])
+    assert config is not None
+    assert Severity.LOW in config["severity_overrides"].values()

@@ -34,6 +34,7 @@ from .extractor import (
     is_guide_document,
     symbol_name,
 )
+from .history import is_historical_record
 from .models import (
     DocDriftFindingData,
     DocDriftReport,
@@ -43,12 +44,13 @@ from .models import (
     ResolvedDocReference,
     SymbolScope,
 )
-from .resolver import RepoIndex, Resolution, resolve
+from .resolver import RepoIndex, Resolution, candidate_paths, resolve
 from .suggest import (
     NO_SUGGESTION,
     RenameLookup,
     Suggestion,
     apply_suggestion,
+    git_ignored,
     git_renames,
     suggest_all,
 )
@@ -211,6 +213,8 @@ class DocDriftAnalyzer:
                 candidates.collect(rel, refs)
             tally.resolve_document(index, rel, refs, enabled)
         extracted.save()
+        if self._repo_root is not None:
+            tally.excuse_ignored(index, partial(git_ignored, self._repo_root))
         self._resolve_symbols(candidates.refs, tally)
         step("resolve")
 
@@ -251,6 +255,7 @@ class DocDriftAnalyzer:
             root=self._repo_root,
             symbol_names=self._symbols.names,
             rename_lookup=self._rename_lookup,
+            contents=self._source_map,
         ):
             if outcome is not None:  # ``None``: not a symbol reference
                 tally.record(*outcome)
@@ -311,6 +316,25 @@ class _Tally:
         if res.verdict is DriftVerdict.MISSING:
             self.misses.append((res, miss))
 
+    def excuse_ignored(
+        self, index: RepoIndex, ignored: Callable[[list[str]], frozenset[str]]
+    ) -> None:
+        """Take back each missing path the repository's ``.gitignore`` keeps out of the tree.
+
+        A build output, a local ``.env``: the tree never holds it, so its
+        absence says nothing about the document. One call, for the misses only.
+        """
+        named = {
+            i: candidate_paths(index, res.ref, res.ref.target)
+            for i, (res, _) in enumerate(self.misses)
+            if res.ref.kind in (DriftKind.PATH, DriftKind.LINK)
+        }
+        out = ignored(sorted({path for paths in named.values() for path in paths}))
+        excused = {i for i, paths in named.items() if not out.isdisjoint(paths)}
+        self.misses = [miss for i, miss in enumerate(self.misses) if i not in excused]
+        self.verdicts[DriftVerdict.MISSING.value] -= len(excused)
+        self.verdicts[DriftVerdict.UNCHECKABLE.value] += len(excused)
+
     def resolve_document(
         self, index: RepoIndex, rel: str, refs: list[DocReference], enabled: set[DriftKind]
     ) -> None:
@@ -341,7 +365,11 @@ class _SymbolCandidates:
 
     def collect(self, doc: str, refs: list[DocReference]) -> None:
         candidates = [ref for ref in refs if ref.kind is DriftKind.SYMBOL]
-        if self.recheck is None:
+        if is_historical_record(doc):
+            # Never a finding, so no git work. Whole, so an update drops the
+            # rows an earlier version stored.
+            self.whole_docs.add(doc)
+        elif self.recheck is None:
             self.refs += candidates
         elif self.recheck.whole(doc):
             self.whole_docs.add(doc)

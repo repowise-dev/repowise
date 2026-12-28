@@ -54,8 +54,14 @@ class TypeEngine:
 
     def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
         answer = self._answer(file_path, call)
+        caller = call.caller_symbol_id or ""
+        if answer.past_unread:
+            return tuple(
+                ResolvedCall(caller, symbol, 0.90, call.line, origin="self_inherited")
+                for symbol in answer.symbols
+            )
         return tuple(
-            ResolvedCall(call.caller_symbol_id or "", symbol, 0.93, call.line, origin="type_engine")
+            ResolvedCall(caller, symbol, 0.93, call.line, origin="type_engine")
             for symbol in answer.symbols
         )
 

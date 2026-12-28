@@ -134,12 +134,12 @@ def loop_size(magnitude: str | None) -> str:
     return humanize(magnitude) if magnitude else "unknown"
 
 
-def imports_it(dependents: int, *, function: bool = False) -> str:
-    """``1 file imports it`` / ``7 files import it``; for a function or class,
-    which no file imports on its own, ``its file is imported by 7 files``."""
+def uses_it(dependents: int, *, function: bool = False) -> str:
+    """``1 file uses it`` / ``7 files use it``; for a function or class,
+    whose own users are not counted here, ``its file is used by 7 files``."""
     if function:
-        return f"its file is imported by {plural(dependents, 'file')}"
-    return f"{plural(dependents, 'file')} import{'s' if dependents == 1 else ''} it"
+        return f"its file is used by {plural(dependents, 'file')}"
+    return f"{plural(dependents, 'file')} use{'s' if dependents == 1 else ''} it"
 
 
 def plural(n: int, noun: str) -> str:
@@ -291,11 +291,11 @@ def exposure(
     *,
     function: bool = False,
 ) -> str:
-    """``; 7 files import it, changed 15 times in 90 days, tests run 40% of
+    """``; 7 files use it, changed 15 times in 90 days, tests run 40% of
     its lines``, or nothing. Coverage only when a report measured the file."""
     parts = []
     if dependents:
-        parts.append(imports_it(dependents, function=function))
+        parts.append(uses_it(dependents, function=function))
     if commits:
         parts.append(f"changed {plural(commits, 'time')} in 90 days")
     if coverage is not None:
@@ -318,10 +318,19 @@ def scope_name(symbol: str | None, path: str) -> str | None:
     return short
 
 
+def blamed_commits(commits: int) -> str:
+    """``at least 14 commits``: how many commits changed a function, by blame.
+
+    Blame sees only commits that still own a line, so a rewrite hides the ones
+    before it and the count is a lower bound.
+    """
+    return f"at least {plural(commits, 'commit')}" if commits else plural(0, "commit")
+
+
 def own_changes(commits: int) -> str:
-    """``function changed in 14 commits``: blame's count, the same one
+    """``function changed in at least 14 commits``, the same count
     :func:`history_fact` quotes for a hotspot."""
-    return f"function changed in {plural(commits, 'commit')}"
+    return f"function changed in {blamed_commits(commits)}"
 
 
 def changes(commits: int, people: int | None) -> str:
@@ -391,7 +400,7 @@ def history_fact(marker: str, details: dict, function: str | None = None) -> str
         return f"{fixes} bug fix{'' if fixes == 1 else 'es'} touched it in the last {months} months"
     if marker == "function_hotspot" and d.get("modification_count"):
         who = function or "one function"
-        return f"{who} changed in {int(_num(d, 'modification_count'))} commits"
+        return f"{who} changed in {blamed_commits(int(_num(d, 'modification_count')))}"
     if marker == "code_age_volatility":
         return "old code that still changes often"
     if marker == "stale_governance":
@@ -429,6 +438,7 @@ __all__ = [
     "TEST_VIA",
     "TITLE_MAX",
     "basename",
+    "blamed_commits",
     "changes",
     "clip",
     "exposure",
@@ -436,7 +446,6 @@ __all__ = [
     "health_gain",
     "history_fact",
     "humanize",
-    "imports_it",
     "loop_size",
     "marker_label",
     "measured",
@@ -448,4 +457,5 @@ __all__ = [
     "signature",
     "size_brief",
     "size_line",
+    "uses_it",
 ]

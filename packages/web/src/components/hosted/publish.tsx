@@ -13,6 +13,7 @@ import { config } from "@/lib/config";
 import { homeLink, hostedLink } from "@/lib/hosted";
 import { useHideOnThisMachine, useOnboardingState } from "@/components/setup/use-setup";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
+import { ACTION_LINK, INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Runs `repowise publish` for one repo through the local server, after the
  *  person confirms. The CLI owns the decision and every message; this only
@@ -68,7 +69,7 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
           href={result.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="break-all text-[var(--color-accent-primary)] hover:underline"
+          className={`break-all ${INLINE_LINK}`}
         >
           {result.url}
         </a>
@@ -209,7 +210,7 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
           href={hostedLink(OVERVIEW_SURFACE)}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`text-xs font-medium ${INLINE_LINK}`}
         >
           {t("see")}
         </a>
@@ -231,7 +232,7 @@ export function PublishItFree({ repoId }: { repoId: string }) {
         type="button"
         onClick={ask}
         disabled={busy}
-        className="self-start font-medium text-[var(--color-accent-primary)] hover:underline disabled:opacity-60"
+        className={`self-start font-medium disabled:opacity-60 ${ACTION_LINK}`}
       >
         {busy ? "Publishing…" : "Publish it free"}
       </button>

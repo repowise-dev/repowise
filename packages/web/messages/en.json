@@ -39,7 +39,7 @@
     "pillIndex": "index",
     "statusDirectoryMissing": "directory missing",
     "statusNeedsIndexing": "needs indexing",
-    "titleDirectoryMissing": "Directory missing — open Workspace to remove or fix",
+    "titleDirectoryMissing": "Directory missing: open Workspace to remove or fix",
     "titleNotIndexedSynthetic": "Not indexed yet. Open Workspace to index.",
     "titleNotIndexedRepo": "Not indexed yet. Open the repo to index.",
     "updateAvailable": "Update available",
@@ -48,7 +48,6 @@
     "updateBannerCurrent": " (you have v{current})",
     "updateBannerCommand": "Run <code>{command}</code> to upgrade.",
     "updateBannerHighlights": "repowise <b>v{latest}</b> adds {titles}",
-    "newMark": "New",
     "updatedLabel": "Updated",
     "updatedNotice": "repowise is now <b>v{version}</b>.",
     "seeWhatChanged": "See what changed",
@@ -67,7 +66,7 @@
       "askGroup": "Ask",
       "askWithQuery": "Ask repowise: “{query}”",
       "askEmpty": "Ask repowise…",
-      "goTo": "Go to — {repo}",
+      "goTo": "Go to: {repo}",
       "noResults": "No results found.",
       "hintNavigate": "↑↓ navigate",
       "hintSelect": "↵ select",
@@ -75,7 +74,7 @@
     },
     "feedback": {
       "title": "Help us improve Repowise",
-      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default — no account needed.",
+      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default, and you need no account.",
       "empty": "Please enter your feedback.",
       "thanks": "Thanks for the feedback!",
       "failed": "Couldn't send feedback. Please try again.",
@@ -201,6 +200,11 @@
     "files": "Files",
     "tests": "Tests",
     "docDrift": "Doc drift",
+    "docFreshness": "Doc freshness",
+    "refactoring": "Refactoring",
+    "report": "Report",
+    "stats": "Stats",
+    "expand": "Show the whole path",
     "setup": "Setup"
   },
   "errors": {
@@ -258,7 +262,7 @@
     "indexingNowCount": "Indexing now ({count})",
     "indexingNowDescription": "Progress streams live; this page does not need a refresh to catch up.",
     "repositoriesTitle": "Repositories",
-    "repositoriesDescription": "Ordered by what needs attention first — never indexed, then behind their working tree, then by health score — rather than by when they last changed.",
+    "repositoriesDescription": "Ordered by what needs attention first (never indexed, then behind their working tree, then by health score), not by when they last changed.",
     "recentActivity": "Recent activity",
     "recentActivityDescription": "The last indexing and sync runs across every repository.",
     "quickActions": {
@@ -277,16 +281,15 @@
   "attention": {
     "unindexedOne": "{name} has not been indexed yet.",
     "unindexedMany": "{count} repositories have not been indexed yet.",
-    "behindOne": "{name} is behind its working tree — run repowise update in it to catch up.",
-    "behindMany": "{count} are behind their working trees — run repowise update in them to catch up.",
+    "behindOne": "{name} is behind its working tree. Run repowise update in it to catch up.",
+    "behindMany": "{count} are behind their working trees. Run repowise update in them to catch up.",
     "lowestScore": "Lowest health score is {score} out of 10, in {name}.",
     "nothingAnalysed": "None of them has been analysed yet, so there are no health scores to compare.",
     "allCurrent": "Every index is current with its checkout. {parts}"
   },
   "views": {
     "review": {
-      "title": "Review",
-      "description": "Pick a change, uncommitted work, a branch or a commit, to see what it reaches, which files to look at first, which tests to run and who to ask."
+      "title": "Review"
     },
     "files": {
       "title": "Files",
@@ -319,11 +322,13 @@
           "other": "other work"
         }
       },
-      "emptyTitle": "No scored commits yet",
+      "loadErrorTitle": "Could not load commits",
+      "loadErrorBody": "The commit list could not be read from the server. Reload the page to try again.",
+      "emptyTitle": "No commits in this index",
       "emptyAction": "Go to overview",
       "title": "Commits",
       "description": "Every commit, led by what it did to code health. Review priority from the diff's shape stays alongside as context.",
-      "emptyHint": "Per-commit change risk is captured on the next full index. Run a sync from the overview and the review queue fills in behind it.",
+      "emptyHint": "Commits and their change risk come from git history. A folder without git has none to show; in a git repository, sync from the overview to read them.",
       "scoreBehaviourTitle": "How the score behaves here",
       "scoreBehaviourDescription": "Two views of the same model: where the cuts fall, and what commit shape lands you above them.",
       "changeRisk": "Change risk",
@@ -334,7 +339,8 @@
       "viewByCommit": "By commit",
       "listTitle": "Commit history",
       "listDescription": "Newest first, each led by what it did to code health. The filters narrow the whole repository, not the page.",
-      "hotspotMark": "Hotspot",
+      "hotspotMark": "hotspot",
+      "fixMark": "bug fix",
       "emptyWindow": {
         "week": "No commits in the past week",
         "month": "No commits in the past month",
@@ -420,8 +426,8 @@
     },
     "changes": {
       "description": "Every merged change on the main line, read back from git: pull and merge requests, Gerrit changes and lone commits, with the files each one landed.",
-      "emptyTitle": "No changes indexed yet",
-      "emptyHint": "Changes are read from git history on the next index or update.",
+      "emptyTitle": "No changes in this index",
+      "emptyHint": "Changes are read from git history. A folder without git has none to show; in a git repository, sync from the overview to read them.",
       "emptyAction": "Go to overview",
       "merged": "Merged",
       "category": "Category",
@@ -625,6 +631,7 @@
       "areaRail": {
         "mapTitle": "Code health map",
         "mapDescription": "Every folder is a disc sized by lines of code and coloured by the lens. Zoom in and folders open into their sub-folders, then their files. Click a folder to open it, a file to read it in the rail.",
+        "mapProductionNote": "This map covers production code; the score above also counts tests and other support files.",
         "flatMapDescription": "Every file as a node, grouped into its folders and sized by lines of code. The lens re-marks the same field rather than redrawing it. Click a folder to zoom, a file to inspect it.",
         "searchPlaceholder": "Find a file in the map…",
         "mapLoadError": "Couldn't load the map",
@@ -735,6 +742,7 @@
       "promptDescription": "A ready-to-paste plan that hands your AI coding agent the ordered steps, which of them are mechanical, the evidence behind the diagnosis, and the id to query it back.",
       "loading": "Loading refactoring opportunities",
       "loadFailed": "Couldn't load refactoring opportunities. The repo may not be indexed yet, or the API is unreachable.",
+      "planLoadFailed": "Couldn't load this plan. It may have been resolved since the last index.",
       "loadFailedTitle": "Couldn't load refactoring",
       "unavailableTitle": "Refactoring analysis has not run yet",
       "unavailableDescription": "Run repowise update in this repository to analyse it. Opportunities appear here once the health pass has finished.",
@@ -750,7 +758,7 @@
       "description": "What this codebase has settled on and what is true of the checkout you are standing in: the constraints, the tradeoffs, and the facts that catch people out.",
       "ledeAccepted": "In force",
       "ledeConfirmed": "Confirmed",
-      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself — below, or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
+      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself, below or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
       "ledeNoGovernance": "Nothing is in force yet. A decision an agent records comes into force when the commit it cites merges to the default branch.",
       "ledeCandidates": "{count, plural, one {# background record is} other {# background records are}} below, mined from pull requests, commits, comments and sessions. {count, plural, one {It is} other {They are}} not in force; agents ask about {count, plural, one {it} other {them}} through get_why for the why behind the code.",
       "ledeAcceptedRecords": "{count, plural, one {# decision governs} other {# decisions govern}} this repository. An agent editing a file one of them names is told about it before it changes anything.",
@@ -818,8 +826,8 @@
         "showAutomation": "Show {count, plural, one {# bot and agent identity} other {# bot and agent identities}}",
         "noMatch": "Nobody matches this search",
         "clearSearch": "Clear search",
-        "noPeople": "No people yet",
-        "noPeopleDescription": "People land with the first git index.",
+        "noPeople": "No people in this index",
+        "noPeopleDescription": "Ownership comes from git history. A folder without git has none to show; in a git repository, the next sync reads it.",
         "showAllPeople": "Show all {all, select, yes {{count, plural, one {# contributor} other {# contributors}}} other {{count, plural, one {# person} other {# people}}}}",
         "loading": "Loading…",
         "risksIntro": "{files, plural, one {# file has} other {# files have}} one author and matter right now: {hotspots, plural, one {# is a hotspot} other {# are hotspots}} and {lowHealth, plural, one {# is} other {# are}} in weak health, across {dirs, plural, one {# directory} other {# directories}}. Hand them to your agent for a plan to get a second person reading each one.",
@@ -1204,6 +1212,7 @@
         "showAll": "All next steps",
         "hideAll": "Show fewer",
         "openIn": "Open Do next in {alias}",
+        "moreRepos": "Show {count, number} more {count, plural, one {repository} other {repositories}}",
         "fromQuarter": "From the last 90 days of commits."
       },
       "status": {
@@ -1220,10 +1229,17 @@
       "detailsSetupLink": "Each repository's setup steps",
       "lineMissingWorkspace": "Nothing at this path. Restore the checkout there, or remove it from the workspace.",
       "openMap": "Open the system map",
+      "more": "More",
+      "less": "Less",
       "rowsRepository": "Repository",
       "rowsHealth": "Health, out of 10",
       "rowsChanges": "Changes",
       "rowsConnected": "Connected to",
+      "rowsFind": "Find a repository",
+      "rowsShowAll": "Show all {count, number}",
+      "rowsShowFewer": "Show fewer",
+      "rowsFound": "{count, plural, one {# repository} other {# repositories}} found",
+      "rowsNoMatch": "No repository matches “{query}”.",
       "noConnections": "No connection between these repositories has been found yet.",
       "connect": {
         "calls": "{count, plural, one {# call} other {# calls}}",
@@ -1240,7 +1256,8 @@
         "join": ", ",
         "sentence": "<repo></repo> {does}.",
         "picture": "How the repositories connect. {connections}",
-        "pictureMore": "{count, plural, one {# more connected repository is} other {# more connected repositories are}} on the system map.",
+        "dependedOn": "Most depended on",
+        "usedBy": "used by {count, plural, one {# repository} other {# repositories}}",
         "alone": "No connection found yet: <names></names>",
         "none": "No connection found yet",
         "data": "likely the same database",
@@ -1256,7 +1273,8 @@
         "loading": "Reading what changed…",
         "failed": "Could not load this window.",
         "showMore": "Show {count} more",
-        "from": "Work across repositories, from {count, plural, one {# change} other {# changes}} {range}.",
+        "from": "{work, plural, one {# piece of work} other {# pieces of work}} across repositories, from {count, plural, one {# change} other {# changes}} {range}",
+        "fromChanges": "{count, plural, one {# change} other {# changes}} {range}",
         "rangeSince": "since the newest one you saw, on {date}",
         "rangeDays": "in the {days} days up to {date}",
         "unsummarized": "{count, plural, one {# change has} other {# changes have}} no written summary, so work there may be missing here.",
@@ -1284,19 +1302,17 @@
       "loadErrorTitle": "Couldn't load documentation pages",
       "loadErrorBody": "The backend did not return this repository's pages. Reload to try again.",
       "title": "Doc freshness",
-      "header": "Freshness across {count} pages",
-      "freshPct": "{pct}% of pages are fresh",
       "fresh": "Fresh",
       "stale": "Stale",
       "outdated": "Outdated",
-      "pctOfPages": "{pct}% of pages",
-      "distribution": "Distribution"
+      "unit": "of {count} pages are fresh",
+      "behind": "{count, plural, one {# page is} other {# pages are}} behind: the source changed after {count, plural, one {the page was} other {the pages were}} built. Regenerate {count, plural, one {it} other {them}} from the list below.",
+      "allFresh": "Every page matches the source it was built from."
     },
     "overview": {
       "title": "Overview"
     },
     "modules": {
-      "breadcrumb": "Code Health",
       "notFoundTitle": "Module not found",
       "notFoundDescription": "The requested module path doesn't exist in this repository's index."
     },
@@ -1318,7 +1334,86 @@
     },
     "docDrift": {
       "cleanTitle": "No documentation drift found",
-      "cleanBody": "Every file path the documentation names still resolves. It re-checks on each update, so look again after a rename or a move."
+      "cleanBody": "Everything the check could follow in the documents still exists. It runs again on each update.",
+      "summary": "{findings, plural, one {# reference} other {# references}} in {documents, plural, one {# document} other {# documents}} {findings, plural, one {does} other {do}} not match the repository",
+      "coverage": "This covers only references the check can follow, so there may be others.",
+      "caution": "Each one is worth a look, not a proven mistake.",
+      "newSinceUpdate": "{count, number} new since the last update.",
+      "showing": "Showing the first {shown, number} of {total, number}.",
+      "kindFilter": "Kind of reference",
+      "allKinds": "All kinds",
+      "kinds": {
+        "path": "Files",
+        "link": "Links",
+        "anchor": "Headings",
+        "command": "Commands",
+        "symbol": "Names in code"
+      },
+      "sentence": {
+        "path": "names <name></name>, which does not exist",
+        "link": "links to <name></name>, which does not exist",
+        "heading": "links to the heading <name></name>, which this document does not have",
+        "headingElsewhere": "links to the heading <name></name>, which <document></document> does not have",
+        "command": "names the command <name></name>, which does not exist",
+        "symbol": "names <name></name>, which is no longer in the code",
+        "other": "names <name></name>, which could not be found"
+      },
+      "line": "Line {line}",
+      "isNew": "new",
+      "mayBeExample": "may be an example",
+      "lessCertain": "less certain",
+      "likelyNow": "Likely now",
+      "fixAll": "Fix these with AI",
+      "fixOne": "Fix with AI",
+      "fixOneNamed": "Fix {document}:{line} with AI",
+      "onlyDocument": "Showing only <document></document>.",
+      "showAll": "Show all",
+      "nothingHere": "Nothing to fix here",
+      "loadError": "Couldn't load documentation drift",
+      "refreshError": "Couldn't refresh the list",
+      "staleRows": "The list below is from before.",
+      "retry": "Retry",
+      "asWritten": "The line as written",
+      "where": "Where in the document",
+      "checked": "What was checked",
+      "looked": {
+        "path": "No file in the repository has this name.",
+        "link": "No file exists at the path the link opens.",
+        "heading": "No heading in this document has that anchor.",
+        "headingElsewhere": "The linked document exists, but no heading in it has that anchor.",
+        "makeTarget": "No Makefile has a target with this name.",
+        "script": "No package.json has a script with this name.",
+        "symbol": "Nothing in the code has this name now."
+      },
+      "definedIn": "When the line was written it was defined in <place></place> (commit <commit></commit>).",
+      "suggestionBasis": {
+        "package_split": "Became a package",
+        "git_rename": "Renamed in git",
+        "similar_heading": "Similar heading",
+        "similar_target": "Similar target",
+        "symbol_rename": "Renamed symbol"
+      },
+      "openDocument": "Open document",
+      "promptTitle": "Documentation fix prompt",
+      "promptDescription": "Hand the line, what was checked and the rules for fixing it to an agent.",
+      "unavailable": {
+        "not_computed": {
+          "title": "Documentation has not been checked yet",
+          "description": "This index holds no results for this check, so there is no telling whether the documents are correct. It runs as part of an update."
+        },
+        "index_predates_doc_drift": {
+          "title": "This index is older than the documentation check",
+          "description": "There is nothing to read yet. Re-index the repository to run it."
+        },
+        "drift_read_failed": {
+          "title": "Could not read the results",
+          "description": "The index is there but the read failed, usually because another process has the database locked. Re-indexing will not help; try again in a moment."
+        },
+        "unknown": {
+          "title": "Documentation drift is unavailable",
+          "description": "The index gave a reason this version does not recognise. Updating Repowise may explain it."
+        }
+      }
     },
     "docsTabs": {
       "explorer": "Explorer",
@@ -1334,7 +1429,7 @@
       "copy": {
         "eyebrow": "Repo report",
         "back": "Overview",
-        "handToAgent": "Hand to agent",
+        "handToAgent": "Copy prompt",
         "share": "Share",
         "copyLink": "Copy link",
         "copyLinkHint": "Opens this report",
@@ -1383,7 +1478,7 @@
         },
         "measured": "measured",
         "startHere": "Start here",
-        "fixWithAgent": "Fix with agent",
+        "fixWithAgent": "Copy prompt",
         "fixWithAgentHint": "Copy one prompt for every open item in this section",
         "copyItemPrompt": "Copy prompt for this item",
         "moreInApp": "{n} more in the app",
@@ -1392,10 +1487,11 @@
         "linesCovered": "lines covered",
         "branchesCovered": "branches covered",
         "table": {
-          "function": "File",
+          "function": "Function or file",
+          "wholeFile": "Whole file",
           "ccn": "Max CCN",
           "lines": "Code lines",
-          "importers": "Importers",
+          "importers": "Used by",
           "changes": "Changes 90d",
           "document": "Document",
           "broken": "Broken"
@@ -1495,7 +1591,7 @@
       "cancel": "Cancel",
       "regenerateNotice": "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
       "regenerateNoticeGlobal": "Repositories without their own model regenerate their documentation with this one on their next sync. To try a model first, pick it in the chat model menu.",
-      "unconfirmedUrl": "This repository's .repowise/config.yaml sends requests to {url}, which has not been confirmed on this machine, so your API key is not sent there. Trust it only if you set it or know the host.",
+      "unconfirmedUrl": "This repository's .repowise settings send requests to {url}, which has not been confirmed on this machine, so your API key is not sent there. Trust it only if you set it or know the host.",
       "trustUrl": "Trust this URL",
       "sourceConfig": "Saved in .repowise/config.yaml.",
       "sourceGlobal": "From the default model in Settings.",
@@ -1538,7 +1634,7 @@
       "timeZoneNoMatch": "No time zone matches.",
       "timeZoneSaved": "Dates now show in {zone}.",
       "chatDockLabel": "Ask Repowise",
-      "chatDockHint": "The chat pill in the bottom-right of every repository page. Hiding it also hides the two controls below, and does not affect the full chat page.",
+      "chatDockHint": "The chat pill in the bottom-right of repository pages, except where the page has its own Ask box or map controls there. Hiding it also hides the two controls below, and does not affect the full chat page.",
       "chatDockAria": "Show the Ask Repowise chat pill",
       "chatAskLabel": "Ask about this",
       "chatAskHint": "The small chat button beside a file, symbol, finding, decision or commit. Hiding it removes those buttons; the pill and the full chat page still work.",
@@ -1760,15 +1856,15 @@
         "synced": "Connected"
       },
       "reason": "Found {evidence}",
-      "copyPrompt": "Copy prompt for your agent",
-      "copyPromptFor": "Copy prompt for your agent to connect {title}",
+      "copyPrompt": "Copy prompt",
+      "copyPromptFor": "Copy prompt to connect {title}",
       "copied": "Copied",
       "copyFailed": "Couldn't copy",
       "setupGuide": "Setup guide",
       "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
       "verifyWith": "Then check it worked",
-      "showCommand": "Show command",
-      "hideCommand": "Hide command",
+      "showCommand": "Show commands",
+      "hideCommand": "Hide commands",
       "fillNote": "Replace {placeholder} with your own. Your agent asks you for it.",
       "buildTitle": "Build your own plugin",
       "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
@@ -1875,7 +1971,7 @@
       "community": "Community",
       "calledBy": "Called by ({count})",
       "calls": "Calls ({count})",
-      "hotspot": "Hotspot · top {pct}%",
+      "hotspot": "Hotspot, top {pct}%",
       "stable": "Stable",
       "busFactorOne": "Bus factor 1",
       "bugMagnetTitle": "Repeatedly bug-fixed, most recently {age}.",
@@ -1900,16 +1996,13 @@
       "hideTree": "Hide pages tree",
       "showTree": "Show pages tree",
       "pagesToggle": "Pages",
-      "askQuestion": "Explain \"{title}\" using the source code, and name the files it rests on.",
-      "askLabel": "Ask about {title}",
-      "askPlaceholder": "Ask about this page",
       "more": "More",
       "menu": {
+        "search": "Search page text",
         "exportPage": "Export this page (Markdown)",
         "exportAll": "Export all pages (Markdown)",
         "exportZip": "Download ZIP archive",
-        "present": "Present",
-        "readerLevel": "Reader level"
+        "present": "Present"
       },
       "modelAsk": "Add a model to write the how and why on these pages.",
       "modelAskSub": "{count, plural, one {# page is} other {# pages are}} built from the index. Your agent's answers already use the index without one."
@@ -1959,7 +2052,9 @@
       "writtenBy": "Written by {model}",
       "writtenByModel": "Written by a model",
       "updated": "updated {relative}",
-      "inModule": "in {name}",
+      "inLayer": "{name} layer",
+      "onThisPage": "On this page",
+      "linkedBy": "Linked by {count}",
       "openFilePage": "Open file page",
       "openFilePageTitle": "Health, history and dependents for {path}",
       "builtFromSources": "Built from {count, plural, one {# source} other {# source files}}",
@@ -2127,7 +2222,7 @@
       "litNote": "{count, plural, one {The component that changed most is lit} other {The # components that changed most are lit}}, everything else is faint.",
       "notOnMap": "(not on the map)",
       "sectionTitle": "Since you looked: {name}",
-      "breakCapped": "The briefing lists the first 20 possible breaks across all components, so this list may be partial."
+      "breakCapped": "The briefing lists at most 20 possible breaks, shared across the components, so this list may be partial."
     }
   },
   "architecture": {
@@ -2154,7 +2249,6 @@
       "showingAll": "Showing primary and auxiliary directories present in this indexed checkout"
     },
     "graph": {
-      "communitiesDescription": "Files that depend on each other more than on the rest of the repo, detected automatically. Circle size is how much code a group holds, and the nearer the centre, the nearer an entry point. Double-click a group to see the files inside it and what they depend on.",
       "filesDescription": "Every file, grouped into the communities it depends on most, with a band for each strong link between communities. Hover or select a file to see exactly what it imports and what imports it."
     },
     "map": {
@@ -2169,13 +2263,10 @@
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",
-        "seeAllGrouped": "See all of them grouped",
         "loadMore": "Load {count} more"
       },
       "scope": {
         "label": "Graph scope",
-        "communities": "Communities",
-        "communitiesHint": "One circle per detected community",
         "files": "Files",
         "filesHint": "Individual files and how they depend on each other",
         "tree": "Tree",
@@ -2325,7 +2416,7 @@
     "nextAgent": "Next: your agent",
     "finish": "Finish in Setup",
     "repo": {
-      "title": "We mapped <em>{name}</em>",
+      "title": "We mapped {name}",
       "lede": "{files, plural, one {# file} other {# files}} and {years, plural, one {# year} other {# years}} of history, read on this machine. Nothing left it.",
       "ledeNoHistory": "{files, plural, one {# file} other {# files}}, read on this machine. Nothing left it.",
       "standout": "What stood out",
@@ -2378,7 +2469,7 @@
       }
     },
     "agent": {
-      "title": "Your agent can read <em>this map</em>",
+      "title": "Your agent can read this map",
       "lede": "It asks repowise first, so it reads less and guesses less.",
       "none": "No coding agent found on this machine. Install one, then connect it here or run repowise agents add.",
       "connected": "Connected. Restart it, then ask it one question about this repo.",
@@ -2419,7 +2510,7 @@
       "teamTitle": "Running this for a team?",
       "teamBody": "Hosted repowise indexes on every push, reviews pull requests and gives your team one dashboard.",
       "teamLink": "See hosted",
-      "title": "Now <em>ask it</em> something",
+      "title": "Now ask it something",
       "lede": "Paste one into {agent}. Each one is about this repo, so the answer is about your code.",
       "ledeAny": "Paste one into your agent. Each one is about your code, so the answer is too.",
       "ledeWorkspace": "Paste it into your agent. It asks across these repos, so the answer shows how they fit together.",
@@ -2427,8 +2518,8 @@
     },
     "nextAsk": "Next: ask it",
     "workspace": {
-      "title": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em> in {name}",
-      "titleNoName": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em>",
+      "title": "We mapped {count, plural, one {# repo} other {# repos}} in {name}",
+      "titleNoName": "We mapped {count, plural, one {# repo} other {# repos}}",
       "lede": "{files, plural, one {# file} other {# files}} and their shared history, read on this machine. Nothing left it.",
       "agentLede": "One workspace server answers about every repo in it.",
       "standout": "Across repos",
@@ -2527,7 +2618,7 @@
       "showAll": "Show all {count, number}",
       "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
       "connect": "The code reports errors to {tracker}, and no production error is stored. Connected, each error group names the function it was raised in.",
-      "connectButton": "Copy prompt for your agent",
+      "connectButton": "Copy prompt",
       "reasons": {
         "release_unknown": "release not set",
         "release_unreadable": "release not in this clone",
@@ -2629,7 +2720,9 @@
         "autoDepth": "Auto ({depth})"
       },
       "unchecked": "Part of this index predates the dependency check, so it cannot say which areas change together without an import link. Run repowise update to add it.",
-      "hiddenMark": "No import link between the areas"
+      "hiddenMark": "No import link between the areas",
+      "linkedMark": "Import link between the areas",
+      "otherMark": "Other area pairs"
     }
   },
   "coverage": {
@@ -2639,12 +2732,7 @@
   },
   "decisions": {
     "agent": {
-      "agreements": "Move working agreements to CLAUDE.md",
-      "review": "Check with your agent",
-      "edit": "Change with your agent",
-      "veto": "Veto with your agent",
-      "pin": "Pin with your agent",
-      "unpin": "Unpin with your agent"
+      "agreements": "Move working agreements to CLAUDE.md"
     },
     "add": {
       "trigger": "Record a decision",
@@ -2676,13 +2764,16 @@
       "discoverDescription": "Your agent reads each record against the code and its commits, puts the real ones in force and dismisses the rest. You see what it did under This week.",
       "addHeading": "Record the decisions this repository already follows",
       "addDescription": "Your agent reads the code and history and records the rules it clearly follows, each with the quote and commit it came from. You see each one here as it lands.",
-      "copy": "Copy prompt for your agent",
+      "copy": "Copy prompt",
       "copied": "Copied. Paste it into your agent.",
       "copyFailed": "Couldn't copy. Select the preview and copy it by hand.",
       "footnote": "Same text as <code>repowise decision discover</code>.",
       "recordMissed": "Record missed decisions",
       "addByHand": "Add one by hand",
-      "reviewAll": "Review all records"
+      "reviewAll": "Review all records",
+      "more": "More",
+      "morePrompts": "Copy another prompt",
+      "menuCopyFailed": "Couldn't copy. Your browser blocked the clipboard."
     },
     "board": {
       "movedOnly": "Showing the {count, plural, one {# decision} other {# decisions}} in force whose code changed after {count, plural, one {it was} other {they were}} accepted.",
@@ -2942,7 +3033,6 @@
       },
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
-      "openRow": "Open {title}",
       "moreFor": "More for {title}",
       "emptyComplete": "No priority fixes found. Repowise ran {checks, plural, one {# check} other {# checks}} over this index.",
       "emptyPartial": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. Not checked: {missing}.",
@@ -3034,7 +3124,6 @@
       "moreChanges": "and {count, plural, one {# more change} other {# more changes}}",
       "mightBreakTitle": "Might break for you",
       "mightBreakNone": "Nothing measured removes or breaks a public declaration.",
-      "moreBreaking": "and {count, plural, one {# more} other {# more}}",
       "shapeTitle": "Shape of the code",
       "shapeAdded": "{count, plural, one {# file added} other {# files added}}",
       "shapeRemoved": "{count, plural, one {# file removed} other {# files removed}}",
@@ -3050,7 +3139,6 @@
       "shapeNoneRead": "The structure of none of the {total} changes was read.",
       "shapeLinks": "{count, plural, one {# current connection between components that involves the files added} other {# current connections between components that involve the files added}}",
       "shapeNone": "No structural change measured (dependency version changes and references to folders in this repository are not counted).",
-      "otherChanges": "{count, plural, one {# other change} other {# other changes}} outside these components",
       "signals": {
         "lines": "{count, plural, one {# production line} other {# production lines}}",
         "changes": "{count, plural, one {# change} other {# changes}}",
@@ -3064,18 +3152,15 @@
       "sectionThemes": "{count, plural, one {# theme} other {# themes}}",
       "sectionItems": "{count, plural, one {# item} other {# items}}",
       "gistMore": "(+{count} more)",
-      "breakMeasured": "{count, plural, one {# public declaration measured as removed or changed.} other {# public declarations measured as removed or changed.}}",
-      "breakSplit": "{measured} measured, {uncertain} not confirmed.",
       "coverageChecked": "Checked {checked} of {eligible} changes for interface breaks.",
       "noneFoundChecked": "None found in the {checked} checked.",
       "mightBreakRemovedFrom": "removed from",
       "mightBreakChangedIn": "changed incompatibly in",
       "uncertain": "not confirmed",
       "uncertainHint": "The comparison could not confirm that this breaks callers.",
-      "breakRows": "{count, plural, one {The # change, with its file} other {The # changes, with their files}}",
-      "readInWiki": "Read in the wiki:",
+      "readInWiki": "Read in the documentation:",
       "onTheMap": "Show on the map",
-      "wiki": "wiki",
+      "wiki": "documentation",
       "sectionsNav": "Briefing sections",
       "closeBriefing": "Close the briefing",
       "stalled": "Still being prepared after two minutes. Reload the page to check again.",
@@ -3100,9 +3185,24 @@
       "healthScore": "Health {score}",
       "healthSteady": "Health {score}, steady",
       "healthMove": "Health {score} ({delta} this week)",
-      "healthScoringChanged": "Health {score} (scoring changed this week)",
+      "healthScoringChanged": "Health scoring changed this week, so the score is not compared with last week's.",
       "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part.",
-      "coverageOutside": "Not listed: {count, plural, one {# break} other {# breaks}} made by commits outside this window's changes."
+      "coverageOutside": "Not listed: {count, plural, one {# break} other {# breaks}} made by commits outside this window's changes.",
+      "mainChanges": "Main changes",
+      "measuredFacts": "Measured facts",
+      "storyChanges": "{count, plural, one {# change} other {# changes}}",
+      "storyFiles": "Mostly in",
+      "listedOf": "{shown} of {total} listed here.",
+      "seeAllChanges": "See all changes",
+      "explore": "Explore by component",
+      "exploreHint": "{shown} of {total} components, most changed first",
+      "breakCountSoFar": "{count, plural, one {# possible interface change} other {# possible interface changes}} found so far.",
+      "changeSize": "{count, plural, one {# production line} other {# production lines}} in {name}",
+      "notCheckedWhy": "No change was checked for interface breaks: {reason}.",
+      "outsideComponents": "Outside any component",
+      "breakGroupOther": "Not confirmed, or in other components",
+      "breakMoreGroups": "Show {count} more",
+      "summaryBreaksSoFar": "{count, plural, one {# possible break} other {# possible breaks}} so far"
     },
     "currentChange": {
       "uncommitted": "{files, plural, one {# uncommitted file} other {# uncommitted files}}",
@@ -3154,7 +3254,7 @@
       "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository."
     },
     "analysisTimeout": "Analysis is taking longer than expected. Reload to see the results.",
-    "syncStarted": "Sync started — findings refresh when it completes",
+    "syncStarted": "Sync started. Findings refresh when it completes",
     "syncFailed": "Couldn't start a sync",
     "description": "Secrets, dangerous patterns, and policy hits detected while indexing. Findings refresh on every sync.",
     "loadFailed": "Couldn't load findings",
@@ -3193,7 +3293,6 @@
     "ledeNoGraph": "No system graph has been built yet, so there is nothing to measure. Run a workspace sync to build one.",
     "dsmTitle": "Dependency-structure matrix",
     "dsmDescription": "Each filled cell means the row service depends on the column service, tinted by transport. Red cells break a declared rule; amber cells sit on a cycle. The matrix counts co-change relationships too, so its total runs above the structural-link figure above.",
-    "dsmSystemMapLink": "System map",
     "violationsTitle": "Rule violations",
     "violationsTitleCount": "Rule violations ({count})",
     "violationsDescription": "Dependencies that exist in the graph but are forbidden by a rule you declared.",
@@ -3210,7 +3309,7 @@
     "ruleCheckedClean": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and nothing breaks them.",
     "ruleCheckedViolations": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and {violations, plural, one {# dependency breaks them} other {# dependencies break them}}.",
     "ruleNoneDeclared": "The check has run, but no dependency rules are declared, so it had nothing to enforce. Add a <c>conformance:</c> block to <f>.repowise-workspace.yaml</f> to describe which services may depend on which.",
-    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict — an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
+    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict: an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
     "emptyNoRulesBrokenTitle": "No rules are broken",
     "emptyNoRulesBrokenDescription": "Every dependency in the graph is allowed by the rules you declared.",
     "emptySomeNamesDescription": "No dependency in the graph breaks a rule, but some rules may have no effect. See the names above.",
@@ -3227,9 +3326,9 @@
       "patternChanged": "A pattern covers more services since their names changed."
     },
     "emptyNoRulesDeclaredTitle": "No rules declared",
-    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in .repowise-workspace.yaml, then run `repowise workspace check` to gate CI on it.",
+    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in `.repowise-workspace.yaml`, then run `repowise workspace check` to gate CI on it.",
     "emptyNotCheckedTitle": "Not checked yet",
-    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health — run `repowise workspace check` to produce one.",
+    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health: run `repowise workspace check` to produce one.",
     "emptyUnavailableTitle": "Conformance report unavailable",
     "emptyUnavailableDescription": "The report could not be read. Run a workspace sync to rebuild it.",
     "ribbon": {
@@ -3584,8 +3683,8 @@
     "colCalls": "Calls",
     "colData": "Data and queues",
     "colChange": "If it changes",
-    "tooLarge": "Too many services and connections to draw at a readable size. Open a system or a service to see what surrounds it.",
-    "tooLargeParts": "Too many services and connections to draw at a readable size. Open a service to see what surrounds it.",
+    "keyDot": "A bigger dot is used by more",
+    "keyCrowded": "Point at a name to see its lines",
     "moreNames": "and {n, number} more",
     "showAll": "Show all {n, number}",
     "showMore": "Show {n, number} more",
@@ -3768,7 +3867,7 @@
   "setup": {
     "title": "Setup",
     "doneTitle": "You're set up",
-    "progress": "{done} of {total} setup steps done. Each row also shows its terminal command.",
+    "progress": "{done} of {total} setup steps done.",
     "doneLede": "{agent} made its first call {when}. The index updates after each commit.",
     "yourAgent": "Your agent",
     "askOne": "Ask it:",
@@ -3781,14 +3880,12 @@
     "writesOffShort": "Changes from the browser are off on this server. Run the command in a terminal.",
     "writeFailed": "That didn't work",
     "tour": "Take the tour",
-    "copyPrompt": "Copy prompt for your agent",
+    "copyPrompt": "Copy prompt",
     "promptDescription": "Hand this to your coding agent. It names the command and how to check the result.",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
     "showFiles": "Show files",
     "hideFiles": "Hide files",
-    "showDetails": "Show details",
-    "hideDetails": "Hide details",
     "connect": "Connect {agent}",
     "disconnect": "Disconnect",
     "disconnectAgent": "Disconnect {agent}",
@@ -3841,7 +3938,7 @@
         "detailUpToDate": "{files} files indexed at {commit}.",
         "detailIncomplete": "There's no complete index for this repository yet.",
         "detailBehind": "Indexed at {indexed}. HEAD has moved on to {live}.",
-        "detailMissing": "Indexed at {indexed}, a commit this history no longer has (rebased or reset), so pass a commit the index covers with --since.",
+        "detailMissing": "Indexed at {indexed}, a commit this history no longer has (rebased or reset). The next update rebuilds the index.",
         "detailSkipped": "{count, plural, one {# file could not be parsed, so its symbols are missing from the graph.} other {# files could not be parsed, so their symbols are missing from the graph.}}"
       },
       "agent": {
@@ -3947,7 +4044,7 @@
       "eyebrowNoCall": "Your agent has called this index",
       "title": "Finish setup with your agent",
       "body": "It turns on what this repo is missing, adds the coverage reports it finds, connects the errors, slow routes and slow queries of the running system it can reach, and asks you one thing at most.",
-      "copy": "Copy prompt for your agent",
+      "copy": "Copy prompt",
       "copied": "Copied. Paste it into your agent.",
       "copyFailed": "Couldn't copy. Select the preview and copy it by hand.",
       "footnote": "Same text as <code>repowise next --prompt setup</code>. Or do the rows yourself below.",
@@ -3968,7 +4065,7 @@
       "heroEyebrow": "An agent has called this workspace",
       "heroTitle": "Finish setup across the workspace with your agent",
       "heroBody": "One prompt. It runs the setup loop in each repo with steps left and asks you one thing at most.",
-      "heroCopy": "Copy prompt for your agent",
+      "heroCopy": "Copy prompt",
       "heroCopied": "Copied. Paste it into your agent.",
       "heroCopyFailed": "Couldn't copy. Select the preview and copy it by hand.",
       "foot": "Open a repo's Setup for its rows and prompts.",
@@ -3998,7 +4095,7 @@
       }
     },
     "step": {
-      "copyPrompt": "Copy prompt for your agent",
+      "copyPrompt": "Copy prompt",
       "copied": "Copied",
       "showCommand": "Show command",
       "hideCommand": "Hide command",

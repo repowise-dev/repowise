@@ -136,6 +136,25 @@ async def unwritten_model_page_count(session: Any, repo_id: str) -> int:
     return sum(1 for record in await _model_page_records(session, repo_id) if record.is_template)
 
 
+async def has_model_written_page(session: Any, repo_id: str) -> bool:
+    """Whether a model wrote any live page, of any type, in this wiki."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+    from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
+    row = await session.execute(
+        select(Page.id)
+        .where(
+            Page.repository_id == repo_id,
+            Page.provider_name != TEMPLATE_PROVIDER_NAME,
+            Page.freshness_status != "tombstone",
+        )
+        .limit(1)
+    )
+    return row.first() is not None
+
+
 async def generate_model_calls(session: Any, repo_id: str, repo_path: Any) -> int:
     """Model calls a default ``generate`` makes: its pages plus the pending decision lanes.
 

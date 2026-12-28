@@ -1,9 +1,9 @@
 import * as React from "react";
-import { Scale } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { stripMarkdown } from "../lib/format";
 import type { GoverningDecisionRef } from "@repowise-dev/types/files";
 import { FileSection } from "./file-section";
+import { VIEW_ICONS } from "../view-icons";
 
 /** A decision's state, as a mono micro-label rather than a coloured pill.
  *  Only `deprecated` and `superseded` take ink, because those are the two that
@@ -38,7 +38,7 @@ export function FileDecisionsTab({
     return (
       <EmptyState
         titleAs="h2"
-        icon={<Scale className="h-8 w-8" />}
+        icon={<VIEW_ICONS.decisions className="h-8 w-8" />}
         title="No governing decisions"
         description="This file is not directly linked to any architectural governing decisions."
       />

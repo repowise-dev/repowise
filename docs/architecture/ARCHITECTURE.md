@@ -509,16 +509,17 @@ repo-wide name match, which the source comments label as a guess.
 Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go and Swift.
+Go.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
+language in place of the tiers. C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, TypeScript and
 JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
 expression of a method body from the facts the parser stored for the file, applies the
 language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
-TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
-stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin, argument labels,
+extensions and protocols in Swift), and
+stamps its edges `type_engine`. Where the rules of C#, Java, Rust, Kotlin or Swift leave several
 members it makes no edge. In the others a value that may be one of a few classes gets an
 edge to the method of each.
 
@@ -728,7 +729,9 @@ haven't actually changed in a meaningful way.
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
 and `HEAD`. A directory with no commit diffs content fingerprints against
-`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`).
+When git no longer has `last_sync_commit`, every file counts as changed and the
+index is rebuilt with no model or embedding call (`update_cmd/lost_base.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
