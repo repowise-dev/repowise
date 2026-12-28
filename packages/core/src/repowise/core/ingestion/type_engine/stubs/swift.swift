@@ -972,10 +972,10 @@ extension Publishers.Merge5 { public func merge<P: Publisher>(with other: P) -> 
 extension Publishers.Merge6 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge7<A, B, C, D, E, F, P> {} }
 extension Publishers.Merge7 { public func merge<P: Publisher>(with other: P) -> Publishers.Merge8<A, B, C, D, E, F, G, P> {} }
 public enum Subscribers { public enum Completion<Failure> { case finished; case failure(Failure) } }
-public struct AnyPublisher<Output, Failure>: Publisher { public init<P: Publisher>(_ publisher: P) where P.Output == Output, P.Failure == Failure }
-public final class PassthroughSubject<Output, Failure>: Publisher { public init(); public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
-public final class CurrentValueSubject<Output, Failure>: Publisher { public init(_ value: Output); public var value: Output { get }; public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
-public final class AnyCancellable: Hashable { public init(_ cancel: @escaping () -> Void); public func cancel() {}; public func store<C: RangeReplaceableCollection>(in collection: inout C) {}; public func store(in set: inout Set<AnyCancellable>) {} }
+public struct AnyPublisher<Output, Failure>: CustomStringConvertible, Publisher { public init<P: Publisher>(_ publisher: P) where P.Output == Output, P.Failure == Failure }
+public final class PassthroughSubject<Output, Failure>: Publisher, Subject { public init(); public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
+public final class CurrentValueSubject<Output, Failure>: Publisher, Subject { public init(_ value: Output); public var value: Output { get }; public func send(_ input: Output) {}; public func send() {}; public func send(completion: Subscribers.Completion<Failure>) {} }
+public final class AnyCancellable: Cancellable, Hashable { public init(_ cancel: @escaping () -> Void); public func cancel() {}; public func store<C: RangeReplaceableCollection>(in collection: inout C) {}; public func store(in set: inout Set<AnyCancellable>) {} }
 
 // -- XCTest ----------------------------------------------------------------------------
 

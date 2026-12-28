@@ -26,6 +26,7 @@ from .known import (
     is_unsure,
     stripped,
     sure,
+    unsure,
 )
 
 if TYPE_CHECKING:
@@ -290,6 +291,9 @@ def common(relations: Relations, program: Program, arms: list[Type]) -> Type:
         return None
     if len(known) == len(arms) and all(t == known[0] for t in known):
         return known[0]
+    if any(map(is_unsure, known)):
+        held = common(relations, program, [sure(t) for t in arms])
+        return held if held is None or is_optional(held) else unsure(held)
     held = known[0]
     if None in arms:
         return None

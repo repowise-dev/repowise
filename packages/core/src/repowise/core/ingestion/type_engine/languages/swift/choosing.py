@@ -62,6 +62,11 @@ class Fit:
     def member(self) -> MemberInfo:
         return self.hit.member
 
+    @property
+    def converted(self) -> int:
+        """How many arguments go only as another type, a ``CGFloat`` as a ``Double``."""
+        return sum(BY_VALUE <= score < FREE for score in self.scores)
+
 
 #: The parameter each argument of a call goes to.
 _Placed = list[tuple[Hit, list[int]]]
@@ -271,6 +276,32 @@ class Chooser:
         if arg.mode == BY_REFERENCE:
             return self._relate.converts(arg.type, p)
         return self._relate.passes(arg.type, p)
+
+    def refuses(self, member: MemberInfo, args: Sequence[Given]) -> bool:
+        """Whether *member* certainly does not take one of *args*. What was read as an optional
+        or with type arguments may have been read wrong."""
+        placed = place(member.decl.params, args)
+        if placed is None:
+            return True
+        asked = self._index.signature(member).params
+        return any(self._is_refused(arg, stripped(asked[i])) for arg, i in zip(args, placed, strict=True))
+
+    def _is_refused(self, arg: Given, p: Type) -> bool:
+        if p is None or not _is_plain(p):
+            return False
+        if arg.open is not None:
+            return arg.open.expr[0] == "lambda" and self._index.function_type(p) is None
+        if not _is_certain(arg.type):
+            return False
+        score = self._passes(arg, p)
+        if score is None or arg.type[0] != "x":
+            return score is None
+        return self._is_type_of_ours(p)
+
+    def _is_type_of_ours(self, p: Type) -> bool:
+        """Whether no outside type goes as *p*. One may go as a protocol of ours."""
+        info = self._index.info(p)
+        return info is not None and not info.library and info.kind != "protocol"
 
     @staticmethod
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
@@ -527,24 +558,25 @@ class Chooser:
         if arg.type is None or is_unsure(arg.type):
             return -1
         near, far = a.scores[i], b.scores[i]
-        if (nearer := _by_kind(near, far)) != 0:
-            return nearer
+        if SAME in (near, far) and near != far:
+            return 1 if near == SAME else -1
         up, down = (self._relate.converts(*pair) is not None for pair in ((p, q), (q, p)))
         if up != down:
             return 1 if up else -1
         return (near < far) - (near > far)
 
 
-def _by_kind(near: int, far: int) -> int:
-    """1 where the score *near* says more than *far* whatever the types are, -1 for the
-    reverse: the type itself goes first and a conversion of the value last."""
-    if SAME in (near, far):
-        return (far != SAME) - (near != SAME)
-    return (BY_VALUE <= far < FREE) - (BY_VALUE <= near < FREE)
-
-
 def _is_plain(t: Any) -> bool:
     return bool(t[0] == "c" and not t[2])
+
+
+def _is_certain(t: Any) -> bool:
+    """Whether *t* is a literal, or a type without type arguments."""
+    return t is not None and not is_unsure(t) and (t[0] in ("l", "x") or _is_plain(t))
+
+
+def unconverted(fits: Iterable[Fit]) -> list[Fit]:
+    return [fit for fit in fits if not fit.converted]
 
 
 def _is_foreign(fit: Fit) -> bool:
@@ -680,4 +712,4 @@ def _may_be_left_out(param: Param) -> bool:
     return param.default is not None or param.mode == VARIADIC
 
 
-__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "Overloads", "is_optional", "place"]
+__all__ = ["MANY", "VOID", "Chooser", "Fit", "Given", "Overloads", "is_optional", "place", "unconverted"]

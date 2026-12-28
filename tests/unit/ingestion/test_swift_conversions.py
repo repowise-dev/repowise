@@ -25,7 +25,7 @@ extension Label {
 
 @pytest.mark.parametrize("made", [
     "Double(i)", "Double(3)", "Double(half)", "Double(size)", "TimeInterval(i)", "Double(i) * 2",
-    "Double(text)!", "Double(text) ?? 0", "Double(count)", "size", "1.5", "Double(unread)",
+    "Double(text)!", "Double(text) ?? 0", "Double(count)", "1.5", "Double(unread)",
 ])
 def test_a_number_made_of_another_goes_to_a_method_added_to_a_library_type(one, made: str) -> None:
     assert one(_LABEL + f"""
@@ -144,23 +144,88 @@ func run(i: Int, small: UInt8, d: Double, p: UnsafePointer<Int>) {
     }
 
 
-def test_a_call_that_no_function_of_ours_takes_stays_open_on_an_outside_type(one) -> None:
+def test_a_cgfloat_leaves_open_what_the_library_may_have_for_it(one) -> None:
+    # SwiftUI and UIKit take a CGFloat for most of these, and nothing says so here.
+    assert one("""
+extension View {
+    func cornerRadius(_ v: Double) -> some View { self }
+    func offset(x: Double, y: Double) -> some View { self }
+}
+extension UIColor { convenience init(white: Double, alpha: Double) { self.init() } }
+extension Double { func up(_ d: Double) {} }
+class Own { func take(_ d: Double) {} }
+func free(_ d: Double) {}
+func run(t: Text, c: CGFloat, d: Double, o: Own) {
+    t.«radius»cornerRadius(c); t.«offset»offset(x: c, y: c); _ = «color»UIColor(white: c, alpha: c)
+    t.«exact»cornerRadius(d); d.«number»up(c); o.«ours»take(c); «free»free(c)
+}
+""") == {
+        "radius": "?member", "offset": "?member", "color": "?member",
+        "exact": "View.cornerRadius", "number": "?member", "ours": "Own.take", "free": "free",
+    }
+
+
+def test_a_function_that_converts_nothing_goes_first(one) -> None:
+    assert one("""
+class A { func a() {} } ; class B { func b() {} }
+func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> A { A() }
+func mix(_ a: Double, _ b: Double, _ t: Double) -> B { B() }
+func mix(_ a: Float, _ b: Float, _ t: Float) -> B { B() }
+func name(_ a: Double, _ s: String) -> B { B() }
+func name(_ a: CGFloat, _ s: String?) -> A { A() }
+func + (l: Double, r: Int) -> Double { l }
+func pick(_ d: Double) -> B { B() }
+func pick(_ d: CGFloat) -> A { A() }
+func run(c: CGFloat, d: Double) {
+    mix(c, c, 0.5).«mix»a(); mix(d, d, 0.5).«double»b(); name(c, "a").«name»a()
+    pick(c + 1).«sum»a(); pick(d + 1).«own»b()
+}
+""") == {"mix": "A.a", "double": "B.b", "name": "A.a", "sum": "A.a", "own": "B.b"}
+
+
+@pytest.mark.parametrize("where", [
+    "func run<T: Numeric & Comparable>(_ t: T) { CALL }",
+    "typealias Both = Numeric & Comparable\nfunc run<T: Both>(_ t: T) { CALL }",
+    "struct Held<T> { let t: T }\nextension Held where T: Numeric & Comparable { func run() { CALL } }",
+])
+def test_a_type_parameter_is_all_that_its_limits_name(one, where: str) -> None:
+    assert one("""
+class A { func a() {} } ; class B { func b() {} }
+func add<T: Numeric>(_ t: T) -> A { A() }
+func add(_ t: Any) -> B { B() }
+""" + where.replace("CALL", "add(t).«it»a()")) == {"it": "A.a"}
+
+
+@pytest.mark.parametrize("value", [
+    "f ? Double(x.v) : 0.5", "f ? 0 : Double(x.v)", "if f { Double(x.v) } else { 1.0 }",
+    "[1.0, Double(x.v)][0]", "[Double(x.v), 1.0][0]",
+])
+def test_a_number_of_what_nobody_read_beside_a_literal_is_that_number(one, value: str) -> None:
+    assert one(f"""
+extension Double {{ func own() {{}} }}
+func run(x: Unread, f: Bool) {{ let n = {value}; n.«it»own() }}
+""") == {"it": "Double.own"}
+
+
+def test_a_call_that_no_function_of_ours_takes_is_open_unless_that_is_certain(one) -> None:
     assert one("""
 struct Style {}
 extension Label {
-    func paint(_ s: Style) {}
+    func paint(_ s: Style) {} ; func plain(_ d: Double) {}
     convenience init(style: Style) { self.init() }
 }
-extension UIView { func addSubview(_ s: Style) {} }
-extension String { func hasPrefix(_ s: Style) -> Bool { true } ; func paint(_ s: Style) {} }
-func run(l: Label, s: String, v: UIView, i: Int) {
-    l.«misfit»paint(i); s.«text»paint(i); «made»Label(style: i)
-    v.«apple»addSubview(i); s.«library»hasPrefix(i); l.«labels»paint(with: i)
+extension Text { init(_ s: Style) { fatalError() } }
+extension DispatchQueue { func async(_ s: Style) {} }
+extension UITableView { func cellForRow(at s: Style) {} }
+extension String { func hasPrefix(_ s: Style?) -> Bool { true } }
+func run(l: Label, s: String, i: Int, d: Double?, q: DispatchQueue, t: UITableView, at: IndexPath) {
+    l.«maybe»plain(d); l.«number»paint(i); «made»Label(style: i); _ = «text»Text("a")
+    _ = «sum»Text("a \\(i)"); q.«closure»async { }; t.«outside»cellForRow(at: at)
+    s.«library»hasPrefix("a"); l.«labels»paint(with: i)
 }
-""") == {
-        "misfit": "?member", "text": "?member", "made": "?member",
-        "apple": "outside", "library": "outside", "labels": "outside",
-    }
+""") == {"maybe": "?member"} | dict.fromkeys(
+        ("number", "made", "text", "sum", "closure", "outside", "library", "labels"), "outside"
+    )
 
 
 # -- The initializer of a struct that writes none ------------------------------

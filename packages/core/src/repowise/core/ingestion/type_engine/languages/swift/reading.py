@@ -15,7 +15,7 @@ from ...types import NULL, Type
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, _Function
 from .calling import OF_THEIRS, Caller, Level, is_open_form
-from .choosing import Given
+from .choosing import Given, unconverted
 from .known import (
     ARRAY,
     BOOL,
@@ -315,7 +315,8 @@ class SwiftReader(Caller):
         free = [Hit(m, {}, rank) for rank, m in self.program.names.members(op, self.path, self.index)]
         if None not in types:
             above = {h.member.id: h for t in types for h in self.members(t, op)}
-            fits = self.chooser.fitting([*above.values(), *free], args, ())
+            # The library has its own for two of a kind, so none that converts one is meant.
+            fits = unconverted(self.chooser.fitting([*above.values(), *free], args, ()))
             best = self._best(fits, args) if fits else []
             rets = {fit.ret for fit in best}
             return bool(best), rets.pop() if len(rets) == 1 else None

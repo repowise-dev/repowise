@@ -405,14 +405,17 @@ class Caller(Walker):
         return self._misfit(name, misfits, site, args, on)
 
     def _best(self, fits: list[Fit], args: list[Given], wanted: Type = None) -> list[Fit]:
+        fewest = min(fit.converted for fit in fits)
+        fits = [fit for fit in fits if fit.converted == fewest]
         if wanted is not None and len(fits) > 1:
             fits = [f for f in fits if self._may_give(f.ret, wanted)] or fits
         return self.chooser.best(fits, args, waits=self.waits)
 
     def _may_be_outside(self, best: list[Fit], args: Sequence[Given]) -> bool:
         """Whether *best* are of an extension of an outside type that may have one of its own
-        for just these arguments, which would run instead: *best* leave out a parameter, or
-        nobody knows what an argument is. None of others takes a type of the repo."""
+        for just these arguments, which would run instead: *best* convert an argument, leave
+        out a parameter, or nobody knows what an argument is. None of others takes a type of
+        the repo."""
         if (first := best[0].member.owner) is None or first.kind != "impl":
             return False
         unread = {i for i, a in enumerate(args) if a.type is None and a.open is None and not a.functions}
@@ -420,9 +423,12 @@ class Caller(Walker):
             (owner := fit.member.owner) is not None
             and owner.kind == "impl"
             and (t := self.program.extended(owner)) is not None
-            and t[0] == "x"
+            and (t[0] == "x" or (fit.converted and self._is_library(t)))
             and not any(map(self._is_own, fit.wanted, fit.scores))
-            and _has_a_twin(fit, t[1], args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            and (
+                fit.converted
+                or _has_a_twin(fit, t[1], args, any((t := stripped(fit.wanted[i])) and t[0] != "v" for i in unread))
+            )
             for fit in best
         )
 
@@ -537,14 +543,15 @@ class Caller(Walker):
         self.settle(args, [OF_THEIRS] * len(args) if self.is_of_apple(on) else ())
         own = [h for h in misfits if not h.member.library]
         near = self._placing(own, args)
+        maybe = [h for h in near if not self.chooser.refuses(h.member, args)] if near else near
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
         outside = on is not None and (on[0] == "x" or self._is_library(on))
         if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
-        if outside and near and not self._is_theirs_by_labels(name, misfits, args, on):
-            self.answer(site, _untaken(near))
+        if outside and maybe and not self._is_theirs_by_labels(name, misfits, args, on):
+            self.answer(site, _untaken(maybe))
         else:
             self.answer(site, self._why_none(name, misfits, own, on, outside))
         return None
@@ -657,7 +664,8 @@ class Caller(Walker):
             if not self._may_be_outside(best, args):
                 return None
             return Answer(unknown="member", candidates=_symbols(fit.hit for fit in best))
-        near = self._placing(hits, args) if info is None or info.library else ()
+        near = self._placing(hits, args) if info is None or info.library else []
+        near = [h for h in near if not self.chooser.refuses(h.member, args)]
         if not near or self._is_theirs_by_labels(INIT, near, args, t):
             return None
         return _untaken(near)

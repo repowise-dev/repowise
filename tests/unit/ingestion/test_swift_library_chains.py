@@ -99,6 +99,23 @@ func run() {{ {chain}.catch {{ slip in slip.«slip»tell(); return get() }}.sink
 """) == {"slip": "Slip.tell", "page": "Page.turn"}
 
 
+def test_what_combine_says_its_classes_are(one) -> None:
+    assert one("""
+class A { func a() {} } ; class B { func b() {} }
+extension Subject { func push() {} }
+extension Cancellable { func drop() {} }
+func add(_ c: Cancellable) -> A { A() }
+func add(_ c: any Subject) -> A { A() }
+func add(_ c: Any) -> B { B() }
+func run(c: AnyCancellable, p: PassthroughSubject<Int, Never>, v: CurrentValueSubject<Int, Never>) {
+    add(c).«held»a(); add(p).«passes»a(); add(v).«keeps»a(); p.«push»push(); c.«drop»drop()
+}
+""") == {
+        "held": "A.a", "passes": "A.a", "keeps": "A.a",
+        "push": "Subject.push", "drop": "Cancellable.drop",
+    }
+
+
 def test_a_type_of_the_repository_goes_before_the_one_of_combine(one) -> None:
     assert one("""
 class Page { func turn() {} }

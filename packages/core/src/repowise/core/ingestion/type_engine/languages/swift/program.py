@@ -427,6 +427,9 @@ class Program:
             if not level:
                 level = [protocols.pop(0)]
             t, depth = level.pop(0)
+            if t is not None and t[0] == "i":
+                level[:0] = [(part, depth) for part in t[1]]
+                continue
             if t is None or t[0] not in ("c", "x"):
                 unseen |= t is None
                 unknown |= t is None
