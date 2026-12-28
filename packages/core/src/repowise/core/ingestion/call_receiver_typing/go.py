@@ -90,7 +90,7 @@ class GoReturnTypes:
         walker = self._go_selectors()
         owner = walker.receiver_type(file_path, call.line, chain)
         hit = None if owner is None else walker.promoted_method(owner, call.target_name)
-        if hit is None or self._refuses_recursion(hit[1], caller_id, call):
+        if hit is None or self._refuses_recursion(hit[1], caller_id):
             return None
         return ResolvedCall(caller_id, hit[1], 0.88, call.line, "receiver_chain_import")
 

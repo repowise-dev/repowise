@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase, is_cpp_header
+from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -278,10 +278,10 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "swift": _LanguageCallStrategies(engine="_swift_engine"),
     # Dart has no package tier of its own, so a typed receiver is looked for in
     # the caller's file, in what the file imports, and then in the global pair
-    # index. A Dart chained call is
-    # resolved by its inner call's return type or not at all: on pub its bare
-    # name bound `File(p).statSync()` and `.then()` to repo functions. The
-    # flag reaches chains only, since no Dart member call has a bare twin.
+    # index. A chained call is resolved by its inner call's return type or not
+    # at all: on pub its bare name bound `File(p).statSync()` and `.then()` to
+    # repo functions. The flag reaches chains only, since no Dart member call
+    # has a bare twin.
     "dart": _LanguageCallStrategies(
         constructor=("_resolve_dart_named_constructor",),
         member_fallback=_TYPED_RECEIVER,
@@ -585,7 +585,7 @@ class LanguageStrategiesMixin:
         if own is not None:
             # The caller's package owns the name, so no import can: a call to
             # the caller itself is recursion, or nothing.
-            if self._refuses_recursion(own, caller_id, call):
+            if self._refuses_recursion(own, caller_id):
                 return None
             origin = "enclosing_class" if package else "same_file"
             return ResolvedCall(caller_id, own, 0.95, call.line, origin)
@@ -716,7 +716,7 @@ class LanguageStrategiesMixin:
                 return None
             if sym_id is None:
                 continue
-            if self._refuses_recursion(sym_id, caller_id, call):
+            if self._refuses_recursion(sym_id, caller_id):
                 return None
             own = depth == 0 and not dispatch.is_super
             origin = dispatch.origin if own else dispatch.inherited_origin
@@ -805,7 +805,7 @@ class LanguageStrategiesMixin:
             # Tcl only looks further when the command is absent here; two
             # candidates it cannot tell apart leave the call unresolved.
             hit = _tcl_pick(found, file_path, sourced, _tcl_origins(namespace))
-            if hit is None or self._refuses_recursion(hit[0], caller_id, call):
+            if hit is None or self._refuses_recursion(hit[0], caller_id):
                 return None
             sym_id, origin = hit
             own = namespace is not None and namespace == current and call.scope_name is None
@@ -951,11 +951,8 @@ class LanguageStrategiesMixin:
     def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
         """Does a written ``#include`` lead *file_path* to a declaration of *name*?
 
-        A type it uses widens the include closure too, and is no include. A
-        header may take names from the units that include it, so its closure stands.
+        A type it uses widens the include closure too, and is no include.
         """
-        if is_cpp_header(file_path, self._language_of(file_path)):
-            return True
         key = (file_path, name)
         known = self._cpp_declared_in_includes.get(key)
         if known is None:

@@ -35,25 +35,13 @@ from typing import Any
 
 import structlog
 
-# Moved helpers stay importable from here.
 from ..code_origin import path_origin
-from .call_barrel_forwarding import (  # noqa: F401
-    BarrelForwardingMixin,
-    _flattened_wildcard_source,
-    _renames_on_the_way,
-)
+from .call_barrel_forwarding import BarrelForwardingMixin
 from .call_cobol import CobolCallsMixin
 from .call_cpp_constructions import CppConstructionMixin
 from .call_external import ExternalCallsMixin
 from .call_go_build_variants import GoBuildVariantsMixin
-from .call_inheritance import (  # noqa: F401
-    _EXTERNAL_PREFIX,
-    _MAX_ANCESTOR_EXPAND_DEPTH,
-    InheritanceMixin,
-    _c3_merge,
-    _extract_class_id,
-    _is_super_call,
-)
+from .call_inheritance import InheritanceMixin, _extract_class_id, _is_super_call
 
 # Re-exported: the strategy table is asserted on through this module.
 from .call_language_strategies import _LANGUAGE_CALL_STRATEGIES as _LANGUAGE_CALL_STRATEGIES
@@ -116,21 +104,16 @@ from .type_names import (
 
 log = structlog.get_logger(__name__)
 
-# Languages with an implicit method receiver, where a bare ``foo()`` binds to
-# the caller's instance. Go, Python, PHP and JS/TS spell the receiver out, so a
-# bare call there is a free function and this tier would resolve it wrongly.
-_IMPLICIT_RECEIVER_LANGUAGES = frozenset({"cpp", "apex", "pascal"})
-
 # JS/TS (and the single-file components parsed as TypeScript): a member is only
 # reachable as ``this.foo()`` or ``obj.foo()``, so a bare ``foo()`` inside a
 # class method never means a member of that class, whatever the file declares.
 _BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES
 
-# Languages where a call the caller's own class cannot answer is looked for on
-# its ancestors, for an explicit ``self``/``this`` receiver and an implicit one.
-#
-# C++ is absent because its heritage binds a qualified external parent to a
-# same-named local type, putting unrelated siblings in one hierarchy.
+# Languages with an implicit method receiver, where a bare ``foo()`` binds to
+# the caller's instance. A call the caller's own class cannot answer is looked
+# for on its ancestors, for an explicit ``self``/``this`` receiver and an
+# implicit one. Go and JS/TS spell the receiver out, so a bare call there is a
+# free function and this tier would resolve it wrongly.
 _INHERITED_LANGUAGES = frozenset({"apex", "pascal"})
 
 # ``TFooHelper = class helper(TBaseHelper) for TFoo``: the helper and the type it extends.
@@ -1698,12 +1681,10 @@ class CallResolver(
         class ``A`` would bind to class ``B``'s ``foo`` when ``B`` came later in
         the file. ``_file_methods`` carries the class. A member call on its bare
         fallback has an explicit receiver, so the caller's class is not it.
-        An anonymous class or enum-constant body (``Gson::FILTER::Filter``)
-        sees its own members first, then those of the class around it. A
-        construction (``new X()``) looks for a type, so it passes over methods.
+        A nested class sees its own members first, then those of the class around it.
         """
         parsed = self._parsed_files.get(file_path)
-        if parsed is None or parsed.file_info.language not in _IMPLICIT_RECEIVER_LANGUAGES:
+        if parsed is None or parsed.file_info.language not in _INHERITED_LANGUAGES:
             return None
         if call.receiver_name:
             return None
@@ -1711,7 +1692,7 @@ class CallResolver(
         caller_class = self._class_scope(caller_id)
         while caller_class:
             own = self._callable_or_none(methods.get((caller_class, call.target_name)))
-            if own is not None and (not call.is_construction or self._is_constructible(own)):
+            if own is not None:
                 return own
             caller_class = outer_scope(caller_class)
         return None
@@ -1788,12 +1769,10 @@ class CallResolver(
 
         # Tier 2: import-scoped.
         binding = self._import_bindings.get(file_path, {}).get(target_name)
-        handled, hit = self._bound_import_call(file_path, call, caller_id, binding)
+        handled, hit = self._bound_import_call(call, caller_id, binding)
         if handled:
             return hit
-        # A static import names one repo type's member, declared or inherited. When
-        # that type has none, the name tiers below would find a nested type's.
-        if not declared or _names_repo_member(binding):
+        if not declared:
             return None
         handled, hit = self._named_import_call(file_path, call, caller_id, binding)
         if handled:
@@ -1827,8 +1806,6 @@ class CallResolver(
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
-        if self._is_anonymous_id(own):
-            return True, None if own_refused else _own_member_call(caller_id, own, call)
         # ``_file_symbols`` is flat and holds class members, but a JS/TS bare
         # call can only name a top-level binding: a same-named method must not
         # shadow an import (or hide a top-level function declared before it).
@@ -1880,7 +1857,7 @@ class CallResolver(
         line still shows. Ceiling: a bare site on a line that also writes the
         name qualified is taken as written bare.
         """
-        if self._refuses_recursion(caller_id, caller_id, call):
+        if self._refuses_recursion(caller_id, caller_id):
             return False
         if call.receiver_name or call.receiver_call is not None or call.scope_name:
             return False
@@ -1932,10 +1909,6 @@ class CallResolver(
             return None
         return self._declares(type_id, name) or type_id
 
-    def _is_anonymous_id(self, sym_id: str | None) -> bool:
-        """Does *sym_id* name an anonymous class member?"""
-        return sym_id is not None and is_anonymous_member(self._symbols_by_id[sym_id])
-
     def _callable_or_none(self, sym_id: str | None) -> str | None:
         return None if sym_id is None or sym_id in self._non_callable_ids else sym_id
 
@@ -1963,23 +1936,16 @@ class CallResolver(
 
     def _bound_import_call(
         self,
-        file_path: str,
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
     ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
-        published = self._imported_symbol(binding, call.target_name, caller_id)
+        published = self._imported_symbol(binding, call.target_name)
         return self._scoped_import_result(caller_id, call.line, published)
 
-    def _imported_symbol(
-        self, binding: NamedBinding | None, name: str, caller_id: str = ""
-    ) -> str | None:
-        """The repo symbol an imported *name* binds, one barrel hop followed.
-
-        *caller_id* keeps a static import from binding the caller to itself; the
-        alias pass has no caller and its bindings never name a member's type.
-        """
+    def _imported_symbol(self, binding: NamedBinding | None, name: str) -> str | None:
+        """The repo symbol an imported *name* binds, one barrel hop followed."""
         if not (binding and binding.source_file):
             return None
         source_file = binding.source_file
@@ -1987,28 +1953,7 @@ class CallResolver(
         lookup_name = binding.exported_name or name
         if lookup_name in barrel:
             source_file = barrel[lookup_name]
-        if binding.member_of:
-            return self._static_import_member(
-                source_file, binding.member_of, lookup_name, caller_id
-            )
         return self._published(source_file, lookup_name)
-
-    def _static_import_member(
-        self, source_file: str, owner: str, name: str, caller_id: str
-    ) -> str | None:
-        """The method ``import static owner.name`` binds, or None.
-
-        The named type's own declaration answers first, then the one it
-        inherits. A nested type's same-named member is neither, so a miss here
-        stays a miss instead of falling back to the file's flat symbol table.
-        """
-        owned = self._file_methods.get(source_file, {}).get((owner, name))
-        if owned is not None:
-            return owned
-        for path, (type_id, *_), _ in self._declared_types_named(owner):
-            if path == source_file:
-                return self._ancestor_method(type_id, name, caller_id, class_chain_first=True)
-        return None
 
     def _link_imported_aliases(self) -> None:
         """Redirect a module-level alias of an imported name onto its definition.
@@ -2112,7 +2057,7 @@ class CallResolver(
         collapsed = self._collapse_declarations(candidates)
         if len(collapsed) > 1:
             # A C++ class and its own constructors are one construction target.
-            constructed = self._cpp_one_constructed_type(collapsed, call)
+            constructed = self._cpp_one_constructed_type(collapsed)
             collapsed = {constructed} if constructed else collapsed
         if len(candidates) <= 1 or len(collapsed) != 1:
             return None
@@ -2149,8 +2094,7 @@ class CallResolver(
         A member call on its bare fallback is refused, as in
         ``_enclosing_class_method``.
         """
-        lang = self._language_of(file_path)
-        if lang not in _IMPLICIT_RECEIVER_LANGUAGES or lang not in _INHERITED_LANGUAGES:
+        if self._language_of(file_path) not in _INHERITED_LANGUAGES:
             return None
         if call.receiver_name:
             return None
@@ -2326,8 +2270,6 @@ class CallResolver(
             if hit is not None:
                 return True, hit
             hit = self._unclassed_receiver_call(file_path, call, caller_id)
-            if hit is None and self._receiver_type_is_external(file_path, call, caller_id):
-                return True, None
             return hit is not None, hit
 
         # The caller's own file first, ahead of the language strategies: a
@@ -2353,10 +2295,7 @@ class CallResolver(
             return True, hit
 
         hit = self._unclassed_receiver_call(file_path, call, caller_id)
-        if hit is None and (
-            self._receiver_type_is_external(file_path, call, caller_id)
-            or self._ruby_constant_is_external(file_path, call)
-        ):
+        if hit is None and self._ruby_constant_is_external(file_path, call):
             # The method is the external type's: refused, not left to a name match.
             return True, None
         return hit is not None, hit
@@ -2505,7 +2444,7 @@ class CallResolver(
         sym_id = self._file_methods.get(file_path, {}).get(
             (caller_class, call.target_name)
         ) or self._partial_fragment_member(file_path, caller_id, call)
-        if sym_id is None or self._refuses_recursion(sym_id, caller_id, call):
+        if sym_id is None or self._refuses_recursion(sym_id, caller_id):
             return None
         # The caller itself is recursion, answered here so it never reaches an ancestor.
         return ResolvedCall(caller_id, sym_id, 0.95, call.line, "self_scope")
@@ -2670,16 +2609,6 @@ def _index_bare_name(
         top_level[sym.name] = index_id
 
 
-def _names_repo_member(binding: NamedBinding | None) -> bool:
-    """Whether a static import brings the member of a type that the repo declares."""
-    return (
-        binding is not None
-        and bool(binding.member_of)
-        and bool(binding.source_file)
-        and not str(binding.source_file).startswith(_EXTERNAL_PREFIX)
-    )
-
-
 def _shared_definition_ids(parsed_files: dict[str, ParsedFile]) -> frozenset[str]:
     """Ids more than one definition answers to (twins, generic or trait overloads)."""
     defined = Counter(
@@ -2689,15 +2618,6 @@ def _shared_definition_ids(parsed_files: dict[str, ParsedFile]) -> frozenset[str
         if not symbol.is_declaration
     )
     return frozenset(sym_id for sym_id, count in defined.items() if count > 1)
-
-
-def _own_member_call(caller_id: str, own: str, call: CallSite) -> ResolvedCall:
-    """An anonymous class body's call to its own member *own*, before any flat name.
-
-    A same-file top-level function of the name included. *own* may be the
-    caller itself: recursion.
-    """
-    return ResolvedCall(caller_id, own, 0.95, call.line, "same_file")
 
 
 def _name_pattern(name: str, *, call: bool) -> re.Pattern[str]:
