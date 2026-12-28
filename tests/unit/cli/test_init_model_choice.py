@@ -20,6 +20,7 @@ from repowise.cli.helpers import load_config, load_state, save_state, unused_key
 from repowise.cli.main import cli
 from repowise.core.providers.llm.mock import MockProvider
 from repowise.core.providers.llm.registry import PROVIDER_API_KEY_ENVS
+from tests.unit._cli_runner import split_runner
 
 _NAMED = "Found ANTHROPIC_API_KEY. Not used, because no model was chosen"
 
@@ -68,7 +69,7 @@ def repo(tmp_path: Path) -> Path:
 
 def _init(repo: Path, *flags: str, mix_stderr: bool = True) -> Any:
     args = ["init", str(repo), "--no-workspace", "--no-editor-setup", "--no-save-key", *flags]
-    return CliRunner(mix_stderr=mix_stderr).invoke(cli, args)
+    return (CliRunner() if mix_stderr else split_runner()).invoke(cli, args)
 
 
 def _saved_provider(repo: Path) -> None:

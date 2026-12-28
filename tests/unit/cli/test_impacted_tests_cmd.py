@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from repowise.cli.main import cli
 from repowise.core.ci.base import CI_BASE_VARS, CI_ENV_VARS
+from tests.unit._cli_runner import split_runner
 
 
 def _git(cwd, *args: str) -> str:
@@ -92,10 +91,7 @@ def repo(tmp_path):
 def _run(repo, *args: str, env: dict[str, str] | None = None):
     # The host CI's own variables must not pick the change.
     env = {**dict.fromkeys((*CI_ENV_VARS, *CI_BASE_VARS), ""), **(env or {})}
-    # Separate streams: click 8.1 mixes stderr into stdout unless told not to.
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(env=env, mix_stderr=False) if split else CliRunner(env=env)
-    return runner.invoke(cli, ["impacted-tests", "--path", str(repo), *args])
+    return split_runner(env=env).invoke(cli, ["impacted-tests", "--path", str(repo), *args])
 
 
 def _err(result) -> str:
