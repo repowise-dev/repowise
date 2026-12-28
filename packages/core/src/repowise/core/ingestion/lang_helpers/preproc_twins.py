@@ -75,12 +75,12 @@ def _groups(source: bytes) -> list[_Group]:
 
 
 def compiled_text(source: bytes) -> bytes:
-    """*source* with its comments, strings and ``#if 0`` arms blanked, at the same offsets."""
+    """*source* with its directives, comments, strings and ``#if 0`` arms blanked, at the same offsets."""
     scan = _RecordingScan(source)
     hidden = []
     for match in _TOKEN_RE.finditer(source):
         scan.token(match)
-        if match["skip"] is not None:
+        if match["brace"] is None:
             hidden.append(match.span())
     hidden += [(a.body_start, a.body_end) for g in scan.groups for a in g.arms if _is_dead(a.head)]
     out = bytearray(source)

@@ -84,7 +84,7 @@ def test_a_test_without_a_fixture_sees_no_members(asked: Asked, test: str) -> No
 
 @pytest.mark.parametrize(
     "hidden",
-    ["/*\n{}\n*/", "// one \\\n{}", 'const char* text = R"(\n{}\n)";', "#if 0\n{}\n#endif", "#if 0\n{}\n#else\nint n;\n#endif"],
+    ["/*\n{}\n*/", "#define UNUSED \\\n{}", "// one \\\n{}", 'const char* text = R"(\n{}\n)";', "#if 0\n{}\n#endif", "#if 0\n{}\n#else\nint n;\n#endif"],
 )
 def test_a_suite_that_is_not_compiled_gives_no_fixture(asked: Asked, hidden: str) -> None:
     other = hidden.format("BOOST_FIXTURE_TEST_SUITE(off, Other)")
