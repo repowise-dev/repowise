@@ -1072,7 +1072,7 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
     update, not only those with git changes: a backlog an earlier budget left
     drains here, and an empty window costs one query.
     """
-    from repowise.core.changes.summary import start_after_update
+    from repowise.core.changes.summary import background_spend_line, start_after_update
     from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
 
     with timed(ctx.timings, "persist.commit_health"):
@@ -1085,7 +1085,9 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
         )
     # Written by a detached process once this run releases its locks; nothing
     # when no model is configured.
-    await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    calls = await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    if calls:
+        ctx.log(background_spend_line(ctx.repo_path, calls))
 
 
 async def write_index(

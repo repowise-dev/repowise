@@ -305,17 +305,9 @@ def _run_generation_phase(
 
     _print_generation_plan(est, result, provider, concurrency=concurrency, onboarding=onboarding)
 
-    if dry_run:
-        console.print("  Dry run: no pages generated.")
-        return True, False
-
-    # The single cost question. It declines rather than raises when it cannot
-    # ask: init's index is not yet persisted, so raising would discard the run;
-    # the caller's fallback renders the structural wiki and saves the index.
-    # `generate` and `update --full` raise instead: their index already exists.
     concept_n = concept_page_count(plans)
     console.print(
-        f"  Writing [bold]{concept_n:,}[/bold] subsystem pages with "
+        f"  {'Would write' if dry_run else 'Writing'} [bold]{concept_n:,}[/bold] subsystem pages with "
         f"[{VALUE}]{provider.model_name}[/]. {spend_phrase(est, concurrency)}."
     )
     structural = structural_page_summary(plans)
@@ -327,6 +319,14 @@ def _run_generation_phase(
     first_look = first_look_plan_line(repo_path, provider)
     if first_look:
         console.print(f"  [dim]{first_look}[/dim]")
+    if dry_run:
+        console.print("  Dry run: no pages generated.")
+        return True, False
+
+    # The single cost question. It declines rather than raises when it cannot
+    # ask: init's index is not yet persisted, so raising would discard the run;
+    # the caller's fallback renders the structural wiki and saves the index.
+    # `generate` and `update --full` raise instead: their index already exists.
     if cost_gate_declined(est, yes=yes, message="  Continue?", keeps_docs=keeps_docs):
         console.print("  Skipping the model.")
         return False, True
