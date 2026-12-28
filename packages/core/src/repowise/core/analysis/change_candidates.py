@@ -27,10 +27,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core import git_refs
-from repowise.core.analysis.git_cli import _git, checkout_relative
+from repowise.core.analysis.git_cli import (
+    _git,
+    checkout_relative,
+    generated_worktree_paths,
+    path_filter,
+)
 from repowise.core.changelist import without_changelist_number
 from repowise.core.forges import BaseForge, ForgeKind, all_forges, detect_forge, get_forge
 from repowise.core.git_sha import FULL_SHA_PATTERN, is_full_sha
+from repowise.core.owned_paths import MANAGED_FILES, OWNED_PATTERNS
 from repowise.core.persistence.models import GitCommit, GitCommitFile
 
 log = logging.getLogger(__name__)
@@ -106,8 +112,19 @@ def _relative(repo_path: str, paths: list[str]) -> list[str]:
         return sorted(paths)
 
 
+def _users_paths(repo_path: str, paths: set[str]) -> list[str]:
+    """*paths* (from git's top level) without repowise's own output.
+
+    The files ``score_live_change`` leaves out of an uncommitted change: what
+    repowise writes whole, and a managed file whose only edit is repowise's.
+    """
+    managed = not paths.isdisjoint(MANAGED_FILES)
+    ours = OWNED_PATTERNS + (generated_worktree_paths(repo_path) if managed else ())
+    return list(filter(path_filter(exclude_patterns=ours), paths))
+
+
 def _working_tree_paths(repo_path: str) -> list[str]:
-    """Paths with uncommitted changes, untracked files included, as the index names them."""
+    """Paths the user has uncommitted changes in, untracked files included, as the index names them."""
     try:
         out = _git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=repo_path)
     except Exception:
@@ -125,7 +142,7 @@ def _working_tree_paths(repo_path: str) -> list[str]:
             # A rename or copy names its source in the next field.
             i += 1
         paths.append(path)
-    return _relative(repo_path, sorted(set(paths)))
+    return _relative(repo_path, _users_paths(repo_path, set(paths)))
 
 
 def _branch_subjects(repo_path: str, refs: list[str]) -> dict[str, tuple[str, str]]:

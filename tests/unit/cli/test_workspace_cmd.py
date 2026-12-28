@@ -10,6 +10,7 @@ import yaml
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from tests.unit._cli_runner import split_runner
 
 WORKSPACE_CONFIG_FILENAME = ".repowise-workspace.yaml"
 
@@ -1712,23 +1713,9 @@ class TestWorkspaceImpactedTests:
         assert "Provider Files" in flattened
         assert "app/routers/users.py" in flattened
 
-    def _split_runner(self):
-        """A runner that keeps stderr out of ``stdout``.
-
-        ``mix_stderr`` exists on click 8.1 and was removed in 8.2, where the
-        two streams are already separate.
-        """
-        import inspect
-
-        from click.testing import CliRunner
-
-        if "mix_stderr" in inspect.signature(CliRunner.__init__).parameters:
-            return CliRunner(mix_stderr=False)
-        return CliRunner()
-
     def test_list_format_explains_an_empty_answer_on_stderr(self, empty_workspace):
         """A pipeline reading stdout must never get silence with exit 0."""
-        result = self._split_runner().invoke(
+        result = split_runner().invoke(
             cli,
             [
                 "workspace",

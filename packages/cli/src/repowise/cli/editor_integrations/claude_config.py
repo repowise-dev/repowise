@@ -361,6 +361,10 @@ def _entry_repo_target(entry: dict) -> str | None:
     return target if isinstance(target, str) and not target.startswith("-") else None
 
 
+#: ``platform.json`` key: the tool search setting in settings.json is ours.
+_TOOL_SEARCH_ADDED_KEY = "claude_tool_search_added"
+
+
 def enable_tool_search_in_claude_code() -> Path | None:
     """Set ``env.ENABLE_TOOL_SEARCH=true`` in ~/.claude/settings.json.
 
@@ -374,6 +378,8 @@ def enable_tool_search_in_claude_code() -> Path | None:
     Returns the settings path when it newly sets the key, else None (already
     set, or a write failure — both non-fatal to ``init``).
     """
+    from repowise.cli.platform import store
+
     settings_path = _claude_code_settings_path()
     try:
         if settings_path.exists():
@@ -389,9 +395,45 @@ def enable_tool_search_in_claude_code() -> Path | None:
         env["ENABLE_TOOL_SEARCH"] = "true"
         existing["env"] = env
         settings_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-        return settings_path
     except (OSError, ValueError):
         return None
+    # Uninstall removes the key only when this says that we added it.
+    store.update(**{_TOOL_SEARCH_ADDED_KEY: True})
+    return settings_path
+
+
+def remove_tool_search_from_claude_code() -> tuple[bool, str | None]:
+    """Drop the ``env.ENABLE_TOOL_SEARCH`` that :func:`enable_tool_search_in_claude_code` added.
+
+    Returns whether the file changed, and a note when the key is there but
+    nothing records who set it (an install by an older release, or the user).
+    A value other than ``"true"`` is the user's and stays.
+    """
+    from repowise.cli.platform import store
+
+    settings_path = _claude_code_settings_path()
+    try:
+        existing = load_existing_config(settings_path) if settings_path.exists() else {}
+    except Exception:
+        return False, None  # claude_code_leftover_reason reports an unreadable file
+    ours = bool(store.load().get(_TOOL_SEARCH_ADDED_KEY))
+    env = existing.get("env")
+    if not isinstance(env, dict) or env.get("ENABLE_TOOL_SEARCH") != "true":
+        if ours:
+            store.write_setting(None, _TOOL_SEARCH_ADDED_KEY, None)
+        return False, None
+    if not ours:
+        return False, (
+            f"env.ENABLE_TOOL_SEARCH is still set in {settings_path}. An earlier repowise "
+            "may have added it; remove it by hand if you did not set it."
+        )
+    env.pop("ENABLE_TOOL_SEARCH")
+    if not env:
+        existing.pop("env")
+    if not _write_settings(settings_path, existing):
+        return False, f"env.ENABLE_TOOL_SEARCH could not be removed from {settings_path}."
+    store.write_setting(None, _TOOL_SEARCH_ADDED_KEY, None)
+    return True, None
 
 
 # Current augment PostToolUse matcher. Read/Edit/Write power the distill

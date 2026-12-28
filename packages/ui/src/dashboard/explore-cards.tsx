@@ -1,10 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { ArrowRight, MessageCircleQuestion, Waypoints } from "lucide-react";
+import { ArrowRight, MessageCircleQuestion } from "lucide-react";
 import { Card } from "../ui/card";
 import { FIELD_CLASS } from "../ui/input";
 import { cn } from "../lib/cn";
+import { VIEW_ICONS } from "../view-icons";
 
 interface KnowledgeGraphCardProps {
   /** Link to the repo's knowledge-graph page. */
@@ -25,7 +26,7 @@ export function KnowledgeGraphCard({ href }: KnowledgeGraphCardProps) {
       >
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-            <Waypoints className="h-4 w-4 text-[var(--color-text-secondary)]" />
+            <VIEW_ICONS.knowledgeGraph className="h-4 w-4 text-[var(--color-text-secondary)]" />
             Knowledge Graph
           </span>
           <ArrowRight className="h-4 w-4 text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5" />

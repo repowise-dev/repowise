@@ -194,6 +194,81 @@ def stale_flow_pages(
     return touched
 
 
+def stale_pages_naming_gone_files(run: UpdateRun, file_diffs: list, opts: UpdateOptions) -> None:
+    """Mark the pages that still name a file this change deleted or renamed away.
+
+    The cascade follows the graph as it is now, where the old path has no edges, so
+    it misses the pages that list it as an import or a user. A file's own page, which
+    no model writes, is rendered in this run when it can write pages; the others wait
+    for ``--full``.
+    """
+    from pathlib import PurePosixPath
+
+    from repowise.cli.helpers import run_async
+    from repowise.core.pipeline.persist import tombstone_candidates
+
+    # A root file without an extension, such as ``run``, reads like any other word.
+    gone = {
+        path
+        for path, _ in tombstone_candidates(file_diffs)
+        if "/" in path or PurePosixPath(path).suffix
+    }
+    if not gone:
+        return
+    try:
+        paths = run_async(_mark_pages_naming(run, gone, dry_run=opts.dry_run))
+    except Exception as exc:
+        run.degraded.append(f"Pages naming a removed file: {exc}")
+        return
+    if can_regenerate_pages(run, opts):
+        run.stale_db_paths = list(dict.fromkeys([*run.stale_db_paths, *paths]))
+
+
+async def _mark_pages_naming(run: UpdateRun, gone: set[str], *, dry_run: bool) -> list[str]:
+    """Mark the live pages whose text names a path of *gone*; the files whose own page does."""
+    import re
+
+    from sqlalchemy import select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import Page
+    from repowise.core.pipeline.persist import mark_page_ids_stale
+
+    def names_gone(text: str) -> bool:
+        # Pages write a path as a code span, whole or as ``path::symbol``.
+        spans = re.findall(r"`([^`\n]+)`", text)
+        return any(span.partition(":")[0] in gone for span in spans)
+
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(run.repo_path))
+            if repo is None:
+                return []
+            rows = await session.stream(
+                select(Page.id, Page.page_type, Page.target_path, Page.content)
+                .where(
+                    Page.repository_id == repo.id,
+                    Page.freshness_status != "tombstone",
+                    # The text of a document in the repository, which may name what it likes.
+                    Page.page_type != "document_section",
+                )
+                .execution_options(yield_per=500)
+            )
+            naming = [
+                (page_id, page_type, target)
+                async for page_id, page_type, target, text in rows
+                if target not in gone and names_gone(text or "")
+            ]
+            if not dry_run:
+                await mark_page_ids_stale(session, repo.id, [page_id for page_id, *_ in naming])
+            return [target for _, page_type, target in naming if page_type == "file_page"]
+    finally:
+        await engine.dispose()
+
+
 def stale_front_pages(run: UpdateRun, file_diffs: list | None = None) -> None:
     """Mark the overview and Getting Started stale when a file they quote or count changed.
 

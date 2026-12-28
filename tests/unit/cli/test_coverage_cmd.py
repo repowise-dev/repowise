@@ -339,6 +339,10 @@ def _fake_ingest(monkeypatch: pytest.MonkeyPatch, tmp_path, keys: set[str]) -> l
         async def __aexit__(self, *exc):
             return False
 
+    class _Engine:
+        async def dispose(self):
+            return None
+
     stored: list = []
 
     async def _save(session, repository_id, files, **kwargs):
@@ -359,9 +363,10 @@ def _fake_ingest(monkeypatch: pytest.MonkeyPatch, tmp_path, keys: set[str]) -> l
     monkeypatch.setattr(coverage_cmd, "get_db_url_for_repo", lambda path: "sqlite:///:memory:")
     monkeypatch.setattr("repowise.core.persistence.database.has_db_store", lambda _p=None: True)
     monkeypatch.setattr(coverage_cmd, "reconcile_schema_best_effort", _noop)
+    monkeypatch.setattr("repowise.cli.helpers.reconcile_schema_best_effort", _noop)
     monkeypatch.setattr("repowise.core.persistence.crud.get_repository_by_path", _repo)
     monkeypatch.setattr("repowise.core.persistence.crud.save_coverage_files", _save)
-    monkeypatch.setattr("repowise.core.persistence.create_engine", lambda url: object())
+    monkeypatch.setattr("repowise.core.persistence.create_engine", lambda url: _Engine())
     monkeypatch.setattr("repowise.core.persistence.create_session_factory", lambda e: object())
     monkeypatch.setattr("repowise.core.persistence.get_session", lambda sf: _Session())
     return stored

@@ -110,6 +110,64 @@ def test_render_whats_new_empty_entries_shows_fallback_link():
     assert wn.RELEASES_URL in buf.getvalue()
 
 
+def _upgrade_panel(text: str, since: str, up_to: str, monkeypatch) -> str:
+    """What an interactive ``update`` prints for a store written by *since*."""
+    import io
+
+    from repowise import cli
+    from repowise.cli import update_check
+    from repowise.cli.commands.update_cmd import command
+
+    buf = io.StringIO()
+    monkeypatch.setattr(cli, "__version__", up_to)
+    monkeypatch.setattr(command, "console", Console(file=buf, width=160))
+    monkeypatch.setattr(wn, "load_changelog_entries", lambda: parse_changelog(text))
+    monkeypatch.setattr(update_check, "get_cli_update_check_cached", lambda: _check(None))
+    command._surface_release_news(written_by=since)
+    return buf.getvalue()
+
+
+def _release(version: str) -> str:
+    highlights = "".join(f"- **Title {version} {n}** · A long blurb. → /x\n" for n in range(5))
+    bullets = "".join(f"- **Fix {n}** (#{n}). A whole paragraph.\n" for n in range(20))
+    return f"## [{version}] - 2026-12-01\n\n### Highlights\n\n{highlights}\n### Added\n\n{bullets}\n"
+
+
+def test_update_after_an_upgrade_shows_one_line_per_highlight(monkeypatch):
+    out = _upgrade_panel(_release("0.66.0"), "0.65.0", "0.66.0", monkeypatch)
+    assert len(out.splitlines()) <= 15
+    assert all(f"Title 0.66.0 {n}" in out for n in range(5))
+    assert "A long blurb" not in out
+    assert "A whole paragraph" not in out
+    assert "repowise whats-new" in out
+    assert wn.UPGRADING_URL in out
+
+
+def test_update_over_many_releases_names_the_ones_left_out(monkeypatch):
+    text = "".join(_release(f"0.{minor}.0") for minor in range(66, 58, -1))
+    out = _upgrade_panel(text, "0.59.0", "0.66.0", monkeypatch)
+    assert "v0.62.0" in out
+    assert "v0.61.0" not in out
+    assert "...and 2 earlier release(s)" in out
+
+
+def test_update_to_a_patch_release_points_at_the_notes(monkeypatch):
+    text = "## [0.66.1] - 2026-12-01\n\n### Fixed\n\n- One fix.\n"
+    out = _upgrade_panel(text, "0.66.0", "0.66.1", monkeypatch)
+    assert "v0.66.1" in out
+    assert "One fix" not in out
+    assert "repowise whats-new" in out
+
+
+def test_the_upgrading_link_names_a_section_that_exists():
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[3] / "docs/reference/UPGRADING.md"
+    anchor = wn.UPGRADING_URL.rsplit("#", 1)[1]
+    headings = [ln.lstrip("# ") for ln in page.read_text(encoding="utf-8").splitlines() if ln[:1] == "#"]
+    assert anchor in {h.lower().replace(" ", "-") for h in headings}
+
+
 def _check(update_available, latest="9.9.9", command="pipx upgrade repowise"):
     return UpdateCheck(
         current_version="0.21.0",

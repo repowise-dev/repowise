@@ -207,6 +207,15 @@ def test_a_test_only_a_js_config_names_is_selected() -> None:
     assert _checkout(texts).tests[0] == ["src/cart.vitest.ts"]
 
 
+def test_a_test_only_a_package_script_names_is_selected() -> None:
+    texts = {
+        "package.json": '{"scripts": {"test": "xo && ava"}}',
+        "index.js": "export const add = 1;\n",
+        "test.js": 'test("adds", t => {});\n',
+    }
+    assert _checkout(texts).tests[0] == ["test.js"]
+
+
 def test_an_always_run_test_stays_when_the_first_test_is_found_by_text() -> None:
     checkout = _checkout({"src/app.js": "x", "test/app.js": _CASES["test/app.js"]})
     change = _change("src/app.js")

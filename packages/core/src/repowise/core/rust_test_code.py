@@ -7,6 +7,7 @@ item is test code when an attribute above it says so, and everything inside is t
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from functools import lru_cache
 
 #: The tree-sitter kinds of the items such an attribute marks. A ``mod`` or ``impl``
@@ -26,6 +27,8 @@ _NEXT_ATTR_RE = re.compile(r"\s*#(?=\[)")
 _ITEM_RE = re.compile(
     r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern)\s+)*(?:fn|mod|impl)\b"
 )
+#: What runs to its ``;``, over any block or comma in its type and value.
+_STATEMENT_RE = re.compile(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static|let|use|type)\b")
 # Comments, raw strings (a backslash there escapes nothing), strings and characters:
 # read in one pass, as each can hold what opens another. A block comment may hold others,
 # read here to one level.
@@ -40,6 +43,7 @@ _NOT_CODE_RE = re.compile(
 )
 _NOT_NEWLINE_RE = re.compile(r"[^\n]")
 _BRACKET_RE = re.compile(r"[\[({\])};]")
+_BRACKET_OR_COMMA_RE = re.compile(r"[\[({\])};,]")
 
 
 def attr_is_test(attr_text: str) -> bool:
@@ -96,6 +100,7 @@ def _blank(token: re.Match[str]) -> str:
 def rust_test_line_ranges(source: str) -> list[tuple[int, int]]:
     """The 1-indexed ``(first, last)`` lines of each test item in Rust *source*.
 
+    ``#[cfg(test)]`` also gates a constant, a field or a statement, and those count.
     A module declared here and written in its own file (``#[cfg(test)] mod tests;``)
     is only its declaration: that file's path is what says it is a test.
     """
@@ -105,16 +110,46 @@ def rust_test_line_ranges(source: str) -> list[tuple[int, int]]:
     out: list[tuple[int, int]] = []
     pos = 0
     while m := _ATTR_RE.search(code, pos):
-        start, is_test = m.start(), False
+        start, is_test, gated = m.start(), False, False
         # Every attribute of one item, whichever of them marks it.
         while m is not None:
             pos = rust_item_end(code, m.end(), "[")
-            is_test = is_test or attr_is_test(source[m.end() - 1 : pos])
+            attr = source[m.end() - 1 : pos]
+            if attr_is_test(attr):
+                is_test = True
+                gated = gated or attr[2:].lstrip().startswith("cfg")
             m = _NEXT_ATTR_RE.match(code, pos)
-        if is_test and (item := _ITEM_RE.match(code, pos)):
-            pos = rust_item_end(code, item.end())
+        item = _ITEM_RE.match(code, pos) if is_test else None
+        if item or gated:
+            pos = rust_item_end(code, item.end()) if item else _gated_end(code, pos)
             out.append((code.count("\n", 0, start) + 1, code.count("\n", 0, pos) + 1))
     return out
+
+
+def _gated_end(code: str, start: int) -> int:
+    """Offset past the constant, field or statement at *start*. A comma in a field's
+    type cuts it short, so no line after it is ever taken for test code."""
+    if _STATEMENT_RE.match(code, start):
+        return rust_item_end(code, start, opener="")
+    depth = 0
+    for m in _BRACKET_OR_COMMA_RE.finditer(code, start):
+        c = m.group()
+        if c in "[({":
+            depth += 1
+        elif c in "])}":
+            depth -= 1
+            if depth < 0:  # the block around it ended
+                return m.start()
+            if depth == 0 and c == "}":
+                return m.end()
+        elif depth == 0:
+            return m.end()
+    return len(code)
+
+
+def in_test_lines(line: int, ranges: Iterable[tuple[int, int]]) -> bool:
+    """Whether *line* sits in one of *ranges*, a file's Rust test spans."""
+    return any(first <= line <= last for first, last in ranges)
 
 
 def rust_item_end(code: str, start: int, opener: str = "{") -> int:

@@ -655,8 +655,7 @@
         "receiver_call": {
           "target_name": "query",
           "receiver_name": "sqlx",
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 844,
         "scope_name": null,

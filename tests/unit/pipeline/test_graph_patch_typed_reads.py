@@ -190,6 +190,65 @@ def test_what_was_looked_for_in_vain_is_found_once_it_is_there(
     _check(tmp_path, _MISSES, edits)
 
 
+_BEHIND_A_LIBRARY = _files("""
+=== app/__init__.py
+=== app/base.py
+class TestCase:
+    def make(self):
+        return 1
+=== app/mixin.py
+class Mixin:
+    def make(self):
+        return 1
+
+    def setUp(self):
+        return 1
+
+class Second:
+    def other(self):
+        return 2
+=== app/case.py
+from django.test import TestCase
+from app.mixin import Mixin, Second
+
+class Case(TestCase, Mixin, Second):
+    pass
+=== app/use.py
+from app.case import Case
+
+class UseTest(Case):
+    def test_make(self):
+        self.make()
+
+    def test_later(self):
+        self.later()
+
+    def test_known(self):
+        self.setUp()
+""")
+
+
+@pytest.mark.parametrize(
+    ("edited", "old", "new"),
+    [
+        pytest.param("app/mixin.py", "def make", "def build", id="the mixin loses the name"),
+        pytest.param("app/mixin.py", "def other", "def later", id="a mixin gains a name"),
+        pytest.param("app/mixin.py", "def other", "def make", id="a second mixin gains the name"),
+        pytest.param("app/case.py", "TestCase, Mixin", "Mixin, TestCase", id="the order changes"),
+        pytest.param("app/case.py", "(TestCase, Mixin, ", "(TestCase, ", id="the mixin is no base any more"),
+        pytest.param("app/case.py", "django.test", "app.base", id="the library base is one of the repo"),
+        pytest.param("app/case.py", "django.test", "shelf", id="a library class that is not known to have it"),
+        pytest.param("app/case.py", "app.mixin import Mixin", "vendor import Mixin", id="the mixin's import"),
+    ],
+)
+def test_an_edit_reaches_a_call_behind_a_library_class(
+    tmp_path: Path, edited: str, old: str, new: str
+) -> None:
+    text = _BEHIND_A_LIBRARY[edited]
+    assert old in text
+    _check(tmp_path, _BEHIND_A_LIBRARY, {edited: text.replace(old, new)})
+
+
 _ITEM = "class Item:\n    def run(self):\n        return 1\n"
 _SWITCHED = {
     "pkg/__init__.py": "from .v1 import Item\n",

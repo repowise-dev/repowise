@@ -317,6 +317,7 @@ async def _run_upgrade(
 ) -> tuple[list[Any], int, dict[str, Any]]:
     """Drive the full upgrade and return the generated pages."""
     from repowise.core.pipeline import rehydrate_graph_builder
+    from repowise.core.pipeline.persist import restore_stored_complexity
 
     engine, sf, repo_id = await _open_repository(repo_path)
 
@@ -351,6 +352,10 @@ async def _run_upgrade(
     parsed_files, source_map, repo_structure = _reparse(repo_path, exclude_patterns)
     # The health pass below reads attributes SQL does not store.
     graph_builder.restore_parse_only_attrs(parsed_files)
+    # Pages are written before that pass measures complexity, so they read the
+    # stored values, as an update's pages do.
+    async with get_session(sf) as session:
+        await restore_stored_complexity(session, repo_id, parsed_files, [])
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."

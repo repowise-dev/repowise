@@ -53,8 +53,9 @@ def _tool_surface(repo_path: Path, target_id: str) -> dict[str, Any]:
     profile, rest = split_profile(tokens)
     identity = identity_for_target_id(target_id)
     slug = identity.slug if identity else "unknown"
-    exact = profile is None and bool(rest) and not is_delta(rest)
     names = client_tool_names(str(repo_path), slug)
+    # A list of unknown names is not in force: the client's default is.
+    exact = profile is None and not is_delta(rest) and set(names) <= set(rest)
     # Only the deltas that took effect: an unknown name, or a removal or
     # addition that leaves the profile's list as it was, changes nothing.
     base = names if exact else client_tool_names(

@@ -514,7 +514,7 @@ def test_context_is_short_plain_sentences() -> None:
     assert [(c.label, c.value) for c in item.context] == [
         ("recent changes", "changed 12 times in 90 days; 3 people have worked on it"),
         ("ripple", "it changes together with 35 other files"),
-        ("keeps changing", "run changed in 3 commits"),
+        ("keeps changing", "run changed in at least 3 commits"),
     ]
     for c in item.context:
         assert "%" not in c.value and "p80" not in c.value and "top " not in c.value

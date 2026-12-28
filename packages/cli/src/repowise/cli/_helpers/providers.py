@@ -118,6 +118,11 @@ def _build_provider(selection: Any, kwargs: dict[str, Any]) -> Any:
         error.extra = exc.extra  # type: ignore[attr-defined]
         error.provider = selection.provider  # type: ignore[attr-defined]
         raise error from exc
+    except ImportError as exc:
+        raise reasoned_error(
+            f"Could not load the {selection.provider} provider: {exc}",
+            reason="provider_setup_failed",
+        ) from exc
     except Exception as exc:
         # Everything this constructor reads is user input: env vars and
         # .repowise/config.yaml, base_url above all. A typo there is a
@@ -310,11 +315,12 @@ def validate_provider_config(
         List of warning messages for missing or invalid configuration.
         Empty list means all required config is present.
     """
-    from repowise.core.providers.llm.registry import provider_required_envs, repo_env_lookup
+    from repowise.core.providers.llm.registry import provider_required_envs
+    from repowise.core.providers.llm.resolve import repo_getenv
     from repowise.core.providers.llm.specs import PROVIDER_SPECS
 
     # The key init saves to .repowise/.env counts, as it does for resolution.
-    getenv = repo_env_lookup(repo_path)
+    getenv = repo_getenv(repo_path)
     # Required environment variables per provider, read from the registry that
     # also drives resolution, so a provider added there is validated here without
     # a second edit. The agent-CLI providers need no env var; the check for them

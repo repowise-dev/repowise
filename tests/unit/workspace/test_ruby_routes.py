@@ -144,6 +144,29 @@ end
             "http::GET::/profile/settings",
         }
 
+    def test_on_member_and_on_collection_routes_are_read(self, tmp_path: Path) -> None:
+        # `get :preview, on: :member` is a route of its own, not a `member`
+        # block; the line used to be taken for the block and dropped.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :posts, only: [] do
+    get :preview, on: :member
+    get :feed, on: :collection
+    get :archive, :on => :collection
+    get :history, :on => :member
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/posts/{param}/preview",
+            "http::GET::/posts/feed",
+            "http::GET::/posts/archive",
+            "http::GET::/posts/{param}/history",
+        }
+
     def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

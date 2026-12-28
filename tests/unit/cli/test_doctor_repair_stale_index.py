@@ -40,9 +40,9 @@ def test_a_stale_index_is_updated(world, lost) -> None:  # noqa: F811
         _lose(repo, "last_sync_commit", "last_docs_commit")
 
     code, output = _doctor(repo, "--repair")
-    # The incremental update leaves a page stale here, so that row still fails.
-    stale = "Stale pages │ ✗ FAIL" in output
-    assert (code, stale) == ((0, False) if lost else (1, True)), output
+    # The incremental update leaves a page stale here, which is no fault.
+    assert code == 0, output
+    assert ("Stale pages │ ⚠ WARN" in output) is not lost
     assert "Updating the code index" in output
     assert ("Rebuilding the index" in output) is lost
     assert "did not finish" not in output
@@ -53,7 +53,7 @@ def test_a_stale_index_is_updated(world, lost) -> None:  # noqa: F811
 
     # Nothing left for the update, and no store drift it left behind.
     code, output = _doctor(repo, "--repair")
-    assert code == (0 if lost else 1)
+    assert code == 0
     assert "Updating the code index" not in output
     assert "Repairing store mismatches" not in output
 
