@@ -19,6 +19,8 @@ PRIVATE = [
     ".env.example.local",
     "deploy/id_rsa",
     "deploy/ID_ED25519",
+    "deploy/id_ed25519_sk",
+    "id_ecdsa_sk",
     "ops/secrets.yaml",
     "ops/Secrets.json",
     ".git",

@@ -924,9 +924,9 @@ def read_repo_file_text(
 def private_file_error(target: str) -> str | None:
     """The refusal for a target (``path``, ``path:line`` or ``path::Name``) whose
     path is private, else ``None``. It reads the same when no such file exists."""
-    path = target.partition("::")[0]
+    path, qualified, _ = target.partition("::")
     # A bare word is a symbol name first: a variable can be called ``id_rsa``.
-    if path.isidentifier() or not is_private_path(path):
+    if (not qualified and path.isidentifier()) or not is_private_path(path):
         return None
     return (
         f"'{path}' is a private path (credentials, or git and repowise data), "

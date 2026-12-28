@@ -80,6 +80,8 @@ async def test_an_ordinary_file_is_served(checkout, path):
 
 async def test_a_variable_with_a_key_file_name_is_a_symbol(checkout):
     assert "is a private path" not in (await get_symbol("id_rsa"))["error"]
+    # Before ``::`` it can only be a file.
+    assert "is a private path" in (await get_symbol("id_rsa::Name"))["error"]
 
 
 @pytest.mark.parametrize("query", ["MODE_NAME", r"MODE_\w+", r"[a-z]+-value"])
