@@ -38,6 +38,7 @@ from repowise.core.ingestion.tech_stack import detect_build_commands, detect_tec
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first, without_sources
 from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import (
     DecisionRecord,
     GitMetadata,
@@ -424,7 +425,11 @@ class EditorFileDataFetcher:
         pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
         accepted = (
             select(DecisionRecord)
-            .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
+            .where(
+                DecisionRecord.repository_id == self._repo_id,
+                accepted_predicate(),
+                await servable_rows(self._session),
+            )
             # Pinned first, so the window below always holds them, and named
             # decisions before agreements, so agreements never crowd them out.
             .order_by(

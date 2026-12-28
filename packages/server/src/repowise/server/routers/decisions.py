@@ -15,12 +15,15 @@ from repowise.core.analysis.decisions.lifecycle import (
     AGREEMENT_KIND,
     ARCHITECTURAL_KIND,
     HISTORY_CURRENCIES,
+    RETIRED_STATUSES,
     is_governing,
 )
+from repowise.core.analysis.decisions.provenance import holds_private_text
 from repowise.core.analysis.decisions.review_queue import ReviewSignals, review_queue_order
 from repowise.core.persistence import crud, decision_graph
 from repowise.core.persistence.crud.decision_digest import recent_decisions
 from repowise.core.persistence.crud.decision_health import decision_hotspot_files
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.issue_links import decision_issues
 from repowise.core.persistence.models import DecisionEvidence, DecisionRecord
 from repowise.core.sessions.deliveries import decision_deliveries
@@ -122,7 +125,9 @@ async def _with_pinned(
     missing = pinned - {d.id for d in decisions}
     if not missing:
         return decisions
-    q = select(DecisionRecord).where(DecisionRecord.id.in_(sorted(missing)))
+    q = select(DecisionRecord).where(
+        DecisionRecord.id.in_(sorted(missing)), await servable_rows(session)
+    )
     if source:
         q = q.where(DecisionRecord.source == source)
     return [*decisions, *(await session.execute(q)).scalars()]
@@ -211,7 +216,10 @@ async def _attach_evidence(session: AsyncSession, items: list[DecisionRecordResp
     rows = (
         await session.execute(
             select(DecisionEvidence)
-            .where(DecisionEvidence.decision_id.in_([item.id for item in items]))
+            .where(
+                DecisionEvidence.decision_id.in_([item.id for item in items]),
+                await servable_rows(session, DecisionEvidence),
+            )
             .order_by(
                 DecisionEvidence.source_rank.desc(),
                 DecisionEvidence.confidence.desc(),
@@ -357,7 +365,9 @@ async def _recent_page(
         r.id: r
         for r in (
             await session.execute(
-                select(DecisionRecord).where(DecisionRecord.id.in_([r.id for r in recent]))
+                select(DecisionRecord).where(
+                    DecisionRecord.id.in_([r.id for r in recent]), await servable_rows(session)
+                )
             )
         ).scalars()
     }
@@ -530,6 +540,13 @@ async def get_decision_graph(
 
     nodes = [DecisionGraphNode.from_orm(d) for d in all_decisions]
 
+    served = set(
+        await session.scalars(
+            select(DecisionRecord.id).where(
+                DecisionRecord.repository_id == repo_id, await servable_rows(session)
+            )
+        )
+    )
     raw_edges = await decision_graph.list_all_decision_edges(session, repo_id)
     decision_edges = [
         DecisionGraphEdge(
@@ -540,6 +557,7 @@ async def get_decision_graph(
             evidence=e.evidence,
         )
         for e in raw_edges
+        if e.src_decision_id in served and e.dst_decision_id in served
     ]
 
     raw_links = await decision_graph.list_decision_node_links(session, repo_id)
@@ -550,6 +568,7 @@ async def get_decision_graph(
             link_type=lnk.link_type,
         )
         for lnk in raw_links
+        if lnk.decision_id in served
     ]
 
     return DecisionGraphResponse(nodes=nodes, decision_edges=decision_edges, code_edges=code_edges)
@@ -710,9 +729,17 @@ async def _live_decision_id(session: AsyncSession, decision_id: str) -> str:
     return await crud.resolve_decision_id(session, decision_id) or decision_id
 
 
-async def _decision_in_repo(session: AsyncSession, repo_id: str, decision_id: str):
-    """The record *decision_id* names today, or a 404 unless it is in *repo_id*."""
-    rec = await crud.get_decision(session, await _live_decision_id(session, decision_id))
+async def _decision_in_repo(
+    session: AsyncSession, repo_id: str, decision_id: str, *, unserved: bool = False
+):
+    """The record *decision_id* names today, or a 404 unless it is in *repo_id*.
+
+    *unserved* also returns one mined from a private file, whose text must not be sent.
+    """
+    live_id = await _live_decision_id(session, decision_id)
+    rec = await crud.get_decision(session, live_id)
+    if rec is None and unserved:
+        rec = await session.get(DecisionRecord, live_id)
     if rec is None or rec.repository_id != repo_id:
         raise HTTPException(status_code=404, detail="Decision not found")
     return rec
@@ -755,7 +782,13 @@ async def list_decision_evidence(
     """
     rec = await _decision_in_repo(session, repo_id, decision_id)
     rows = await crud.list_decision_evidence(session, rec.id)
-    return {"evidence": [DecisionEvidenceResponse.from_orm(r) for r in rows]}
+    return {
+        "evidence": [
+            DecisionEvidenceResponse.from_orm(r)
+            for r in rows
+            if not holds_private_text(r.source, r.evidence_file)
+        ]
+    }
 
 
 @router.get(
@@ -919,6 +952,27 @@ async def _transition_status(
     return rec
 
 
+async def _retire_unserved(
+    session: AsyncSession, repo_id: str, rec, body: DecisionStatusUpdate, accepter: str
+) -> DecisionRecordResponse:
+    """Retire a decision mined from a private file, the one change it takes.
+
+    The response carries none of its text.
+    """
+    if body.status not in RETIRED_STATUSES:
+        raise HTTPException(status_code=404, detail="Decision not found")
+    rec = await _transition_status(
+        session, repo_id, rec.id, body.status, body.superseded_by, accepter, body.reason or ""
+    )
+    item = await _one_with_signature(session, repo_id, rec)
+    return item.model_copy(
+        update={
+            **dict.fromkeys(("title", "context", "decision", "rationale"), ""),
+            **{k: [] for k in ("alternatives", "consequences", "tags")},
+        }
+    )
+
+
 @router.patch(
     "/api/repos/{repo_id}/decisions/{decision_id}",
     response_model=DecisionRecordResponse,
@@ -938,8 +992,11 @@ async def patch_decision(
     ``affected_files`` without ``affected_modules`` re-derives the modules
     from those files so the two halves of the scope cannot disagree.
     """
-    rec = await _decision_in_repo(session, repo_id, decision_id)
+    rec = await _decision_in_repo(session, repo_id, decision_id, unserved=True)
     decision_id = rec.id
+
+    if holds_private_text(rec.source, rec.evidence_file):
+        return await _retire_unserved(session, repo_id, rec, body, _accepter(principal))
 
     if body.status is not None:
         rec = await _transition_status(

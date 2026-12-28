@@ -145,7 +145,7 @@ def project(payload: dict, query: str, *, multi: bool) -> dict:
     ``exact_match`` and ``note`` (an identifier query that matched no indexed
     symbol still returns fuzzy neighbours; the note is what stops a caller
     anchoring on one), ``grep_hint`` (the zero-result recovery path),
-    ``lines``, ``complete``, ``lines_omitted`` (source lines read from live files
+    ``lines``, ``complete``, ``not_searched``, ``lines_omitted`` (source lines read from live files
     for identifier queries), and the freshness half of ``_meta``. Each of those
     changes the answer rather than its size, which is the line this trim draws.
 
@@ -167,6 +167,7 @@ def project(payload: dict, query: str, *, multi: bool) -> dict:
         "grep_hint",
         "lines",
         "complete",
+        "not_searched",
         "lines_omitted",
     ):
         if payload.get(key) is not None:
@@ -494,6 +495,8 @@ def _fuse_lines(payloads: list[dict], query: str) -> dict[str, Any]:
     is_complete = omitted == 0 and all(p.get("complete", False) for p in payloads if "lines" in p)
 
     out: dict[str, Any] = {"lines": lines, "complete": is_complete}
+    if notice := next((p["not_searched"] for p in payloads if "not_searched" in p), None):
+        out["not_searched"] = notice
     if omitted > 0:
         out["lines_omitted"] = omitted
     return out

@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from repowise.core.analysis.decisions.adr_presence import removed_here
 from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionEvidence, GitMetadata, WikiSymbol
 from repowise.server._test_flags import file_test_flags
@@ -153,7 +154,10 @@ async def _attach_decision_evidence(session: Any, records: list) -> None:
         (
             await session.execute(
                 select(DecisionEvidence)
-                .where(DecisionEvidence.decision_id.in_(ids))
+                .where(
+                    DecisionEvidence.decision_id.in_(ids),
+                    await servable_rows(session, DecisionEvidence),
+                )
                 .order_by(
                     DecisionEvidence.source_rank.desc(),
                     DecisionEvidence.created_at.asc(),
