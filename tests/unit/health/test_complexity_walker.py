@@ -289,6 +289,13 @@ const x = describe.only.each(rows)("g", () => { it("c", () => 1); });
     assert names == ["it callback"]
 
 
+def test_a_tagged_template_is_not_part_of_the_callback_name():
+    _require_language("javascript")
+    source = b"it.each`x | y\n${n} | ${rows.b}`('case', ({ x }) => x);"
+    names = [fn.name for fn in walk_file("/tmp/a.test.js", "javascript", source).functions]
+    assert names == ["it.each callback"]
+
+
 def test_a_chained_callee_names_its_callback_by_identifier_path():
     """A zod schema's ``superRefine`` callback was named after the whole
     ``z.object({...})`` expression, a name thousands of characters long."""

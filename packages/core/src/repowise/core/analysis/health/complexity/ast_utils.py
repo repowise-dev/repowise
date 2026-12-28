@@ -942,19 +942,25 @@ def param_arity(param: Node) -> int:
     return 1
 
 
+_ARGUMENT_KINDS = frozenset(
+    {"argument_list", "arguments", "type_arguments", "type_argument_list", "template_string"}
+)
+
+
 def _identifier_chain(node: Node, *, lower: bool = True) -> list[str]:
     """Every identifier under *node*, lowercased unless *lower* is false, in
     document order.
 
     Order is load-bearing: the last entry is the name being called, the rest
     the receiver path. Value and type argument lists (including C#'s
-    ``type_argument_list``) are never descended into.
+    ``type_argument_list`` and a tagged call's template) are never descended
+    into.
     """
     names: list[str] = []
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if cur.type in ("argument_list", "arguments", "type_arguments", "type_argument_list"):
+        if cur.type in _ARGUMENT_KINDS:
             continue
         if cur.type.endswith(_IDENTIFIER_SUFFIX) and cur.text is not None:
             text = cur.text.decode("utf-8", "replace")
