@@ -539,3 +539,19 @@ public class Statscontroller : ControllerBase
         "http::GET::/healthz": "aspnet:GET healthz",
         "http::GET::/stats": "aspnet:GET Stats",
     }
+
+
+def test_a_route_chained_on_map_group_keeps_the_prefix():
+    content = """\
+var api = app.MapGroup("/api");
+api.MapGroup("/orders").MapGet("/{id}", GetOrder);
+app.MapGroup("/v1").RequireAuthorization(p => p.RequireRole("(admin)"))
+    .MapGroup("/users")
+    .MapPost("/", AddUser).WithName("add");
+app.MapGet("/health", Health);
+"""
+    assert set(_extract(content)) == {
+        "http::GET::/api/orders/{param}",
+        "http::POST::/v1/users",
+        "http::GET::/health",
+    }
