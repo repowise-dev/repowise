@@ -96,6 +96,8 @@ class Evaluator:
         self._recording = True
         self._steps = 0
         self._depth = 0
+        #: What the part before gave, of a chain read in parts.
+        self._last: Value = None
 
     # Made on first use: they point back here, so each one made waits for the collector.
 
@@ -197,6 +199,18 @@ class Evaluator:
 
     def _read_null(self, _expr: Any, _env: Scope, _wanted: Type) -> Value:
         return NULL
+
+    def _read_steps(self, expr: Any, env: Scope, wanted: Type) -> Value:
+        around = self._last
+        *before, end = expr[1]
+        for part in before:
+            self._last = self.read(part, env)
+        value = self.read(end, env, wanted)
+        self._last = around
+        return value
+
+    def _read_last(self, _expr: Any, _env: Scope, _wanted: Type) -> Value:
+        return self._last
 
     def _read_seq(self, expr: Any, env: Scope, _wanted: Type) -> Value:
         self.read_all(expr[1], env)

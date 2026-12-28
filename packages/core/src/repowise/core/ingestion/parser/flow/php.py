@@ -186,7 +186,7 @@ class DefinitionReader(BodyReader):
         file.calls[at] = CallSite(
             name,
             receiver,
-            file.ids.around(line),
+            file.ids.around(call),
             line,
             len(named(written)) if written.type == "arguments" else None,
             start_byte=at,
