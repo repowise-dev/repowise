@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 
 from repowise.core.workspace.grouping import declared_group
+from repowise.core.workspace.members import LeftOutMember, why_left_out
 
 _log = logging.getLogger("repowise.workspace.config")
 
@@ -292,6 +293,8 @@ class WorkspaceConfig:
     default_repo: str | None = None
     contracts: ContractConfig = field(default_factory=ContractConfig)
     conformance: ConformanceConfig = field(default_factory=ConformanceConfig)
+    #: Listed in the file, but not worked on here: not in ``repos``, kept on save.
+    left_out: list[LeftOutMember] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # Serialization
@@ -299,10 +302,13 @@ class WorkspaceConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to a plain dict suitable for ``yaml.dump``."""
+        listed = list(self.repos)
+        for member in self.left_out:
+            listed.insert(member.position, member.entry)
         d: dict[str, Any] = {
             "version": self.version,
             "default_repo": self.default_repo,
-            "repos": [r.to_dict() for r in self.repos],
+            "repos": [r.to_dict() for r in listed],
         }
         # Only include contracts section if non-default. Compared whole, so a
         # setting added later is never dropped from the file on save.
@@ -390,12 +396,13 @@ class WorkspaceConfig:
         except Exception:
             _log.warning("Could not read %s before overwriting it", config_path, exc_info=True)
             return
-        dropped = previous - {e.alias for e in self.repos}
+        kept = {e.alias for e in self.repos} | {m.entry.alias for m in self.left_out}
+        dropped = previous - kept
         if dropped:
             _log.warning(
                 "Writing %s with %d repo(s), down from %d, dropping: %s",
                 config_path,
-                len(self.repos),
+                len(kept),
                 len(previous),
                 ", ".join(sorted(dropped)),
             )
@@ -404,6 +411,9 @@ class WorkspaceConfig:
     def load(cls, workspace_root: Path) -> WorkspaceConfig:
         """Load from ``workspace_root / .repowise-workspace.yaml``.
 
+        ``repos`` holds the members to work on, ``left_out`` the others (see
+        :func:`why_left_out`).
+
         Raises :class:`FileNotFoundError` if the config file does not exist.
         """
         config_path = workspace_root / WORKSPACE_CONFIG_FILENAME
@@ -411,7 +421,15 @@ class WorkspaceConfig:
             raise FileNotFoundError(f"Workspace config not found: {config_path}")
         text = config_path.read_text(encoding="utf-8")
         data = yaml.safe_load(text) or {}
-        return cls.from_dict(data)
+        config = cls.from_dict(data)
+        listed, config.repos = config.repos, []
+        for position, entry in enumerate(listed):
+            reason = why_left_out(workspace_root, entry)
+            if reason is None:
+                config.repos.append(entry)
+            else:
+                config.left_out.append(LeftOutMember(entry, position, reason))
+        return config
 
     # ------------------------------------------------------------------
     # Query helpers
@@ -423,6 +441,10 @@ class WorkspaceConfig:
             if repo.alias == alias:
                 return repo
         return None
+
+    def get_left_out(self, alias: str) -> LeftOutMember | None:
+        """The listed member *alias* that is not worked on here, or ``None``."""
+        return next((m for m in self.left_out if m.entry.alias == alias), None)
 
     def get_primary(self) -> RepoEntry | None:
         """Return the primary/default repo entry, or ``None``."""
@@ -458,7 +480,7 @@ class WorkspaceConfig:
 
     def add_repo(self, entry: RepoEntry) -> None:
         """Add a repo entry. Raises ``ValueError`` if alias already exists."""
-        if self.get_repo(entry.alias) is not None:
+        if self.get_repo(entry.alias) is not None or self.get_left_out(entry.alias) is not None:
             raise ValueError(f"Repo alias already exists: {entry.alias}")
         self.repos.append(entry)
 
@@ -470,6 +492,12 @@ class WorkspaceConfig:
                 if self.default_repo == alias:
                     self.default_repo = self.repos[0].alias if self.repos else None
                 return removed
+        left_out = self.get_left_out(alias)
+        if left_out is not None:
+            self.left_out.remove(left_out)
+            if self.default_repo == alias:
+                self.default_repo = self.repos[0].alias if self.repos else None
+            return left_out.entry
         return None
 
 

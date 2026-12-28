@@ -442,6 +442,9 @@ class RepoRegistry:
         matched = self.match_checkout(repo)
         if matched is not None:
             return matched[0]
+        left_out = self._ws_config.get_left_out(repo)
+        if left_out is not None:
+            raise ValueError(left_out.line)
         available = self.get_all_aliases()
         raise ValueError(f"Unknown repo '{repo}'. Available: {available}")
 

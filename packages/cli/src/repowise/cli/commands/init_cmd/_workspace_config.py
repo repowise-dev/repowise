@@ -49,6 +49,8 @@ def build_workspace_config(pick: WorkspacePick, *, console: Console, ask: bool) 
 
     root = pick.root
     existing = _load_existing(root, console)
+    # What this machine leaves out stays listed too: its folder may be on another one.
+    skipped = existing.left_out if existing else []
     previous = {_key(root, e.path): e for e in existing.repos} if existing else {}
     picked = _picked_entries(pick, previous)
     if existing is None:
@@ -57,6 +59,8 @@ def build_workspace_config(pick: WorkspacePick, *, console: Console, ask: bool) 
     left_out = [e for k, e in previous.items() if k not in picked]
     replace, kept, clashed = _settle_left_out(root, left_out, picked, console=console, ask=ask)
     repos = _merged_repos(root, previous, picked, kept)
+    aliases = {e.alias for e in repos}
+    existing.left_out = [m for m in skipped if not replace and m.entry.alias not in aliases]
     keep_primary = not replace and not pick.primary_picked
     primary = _primary(existing.default_repo, repos, clashed, pick.primary_alias, keep_primary)
     return _finish(existing, repos, primary)
