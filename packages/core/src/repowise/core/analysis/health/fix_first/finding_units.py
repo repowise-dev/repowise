@@ -84,11 +84,11 @@ def _finding_unit(
     if led is None and marker in SIZE_MARKERS:
         # A size finding's step is only ever its leading plan's lift.
         first = None
-    effort = _finding_effort(lead, rank.shape, function or text.basename(path), led)
+    line = field(lead, "line_start")
+    where = text.subject(function, path, line)
+    effort = _finding_effort(lead, rank.shape, where, led)
 
     def fields() -> dict[str, Any]:
-        where = function or text.basename(path)
-        line = field(lead, "line_start")
         return {
             "title": text.clip(_finding_title(marker, function, where, rank.shape, led)),
             "target": FixTarget(path, function, line, field(lead, "line_end")),

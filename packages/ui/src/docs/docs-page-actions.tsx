@@ -14,8 +14,7 @@ import {
 import { Spinner } from "../ui/spinner";
 import { Button } from "../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { ConfidenceBadge } from "../wiki/confidence-badge";
-import { READER_PERSONAS, type ReaderPersona } from "./reader-persona";
+import { DOCS_BAR_CONTROL } from "./docs-more-menu";
 import { cn } from "../lib/cn";
 
 export interface TreeToggleProps {
@@ -55,11 +54,7 @@ export const TreeToggle = forwardRef<HTMLButtonElement, TreeToggleProps>(
         aria-expanded={open ?? undefined}
         aria-controls={controlsId}
         title={label}
-        className={cn(
-          "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-          open &&
-            "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
-        )}
+        className={cn(DOCS_BAR_CONTROL, open && "max-lg:text-[var(--color-text-primary)]")}
       >
         {open === null ? (
           <>
@@ -77,76 +72,6 @@ export const TreeToggle = forwardRef<HTMLButtonElement, TreeToggleProps>(
   },
 );
 
-/**
- * The reader-level segmented control: how much of a page to show. Render it
- * only when filtering changes the page; on curated pages it is a no-op.
- */
-export function ReaderLevelControl({
-  persona,
-  setPersona,
-  className,
-}: {
-  persona: ReaderPersona;
-  setPersona: (next: ReaderPersona) => void;
-  className?: string;
-}) {
-  return (
-    <div
-      className={cn(
-        "inline-flex items-center rounded-md border border-[var(--color-border-default)] p-0.5 shrink-0",
-        className,
-      )}
-      role="group"
-      aria-label="Reader level"
-    >
-      {READER_PERSONAS.map((p) => (
-        <button
-          key={p.value}
-          onClick={() => setPersona(p.value)}
-          title={p.hint}
-          aria-pressed={persona === p.value}
-          className={cn(
-            "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
-            persona === p.value
-              ? "bg-[var(--color-control-selected)] text-[var(--color-control-selected-text)]"
-              : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]",
-          )}
-        >
-          {p.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Per-page controls for the DocsHeader row: the compact freshness badge and
- * the reader-level control. The reader control renders only when filtering
- * actually changes this page; on curated pages it disappears.
- */
-export function DocsPageActions({
-  confidence,
-  freshnessStatus,
-  persona,
-  setPersona,
-  personaHasEffect,
-}: {
-  confidence: number;
-  freshnessStatus: string;
-  persona: ReaderPersona;
-  setPersona: (next: ReaderPersona) => void;
-  personaHasEffect: boolean;
-}) {
-  return (
-    <>
-      <ConfidenceBadge score={confidence} status={freshnessStatus} compact />
-      {personaHasEffect && (
-        <ReaderLevelControl persona={persona} setPersona={setPersona} />
-      )}
-    </>
-  );
-}
-
 /** Insights-rail toggle, header-resident. Shown from 2xl, the breakpoint the
  *  reader draws the rail at: below it the toggle would switch nothing. */
 export function SidebarToggle({
@@ -159,12 +84,8 @@ export function SidebarToggle({
   return (
     <button
       onClick={onToggle}
-      className={cn(
-        "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
-        open
-          ? "text-[var(--color-accent)] hover:bg-[var(--color-bg-elevated)]"
-          : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-accent-primary)]",
-      )}
+      type="button"
+      className={cn(DOCS_BAR_CONTROL, "hidden 2xl:flex")}
       title={open ? "Hide insights" : "Show insights"}
       aria-label="Insights"
       aria-expanded={open}

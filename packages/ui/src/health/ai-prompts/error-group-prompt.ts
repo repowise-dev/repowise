@@ -12,7 +12,7 @@ const PARTS = {
     "Repowise joined the production error group below to this repository: the error tracker's counts for the window, and one sample event's stack, route and release, matched to indexed functions at that release.",
   open: "the function it was raised in, the route's handler and the tests that cover it",
   mcpTail:
-    "Call `get_context([\"<raised_in>\"], include=[\"errors\"])` for the function and every group raised in it, `get_symbol(\"...\")` for its body, then `get_risk([file])` before editing.",
+    "Call `get_context([\"<raised_in>\"], include=[\"errors\"])` for the function and every group raised in it, then read its body at the path:start-end that reply names and call `get_risk([file])` before editing.",
 };
 
 const CONSTRAINTS = [

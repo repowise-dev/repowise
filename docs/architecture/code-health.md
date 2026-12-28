@@ -442,7 +442,7 @@ would need a written rationale and a recalibration corpus.
 ### 6.2 Validation and calibration
 
 Headline results (jEdit 4.0 / 4.1 held out with no git history, structural markers only): [layer page](../layers/CODE_HEALTH.md#accuracy-and-limits) and
-[BENCHMARKS.md](../BENCHMARKS.md#code-health-that-predicts-bugs).
+[How we measured](../BENCHMARKS_METHODS.md#method-health).
 
 - **Protocol.** Files scored at a commit T0 before the bug window, in a detached worktree
   whose history stops at T0; labels are the next six months of fix commits;
@@ -509,6 +509,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- Tooling includes the code in a coding agent's folder (`.claude/`, `.agents/`, `.codex/`,
+  `.cursor/`, `.gemini/`, `.kiro/`, `.opencode/`, `.windsurf/`) at any depth: installed
+  skills, hooks and plugins. Test, example, build, vendored and generated files there keep
+  those labels, and prose is not affected. Source in `skills/` or `plugins/` outside such a folder stays production; a
+  repository that keeps its product only inside one reads as tooling.
 - A .NET project folder is a test project when a word after its first dot is a test
   suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
   `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
@@ -535,12 +540,26 @@ decided with the performance queue's in `analysis/health/queue/`:
   (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
+- A lower-case `vendor/` folder is vendored at any depth, the spelling Go, Composer,
+  Bundler and Cargo write. A `Vendor/` folder in another case counts only with a library
+  folder below it (`Vendor/AFNetworking/`), so an ASP.NET `Views/Vendor/Create.cshtml`
+  for a shop's own vendor pages stays production.
+- Test includes tsd's `test-d/` type-test folder at any depth.
 - Vendored also includes a folder whose README says it is a copy ("This is a copy of",
   "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
   carry someone else's copyright notices and license. "Someone else" is read
   against the repository: the root license file, the owner and name of its remote, and the
   notices on its other files. A foreign notice on a single file never makes it vendored, as
   files that borrow one function or come from a contributor carry one too.
+- Vendored also includes a script in a served asset folder (`static/`, `public/`, `assets/`)
+  or under `resources/` that opens with another project's license line and banner. The
+  banner is a comment a minifier keeps (`/*!`, `/* @preserve`), the library's home page,
+  or, in an asset folder, its release (`Leaflet 1.6.0`). In a kept banner a link to a
+  license file (`.../LICENSE.md`) counts as the license line, and `/* @preserve` needs a
+  release beside it. A single file whose copyright line names the file itself as the only
+  holder above a license text such as MIT's (`Copyright (c) 2017 TGASharpLib` in
+  `TGASharpLib.cs`) is a copied library too, unless it is named for its folder or the
+  repository.
 - Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
   includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
   scripts (`.apex`).
@@ -552,6 +571,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
+  An update that finds these lines changed scores every file again.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -636,7 +656,8 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   (`<file>::__module__` for top-level code); members are sinks, call sites and
   same-family co-signals (`io_in_loop` with `nested_loop_with_io`), keyed by the sink's
   line. All-cold groups (`perf/cold_paths.py`) are `expected`/`cold_path` with or without a strategy; `gated_off`
-  wins. `execution_context` stays path-only.
+  wins. `execution_context` comes from the path, except that Rust test code inside a
+  source file (`test_code` on the finding) is `test`.
 - **Queue.** Ranked by `rank_score`, exclusions counted in `default_queue`. Fix first, Do
   next and the lead take only queued `plan_ready` causes
   `queue.eligibility.perf_confident_verdict` confirms (`growth_source = loop`); advisory
@@ -673,10 +694,50 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
 
 ---
 
+#### The default queue's fields
+
+The default queue holds production opportunities in the `plan_ready` and
+`advisory` states whose cost the code shows (`cost_proof = proven`) or a run
+measured. They are ranked by cost first, then state. A loop whose size neither
+the code nor a run shows is `cost_proof = unproven` and shows only with the
+`proof=unproven` filter.
+
+`static_cost` is the code's part alone: `grows_with_data`, `grows_by_shape`,
+`per_call_reached`, `per_call_unreached`, `bounded` or `size_unknown`. The
+dashboard shows it as the Loop size facet, and the REST list filters by it with
+`static_cost=<value>`.
+
+Each opportunity also says what runs its loop (`execution_role`: request, event
+consumer, scheduled job, startup, CLI, UI, tooling, test or unknown), and loops
+run per request rank above the rest. Roles are read for Python and
+TypeScript/JavaScript, other languages show `unknown`. The `role` filter takes
+any one role, or `all`.
+
+Each loop also says what it walks (query rows, a caller's collection, a
+registry, a fixed set, a directory listing or a stream) and whether it grows
+with the data or is bounded. A loop whose size the code does not show stays
+unknown and is never treated as bounded. A loop that stops at the first answer,
+or feeds each result into the next call, gets no batch advice
+(`loop_not_batchable`).
+
+In [Fix first](../layers/CODE_HEALTH.md#fix-first), of the static causes, only a
+`plan_ready` cause whose growth comes from a loop (facet `growth_source = loop`)
+can lead. Every other cause stays on the Production page and is counted in Fix
+first as `unconfirmed_cost`.
+
 #### Detector edge cases
 
 Rules the user page ([PERFORMANCE.md](../layers/PERFORMANCE.md)) summarises:
 
+- A loop that appends to one string several times is one `string_concat_in_loop`
+  finding that lists every append line. TypeScript and JavaScript never get this
+  finding, because JavaScript engines make repeated `+=` linear.
+- A TypeScript or JavaScript `includes` check against a short `const` table of
+  literals is not flagged.
+- A Python schema statement (`CREATE`, `ALTER`, `PRAGMA`) in a loop runs a fixed
+  number of times and is not an N+1.
+- An awaited call that an ESLint `no-await-in-loop` suppression covers is not
+  reported.
 - A `+=` onto the name the loop header binds each pass (`for p in ps: p += "/32"`)
   is not flagged, because each pass grows a different string.
 
@@ -783,6 +844,13 @@ derives them from merged rows). `update_cmd/` takes the set from
 `change_detector.get_changed_files()` and **upserts** (`upsert_health_metrics`,
 `upsert_health_findings`); full init deletes and inserts (`save_health_*`).
 
+`function_hotspot` judges by a bar over the whole repository, the 80th percentile of
+changes per function. `repositories.function_churn` keeps the counts of every file
+(`function_churn.py`, packed JSON). An update replaces the counts of the files it changed,
+drops those of deleted files, takes the percentile again and judges every file by it from
+the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
+until the next full index.
+
 ---
 
 ## 10. Persistence schema
@@ -801,7 +869,12 @@ on init and per changed file on update.
 class plus the line offset (absolute lines at file level), so edits above keep it; only
 detail keys that tell findings apart (a coupling partner, an error kind) count, never
 metric values. A re-detected triaged row gets fresh evidence: `acknowledged` and
-`false_positive` stay, `resolved` reopens.
+`false_positive` stay, `resolved` reopens. One that is no longer detected waits with
+`not_detected` in its details.
+
+**Marks and the score** (`health/marks.py`): every detected finding counts except a
+`false_positive`, whose `health_impact` is 0. A mark alone rescores nothing: the next
+index or update with changes does.
 
 ### `health_file_metrics`
 
@@ -816,8 +889,19 @@ dir); `updated_at`.
 ### `health_snapshots` and `coverage_files`
 
 Snapshots keep the latest 50 per repo (`HEALTH_SNAPSHOT_RETENTION`,
-`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`;
+`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`, for the indexed files;
 its `covered_lines_json` lets `coverage_gap` name the exact uncovered surface.
+
+### Rows of a file outside the index
+
+A file can leave the index and return: a branch switch, a revert, an exclude pattern.
+Its open findings and metrics are deleted, and its triaged health and dead-code findings
+and its coverage row stay. Until the file has a file node again no list, count or
+coverage total includes them (`crud/analysis/index_presence.py` holds the condition).
+When it returns, a finding with the same identity folds into the triaged row.
+
+An update that sees a rename moves these rows to the new path, with the refactoring plans
+a person decided (`crud/analysis/file_renames.py`), the page note and the pin.
 
 ---
 

@@ -31,11 +31,10 @@ def _install_analysis_writers(rec: StepRecorder) -> None:
     from repowise.core.persistence import crud
 
     for name in (
-        "save_dead_code_findings",
+        "replace_dead_code_findings",
         "replace_doc_drift_guarded",
         "save_coverage_files",
         "replace_git_function_blame_for_files",
-        "set_repo_function_mod_p80",
     ):
         rec.patch(crud, name)
     rec.patch(persist, "_analyzed_commit", ret="abc123")
@@ -52,7 +51,6 @@ def _result() -> SimpleNamespace:
             coverage_files=["src/a.py"],
             coverage_format="lcov",
             function_blame_rows=[{"symbol_id": "src/a.py::f"}],
-            repo_function_mod_p80=3,
         ),
         decision_report=SimpleNamespace(decisions=[_Decision()]),
         vector_store=object(),
@@ -70,13 +68,12 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
     await persist_analysis(_result(), object(), "repo-1")
 
     assert rec.order == [
-        "save_dead_code_findings",
+        "replace_dead_code_findings",
         "replace_doc_drift_guarded",
         "_analyzed_commit",
         "save_full_health_report",
         "save_coverage_files",
         "replace_git_function_blame_for_files",
-        "set_repo_function_mod_p80",
         "snapshot_health_from_store",
         "unretire_auto_superseded",
         *["purge_proposed_decisions_by_source"] * len(RETIRED_SOURCES),
@@ -92,7 +89,9 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
         "detect_supersessions_and_conflicts",
         "recompute_decision_staleness",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
     ]
     assert [a[2] for a, _k in rec.args_of("purge_proposed_decisions_by_source")] == list(
@@ -113,7 +112,9 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
             "detect_supersessions_and_conflicts",
             "recompute_decision_staleness",
             "apply_revert_supersession",
+            "apply_adr_presence",
             "apply_head_artifact_check",
+            "apply_retention",
             "refresh_governance_findings",
         }
     )
@@ -135,7 +136,9 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         "detect_supersessions_and_conflicts",
         "recompute_decision_staleness",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
     ]
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -470,6 +471,22 @@ def test_saved_since_filters_events(repo_cwd: Path) -> None:
     assert result.exit_code == 0
     assert "git_status" not in result.output
     assert "test_output" in result.output
+
+
+def test_saved_since_uses_the_exact_inclusive_cutoff(repo_cwd: Path) -> None:
+    cutoff = datetime.now(UTC) - timedelta(hours=2)
+    _canonical(
+        repo_cwd, operation="git_status", occurred_at=(cutoff - timedelta(seconds=1)).isoformat()
+    )
+    _canonical(repo_cwd, operation="test_output", occurred_at=cutoff.isoformat())
+    since = cutoff.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat()
+
+    result = CliRunner().invoke(saved_command, ["--since", since, "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["summary"]["events"] == 1
+    assert payload["summary"]["saved_input_tokens"] == 9_000
 
 
 def test_saved_bad_since_fails_cleanly(repo_cwd: Path) -> None:

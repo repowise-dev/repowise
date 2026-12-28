@@ -13,6 +13,7 @@ from repowise.core.code_origin import (
     is_generated_header,
     is_migration_path,
     is_vendored_or_generated_path,
+    path_origin,
     ship_rank,
     unscored_origin,
 )
@@ -89,6 +90,11 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("pkg/external/client.go", "production"),  # external/ only at the root
         ("tests/test_app.py", "test"),
         ("src/app.test.ts", "test"),
+        # Storybook and Cypress material is test support, not production (#4613)
+        ("src/Button.stories.tsx", "test"),
+        (".storybook/preview.ts", "test"),
+        ("cypress/support/commands.ts", "test"),
+        ("cypress/fixtures/user.json", "test"),
         ("tests-build/src/lib.rs", "test"),
         ("tests-integration/src/lib.rs", "test"),
         ("tests-integration/tests/macros.rs", "test"),
@@ -135,8 +141,8 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("docs_src/tutorial/first_steps.py", "docs_example"),
         ("docs/conf.py", "docs_example"),
         ("doc/man_docs.go", "production"),  # cobra's doc/ is a shipped package
-        ("src/x/examples/a.py", "production"),  # a nested examples/ can ship
-        ("pkg/samples/registry.go", "production"),
+        ("src/x/examples/a.py", "docs_example"),
+        ("pkg/samples/registry.go", "docs_example"),
         ("src/tutorials/steps.py", "production"),
         ("examples/a.py", "docs_example"),
         ("docs/examples/a.py", "docs_example"),
@@ -160,6 +166,30 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
         (".github/scripts/label.js", "tooling"),
+        # Skills, hooks and plugins installed for a coding agent.
+        (".claude/skills/x/lib/a.js", "tooling"),
+        (".claude/hooks/a.py", "tooling"),
+        (".agents/skills/x/helper.py", "tooling"),
+        (".codex/skills/x/helper.py", "tooling"),
+        (".cursor/skills/x/a.js", "tooling"),
+        (".gemini/hooks/a.js", "tooling"),
+        (".kiro/skills/x/a.py", "tooling"),
+        (".opencode/plugins/a.ts", "tooling"),
+        (".windsurf/skills/x/a.py", "tooling"),
+        (".claude/hooks/pre-commit", "tooling"),
+        (".claude/skills/x/schema.sql", "tooling"),
+        ("apps/web/.claude/skills/x/a.js", "tooling"),
+        (".claude/hooks/tests/test_a.py", "test"),
+        (".claude/skills/x/examples/a.py", "docs_example"),
+        (".claude/skills/x/vendor/a.js", "vendored"),
+        (".claude/skills/x/build/generated/a.ts", "generated"),
+        # The source of a repository that publishes skills or plugins.
+        ("skills/x/a.py", "production"),
+        # The project's own prose in an agent folder.
+        (".claude/skills/x/SKILL.md", "production"),
+        (".kiro/specs/login/design.md", "production"),
+        ("plugins/x/skills/y/a.py", "production"),
+        ("src/agents/claude.py", "production"),
         # Browser scripts a served static tree ships are product code.
         ("src/main/resources/static/scripts/pages/OwnerDetailsPage.js", "production"),
         ("src/Shop.Web/wwwroot/Scripts/checkout.js", "production"),
@@ -274,6 +304,13 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/app/_vendors/client.py", "production"),
         ("src/app/my_vendor/client.py", "production"),
         ("src/app/_vendor.py", "production"),
+        # Lower-case vendor/ at any depth; another spelling needs a library folder below it
+        ("app/vendor/assets/javascripts/select2.js", "vendored"),
+        ("Vendor/AFNetworking/AFHTTPClient.m", "vendored"),
+        ("ios/App/Vendor/SDWebImage/SDImageCache.m", "vendored"),
+        ("src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/Create.cshtml", "production"),
+        ("src/Presentation/Nop.Web/Views/Vendor/Info.cshtml", "production"),
+        ("src/main/java/com/shop/Vendor.java", "production"),
         # A library copied in under its release below a lib/ or libs/ shelf
         ("libs/reveal.js/6.0.1/plugin/notes/notes.js", "vendored"),
         ("media/libs/highlight.js/11.3.1/highlight.js", "vendored"),
@@ -1471,12 +1508,47 @@ def test_build_rs_under_src_is_a_dead_code_root_but_keeps_its_origin() -> None:
         ("crates/grep/examples/simplegrep.rs", "docs_example"),
         ("apps/examples/desktop-app/src-tauri/src/main.rs", "docs_example"),
         ("crates/core/src/examples/registry.rs", "production"),  # a module of the crate
-        ("pkg/x/examples/a.py", "production"),  # other languages: root only
+        ("pkg/x/examples/a.py", "docs_example"),
         ("src/main/kotlin/org/example/App.kt", "production"),
     ],
 )
 def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
     assert code_origin(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("packages/x/examples/app.ts", "docs_example"),
+        ("libs/langgraph/_examples/graph.py", "docs_example"),
+        ("src/Samples/Todo/Program.cs", "docs_example"),
+        ("packages/ui/demos/Button.tsx", "docs_example"),
+        ("components/button/demo/basic.tsx", "docs_example"),
+        # An example project's own source set stays an example.
+        ("lib/samples/hello/src/main/java/com/acme/App.java", "docs_example"),
+        ("lib/examples/hello/src/main.rs", "docs_example"),
+        ("crates/core/src/samples/run.rs", "production"),  # a module of the crate
+        # A test in an example is a test.
+        ("packages/x/examples/app.test.ts", "test"),
+        # A JVM package named for samples is the application's own code.
+        ("src/main/java/com/acme/samples/Ping.java", "production"),
+        ("app/src/commonMain/kotlin/org/acme/demos/Ping.kt", "production"),
+        # A singular name is as often the product's own.
+        ("x/mlxrunner/sample/sample.go", "production"),
+        ("homeassistant/components/demo/light.py", "production"),
+        ("packages/x/example/app.ts", "production"),
+        ("packages/x/demo/app.ts", "production"),
+        # The folder's whole name, and never the file's.
+        ("src/examples_registry/a.py", "production"),
+        ("pkg/x/samples.go", "production"),
+        ("components/button/demo.tsx", "production"),
+        # An application's own demo mode, not a component library's demos.
+        ("client/src/components/layout/demo/x.tsx", "production"),
+    ],
+)
+def test_nested_example_folders(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+    assert path_origin(path.replace("/", "\\")) == expected
 
 
 @pytest.mark.parametrize(
@@ -2201,3 +2273,71 @@ def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
     assert _origin_in(root, f"openapi-docs/{source}") == "production"
     # Pages but not named for docs: the module ships.
     assert _origin_in(root, f"core/{source}") == "production"
+
+
+def test_a_preserve_banner_under_resources_is_vendored() -> None:
+    leaflet = (
+        "/* @preserve\n"
+        " * Leaflet 1.6.0+Detached: bd88f73, a JS library for interactive maps. http://leafletjs.com\n"
+        " * (c) 2010-2019 Vladimir Agafonkin, (c) 2010-2011 CloudMade\n"
+        " */\n\n(function (global, factory) {})\n"
+    )
+    path = "src/main/webapp/resources/leaflet/leaflet-src.js"
+    assert code_origin(path, leaflet, project="cargotracker") == "vendored"
+    own = "/* Copyright (c) 2024 Example. Cargo map widget. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", own) == "production"
+    assert code_origin(path, "\ufeff" + leaflet, project="cargotracker") == "vendored"
+    kept = "/* @preserve Copyright (c) 2024 Example Corp. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", kept) == "production"
+    mention = "/* Mapping helpers, see @preserve notes below. (c) Example */\nvar a = 1\n"
+    assert code_origin("src/main/webapp/resources/js/map.js", mention) == "production"
+
+
+def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
+    select2 = (
+        "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    )
+    path = "src/pretix/static/select2/i18n/ar.js"
+    assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
+    own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
+    assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    linked = "/* Billing v2.1 | https://github.com/acme/billing/blob/main/LICENSE */\n"
+    assert code_origin("static/js/billing.js", linked, project="shop") == "production"
+    page = "/*! Billing 2.0.1 | see https://example.org/license-check */\n"
+    assert code_origin("static/js/billing.js", page, project="shop") == "production"
+    unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
+    assert code_origin(path, unlicensed + "!function(){}();", project="pretix") == "production"
+
+
+def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
+    notice = f"/*    MIT License\n    Copyright (c) 2017 TGASharpLib\n\n{_MIT_TEXT}\n*/\n"
+    path = "source/Playnite/Common/TGASharpLib.cs"
+    assert code_origin(path, notice + "using System;", project="playnite") == "vendored"
+    # The project unknown, a file named for its folder or the repository, a holder
+    # that is not the file, or no license text: the repository's own.
+    assert code_origin(path, notice + "using System;") == "production"
+    named = notice.replace("TGASharpLib", "Playnite")
+    assert code_origin("source/Playnite/Playnite.cs", named, project="playnite") == "production"
+    sdk = notice.replace("TGASharpLib", "PlayniteSdk")
+    assert code_origin("source/Sdk/PlayniteSdk.cs", sdk, project="playnite") == "production"
+    folder = notice.replace("TGASharpLib", "Parser")
+    assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
+    person = notice.replace("TGASharpLib", "Jane Doe")
+    assert code_origin(path, person + "using System;", project="playnite") == "production"
+    mixed = notice.replace(
+        "Copyright (c) 2017 TGASharpLib",
+        "Portions Copyright (c) 2017 TGASharpLib\n    Copyright (c) 2024 Shop",
+    )
+    assert code_origin(path, mixed + "using System;", project="playnite") == "production"
+    bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
+    assert code_origin(path, bare, project="playnite") == "production"
+
+
+def test_owes_a_test_exempts_infra_languages_like_dockerfile() -> None:
+    from repowise.core.code_origin import owes_a_test, path_origin
+
+    assert path_origin("Dockerfile") == "production"
+    assert owes_a_test("Dockerfile") is False
+    assert owes_a_test("deploy/Dockerfile") is False
+    assert owes_a_test("src/app.py") is True
+    assert owes_a_test("src/core.clj") is True

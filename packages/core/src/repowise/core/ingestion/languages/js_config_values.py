@@ -102,6 +102,30 @@ def split_top_level(span: bytes) -> list[bytes]:
     return parts
 
 
+def object_literals(text: bytes) -> list[bytes]:
+    """Every balanced ``{...}`` in *text*, braces included, inner ones first.
+
+    Comments are dropped and string literals skipped, so a brace in either
+    opens nothing. A function body is a ``{...}`` too; callers tell an object
+    by the keys they look for.
+    """
+    text = strip_comments(text)
+    out: list[bytes] = []
+    opened: list[int] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in _QUOTES:
+            i = _string_end(text, i) + 1
+            continue
+        if ch == ord("{"):
+            opened.append(i)
+        elif ch == ord("}") and opened:
+            out.append(text[opened.pop() : i + 1])
+        i += 1
+    return out
+
+
 def string_literals(span: bytes) -> list[str]:
     """The string literals in *span*, in order; a template literal with a hole is skipped."""
     out: list[str] = []

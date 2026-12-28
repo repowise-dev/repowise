@@ -22,6 +22,13 @@ it to that retirement. It inherits retirement metadata through its archive
 foreign key. This avoids a second independently maintained page/version schema
 and allows later reuse of the same live page ID without mixing histories.
 
+When a page is written again under a retired ID, `restore_page_marks` gives it
+the human note and the pin of its newest retirement, so leaving a branch and
+returning keeps them. A page that still has a row is never touched, an older
+retirement is never consulted (the note may have been removed since), and a note
+that went to a successor stays with that successor. Past the 90-day retention
+there is nothing to restore.
+
 For regrouping, the produced same-type page covering the most old files is the
 successor; ties use lexical page-ID order. Only a live same-repository successor
 is recorded. Nonempty notes append with the old page ID as attribution, never
@@ -44,5 +51,5 @@ not establish that guarantee.
 
 See [CLI reference](../reference/CLI_REFERENCE.md#repowise-pages-retired) and
 [API response contracts](../reference/API_REFERENCE.md). The archive is
-read-only: a retirement is not restored as live, and the web UI has no archive
-view.
+read-only: its prose and versions are not restored as live, and the web UI has no
+archive view.

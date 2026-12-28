@@ -75,11 +75,24 @@ if TYPE_CHECKING:
 # Directory segments that mark every file beneath them as test material,
 # whatever the filename. ``__test__`` is the Jest variant of ``__tests__``;
 # ``integration_test`` is the directory Flutter's integration tests must live in;
-# ``testsuite`` is the one-word suite directory (``gcc/testsuite/``, ``flask/testsuite/``).
+# ``testsuite`` is the one-word suite directory (``gcc/testsuite/``, ``flask/testsuite/``);
+# ``itests`` is the one-word integration suite directory (jbang's scripts its
+# integration tests run, Apache Karaf's and Camel's ``itests/``);
+# ``test-d`` is where tsd reads a package's type tests from by default.
 # Ceiling: a product package named ``testsuite`` (a library for running suites)
 # reads as test material too; none seen so far.
 _TEST_DIR_TOKENS: frozenset[str] = frozenset(
-    {"test", "tests", "__tests__", "__test__", "e2e", "integration_test", "testsuite"}
+    {
+        "test",
+        "tests",
+        "__tests__",
+        "__test__",
+        "e2e",
+        "integration_test",
+        "testsuite",
+        "itests",
+        "test-d",
+    }
 )
 
 # A compound segment (``e2e-tests``, ``pkg_tests``, ``client-e2e``) is a test
@@ -241,7 +254,15 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # Matched on the segment's words run together too, so ``test-data/`` and
 # ``test_data/`` are the same golden data rather than a test tree.
 _SUPPORT_DIR_TOKENS_ANYWHERE: frozenset[str] = frozenset(
-    {"__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata", ".semgrep"}
+    {
+        "__fixtures__",
+        "__mocks__",
+        "__snapshots__",
+        "__testfixtures__",
+        "testdata",
+        ".semgrep",
+        ".storybook",
+    }
 )
 
 # Helper directories named for tests, matched on the segment's words run
@@ -435,6 +456,19 @@ def is_test_name(filename: str, language: str | None = None) -> bool:
     return camel_prefix_re is not None and camel_prefix_re.search(original_stem) is not None
 
 
+def _is_story_file(filename: str) -> bool:
+    path = PurePosixPath(filename)
+    return (
+        path.stem.endswith((".stories", ".story")) and path.suffix in _conventions().js_family_exts
+    )
+
+
+def is_storybook_path(path: str) -> bool:
+    """Whether a path names a Storybook story or lives in its configuration directory."""
+    _, parts = _parts(path)
+    return bool(parts) and (".storybook" in parts[:-1] or _is_story_file(parts[-1]))
+
+
 def _is_support_name(filename: str) -> bool:
     """Whether the filename marks test support (conftest.py, FooFixtures.java)."""
     if not filename:
@@ -442,6 +476,8 @@ def _is_support_name(filename: str) -> bool:
     rules = _conventions()
     lowered = filename.lower()
     if PurePosixPath(lowered).stem in rules.support_stems or _is_support_compound(filename):
+        return True
+    if _is_story_file(lowered):
         return True
     camel_re = rules.support_camel_res.get(PurePosixPath(lowered).suffix)
     return camel_re is not None and camel_re.search(PurePosixPath(filename).stem) is not None
@@ -650,12 +686,6 @@ def _is_test_project_dir(seg: str, dir_suffixes: tuple[str, ...]) -> bool:
     ``org.foo.tests.model/``) reads only by its last word, as before.
     """
     return any(f".{word}" in dir_suffixes for word in seg.split(".")[1:])
-
-
-def is_test_project_dir(segment: str) -> bool:
-    """Whether one directory segment is a .NET test project (``Foo.Tests``,
-    ``Quartz.Tests.Integration``), by the languages' declared suffixes."""
-    return _is_test_project_dir(segment, _conventions().dir_suffixes)
 
 
 def _in_test_project(segments: list[str]) -> bool:
@@ -921,6 +951,20 @@ def is_test_related_path(
     return _classify(path, language, roots, dotnet_projects, phpunit_roots, package_root) != ""
 
 
+# Whole folder names only. Ceiling: a double beside product code
+# (``mock_client.go``) is not seen; its name alone also fits product files.
+_DOUBLE_DIRS: frozenset[str] = frozenset({"mock", "mocks", "fake", "fakes"})
+
+
+def is_test_double_path(path: str) -> bool:
+    """Whether *path* sits in a folder of test doubles, in a test tree or not.
+
+    Apart from :func:`is_test_related_path`, which stamps ``is_test``: such a
+    folder can ship with the product, but no product flow runs through it.
+    """
+    return not _DOUBLE_DIRS.isdisjoint(_parts(path)[1][:-1])
+
+
 def in_test_tree(path: str, language: str | None = None) -> bool:
     """Whether a directory alone makes *path* test material, whatever its name.
 
@@ -1119,14 +1163,23 @@ def dotted_name_file(
 
 _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
-# JVM and .NET tests are a PascalCase class named for the class under test.
+# JVM, .NET, PHPUnit, XCTest and Hspec tests are a PascalCase class or module
+# named for the one under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
     ".java": ("Test", "Tests", "IT"),
     ".cs": ("Test", "Tests"),
+    ".vb": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
     ".scala": ("Spec", "Suite", "Test"),
+    ".php": ("Test",),
+    ".swift": ("Test", "Tests"),
+    ".m": ("Test", "Tests"),
+    ".mm": ("Test", "Tests"),
+    ".hs": ("Spec",),
     # Apex names are case-insensitive and the corpora write all of these.
     ".cls": ("Test", "Tests", "_Test", "_Tests", "_TEST"),
+    # A Rust unit-test module in its own file: ``parser_tests.rs``.
+    ".rs": ("_tests",),
 }
 
 

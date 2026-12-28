@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
+import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
 import { CodeEvolutionChart } from "@repowise-dev/ui/commits/code-evolution-chart";
@@ -12,7 +14,7 @@ import { CommitDetailSheet } from "./commit-detail-sheet";
 import { CommitDistribution } from "./commit-distribution";
 import { CommitsPeriod } from "./commits-period";
 import { HistoryGroupToggle } from "./commits-view-toggle";
-import { historyFilters, isNarrowed, parseCommitFilters } from "@/lib/commit-filters";
+import { historyFilters, isNarrowed, parseCommitFilters, widenEmptyDefault } from "@/lib/commit-filters";
 import {
   getAgentTrend,
   getCommitEvolution,
@@ -92,7 +94,19 @@ export async function CommitsView({
     ),
   ]);
 
-  if (!firstPage || (stats?.total_commits ?? firstPage.total) === 0) {
+  // A repo whose last commit is older than the default window opened on an
+  // empty month under "No matches". The whole history is the useful default
+  // there, and the URL says so, so every filter after it keeps it.
+  const widened = firstPage
+    ? widenEmptyDefault(searchParams, firstPage.total, stats?.total_commits ?? recent?.total)
+    : null;
+  if (widened !== null) redirect(`${base}/commits?${widened}`);
+
+  // A failed read is an error, never an empty index.
+  if (!firstPage) {
+    return <ApiError title={t("loadErrorTitle")} message={t("loadErrorBody")} />;
+  }
+  if ((stats?.total_commits ?? recent?.total ?? firstPage.total) === 0) {
     return (
       <EmptyState
         title={t("emptyTitle")}

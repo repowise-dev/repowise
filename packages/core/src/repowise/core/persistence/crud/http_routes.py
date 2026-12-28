@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...workspace.repo_routes import Route
 from ..models import HttpRoute, HttpRoutesStamp
-from ._shared import _BATCH_SIZE
+from ._shared import _bulk_insert
 
 
 async def replace_http_routes(
@@ -35,8 +35,7 @@ async def replace_http_routes(
         for r in routes
     ]
     await session.execute(delete(HttpRoute).where(HttpRoute.repository_id == repository_id))
-    for i in range(0, len(rows), _BATCH_SIZE):
-        await session.execute(insert(HttpRoute), rows[i : i + _BATCH_SIZE])
+    await _bulk_insert(session, HttpRoute, rows)
     await stamp_routes_fingerprint(session, repository_id, fingerprint)
     return len(rows)
 

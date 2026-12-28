@@ -42,6 +42,13 @@ SYMBOL_SEP = "::"
 #: truncates here. Nothing does that today.
 _ROOT_MARKER = "#root"
 
+#: ``node_type`` of a project file that is not indexed but uses code, such as a
+#: Unity scene. Not ``file``: it has no page, health, rank or place in a count.
+ASSET_NODE_TYPE = "asset"
+
+#: File-node attribute: why uses of the file outside source could not be checked.
+UNREAD_USES_ATTR = "unread_uses"
+
 
 @dataclass(frozen=True)
 class FileId:
@@ -262,6 +269,22 @@ def is_external(raw: str) -> bool:
     and so miss every framework node.
     """
     return isinstance(parse(raw), ExternalId | FrameworkId)
+
+
+def framework_asset_id(framework: str, path: str) -> str:
+    """The node id of an asset *framework* loads (``framework:unity:Assets/Main.unity``).
+
+    A framework id, so every reader that skips code we do not own skips it too.
+    """
+    return render(FrameworkId(f"{framework}:{path}"))
+
+
+def framework_asset_path(raw: str) -> str | None:
+    """The repo path of an asset node id, or ``None`` for any other id."""
+    node = parse(raw)
+    if not isinstance(node, FrameworkId):
+        return None
+    return node.name.partition(":")[2] or None
 
 
 def kg_file_path_of(raw: str) -> str | None:

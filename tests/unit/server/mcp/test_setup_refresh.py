@@ -529,3 +529,27 @@ async def test_a_session_that_ends_before_the_refresh_still_offers_the_next_one(
     assert state["agent"]["state"] == "called" and state["agent"]["first_call_at"]
     assert state["offer"] == FINISH_SETUP_OFFER
     assert _server._setup_extra(str(root)) == [MCP_SETUP_LINE]
+
+
+async def test_the_refresh_reads_the_served_root_not_the_callers_repo(indexed, monkeypatch) -> None:
+    from repowise.core.workspace.registry import caller_alias
+    from repowise.server.mcp_server import _caller_repo
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    _as_agent_call(monkeypatch)
+    seen: list[tuple] = []
+
+    async def record(_key: str) -> bool:
+        seen.append((caller_alias.get(), _caller_repo.current()))
+        return True
+
+    monkeypatch.setattr(_setup_refresh, "_read_and_record", record)
+    # A session working in another member's worktree.
+    tokens = _caller_repo.bind(_caller_repo.Binding("frontend", root / "wt"))
+    try:
+        _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    finally:
+        _caller_repo.unbind(tokens)
+    await _settle()
+    assert seen == [(None, None)]

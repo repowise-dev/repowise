@@ -269,7 +269,8 @@ class TestTimeoutFallback:
         g = _random_digraph(60, 0.08, seed=8)
         ours = bw.betweenness_centrality_fast(g, normalized=True, timeout=0.2)
 
-        assert started.is_set(), "the parallel path was never attempted"
+        # The budget can run out before the pool's thread gets this far.
+        assert started.wait(30), "the parallel path was never attempted"
         _assert_close(ours, nx.betweenness_centrality(g, normalized=True))
 
     def test_raising_pool_still_falls_back(self, force_parallel, monkeypatch):

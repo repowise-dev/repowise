@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, or_, select
 
 from repowise.core.code_origin import prefer_production
+from repowise.core.persistence.batches import scalars_in
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
@@ -34,7 +35,7 @@ from repowise.core.stack_trace import (
     map_to_repo_paths,
     parse_trace,
 )
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._graph_files import per_index
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
@@ -63,6 +64,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     path_word_counts,
     path_words,
 )
+from repowise.server.mcp_server._search_scope import searched, searched_clause
 from repowise.server.mcp_server._symbol_lookup import symbol_rank_key
 
 # Candidate ceiling: scoring/sorting happens in Python, so the SQL pre-filter
@@ -195,7 +197,7 @@ def _symbol_kind_for_request_kind(kind: str | None, is_test: bool) -> bool:
     symbol — those kinds filter symbol search to empty by design (the caller
     wanted a manifest or a doc page, not a symbol).
     """
-    if not kind:
+    if not kind or kind == "code":
         return True
     if kind == "test":
         return is_test
@@ -345,9 +347,12 @@ async def _defining_files(session, repo_id: str, idents: list[str]) -> list[str]
     )
     rows = list(res.all())
     out: list[str] = []
+    flags = await file_test_flags(session, repo_id, (path for _, path in rows))
     for ident in idents:
-        files = sorted({fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})})
-        files = prefer_production(files)
+        files = sorted(
+            {fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})}
+        )
+        files = prefer_production(files, test_flags=flags)
         if len(files) <= _MAX_DEFINING_FILES:
             out.extend(f for f in files if f not in out)
     return out
@@ -377,9 +382,22 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
             named = [p for p in await _defining_files(session, repository.id, idents) if p not in traced]
     spec = _get_exclude_spec(ctx.path)
     return IssueFiles(
-        [p for p in traced if not is_excluded(p, spec)],
-        [p for p in named if not is_excluded(p, spec)],
+        [p for p in traced if searched(p) and not is_excluded(p, spec)],
+        [p for p in named if searched(p) and not is_excluded(p, spec)],
     )
+
+
+async def _symbol_graph(
+    session: Any, repo_id: str, rows: Collection[WikiSymbol]
+) -> tuple[dict[str, GraphNode], FileTestFlags]:
+    """Load symbol ranking signals and their owning files' flags together."""
+    node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
+    stmt = select(GraphNode).where(GraphNode.repository_id == repo_id)
+    nodes = {g.node_id: g for g in await scalars_in(session, stmt, GraphNode.node_id, node_ids)}
+    flags = FileTestFlags.from_nodes(
+        (p, g.is_test, g.language) for p, g in nodes.items() if g.node_type == "file"
+    )
+    return nodes, flags
 
 
 async def search_symbols_single(
@@ -411,6 +429,7 @@ async def search_symbols_single(
         stmt = select(WikiSymbol).where(
             WikiSymbol.repository_id == repository.id,
             clause,
+            searched_clause(WikiSymbol.file_path),
         )
         if symbol_kind:
             stmt = stmt.where(WikiSymbol.kind == symbol_kind)
@@ -425,19 +444,12 @@ async def search_symbols_single(
         if not rows:
             return []
 
-        # One batched fetch of graph nodes: the symbols and their files.
-        node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
-        gres = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_id.in_(node_ids),
-            )
-        )
-        gmap = {g.node_id: g for g in gres.scalars().all()}
-
+        gmap, flags = await _symbol_graph(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
-            await file_origins(session, repository.id, {r.file_path for r in rows})
+            await file_origins(
+                session, repository.id, {r.file_path for r in rows}, test_flags=flags
+            )
             if demoted
             else {}
         )
@@ -448,11 +460,8 @@ async def search_symbols_single(
         if is_excluded(row.file_path, spec) or row.file_path in deleted:
             continue
         g = gmap.get(row.symbol_id)
-        # The union here, unlike the ranking penalty above: ``kind`` splits the
-        # repo in two, and a fixture belongs on the test side of that line.
-        is_test = (g is not None and g.is_test) or is_test_related_path(
-            row.file_path or "", row.language
-        )
+        # The kind filter includes fixtures and other test support.
+        is_test = flags.is_test_material(row.file_path or "", row.language)
         if not _symbol_kind_for_request_kind(kind, is_test):
             continue
         score = _score_symbol(
@@ -477,8 +486,10 @@ async def search_symbols_single(
                 kind=row.kind,
                 path=row.file_path,
                 language=row.language,
+                parent_name=row.parent_name,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
                 by_origin=demoted >= _ALL_DEMOTED,
+                is_test=flags.get(row.file_path),
             ),
             row.symbol_id or "",
         )
@@ -655,7 +666,7 @@ async def _search_one_path(ctx: Any, query: str, limit: int) -> list[dict]:
     for page_id, title, target_path, freshness in rows:
         if not target_path or freshness == "tombstone":
             continue
-        if is_excluded(target_path, spec):
+        if is_excluded(target_path, spec) or not searched(target_path):
             continue
         substring = max(_path_score(target_path, q) for q in qnorms)
         score = max(substring, word_hits.get(target_path, substring))
@@ -692,6 +703,7 @@ async def _indexed_files(
             GraphNode.repository_id == repo_id,
             GraphNode.node_type == "file",
             or_(*map(holds, qnorms), *every_word),
+            searched_clause(GraphNode.node_id),
         )
         .order_by(func.length(GraphNode.node_id), GraphNode.node_id)
         .limit(_MAX_CANDIDATES)

@@ -36,6 +36,7 @@ from typing import Any, cast
 from sqlalchemy import select
 
 from repowise.core.analysis.health.effort import effort_bucket
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.first_look.model import (
     Item,
     Link,
@@ -202,7 +203,7 @@ class _Collector:
         lines: list[str] = []
         metric = self.files.metric(path)
         if metric is not None and metric.score is not None and float(metric.score) < 4.0:
-            lines.append(f"file health {float(metric.score):.1f} of 10, in the at-risk band")
+            lines.append(f"file health {format_score(float(metric.score))} of 10, in the at-risk band")
         found = self.files.facts.files.get(path)
         if found is not None:
             if found.fix_commits_90d:
@@ -878,6 +879,7 @@ async def _dead_code(c: _Collector) -> None:
 async def _dead_rows(c: _Collector) -> list[Any]:
     """Open ``unused_export`` and ``unreachable_file`` rows as every surface serves them."""
     from repowise.core.analysis.dead_code.serving import serve_findings
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.models import DeadCodeFinding as D
 
     rows = list(
@@ -886,6 +888,7 @@ async def _dead_rows(c: _Collector) -> list[Any]:
                 select(D).where(
                     D.repository_id == c.report.repository_id,
                     D.status.in_(_UNRESOLVED),
+                    finding_in_index(D),
                     D.kind.in_(("unused_export", "unreachable_file")),
                 )
             )
@@ -959,6 +962,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         _filter_excluded_paths,
         health_exclude_spec,
     )
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.crud.analysis.shown import shown
     from repowise.core.persistence.models import HealthFinding as H
 
@@ -976,6 +980,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         .where(
             H.repository_id == rid,
             H.status.in_(_UNRESOLVED),
+            finding_in_index(H),
             H.biomarker_type == marker,
             shown("health", H.biomarker_type, H.file_path, requested=[marker]),
         )

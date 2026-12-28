@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { getRepoSetup } from "@repowise-dev/api-client/setup";
 import {
   getChurnComplexity,
   getHealthOverview,
@@ -8,12 +9,10 @@ import {
 } from "@repowise-dev/api-client/code-health";
 import { getFileContent, getFileDetail } from "@repowise-dev/api-client/files";
 import {
-  getArchitectureCommunityGraph,
   getCommunities,
   getCommunityDetail,
   getCommunitySlice,
   getDeadCodeGraph,
-  getExecutionFlows,
   getGraph,
   getGraphPath,
   getHotFilesGraph,
@@ -62,6 +61,8 @@ import {
   type SettingValue,
 } from "../shared/webviewMessages";
 import type { RepowiseContext } from "./context";
+import { agentMissing } from "./agentMissing";
+import { hasMcpProviderApi } from "./hostApi";
 import { commitsMatch, getCurrentBranchName, resolveLiveHead } from "./gitApi";
 import { opportunityPrompt, planPrompt } from "./planPrompt";
 
@@ -204,25 +205,28 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
   // (two panels opening together, or one view fanning out related slices).
   const inFlight = new Map<string, Promise<unknown>>();
 
+  /** Runs *load*, or joins the run of the same key already under way. */
+  function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const pending = inFlight.get(key);
+    if (pending) return pending as Promise<T>;
+    const request = load().finally(() => {
+      inFlight.delete(key);
+    });
+    inFlight.set(key, request);
+    return request;
+  }
+
   /** Serves from the tagged cache; concurrent misses share one request. */
   function cached<T>(key: string, load: (id: string) => Promise<T>): Promise<T> {
     const id = repoId();
     const tag = `${ctx.repo?.head_commit ?? ""}#${epoch()}`;
     const hit = ctx.cache.get<T>(id, `wv:${key}`, tag);
     if (hit !== undefined) return Promise.resolve(hit);
-    const flightKey = `${id}|${key}|${tag}`;
-    const pending = inFlight.get(flightKey);
-    if (pending) return pending as Promise<T>;
-    const request = load(id)
-      .then((value) => {
-        ctx.cache.set(id, `wv:${key}`, tag, value);
-        return value;
-      })
-      .finally(() => {
-        inFlight.delete(flightKey);
-      });
-    inFlight.set(flightKey, request);
-    return request;
+    return shared(`${id}|${key}|${tag}`, async () => {
+      const value = await load(id);
+      ctx.cache.set(id, `wv:${key}`, tag, value);
+      return value;
+    });
   }
 
   /**
@@ -307,10 +311,6 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
 
     // Architecture map
     fullGraph: (limit) => cached(`graph:full:${limit ?? ""}`, (id) => getGraph(id, limit)),
-    architectureCommunityGraph: (population) =>
-      cached(`graph:architecture:${populationKey(population)}`, (id) =>
-        getArchitectureCommunityGraph(id, 2, populationParams(population)),
-      ),
     communities: (population) =>
       cached(`graph:communities:${populationKey(population)}`, (id) =>
         getCommunities(id, populationParams(population)),
@@ -329,9 +329,6 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
     searchNodes: (query, limit) => searchNodes(repoId(), query, limit),
     deadCodeGraph: () => cached("graph:dead", (id) => getDeadCodeGraph(id)),
     hotFilesGraph: () => cached("graph:hot", (id) => getHotFilesGraph(id)),
-    // The depth and count the web map asks for.
-    executionFlows: () =>
-      cached("graph:flows", (id) => getExecutionFlows(id, { top_n: 10, max_depth: 6 })),
 
     // Knowledge graph
     zoomMap: () => cached("graph:zoom", (id) => getZoomMap(id)),
@@ -433,6 +430,18 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
 
     // Sidebar home
     homeSummary,
+    // Not cached: connecting an agent moves no commit, so the answer would stay.
+    agentMissing: () => {
+      const id = repoId();
+      return shared(`${id}|agentMissing`, () =>
+        agentMissing({
+          registersServer: hasMcpProviderApi(),
+          readSetup: () => getRepoSetup(id),
+          wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          now: Date.now,
+        }),
+      );
+    },
 
     // Settings panel
     getSettings: async () => readSettings(),

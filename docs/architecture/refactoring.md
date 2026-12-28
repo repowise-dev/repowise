@@ -17,12 +17,64 @@ pass (`HealthAnalyzer` in `analysis/health/engine.py`) on data already computed.
 | `extract_method.py` | Intra-procedural dataflow (CFG, def/use, reaching definitions, liveness) over functions already flagged `large_method`, `brain_method` or `complex_method`. Spans must be single-exit and statement-bounded; the behavior-preservation gate suppresses what it cannot prove. |
 | `extract_helper.py` | Rabin-Karp clone pairs, clustered transitively; the helper site is the community centroid of the involved files. |
 | `move_method.py` | Jaccard distance between a method's entity set and each class; fires only when a foreign class is clearly nearer and draws more of its calls. |
-| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); greedy minimum feedback arc set picks the cut edges. |
+| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); the lightest single import where one opens the cycle, else a greedy minimum feedback arc set. |
 | `split_file.py` | Community detection (Leiden via the shared graph helpers) over a weighted intra-file symbol graph of calls, shared helpers, shared imports and co-change; emitted only above a modularity gate. |
 | `performance_fix.py` | Wraps causal performance opportunities that have a supported shared intervention. |
 
 The methods follow published work: Fokaefs-Tsantalis class splitting, Bavota
 feature-envy distance, MFAS for cycles, Newman modularity for decomposition.
+
+### Extract Class rules
+
+- A class that extends another class is never split: its methods may use
+  inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention.
+- A class nested in another, a class another class in the repository extends, and
+  a class under 200 lines are left alone too.
+- A plan keeps the largest group in place and moves each other group of at least
+  three methods and 30 lines. A group does not move when it calls a member the
+  class does not declare, or holds a bound method: an override or overridable
+  method, a `synchronized` one, a protocol method (`__len__`, `toString`, a
+  property accessor), one that names a static field of the class or passes
+  `this` on, or one a framework finds by an annotation, attribute or decorator
+  (a route, a transaction boundary).
+- A god class whose methods all share a few injected dependencies is split by
+  responsibility. A group moves when it owns two or more fields, shares only
+  fields fixed at construction (`final`, `readonly`, `val`) and calls nothing
+  that stays.
+
+### Move Method rules
+
+- A target is proposed only when the method is handed an instance of it as a
+  parameter, and that parameter becomes the instance after the move.
+- The method may call nothing of its own class or its ancestors, name none of its
+  static fields and not pass `this` on.
+- A nullable, `ref`/`out`, variadic, union-typed or untyped parameter (plain
+  Python or JavaScript) never qualifies.
+- A class reached through a static call or a lookup, or a utility class named
+  `Util` or `Helper` anywhere in its name, is never a target.
+
+### Split File rules
+
+A split is suggested only when the groups are clearly separable. Python and
+TypeScript splits usually need a re-export shim, flagged as `shim_required`.
+
+### What is held back
+
+- Plans on Java, C#, C and C++ files are served as a preview: listed and counted
+  like any other, each with the measurement behind it (`preview` on a REST row,
+  `_meta.preview` on `get_health`, a dim line in the CLI list).
+- A gated language is left out unless the caller passes `include_unverified`, and
+  counted in `gated`. Plans on test files are held back on every plan surface and
+  counted in `gated` under `test`.
+- A plan led by Move Method or Extract Class stays in the full list but is kept
+  out of Fix first and the default scope until that kind passes a per-language
+  review.
+- A suggested helper or file name is `null` when nothing in the code anchors one,
+  and a Split File or Extract Class plan with an unnamed group is held as
+  `needs_design`. Code only moves within a language family.
 
 ## Extract Method gates
 
@@ -37,6 +89,12 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
 - Error handling: a span or stage never changes which handler catches an error
   or what it sees. It is not offered when it would split a `try` from its
   handlers, write a value a handler or `finally` reads, or move a Go `defer`.
+- Control flow: a span holding a `return`, `throw`, `break`, `continue`,
+  `goto` or the label a `goto` lands on is not offered, since a helper cannot
+  leave its caller's function or loop, or jump into or out of itself.
+- Parameters: a value the span reads that is set before it is a parameter.
+  That includes the variable of a loop the span sits in, also when the loop
+  is labelled or inside a C# `using` or `lock` or a Java `synchronized` block.
 - Returns: a value the span writes is returned whenever any path can carry it
   to a later read, including past a later write in an `else` arm or a `try`
   body that may raise first.
@@ -70,7 +128,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   replaces the span, in the file's language, with parameter types where the
   code declares them. In TypeScript, an optional parameter is written
   `T | undefined`, and a type an earlier guard narrows (`if (!x) return;`) is
-  written narrowed, or a note asks for the narrowed type. Plan detail shows
+  written narrowed, or a note asks for the narrowed type. A helper lifted
+  from a generic Java method repeats the method's type parameters
+  (`<T extends Method>`) when its lines or types name one. Plan detail shows
   both with a copy button. Where the code names no type, the text reads
   `<type>`.
 - Staged plans: a Python, TypeScript or JavaScript function too complex for one
@@ -112,7 +172,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   outer name a shadowing `let` reads in its own initializer. A C# span is not
   offered when it uses a `ref` or `out` name without returning it
   (`by_ref_lost`), or when it awaits and its helper would take or return a
-  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`).
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
+  offered when it takes `sizeof` of a local array the helper would receive as
+  a parameter, where the array is only a pointer (`array_decays`).
 - COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
   host `PERFORM`s, with no parameters or returns, since paragraphs share
   WORKING-STORAGE. A span is whole statements at one nesting level with their
@@ -150,6 +212,12 @@ type-only, and an import inside a function body is deferred (it runs on first
 call, the usual way to break a cycle on purpose). Neither closes a cycle. Only
 a plain `TYPE_CHECKING` or `module.TYPE_CHECKING` condition counts; a negated
 or aliased flag is read as a runtime import.
+
+Where one import opens the cycle, the plan names the one that brings in the
+fewest names (`names`, up to three, else `name_count`) and lists up to three others as light
+under `equal_cuts`, on the plan's detail only. A whole-module import (`import pkg.config`, `import * as api`) comes last. A
+cycle that stays inside one folder, or a folder and its sub-folder, carries
+`inside_folder` and low confidence: the plan is optional.
 
 ## Test commands
 
@@ -215,9 +283,11 @@ from the Fix-first builder itself.
 
 ## Counting
 
-Every plan is counted once: the rollup's `plans_total` is the steps, plus
-`evidence_total`, plus `unattached_plans_total` (plans in no opportunity, such
-as a file whose only plan is a cycle). The plan list's `structural_total`
+Every plan is counted once: the rollup's `plans_total` is the steps as indexed,
+plus `evidence_total`, plus `unattached_plans_total` (plans in no opportunity,
+such as a file whose only plan is a cycle). The opportunity and step totals
+served beside it (`served_refactoring_rollup`) count the open rows the lists
+hold, so held-back and triaged files are not in them. The plan list's `structural_total`
 leaves Break Cycle out, matching the opportunities; `by_type` still counts it.
 
 ## REST routes (local server)

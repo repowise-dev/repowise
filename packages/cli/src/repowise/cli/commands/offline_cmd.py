@@ -171,6 +171,16 @@ def _stage_wheels(
     """``pip download`` of this repowise version; pip reads ``PIP_INDEX_URL`` itself."""
     from repowise.cli import __version__
 
+    if importlib.util.find_spec("pip") is None:
+        # Environments made by uv leave pip out, and pip download is the only
+        # wheelhouse builder that honours --platform and --python-version.
+        return _Step(
+            "wheels",
+            "FAIL",
+            "pip is not installed in this environment (uv leaves it out). "
+            "Add it with `uv pip install --python "
+            f'"{sys.executable}" pip` or `"{sys.executable}" -m ensurepip`, then run again',
+        )
     spec = f"repowise[{extras}]=={__version__}" if extras else f"repowise=={__version__}"
     cmd = [sys.executable, "-m", "pip", "download", spec, "-d", str(target)]
     cmd.append("--only-binary=:all:")

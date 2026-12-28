@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { formatScore } from "@repowise-dev/types/health";
 import { CONFIG_SECTION } from "../constants";
 import { getBulkHealth, type FileScores } from "../core/bulkHealth";
 import type { RepowiseContext } from "../core/context";
@@ -61,7 +62,7 @@ export function registerFileDecorations(ctx: RepowiseContext): vscode.Disposable
       if (defect > maxScore()) return undefined;
       return {
         badge: BADGE,
-        tooltip: `Repowise code health ${defect.toFixed(1)}`,
+        tooltip: `Repowise code health ${formatScore(defect)}`,
         color: errorColor,
         propagate: false,
       };

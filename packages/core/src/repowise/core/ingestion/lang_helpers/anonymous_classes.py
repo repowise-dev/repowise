@@ -16,7 +16,8 @@ from tree_sitter import Node
 from ..extractors import node_text
 from ..language_configs import LANGUAGE_CONFIGS
 from ..models import Symbol
-from ..symbol_identity import file_of_symbol, make_symbol_id, split_symbol_id
+from ..nested_identity import move_held
+from ..symbol_identity import split_symbol_id
 from ..type_names import bare_type_name
 
 # Declarations that name an anonymous class they hold: a field, local or
@@ -83,13 +84,10 @@ def follow_renamed_hosts(symbols: list[Symbol]) -> None:
 
 def _move_members(host: Symbol, base: str, members: list[Symbol]) -> None:
     """Re-home the *members* declared in *host* from its *base* id to its own."""
-    path = file_of_symbol(host.id)
-    old, new = base[len(path) + 2 :] + "::", host.id[len(path) + 2 :] + "::"
-    for member in members:
-        parent = member.parent_name or ""
-        if parent.startswith(old) and host.start_line <= member.start_line <= host.end_line:
-            member.parent_name = new + parent[len(old) :]
-            member.id = make_symbol_id(path, member.parent_name, member.name)
+    old = f"{host.parent_name}::{host.name}" if host.parent_name else host.name
+    for member in move_held(host, base, members):
+        rest = (member.parent_name or "").removeprefix(old)
+        member.parent_name = f"{old}#{split_symbol_id(host.id)[1]}{rest}"
 
 
 def scope_segment(

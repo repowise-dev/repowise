@@ -34,6 +34,8 @@ EXTRACTION_LAYER_KEY = "extraction_layer"
 LAYER_INDEX = "index"
 #: Its value for a contract read by a text pattern.
 LAYER_REGEX = "regex"
+#: ``meta`` key: the names a wrapped handler was given, until one is settled as the handler.
+HANDLER_WRAPS_KEY = "handler_wraps"
 
 
 class ContractOrigin(StrEnum):

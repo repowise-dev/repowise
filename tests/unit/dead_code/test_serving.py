@@ -409,7 +409,8 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
     line = coverage_line({"rust": 3}, private_listed=False, private_opt_in="--include-internals")
     assert line == (
         "Judged for Rust: unreachable files, unused exports, zombie packages. "
-        "Not judged: methods, fields and constants; "
+        "Not judged: methods, fields, constants, type aliases, "
+        "items in files declared with `mod` and exports of entry-point files; "
         "other private symbols unless --include-internals (never Rust)."
     )
     # A surface that never lists private symbols offers no switch for them.
@@ -421,8 +422,26 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
         {"typescript": 9, "python": 4}, private_listed=True, private_opt_in="--include-internals"
     )
     assert mixed is not None
-    assert "Not judged: methods, fields and constants (Python)." in mixed
+    assert mixed.endswith(
+        "Not judged: methods, fields, constants (Python), type aliases (TypeScript) "
+        "and exports of entry-point files."
+    )
     assert "private" not in mixed
+    # C# methods have a pass of their own.
+    csharp = coverage_line({"csharp": 9, "go": 4}, private_listed=True, private_opt_in=None)
+    assert csharp is not None
+    assert "zombie packages, C# methods (private ones too, no Unity code). Not judged: methods (Go)," in csharp
+
+
+def test_coverage_line_names_type_aliases_where_the_parser_reads_them() -> None:
+    from repowise.core.analysis.dead_code import serving
+
+    for lang in ("dart", "pascal"):  # Pascal's aliases are told apart after the node type.
+        line = serving.coverage_line({lang: 2}, private_listed=True, private_opt_in=None)
+        assert line is not None and "type aliases" in line
+    java = serving.coverage_line({"java": 2}, private_listed=True, private_opt_in=None)
+    assert java is not None
+    assert "interfaces" in java and "type aliases" not in java and "`mod`" not in java
 
 
 def test_coverage_line_skips_languages_that_make_no_claim() -> None:
@@ -490,3 +509,20 @@ def test_every_unit_a_pass_judges_belongs_to_an_exempt_language():
     )
 
     assert set(_EXEMPT_LANGUAGE_UNITS) <= _DEAD_CODE_EXEMPT_LANGUAGES
+
+
+def test_production_language_counts_reads_the_stored_origin_before_the_path():
+    from repowise.core.analysis.dead_code.serving import production_language_counts
+
+    rows = [
+        ("src/a.py", "python"),
+        ("src/b.py", "python"),
+        ("src/c.ts", "typescript"),
+        ("tests/test_a.py", "python"),
+        ("src/gen.py", "python"),
+        ("README.md", None),
+    ]
+    origins = {"src/gen.py": "generated", "tests/test_a.py": None}
+    out = production_language_counts(rows, origins)
+    assert out == {"python": 2, "typescript": 1}
+    assert list(out) == ["python", "typescript"]

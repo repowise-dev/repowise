@@ -83,7 +83,9 @@ def _render_all() -> dict:
         },
         "first_look_report": {
             c["name"]: per_flavor(
-                lambda f, c=c: render_first_look_report(c["items"], f, c.get("repo_name"))
+                lambda f, c=c: render_first_look_report(
+                    c["items"], f, c.get("repo_name"), total=c.get("total")
+                )
             )
             for c in _FL_REPORTS
         },
@@ -143,7 +145,9 @@ def test_first_look_item_matches_golden(case: dict, flavor: str) -> None:
 @pytest.mark.parametrize("flavor", FLAVORS)
 @pytest.mark.parametrize("case", _FL_REPORTS, ids=lambda c: c["name"])
 def test_first_look_report_matches_golden(case: dict, flavor: str) -> None:
-    text = render_first_look_report(case["items"], flavor, case.get("repo_name"))
+    text = render_first_look_report(
+        case["items"], flavor, case.get("repo_name"), total=case.get("total")
+    )
     assert text == _GOLDEN["first_look_report"][case["name"]][flavor]
 
 

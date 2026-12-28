@@ -142,6 +142,7 @@ def test_file_signals_to_dict_no_data_all_null() -> None:
         "lines_added_90d": None,
         "lines_deleted_90d": None,
         "commit_count_90d": None,
+        "is_hotspot": None,
         "age_days": None,
         "history": None,
         "primary_owner_name": None,

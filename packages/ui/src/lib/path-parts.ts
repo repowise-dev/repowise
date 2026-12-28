@@ -22,7 +22,7 @@ const PACKAGE_ROOTS = new Set(["packages", "apps", "libs", "services", "crates"]
 export interface FoldedPath {
   /** The workspace package (`server` for `packages/server/...`), or null when nothing folded. */
   pkg: string | null;
-  /** What remains to print after the package chip. */
+  /** What remains to print after the package name. */
   rest: string;
 }
 

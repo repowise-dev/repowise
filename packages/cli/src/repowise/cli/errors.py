@@ -63,10 +63,11 @@ FAILURE_REASONS: dict[str, str] = {
     "store_open_failed": "The index store could not be created or opened.",
     "db_url_unreachable": "The database REPOWISE_DB_URL names is unreachable.",
     "workspace_default_failed": "The workspace's default repo store could not open.",
-    "missing_dependency": "A module the command needs is missing from the install.",
+    "missing_dependency": "A module the command needs is missing from the install, or a PYTHONPATH folder hides it.",
     "home_folder": "The path is the home folder, which cannot hold an index.",
     "invalid_path": "The path given does not exist or is not a folder.",
     "no_source_files": "The folder has no source files to index.",
+    "unlistable_folder": "A folder the index covers could not be listed, so the run stopped.",
     "not_a_git_repository": "The folder is not a git repository.",
     # Providers and embedders.
     "no_provider_configured": "No LLM provider is configured for a step that needs one.",
@@ -79,7 +80,6 @@ FAILURE_REASONS: dict[str, str] = {
     "embedder_unavailable": "The embedder named could not start (key or package missing).",
     "embedder_failed": "The embedder failed on consecutive batches, so the run stopped.",
     "embed_failed": "Embedding failed for every item, so nothing was stored.",
-    "embedder_cannot_refresh": "The index needs an embedder to refresh and this run has none.",
     "mock_would_replace_store": "Test vectors would replace a store a real embedder built.",
     "no_real_embedder": "The step needs a real embedder, not the mock.",
     "no_vector_store": "The step needs a vector store and there is none.",
@@ -89,6 +89,7 @@ FAILURE_REASONS: dict[str, str] = {
     "seed_from_is_target": "--seed-from names the folder being indexed.",
     "no_sync_base": "update has no recorded commit to update from.",
     "missing_sync_base": "The recorded commit to update from is gone from git.",
+    "prune_held": "A refused deleted-file prune holds the sync pointers until it is reconciled.",
     "git_diff_failed": "git could not diff the recorded commit against HEAD.",
     "full_needs_one_repo": "--full runs on one repo, not a workspace.",
     "full_catch_up_json_progress": "--progress json is not supported by this --full run.",
@@ -101,7 +102,13 @@ FAILURE_REASONS: dict[str, str] = {
     "decision_vectors_unsettled": "An interrupted decision rekey could not be settled, so the command stopped before its own writes.",
     "prompt_no_tty": "A question needs an answer and there is no terminal to give it.",
     "structural_page": "--page names a page built from code, which generate does not write.",
-    "all_pages_failed": "Every page generate planned failed, so none was written.",
+    "all_pages_failed": "Every page the model was asked for failed, so none was written.",
+    # sources sync --source.
+    "source_not_configured": "The source named by --source lacks a setting it needs.",
+    "source_refused": "The source's far side refused a value its settings hold.",
+    "source_unavailable": "The source's far side could not be reached.",
+    "source_failed": "The source's sync raised an error.",
+    "source_not_stored": "The source named by --source ended without storing.",
     # serve.
     "bad_host": "--host names an address this machine cannot bind.",
     "bind_failed": "The API server could not bind its host and port.",
@@ -238,6 +245,18 @@ def reasoned_error(
     exc = click.ClickException(message)
     exc.reason = reason
     return exc
+
+
+def no_index_error(repo_path: object, *, otherwise: str = "") -> click.ClickException:
+    """What a command that reads the index says where there is none.
+
+    ``otherwise`` is the command's other way out, as ``pass --x to do y``.
+    """
+    return reasoned_error(
+        f"{repo_path} has no repowise index, here or in a folder above it. Run "
+        f"`repowise init` at the repository root{f', or {otherwise}' if otherwise else ''}.",
+        reason="no_index",
+    )
 
 
 def with_reason(exc: _E, reason: str) -> _E:

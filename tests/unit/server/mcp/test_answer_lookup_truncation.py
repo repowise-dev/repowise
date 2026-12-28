@@ -201,7 +201,7 @@ async def test_a_bare_lookup_whose_body_was_cut_is_not_high(setup_mcp, monkeypat
     # point at the continuation rather than at the whole body.
     cont = bodies[0]["continuation"]
     assert cont in result.get("note", ""), result.get("note")
-    assert f"get_symbol id='{cont}'" in (result.get("next_action_hint") or ""), (
+    assert f"read {cont} for" in (result.get("next_action_hint") or ""), (
         result.get("next_action_hint")
     )
 

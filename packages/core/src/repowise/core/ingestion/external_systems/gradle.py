@@ -36,6 +36,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -44,12 +46,13 @@ except ModuleNotFoundError:  # pragma: no cover — Python <3.11
 from ...code_origin import _TOOLING_ROOT_DIRS
 from ...fs_walk import PRUNED_DIRS, iter_glob
 from ..declared_versions import DeclaredVersion, toml_key_line
-from ..resolvers.jvm_gradle import _GRADLE_BLOCK_COMMENT_RE, _GRADLE_LINE_COMMENT_RE
+from ..resolvers.jvm_gradle import strip_gradle_comments
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
 
 filenames: tuple[str, ...] = ("build.gradle", "build.gradle.kts", "libs.versions.toml")
+version_inputs: tuple[str, ...] = ("gradle.properties",)
 #: The manifest format. Records carry ``maven``: Gradle resolves Maven coordinates.
 ecosystem: str = "gradle"
 _RECORD_ECOSYSTEM = "maven"
@@ -115,10 +118,6 @@ def _is_dev(conf: str) -> bool:
     )
 
 
-def _strip_comments(text: str) -> str:
-    return _GRADLE_LINE_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", text))
-
-
 def _scan(text: str, start: int, stop: str) -> int:
     """Index of the first *stop* character at nesting depth zero from *start*,
     outside string literals; ``len(text)`` when there is none. ``(`` nests."""
@@ -181,7 +180,7 @@ def _catalog_text(repo_root: Path) -> tuple[str, dict]:
     """``gradle/libs.versions.toml``'s text and parsed tables; empty when absent or unreadable."""
     try:
         text = (repo_root / _CATALOG).read_text(encoding="utf-8")
-        return text, tomllib.loads(text)
+        return text, load_toml(text, repo_root / _CATALOG)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return "", {}
 
@@ -210,11 +209,14 @@ def _catalog(repo_root: Path) -> tuple[dict[str, tuple[str, str | None]], dict[s
     _text, data = _catalog_text(repo_root)
     if not data:
         return {}, {}
-    versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
+    versions, declared, bundled = (
+        table if isinstance(table := data.get(key), dict) else {}
+        for key in ("versions", "libraries", "bundles")
+    )
     version_of = _version_of
 
     libraries: dict[str, tuple[str, str | None]] = {}
-    for alias, entry in (data.get("libraries") or {}).items():
+    for alias, entry in declared.items():
         coord, version = None, None
         if isinstance(entry, str):
             m = _COORD_RE.match(entry)
@@ -232,7 +234,7 @@ def _catalog(repo_root: Path) -> tuple[dict[str, tuple[str, str | None]], dict[s
             libraries[_accessor_key(alias)] = (coord, version)
     bundles = {
         _accessor_key(name): [_accessor_key(a) for a in members if isinstance(a, str)]
-        for name, members in (data.get("bundles") or {}).items()
+        for name, members in bundled.items()
         if isinstance(members, list)
     }
     return libraries, bundles
@@ -264,7 +266,7 @@ def _is_build_logic(path: Path, repo_root: Path) -> bool:
 
 def _read(path: Path) -> str:
     try:
-        return _strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+        return strip_gradle_comments(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return ""
 
@@ -281,7 +283,7 @@ def _properties(directory: Path, repo_root: Path, cache: dict[Path, dict[str, st
     )
     values = dict(inherited)
     try:
-        text = (directory / "gradle.properties").read_text(encoding="utf-8", errors="replace")
+        text = (directory / version_inputs[0]).read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
     for line in text.splitlines():
@@ -448,8 +450,7 @@ def _line_preserving_text(path: Path) -> str:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+    return strip_gradle_comments(text)
 
 
 def _without_subprojects(text: str) -> str:

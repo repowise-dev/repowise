@@ -5,7 +5,6 @@ import { getSymbolDetail } from "@/lib/api/symbols";
 import { ApiClientError } from "@/lib/api/client";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { SymbolPage } from "@repowise-dev/ui/symbols";
-import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import type { SymbolDetailResponse } from "@repowise-dev/types/symbols";
 
 interface Props {
@@ -30,18 +29,12 @@ export default async function SymbolEntityPage({ params }: Props) {
     throw err;
   }
 
-  const filePath = detail.symbol.file_path;
-
   return (
     <PageFrame>
       <SymbolPage
         data={detail}
         repoId={id}
         LinkComponent={Link}
-        breadcrumb={[
-          { label: filePath.split("/").pop() || filePath, href: fileEntityPath(`/repos/${id}`, filePath) },
-          { label: detail.symbol.name },
-        ]}
       />
     </PageFrame>
   );

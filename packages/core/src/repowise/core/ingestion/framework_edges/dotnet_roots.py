@@ -94,11 +94,30 @@ _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
 #: and Mac Catalyst creates a ``[Register("Name")]`` class (a ``SceneDelegate``
 #: that ``Info.plist`` names), and Android one its manifest lists, which the
 #: build writes from ``[Activity]``, ``[Application]``, ``[Service]``,
-#: ``[BroadcastReceiver]`` and ``[ContentProvider]``.
+#: ``[BroadcastReceiver]`` and ``[ContentProvider]``. The Unity editor finds
+#: custom editors, menu entries and its start-up and build callbacks this way,
+#: and the player its start-up methods; most of those sit on a method.
 _NAMESPACE_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
     "Foundation": frozenset({"Register"}),
     "Android.App": frozenset({"Activity", "Application", "Service"}),
     "Android.Content": frozenset({"BroadcastReceiver", "ContentProvider"}),
+    "UnityEditor": frozenset(
+        {
+            "CustomEditor",
+            "CustomPropertyDrawer",
+            "InitializeOnLoad",
+            "InitializeOnLoadMethod",
+            "MenuItem",
+            "SettingsProvider",
+        }
+    ),
+    "UnityEditor.AssetImporters": frozenset({"ScriptedImporter"}),
+    "UnityEditor.Experimental.AssetImporters": frozenset({"ScriptedImporter"}),
+    "UnityEditor.Callbacks": frozenset(
+        {"DidReloadScripts", "OnOpenAsset", "PostProcessBuild", "PostProcessScene"}
+    ),
+    "UnityEditor.ShortcutManagement": frozenset({"Shortcut"}),
+    "UnityEngine": frozenset({"RuntimeInitializeOnLoadMethod"}),
 }
 
 #: BenchmarkDotNet runs every class that has a method carrying one of these.
@@ -132,6 +151,10 @@ _ATTRIBUTE_NAME_LITERAL = re.compile(r'"((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Attribut
 _NAMESPACE_LOADED_BASES: dict[str, frozenset[str]] = {
     "Microsoft.EntityFrameworkCore.Migrations": frozenset({"Migration"}),
     "Microsoft.EntityFrameworkCore.Infrastructure": frozenset({"ModelSnapshot"}),
+    "UnityEditor": frozenset({"AssetModificationProcessor", "AssetPostprocessor"}),
+    "UnityEditor.Build": frozenset(
+        {"IPostprocessBuildWithReport", "IPreprocessBuildWithReport", "IProcessSceneWithReport"}
+    ),
 }
 
 # A ``partial class Name;`` has no body, so the parser reports no symbol for
@@ -223,8 +246,11 @@ def _is_platform_attribute(decorator: str, imported: frozenset[str]) -> bool:
     return any(bare_type_name(pair) == name for pair in imported)
 
 
-def _is_host_run(method: Any) -> bool:
-    """Whether a host runs *method*: ``[Benchmark]``, or a function bound to a trigger."""
+def _is_host_run(method: Any, imported: frozenset[str]) -> bool:
+    """Whether a host runs *method*: ``[Benchmark]``, a function bound to a
+    trigger, or a platform attribute the file's imports bring (*imported*)."""
+    if any(_is_platform_attribute(d, imported) for d in method.decorators):
+        return True
     names = {_attribute_name(d) for d in method.decorators}
     if names & _BENCHMARK_METHOD_ATTRIBUTES[_LANGUAGE]:
         return True
@@ -233,7 +259,7 @@ def _is_host_run(method: Any) -> bool:
     )
 
 
-def _has_host_run_method(sym: Any, symbols: list[Any]) -> bool:
+def _has_host_run_method(sym: Any, symbols: list[Any], imported: frozenset[str]) -> bool:
     """Whether a method of *sym* is one a host runs.
 
     ``parent_name`` is the bare class name, so the method must also lie within
@@ -244,7 +270,7 @@ def _has_host_run_method(sym: Any, symbols: list[Any]) -> bool:
         s.kind == "method"
         and s.parent_name == sym.name
         and sym.start_line <= s.start_line <= sym.end_line
-        and _is_host_run(s)
+        and _is_host_run(s, imported)
         for s in symbols
     )
 
@@ -369,7 +395,7 @@ def _is_consumed(
         and any(_attribute_name(d) == _SERVICE_CONTRACT_ATTRIBUTE for d in sym.decorators)
     ):
         return True
-    return _has_host_run_method(sym, symbols)
+    return _has_host_run_method(sym, symbols, imported_attributes)
 
 
 def _is_generator_input(parsed: Any) -> bool:
@@ -410,10 +436,15 @@ def _is_consumed_file(
             for s in types
             if s.kind == "class" and s.name.endswith(_CONTROLLER_SUFFIX)
         }
+    # A namespace is in scope by a ``using``, or because the types sit inside it.
+    in_scope = {imp.module_path for imp in parsed.imports}
+    for namespace in {_namespace_of(s, modules) for s in types}:
+        segments = dotted_type_segments(namespace)
+        in_scope.update(".".join(segments[: i + 1]) for i in range(len(segments)))
     attributes = frozenset(
-        f"{imp.module_path}.{name}"
-        for imp in parsed.imports
-        for name in _NAMESPACE_LOADED_ATTRIBUTES.get(imp.module_path, ())
+        f"{namespace}.{name}"
+        for namespace in in_scope
+        for name in _NAMESPACE_LOADED_ATTRIBUTES.get(namespace, ())
     )
     return all(
         _is_consumed(s, modules, parsed.symbols, services, hosted, attributes)

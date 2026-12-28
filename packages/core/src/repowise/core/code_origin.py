@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from functools import cache, lru_cache
 from itertools import islice, pairwise
 from pathlib import PurePosixPath
@@ -38,20 +39,25 @@ from .copied_code import (
     comment_text,
     in_copied_package,
     in_readme_copy,
+    licenses_itself,
     read_head,
     squash,
 )
 from .support_paths import (
+    BENCHMARK_DIR_TOKENS,
     DOC_EXTENSIONS,
     EXAMPLE_DIR_TOKENS,
+    SOURCE_ROOT,
     is_compound_example_dir,
     is_example_app_dir,
+    without_jvm_package,
 )
 from .test_paths import is_test_related_path
 
 __all__ = [
     "CODE_ORIGINS",
     "CONTENT_TEST_SUFFIXES",
+    "NON_SERVING_ORIGINS",
     "UNMAINTAINED_ORIGINS",
     "CodeOrigin",
     "code_origin",
@@ -76,6 +82,16 @@ CodeOrigin = Literal[
 #: Code this repository does not write by hand: a copied library or a
 #: generator's output. Changes belong upstream or in the generator's input.
 UNMAINTAINED_ORIGINS: frozenset[CodeOrigin] = frozenset({"vendored", "generated"})
+
+#: Code that is no part of the running system: tests, tooling (scripts, CI,
+#: benchmarks, migrations), docs examples, a data folder's code, and code
+#: nobody here maintains by hand.
+NON_SERVING_ORIGINS: frozenset[CodeOrigin] = UNMAINTAINED_ORIGINS | {
+    "test",
+    "tooling",
+    "docs_example",
+    "data",
+}
 
 CODE_ORIGINS: tuple[CodeOrigin, ...] = (
     "production",
@@ -464,7 +480,6 @@ def _licenses_extracted(name: str, header: str) -> bool:
 # only with a project of its own below it (:func:`_in_vendored_project`).
 _VENDORED_DIR_TOKENS = frozenset(
     {
-        "vendor",
         "third_party",
         "thirdparty",
         "third-party",
@@ -504,10 +519,27 @@ _DEPS_LANGUAGES = ("c", "cpp")
 _NATIVE_VENDORED_ROOT = "extern"
 _NATIVE_VENDORED_DIR = "bundled"
 _MINIFIED_SUFFIXES = (".min.js", ".min.css", ".min.mjs")
+# ``vendor/`` is the copy-in folder Go modules, Composer, Bundler and Cargo
+# write, always in lower case, so that spelling counts at any depth. Another
+# spelling (``Vendor/``) is often a domain folder in C# and Java: a
+# marketplace's ASP.NET ``Views/Vendor/Create.cshtml`` serves its own vendor
+# pages. It counts only with a library folder between it and the file, as in an
+# Xcode project's ``Vendor/AFNetworking/``. Ceiling: a first-party
+# ``Vendor/<feature>/`` folder reads as vendored, and a single file copied
+# straight into ``Vendor/`` reads as production.
+_VENDOR_DIR = "vendor"
 
 
-def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
-    if any(d in _VENDORED_DIR_TOKENS for d in dirs):
+def _in_vendor_dir(normalized: str) -> bool:
+    segments = normalized.split("/")[:-1]
+    return any(
+        s == _VENDOR_DIR or (s.lower() == _VENDOR_DIR and i < len(segments) - 1)
+        for i, s in enumerate(segments)
+    )
+
+
+def _is_vendored_path(normalized: str, lowered_name: str, dirs: list[str]) -> bool:
+    if _in_vendor_dir(normalized) or any(d in _VENDORED_DIR_TOKENS for d in dirs):
         return True
     if dirs and (dirs[0] in _VENDORED_ROOT_TOKENS or dirs[0] == _VENDORED_CLONE_ROOT):
         return True
@@ -769,38 +801,57 @@ def _has_license_file(folder: str) -> bool:
 # from calling it so, as Linguist reads them; ``!attr`` leaves the rules to
 # decide. The last line naming the attribute for a path wins, and a pattern
 # ending in ``/`` matches no file, as in git. Ceiling: nested ``.gitattributes``
-# files, quoted patterns and macro attributes are not read, and the file is
-# read once per root for the process, like ``_has_license_file``.
+# files, quoted patterns and macro attributes are not read, and the rules are
+# kept per root until ``forget_linguist_rules``.
 _LINGUIST_GENERATED = "linguist-generated"
 _LINGUIST_VENDORED = "linguist-vendored"
 _LinguistRule = tuple[GitWildMatchPattern, str, bool | None]
 
 
-@lru_cache(maxsize=64)
-def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+def forget_linguist_rules() -> None:
+    """Drop what this process concluded from ``.gitattributes``, so that a new run
+    in a process that lives on judges by the file as it is now."""
+    _linguist_rules.cache_clear()
+    is_vendored_or_generated_path.cache_clear()
+
+
+def linguist_marks(root: str | os.PathLike[str]) -> list[tuple[str, str]]:
+    """The ``(pattern, attribute)`` pairs of the root ``.gitattributes`` that say
+    what is vendored or generated, in file order. Reads the file anew, and so
+    forgets the rules read before it."""
+    forget_linguist_rules()
+    return _read_linguist_marks(os.fspath(root))
+
+
+def _read_linguist_marks(root: str) -> list[tuple[str, str]]:
     try:
         with open(os.path.join(root, ".gitattributes"), encoding="utf-8", errors="ignore") as f:
             lines = f.read().splitlines()
     except OSError:
-        return ()
-    rules: list[_LinguistRule] = []
+        return []
+    marks: list[tuple[str, str]] = []
     for line in lines:
         fields = line.split()
         if not fields or fields[0].startswith(("#", "[attr]", '"')) or fields[0].endswith("/"):
             continue
         for attr in fields[1:]:
-            name, has_value, value = attr.lstrip("-!").partition("=")
-            if name not in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
-                continue
-            flag = (
-                None
-                if attr.startswith("!")
-                else not attr.startswith("-") and not (has_value and value.lower() == "false")
-            )
-            try:
-                rules.append((GitWildMatchPattern(fields[0]), name, flag))
-            except GitWildMatchPatternError:
-                break
+            if attr.lstrip("-!").partition("=")[0] in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
+                marks.append((fields[0], attr))
+    return marks
+
+
+@lru_cache(maxsize=64)
+def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+    rules: list[_LinguistRule] = []
+    for pattern, attr in _read_linguist_marks(root):
+        name, has_value, value = attr.lstrip("-!").partition("=")
+        flag = (
+            None
+            if attr.startswith("!")
+            else not attr.startswith("-") and not (has_value and value.lower() == "false")
+        )
+        with suppress(GitWildMatchPatternError):
+            rules.append((GitWildMatchPattern(pattern), name, flag))
     return tuple(rules)
 
 
@@ -843,6 +894,9 @@ _LICENSE_RE = re.compile(
     r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b",
     re.IGNORECASE,
 )
+# In a preserved banner, a link to a license file (``.../blob/master/LICENSE.md``)
+# is the license line. Elsewhere a version and a link are too loose a pair.
+_LICENSE_LINK_RE = re.compile(r"https?://\S*/licen[cs]e(?:\.(?:md|txt))?(?![\w./-])", re.I)
 # What says the header names a project and its release, rather than an owner:
 # a preserved banner, a license tag, or "<name> v1.2" / "<name>.js 0.10.5".
 _BANNER_RE = re.compile(r"/\*!|@license|@preserve|\b[A-Za-z][\w.\-]*\s+v?\d+\.\d+(?:\.\d+)?\b")
@@ -853,6 +907,9 @@ _LICENSE_VERSION_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://\S+")
+# A comment a minifier keeps: ``/*!`` or one that opens with ``@preserve``
+# (Leaflet's ``/* @preserve``).
+_PRESERVED_OPENER_RE = re.compile(r"/\*(!|\*?\s*@preserve(?![\w-]))")
 # A single-header library copied into the source tree (``src/json.hpp``), or
 # a browser library dropped in the root ``scripts/`` folder. Outside asset
 # directories the header rule runs only on these, only when the project is
@@ -945,7 +1002,7 @@ def _homepage_names(stem: str, comments: str) -> bool:
 def _comment_lines(header: str) -> list[str]:
     lines: list[str] = []
     in_block = False
-    for raw in header.splitlines()[:_HEADER_LINES]:
+    for raw in header.lstrip("\ufeff").splitlines()[:_HEADER_LINES]:
         line = raw.strip()
         # A block comment's body lines need no leading ``*`` (json.hpp 3.10).
         text = line if in_block else _comment_text(line, False)
@@ -969,9 +1026,9 @@ def _third_party_header(
     versioned or preserved banner, both in comments, and the banner must not
     name *project* when the caller knows it. A repository's own
     ``Copyright (c) 2024 Acme`` header has no release banner, so it stays.
-    With *names_file*, the banner must be preserved (``/*!``) or a URL to the
+    With *names_file*, the banner must be preserved (``/*!``, ``/* @preserve``) or a URL to the
     file's own home page, and the comments must name the file's stem. With
-    *allow_homepage*, a preserved banner (``/*!``) or a home page URL naming
+    *allow_homepage*, a preserved banner (``/*!``, ``/* @preserve``) or a home page URL naming
     the file's stem satisfies the check without falling back to loose
     ``_BANNER_RE`` version strings.
     """
@@ -979,24 +1036,37 @@ def _third_party_header(
     stem = squash(PurePosixPath(name).stem)
     if names_file and (len(stem) < _MIN_SELF_NAME or stem not in squash(comments)):
         return False
-    if not comments or not _LICENSE_RE.search(comments):
+    preserved = _preserved(header, comments)
+    if not _licensed(comments, preserved):
         return False
-    if not _has_banner(header, comments, stem, names_file, allow_homepage=allow_homepage):
+    if not _has_banner(preserved, comments, stem, names_file, allow_homepage=allow_homepage):
         return False
     return not (project and squash(project) in squash(comments))
 
 
+def _licensed(comments: str, preserved: bool) -> bool:
+    return bool(_LICENSE_RE.search(comments)) or (
+        preserved and bool(_LICENSE_LINK_RE.search(comments))
+    )
+
+
+def _preserved(header: str, comments: str) -> bool:
+    """Whether the head opens with a comment a minifier keeps. The comment
+    prefix is stripped from *comments*, so the opener is read from the raw head."""
+    opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
+    # ``@preserve`` keeps any comment, so it names a library only with a release.
+    return bool(opener) and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
+
+
 def _has_banner(
-    header: str,
+    preserved: bool,
     comments: str,
     stem: str,
     names_file: bool,
     *,
     allow_homepage: bool = False,
 ) -> bool:
-    # The comment prefix is stripped from *comments*, so a preserved ``/*!``
-    # opener is read from the raw head.
-    if header.lstrip().startswith("/*!"):
+    if preserved:
         return True
     if names_file:
         # "protocol v1.2" in a first-party header is not a release banner.
@@ -1148,10 +1218,9 @@ def is_build_file(path: str) -> bool:
 # count is :func:`_is_docs_example`'s rule.
 _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # Examples as ``support_paths`` reads them, less the benchmark harnesses, which
-# run the system (tooling below). Unlike ``support_paths`` these count only as
-# the first segment or under a docs root: ``src/pkg/examples/`` is as often
-# shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
+# run the system (tooling below). Every name counts as the first segment or under
+# a docs root, and the names below it at any depth.
+_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - BENCHMARK_DIR_TOKENS) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1159,19 +1228,28 @@ def _is_example_dir(segment: str) -> bool:
     return segment in _EXAMPLE_TOKENS or segment.startswith(_TUTORIAL_PREFIX)
 
 
-# Example directories a build tool compiles as examples at any depth, by file
-# suffix: Cargo builds every crate's ``examples/`` as example targets
-# (ripgrep's ``crates/grep/examples/``). Outside a ``src/`` tree only: under
-# it, ``examples`` is a module of the crate.
-_TOOL_EXAMPLE_DIRS = {".rs": "examples"}
-_SOURCE_ROOT = "src"
+# Examples at any depth: a package's own ``packages/x/examples/``. Plural only: a
+# singular name is as often the product's own (a language model's token
+# ``sample/``, a ``demo`` integration).
+_NESTED_EXAMPLE_TOKENS = frozenset({"examples", "_examples", "samples", "demos"})
+# A component library's demos, ``components/<name>/demo`` from the root. Further
+# down it is an application's own folder (``client/src/components/layout/demo``).
+_COMPONENTS_DIR, _COMPONENT_DEMO_DIR = "components", "demo"
 
 
-def _is_tool_example(name: str, dirs: list[str]) -> bool:
-    example_dir = _TOOL_EXAMPLE_DIRS.get(PurePosixPath(name).suffix.lower())
-    if example_dir is None or example_dir not in dirs:
-        return False
-    return _SOURCE_ROOT not in dirs[: dirs.index(example_dir)]
+def _is_nested_example(normalized: str) -> bool:
+    """Whether an example folder at any depth holds the file.
+
+    Two places name code after examples instead: a JVM package
+    (``src/main/java/com/acme/samples/``), and a module under a Rust crate's
+    ``src/`` (Cargo's example targets sit beside it).
+    """
+    dirs = without_jvm_package(normalized).lower().split("/")[:-1]
+    if normalized.lower().endswith(".rs") and SOURCE_ROOT in dirs:
+        dirs = dirs[: dirs.index(SOURCE_ROOT)]
+    return not _NESTED_EXAMPLE_TOKENS.isdisjoint(dirs) or (
+        dirs[:1] == [_COMPONENTS_DIR] and dirs[2:3] == [_COMPONENT_DEMO_DIR]
+    )
 
 
 # A docs-named folder that is not plainly ``docs`` counts only with evidence:
@@ -1234,13 +1312,13 @@ def _is_docs_site(folder: str, paired: bool) -> bool:
 def _is_docs_example(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    """A docs root or example folder as the first segment, a compound samples
-    folder (``aeron-samples/``) or a test or sample apps folder at any depth, a build tool's example target, or
-    a docs folder deeper beside a docs-site generator's config. A
+    """A docs root or example folder as the first segment, an example folder, a
+    compound samples folder (``aeron-samples/``) or a test or sample apps folder
+    at any depth, or a docs folder deeper beside a docs-site generator's config. A
     nested ``app/docs/`` with no such config is the product's own docs route."""
     if (
         bool(dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0])))
-        or _is_tool_example(normalized, dirs)
+        or _is_nested_example(normalized)
         or any(is_compound_example_dir(d) or is_example_app_dir(d) for d in dirs)
     ):
         return True
@@ -1377,6 +1455,22 @@ _TOOLING_DIR_TOKENS = frozenset(
         "tooling",
         "tools",
         "migrations",
+    }
+)
+# A coding agent's folder: the skills, hooks and plugins installed for it. Not
+# its prose: the rules, specs and skill pages there are the project's own documents.
+# A repository that publishes skills keeps the source elsewhere
+# (``skills/``, ``plugins/``). Ceiling: one that keeps it only here reads as tooling.
+_AGENT_DIRS = frozenset(
+    {
+        ".agents",
+        ".claude",
+        ".codex",
+        ".cursor",
+        ".gemini",
+        ".kiro",
+        ".opencode",
+        ".windsurf",
     }
 )
 # Build logic kept as its own Gradle build at the repository root. Root only:
@@ -1529,7 +1623,7 @@ def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | No
     return (generated is None and _is_generated_path(name, dirs)) or (
         vendored is None
         and (
-            _is_vendored_path(name.lower(), dirs)
+            _is_vendored_path(normalized, name.lower(), dirs)
             or _in_versioned_library(name, dirs)
             or _on_native_library_shelf(normalized, name.lower())
             or _in_licensed_library(normalized, name, dirs, repo_root)
@@ -1595,7 +1689,7 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     if d == _TOOLS_DIR:
         return i == 0 or dirs[i - 1] in _TOOLS_PARENT_DIRS
     if d in _SOURCE_MODULE_TOKENS:
-        return _SOURCE_ROOT not in dirs[:i]
+        return SOURCE_ROOT not in dirs[:i]
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
@@ -1604,6 +1698,7 @@ def _is_tooling(
 ) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
+        or _is_agent_code(name, dirs)
         or _in_benchmark_project(normalized)
         or _is_pascal_tools_script(normalized, name, dirs)
         or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
@@ -1617,6 +1712,13 @@ def _is_tooling(
             repo_root is not None
             and normalized.startswith(_plugin_build_dirs(os.fspath(repo_root)))
         )
+    )
+
+
+def _is_agent_code(name: str, dirs: list[str]) -> bool:
+    return (
+        not _AGENT_DIRS.isdisjoint(dirs)
+        and PurePosixPath(name).suffix.lower() not in DOC_EXTENSIONS
     )
 
 
@@ -1768,10 +1870,11 @@ def _is_vendored(
 ) -> bool:
     """Whether the path, the head or the checkout shows a copied library."""
     return (
-        _is_vendored_path(name.lower(), dirs)
+        _is_vendored_path(normalized, name.lower(), dirs)
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
+        or _single_file_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
@@ -1801,6 +1904,19 @@ def _copied_library(name: str, dirs: list[str], header: str, project: str | None
         names_file=scope == "library",
         allow_homepage=scope == "resource",
     )
+
+
+def _single_file_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
+    """A file whose license notice names the file itself as the copyright holder.
+    A module named for its own folder or for the repository (``PlayniteSdk.cs`` in
+    Playnite) is the repository's."""
+    stem = squash(PurePosixPath(name).stem)
+    if not (header and project) or len(stem) < _MIN_SELF_NAME:
+        return False
+    own = squash(project)
+    if stem in own or own in stem or stem in {squash(d) for d in dirs}:
+        return False
+    return licenses_itself(stem, header)
 
 
 def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:
@@ -1984,19 +2100,25 @@ def _maintained_origin(
 
 
 @lru_cache(maxsize=65536)
-def path_origin(path: str) -> CodeOrigin:
-    """:func:`code_origin` from the path alone, memoised.
+def path_origin(path: str, *, is_test: bool | None = None) -> CodeOrigin:
+    """:func:`code_origin` from the path and any stored test flag, memoised.
 
     For callers holding no file content and no stored origin. A caller holding
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
-    return code_origin(path)
+    return code_origin(path, is_test=is_test)
 
 
-def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+def origins_of(
+    paths: Iterable[str],
+    stored: Mapping[str, str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Each of *paths*' ``code_origin``: its stored one in *stored*
     (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
-    return {path: stored.get(path) or path_origin(path) for path in paths}
+    flags = test_flags or {}
+    return {path: stored.get(path) or path_origin(path, is_test=flags.get(path)) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
@@ -2017,32 +2139,50 @@ def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> Code
     return path_origin(path)
 
 
+def _is_infra_language_path(path: str) -> bool:
+    """Whether the language registry classifies *path* as a passthrough infra language."""
+    from .ingestion.languages.registry import REGISTRY
+
+    pure = PurePosixPath(path.replace("\\", "/"))
+    lang = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
+    spec = REGISTRY.get(lang)
+    return bool(spec is not None and spec.is_infra and spec.is_passthrough)
+
+
 def owes_a_test(path: str, origin: str | None = None) -> bool:
     """Whether a missing test for *path* is a gap worth naming.
 
     Only shipped code owes one. Generated, vendored, build, tooling, docs
-    example and data code, and a schema migration, read "no test" as noise: every
-    surface that says a file is untested (``pr_blast.file_tests``, the health
-    biomarkers, the inventory's "Untested" filter) asks this. *origin* is the
-    stored ``code_origin`` when there is one; without it the path decides.
+    example and data code, infra files, and a schema migration, read "no test"
+    as noise: every surface that says a file is untested (``pr_blast.file_tests``,
+    the health biomarkers, the inventory's "Untested" filter) asks this.
+    *origin* is the stored ``code_origin`` when there is one; without it the
+    path decides.
     """
-    return (origin or path_origin(path)) == "production" and not is_migration_path(path)
+    return (
+        (origin or path_origin(path)) == "production"
+        and not is_migration_path(path)
+        and not _is_infra_language_path(path)
+    )
 
 
-def prefer_production(paths: list[str]) -> list[str]:
+def prefer_production(
+    paths: list[str], *, test_flags: Mapping[str, bool] | None = None
+) -> list[str]:
     """The *paths* whose code ships, in order, or all of them when none does.
 
     A test helper, a vendored copy or a docs tutorial that defines a production
     name is not where that name is defined, once production code defines it too.
     """
-    return [p for p in paths if path_origin(p) == "production"] or list(paths)
+    flags = test_flags or {}
+    return [p for p in paths if path_origin(p, is_test=flags.get(p)) == "production"] or list(paths)
 
 
-def ship_rank(path: str) -> int:
+def ship_rank(path: str, *, is_test: bool | None = None) -> int:
     """Sort key for ranked lists: product code 0, other non-test code 1, tests 2.
 
     A build script, a tool or a copied library can carry a real finding, but it
     never leads a list of things to fix ahead of the code that ships.
     """
-    origin = path_origin(path)
+    origin = path_origin(path, is_test=is_test)
     return 0 if origin == "production" else 2 if origin == "test" else 1

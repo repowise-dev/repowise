@@ -30,6 +30,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.config_text import load_toml
+
+from ..entry_candidacy import is_header
+from .extractors.synthetic_symbols.cpp_macros import _code_only
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -53,17 +57,18 @@ _CPP_MACRO_SCAN_EXTS: tuple[str, ...] = (
 )
 
 
-def _stamp_entry(graph: Any, parsed_files: dict, path: str) -> None:
+def _stamp_entry(graph: Any, parsed_files: dict, path: str, *, starts: bool = True) -> None:
     """Stamp an entry on both the graph node and ``FileInfo``.
 
     The node flag feeds dead code, ``FileInfo`` the entry-point list and tour.
     A test file only becomes a reachability root: a runner loads it, but no
-    reader enters the system there.
+    reader enters the system there. Nor does one whose start is empty
+    (*starts* False): a Go library built with ``func main() {}``.
     """
     node = graph.nodes.get(path) if graph is not None else None
     info = getattr(parsed_files.get(path), "file_info", None)
     is_test = bool((node or {}).get("is_test") or getattr(info, "is_test", False))
-    flag = "is_reachability_root" if is_test else "is_entry_point"
+    flag = "is_entry_point" if starts and not is_test else "is_reachability_root"
     if node is not None:
         node[flag] = True
     if info is not None:
@@ -329,7 +334,15 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::retain]]",
     "[[gnu::used]]",
     "JNI_OnLoad",
+    # Unreal Engine modules register themselves via static init; the primary
+    # game module macro marks where the game itself starts.
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+
+_CPP_ENTRY_MARKER_RE = re.compile("|".join(map(re.escape, _CPP_ENTRY_MARKERS)))
+_UE_PRIMARY_MODULE_RE = re.compile(r"\bIMPLEMENT_PRIMARY_GAME_MODULE\s*\(")
 
 
 def _mark_cpp_exported_symbols(
@@ -398,6 +411,13 @@ def _read_warmup_source(
     return source_text(path, abs_path, source_map, errors="replace")
 
 
+def _is_unreal_primary_game_module(path: str, src: str) -> bool:
+    """True when non-header *path* contains an active IMPLEMENT_PRIMARY_GAME_MODULE call."""
+    if "IMPLEMENT_PRIMARY_GAME_MODULE" not in src or is_header(path):
+        return False
+    return _UE_PRIMARY_MODULE_RE.search(_code_only(src)) is not None
+
+
 def _mark_cpp_entry_point_files(
     parsed_files: dict,
     graph: Any,
@@ -405,24 +425,24 @@ def _mark_cpp_entry_point_files(
 ) -> None:
     """Stamp TU file nodes carrying a registration marker as reachability roots."""
     for path, parsed in parsed_files.items():
-        lang = parsed.file_info.language
-        if lang not in ("cpp", "c"):
+        if parsed.file_info.language not in ("cpp", "c"):
             continue
         src = _read_warmup_source(path, parsed, source_map)
-        if src is None:
-            continue
-        if not any(tok in src for tok in _CPP_ENTRY_MARKERS):
+        if src is None or _CPP_ENTRY_MARKER_RE.search(src) is None:
             continue
         node = graph.nodes.get(path)
         if node is not None:
             node["is_reachability_root"] = True
+        if _is_unreal_primary_game_module(path, src):
+            _stamp_entry(graph, parsed_files, path)
 
 
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
 
 
 def _warmup_swift(ctx: ResolverContext) -> None:
-    """Stamp ``is_entry_point`` on Swift files carrying an entry attribute.
+    """Stamp ``is_entry_point`` on Swift files carrying an entry attribute, and
+    ``build_listed`` on the bridging headers Xcode projects name.
 
     ``@main`` / ``@UIApplicationMain`` / ``@NSApplicationMain`` mark the
     process entry type; no call edge ever points at it, so without the
@@ -441,6 +461,9 @@ def _warmup_swift(ctx: ResolverContext) -> None:
     source_map = getattr(ctx, "source_map", None)
     if graph is None:
         return
+    # Not with the C/C++ stamps: a repo whose headers are all Objective-C runs
+    # no C/C++ warmup. This one runs after it, so its reset keeps these.
+    _stamp_xcode_bridging_headers(ctx, graph)
     for path, parsed in parsed_files.items():
         if parsed.file_info.language != "swift":
             continue
@@ -584,14 +607,15 @@ def _warmup_go(ctx: ResolverContext) -> None:
     TypeScript warmup does for a ``package.json``'s published files, for the
     per-symbol public API flag (``analysis.public_api``).
     """
-    from .resolvers.go_workspace import exported_go_files, get_or_build_go_index
+    from ..entry_candidacy import go_main_is_empty
+    from .resolvers.go_workspace import _read_text, exported_go_files, get_or_build_go_index
 
     index = get_or_build_go_index(ctx)
     graph = getattr(ctx, "graph", None)
     parsed = getattr(ctx, "parsed_files", None) or {}
     for pkg in index.packages.values():
         for path in pkg.main_files:
-            _stamp_entry(graph, parsed, path)
+            _stamp_entry(graph, parsed, path, starts=not go_main_is_empty(_read_text(ctx, path)))
     if graph is None:
         return
     for path in exported_go_files(index):
@@ -943,6 +967,37 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
     _stamp_cpp_script_listed(ctx, graph, root)
 
 
+#: ``SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging-Header.h";``, also with a
+#: condition: ``"SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]" = App.h;``.
+_BRIDGING_HEADER_RE = re.compile(
+    r"""\bSWIFT_OBJC_BRIDGING_HEADER(?:\[[^\]\n]*\])*"?\s*=\s*(?:"([^"\n]*)"|([^";\s]+))\s*;"""
+)
+_XCODE_PROJECT_DIR_RE = re.compile(r"^\$(?:\((?:SRCROOT|PROJECT_DIR)\)|\{(?:SRCROOT|PROJECT_DIR)\})/+")
+
+
+def _stamp_xcode_bridging_headers(ctx: ResolverContext, graph: Any) -> None:
+    """Stamp the Objective-C headers an Xcode project hands to Swift as build_listed.
+
+    The path is relative to the folder that holds the ``.xcodeproj``. One with
+    any other build variable is skipped.
+    """
+    repo_path = getattr(ctx, "repo_path", None)
+    if repo_path is None:
+        return
+    root = repo_path.resolve()
+    for pbxproj, xcodeproj_dir in _scan_rel(ctx, root, "project.pbxproj"):
+        try:
+            content = pbxproj.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        project_dir = posixpath.dirname(xcodeproj_dir)
+        for quoted, bare in _BRIDGING_HEADER_RE.findall(content):
+            header = _XCODE_PROJECT_DIR_RE.sub("", quoted or bare)
+            rel = None if "$" in header else _listed_path(header, project_dir, ".")
+            if rel in graph.nodes:
+                graph.nodes[rel]["build_listed"] = True
+
+
 def _stamp_cpp_script_listed(ctx: ResolverContext, graph: Any, root: Any) -> None:
     """Stamp the C/C++ sources SCons, setuptools and Unreal modules compile as build_listed."""
     sources = [
@@ -1053,7 +1108,7 @@ def _listed_path(literal: str, base_dir: str, top: str) -> str | None:
 def _pyproject_ext_sources(pyproject: Any) -> list[str]:
     """The ``sources`` of every setuptools extension a pyproject declares."""
     try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+        data = load_toml(pyproject.read_text(encoding="utf-8", errors="ignore"), pyproject)
     except (OSError, tomllib.TOMLDecodeError):
         return []
     tool = data.get("tool")

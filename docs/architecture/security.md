@@ -49,15 +49,19 @@ reported twice.
 A keyword secret whose value names something is skipped too, in any language:
 
 - A settings path or an identifier made of joined words (`"db.password"`,
-  `".data-api"`, `"logout+jwt"`). For a password only a path that ends in the
+  `".data-api"`, `"logout+jwt"`) or a namespaced class
+  (`"App\\Query\\Token"`). For a password only a path that ends in the
   setting's name counts, since `correct.horse` can be one.
 - A value that repeats the words of the constant it is assigned to
   (`INVALID_PASSWORD = "invalidPasswordMessage"`, `AuthToken = "Twilio.AuthToken"`).
 - A URI or URN made of words, with no random part and no credentials.
 - A query parameter (`"&client_secret="`), the output of a command (`$(...)`) and
   the character set of a generator.
-- A message of six or more words, and bracketed text such as `[link removed]` or
-  `[GTM_ID]`.
+- A message of six or more words, two of them grammar words (`the`, `or`) or format
+  slots. A first word that says what went wrong (`unknown`, `missing`) counts as
+  one of the two. Bracketed text such as `[link removed]` or `[GTM_ID]` is skipped too.
+- An SQL statement (`UPDATE users SET password = $1`), unless it holds a quoted
+  value of its own.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
   build marker (`#version#`), a Razor expression (`@Model.Token`), a translation
   lookup (`$t('key')`) or a CSS variable (`var(--accent)`).
@@ -79,7 +83,7 @@ prefix, is written by hand. That covers a placeholder word (`test`, `mock`,
 times, a counting run of six (`123456`, `abcdef`), lowercase letters only, or
 too few distinct characters for its length. An issued key is random over its
 alphabet, so none of these happens to one at any useful rate. A real-format key
-keeps its severity in test files, as in every other origin.
+in a test, docs page or sample is `med` (see below).
 
 ## Baseline keys
 
@@ -96,6 +100,24 @@ value changes, or when the file is renamed, and each of those is a finding to
 look at again. One matcher applies dismissals on every surface, and it reads
 expiry on each run.
 
+## Line verification
+
+A stored line number goes stale as the file moves on, so each served finding is
+re-checked against the live file using its stored snippet:
+
+| `line_verified` | `line_number` | Meaning |
+|---|---|---|
+| `true` | a line | The snippet is on that line (possibly after correction) |
+| `false` | a line | The snippet occurs more than once, so the line is a guess |
+| `false` | `null` | The snippet is gone, so the finding is stale |
+
+When the file cannot be read, the stored line is returned unverified.
+
+Snippets are stored trimmed to 120 characters with every credential value masked
+to its first four characters and `****`. The raw value is never stored. The REST
+route, `get_risk` and every `check` format give a credential's kind and location
+only, never its snippet.
+
 ## Precision checks
 
 The five JS/TS kinds are hand-checked on a 17-repository, 1,109-file corpus, with
@@ -111,15 +133,29 @@ Severity is fixed per kind, with these exceptions, which the user page
 summarises.
 
 - **Test, docs and sample material** is decided by the file's code origin, so
-  an Apex `@IsTest` class counts wherever it sits. A finding there, in a
+  an Apex `@IsTest` class counts wherever it sits, and by the line in Rust,
+  where `#[cfg(test)]` code or a `#[test]` function sits beside the code it
+  tests. A finding there, in a
   Markdown, reStructuredText or AsciiDoc page, or under a
   directory named `test`, `tests`, `__tests__`, `__test__`, `fixtures`,
   `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`, `example` or
   `examples`, is recorded at `low`, as is a key file named as a test or demo
   key (`test-auth-1.key.pem`, `example.com-key.pem`). For secrets this covers
   only the heuristic kinds (`hardcoded_password`, `hardcoded_secret`,
-  `git_url_credentials`, `private_key_pem`). A provider key format keeps its
-  severity wherever it sits.
+  `git_url_credentials`, `private_key_pem`).
+- **Provider key formats in tests, docs and samples.** A provider key format
+  (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
+  is `med` when the file's code origin is `test` or `docs_example`, or the line
+  is Rust test code: such a value
+  is usually a fake shaped like a real key, so it is listed without failing a
+  gate at the default `high`. No folder name decides, so a key in a root
+  README or a bare `fixtures/` folder keeps its severity, as it does in every
+  other origin. A Stripe test-mode key is `low` wherever it sits (see below).
+- **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
+  vendored and generated code. A keyword secret is also `low` in data code and
+  in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not
+  code. A PEM key there keeps its severity: in a JSON file that is a service
+  account's key file.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
 - **Keys named as fakes.** A PEM key is `low` when the name it is assigned to says
@@ -130,8 +166,16 @@ summarises.
 - **Values that may be a name.** A keyword secret made of words is `low` when the
   words repeat its own name or name a credential
   (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
-  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`). So is a vendor's public
-  client key (`phc_`, `pk_live_`, `pk.eyJ`).
+  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`).
+- **Public client keys and test-mode keys.** A keyword secret or a
+  `public_env_secret` whose value is a key a vendor issues for client code is
+  `low`: a PostHog project key (`phc_`), a publishable Stripe key (`pk_live_`,
+  `pk_test_`), a Mapbox public token (`pk.eyJ`), a Supabase anon key (a JWT
+  Supabase issued whose `role` claim is `anon`) and a reCAPTCHA site key (`6L`
+  plus 38 characters) assigned to a name that says `captcha` and has no
+  `secret`, `priv` or `server` in it, since the secret key has the same shape. A Stripe test-mode key
+  (`sk_test_`, `rk_test_`) is `low` too: it opens test data only. A Chrome extension manifest's `"key"`
+  is the extension's public key and never fires.
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).
 - **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase
@@ -140,7 +184,8 @@ summarises.
   `projectId`, `storageBucket`, `messagingSenderId` and `measurementId` near
   the key), in mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML,
   an Android resource file, any file under `android/` or `ios/`) or in a Maps
-  JavaScript URL.
+  JavaScript URL. Such a key ships to every user of the app by design, so
+  restrict it by app or referrer rather than rotating it.
 
 ## Per-kind match details
 
@@ -148,6 +193,7 @@ summarises.
 |---|---|
 | `eval_call` | Includes a receiver chain (`vm.eval(`). In Python only the builtin. In compiled languages only a free or namespace-qualified call, in JVM languages only a script engine's |
 | `exec_call` | The Python builtin only. Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
+| `hardcoded_password`, `hardcoded_secret` | The type a declaration puts between the name and the `=` may be a text type (`: str`, `: Final[str]`, `: string \| null`, `: &'static str`, Go's `token string`, VB's `As String`) or a bare `Final`. An object or dictionary entry (`token: "..."`) does not fire |
 | `pickle_loads` | A round trip of an own object (`pickle.loads(pickle.dumps(x))`) does not fire |
 | `subprocess_shell_true` | Also matches across lines |
 | `google_api_key` | Not matched from inside a base64 run |

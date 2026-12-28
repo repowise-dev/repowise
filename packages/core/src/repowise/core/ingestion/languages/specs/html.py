@@ -40,7 +40,8 @@ from ..spec import LanguageSpec
 SPEC = LanguageSpec(
     tag="html",
     display_name="HTML",
-    extensions=frozenset({".html", ".htm"}),
+    # An EJS view is HTML with <% %> tags; its refs are read, and a templated src is dropped.
+    extensions=frozenset({".html", ".htm", ".ejs"}),
     # Markup, not code: no symbols exist to extract, and this is what makes the
     # language dead-code exempt. See the module docstring.
     is_code=False,

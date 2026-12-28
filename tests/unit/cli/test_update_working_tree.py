@@ -299,3 +299,50 @@ def test_working_tree_update_after_a_config_change_still_rescores(
     result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace", "--working-tree"])
     assert result.exit_code == 0, result.output
     assert analysis
+
+
+def _index_edits_from_the_working_tree(repo: Path, *flags: str) -> None:
+    from repowise.cli.helpers import load_state
+
+    (repo / "a.py").write_text(_EDITED_A)
+    (repo / "b.py").write_text(_EDITED_B)
+    result = CliRunner().invoke(cli, ["update", *flags, "--working-tree"])
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["working_tree_paths"] == ["a.py", "b.py"]
+    update_command_mod.release_update_lock(repo)
+
+
+def test_plain_update_settles_only_the_committed_working_tree_paths(tmp_path: Path) -> None:
+    from repowise.cli.helpers import load_state, save_state
+
+    repo = _make_git_repo(tmp_path)
+    _index_full(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    save_state(repo, {"last_sync_commit": head, "docs_enabled": False, **CURRENT_GIT_HISTORY})
+    _index_edits_from_the_working_tree(repo, str(repo), "--no-workspace")
+
+    # b.py goes back to HEAD without a commit, so the index still holds its edit.
+    _git(repo, "checkout", "--", "b.py")
+    _git(repo, "commit", "-am", "add gamma")
+    result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["working_tree_paths"] == ["b.py"]
+
+
+def test_workspace_update_settles_the_committed_working_tree_paths(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.cli.helpers import load_state, save_state
+    from tests.unit.cli.test_workspace_docs_pointer import _make_workspace
+
+    repo = _make_workspace(tmp_path)
+    _index_full(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    save_state(repo, {"last_sync_commit": head, "docs_enabled": False, **CURRENT_GIT_HISTORY})
+    monkeypatch.chdir(repo)
+    _index_edits_from_the_working_tree(repo, "--workspace")
+
+    _commit_edit(repo)
+    result = CliRunner().invoke(cli, ["update", "--workspace"])
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["working_tree_paths"] == []

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
+
 from repowise.core.persistence.crud import construction_edges
 from repowise.core.persistence.crud.analysis.performance import _callers_of
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -66,3 +68,43 @@ async def test_constructions_fold_into_an_init_and_say_which(async_session) -> N
     assert constructs == {INIT: {MAKER}}
     # The class keeps its own in-edges, nothing folded.
     assert set(callers[CLS]) == {MAKER, INIT, SUB, "pkg/t.py::hint", "pkg/n.py::guess"}
+
+
+async def test_a_caller_is_guessed_only_when_no_link_of_it_is_known(async_session) -> None:
+    repo = await insert_repo(async_session)
+    _seed(async_session, repo.id)
+    await async_session.flush()
+    edges = (await async_session.execute(select(GraphEdge))).scalars().all()
+    for edge in edges:
+        if edge.target_node_id == INIT or edge.source_node_id == MAKER:
+            edge.resolution_origin = "receiver_global"
+    await async_session.flush()
+
+    guessed: dict[str, set[str]] = {}
+    await _callers_of(async_session, repo.id, [INIT, CLS], {}, guessed)
+    # SUB's call of the constructor is a guess, but its construction of the class is known.
+    assert guessed == {INIT: {MAKER}, CLS: {MAKER}}
+
+
+async def test_a_swift_init_is_called_by_what_constructs_its_type(async_session) -> None:
+    repo = await insert_repo(async_session)
+    kinds = {"a.swift::A": "class", "a.swift::A::init#1": "method", "b.swift::go": "function"}
+    async_session.add_all(
+        GraphNode(
+            repository_id=repo.id, node_id=node_id, node_type="symbol", kind=kind,
+            name=node_id.rsplit("::", 1)[-1], file_path=node_id.split("::")[0],
+            language="swift", created_at=NOW,
+        )
+        for node_id, kind in kinds.items()
+    )
+    async_session.add(
+        GraphEdge(
+            repository_id=repo.id, source_node_id="b.swift::go", target_node_id="a.swift::A",
+            edge_type="calls", confidence=0.93, created_at=NOW,
+        )
+    )
+    await async_session.flush()
+    found = await construction_edges(async_session, repo.id, ["a.swift::A::init#1", "a.go::A::init"])
+    assert {k: [e.source_node_id for e in v] for k, v in found.items()} == {
+        "a.swift::A::init#1": ["b.swift::go"]
+    }

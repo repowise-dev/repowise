@@ -276,6 +276,12 @@ class LanguageNodeMap:
     raise_kinds: frozenset[str] = frozenset()
     break_kinds: frozenset[str] = frozenset()
     continue_kinds: frozenset[str] = frozenset()
+    #   * ``goto_kinds`` -- ``goto``. The flow graph edges it to the block its
+    #     label (``label_kinds``) starts. The slicer refuses a span holding a
+    #     ``goto`` or, in a language with one, a label, as it does a
+    #     ``break``: a helper cannot jump to a label left in its caller, nor
+    #     be jumped into.
+    goto_kinds: frozenset[str] = frozenset()
     with_kinds: frozenset[str] = frozenset()
     #   * ``yield_kinds`` -- a generator's ``yield``. Not a CFG jump (the
     #     function resumes after it), but it hands a value to the caller, so a
@@ -330,6 +336,13 @@ class LanguageNodeMap:
     #     block's tail expression (the implicit value an extraction would
     #     silently drop), so only truly expression-oriented grammars may map it.
     statement_wrapper_kinds: frozenset[str] = frozenset()
+    #   * ``label_kinds`` -- a labelled statement (``outer: for ...``), its
+    #     label the first named child and the statement it labels the last
+    #     (PHP's ``named_label_statement`` holds only the label). The CFG
+    #     builder classifies the labelled statement, so a labelled loop is a
+    #     loop and its header binds its variable, and ``break outer`` /
+    #     ``continue outer`` / ``goto`` land where the label says.
+    label_kinds: frozenset[str] = frozenset()
     #   * ``single_statement_bodies`` -- a loop, branch or ``with`` body may be
     #     one bare statement rather than a container (Pascal's ``for I := 1 to N
     #     do X := X + I;``), so a body outside ``block_kinds`` is that statement,
@@ -623,6 +636,10 @@ def _kotlin_extends_class(node: Node) -> bool:
     )
 
 
+# A labelled statement in the C-family, Java, TS / JS and Go grammars.
+_LABEL_KINDS = frozenset({"labeled_statement"})
+_GOTO_KINDS = frozenset({"goto_statement"})
+
 _TS = LanguageNodeMap(
     extends_class=_ecma_extends_class,
     ctor_names=frozenset({"constructor"}),
@@ -680,6 +697,7 @@ _TS = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
     yield_kinds=frozenset({"yield_expression"}),
     await_kinds=frozenset({"await"}),
 )
@@ -727,6 +745,8 @@ _GO = LanguageNodeMap(
     # Go has no exceptions (``panic`` is an ordinary call), so no raise kind.
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
 )
 
 # Spring MVC, JAX-RS, MaxMind and Jackson creator parameter bindings.
@@ -823,6 +843,7 @@ _JAVA = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
 )
 
 
@@ -1191,6 +1212,8 @@ _CPP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
     yield_kinds=frozenset({"co_yield_statement"}),
     # A coroutine carries no ``async`` token, so a span holding one is never
     # offered as a mechanical extraction.
@@ -1225,6 +1248,8 @@ _C = LanguageNodeMap(
     raise_kinds=frozenset(),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
 )
 
 _CSHARP = LanguageNodeMap(
@@ -1314,6 +1339,8 @@ _CSHARP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    label_kinds=_LABEL_KINDS,
+    goto_kinds=_GOTO_KINDS,
     scoped_resource_decl_kinds=frozenset({"local_declaration_statement"}),
     scoped_resource_decl_tokens=frozenset({"using"}),
     # ``await x``, ``await foreach`` and ``await using`` all carry the token.
@@ -1964,6 +1991,8 @@ _PHP = LanguageNodeMap(
     raise_kinds=frozenset({"throw_expression", "throw_statement"}),
     break_kinds=frozenset({"break_statement"}),
     continue_kinds=frozenset({"continue_statement"}),
+    goto_kinds=_GOTO_KINDS,
+    label_kinds=frozenset({"named_label_statement"}),
     yield_kinds=frozenset(
         {
             "yield_expression",

@@ -552,11 +552,12 @@ def test_member_update_defers_to_workspace_lock(tmp_path: Path, capsys) -> None:
 # `update --full`'s catch-up call run_update more than once in one process.
 
 
-def _stub_single_repo_update(monkeypatch, *, fail: bool = False) -> list:
+def _stub_single_repo_update(monkeypatch, *, fail: bool = False, outcome=None) -> list:
     """Replace the single-repo body with one that only takes the locks.
 
     Returns the list each call appends its outcome to. With *fail* the body
-    raises after taking the locks, as a failed git diff does.
+    raises after taking the locks, as a failed git diff does. *outcome*
+    replaces the REGENERATED result a body that took its locks reports.
     """
     from repowise.cli.commands.update_cmd import command as update_command
     from repowise.core.update_lock import workspace_update_lock_path
@@ -567,10 +568,11 @@ def _stub_single_repo_update(monkeypatch, *, fail: bool = False) -> list:
         run.head = "abc123"
         deferred = update_command._acquire_update_lock(run)
         held = workspace_update_lock_path(run.repo_path.parent).exists()
-        seen.append((deferred or update_command.UpdateOutcome.REGENERATED, held))
+        result = deferred or outcome or update_command.UpdateOutcome.REGENERATED
+        seen.append((result, held))
         if fail and deferred is None:
             raise RuntimeError("git diff failed")
-        return deferred or update_command.UpdateOutcome.REGENERATED
+        return result
 
     monkeypatch.setattr(update_command, "_update_single_repo", fake)
     return seen
@@ -633,6 +635,17 @@ def test_failed_update_releases_the_workspace_lock(tmp_path: Path, monkeypatch) 
     _stub_single_repo_update(monkeypatch, fail=True)
     with pytest.raises(RuntimeError):
         _run_update_once(member)
+    assert not workspace_update_lock_path(ws_root).exists()
+
+
+def test_prune_refused_update_releases_the_workspace_lock(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome
+    from repowise.core.update_lock import workspace_update_lock_path
+
+    ws_root, member = _make_workspace_member(tmp_path)
+    seen = _stub_single_repo_update(monkeypatch, outcome=UpdateOutcome.PRUNE_REFUSED)
+    assert _run_update_once(member) == UpdateOutcome.PRUNE_REFUSED
+    assert seen == [(UpdateOutcome.PRUNE_REFUSED, True)]
     assert not workspace_update_lock_path(ws_root).exists()
 
 

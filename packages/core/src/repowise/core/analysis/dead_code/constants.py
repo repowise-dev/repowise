@@ -741,6 +741,8 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     "SessionScoped", "ConversationScoped", "ViewScoped", "Singleton", "Stateless",
     "Stateful", "MessageDriven", "Dependent", "Interceptor", "Decorator",
     "ServerEndpoint", "ClientEndpoint", "FacesConverter", "FacesValidator",
+    "FacesComponent", "FacesRenderer", "FacesBehavior", "FacesBehaviorRenderer",
+    "FlowScoped", "TransactionScoped", "ManagedBean",
     # Quarkus, Micronaut
     "QuarkusMain", "QuarkusTest", "QuarkusIntegrationTest", "NativeImageTest",
     "RegisterForReflection", "OpenApiFilter", "ConfigMapping", "Startup", "Unremovable",
@@ -758,6 +760,13 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     # JMH runs these by reflection; ``Benchmark`` sits on the methods.
     "State", "BenchmarkMode", "Benchmark",
 })
+
+# Type annotations matched by their whole name, on a class only
+# (``jvm_reachability.is_named_bean``). As a prefix each starts unrelated
+# annotations (``@NamedQuery``, ``@ModelAttribute``). A CDI ``@Named`` bean, or
+# one of the ``@Model`` stereotype, is held by the container and reached from
+# Faces pages by its name (``#{booking.next}``).
+JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS: frozenset[str] = frozenset({"Named", "Model"})
 
 # Method annotations a JVM framework dispatches to. A class declaring such a
 # method is one the framework holds, so nothing names it in code.
@@ -983,6 +992,10 @@ _PURE_WRAPPER_DECORATOR_ATTRS: frozenset[str] = frozenset(
 # because it names only the member (C# extension methods, VB.NET Modules). A
 # set so widening it is a deliberate act.
 _CONTAINER_USE_LANGUAGES: frozenset[str] = frozenset({"csharp", "vbnet"})
+
+# Languages where most values write no type, so a call on one is the ordinary way to run
+# a function: one that writes its name counts as a use of it.
+_OPEN_CALL_USE_LANGUAGES: frozenset[str] = frozenset({"gdscript"})
 
 # Languages whose files are run, never imported: a directory holding only these
 # (a ``docker/`` folder of Dockerfiles and an entrypoint script) is not a package

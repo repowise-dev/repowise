@@ -147,7 +147,7 @@ class TestPackageMainEntries:
     def test_warmup_stamps_entry_flag_on_main_files(self, tmp_path: Path) -> None:
         from repowise.core.ingestion.graph_warmups import _warmup_go
 
-        _write(tmp_path, "cmd/task/task.go", "package main\n\nfunc main() {}\n")
+        _write(tmp_path, "cmd/task/task.go", "package main\n\nfunc main() { run() }\n")
         _write(tmp_path, "lib/lib.go", "package lib\n")
         paths = ["cmd/task/task.go", "lib/lib.go"]
         ctx = _ctx(tmp_path, paths, go_modules=(("", "m"),))
@@ -157,6 +157,19 @@ class TestPackageMainEntries:
         assert ctx.graph.nodes["cmd/task/task.go"].get("is_entry_point") is True
         assert "is_entry_point" not in ctx.graph.nodes["lib/lib.go"]
 
+    def test_an_empty_main_is_a_root_not_an_entry(self, tmp_path: Path) -> None:
+        # A c-archive (litestream's SQLite extension) builds with an empty
+        # main; its exports keep it alive, but nobody starts the program.
+        from repowise.core.ingestion.graph_warmups import _warmup_go
+
+        _write(tmp_path, "cmd/vfs/vfs.go", 'package main\n\nimport "C"\n\nfunc main() {}\n')
+        ctx = _ctx(tmp_path, ["cmd/vfs/vfs.go"], go_modules=(("", "m"),))
+        ctx.graph.add_node("cmd/vfs/vfs.go", node_type="file")
+        _warmup_go(ctx)
+        node = ctx.graph.nodes["cmd/vfs/vfs.go"]
+        assert "is_entry_point" not in node
+        assert node.get("is_reachability_root") is True
+
 
 def test_warmup_stamps_parsed_file_info(tmp_path: Path) -> None:
     # The exported KG's entry tags read FileInfo.is_entry_point, not the
@@ -165,7 +178,7 @@ def test_warmup_stamps_parsed_file_info(tmp_path: Path) -> None:
 
     from repowise.core.ingestion.graph_warmups import _warmup_go
 
-    _write(tmp_path, "cmd/task/task.go", "package main\n\nfunc main() {}\n")
+    _write(tmp_path, "cmd/task/task.go", "package main\n\nfunc main() { run() }\n")
     ctx = _ctx(tmp_path, ["cmd/task/task.go"], go_modules=(("", "m"),))
     fi = SimpleNamespace(is_entry_point=False)
     ctx.parsed_files = {"cmd/task/task.go": SimpleNamespace(file_info=fi)}

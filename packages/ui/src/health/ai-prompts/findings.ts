@@ -91,7 +91,7 @@ function functionHotspotContext(d: DetailFields): string | null {
   const mod = d.num("modification_count") ?? d.num("mod_count");
   const p80 = d.num("repo_p80") ?? d.num("p80");
   if (mod == null) return null;
-  return `Function modified across ${mod} distinct commits${p80 != null ? ` (repo p80 = ${p80})` : ""}`;
+  return `Function modified across at least ${mod} distinct commits${p80 != null ? ` (repo p80 = ${p80})` : ""}`;
 }
 
 function codeAgeVolatilityContext(d: DetailFields): string | null {
@@ -100,7 +100,7 @@ function codeAgeVolatilityContext(d: DetailFields): string | null {
   if (age == null && recent == null) return null;
   const parts: string[] = [];
   if (age != null) parts.push(`median line age ~${age} days`);
-  if (recent != null) parts.push(`${recent} distinct commits in last 30 days`);
+  if (recent != null) parts.push(`at least ${recent} distinct commits in last 30 days`);
   return parts.join(", ");
 }
 

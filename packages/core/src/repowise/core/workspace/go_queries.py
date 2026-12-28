@@ -40,6 +40,8 @@ from typing import Any
 
 from repowise.core.evidence.statement_join import StatementSite
 
+from .unread_files import UnreadFiles
+
 SUFFIX = ".go"
 #: A Go file worth parsing: it holds SQL text.
 PREFILTER_RE = re.compile(
@@ -190,9 +192,15 @@ class _Flow:
 class _Reader:
     """Literal SQL of one Go module (the files under one ``go.mod``)."""
 
-    def __init__(self, texts: Mapping[str, str], repo: _Repo) -> None:
+    def __init__(self, texts: Mapping[str, str], repo: _Repo, unread: UnreadFiles) -> None:
         self.repo = repo
-        self.files = [_File(p, t, repo) for p, t in sorted(texts.items()) if PREFILTER_RE.search(t)]
+        self.unread = unread
+        readable = [(p, t) for p, t in sorted(texts.items()) if p not in unread]
+        self.files: list[_File] = []
+        for path, text in readable:
+            if PREFILTER_RE.search(text):
+                with unread.reading(path):
+                    self.files.append(_File(path, text, repo))
         #: Package-level SQL constants: (package dir, name) -> [(file, value node)].
         self.constants: dict[tuple[str, str], list[tuple[_File, Any]]] = {}
         #: The values of those that are ``var``: code may set them to another text.
@@ -200,17 +208,17 @@ class _Reader:
         #: Whether the module prepares statements (see :data:`_PREPARES_RE`).
         self.prepares = any(_PREPARES_RE.search(t) for t in texts.values())
         for file in self.files:
-            for node in file.walk():
-                if node.type in ("const_spec", "var_spec") and _function_of(node) is None:
-                    self._constant(file, node)
+            with unread.reading(file.path):
+                for node in file.walk():
+                    if node.type in ("const_spec", "var_spec") and _function_of(node) is None:
+                        self._constant(file, node)
         # A file with no SQL of its own may read a constant: parse it too.
         names = {name for _pkg, name in self.constants}
         parsed = {f.path for f in self.files}
-        self.files.extend(
-            _File(p, t, repo)
-            for p, t in sorted(texts.items())
-            if p not in parsed and names & set(_WORD_RE.findall(t))
-        )
+        for path, text in readable:
+            if path not in parsed and names & set(_WORD_RE.findall(text)):
+                with unread.reading(path):
+                    self.files.append(_File(path, text, repo))
         #: Constants read as (part of) a text inside a function, and those read elsewhere.
         self.read_in_function: set[int] = set()
         self.read_elsewhere: set[int] = set()
@@ -304,14 +312,16 @@ class _Reader:
     def sites(self) -> list[StatementSite]:
         out: list[StatementSite] = []
         for file in self.files:
-            for node in file.walk():
-                if _outermost(file, node):
-                    out.extend(self._sites_at(file, node))
+            with self.unread.reading(file.path):
+                for node in file.walk():
+                    if _outermost(file, node):
+                        out.extend(self._sites_at(file, node))
         for file, val in (v for vs in self.constants.values() for v in vs):
             if val.id not in self.read_in_function or val.id in self.read_elsewhere:
-                site = _site(file.path, self.text_of(file, val), val.start_point[0] + 1)
-                if site is not None:
-                    out.append(replace(site, via="open"))
+                with self.unread.reading(file.path):
+                    site = _site(file.path, self.text_of(file, val), val.start_point[0] + 1)
+                    if site is not None:
+                        out.append(replace(site, via="open"))
         return out
 
     def _sites_at(self, file: _File, node: Any) -> list[StatementSite]:
@@ -752,11 +762,12 @@ def _module_texts(
 
 
 def read_go_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str], inputs: dict[str, list[str]] | None, unread: UnreadFiles
 ) -> list[StatementSite]:
     """Every literal SQL site of the Go files of *texts* (``rel path -> source``),
     and each statement of a ``.sql`` file in a Go module. Pure; no
-    ``symbol_id`` attached. *inputs*, when given, gains the files read."""
+    ``symbol_id`` attached. *inputs*, when given, gains the files read.
+    The files of *unread* are left out."""
     modules = _modules(texts)
     if not modules:
         return []
@@ -766,14 +777,16 @@ def read_go_sites(
     read: list[str] = []
     names: set[str] = set()
     for root, code in by_module.items():
-        reader = _Reader(code, repo)
+        reader = _Reader(code, repo, unread)
         sites = reader.sites()
         # A module that writes SQL from code may send any of these from anywhere.
         out.extend(sites if modules[root][1] else [replace(s, via="open") for s in sites])
         read.extend(f.path for f in reader.files)
         names.update(name for _pkg, name in reader.constants)
     for path in sql_files:
-        out.extend(sql_file_sites(path, texts[path]))
+        if path not in unread:
+            with unread.reading(path):
+                out.extend(sql_file_sites(path, texts[path]))
     if inputs is not None:
         mods = [posixpath.join(root, "go.mod") for root in modules]
         inputs["files"] = sorted({*inputs.get("files", ()), *read, *sql_files, *mods})

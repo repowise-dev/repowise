@@ -39,8 +39,11 @@ from typing import Any
 CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("get_overview", "default", {}),
     ("get_overview", "all-includes", {"include": ["modules", "entry_points", "hotspots"]}),
+    ("get_overview", "changes", {"include": ["changes"]}),
     ("get_context", "one-file", {"targets": ["{file}"]}),
     ("get_context", "many-targets", {"targets": ["{file}", "{file2}"], "include": ["skeleton", "callers"]}),
+    ("get_context", "change-card", {"targets": ["change:{change}"]}),
+    ("get_context", "file-changes", {"targets": ["{changed_file}"], "include": ["changes"]}),
     ("get_symbol", "largest-symbol", {"symbol_id": "{symbol}"}),
     ("get_symbol", "largest-depth-3", {"symbol_id": "{symbol}", "depth": 3, "context_lines": 50}),
     ("search_codebase", "limit-5", {"query": "{query}"}),
@@ -84,6 +87,15 @@ def _pick_targets(repo: str) -> dict[str, str]:
                 "ORDER BY end_line - start_line DESC LIMIT 2"
             )
         )
+        # The newest change, and the file the newest changes touch most.
+        change = connection.execute(
+            "SELECT change_id FROM changes ORDER BY merged_at DESC LIMIT 1"
+        ).fetchone()
+        changed = connection.execute(
+            "SELECT f.file_path FROM change_files f JOIN (SELECT change_id FROM changes "
+            "ORDER BY merged_at DESC LIMIT 50) c ON c.change_id = f.change_id "
+            "GROUP BY f.file_path ORDER BY count(*) DESC LIMIT 1"
+        ).fetchone()
     finally:
         connection.close()
     if not rows:
@@ -93,6 +105,8 @@ def _pick_targets(repo: str) -> dict[str, str]:
         "file": rows[0][1],
         "file2": rows[1][1] if len(rows) > 1 else rows[0][1],
         "query": "index the repository",
+        "change": change[0] if change else "HEAD",
+        "changed_file": changed[0] if changed else rows[0][1],
     }
 
 

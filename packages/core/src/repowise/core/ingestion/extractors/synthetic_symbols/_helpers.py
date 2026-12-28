@@ -29,6 +29,7 @@ def build_synthetic_symbol(
     parent_name: str | None,
     decorators: list[str] | None = None,
     visibility: str = "public",
+    is_declaration: bool = False,
 ) -> Symbol:
     """Construct a ``Symbol`` instance for a generator-synthesised name.
 
@@ -64,13 +65,16 @@ def build_synthetic_symbol(
         is_async=False,
         language=file_info.language,
         parent_name=parent_name,
+        is_declaration=is_declaration,
     )
 
 
-def enclosing_type_name(node: Node, src: str, ancestor_types: frozenset[str]) -> str | None:
-    """Walk up to find the nearest type-defining ancestor and return its name."""
+def enclosing_type_name(
+    node: Node, src: str, ancestor_types: frozenset[str], stop_types: frozenset[str] = frozenset()
+) -> str | None:
+    """Name of the nearest type-defining ancestor, or None if one of *stop_types* comes first."""
     ancestor = node.parent
-    while ancestor is not None:
+    while ancestor is not None and ancestor.type not in stop_types:
         if ancestor.type in ancestor_types:
             name_node = ancestor.child_by_field_name("name")
             if name_node is not None:

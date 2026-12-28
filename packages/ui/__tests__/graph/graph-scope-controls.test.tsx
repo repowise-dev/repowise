@@ -163,8 +163,9 @@ describe("GraphNarrowingSelect", () => {
     expect(onChange).toHaveBeenCalledWith({ module: null, community: 2 });
   });
 
-  it("returns null when there are fewer than 2 modules and no communities and no active filters", () => {
-    const { container } = render(
+  it("stays in place, disabled, with one module and nothing else to narrow", () => {
+    // Vanishing when a one-module graph landed would move the map after it painted.
+    render(
       <GraphNarrowingSelect
         modules={[{ id: "single", fileCount: 10 }]}
         communities={[]}
@@ -173,7 +174,22 @@ describe("GraphNarrowingSelect", () => {
         onChange={vi.fn()}
       />,
     );
-    expect(container.firstChild).toBeNull();
+    expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it("holds its place, disabled, while no modules have arrived yet", () => {
+    render(
+      <GraphNarrowingSelect
+        modules={[]}
+        communities={[]}
+        activeModule={null}
+        activeCommunity={null}
+        onChange={vi.fn()}
+      />,
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("");
   });
 
   it("still renders when activeCommunity is set even if modules < 2 and communities is empty", () => {
@@ -197,19 +213,20 @@ describe("GraphScopeSwitcher", () => {
     const onScopeChange = vi.fn();
     render(<GraphScopeSwitcher scope="files" onScopeChange={onScopeChange} />);
 
-    const communitiesBtn = screen.getByRole("radio", { name: "Communities" });
+    const treeBtn = screen.getByRole("radio", { name: "Tree" });
     const filesBtn = screen.getByRole("radio", { name: "Files" });
 
     expect(filesBtn.getAttribute("aria-checked")).toBe("true");
-    expect(communitiesBtn.getAttribute("aria-checked")).toBe("false");
+    expect(treeBtn.getAttribute("aria-checked")).toBe("false");
 
-    fireEvent.click(communitiesBtn);
-    expect(onScopeChange).toHaveBeenCalledWith("communities");
+    fireEvent.click(treeBtn);
+    expect(onScopeChange).toHaveBeenCalledWith("tree");
+    expect(screen.queryByRole("radio", { name: "Communities" })).toBeNull();
   });
 
   it("handles keyboard navigation between radio options", () => {
     const onScopeChange = vi.fn();
-    render(<GraphScopeSwitcher scope="communities" onScopeChange={onScopeChange} />);
+    render(<GraphScopeSwitcher scope="tree" onScopeChange={onScopeChange} />);
 
     const group = screen.getByRole("radiogroup");
     fireEvent.keyDown(group, { key: "ArrowRight" });

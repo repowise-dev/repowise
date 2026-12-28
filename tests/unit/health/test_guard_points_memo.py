@@ -88,9 +88,9 @@ def test_walk_file_hands_both_passes_one_memo(monkeypatch):
     memos: list[dict[int, int] | None] = []
 
     def keep(real):
-        def run(body, lmap, points=None):
+        def run(body, lmap, points=None, branches=None):
             memos.append(points)
-            return real(body, lmap, points)
+            return real(body, lmap, points, branches)
 
         return run
 
@@ -103,3 +103,17 @@ def test_walk_file_hands_both_passes_one_memo(monkeypatch):
     assert [fc.copy_guards for fc in fcx.functions] == [2]
     exit_memo, copy_memo = memos
     assert exit_memo is copy_memo and exit_memo
+
+
+def test_a_statement_outside_a_run_is_not_walked():
+    # Nothing can end a run that never opened, so its branches are not counted.
+    grammar = _get_language("java")
+    if grammar is None:
+        pytest.skip("java grammar unavailable")
+    source = b"class S { void f(int a) { while (a > 0) { a--; } for (;;) { g(); } } }"
+    cls = Parser(grammar).parse(source).root_node.named_children[0]
+    fn = cls.child_by_field_name("body").named_children[0]
+    points: dict[int, int] = {}
+    lmap = get_language_map("java")
+    assert dispatch.copy_guard_repeats(fn.child_by_field_name("body"), lmap, points) == 0
+    assert points == {}

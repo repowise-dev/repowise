@@ -84,6 +84,7 @@ class _Harness:
             repo_name="r",
             index_persisted_incrementally=index_done,
             generated_pages=[SimpleNamespace(metadata={}, page_id="file_page:src/a.py")],
+            graph_builder=None,
             parsed_files=[],
             health_report=None,
             vector_store=self.store,
@@ -92,6 +93,7 @@ class _Harness:
         self.progress = SimpleNamespace(
             on_phase_done=lambda phase: self.events.append(("done", phase))
         )
+        self.fts.for_repository = lambda repository_id: self.fts
         monkeypatch.setattr(persistence, "_RETRY_BACKOFF_S", (0,))
         monkeypatch.setattr(
             persistence,
@@ -105,6 +107,7 @@ class _Harness:
         monkeypatch.setattr(pipeline, "persist_generation", self.generation)
         monkeypatch.setattr(pipeline, "sweep_stale_generated_pages", self.sweep)
         monkeypatch.setattr(persist, "sweep_store_hygiene", AsyncMock(return_value=[]))
+        monkeypatch.setattr(persist, "persist_document_sections", AsyncMock(return_value=[]))
         monkeypatch.setattr(persistence, "apply_index_persistence", AsyncMock())
         monkeypatch.setattr(pipeline, "persist_pipeline_result", self.full)
         monkeypatch.setattr(pipeline, "tombstone_absent_file_pages", self.tombstones)
