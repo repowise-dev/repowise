@@ -305,6 +305,7 @@ def _component_file(link: _Linker, kind: str, tag: str) -> str | None:
     Read from the autoload map alone, since a tag with no class of its own must
     not reach a model that shares its short name.
     """
+    # The dots spell the tag's path, not a type's qualifier: every part is kept.
     parts = [
         "".join(word[:1].upper() + word[1:] for word in re.split("[-_]", part))
         for part in tag.split(".")
