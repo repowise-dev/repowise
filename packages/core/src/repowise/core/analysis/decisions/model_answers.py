@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -91,14 +92,16 @@ async def _run_batches(
     items: Sequence[Any],
     size: int,
     process: Any,
+    failed_calls: Counter[str],
 ) -> list[ExtractedDecision]:
     """Run *process* over *items* in batches of *size*, concurrently.
 
-    Each batch's failure is contained and counted by :func:`_collect_batches`,
-    which raises only when every batch failed.
+    Each batch's failure is contained and counted, here in *failed_calls* and by
+    :func:`_collect_batches`, which raises only when every batch failed.
     """
     batches = [items[i : i + size] for i in range(0, len(items), size)]
     results = await asyncio.gather(*[process(b) for b in batches], return_exceptions=True)
+    failed_calls[source] += sum(1 for r in results if not isinstance(r, list))
     return _collect_batches(source, list(results))
 
 

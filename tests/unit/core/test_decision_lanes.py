@@ -72,7 +72,78 @@ def test_planned_calls_batch_the_same_candidates_the_miners_send(
     monkeypatch.setattr(extractor, "_comment_snippets", lambda: [("a", "b")] * 5)
     # 7 commits in fives, 25 PR bodies in fives, 5 comments in fours.
     assert extractor.planned_model_calls(("git_archaeology", "pr", "comment")) == 2 + 5 + 2
-    assert extractor.planned_model_calls(("adr", "inline_marker")) == 0
+
+
+def test_planned_calls_count_marker_batches_and_unreadable_adrs(tmp_path: Path) -> None:
+    adrs = tmp_path / "docs" / "adr"
+    adrs.mkdir(parents=True)
+    (adrs / "0001-a.md").write_text(
+        "# A\n\n## Status\nAccepted\n\n## Decision\nUse ints.\n", encoding="utf-8"
+    )
+    (adrs / "0002-b.md").write_text("# B\n", encoding="utf-8")
+    markers = "".join(f"# WHY: ints are exact, reason {i}\nx{i} = {i}\n\n" for i in range(6))
+    source = {"a.py": markers.encode(), "b.py": b"# DECISION: keep it flat\ny = 1\n"}
+    extractor = DecisionExtractor(repo_path=tmp_path, source_map=source)
+    # Six markers of a.py in fives, one of b.py; the first ADR parses without a model.
+    assert extractor.planned_model_calls(("inline_marker",)) == 2 + 1
+    assert extractor.planned_model_calls(("adr",)) == 1
+
+
+def test_the_input_fingerprint_moves_only_with_what_a_model_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fingerprint(code: str, sha: str = "a" * 40) -> str:
+        commit = {"sha": sha, "message": "refactor: we decided to use ints instead of floats"}
+        extractor = DecisionExtractor(repo_path=tmp_path, source_map={"a.py": code.encode()})
+        monkeypatch.setattr(extractor, "_git_archaeology_candidates", lambda: ([commit], {}))
+        return extractor.input_fingerprint()
+
+    first = fingerprint("# WHY: ints are exact\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nx = 1\n")
+    same = fingerprint("# WHY: ints are exact\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nx = 2\n")
+    assert first == same
+    assert fingerprint("# WHY: floats are fast\n") != fingerprint("# WHY: ints are exact\n")
+    assert fingerprint("x = 1\n") != fingerprint("x = 1\n", sha="b" * 40)
+
+    before = fingerprint("x = 1\n")
+    (tmp_path / "docs" / "adr").mkdir(parents=True)
+    (tmp_path / "docs" / "adr" / "0001-a.md").write_text("# A\n", encoding="utf-8")
+    assert fingerprint("x = 1\n") != before
+
+
+def test_the_input_fingerprint_ignores_the_order_history_was_read_in(tmp_path: Path) -> None:
+    """More tied commits than fit: a resumed run's stored rows still pick the same ones."""
+    meta = {
+        f"f{i}.py": {
+            "significant_commits_json": [
+                {
+                    "sha": f"{i:040x}",
+                    "message": "migrate from floats to ints because sums drift",
+                    "author": "t",
+                    "date": "2026-01-01",
+                }
+            ]
+        }
+        for i in range(40)
+    }
+
+    def extractor(order: list[str]) -> DecisionExtractor:
+        return DecisionExtractor(repo_path=tmp_path, git_meta_map={k: meta[k] for k in order})
+
+    kept, _ = extractor(list(meta))._git_archaeology_candidates()
+    assert 0 < len(kept) < len(meta)
+    forward, backward = extractor(list(meta)), extractor(list(reversed(meta)))
+    assert forward.input_fingerprint() == backward.input_fingerprint()
+
+
+def test_the_plan_counts_agent_sessions_when_a_model_reads_them(tmp_path: Path) -> None:
+    from repowise.core.decision_lanes import plan_index_decisions
+
+    repo = _repo(tmp_path, "decisions:\n  preset: balanced\n")
+    plan = plan_index_decisions(repo, _inputs()).plan
+    assert plan is not None
+    # Five calls for the session lane, and 30,000 tokens of discovery at 5,000 a call.
+    assert (plan.lanes, plan.calls) == (("session",), 5 + 6)
+    assert lanes_label(plan.lanes) == "agent sessions"
 
 
 def _inputs() -> SimpleNamespace:

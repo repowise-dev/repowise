@@ -510,6 +510,8 @@ guidance, questions, or venting. Return a JSON array; [] if none qualify.
 #: and is picked up by the next update's pass.
 MAX_STRUCTURED_PER_UPDATE = 60
 _LLM_CHUNK = 12
+#: Most model calls one session pass makes.
+MAX_SESSION_CALLS = -(-MAX_STRUCTURED_PER_UPDATE // _LLM_CHUNK)
 
 
 def session_mining_enabled(repo_config: dict[str, Any] | None) -> bool:
