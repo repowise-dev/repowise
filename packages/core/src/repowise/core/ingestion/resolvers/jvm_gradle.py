@@ -686,6 +686,26 @@ def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str], froz
     return frozenset(shipped), frozenset(lent), frozenset(tests)
 
 
+# What makes a framework for Apple of a multiplatform module.
+_MAKES_FRAMEWORK_RE = re.compile(
+    r"\bbinaries\s*(?:\.\s*|\{[^}]*?\b)framework\b|\bcocoapods\s*\{|\bXCFramework\s*\("
+)
+_FRAMEWORK_RE = re.compile(r"""\bbaseName\s*=?\s*["'](\w+)["']|\bXCFramework\s*\(\s*["'](\w+)["']""")
+
+
+def framework_names(module_dir: Path) -> list[str]:
+    """What Swift imports the Kotlin module in *module_dir* as: the names its build script
+    gives its Apple frameworks, else its own. None where the script declares no framework
+    or gives it a name that cannot be read."""
+    script = _read_build_script(module_dir)
+    if not _MAKES_FRAMEWORK_RE.search(script):
+        return []
+    said = {one or other for one, other in _FRAMEWORK_RE.findall(script)}
+    if said or re.search(r"\bbaseName\b", script):
+        return sorted(said)
+    return [re.sub(r"\W", "_", module_dir.name)]
+
+
 def build_script_facts(script_path: Path) -> list[Any]:
     """What the source-set graph takes from one build script, for comparing two versions."""
     try:
@@ -697,6 +717,7 @@ def build_script_facts(script_path: Path) -> list[Any]:
         bool(_MULTIPLATFORM_PLUGIN_RE.search(script)),
         _parse_source_set_edges(script, known),
         sorted(set(_HELPER_RE.findall(script))),
+        framework_names(script_path.parent),
         *map(sorted, _shipped_projects(script)),
         _named_projects(script),
     ]

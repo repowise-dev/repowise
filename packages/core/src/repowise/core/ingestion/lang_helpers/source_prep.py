@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++ and GDScript."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++, Swift and GDScript."""
 
 from __future__ import annotations
 
@@ -823,6 +823,158 @@ def prepare_cpp_source(source: bytes) -> bytes:
     ]
     spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)
+
+
+#: Words of Swift the grammar has no rule for, or a wrong one. Comments and strings are
+#: matched first and stay, but for a string that opens a comment in the grammar's eyes.
+#: One that nothing closes goes on to the end of the file.
+_SWIFT_UNREAD_RE = re.compile(
+    rb'''"(?P<opener>/\*+!?|\*+/)"'''
+    rb'''|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)'''
+    # To the grammar the word would be the type of the parameter.
+    rb"|(?P<owned>\b__(?:owned|shared|consuming)\b(?=\s))"
+    # The block behind ``if unsafe a.b {`` would be a closure that ``a.b`` is called with.
+    rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
+    rb"|@_?lifetime(?P<lifetime>\([^()]*\))"
+    # The parameters of the function type would be the arguments of the attribute.
+    rb"|func(?<=\bfunc)[ \t]+(?P<range>\.\.[.<])(?=[ \t]*[(<])"
+    rb"|(?P<attribute>@[A-Z]\w*(?=\s+(?:@escaping\s+)?\((?:[^()]|\([^()]*\))*\)\s*(?:async|throws|->)))"
+)
+_SWIFT_UNREAD_WORDS = (
+    b"__owned",
+    b"__shared",
+    b"__consuming",
+    b"unsafe ",
+    b"lifetime(",
+    b'"/*',
+    b'*/"',
+    b"@Sendable",
+    b"@MainActor",
+    b"func ..",
+)
+#: A word that waits, but for one in front of a call. In a condition the grammar would take
+#: the block for a closure: ``if await a.b == c {`` calls ``c`` with it.
+_SWIFT_WAITING_RE = re.compile(
+    rb"(?<![\w@.`])(?:await|try[?!]?)(?=[ \t])"
+    rb"(?![ \t]+(?:(?:await|try[?!]?)[ \t]+)*[\w.?!]*[\w?!][(\[])"
+)
+#: In a ``case``, behind another statement, the function would end the ``switch``.
+_SWIFT_LOCAL_ATTRIBUTE_RE = re.compile(
+    rb"@(?:MainActor|Sendable|discardableResult)\b(?=\s+(?:@\w+\s+)*func\b)"
+)
+#: What tells the blocks of Swift code apart. Texts and comments are matched first and left out.
+_SWIFT_BLOCK_TOKEN_RE = re.compile(
+    rb"""(?P<hash>#+)"[\s\S]*?"(?P=hash)|"{3}[\s\S]*?(?:"{3}|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\n]*"""
+    rb"|/\*[\s\S]*?(?:\*/|\Z)|(?P<open>[({\[])|(?P<close>[)}\]])|(?P<end>;)|(?P<waits>"
+    + _SWIFT_WAITING_RE.pattern
+    + rb")|(?P<attribute>"
+    + _SWIFT_LOCAL_ATTRIBUTE_RE.pattern
+    + rb")|(?<![\w#.`@$])(?P<word>repeat|if|while|switch|for(?:[ \t]+try)?(?:[ \t]+await)?)\b(?![ \t]*:)"
+)
+#: What shows that the braces in front of it were those of a closure in a condition.
+_SWIFT_CONDITION_GOES_ON_RE = re.compile(rb"[ \t]*(?:[!=<>]=|&&|\|\||\?\?|[,.<>])")
+#: ``{ (self: Self, _) in``: the grammar loses the class around a parameter of the name.
+_SWIFT_SELF_PARAMETER_RE = re.compile(
+    rb"\{\s*(?:\[[^\[\]{}]*\]\s*)?(?:@\w+\s+)*\((?:[^(){}]*,)?\s*(self)(?=\s*:[^{}]*?\bin\b)"
+)
+#: What it is read as, a name of as many bytes.
+SWIFT_SELF = "\u017f\u017f"
+#: The mark that joins two lines of a string, with blanks or a carriage return behind it. The
+#: grammar reads it at the very end of a line only, and loses the types around the string.
+_SWIFT_JOINED_LINES_RE = re.compile(rb"(?<!\\)\\(?=[ \t\r]+\n)")
+_SWIFT_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b[^\r\n]*", re.MULTILINE)
+#: What goes on with the value in front of an ``#if``, and what such a value ends with.
+_SWIFT_GOES_ON_RE = re.compile(rb"(?:\s|//[^\n]*\n|#if\b[^\n]*\n)*\.[A-Za-z_]")
+_SWIFT_VALUE_END_RE = re.compile(rb"(?:[)\]}\"?!>`]|\b(?!(?:in|return|else)\s*\Z)\w+)\s*\Z")
+#: The declared operators the grammar has no rule for, by one of as many bytes it reads.
+SWIFT_RANGES = {"\u2026": "...", "\u2025": "..<"}
+
+
+def _is_first(source: bytes, at: int) -> bool:
+    """Whether only blanks stand between *at* and the colon of a ``case``."""
+    return source[max(0, at - 200) : at].rstrip().endswith(b":")
+
+
+def _swift_block_spans(source: bytes) -> list[tuple[int, int]]:
+    """The words that make the grammar misread a block: those of :data:`_SWIFT_WAITING_RE`
+    between an ``if``, ``while``, ``switch`` or ``for`` and its block, in no brackets, and
+    those of :data:`_SWIFT_LOCAL_ATTRIBUTE_RE` in a ``switch``."""
+    if not _SWIFT_WAITING_RE.search(source) and not (
+        b"switch" in source and _SWIFT_LOCAL_ATTRIBUTE_RE.search(source)
+    ):
+        return []
+    spans: list[tuple[int, int]] = []
+    #: What is open: a bracket, or a condition that waits for its block. With each the word
+    #: it belongs to and what waits in the condition.
+    held: list[tuple[bytes, bytes, list[tuple[int, int]]]] = []
+    repeated = False
+    for m in _SWIFT_BLOCK_TOKEN_RE.finditer(source):
+        kind = m.lastgroup
+        mark, word, waiting = held[-1] if held else (b"", b"", [])
+        if kind == "word" and not (repeated and m[0] == b"while"):
+            held.append((b"", m[0], []))
+        elif kind == "waits" and word and not mark:
+            waiting.append(m.span())
+        elif kind == "attribute" and word == b"switch" and mark and not _is_first(source, m.start()):
+            spans.append(m.span())
+        elif kind == "end" and word and not mark:
+            held.pop()
+        elif kind == "open" and m[0] == b"{" and word and not mark:
+            held[-1] = (m[0], word, waiting)
+        elif kind == "open":
+            held.append((m[0], b"", []))
+        elif kind == "close":
+            while held and not held[-1][0]:
+                held.pop()
+            _, word, waiting = held.pop() if held else (b"", b"", [])
+            if word and word != b"repeat" and _SWIFT_CONDITION_GOES_ON_RE.match(source, m.end()):
+                held.append((b"", word, []))
+            else:
+                spans += waiting
+        repeated = kind == "close" and word == b"repeat"
+    return spans + [span for mark, _, waiting in held if mark for span in waiting]
+
+
+def _swift_chained_arm_spans(source: bytes) -> list[tuple[int, int]]:
+    """The directives of each ``#if`` whose arms go on with the value in front of it:
+    ``Text(a)``, ``#if os(iOS)``, ``.bold()``, ``#endif``. The grammar ends the value there."""
+    if b"#if" not in source:
+        return []
+    spans: list[tuple[int, int]] = []
+    around: list[bool] = []
+    for m in _SWIFT_DIRECTIVE_RE.finditer(source):
+        if m[1] == b"if":
+            before = source[max(0, m.start() - 200) : m.start()]
+            around.append(
+                _SWIFT_GOES_ON_RE.match(source, m.end()) is not None
+                and _SWIFT_VALUE_END_RE.search(before) is not None
+            )
+        if around and around[-1]:
+            spans.append(m.span())
+        if m[1] == b"endif" and around:
+            around.pop()
+    return spans
+
+
+def prepare_swift_source(source: bytes) -> bytes:
+    """Blank what the grammar misreads, and the directives in the middle of a value, at the
+    same offsets."""
+    joined = [m.span() for m in _SWIFT_JOINED_LINES_RE.finditer(source)]
+    spans = [*joined, *_swift_block_spans(source), *_swift_chained_arm_spans(source)]
+    source = _blank_spans(source, spans)
+    if b"(self" in source or b", self" in source:
+        source = _SWIFT_SELF_PARAMETER_RE.sub(
+            lambda m: m[0][: m.start(1) - m.start()] + SWIFT_SELF.encode(), source
+        )
+    if not any(word in source for word in _SWIFT_UNREAD_WORDS):
+        return source
+    held = [m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None]
+    made = bytearray(_blank_spans(source, [m.span(m.lastgroup or 0) for m in held]))
+    for m in held:
+        if m.lastgroup == "range":
+            read_as = next(r for r, op in SWIFT_RANGES.items() if op.encode() == m["range"])
+            made[m.start("range") : m.end("range")] = read_as.encode()
+    return bytes(made)
 
 
 def prepare_gdscript_source(source: bytes) -> bytes:

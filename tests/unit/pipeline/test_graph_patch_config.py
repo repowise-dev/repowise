@@ -326,6 +326,9 @@ def test_chained_updates_keep_the_record_current(
         (".repowise/config.yaml", True),
         # The traverser flags an indexed API spec by reading it.
         ("docs/openapi.json", True),
+        # The settings behind an Xcode project name the header a target shows to Swift.
+        ("ios/Config/App.xcconfig", True),
+        ("lib/module.modulemap", True),
         # The package-root scan looks for it; an edit in place still patches (test_unread_unindexed).
         ("requirements.txt", True),
         # The traverser reads pytest configs for the test roots.

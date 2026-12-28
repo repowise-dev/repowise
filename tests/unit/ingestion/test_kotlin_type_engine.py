@@ -748,7 +748,7 @@ def test_a_name_is_worked_out_again_for_a_file_that_was_read() -> None:
     resolver = CallResolver(_parsed(files), {path: set() for path in files})
     engine = resolver._engine_for("app/a.kt")
     engine.answers("app/a.kt")
-    kinds = {(key[0], key[1]) for key in engine.index._answers._known}
+    kinds = {(key[0], key[1]) for key in engine.index._answers.settled}
     assert not kinds & {("kt scope", "app/a.kt"), ("kt named", "app/a.kt")}
 
 
