@@ -43,6 +43,19 @@ KAFKA = TopicDialect(
             requires=("KafkaTemplate", "KafkaOperations", "ReactiveKafkaProducerTemplate"),
         ),
         ReceiverCall(
+            types=re.compile(r"\b(?:Kafka)?Consumer\b"),
+            # The topics are the inner call's arguments: `subscribe(List.of("a", "b"))`.
+            verbs=(
+                r"subscribe\s*\(\s*(?:(?:List|Set)\s*\.\s*of"
+                r"|Arrays\s*\.\s*asList|Collections\s*\.\s*singleton(?:List)?)"
+            ),
+            role="consumer",
+            label="KafkaConsumer.subscribe",
+            extensions=JAVA,
+            name=Arg(pos=0, variadic=True),
+            requires=("org.apache.kafka.clients.consumer",),
+        ),
+        ReceiverCall(
             types=re.compile(r"\b(?:confluent_kafka\.)?(?:SerializingProducer|Producer)\b"),
             verbs="produce",
             role="provider",
