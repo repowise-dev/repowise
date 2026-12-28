@@ -170,10 +170,10 @@ def _remove_repo_files(repo_path: Path, plan: Plan) -> list[Result]:
             Result(group=Group.REPO_FILES, path=path, action=action, label=label, reason=reason)
         )
 
-    # The post-commit hook is grouped with the generated blocks (its only job
-    # is `repowise update`, useless with no index) but is not one of them:
+    # The git hooks are grouped with the generated blocks (they only run
+    # repowise commands, useless once repowise is gone) but are not among them:
     # `generated_blocks()` describes marker-bracketed sections in tracked
-    # files, and the hook lives under `.git/hooks`, outside the working tree.
+    # files, and the hooks live under `.git/hooks`, outside the working tree.
     for path, item in by_path.items():
         if path in block_paths:
             continue
@@ -196,7 +196,8 @@ def _remove_hook(repo_path: Path, item: Item) -> Result:
         return Result(
             group=Group.REPO_FILES, path=item.path, action=FileAction.NOT_FOUND, label=item.label
         )
-    outcome = hooks.uninstall(repo_path)
+    is_security = Path(item.path).name == hooks.SECURITY_HOOK_NAME
+    outcome = (hooks.uninstall_security if is_security else hooks.uninstall)(repo_path)
     if outcome.startswith("removed"):
         reason = "other hook content preserved" if "preserved" in outcome else None
         return Result(
