@@ -176,6 +176,21 @@ def test_name_match_tier_finds_tests_named_for_a_target_anywhere():
     assert "app/none.py" not in found
 
 
+def test_the_tests_named_for_a_file_do_not_depend_on_what_else_is_asked():
+    from repowise.core.analysis.test_reachability import tests_named_for
+
+    paths = ["a/get_config.py", "b/config.py"]
+    tests = {"a/test_config.py"}
+    together = tests_named_for(paths, tests, {*paths, *tests})
+    alone = {p: tests_named_for([p], tests, {*paths, *tests}).get(p) for p in paths}
+    assert {p: row.tests for p, row in together.items()} == {
+        p: row.tests for p, row in alone.items() if row
+    }
+    assert {p: row.tests for p, row in together.items()} == {
+        "a/get_config.py": ["a/test_config.py"]
+    }
+
+
 def test_unnamed_tests_rank_by_the_directories_they_share_with_the_target():
     from repowise.core.analysis.test_reachability import rank_reaching
 

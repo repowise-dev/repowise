@@ -213,14 +213,14 @@ async def test_kg_project_meta_round_trip(async_session, repo):
     await upsert_kg_project_meta(
         async_session, repo.id,
         entry_points=["src/main.py", "src/cli.py"],
-        entry_candidates=["src/main.py", "src/cli.py", "src/app.py"],
+        entry_candidates_json="[1]",
     )
+    # Each column has its own writer: one left out stays as it was.
+    await upsert_kg_project_meta(async_session, repo.id, entry_points=["src/main.py"])
     meta = await get_kg_project_meta(async_session, repo.id)
     assert meta is not None
-    assert json.loads(meta.entry_points_json) == ["src/main.py", "src/cli.py"]
-    assert json.loads(meta.entry_candidates_json) == [
-        "src/main.py", "src/cli.py", "src/app.py",
-    ]
+    assert json.loads(meta.entry_points_json) == ["src/main.py"]
+    assert meta.entry_candidates_json == "[1]"
 
 
 async def test_kg_project_meta_replaces_on_reinit(async_session, repo):

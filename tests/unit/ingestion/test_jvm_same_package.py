@@ -240,6 +240,23 @@ class TestScalaSamePackage:
         assert added == 0
 
 
+class TestSamePackageComments:
+    def test_a_type_named_only_in_a_comment_is_no_reference(self, tmp_path: Path) -> None:
+        graph, index, texts = _setup(
+            tmp_path,
+            {
+                "src/com/foo/Order.java": (
+                    "package com.foo;\n/** See {@link Invoice}. */\n"
+                    'class Order { String url = "http://x"; Money total; } // Invoice\n'
+                ),
+                "src/com/foo/Invoice.java": "package com.foo;\nclass Invoice {}\n",
+                "src/com/foo/Money.java": "package com.foo;\nclass Money {}\n",
+            },
+        )
+        assert resolve_jvm_same_package_refs(graph, index, texts) == 1
+        assert graph.has_edge("src/com/foo/Order.java", "src/com/foo/Money.java")
+
+
 class TestSamePackageBuildUnits:
     """The build-unit rule from issue #6198: a package split across modules
     is one scope to the package index, but the build tool's dependency
@@ -251,8 +268,7 @@ class TestSamePackageBuildUnits:
     FILES: ClassVar[dict[str, str]] = {
         COMMON: (
             "package com.example\n"
-            "/** Base class for screens such as [HomeScreen]. */\n"
-            "open class BaseScreen\n"
+            "open class BaseScreen { val first = \"HomeScreen\" }\n"
         ),
         APP: (
             "package com.example\n"
@@ -281,7 +297,7 @@ class TestSamePackageBuildUnits:
 
     def test_dependency_direction_drops_reverse_edge(self, tmp_path: Path) -> None:
         # app depends on common: app -> common stays, common -> app (the
-        # KDoc mention) is dropped.
+        # name in a string) is dropped.
         graph, index, texts = _setup(tmp_path, self.FILES)
         added = resolve_jvm_same_package_refs(
             graph, index, texts, build_units=self._units(("gradle::common",))

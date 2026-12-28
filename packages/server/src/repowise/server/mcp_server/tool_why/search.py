@@ -11,7 +11,6 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.analysis.decision_semantic_match import DECISION_VECTOR_PREFIX
-from repowise.core.analysis.next_call import render_call
 from repowise.core.git_sha import is_full_sha
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
@@ -54,7 +53,7 @@ from repowise.server.mcp_server.tool_why.loading import (
     _load_corpus,
     in_force,
 )
-from repowise.server.mcp_server.tool_why.path_mode import _build_target_context
+from repowise.server.mcp_server.tool_why.path_mode import _build_target_context, _follow_up
 from repowise.server.mcp_server.tool_why.projection import (
     _merge_decisions,
     bounded,
@@ -122,6 +121,7 @@ def _focus_target_context(
     targets: list[str],
     all_decisions: list,
     served_ids: Collection[str] = (),
+    repo: str | None = None,
 ) -> None:
     """Drop from each target card whatever does not bear on *query*, in place.
 
@@ -131,7 +131,7 @@ def _focus_target_context(
     Each emptied block becomes a count plus the call that recovers it, so "no
     history mentions what you asked" reads apart from "no history".
     """
-    recall = f"get_why(targets={json.dumps(targets)})"
+    recall = _follow_up("get_why", {"targets": targets}, repo)
     # Term weights from the whole decision corpus: a card's few rows are too
     # small a sample for ``term_idf`` (see its warning).
     by_id = {d.id: d for d in all_decisions}
@@ -323,6 +323,7 @@ async def _why_no_match(
     all_decisions: list,
     target_git: dict[str, Any],
     authority: dict[str, str],
+    repo: str | None = None,
 ) -> dict[str, Any]:
     """The whole response when no record clears the relevance floor.
 
@@ -360,14 +361,18 @@ async def _why_no_match(
     else:
         result.update(await _question_lanes(ctx.path, query, plain=not in_force(authority)))
         if not _served_lanes(result):
-            result.update(await _definition_pointer(ctx, repository, query))
+            result.update(await _definition_pointer(ctx, repository, query, repo))
     await _hydrate_response_decision_evidence(ctx, result, all_decisions)
     await annotate_response_evidence_async(
         result, ctx.alias, all_decisions, repo_root=ctx.path
     )
     if collector is not None:
         _focus_target_context(
-            result["target_context"], query, list(targets or []), all_decisions
+            result["target_context"],
+            query,
+            list(targets or []),
+            all_decisions,
+            repo=repo,
         )
         _cap_supporting_lanes(result, collector, label=query)
         _cap_target_context(result["target_context"], collector)
@@ -376,7 +381,7 @@ async def _why_no_match(
     served = _served_lanes(result)
     if served:
         result.pop("try_instead", None)
-        recall = f"get_why(targets={json.dumps(targets)})" if targets else None
+        recall = _follow_up("get_why", {"targets": targets}, repo) if targets else None
         result.update(redirect_when_served(served, recall))
     elif rests_on_decision(result):
         result.pop("try_instead", None)
@@ -416,7 +421,9 @@ async def _question_lanes(repo_root: Any, query: str, *, plain: bool) -> dict[st
     }
 
 
-async def _definition_pointer(ctx: Any, repository: Any, query: str) -> dict[str, Any]:
+async def _definition_pointer(
+    ctx: Any, repository: Any, query: str, repo: str | None
+) -> dict[str, Any]:
     """Where the code a refused question names is defined, and the call that reads it.
 
     A question naming no file is searched by its words alone. When those find
@@ -430,7 +437,7 @@ async def _definition_pointer(ctx: Any, repository: Any, query: str) -> dict[str
     if not defined:
         return {}
     paths = list(dict.fromkeys(d["path"] for d in defined))
-    call = render_call("get_why", {"query": query, "targets": paths})
+    call = _follow_up("get_why", {"query": query, "targets": paths}, repo)
     return {"defined_in": defined, "next_call": call}
 
 
@@ -460,7 +467,14 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
     scored = _score_keyword_matches(all_decisions, query, target_set)
     if not scored:
         return await _why_no_match(
-            query, targets, ctx, repository, all_decisions, target_git, authority
+            query,
+            targets,
+            ctx,
+            repository,
+            all_decisions,
+            target_git,
+            authority,
+            repo=repo,
         )
     ranked = _successors_first([d for _, d in scored], all_decisions)
     successors = {d.superseded_by for d in ranked if d.superseded_by}
@@ -524,6 +538,7 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
             list(targets),
             all_decisions,
             {d["id"] for d in result_data["decisions"][:_MAX_SEARCH_DECISIONS] if "decision" in d},
+            repo=repo,
         )
     _cap_supporting_lanes(result_data, collector, label=query)
     if targets:

@@ -11,7 +11,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.resolve import validate_base_url
-from repowise.server.deps import RoutingRepoId, resolve_session_factory, verify_api_key
+from repowise.server.deps import (
+    RoutingRepoId,
+    enforce_body_repo_scope,
+    enforce_every_repo_scope,
+    resolve_session_factory,
+    verify_api_key,
+)
 from repowise.server.provider_config import (
     PROVIDER_CATALOG,
     _redact_key,
@@ -23,7 +29,6 @@ from repowise.server.provider_config import (
 from repowise.server.provider_models import list_provider_models
 from repowise.server.provider_security import (
     enforce_base_url_ssrf,
-    enforce_body_repo_scope,
     enforce_key_isolation,
     refuse_scoped_server_write,
 )
@@ -212,6 +217,7 @@ async def add_provider_key(provider_id: str, body: SetApiKeyRequest, request: Re
     ``.repowise/.env`` so a subsequent CLI run in the repo uses it.
     """
     refuse_scoped_server_write(request)
+    await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     try:
         set_api_key(provider_id, body.api_key, repo_path=repo_path)
@@ -233,6 +239,7 @@ async def remove_provider_key(
     ``.repowise/.env`` (the mirror written when it was added).
     """
     refuse_scoped_server_write(request)
+    await enforce_every_repo_scope(request)
     repo_path = await _repo_path_for(request, repo_id)
     try:
         set_api_key(provider_id, None, repo_path=repo_path)

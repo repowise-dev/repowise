@@ -231,22 +231,22 @@ class TestGDScriptHeritage:
         rels = {(r.child_name, r.parent_name, r.kind) for r in result.heritage}
         assert ("Inner", "SomeProjectType", "extends") in rels
 
-    def test_res_path_extends_is_an_import_not_a_heritage_relation(
+    def test_a_path_in_extends_is_an_import_and_a_parent(
         self, parser: ASTParser
     ) -> None:
-        # A res:// path is not a type NAME, and HeritageResolver only ever
-        # matches parent_name against symbol names -- emitting one would
-        # create a relation that can never resolve. The dependency is
-        # carried by the import edge instead.
+        # The quotes in `written` tell a path from a type name.
         result = parser.parse_file(_gd(), PLAYER_SOURCE)
-        assert all("res://" not in r.parent_name for r in result.heritage)
+        assert '"res://actors/base_actor.gd"' in {r.written for r in result.heritage}
         assert "res://actors/base_actor.gd" in {i.module_path for i in result.imports}
 
-    def test_script_without_class_name_yields_no_heritage(self, parser: ASTParser) -> None:
-        # Documented ceiling: an anonymous script has no class symbol, so
-        # there is no child name to hang a symbol-level edge on.
+    def test_an_engine_type_is_no_heritage(self, parser: ASTParser) -> None:
+        # The engine's own root types are no parents worth an edge.
         result = parser.parse_file(_gd("a.gd"), b"extends Node2D\n\nfunc _ready():\n\tpass\n")
         assert result.heritage == []
+
+    def test_script_without_class_name_is_its_file(self, parser: ASTParser) -> None:
+        result = parser.parse_file(_gd("a.gd"), b"extends Enemy\n\nfunc _ready():\n\tpass\n")
+        assert [(r.child_name, r.parent_name) for r in result.heritage] == [("__module__", "Enemy")]
 
 
 class TestGDScriptImports:
@@ -330,9 +330,8 @@ class TestGDScriptCalls:
         result = parser.parse_file(_gd("a.gd"), src)
         calls = {(c.target_name, c.receiver_name) for c in result.calls}
         assert ("_ready", "super") in calls
-        # Bare `super()` can never resolve to a project symbol, so it is
-        # filtered rather than left as a dangling call target.
-        assert "super" not in {c.target_name for c in result.calls}
+        # Bare `super()` runs the function of the same name of the base.
+        assert ("super", None) in calls
 
     def test_method_call_records_its_receiver(self, parser: ASTParser) -> None:
         result = parser.parse_file(_gd(), PLAYER_SOURCE)
@@ -404,12 +403,10 @@ def _call_targets(graph, source_file: str) -> set[str]:
 
 
 class TestEngineMethodsAreNotGuessedAt:
-    """The bare-name tier must not answer an engine call with a project symbol.
+    """An engine call must not land on a lone project function that shares its name.
 
-    That tier binds a name declared exactly once anywhere in the repo, at 0.50
-    confidence. Every implicit-`self` engine call is a bare name, so without
-    ``builtin_methods`` a script's `load(...)` or `queue_free()` lands on
-    whatever lone function shares the spelling.
+    Every implicit-`self` engine call is a bare name, and a bare name reaches only
+    what the script or its bases declare.
     """
 
     def test_bare_load_does_not_bind_to_a_project_function_named_load(
@@ -437,14 +434,13 @@ class TestEngineMethodsAreNotGuessedAt:
         graph = _build_graph(tmp_path)
         assert f"helper.gd::{name}" not in _call_targets(graph, "caller.gd")
 
-    def test_a_unique_project_function_still_resolves(self, tmp_path: Path) -> None:
-        # The control: the tier is a guess, not a wrong one by construction,
-        # and a name the engine does not own must still bind.
+    def test_an_inherited_project_function_still_resolves(self, tmp_path: Path) -> None:
+        # The control: a name the script inherits must still bind.
         (tmp_path / "damage.gd").write_bytes(
             b"extends Node\n\nfunc apply_falloff_damage(amount):\n\treturn amount\n"
         )
         (tmp_path / "caller.gd").write_bytes(
-            b"extends Node\n\nfunc hit():\n\tapply_falloff_damage(5)\n"
+            b"extends 'res://damage.gd'\n\nfunc hit():\n\tapply_falloff_damage(5)\n"
         )
         graph = _build_graph(tmp_path)
         assert "damage.gd::apply_falloff_damage" in _call_targets(graph, "caller.gd")

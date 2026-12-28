@@ -213,19 +213,20 @@ describe("GraphScopeSwitcher", () => {
     const onScopeChange = vi.fn();
     render(<GraphScopeSwitcher scope="files" onScopeChange={onScopeChange} />);
 
-    const communitiesBtn = screen.getByRole("radio", { name: "Communities" });
+    const treeBtn = screen.getByRole("radio", { name: "Tree" });
     const filesBtn = screen.getByRole("radio", { name: "Files" });
 
     expect(filesBtn.getAttribute("aria-checked")).toBe("true");
-    expect(communitiesBtn.getAttribute("aria-checked")).toBe("false");
+    expect(treeBtn.getAttribute("aria-checked")).toBe("false");
 
-    fireEvent.click(communitiesBtn);
-    expect(onScopeChange).toHaveBeenCalledWith("communities");
+    fireEvent.click(treeBtn);
+    expect(onScopeChange).toHaveBeenCalledWith("tree");
+    expect(screen.queryByRole("radio", { name: "Communities" })).toBeNull();
   });
 
   it("handles keyboard navigation between radio options", () => {
     const onScopeChange = vi.fn();
-    render(<GraphScopeSwitcher scope="communities" onScopeChange={onScopeChange} />);
+    render(<GraphScopeSwitcher scope="tree" onScopeChange={onScopeChange} />);
 
     const group = screen.getByRole("radiogroup");
     fireEvent.keyDown(group, { key: "ArrowRight" });

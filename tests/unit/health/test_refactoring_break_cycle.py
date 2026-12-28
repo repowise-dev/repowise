@@ -9,6 +9,7 @@ small import graphs so the cycle and its minimal cut are explicit.
 from __future__ import annotations
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.health.refactoring import (
     RefactoringContext,
@@ -19,6 +20,7 @@ from repowise.core.analysis.health.refactoring.break_cycle import (
     BreakCycleDetector,
     _greedy_mfas,
 )
+from repowise.core.analysis.health.refactoring.render import list_plan
 
 
 def _import_graph(edges: list[tuple[str, str]]) -> nx.DiGraph:
@@ -44,15 +46,89 @@ def _detect(g: nx.DiGraph, file_path: str) -> list:
 
 
 def test_two_file_cycle_cuts_one_edge():
-    g = _import_graph([("a.py", "b.py"), ("b.py", "a.py")])
-    out = _detect(g, "a.py")
+    a, b = "api/a.py", "core/b.py"
+    out = _detect(_import_graph([(a, b), (b, a)]), a)
     assert len(out) == 1
     s = out[0]
     assert s.evidence == {"cycle_size": 2, "edge_count": 2, "cut_count": 1}
-    assert s.plan["cut_edges"] == [{"from": "b.py", "to": "a.py"}]
-    assert s.plan["cycle"] == ["a.py", "b.py"]
+    # Neither link says what it imports, so both are named.
+    assert s.plan["cut_edges"] == [{"from": a, "to": b}]
+    assert s.plan["equal_cuts"] == [{"from": b, "to": a}]
+    assert s.plan["cycle"] == [a, b]
     assert s.confidence == "high"
-    assert s.blast_radius == {"files": ["a.py", "b.py"], "file_count": 2}
+    assert s.blast_radius == {"files": [a, b], "file_count": 2}
+
+
+def _named_graph(links: dict[tuple[str, str], list[str]]) -> nx.DiGraph:
+    """Links whose names the imported file defines."""
+    g = _import_graph(list(links))
+    for (u, v), names in links.items():
+        g[u][v]["imported_names"] = names
+        for name in names:
+            g.add_node(f"{v}::{name}", node_type="symbol", name=name)
+            g.add_edge(v, f"{v}::{name}", edge_type="defines")
+    return g
+
+
+def test_an_import_of_the_whole_module_is_not_one_name():
+    # `import core.config` stores the module's own name.
+    app, config = "app/main.py", "core/config.py"
+    g = _named_graph({(config, app): ["run", "stop"]})
+    g.add_edge(app, config, edge_type="imports", imported_names=["config"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"] == [{"from": config, "to": app, "names": ["run", "stop"]}]
+    # A list names the import only: what it brings in is on the plan's detail.
+    assert list_plan(s.plan)["cut_edges"] == [{"from": config, "to": app}]
+
+
+def test_a_name_an_index_file_passes_on_counts():
+    app, index, impl = "app/main.ts", "core/index.ts", "lib/impl.ts"
+    g = _named_graph({(index, impl): ["run"], (impl, app): ["a", "b"]})
+    g.add_edge(app, index, edge_type="imports", imported_names=["run"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"][0]["names"] == ["run"]
+
+
+def test_a_name_behind_an_export_star_counts():
+    app, index, impl = "app/main.ts", "core/index.ts", "core/impl/run.ts"
+    g = _named_graph({(index, impl): ["*"], (impl, app): ["a", "b"]})
+    g.add_node(f"{impl}::run", name="run", node_type="symbol")
+    g.add_edge(impl, f"{impl}::run", edge_type="defines")
+    g.add_edge(app, index, edge_type="imports", imported_names=["run"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"] == [{"from": app, "to": index, "names": ["run"]}]
+
+
+def test_a_ring_of_equal_links_lists_three_more_on_the_detail_only():
+    ring = [f"p{i}/m.py" for i in range(9)]
+    (s,) = _detect(_import_graph(list(zip(ring, ring[1:] + ring[:1], strict=True))), ring[0])
+    assert len(s.plan["equal_cuts"]) == 3
+    assert "equal_cuts" not in list_plan(s.plan)
+
+
+def test_the_single_cut_that_imports_the_fewest_names_is_taken():
+    menu, docs, crumb = "app/menus/useMenu.ts", "app/actions/documents.ts", "app/ui/Crumb.ts"
+    g = _named_graph(
+        {(menu, docs): [f"action{i}" for i in range(32)], (docs, crumb): ["Crumb", "Item"],
+         (crumb, menu): ["useMenu"]}
+    )
+    (s,) = _detect(g, docs)
+    assert s.plan["cut_edges"] == [{"from": crumb, "to": menu, "names": ["useMenu"]}]
+    assert "equal_cuts" not in s.plan
+
+
+def test_a_whole_module_import_is_never_the_light_link():
+    a, b = "api/a.py", "core/b.py"
+    for unknown in ([], ["*"]):
+        (s,) = _detect(_named_graph({(a, b): unknown, (b, a): list("wxyz")}), a)
+        assert s.plan["cut_edges"] == [{"from": b, "to": a, "name_count": 4}]  # too many to list
+        assert "equal_cuts" not in s.plan
+
+
+def test_a_loop_no_single_link_opens_keeps_the_minimal_cut():
+    a, b, c = "x/a.py", "y/b.py", "z/c.py"
+    (s,) = _detect(_import_graph([(a, b), (b, a), (b, c), (c, b)]), a)
+    assert len(s.plan["cut_edges"]) == 2 and "equal_cuts" not in s.plan
 
 
 def test_emitted_only_from_canonical_anchor():
@@ -181,10 +257,8 @@ def test_co_change_edges_do_not_form_a_cycle():
 
 
 def test_cycle_edges_matches_full_edge_scan():
-    from repowise.core.analysis.health.refactoring.graph_signals import (
-        _CYCLE_EDGE_TYPES,
-        cycle_edges,
-    )
+    from repowise.core.ingestion.cycles import cycle_edges
+    from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 
     g = _import_graph(
         [
@@ -207,13 +281,12 @@ def test_cycle_edges_matches_full_edge_scan():
         for u, v, data in graph.edges(data=True):
             if u == v or u not in member_set or v not in member_set:
                 continue
-            if data.get("edge_type") in _CYCLE_EDGE_TYPES:
+            if data.get("edge_type") in FILE_DEPENDENCY_EDGE_TYPES:
                 edges.append((u, v))
         return sorted(set(edges))
 
     assert cycle_edges(g, members) == reference(g, members)
     assert cycle_edges(g, ()) == []
-    assert cycle_edges(None, members) == []
 
 
 _PHP_IDENTITY = (
@@ -288,26 +361,25 @@ def _detect_lang(g: nx.DiGraph, file_path: str, language: str) -> list:
     return [s for s in detect_refactorings(ctx) if s.refactoring_type == "break_cycle"]
 
 
-def test_same_directory_java_cycle_is_kept_but_demoted():
-    a, b = "src/com/acme/Project.java", "src/com/acme/User.java"
-    out = _detect_lang(_import_graph([(a, b), (b, a)]), a, "java")
-    assert len(out) == 1
-    assert out[0].confidence == "low"
-    assert out[0].evidence["idiom"] == out[0].plan["idiom"] == "same_directory"
-    assert out[0].target_symbol.startswith("cycle[2] (same directory, idiomatic): ")
+@pytest.mark.parametrize(
+    ("a", "b", "language"),
+    [
+        ("src/com/acme/Project.java", "src/com/acme/User.java", "java"),
+        ("pkg/__init__.py", "pkg/sub/views.py", "python"),
+    ],
+)
+def test_a_cycle_inside_one_folder_is_kept_but_demoted(a, b, language):
+    (out,) = _detect_lang(_import_graph([(a, b), (b, a)]), a, language)
+    assert out.confidence == "low"
+    assert out.evidence["inside_folder"] is out.plan["inside_folder"] is True
+    assert out.target_symbol.startswith("cycle[2] (inside one folder): ")
 
 
-def test_cross_package_java_cycle_is_not_demoted():
+def test_a_cycle_between_folders_is_not_demoted():
     a, b = "src/com/acme/api/Client.java", "src/com/acme/core/Engine.java"
     out = _detect_lang(_import_graph([(a, b), (b, a)]), a, "java")
     assert out[0].confidence == "high"
-    assert "idiom" not in out[0].evidence
-
-
-def test_same_directory_python_cycle_is_not_demoted():
-    # A Python import cycle fails at import time; it is never an idiom.
-    out = _detect_lang(_import_graph([("pkg/a.py", "pkg/b.py"), ("pkg/b.py", "pkg/a.py")]), "pkg/a.py", "python")
-    assert out[0].confidence == "high"
+    assert "inside_folder" not in out[0].evidence
 
 
 def test_type_only_import_edges_suppress_break_cycle():

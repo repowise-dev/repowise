@@ -283,7 +283,7 @@ def test_decay_refresh_drops_the_cut_commit(tmp_path: Path) -> None:
     commits, _orig = _parse_per_file_log(
         gitpython.Repo(shallow), "util.py", commit_limit=500, follow_renames=False
     )
-    meta = decay_meta("util.py", commits, _AS_OF, shallow_roots(str(shallow)))
+    meta = decay_meta("util.py", commits, _AS_OF, shallow_roots(str(shallow)), commit_limit=500)
     assert meta["commit_count_90d"] == 0
     assert meta["temporal_hotspot_score"] == 0.0
 

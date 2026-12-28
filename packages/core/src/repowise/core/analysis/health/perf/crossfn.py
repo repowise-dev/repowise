@@ -37,6 +37,8 @@ Soundness (honest limits — these cap recall, never precision):
     line, so the loop-nested call selects the exact graph edge. Indexes created
     before that fact existed fall back to matching the owner's resolved callees
     by name until the next refresh.
+  * **Caches.** A cached function with parameters counts as run on every call,
+    also when the loop passes it the same value each time.
   * **Incremental runs.** When only a subset of files is walked, a sink-holding
     callee that was not itself re-walked is absent from the sink set; full
     detection requires a whole-repo analyze (the index recomputes there).
@@ -44,8 +46,11 @@ Soundness (honest limits — these cap recall, never precision):
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.ingestion.decorator_names import decorator_base
 
 from .callgraph import CallGraphIndex
 from .sink_reach import collect_sink_reaching_hits
@@ -56,6 +61,52 @@ if TYPE_CHECKING:
 # Cross-function hits carry this so the biomarker can phrase them distinctly
 # while still scoring under the same ``io_in_loop`` / ``performance`` budget.
 CROSSFN_KIND = "io_in_loop"
+
+_CACHES = frozenset({"lru_cache", "cache"})
+_NO_PARAMETERS = re.compile(r"def\s+\w+\s*\(\s*\)")
+_CACHES_NOTHING = re.compile(r"(?:\(|\bmaxsize\s*=)\s*(?:0|False)\b")
+
+
+def _functools_caches(parsed: Any) -> set[str]:
+    """How *parsed* writes ``functools.cache`` / ``lru_cache``, aliases included."""
+    names: set[str] = set()
+    for imp in parsed.imports:
+        if imp.module_path != "functools":
+            continue
+        for bound in imp.bindings:
+            if bound.is_module_alias:
+                names.update(f"{bound.local_name}.{cache}" for cache in _CACHES)
+            elif bound.exported_name in _CACHES:
+                names.add(bound.local_name)
+    return names
+
+
+def _cached_for_good(parsed_files: Iterable[Any]) -> set[str]:
+    """Python functions ``functools`` caches that take no argument: their body runs
+    once per process, however often a loop calls them.
+
+    One with a parameter (``self`` included) runs again for each new value, and one
+    defined in another function gets a new cache with each call of it, so both
+    still count.
+    """
+    found: set[str] = set()
+    for parsed in parsed_files:
+        if getattr(parsed.file_info, "language", None) != "python":
+            continue
+        caches = _functools_caches(parsed)
+        if not caches:
+            continue
+        found.update(
+            sym.id
+            for sym in parsed.symbols
+            if (sym.kind == "method" or not sym.parent_name)
+            and _NO_PARAMETERS.match(sym.signature or "")
+            and any(
+                decorator_base(d) in caches and not _CACHES_NOTHING.search(d)
+                for d in sym.decorators
+            )
+        )
+    return found
 
 
 def collect_crossfn_io_in_loop(
@@ -81,6 +132,7 @@ def collect_crossfn_io_in_loop(
     shared with the lock-held-I/O pass; only the entry set and the hit kind
     differ between the two.
     """
+    walked = list(walked)
     return collect_sink_reaching_hits(
         walked,
         graph,
@@ -89,4 +141,5 @@ def collect_crossfn_io_in_loop(
         index=index,
         max_depth=max_depth,
         carry_loop=True,
+        runs_once=_cached_for_good(parsed for parsed, _fcx in walked),
     )

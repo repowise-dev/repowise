@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from ..workspace_members import first_party_package_names
 from . import (
@@ -123,9 +124,29 @@ def manifest_ecosystem(path: Path | str) -> str | None:
     return parser.ecosystem if parser is not None else None
 
 
+def external_system_rows(repo_root: Path) -> list[dict[str, Any]]:
+    """What :func:`extract_external_systems` finds, as the store and the pages take it."""
+    return [
+        {
+            "name": r.name,
+            "display_name": r.display_name,
+            "ecosystem": r.ecosystem,
+            "category": r.category,
+            "io_kind": r.io_kind,
+            "version": r.version,
+            "declared_in": r.declared_in,
+            "is_dev_dep": r.is_dev_dep,
+            "package": r.package,
+        }
+        for r in extract_external_systems(repo_root)
+    ]
+
+
 def extract_external_systems(
     repo_root: Path,
     manifest_paths: Iterable[Path] | None = None,
+    *,
+    keep_first_party: bool = False,
 ) -> list[ExternalSystemRecord]:
     """Return the deduplicated list of external systems declared in ``repo_root``.
 
@@ -133,6 +154,10 @@ def extract_external_systems(
     traverser already walks the repo and can hand us the manifests it saw).
     Otherwise the function does its own bounded walk (depth ≤ 4) so it can be
     called standalone from tests.
+
+    ``keep_first_party`` keeps the dependencies on the repo's own packages,
+    which are no external system but are still declared dependencies (a
+    change's dependency diff reads them so).
     """
     candidates = list(manifest_paths) if manifest_paths is not None else _discover(repo_root)
 
@@ -155,7 +180,9 @@ def extract_external_systems(
         if paths:
             with suppress(Exception):  # parser bugs must not break ingestion
                 records.extend(parser.parse_many(paths, repo_root))
-    return _deduplicate(_drop_first_party(records, repo_root, candidates))
+    if not keep_first_party:
+        records = _drop_first_party(records, repo_root, candidates)
+    return _deduplicate(records)
 
 
 def _dist_key(name: str) -> str:

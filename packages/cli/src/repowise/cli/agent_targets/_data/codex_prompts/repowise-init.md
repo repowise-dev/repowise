@@ -99,8 +99,9 @@ Core flags:
   --model NAME           Model identifier override
   --prose / --no-prose   Documentation written by a model (--prose, needs a
                          provider) or built from code (--no-prose: no model
-                         calls, whatever keys are set). Default: written by a
-                         model when a key is available.
+                         calls, whatever keys are set). Default: built from
+                         code unless a provider is chosen or configured. A key
+                         that is only found is named, not used.
   --mode fast            Index only: graph and essential git, no documentation.
                          'repowise update --full' adds the rest later.
 
@@ -194,9 +195,9 @@ blocker: if the user has no key, do not stop and do not ask again. Tell them the
 can add a model later with `repowise generate`, and go to Step 7.
 
 Do not read, test or print the user's environment variables or key values
-yourself. `repowise init` picks up a provider key from the environment and
+yourself. `repowise generate` picks up a provider key from the environment and
 `.repowise/.env` on its own, so a user who already has one set needs no
-`--provider`. Ask:
+`--provider` there. Ask:
 
 "Which LLM provider do you want to use?"
 - **Google Gemini** (good cost efficiency): needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`

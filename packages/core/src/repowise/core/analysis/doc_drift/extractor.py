@@ -28,12 +28,13 @@ reader does not re-litigate it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.test_paths import is_test_related_path
 
 from .constants import (
@@ -50,8 +51,9 @@ from .models import DocReference, DriftKind
 # Two kinds of span must never contribute a reference:
 #
 # 1. Fenced code blocks. Their paths and symbols are illustrative by
-#    construction. The decision extractor already tracks fences for the same
-#    reason (``decisions/extractor.py:475``).
+#    construction. ``ingestion/markdown_fence.py`` reads them, the same
+#    reader document sections use, so a fence opened inside a list item is
+#    one fence on both surfaces.
 # 2. Repowise's own generated blocks. ``editor_files/base.py:28`` wraps them in
 #    START / END HTML comment markers, so they are skippable exactly. The
 #    traverser deliberately does NOT drop generated markdown
@@ -62,7 +64,6 @@ from .models import DocReference, DriftKind
 # on its prefix rather than the full literal.
 # ---------------------------------------------------------------------------
 
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # Hyphens belong in the tag: ``ALL-CONTRIBUTORS-LIST:START`` is the commonest
 # generated block in the wild, and it is a wall of avatar image links.
 _GENERATED_START_RE = re.compile(r"<!--\s*[A-Z][A-Z0-9_-]*:START\b")
@@ -75,8 +76,7 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     Line numbers stay absolute across skipped spans, because a finding's line
     has to point at the real file.
     """
-    in_fence = False
-    fence_marker = ""
+    fence = ""
     in_generated = False
     # Split on newlines only. ``str.splitlines()`` also breaks on the
     # vertical tab, form feed, NEL and U+2028/U+2029, which git and every
@@ -87,26 +87,13 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     for i, raw_line in enumerate(text.split("\n"), start=1):
         line = raw_line.rstrip("\r")
 
-        m = _FENCE_RE.match(line)
-        if m:
-            marker = m.group(1)
-            if not in_fence:
-                in_fence, fence_marker = True, marker
-            elif (
-                marker[0] == fence_marker[0]
-                and len(marker) >= len(fence_marker)
-                and not line[m.end():].strip()
-            ):
-                # A closer has the same character, at least the opener's run
-                # length, and no info string. Shorter or tagged runs are content.
-                in_fence, fence_marker = False, ""
-            continue
-
-        if in_fence:
+        new_fence = fence_after(line, fence)
+        if fence or new_fence:
             # Checked before the generated-marker tests, not after. A document
             # that *shows* a START marker in an example --- this project's own
             # docs do --- would otherwise turn the skip on with no matching END
             # outside the fence, silently discarding the rest of the file.
+            fence = new_fence
             continue
 
         if _GENERATED_START_RE.search(line):
@@ -125,7 +112,8 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
 # Shared exclusions
 # ---------------------------------------------------------------------------
 
-_URL_RE = re.compile(r"^(https?|mailto|ftp|tel|data):", re.I)
+# Any ``scheme://`` too: Docusaurus writes ``pathname:///x.html`` for a page it does not build.
+_URL_RE = re.compile(r"^(?:(?:https?|mailto|ftp|tel|data):|[a-z][a-z0-9+.-]*://)", re.I)
 
 # Tokens that are placeholders by convention. Flagging one means flagging the
 # author's illustration.
@@ -399,6 +387,9 @@ def _from_commands(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
     """
     for span in _INLINE_CODE_RE.finditer(line):
         for m in _COMMAND_RE.finditer(span.group(1)):
+            # ``make image-*``, ``npm run serve:[app]``: a pattern, not one target.
+            if span.group(1)[m.end() : m.end() + 1] in tuple("*[<{$"):
+                continue
             target = f"make:{m.group(2)}" if m.group(1) else f"npm:{m.group(4)}"
             yield DocReference(
                 DriftKind.COMMAND, m.group(0), target, doc, lineno, line.strip(),
@@ -411,6 +402,45 @@ def _from_commands(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
 _IGNORE_RE = re.compile(r"<!--\s*repowise-drift-ignore(-file)?\s*-->")
 # A marker quoted in a code span is being documented, not applied.
 _CODE_SPAN_RE = re.compile(r"(`+).+?\1")
+
+
+# Block quote markers and indentation, which say nothing about the sentence.
+_LINE_PREFIX_RE = re.compile(r"[\s>]*")
+_LIST_ITEM_RE = re.compile(r"(?:[-*+\u2022]|\d{1,9}[.)])\s")
+# Lines that are a block of their own: a heading, HTML, a link or footnote
+# definition, an admonition (``:::`` or ``!!!`` or ``???``).
+_OWN_BLOCK_RE = re.compile(r"#{1,6}\s|<|\[[^\]]+\]:|:{3}|!{3}|\?{3}")
+# Two spaces, a backslash or ``<br>`` at the end of a line break it on purpose.
+_HARD_BREAK_RE = re.compile(r"(?: {2}|\\|<br\s*/?>\s*)$", re.I)
+
+
+def _stands_alone(text: str) -> bool:
+    """Whether *text* is a line no neighbour continues: its own block or a table row."""
+    return bool(_OWN_BLOCK_RE.match(text)) or "|" in _CODE_SPAN_RE.sub("", text)
+
+
+def _continued_text(previous: str, line: str) -> str:
+    """What *previous* says when *line* carries on its paragraph, else ``""``.
+
+    A sentence wraps only inside one paragraph. Joining across blocks would let
+    a phrase about another repository hide a missing path in the next one, so
+    every doubtful case reads as a new block.
+    """
+    before, after = _LINE_PREFIX_RE.match(previous), _LINE_PREFIX_RE.match(line)
+    if before[0].count(">") != after[0].count(">") or _HARD_BREAK_RE.search(previous):
+        return ""
+    text, current = previous[before.end() :], line[after.end() :]
+    if _LIST_ITEM_RE.match(current) or _stands_alone(current) or _stands_alone(text):
+        return ""
+    return text.strip()
+
+
+def _with_continued_text(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[int, str, str]]:
+    """Each numbered line with the text it continues; a gap in the numbers is a block."""
+    previous_line, previous = 0, ""
+    for lineno, line in lines:
+        yield lineno, line, _continued_text(previous, line) if lineno == previous_line + 1 else ""
+        previous_line, previous = lineno, line
 
 
 def extract(text: str, doc_path: str) -> list[DocReference]:
@@ -439,7 +469,7 @@ def extract_with_suppressed(
     trail = _SectionTrail()
     in_paragraph = False
     previous_line = 0
-    for lineno, line in prose_lines(text):
+    for lineno, line, carried in _with_continued_text(prose_lines(text)):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
             if marker.group(1):
@@ -464,7 +494,7 @@ def extract_with_suppressed(
             _from_inline_code(line, lineno, doc_path),
             _from_commands(line, lineno, doc_path),
         ):
-            ref = replace(ref, section=section)
+            ref = replace(ref, section=section, previous_context=carried)
             if ref in seen:
                 continue
             seen.add(ref)

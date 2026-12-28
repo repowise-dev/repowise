@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.generation.models import compute_page_id, scc_page_slug
+from repowise.core.generation.api_routes import API_ROUTES_KEY, routes_digest
+from repowise.core.generation.models import compute_page_id
 from repowise.core.generation.page_generator.helpers import _is_infra_file
 from repowise.core.generation.selection.selector import (
     selected_file_keyed_paths,
@@ -25,6 +26,7 @@ from repowise.core.pipeline.persist import (
     sweep_deselected_file_keyed_pages,
     sweep_expired_tombstones,
 )
+from repowise.core.workspace.repo_routes import Route
 from tests.unit.persistence.helpers import insert_repo, make_page_kwargs
 
 
@@ -113,16 +115,8 @@ class TestInfraTargets:
 
 
 class TestIncrementalStructureIds:
-    CYCLE = frozenset({"src/a.py", "src/b.py"})
-
     def _ids(self, existing=(), rendered=()):
-        builder = SimpleNamespace(strongly_connected_components=lambda: [self.CYCLE])
-        return structure_ids_for_incremental_run(_repo_files(), builder, existing, rendered)
-
-    def test_a_new_cycle_gets_a_page(self):
-        cycle_id = compute_page_id("scc_page", scc_page_slug(sorted(self.CYCLE)))
-        assert cycle_id in self._ids()
-        assert cycle_id not in self._ids(existing=[cycle_id])
+        return structure_ids_for_incremental_run(_repo_files(), existing, rendered)
 
     def test_a_changed_infra_file_is_rendered_even_when_its_page_exists(self):
         page_id = compute_page_id("infra_page", "docker/Dockerfile")
@@ -133,6 +127,26 @@ class TestIncrementalStructureIds:
         page_id = compute_page_id("api_contract", "api/openapi.yaml")
         assert page_id in self._ids()
         assert page_id not in self._ids(rendered=["api/openapi.yaml"])
+
+    @pytest.mark.parametrize("handler", ["list_items", None])
+    def test_an_api_contract_whose_routes_moved_is_rendered(self, handler):
+        route = Route(
+            "GET", "/items", "fastapi", "api/openapi.yaml", 1, "a.py::list_items", handler
+        )
+        page_id = compute_page_id("api_contract", route.file_path)
+        digest = routes_digest([("GET /items", "list_items")])
+
+        def ids(stored, held):
+            prior = {page_id: SimpleNamespace(metadata={API_ROUTES_KEY: stored} if stored else {})}
+            builder = SimpleNamespace(held_routes=held)
+            return structure_ids_for_incremental_run(_repo_files(), prior, [], builder)
+
+        held = SimpleNamespace(routes=(route,))
+        assert page_id not in ids(digest, held)
+        assert page_id in ids("", held)
+        assert page_id in ids(digest, SimpleNamespace(routes=()))
+        # A run that read no routes cannot say they moved.
+        assert page_id not in ids(digest, None)
 
 
 @pytest.fixture
@@ -196,15 +210,15 @@ class TestTemplateModelNames:
 
         assert await clear_template_model_names(async_session, repo_id) == 1
 
-        assert (await async_session.get(Page, template)).model_name == ""
-        assert (await async_session.get(Page, written)).model_name == "gpt-old"
+        assert (await async_session.get(Page, (repo_id, template))).model_name == ""
+        assert (await async_session.get(Page, (repo_id, written))).model_name == "gpt-old"
 
 
 @pytest.mark.asyncio
 class TestExpiredTombstones:
     async def _tombstone(self, async_session, repo_id, path, successors=(), age_days=0):
         page_id = await _add(async_session, repo_id, "file_page", path)
-        page = await async_session.get(Page, page_id)
+        page = await async_session.get(Page, (repo_id, page_id))
         page.freshness_status = "tombstone"
         stamped = datetime.now(UTC) - timedelta(days=age_days)
         page.metadata_json = json.dumps(
@@ -229,7 +243,7 @@ class TestExpiredTombstones:
 
         await mark_tombstone_pages(async_session, repo_id, [("src/deleted.py", [])])
 
-        meta = json.loads((await async_session.get(Page, page_id)).metadata_json)
+        meta = json.loads((await async_session.get(Page, (repo_id, page_id))).metadata_json)
         assert datetime.fromisoformat(meta["tombstoned_at"]) > datetime.now(UTC) - timedelta(
             minutes=5
         )

@@ -111,6 +111,36 @@ def test_go_panic_traceback_survives(load_fixture) -> None:
     assert "TestParserPython3/basic" not in distilled
 
 
+def test_go_build_errors_survive_beside_passing_packages() -> None:
+    raw = "\n".join(
+        [
+            "# example.com/m/store [example.com/m/store.test]",
+            "store/store.go:12:9: undefined: missing",
+            "store/store.go:20:14: not enough arguments in call to open",
+            "\thave (string)",
+            "\twant (string, int)",
+            "ok  \texample.com/m/api\t0.419s",
+            "FAIL\texample.com/m/store [build failed]",
+            "FAIL",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled == raw
+
+
+def test_go_heading_printed_by_a_program_opens_no_failure_block() -> None:
+    raw = "\n".join(["# Seeding the database", "row 1", "row 2", "PASS", "ok  \tex.com/a\t0.4s"])
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled == "PASS\nok  \tex.com/a\t0.4s"
+
+
+def test_go_one_word_heading_keeps_a_bounded_block() -> None:
+    rows = [f"row {i}" for i in range(60)]
+    raw = "\n".join(["# Seeding", *rows, "ok  \tex.com/a\t0.4s", *rows, "ok  \tex.com/b\t0.4s"])
+    distilled = filter_registry.get("test_output").distill(raw, command="go test ./...")
+    assert distilled.count("row ") == 20
+
+
 def test_go_verbose_failure_messages_survive(load_fixture) -> None:
     _raw, distilled = _distill(
         load_fixture, "go_test_verbose_fail.txt", "test_output", "go test -v ./..."
@@ -192,6 +222,26 @@ def test_go_passing_test_preserves_error_lines() -> None:
     assert "failed connection attempt 1" in distilled
     assert "connection established successfully" not in distilled
     assert "(1 passing tests omitted)" in distilled
+
+
+def test_go_failed_test_is_not_counted_as_passing() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestOnly",
+            "    only_test.go:9: boom",
+            "--- FAIL: TestOnly (0.00s)",
+            "FAIL",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestOnly" in distilled
+    assert "passing" not in distilled
+
+
+def test_go_run_without_results_is_left_raw() -> None:
+    raw = "\n".join(["=== RUN   TestSlow", "    slow_test.go:5: waiting"])
+    with pytest.raises(ValueError, match="not go test output"):
+        filter_registry.get("test_output").distill(raw, command="go test -v ./...")
 
 
 def test_go_crash_diagnostics_survive_exit_status() -> None:
@@ -621,7 +671,7 @@ def test_git_log_subject_and_author(load_fixture) -> None:
         ("git log -n 30", 30),
         ("git log -n30", 30),
         ("git log --max-count=25", 25),
-        ("git log --max-count 25 --stat", 25),
+        ("git log --max-count 25 --no-merges", 25),
         ("git log -35", 35),
         ("git log -n 5 -n 33", 33),
     ],
@@ -748,6 +798,28 @@ def test_ls_long_compacts_columns(load_fixture) -> None:
 
 
 # -- logs ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "levels"),
+    [
+        ('time=2026-12-28T00:00:01Z level={} msg="{}" took=3ms', ("info", "warn", "error")),
+        ('{{"level":"{}","time":"2026-12-28T00:00:01Z","msg":"{}"}}', ("info", "warn", "error")),
+        ('{{"level":{},"time":1766880001,"msg":"{}"}}', ("30", "40", "50")),  # pino
+        ('time=2026-12-28T00:00:01Z log_level={} msg="{}"', ("info", "warn", "error")),
+        ('msg="{1}" note="set level=debug" level={0}', ("info", "warn", "error")),
+    ],
+)
+def test_logs_keep_the_level_of_structured_lines(line: str, levels: tuple[str, ...]) -> None:
+    info, warn, error = levels
+    raw = [line.format(info, f"served {i}") for i in range(60)]
+    raw[30:30] = [line.format(error, "disk full"), line.format(warn, "retrying")]
+    raw[50:50] = [line.format(error, "disk still full")]
+    distilled = filter_registry.get("logs").distill("\n".join(raw), command="docker logs api")
+    assert "disk full" in distilled
+    assert "disk still full" in distilled
+    assert "retrying" in distilled
+    assert "(x60 similar)" in distilled
 
 
 def test_logs_collapse_templates_keep_errors(load_fixture) -> None:

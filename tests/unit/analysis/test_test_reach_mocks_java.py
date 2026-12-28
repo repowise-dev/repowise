@@ -5,10 +5,7 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.test_reach import replaced_files
-from repowise.core.analysis.test_reach.mocks_java import (
-    replaced_java_classes,
-    replaced_java_files,
-)
+from repowise.core.analysis.test_reach.mocks_java import java_mocks
 
 _T = "src/test/java/com/acme/service/OrderServiceTest.java"
 
@@ -128,7 +125,7 @@ _T = "src/test/java/com/acme/service/OrderServiceTest.java"
     ],
 )
 def test_a_mock_replaces_the_class(source: str, expected: set[str]) -> None:
-    assert replaced_java_classes(_T, source) == expected
+    assert java_mocks(_T, source).classes == expected
 
 
 @pytest.mark.parametrize(
@@ -227,13 +224,13 @@ def test_a_mock_replaces_the_class(source: str, expected: set[str]) -> None:
 )
 def test_anything_unproven_swaps_nothing(source: str) -> None:
     if "Not a Java file" in source:
-        assert replaced_java_classes("src/OrderServiceTest.py", source) == frozenset()
+        assert java_mocks("src/OrderServiceTest.py", source) is None
     else:
-        assert replaced_java_classes(_T, source) == frozenset()
+        assert java_mocks(_T, source) is None
 
 
 def test_syntax_error_abstains() -> None:
-    assert replaced_java_classes(_T, "class OrderServiceTest { @Mock PriceClient") == frozenset()
+    assert java_mocks(_T, "class OrderServiceTest { @Mock PriceClient") is None
 
 
 def test_java_mock_masks_matching_repo_file() -> None:
@@ -274,8 +271,8 @@ def test_java_mock_masks_matching_repo_file() -> None:
     # PriceClient has @Spy, so excluded.
     # OrderService has @InjectMocks, so excluded.
     # ItemModel is matched via wildcard com.acme.model.*.
-    assert replaced_java_files(_T, texts[_T], files) == {
-        "src/main/java/com/acme/model/ItemModel.java"
+    assert replaced_files(texts, files) == {
+        _T: {"src/main/java/com/acme/model/ItemModel.java"}
     }
 
 
@@ -293,8 +290,8 @@ def test_same_package_mock_masks_file() -> None:
         OrderValidator validator;
     }
     """
-    assert replaced_java_files(_T, text, files) == {
-        "src/main/java/com/acme/service/OrderValidator.java"
+    assert replaced_files({_T: text}, files) == {
+        _T: {"src/main/java/com/acme/service/OrderValidator.java"}
     }
 
 
@@ -313,7 +310,7 @@ def test_ambiguous_matches_abstain() -> None:
         OrderValidator validator;
     }
     """
-    assert replaced_java_files(_T, text, files) == frozenset()
+    assert replaced_files({_T: text}, files) == {}
 
 
 def test_third_party_class_masks_nothing() -> None:
@@ -328,7 +325,7 @@ def test_third_party_class_masks_nothing() -> None:
         List<String> list;
     }
     """
-    assert replaced_java_files(_T, text, files) == frozenset()
+    assert replaced_files({_T: text}, files) == {}
 
 
 def test_replaced_files_integration() -> None:

@@ -19,7 +19,7 @@ from ..models import CallSite, Symbol, TypeMention
 from ..resolvers.dotnet.type_catalog import type_catalog
 from ..resolvers.dotnet.type_scope import segments
 from ..return_types import declared_return_type
-from ..symbol_identity import file_of_symbol, make_symbol_id
+from ..symbol_identity import file_of_symbol, local_symbol_id, make_symbol_id
 from ..type_names import bare_type_name
 from ._shared import _TYPE_KINDS
 from .csharp_scope import CSharpScopes, ImportRow, _CSharpFile
@@ -141,7 +141,10 @@ class CSharpTypeVisibility(CSharpScopes):
         a namespace block carries it in its id, and its members do not."""
         for class_id in class_ids:
             path, owner = file_of_symbol(class_id), self._symbols_by_id[class_id].name
-            for member_id in (make_symbol_id(path, owner, name), make_symbol_id(class_id, name)):
+            for member_id in (make_symbol_id(class_id, name), make_symbol_id(path, owner, name)):
+                scope = self._namesake_scopes.get(member_id)
+                if scope is not None and scope != local_symbol_id(class_id):
+                    continue  # of another class of this name in the file
                 if (member := self._symbols_by_id.get(member_id)) is not None:
                     return member
         return None

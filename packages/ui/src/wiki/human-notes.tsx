@@ -43,16 +43,16 @@ export function HumanNotes({
         className="mb-5 inline-flex items-center gap-1.5 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)]"
       >
         <StickyNote className="h-3.5 w-3.5" />
-        Add a note for your team — it survives regeneration
+        Add a note for your team: it survives regeneration
       </button>
     );
   }
 
   return (
-    <div className="mb-5 rounded-lg border border-[var(--color-border-accent)] bg-[var(--color-accent-blue)]/5 px-4 py-3">
+    <div className="mb-5 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-4 py-3">
       <div className="mb-1.5 flex items-center gap-1.5">
-        <StickyNote className="h-3.5 w-3.5 text-[var(--color-accent-blue)]" />
-        <span className="text-xs font-medium uppercase tracking-wider text-[var(--color-accent-blue)]">
+        <StickyNote className="h-3.5 w-3.5 text-[var(--color-text-secondary)]" />
+        <span className="text-xs font-medium uppercase tracking-wider text-[var(--color-text-secondary)]">
           Human Notes
         </span>
         {!editing && (
@@ -85,7 +85,7 @@ export function HumanNotes({
             rows={4}
             autoFocus
             aria-label="Human note"
-            placeholder="Context the generated docs can't know — gotchas, history, plans…"
+            placeholder="Context the generated docs can't know: gotchas, history, plans…"
             className={cn(FIELD_CLASS, "w-full resize-y px-3 py-2 text-sm")}
           />
           <div className="flex items-center gap-2">

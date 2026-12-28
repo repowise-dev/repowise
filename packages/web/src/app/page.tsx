@@ -22,6 +22,7 @@ import { attentionSentence, byAttention } from "@/lib/repo-attention";
 import { DeleteRepoButton } from "@/components/repos/delete-repo-button";
 import { EmptyReposState } from "@/components/repos/empty-repos-state";
 import { JobRows } from "@/components/jobs/job-rows";
+import { repoRowsCopy } from "@/components/repos/repo-rows-copy";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("dashboard");
@@ -192,6 +193,7 @@ export default async function DashboardPage() {
             await getLocale(),
           )}
           LinkComponent={Link}
+          copy={repoRowsCopy(await getTranslations("repoRows"))}
           actionsFor={(repo) => <DeleteRepoButton repoId={repo.id} repoName={repo.name} />}
         />
       </OverviewSection>

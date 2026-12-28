@@ -10,9 +10,11 @@ a header or a message.
 
 from __future__ import annotations
 
+import base64
+import json
 import re
 
-from .patterns import _KEYWORD_KINDS
+from .patterns import _KEYWORD_KINDS, _SQL_OPENING
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
@@ -31,6 +33,9 @@ _JOINED_LOWER_WORDS = re.compile(
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
+# ``App\\Query\\Token``: a namespaced class, its separator often escaped.
+_CLASS_WORDS = rf"(?:[A-Z][a-z]{{1,{_WORD_MAX}}})+"
+_CLASS_PATH = re.compile(rf"\\{{0,2}}(?:{_CLASS_WORDS}\\{{1,2}}){{2,}}{_CLASS_WORDS}")
 # ``[link removed]``, ``(removed)``, ``[GTM_ID]``: what stands where a value was or will be.
 _BRACKETED_TEXT = re.compile(r"[\[(][A-Za-z]+(?:[ _][A-Za-z]+)*[\])]")
 # A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``), a
@@ -45,6 +50,9 @@ _MARKUP_EXPRESSION = re.compile(
 _PASSWORD_SETTING_PATH = re.compile(
     r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\.(?:[a-z0-9]+[_-])*(?:password|passwd|pwd)"
 )
+# The opening words alone may start a passphrase (``delete from-Kq7m``), so a
+# statement also has a clause, a list or a parameter.
+_SQL_STATEMENT = re.compile(rf"{_SQL_OPENING}\s.*(?:[=(?*]|\b(?:WHERE|VALUES)\b)", re.IGNORECASE)
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
@@ -64,11 +72,25 @@ _NAME_SHAPES = (
 )  # fmt: skip
 _PASSWORD_NAME_SHAPES = (*_NAME_SHAPES, _PASSWORD_SETTING_PATH)
 _SECRET_NAME_SHAPES = (
-    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _MEMBER_EXPRESSION,
+    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _CLASS_PATH, _MEMBER_EXPRESSION,
 )  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
 _PUBLIC_CLIENT_KEY = re.compile(r"phc_\w{30,}|pk_(?:live|test)_\w+|pk\.eyJ[\w.-]+")
+# A reCAPTCHA key. The site key is in every page that shows the widget; the
+# secret key has the same shape, so only a name that says captcha and neither
+# secret, private nor server (anywhere in it: ``RECAPTCHASECRET``) makes it a
+# site key.
+_RECAPTCHA_KEY = re.compile(r"6L[\w-]{38}")
+_SERVER_KEY_MARKS = ("secret", "priv", "server")
+# A JWT, its payload captured. Supabase's anon key is one Supabase issued
+# (``iss``, ``supabase-demo`` locally) whose ``role`` is ``anon``: row-level
+# security guards it and it ships in the browser. Its payload is well under
+# the cap; a longer one is not decoded.
+_JWT = re.compile(r"eyJ[\w-]+\.(eyJ[\w-]{1,2048})\.[\w-]+")
+# A Stripe test-mode secret or restricted key reaches test data only, never
+# live money or customers.
+_STRIPE_TEST_KEY = re.compile(r"[sr]k_test_[0-9A-Za-z]+")
 
 _CREDENTIAL_WORDS = frozenset({"key", "password", "passwd", "pwd", "secret", "token"})
 # Words of a name that say its value is an identifier or a text, not a secret.
@@ -83,6 +105,12 @@ _ROLE_WORDS = frozenset(
 _GRAMMAR_WORDS = frozenset(
     {"a", "an", "and", "be", "by", "for", "from", "in", "is", "must", "not", "of", "or", "the",
      "to", "was", "with"}
+)  # fmt: skip
+# Words that open a message about what went wrong. Read only as the first word:
+# a passphrase may hold one further in.
+_DIAGNOSTIC_WORDS = frozenset(
+    {"cannot", "expected", "failed", "invalid", "missing", "unable", "undefined", "unexpected",
+     "unknown", "unsupported"}
 )  # fmt: skip
 _MESSAGE_WORDS_MIN = 6
 # A word, a number, an error code (``PL00073``) or a format slot: a password's
@@ -153,6 +181,7 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
 def _is_message(value: str) -> bool:
     """A text of six or more words, two of them grammar words or format slots.
 
+    A first word that says what went wrong (``unknown``) counts as one of the two.
     One alone (``correct horse and battery staple pony``) may sit in a passphrase.
     """
     written = value.split()
@@ -160,7 +189,10 @@ def _is_message(value: str) -> bool:
     slots = sum(word[0] in "%{?" for word in written)
     return (
         len(words) >= _MESSAGE_WORDS_MIN
-        and slots + sum(word.lower() in _GRAMMAR_WORDS for word in words) > 1
+        and slots
+        + sum(word.lower() in _GRAMMAR_WORDS for word in words)
+        + (words[0].lower() in _DIAGNOSTIC_WORDS)
+        > 1
         and all(_MESSAGE_WORD.fullmatch(word) for word in words)
     )
 
@@ -203,13 +235,19 @@ def _is_named_after(is_password: bool, value: str, name: str) -> bool:
     return repeats and (is_constant or not value.isalpha())
 
 
+def _is_sql_statement(value: str) -> bool:
+    """``UPDATE users SET password = $1``: a statement, unless it quotes a value of its own."""
+    return _SQL_STATEMENT.match(value) is not None and not re.search(r"[\"']", value)
+
+
 def names_something(kind: str, value: str, name: str) -> bool:
-    """Whether *value*, assigned to *name*, is an identifier or a message."""
+    """Whether *value*, assigned to *name*, is an identifier, a message or a statement."""
     is_password = kind == "hardcoded_password"
     shapes = _PASSWORD_NAME_SHAPES if is_password else _SECRET_NAME_SHAPES
     return (
         any(shape.fullmatch(value) for shape in shapes)
         or _is_message(value)
+        or _is_sql_statement(value)
         or _is_word_uri(value)
         or _is_path_to(value, words_of(name))
         or _is_named_after(is_password, value, name)
@@ -238,14 +276,57 @@ def _may_name_something(kind: str, value: str, name: str) -> bool:
     return not _CREDENTIAL_WORDS.isdisjoint(words)
 
 
-def secret_severity(kind: str, value: str, name: str, severity: str) -> str:
-    """*severity*, or ``low`` for a keyword secret that is listed but no leak to rotate.
+_SUPABASE_ISSUERS = frozenset({"supabase", "supabase-demo"})
 
-    Its value may be a name, or is a key a vendor issues for client code, listed
-    the way a public Google key is.
+
+def _is_supabase_anon_key(value: str) -> bool:
+    """Whether *value* is a JWT Supabase issued for the ``anon`` role."""
+    match = _JWT.fullmatch(value)
+    if match is None:
+        return False
+    payload = match.group(1)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(claims, dict)
+        and claims.get("role") == "anon"
+        and isinstance(claims.get("iss"), str)
+        and claims["iss"] in _SUPABASE_ISSUERS
+    )
+
+
+def is_public_client_value(value: str, name: str = "") -> bool:
+    """Whether *value* is a key a vendor issues to ship in client code.
+
+    *name* is what it is assigned to, which tells a reCAPTCHA site key from its
+    secret key: only one that says captcha, and not secret, takes it for a site key.
     """
-    if kind in _KEYWORD_KINDS and (
-        _PUBLIC_CLIENT_KEY.fullmatch(value) or _may_name_something(kind, value, name)
+    if _PUBLIC_CLIENT_KEY.fullmatch(value) or _is_supabase_anon_key(value):
+        return True
+    lowered = name.lower()
+    return (
+        bool(_RECAPTCHA_KEY.fullmatch(value))
+        and "captcha" in lowered
+        and not any(mark in lowered for mark in _SERVER_KEY_MARKS)
+    )
+
+
+def secret_severity(kind: str, value: str, name: str, severity: str) -> str:
+    """*severity*, or ``low`` for a secret that is listed but no leak to rotate.
+
+    A keyword secret or public env value holding a key a vendor issues for
+    client code is listed the way a public Google key is, and a Stripe
+    test-mode key opens no live account. A keyword secret's value may also be
+    a name.
+    """
+    if kind == "stripe_key":
+        return "low" if _STRIPE_TEST_KEY.fullmatch(value) else severity
+    if (kind in _KEYWORD_KINDS or kind == "public_env_secret") and is_public_client_value(
+        value, name
     ):
+        return "low"
+    if kind in _KEYWORD_KINDS and _may_name_something(kind, value, name):
         return "low"
     return severity

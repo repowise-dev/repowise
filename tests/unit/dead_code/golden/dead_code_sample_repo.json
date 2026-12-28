@@ -1,10 +1,10 @@
 {
   "all": {
-    "total_findings": 29,
+    "total_findings": 31,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 21,
+      "medium": 23,
       "low": 5
     },
     "hidden_below_threshold": 0,
@@ -674,6 +674,50 @@
         "end_line": null,
         "export_only": false,
         "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Calculator.cs",
+        "symbol_name": "Helper",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Helper' of 'Calculator' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Helper' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 19,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "Compute",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Compute' of 'IComputable' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Compute' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 21,
+        "end_line": 21,
+        "export_only": false,
+        "runs_at_load": false
       }
     ]
   },
@@ -681,14 +725,15 @@
     "unreachable_files",
     "unused_exports",
     "unused_internals",
-    "zombie_packages"
+    "zombie_packages",
+    "unused_methods"
   ],
   "default": {
-    "total_findings": 24,
+    "total_findings": 26,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 21,
+      "medium": 23,
       "low": 0
     },
     "hidden_below_threshold": 5,
@@ -1242,15 +1287,59 @@
         "end_line": 11,
         "export_only": false,
         "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Calculator.cs",
+        "symbol_name": "Helper",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Helper' of 'Calculator' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Helper' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 19,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "Compute",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Compute' of 'IComputable' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Compute' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 21,
+        "end_line": 21,
+        "export_only": false,
+        "runs_at_load": false
       }
     ]
   },
   "narrowed": {
-    "total_findings": 24,
+    "total_findings": 26,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 18,
+      "medium": 20,
       "low": 3
     },
     "hidden_below_threshold": 0,
@@ -1805,6 +1894,50 @@
         "risk_factors": [],
         "start_line": 9,
         "end_line": 11,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Calculator.cs",
+        "symbol_name": "Helper",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Helper' of 'Calculator' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Helper' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 19,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_method",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "Compute",
+        "symbol_kind": "method",
+        "confidence": 0.65,
+        "reason": "Method 'Compute' of 'IComputable' is not used in this repository",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 1,
+        "evidence": [
+          "No other place that writes 'Compute' is a use of it, or only an unused method's"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 21,
+        "end_line": 21,
         "export_only": false,
         "runs_at_load": false
       }

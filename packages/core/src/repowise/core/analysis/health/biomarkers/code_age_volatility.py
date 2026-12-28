@@ -55,6 +55,14 @@ def _severity_for(median_age_days: int, recent_mod_count: int) -> Severity:
     return Severity.MEDIUM
 
 
+def restore_severity(replayed: BiomarkerResult) -> None:
+    """Give a replayed row its measured severity, not the one a rule relabelled it to."""
+    age = replayed.details.get("median_age_days")
+    recent = replayed.details.get("recent_mod_count")
+    if isinstance(age, int) and isinstance(recent, int):
+        replayed.severity = _severity_for(age, recent)
+
+
 class CodeAgeVolatilityDetector:
     name = "code_age_volatility"
     category = "organizational"
@@ -94,7 +102,7 @@ class CodeAgeVolatilityDetector:
                     reason=(
                         f"{fc.name} has a median line age of "
                         f"{int(median_age_days)} days but has been "
-                        f"modified by {recent_mod} commits in the last 30 days"
+                        f"modified by at least {recent_mod} commits in the last 30 days"
                     ),
                 )
             )

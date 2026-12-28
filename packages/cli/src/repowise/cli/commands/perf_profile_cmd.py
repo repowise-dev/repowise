@@ -255,7 +255,7 @@ def _plan(
     workload: str | None,
     workload_class: str | None,
 ) -> ProfilePlan | ProfileRefusal:
-    from repowise.core.generation.flow_entries import console_scripts
+    from repowise.core.entries.programs import console_scripts
 
     return plan_profile(
         tokens,

@@ -238,7 +238,7 @@ export interface FirstLookLivingReport extends Omit<FirstLookReport, "sections">
 export const FIRST_LOOK_SECTION_CAP = 12;
 
 /** Sections that list fewer (core's `SECTION_CAPS`). */
-export const FIRST_LOOK_SECTION_CAPS: Readonly<Record<string, number>> = { decisions: 5 };
+export const FIRST_LOOK_SECTION_CAPS: Readonly<Record<string, number>> = { decisions: 5, hygiene: 10 };
 
 /** Items section *key* shows before "N more in the app" (core's `section_cap`). */
 export const firstLookSectionCap = (key: string): number =>

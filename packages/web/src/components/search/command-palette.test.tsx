@@ -53,8 +53,8 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-async function openWith(query: string) {
-  render(<CommandPalette repos={[repo]} />);
+async function openWith(query: string, repos: RepoResponse[] = [repo]) {
+  render(<CommandPalette repos={repos} />);
   await act(async () => {
     window.dispatchEvent(new Event("repowise:open-command-palette"));
   });
@@ -85,6 +85,20 @@ describe("command palette search results", () => {
     await openWith("zephyrine");
     const row = screen.getByText("File: src/shop.py").closest("[cmdk-item]")!;
     expect(row.textContent).not.toContain("Document section");
+  });
+
+  it("opens the same page id in the repository each hit came from", async () => {
+    const other = { id: "r2", name: "billing" } as RepoResponse;
+    mocks.results = [hit({ repository_id: "r1" }), hit({ repository_id: "r2" })];
+    await openWith("zephyrine", [repo, other]);
+    const rows = screen
+      .getAllByText("File: src/shop.py")
+      .map((e) => e.closest("[cmdk-item]")!);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).not.toContain("billing");
+    expect(rows[1]!.textContent).toContain("billing");
+    fireEvent.click(rows[1]!);
+    expect(mocks.push).toHaveBeenCalledWith("/repos/r2/files/src/shop.py");
   });
 
   it("keeps the server's order", async () => {

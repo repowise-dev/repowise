@@ -79,9 +79,16 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
     progress = _PageProgress(run.emitter, docs.cost_tracker)
 
     # Each page is persisted as it lands, so a rerun after a crash re-bills nothing.
+    from .owed_vectors import owe_vectors
     from .persistence import PageCheckpointer
 
     checkpointer = PageCheckpointer(repo_path, repo_name)
+
+    def on_page_ready(page: Any) -> None:
+        if docs.decision_vector_store is None:
+            # First: a rerun after a stop reuses the stored page and would not owe it.
+            owe_vectors(repo_path, [page], docs.prior_pages)
+        checkpointer.on_page_ready(page)
 
     async def _generate_with_checkpoint() -> list:
         await checkpointer.start()
@@ -96,7 +103,8 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 on_total_known=progress.on_total_known,
                 git_meta_map=run.render_git_meta,
                 repo_path=repo_path,
-                on_page_ready=checkpointer.on_page_ready,
+                kg_data=run.kg_data,
+                on_page_ready=on_page_ready,
                 # A failed embed is counted in generator.embed_failed_pages and
                 # reported once the pages and state are saved, also when a
                 # config change asked for the re-render: the vectors are
@@ -127,9 +135,11 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
         if progress.task is not None:
             gen_progress.update(progress.task, total=progress.completed, completed=progress.completed)
 
+    docs.failed_page_ids = generator.failed_page_ids
     docs.full_stats = {
         "embed_failed_pages": generator.embed_failed_pages,
         "embed_error_type": getattr(generator, "embed_error_type", None),
+        "embed_refused_pages": getattr(generator, "embed_refused_pages", 0),
     }
     if checkpointer.failure:
         run.degraded.append(f"Per-page crash checkpointing: {checkpointer.failure}")
@@ -182,12 +192,14 @@ def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) 
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
                 git_meta_map=run.render_git_meta,
+                git_decay_map=run.git_decay_map,
                 page_ids=page_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,
                 degraded=run.degraded,
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=docs.prior_pages,
+                kg_data=run.kg_data,
                 vector_store=docs.decision_vector_store,
                 stats_out=docs.full_stats,
             )
