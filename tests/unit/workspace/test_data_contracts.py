@@ -447,6 +447,27 @@ class TestOrmProviders:
         assert {c.contract_id for c in providers} == {"data::store_cart", "data::finance_ledger"}
         assert all(c.origin == ContractOrigin.NAME_CONVENTION for c in providers)
 
+    def test_django_app_config_uses_the_last_label_of_the_class(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class OrdersConfig(AppConfig):\n"
+            '    label = "old"\n'
+            '    label: str = "current"\n',
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Cart(models.Model):\n"
+            "    total = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::current_cart"]
+
     def test_django_app_config_ignores_method_local_label_assignment(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

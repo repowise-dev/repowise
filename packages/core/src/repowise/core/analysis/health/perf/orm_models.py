@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.pyparse import parse_python
+
 from ..complexity.ast_utils import _node_text
 from .reduction_idioms import field_text, ident, walk
 
@@ -690,6 +692,23 @@ class DjangoModel:
     keys: frozenset[str] = frozenset()
 
 
+def _label_value(stmt: ast.stmt) -> ast.expr | None:
+    """What *stmt* assigns to ``label``, if it does."""
+    if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+    elif isinstance(stmt, ast.AnnAssign):
+        targets = [stmt.target]
+    else:
+        return None
+    named = any(isinstance(t, ast.Name) and t.id == "label" for t in targets)
+    return stmt.value if named else None
+
+
+def _plain_label(value: ast.expr) -> str | None:
+    text = value.value if isinstance(value, ast.Constant) else None
+    return text if isinstance(text, str) and re.fullmatch(r"\w+", text) else None
+
+
 class DjangoModels:
     """The repo's Django models, found through their bases, keyed ``path::Class``.
 
@@ -796,39 +815,15 @@ class DjangoModels:
 
     @staticmethod
     def _app_config_labels(apps: str) -> list[str | None]:
-        """Return class-body ``label`` assignments from *apps* (``None`` for non-literals)."""
-        if not apps:
-            return []
+        """The ``label`` each class of *apps* ends up with (``None`` for a non-literal)."""
         try:
-            tree = ast.parse(apps)
+            tree = parse_python(apps)
         except SyntaxError:
             return []
-        found: list[str | None] = []
-        for node in tree.body:
-            if not isinstance(node, ast.ClassDef):
-                continue
-            for stmt in node.body:
-                if isinstance(stmt, ast.Assign):
-                    if not any(isinstance(t, ast.Name) and t.id == "label" for t in stmt.targets):
-                        continue
-                    val = stmt.value
-                elif isinstance(stmt, ast.AnnAssign):
-                    if not (isinstance(stmt.target, ast.Name) and stmt.target.id == "label"):
-                        continue
-                    if stmt.value is None:
-                        continue
-                    val = stmt.value
-                else:
-                    continue
-                if (
-                    isinstance(val, ast.Constant)
-                    and isinstance(val.value, str)
-                    and re.fullmatch(r"\w+", val.value)
-                ):
-                    found.append(val.value)
-                else:
-                    found.append(None)
-        return found
+        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+        assigned = [[v for stmt in cls.body if (v := _label_value(stmt))] for cls in classes]
+        # A later assignment in the class body replaces an earlier one.
+        return [_plain_label(values[-1]) for values in assigned if values]
 
     def label(self, path: str) -> str | None:
         """The app label of the module at *path*: ``Meta.app_label`` aside, the
