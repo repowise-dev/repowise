@@ -12,10 +12,11 @@ Skipped: ``project(':x')`` (a module of this build), ``platform(...)`` and
 either), and scripts under a root build-logic directory (``buildSrc``,
 ``build-logic``), whose dependencies are the build's own classpath.
 
-Versions come from the coordinate, ``$name`` resolved through the
-``gradle.properties`` files from the script's directory up to the root, the
-``gradle/libs.versions.toml`` catalog, or a ``dependency 'g:a:v'`` entry of the
-dependency-management plugin in any script read here or under build logic.
+Versions come from the coordinate, ``$name`` resolved through the literal
+variables of the script and the root script, then the ``gradle.properties``
+files from the script's directory up to the root, the
+``gradle/libs.versions.toml`` catalog, or a ``dependency 'g:a:v'`` entry of
+the dependency-management plugin in any script read here or under build logic.
 
 :class:`DeclaredJvmVersions` reads the Java level and Spring versions a
 project's build script declares, with their lines, against the same
@@ -88,7 +89,12 @@ _KOTLIN_RE = re.compile(r"""(?<![\w.])kotlin\s*\(\s*['"]([\w.\-]+)['"]""")
 # ``project.dependencies.enforcedPlatform(...)`` too, so a dot may precede.
 _SKIPPED_CALL_RE = re.compile(r"(?<!\w)(?:project|platform|enforcedPlatform|files|fileTree)\s*\(")
 _MANAGED_RE = re.compile(r"""(?<![\w.])dependency\s*\(?\s*['"]([\w.\-]+:[\w.\-]+:[^'"\s]+)['"]""")
-_PROPERTY_REF_RE = re.compile(r"\$\{?([A-Za-z_][\w.]*)\}?")
+_PROPERTY_REF_RE = re.compile(r"\$\{?(?:(?:rootProject|project)\.)?(?:ext\.)?([A-Za-z_][\w.]*)\}?")
+# ``def v = '1.0'``, ``val v = "1.0"``, ``ext.v = '1.0'``, or ``v = '1.0'`` inside ``ext { }``.
+_VARIABLE_RE = re.compile(
+    r"""(?m)^[ \t]*(?:(?:def|val|String)[ \t]+|(?:(?:rootProject|project)\.)?ext\.)?"""
+    r"""(\w+)(?:[ \t]*:[ \t]*String)?[ \t]*=[ \t]*['"]([^'"$\n]+)['"]"""
+)
 
 
 def is_script(path: Path) -> bool:
@@ -374,13 +380,24 @@ def parse_many(
             managed.setdefault(f"{group}:{artifact}", version)
 
     props_cache: dict[Path, dict[str, str]] = {}
+    root_variables = {
+        name: value
+        for script in _BUILD_SCRIPTS
+        for name, value in _VARIABLE_RE.findall(_read(repo_root / script))
+    }
     records: list[ExternalSystemRecord] = []
     for path, text in texts.items():
         declared_in = path.relative_to(repo_root).as_posix()
-        props = _properties(path.parent, repo_root, props_cache)
+        props = (
+            _properties(path.parent, repo_root, props_cache)
+            | root_variables
+            | dict(_VARIABLE_RE.findall(text))
+        )
         by_coord: dict[str, tuple[str | None, list[str]]] = {}
         for coord, raw_version, conf in _declarations(text, libraries, bundles):
-            version = _resolve_version(raw_version, props) or managed.get(coord)
+            version = _resolve_version(raw_version, props) or _resolve_version(
+                managed.get(coord), props
+            )
             prev_version, confs = by_coord.setdefault(coord, (version, []))
             confs.append(conf)
             if prev_version is None and version is not None:
