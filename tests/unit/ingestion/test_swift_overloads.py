@@ -68,6 +68,16 @@ def test_disfavored_overload_with_a_default_argument(tmp_path, reverse, attribut
     assert {b for a, b in _calls(tmp_path, {"F.swift": source}) if a == "run"} == {chosen}
 
 
+def test_disfavored_exact_match_loses_to_viable_any_overload(tmp_path):
+    source = """
+@_disfavoredOverload
+func pick(_ x: Int) -> Int { 1 }
+func pick(_ x: Any) -> Int { 2 }
+func run(_ x: Int) -> Int { pick(x) }
+"""
+    assert _calls(tmp_path, {"F.swift": source}) == {("run", "pick#1(_:Any)")}
+
+
 def test_disfavored_overload_with_an_inferred_enum_case(tmp_path):
     source = """
 enum Visibility { case hidden }

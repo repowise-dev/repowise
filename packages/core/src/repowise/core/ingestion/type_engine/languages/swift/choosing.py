@@ -509,6 +509,15 @@ class Chooser:
     def _better(self, a: Fit, b: Fit, args: Sequence[Given]) -> bool:
         if _is_foreign(a) != _is_foreign(b):
             return _is_foreign(b)
+        one, two = a.member.decl, b.member.decl
+        # A viable preferred candidate can beat an exact match. An unread value
+        # or deferred closure may still make that candidate inapplicable.
+        if ("_disfavoredOverload" in one.mods) != ("_disfavoredOverload" in two.mods) and all(
+            (arg.type is not None and not is_unsure(arg.type))
+            or (arg.open is not None and arg.open.expr[0] == "dot")
+            for arg in args
+        ):
+            return "_disfavoredOverload" in two.mods
         won = False
         for i, arg in enumerate(args):
             way = self._nearer(a, b, i, arg)
@@ -517,12 +526,6 @@ class Chooser:
             won = won or way > 0
         if won:
             return True
-        one, two = a.member.decl, b.member.decl
-        # A deferred closure can still rule out the preferred overload by its return type.
-        if ("_disfavoredOverload" in one.mods) != ("_disfavoredOverload" in two.mods) and not any(
-            arg.functions or (arg.open is not None and arg.open.expr[0] == "lambda") for arg in args
-        ):
-            return "_disfavoredOverload" in two.mods
         if bool(one.tparams) != bool(two.tparams):
             return not one.tparams
         general = [self._is_of_protocol(f.member) for f in (a, b)]
