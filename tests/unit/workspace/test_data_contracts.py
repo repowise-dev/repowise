@@ -1843,6 +1843,9 @@ def templated(db, val):
 
 def prose():
     return "insert or update into the list"
+
+def prose_with_brackets():
+    return "Insert or update into list (sorted)"
 """,
         )
         contracts = DataExtractor().extract(tmp_path, "demo")
