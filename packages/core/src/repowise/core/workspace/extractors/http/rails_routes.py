@@ -42,6 +42,7 @@ _SINGULAR_ACTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
 )
 
 _NAMESPACE_RE = re.compile(r"\bnamespace\s+(?::(\w+)|\"([^\"]+)\"|'([^']+)')")
+_PATH_OPTION_RE = re.compile(r"\bpath:\s*(?:[\"']([^\"']*)[\"']|:(\w+))")
 _SCOPE_RE = re.compile(
     r"\bscope\s+(?:path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
 )
@@ -166,8 +167,9 @@ def _match_scope(line: str) -> _Scope | None:
 
     m = _NAMESPACE_RE.search(line)
     if m:
-        ns = next(g for g in m.groups() if g is not None)
-        return _Scope(kind="namespace", prefix=f"/{ns}")
+        option = _PATH_OPTION_RE.search(line, m.end())
+        ns = next(g for g in (option or m).groups() if g is not None).strip("/")
+        return _Scope(kind="namespace", prefix=f"/{ns}" if ns else "")
 
     m = _SCOPE_RE.search(line)
     if m:
