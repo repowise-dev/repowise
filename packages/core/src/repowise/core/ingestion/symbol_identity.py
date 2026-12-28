@@ -986,12 +986,19 @@ def _takes_another(declared: Symbol, defined: Symbol) -> bool:
     return any(a is not None and b is not None and a != b for a, b in pairs)
 
 
+_ARRAY_SIZE = re.compile(r"\[[^\[\]]*\]")
+
+
 def _builtin_type(parameter: str) -> tuple[tuple[str, ...], str] | None:
     """The builtin type of a C or C++ *parameter* and its ``*``, ``&`` and ``[]``, None for any other.
 
-    ``unsigned long int`` is ``unsigned long``, and an array is taken as a pointer.
+    ``unsigned long int`` is ``unsigned long``, and an array is taken as a pointer,
+    whatever its size: ``char b[16]`` is ``char*``.
     """
-    written = erased_type(parameter)
+    unsized = _ARRAY_SIZE.sub("[]", parameter)
+    if "[" in unsized.replace("[]", ""):  # a size that holds brackets itself
+        return None
+    written = erased_type(unsized)
     marks = written.lstrip("_abcdefghijklmnopqrstuvwxyz")
     words = written[: len(written) - len(marks)].split("_")
     if marks.strip("*&[]") or not _BUILTIN_TYPE_WORDS.issuperset(words):

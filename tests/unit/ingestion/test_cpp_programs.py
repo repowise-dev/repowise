@@ -263,6 +263,17 @@ def test_a_body_takes_what_its_declaration_says(
     assert found == {"main.cpp::main -> " + ("other.cpp::put" if linked else "api.h::put")}
 
 
+@pytest.mark.parametrize("ending", ["c", "cpp"])
+@pytest.mark.parametrize("body", ["char to[16]", "char to[]", "char to[SIZE]", "char to[sizeof(sizes[0])]"])
+def test_an_array_parameter_is_a_pointer(tmp_path: Path, ending: str, body: str) -> None:
+    links = _links(tmp_path, {
+        "api.h": "void fill(char *to);\n",
+        f"run.{ending}": '#include "api.h"\nvoid run(void) { char b[16]; fill(b); }\n',
+        f"fill.{ending}": f'#include "api.h"\nvoid fill({body}) {{}}\n',
+    })  # fmt: skip
+    assert links == {f"run.{ending}::run -> fill.{ending}::fill"}
+
+
 @pytest.mark.parametrize(
     ("test", "defines", "body"),
     [

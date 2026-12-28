@@ -154,8 +154,13 @@ def _was_a_file(node: str) -> bool:
 
 
 def _reach(start: str, adjacency: Mapping[str, set[str]]) -> set[str]:
+    return _reach_of([start], adjacency)
+
+
+def _reach_of(starts: Iterable[str], adjacency: Mapping[str, set[str]]) -> set[str]:
+    """What any of *starts* leads to, in one walk: a header that all of them share is read once."""
     seen: set[str] = set()
-    pending = [start]
+    pending = list(starts)
     while pending:
         fresh = adjacency.get(pending.pop(), set()) - seen
         seen |= fresh
@@ -390,9 +395,8 @@ def _included_anew(rows: Rows, before: _Scan, after: _Scan) -> set[str]:
     direct = _changed_sources(before, after)
     found: set[str] = set()
     for scan in (before, after):
-        includers = _reversed(scan.reach)
-        units = direct.union(*(_reach(path, includers) for path in direct))
-        found |= units.union(*(_reach(path, scan.reach) for path in units))
+        units = direct | _reach_of(direct, _reversed(scan.reach))
+        found |= units | _reach_of(units, scan.reach)
     return asked & found
 
 
