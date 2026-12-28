@@ -323,6 +323,7 @@ class TestFetchCallee:
             "const hint = \"call fetch('/api/x') first\";",
             "prefetch('/api/x');",
             "refetch('/api/x');",
+            "this.#fetch('/api/x');",
             "router.fetch('/api/x');",
             "router\n  .fetch('/api/x');",
             "router.\n  fetch('/api/x');",

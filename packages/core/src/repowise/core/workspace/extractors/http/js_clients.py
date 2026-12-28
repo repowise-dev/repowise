@@ -268,7 +268,7 @@ def _enclosing_paren(content: str, before: int) -> int:
 def _is_fetch_callee(content: str, start: int) -> bool:
     """Whether the ``fetch`` at *start* is the function, not the tail of another name."""
     before = content[max(0, start - 80) : start]
-    if not before.rstrip().endswith(".") and not re.search(r"[\w$]\Z", before):
+    if not before.rstrip().endswith(".") and not re.search(r"[\w$#]\Z", before):
         return True
     return _FETCH_PREFIX_RE.search(before) is not None
 
