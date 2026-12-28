@@ -31,7 +31,7 @@ from repowise.core.providers.llm.resolve import (
     without_credentials,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
-from repowise.server.provider_config import _redact_key
+from repowise.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -296,7 +296,7 @@ def _redact(text: str, secret: Any, base_url: str | None = None) -> str:
     text = _USERINFO.sub(r"\1", text)
     if secret and secret != LOCAL_SERVER_API_KEY:
         text = text.replace(str(secret), "***")
-    return _redact_key(text)
+    return redact_secrets(text)
 
 
 _NUMBER = re.compile(r"\d+")
