@@ -393,3 +393,44 @@ def test_type_only_import_edges_suppress_break_cycle():
     assert build_file_scc_index(g) == {}
     assert _detect(g, "a.ts") == []
     assert _detect(g, "b.ts") == []
+
+
+def test_a_link_one_file_inherits_through_is_never_cut():
+    g = _named_graph({("a/A.java", "b/B.java"): ["B"], ("b/B.java", "a/A.java"): ["A", "Other"]})
+    for path, name in (("a/A.java", "A"), ("a/A.java", "Other"), ("b/B.java", "B")):
+        g.add_node(f"{path}::{name}", node_type="symbol", name=name)
+        g.add_edge(path, f"{path}::{name}", edge_type="defines")
+    g.add_edge("a/A.java::A", "b/B.java::B", edge_type="extends")
+
+    [suggestion] = _detect(g, "a/A.java")
+
+    assert [(e["from"], e["to"]) for e in suggestion.plan["cut_edges"]] == [("b/B.java", "a/A.java")]
+
+
+def test_a_loop_of_inheritance_alone_gets_no_plan():
+    g = _import_graph([("a/A.java", "b/B.java"), ("b/B.java", "a/A.java")])
+    for path, other in (("a/A.java", "b/B.java"), ("b/B.java", "a/A.java")):
+        g.add_edge(path, f"{path}::T", edge_type="defines")
+        g.add_edge(f"{path}::T", f"{other}::T", edge_type="implements")
+
+    assert _detect(g, "a/A.java") == []
+
+
+def test_an_import_only_a_doc_comment_reads_is_cut_first():
+    g = _named_graph({("a/A.java", "b/B.java"): ["B"], ("b/B.java", "a/A.java"): ["A"]})
+    sources = {
+        "a/A.java": ["import b.B;", "class A { B b; }"],
+        "b/B.java": ["import a.A;", "/** See {@link A}. */", 'class B { String s = "//"; }'],
+    }
+    ctx = RefactoringContext(
+        file_path="a/A.java",
+        language="java",
+        nloc=10,
+        graph=g,
+        file_scc=("a/A.java", "b/B.java"),
+        read_lines=sources.get,
+    )
+
+    [suggestion] = BreakCycleDetector().detect(ctx)
+
+    assert [(e["from"], e["to"]) for e in suggestion.plan["cut_edges"]] == [("b/B.java", "a/A.java")]
