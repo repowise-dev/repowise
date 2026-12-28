@@ -401,7 +401,9 @@ HOTSPOT_HALFLIFE_DAYS: float = 180.0
 #: trailer or its committer names; with neither it stays the agent's.
 #: v7: a machine-local or placeholder email (``none@none``) is no identity, so
 #: the authors sharing it are told apart by name, case folded.
-GIT_HISTORY_VERSION: int = 7
+#: v8: files whose names hold letters outside ASCII keep their history (#7898),
+#: and a rename inside a folder with braces in its name joins the two names (#8468).
+GIT_HISTORY_VERSION: int = 8
 GIT_HISTORY_VERSION_KEY = "git_history_version"
 #: Stored under :data:`GIT_HISTORY_VERSION_KEY` by ``repowise attribution
 #: backfill`` so the next update re-walks history to label the newly bound
