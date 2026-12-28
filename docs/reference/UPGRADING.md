@@ -59,6 +59,10 @@ If `.repowise/.env` holds a remote `OPENAI_BASE_URL` (or another provider's `*_B
 - **Repositories that share a PostgreSQL database each rebuild their wiki once**, on their first 0.66 `update`. Pages built from code are free. For pages a model writes, `update` shows the price first and runs without asking up to 2 USD. Above that it asks, or without a terminal keeps the current pages until you run `repowise update --yes`.
 - If an older version did write to a SQLite index, run `repowise update` and then `repowise doctor --repair` with 0.66, which puts every page back into full-text search.
 
+### 0.66.0: dead code lists what it is sure enough about
+
+`repowise dead-code`, `get_dead_code`, the API and the dashboard list findings from 0.5 confidence up, not 0.4, and every total counts that list, so totals drop. The rest is counted beside it: `N more need a look`, and `need_a_look` in the summaries. A script that wants everything stored passes `--min-confidence 0.4`, or `min_confidence=0.4` in the API and MCP. What is safe to delete does not change.
+
 ### 0.66.0: one refresh on update
 
 - Run `repowise update` once. The first one takes longer than usual.

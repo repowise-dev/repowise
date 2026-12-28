@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from .risk_factors import DOUBT_CONFIDENCE, RISK_CAP_CONFIDENCE, SAFE_CONFIDENCE_THRESHOLD, Doubt
+from .risk_factors import DOUBT_CONFIDENCE, LIST_FLOOR, SAFE_CONFIDENCE_THRESHOLD, Doubt
 
 
 class DeadCodeKind(StrEnum):
@@ -99,12 +99,10 @@ class DeadCodeReport:
     #: without changing what the buckets mean or what the report returns.
     hidden_below_threshold: int = 0
     #: The file paths this report is allowed to speak for, or ``None`` for
-    #: "all of them". Confidence is scored from per-file git metadata, and a
-    #: file with no metadata is indistinguishable from one with no commits —
-    #: it is scored on a guess, however active it is. The
-    #: incremental path can only obtain metadata for some files, so it sets
-    #: this to the set it actually has, and persistence leaves every other
-    #: file's stored verdict alone rather than overwriting it with a guess.
+    #: "all of them". A row carries its file's owner and commit dates. An
+    #: update that could not read the stored ones knows them for some files
+    #: only, so it sets this to those, and persistence leaves every other
+    #: file's stored row alone rather than blanking them.
     #: A full run has metadata for everything and leaves this ``None``.
     authoritative_paths: frozenset[str] | None = None
 
@@ -114,7 +112,7 @@ class DeadCodeReport:
     ) -> DeadCodeReport:
         """The report over *findings*, already cut at the confidence floor."""
         high = sum(1 for f in findings if f.confidence >= SAFE_CONFIDENCE_THRESHOLD)
-        low = sum(1 for f in findings if f.confidence < RISK_CAP_CONFIDENCE)
+        low = sum(1 for f in findings if f.confidence < LIST_FLOOR)
         return cls(
             repo_id="",
             analyzed_at=datetime.now(UTC),

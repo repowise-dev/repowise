@@ -242,7 +242,11 @@ def test_summary_carries_the_findings_restart_and_first_prompt(tmp_path):
             "lowest_file": "scheduler/planner.py",
             "lowest_score": 3.12,
         },
-        "dead_code": {"unreachable_files": 38, "findings_safe_to_delete": 12},
+        "dead_code": {
+            "unreachable_files": 38,
+            "unreachable_files_need_a_look": 0,
+            "findings_safe_to_delete": 12,
+        },
         "hotspot": {"file": "auth/session.py", "commits": 48},
         "decision_candidates": 14,
     }

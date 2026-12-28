@@ -10,6 +10,7 @@ export async function listDeadCode(
   opts?: {
     kind?: string;
     min_confidence?: number;
+    tier?: "high" | "medium" | "low";
     status?: string;
     safe_only?: boolean;
     limit?: number;

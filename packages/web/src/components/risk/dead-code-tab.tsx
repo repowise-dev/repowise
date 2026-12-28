@@ -104,6 +104,11 @@ export function useLedeLabels(): DeadCodeLedeLabels {
       notJudged: (languages) => t("notJudged", { languages }),
       notJudgedTitle: t("notJudgedTitle"),
       notJudgedEmpty: (languages) => t("notJudgedEmpty", { languages }),
+      needALook: (count) => t("needALook", { count }),
+      needALookHint: t("needALookHint"),
+      showNeedALook: t("showNeedALook"),
+      hideNeedALook: t("hideNeedALook"),
+      noneListed: t("noneListed"),
     }),
     [t],
   );

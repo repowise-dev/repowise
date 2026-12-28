@@ -3065,7 +3065,12 @@
       "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
       "notJudged": "未判定：{languages}。",
       "notJudgedTitle": "未判定",
-      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。",
+      "needALook": "另有 {count, number} 项需要确认。",
+      "needALookHint": "有迹象表明这些代码可能仍在使用，请先确认。",
+      "showNeedALook": "显示",
+      "hideNeedALook": "隐藏",
+      "noneListed": "没有足够确定的发现"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始，完成后发现项会刷新",

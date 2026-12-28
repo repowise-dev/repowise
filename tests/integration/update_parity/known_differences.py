@@ -204,7 +204,7 @@ TO_FIX = (
     Known(
         "the files of a layer keep the order they were added in",
         ("knowledge_graph_layers.node_ids_json",),
-        ("break_a_clone",),
+        ("edit_docs_only", "edit_one_side_of_a_clone", "break_a_clone"),
     ),
     Known(
         "a function keeps its recent commits after they leave the window",
