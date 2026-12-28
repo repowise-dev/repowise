@@ -135,6 +135,7 @@ GRAPH_SOURCES = (
     "analysis/security_scan.py",
     "analysis/test_case_text.py",
     "analysis/test_selection.py",
+    "brackets.py",
     "build_units",
     "co_change.py",
     "code_origin.py",

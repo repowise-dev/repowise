@@ -67,6 +67,7 @@ ROUTE_SOURCES = (
     "ingestion/resolvers/go.py",
     "ingestion/source_mask.py",
     "analysis/security/masking.py",
+    "brackets.py",
     "code_origin.py",
     "config_text.py",
     "copied_code.py",
