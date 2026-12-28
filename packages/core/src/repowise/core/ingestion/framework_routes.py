@@ -247,6 +247,30 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
         )
 
 
+# app.on('PUT', '/users/:id', handler): either argument may be an array.
+_JS_STR_OR_LIST = r"""'[^'"]*'|"[^'"]*"|\[[^\[\]]*\]"""
+_HONO_ON_RE = re.compile(
+    r"(?<![\w@])(?P<receiver>\w+)\s*\.\s*on\s*(?P<paren>\()"
+    rf"\s*(?P<verbs>{_JS_STR_OR_LIST})\s*,\s*(?P<paths>{_JS_STR_OR_LIST})\s*,"
+)
+_JS_STR_RE = re.compile(r"""(['"])([^'"]*)\1""")
+
+
+def hono_on_routes(content: str) -> Iterator[RouteMatch]:
+    """Hono's ``app.on(method, path, handler)``, one match per verb and path."""
+    for m in _HONO_ON_RE.finditer(content):
+        for _q, verb in _JS_STR_RE.findall(m.group("verbs")):
+            for _q, path in _JS_STR_RE.findall(m.group("paths")):
+                yield RouteMatch(
+                    verb=verb.upper(),
+                    path=path,
+                    receiver=m.group("receiver"),
+                    handler=None,
+                    offset=m.start(),
+                    paren_offset=m.start("paren"),
+                )
+
+
 # router.route('/users/:id') — exactly one string literal, then the closing
 # paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
 # is Fastify's `instance.route({...})`; neither matches.

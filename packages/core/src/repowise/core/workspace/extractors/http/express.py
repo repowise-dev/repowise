@@ -31,6 +31,7 @@ from repowise.core.ingestion.framework_routes import (
     JS_DEFAULT_ROUTER_NAMES,
     express_route_chains,
     express_routes,
+    hono_on_routes,
     js_router_bindings,
     match_paren,
 )
@@ -135,6 +136,11 @@ class _File:
             r
             for r in outside_comments(ctx, express_route_chains(ctx.content))
             if r.verb in HTTP_METHODS and r.path
+        ]
+        self.chained += [
+            r
+            for r in outside_comments(ctx, hono_on_routes(ctx.content))
+            if r.verb in HTTP_METHODS and r.path and self.bindings.get(r.receiver) == "hono"
         ]
         # In-file mounts: router variable -> {(receiver, path)}.
         self.local: dict[str, set[tuple[str, str]]] = {}
