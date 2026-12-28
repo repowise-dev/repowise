@@ -33,8 +33,11 @@ def test_a_program_in_the_working_folder_does_not_hide_the_one_on_path(folders) 
     assert os.path.samefile(find_program("sometool"), tools / _NAME)
 
 
-def test_a_program_only_in_the_working_folder_is_not_found(folders, monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("PATH", os.pathsep.join([".", str(tmp_path)]))
+@pytest.mark.parametrize("entry", [".", ""], ids=["dot", "empty"])
+def test_a_program_only_in_the_working_folder_is_not_found(
+    folders, monkeypatch, tmp_path, entry
+) -> None:
+    monkeypatch.setenv("PATH", os.pathsep.join([entry, str(tmp_path)]))
     assert find_program("sometool") is None
 
 

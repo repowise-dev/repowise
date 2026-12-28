@@ -42,7 +42,7 @@ def find_program(name: str) -> str | None:
     import shutil  # slow to import, and the shell hook, which starts nothing, loads this module
 
     found = shutil.which(name)
-    if found is None or os.path.dirname(found) != os.curdir:
+    if found is None or os.path.dirname(found) not in ("", os.curdir):
         return found
     suffixes = os.environ.get("PATHEXT", "").split(os.pathsep) if os.name == "nt" else [""]
     for folder in os.environ.get("PATH", "").split(os.pathsep):
