@@ -102,6 +102,7 @@ from .return_types import (
 from .symbol_identity import (
     file_of_symbol,
     id_segment_name,
+    may_define,
     module_symbol_id,
     outer_scope,
     same_parameters,
@@ -946,6 +947,7 @@ class CallResolver(
             for def_file, index_id, sym in rows
             if index_id != decl_index
             and (def_file == decl_file or index_id not in self._tu_local_ids)
+            and (def_file == decl_file or not decl.is_declaration or may_define(decl, sym))
         ]
         rows = [row for row in rows if not _generator_template(row[0], self._parsed_files)]
         candidates = self._signature_candidates(decl_file, decl, rows)

@@ -186,3 +186,43 @@ void run() {
 """})
     assert "main.cpp::run -> main.cpp::one" not in links
     assert "main.cpp::run::Held -> main.cpp::one" in links
+
+
+# -- The body of a declaration --------------------------------------------------
+
+
+@pytest.mark.parametrize("own", ["static void", "namespace {\nvoid"])
+def test_a_body_that_stays_in_its_file_is_none_of_a_declaration(tmp_path: Path, own: str) -> None:
+    links = _links(tmp_path, {
+        "api.h": API,
+        "main.cpp": MAIN,
+        "misc.hpp": f"{own} start() {{}}\n" + ("}\n" if "{" in own else ""),
+        "tool.cpp": '#include "misc.hpp"\nint tool() { start(); }\n',
+    })  # fmt: skip
+    assert links == {"main.cpp::main -> api.h::start", "tool.cpp::tool -> misc.hpp::start"}
+
+
+@pytest.mark.parametrize(
+    ("declared", "body", "linked"),
+    [
+        ("int", "double", False),
+        ("int", "int*", False),
+        ("int", "int a, int", False),
+        ("long int", "long", True),
+        ("int", "Number", True),
+        ("int", "ARGUMENTS", True),
+    ],
+)  # fmt: skip
+def test_a_body_takes_what_its_declaration_says(
+    tmp_path: Path, declared: str, body: str, linked: bool
+) -> None:
+    found = {
+        link
+        for link in _links(tmp_path, {
+            "api.h": f"void put({declared});\n",
+            "main.cpp": '#include "api.h"\nint main() { put(1); }\n',
+            "other.cpp": f"void put({body}) {{}}\n",
+            "tests/mock.cpp": f'#include "../api.h"\nvoid put({declared}) {{}}\n',
+        })
+    }  # fmt: skip
+    assert found == {"main.cpp::main -> " + ("other.cpp::put" if linked else "api.h::put")}

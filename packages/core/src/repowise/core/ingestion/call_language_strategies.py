@@ -36,7 +36,7 @@ from .resolvers.jvm_gradle import (
 from .resolvers.perl import is_perl_pragma
 from .return_types import signature_parameter_range
 from .source_text import source_bytes
-from .symbol_identity import outer_scope
+from .symbol_identity import may_define, outer_scope
 from .type_engine.stored_reads import READS_KEPT
 from .type_names import bare_type_name, dotted_type_segments
 
@@ -1111,6 +1111,7 @@ class LanguageStrategiesMixin:
             and body.parent_name is None
             and not body.is_declaration
             and body.language in C_LINKAGE_LANGUAGES
+            and may_define(declared, body)
         }
 
     def _is_cpp_member_function(self, symbol: Symbol | None) -> bool:
