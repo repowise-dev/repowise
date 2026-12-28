@@ -149,8 +149,8 @@ class InitRun:
     cost_declined: bool = False
     #: The price was shown and accepted (or was under the question's threshold).
     spend_accepted: bool = False
-    #: A model already read the decisions of this commit; nothing to extract or pay for.
-    decisions_read: bool = False
+    #: The decisions indexing left for after the price (``DecisionStep``); None without a model.
+    decision_step: Any = None
     # Asked-for work a stage could not do; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
     effective_index_only: bool = False
@@ -171,6 +171,11 @@ class InitRun:
     onboarding: dict[str, Any] | None = None
     #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
     first_look: Any = None
+
+    @property
+    def decisions_read(self) -> str | None:
+        """Fingerprint of the decision input a model has read, None when it has not."""
+        return self.decision_step.read if self.decision_step is not None else None
 
     def go_on_without_model(self) -> bool:
         """Settle what happens to the documentation of a run no model writes; True when it stays."""

@@ -33,7 +33,7 @@ from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_
 from repowise.cli.ui import OK, mascot, print_stage, progress_steps
 from repowise.cli.ui.glyphs import glyph
 from repowise.core.analysis.decisions import mining_state
-from repowise.core.decision_lanes import record_decision_lanes
+from repowise.core.decision_lanes import record_decision_lanes, record_decisions_read
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.pipeline.held_files import tree_of_result
@@ -304,8 +304,9 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read
+        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read is not None
     )
+    record_decisions_read(base_state, run.decisions_read)
     # The ledger has to read "ran" from the first status page: init's
     # extraction is the only one this index has had (#6031).
     mining_state.record_extraction_report(
@@ -382,7 +383,7 @@ def write_run_state(run: InitRun) -> None:
             include_submodules=opts.include_submodules,
             save_key=opts.save_key,
         )
-        _stamp_test_run(run)
+        _stamp_model_run(run)
     from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
 
     if run.content_snapshot is None:
@@ -392,8 +393,8 @@ def write_run_state(run: InitRun) -> None:
         save_baseline(run.repo_path, run.content_snapshot)
 
 
-def _stamp_test_run(run: InitRun) -> None:
-    """Record ``--test-run`` on the model path, which re-reads state from disk.
+def _stamp_model_run(run: InitRun) -> None:
+    """Record ``--test-run`` and the decisions read on the model path, which re-reads state from disk.
 
     Stamped every run, so a whole-repo init clears an earlier sample's mark.
     """
@@ -401,6 +402,7 @@ def _stamp_test_run(run: InitRun) -> None:
 
     state = load_state(run.repo_path)
     stamp_index_scope(state, load_config(run.repo_path), test_run=run.opts.test_run)
+    record_decisions_read(state, run.decisions_read)
     save_state(run.repo_path, state, full_index=True)
 
 

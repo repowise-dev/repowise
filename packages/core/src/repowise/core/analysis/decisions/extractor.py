@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import re
 from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
@@ -32,6 +34,7 @@ from repowise.core.analysis.decisions.policy import (
     resolve_policy,
 )
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
+from repowise.core.analysis.git_cli import _git
 from repowise.core.forges import detect_forge, get_forge
 
 from .adr import (
@@ -739,6 +742,29 @@ class DecisionExtractor:
         return sum(
             1 for adr in loaded if adr is not None and self._parse_adr(adr[1], adr[0]) is None
         )
+
+    def input_fingerprint(self) -> str:
+        """Hash of everything the index sources read: the same value has nothing new to extract.
+
+        Conventions are counted on the whole graph, so with them on the commit counts too.
+        """
+        policy = self._policy
+        adrs = (self._read_adr(path) for path in find_adr_files(self._repo_path))
+        seen = [
+            repr(policy),
+            sorted(c["sha"] for c in self._git_archaeology_candidates()[0]),
+            sorted(c["sha"] for c in self._pr_body_candidates()[0]),
+            sorted(self._comment_snippets()),
+            sorted(
+                (rel_path, m["line"], m["text"], m["context"])
+                for rel_path, text in self._iter_scan_targets(None)
+                for m in find_markers(rel_path, text)
+            ),
+            sorted(adr for adr in adrs if adr is not None),
+        ]
+        if policy is not None and policy.source_enabled("conventions"):
+            seen.append(_git(["rev-parse", "HEAD"], str(self._repo_path), check=False))
+        return hashlib.sha256(json.dumps(seen, default=str).encode()).hexdigest()
 
     def planned_model_calls(self, sources: Collection[str]) -> int:
         """Upper bound on the named sources' model calls; makes no model or store calls.

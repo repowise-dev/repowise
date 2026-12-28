@@ -45,7 +45,7 @@ from repowise.core.update_lock import (
 
 from ._agent_summary import init_output
 from ._decisions import extract_decisions
-from ._exit import exit_interrupted
+from ._exit import add_warning_gap, exit_interrupted
 from ._finish import (
     complete_setup,
     exit_with_gaps,
@@ -688,12 +688,7 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
     index_repository(run)
     # Each one is an analysis step the pipeline skipped on an error.
     if run.run_warnings:
-        from repowise.cli.platform import telemetry
-
-        from ._exit import warning_kinds
-
-        run.gaps.append(f"{len(run.run_warnings):,} warning(s) while indexing (see above)")
-        telemetry.add_command_outcome(warning_kinds=warning_kinds(run.run_warnings))
+        add_warning_gap(run, len(run.run_warnings), "indexing")
     if get_head_commit(repo_path) is None:
         # Said, not a gap: the code index is complete, only history is missing.
         note = (

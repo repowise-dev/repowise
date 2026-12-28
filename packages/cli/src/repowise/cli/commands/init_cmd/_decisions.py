@@ -2,33 +2,66 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import console, load_state, run_async
 from repowise.cli.ui import progress_steps
-from repowise.core.decision_lanes import DecisionLanePlan, decisions_read_at, plan_index_decisions
+from repowise.core.decision_lanes import DECISIONS_READ_KEY, IndexDecisions, plan_index_decisions
 
 from ..decision_lanes import add_lane_cost, lane_estimate_line
+from ._exit import add_warning_gap
 from ._options import InitRun
-from .persistence import build_resume_controller
+from .persistence import build_resume_controller, open_repo_db
 
 #: Why the model-only sources did not run after a declined price.
 _DECLINED_REASON = "no model was approved for this run; `repowise generate` adds them"
 
 
-def decisions_need_no_run(result: Any, repo_path: Path, commit: str | None, *, force: bool) -> bool:
-    """Whether a model already read this commit's decisions, in this run's index or before it."""
-    if not getattr(result, "decisions_deferred", False):
-        return True
-    return not force and decisions_read_at(load_state(repo_path), repo_path, commit)
+@dataclass
+class DecisionStep:
+    """The decision extraction one repo's index left for after the price."""
+
+    planned: IndexDecisions
+    #: A model already read exactly this input; nothing to extract or pay for.
+    already_read: bool
+    #: What ``state.json`` records as read by a model, ``None`` until one has.
+    read: str | None = None
 
 
-def price_decisions(
-    est: Any, result: Any, provider: Any, repo_path: Path, *, already_read: bool, indent: str
-) -> Any:
+def plan_decision_step(result: Any, repo_path: Path, *, force: bool) -> DecisionStep:
+    """What is left to extract for *result*, and whether a model read the same input before."""
+    planned = plan_index_decisions(repo_path, result)
+    already_read = not getattr(result, "decisions_deferred", False) or (
+        not force
+        and load_state(repo_path).get(DECISIONS_READ_KEY) == planned.fingerprint
+        and run_async(_store_has_pages(repo_path))
+    )
+    return DecisionStep(planned, already_read, planned.fingerprint if already_read else None)
+
+
+async def _store_has_pages(repo_path: Path) -> bool:
+    """Whether the store the state file describes is still there, not deleted for a rebuild."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.models import Page
+
+    engine, sf, repo_id = await open_repo_db(repo_path)
+    try:
+        async with get_session(sf) as session:
+            row = await session.execute(
+                select(Page.id).where(Page.repository_id == repo_id).limit(1)
+            )
+            return row.first() is not None
+    finally:
+        await engine.dispose()
+
+
+def price_decisions(est: Any, step: DecisionStep, provider: Any, *, indent: str) -> Any:
     """*est* plus the decision calls of this run, after one line that names them."""
-    plan: DecisionLanePlan | None = None if already_read else plan_index_decisions(repo_path, result)
+    plan = None if step.already_read else step.planned.plan
     if plan is None:
         return est
     console.print(f"{indent}{lane_estimate_line(plan, provider)} Included in the price below.")
@@ -36,7 +69,7 @@ def price_decisions(
 
 
 async def extract_and_save(
-    result: Any, repo_path: Path, *, model: Any, progress: Any, checkpoint: bool
+    result: Any, repo_path: Path, step: DecisionStep, *, model: Any, progress: Any, checkpoint: bool
 ) -> None:
     """Extract the deferred decisions with *model*, or without one, and save them if asked."""
     from repowise.core.pipeline.deferred_decisions import extract_deferred_decisions
@@ -56,6 +89,9 @@ async def extract_and_save(
     finally:
         if engine is not None:
             await engine.dispose()
+    report = result.decision_report
+    if model is not None and report is not None and not report.failures:
+        step.read = step.planned.fingerprint
 
 
 def extract_decisions(run: InitRun) -> None:
@@ -65,8 +101,8 @@ def extract_decisions(run: InitRun) -> None:
 
     from ._ingest import resume_command
 
-    result = run.result
-    if run.decisions_read or not getattr(result, "decisions_deferred", False):
+    result, step = run.result, run.decision_step
+    if step is None or step.already_read:
         return
     model = run.provider if run.spend_accepted else None
     with progress_steps(
@@ -77,13 +113,16 @@ def extract_decisions(run: InitRun) -> None:
             extract_and_save(
                 result,
                 run.repo_path,
+                step,
                 model=model,
                 progress=progress,
                 # Without an index checkpoint the final persist writes every row.
                 checkpoint=result.index_persisted_incrementally,
             )
         )
+    if steps.warnings:
         run.run_warnings.extend(steps.warnings)
+        add_warning_gap(run, len(steps.warnings), "reading decisions")
     if model is not None and run.cost_tracker is not None:
         flush_cost_tracker(run.cost_tracker)
         result.llm_cost_usd = run.cost_tracker.session_cost

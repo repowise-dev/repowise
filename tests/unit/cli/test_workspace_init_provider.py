@@ -14,7 +14,9 @@ from typing import Any
 import pytest
 
 from repowise.cli.commands.init_cmd import workspace as ws_mod
+from repowise.cli.commands.init_cmd._decisions import DecisionStep
 from repowise.cli.commands.init_cmd.workspace import _ingest_and_generate_repo, _WorkspaceCtx
+from repowise.core.decision_lanes import IndexDecisions
 from repowise.core.ingestion.git_indexer.records import GitHistoryCoverage, GitIndexSummary
 
 
@@ -86,6 +88,8 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("repowise.core.pipeline.run_pipeline", fake_pipeline)
     monkeypatch.setattr(ws_mod, "persist_result", noop_async)
     monkeypatch.setattr(ws_mod, "extract_and_save", noop_async)
+    step = DecisionStep(IndexDecisions(None, "input"), already_read=False)
+    monkeypatch.setattr(ws_mod, "plan_decision_step", lambda *_a, **_k: step)
     monkeypatch.setattr(ws_mod, "get_head_commit", lambda *_a, **_k: "c0ffee")
     monkeypatch.setattr(
         ws_mod,
@@ -111,7 +115,7 @@ def decision_models(captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     """The model each decision extraction was given; the pages are written without one."""
     models: list[Any] = []
 
-    async def fake_extract(_result: Any, _path: Path, *, model: Any, **_: Any) -> None:
+    async def fake_extract(_result: Any, _path: Path, _step: Any, *, model: Any, **_: Any) -> None:
         models.append(model)
 
     monkeypatch.setattr(ws_mod, "extract_and_save", fake_extract)

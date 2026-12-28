@@ -79,7 +79,7 @@ from repowise.cli.ui.mode_names import pages
 from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
-from repowise.core.decision_lanes import record_decision_lanes
+from repowise.core.decision_lanes import record_decision_lanes, record_decisions_read
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
@@ -87,7 +87,7 @@ from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
-from ._decisions import decisions_need_no_run, extract_and_save, price_decisions
+from ._decisions import DecisionStep, extract_and_save, plan_decision_step, price_decisions
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT, exit_on_gaps
 from ._ingest import structural_generation_config
 from ._interactive import (
@@ -146,7 +146,7 @@ def _run_workspace_generation(
     reuse_prior_pages: bool = True,
     cost_tracker: Any | None = None,
     keeps_docs: bool = False,
-    decisions_read: bool = True,
+    decision_step: DecisionStep | None = None,
 ) -> list[Any]:
     """Run LLM generation for a single repo in the workspace init flow.
 
@@ -182,9 +182,8 @@ def _run_workspace_generation(
         embedder=embedder_name_resolved,
     )
 
-    est = price_decisions(
-        est, result, provider, repo_path, already_read=decisions_read, indent="    "
-    )
+    if decision_step is not None:
+        est = price_decisions(est, decision_step, provider, indent="    ")
     # Same decision and same stakes as the single-repo flow, so the count and
     # the price carry the same emphasis; in a per-repo loop this line can go by
     # a dozen times, which makes plain text easier to miss, not harder.
@@ -388,8 +387,13 @@ class _RepoIndex:
     indexed_commit: str | None
     #: Shared by documentation and decision extraction.
     cost_tracker: Any = None
-    #: A model already read the decisions of this commit.
-    decisions_read: bool = False
+    #: The decisions indexing left for after the price; None without a model.
+    decision_step: DecisionStep | None = None
+
+    @property
+    def decisions_read(self) -> str | None:
+        """Fingerprint of the decision input a model has read, None when it has not."""
+        return self.decision_step.read if self.decision_step is not None else None
 
 
 @dataclass
@@ -573,21 +577,25 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
         provider=repo_provider,
         indexed_commit=indexed_commit,
         cost_tracker=cost_tracker,
-        decisions_read=repo_provider is not None
-        and decisions_need_no_run(result, repo.path, indexed_commit, force=ctx.force),
+        decision_step=(
+            None
+            if repo_provider is None
+            else plan_decision_step(result, repo.path, force=ctx.force)
+        ),
     )
 
 
 def _extract_repo_decisions(repo_path: Path, index: _RepoIndex, docs: _RepoDocs) -> None:
     """The decisions indexing left out, with the model only when it wrote the documentation."""
-    if index.decisions_read or not getattr(index.result, "decisions_deferred", False):
+    step = index.decision_step
+    if step is None or step.already_read:
         return
     model = index.provider if docs.by_model else None
     with progress_steps(console, cost=model is not None) as steps:
         progress = index.callback.rebind(steps)
         run_async(
             extract_and_save(
-                index.result, repo_path, model=model, progress=progress, checkpoint=False
+                index.result, repo_path, step, model=model, progress=progress, checkpoint=False
             )
         )
     if model is not None and index.cost_tracker is not None:
@@ -652,7 +660,7 @@ def _generate_repo_with_model(
             language=ctx.language,
             reuse_prior_pages=not ctx.force,
             cost_tracker=index.cost_tracker,
-            decisions_read=index.decisions_read,
+            decision_step=index.decision_step,
             keeps_docs=keeps_written_docs(
                 resolve_docs_mode(load_state(repo.path)), asked_for_code=ctx.asked_for_code
             ),
@@ -770,7 +778,8 @@ def _repo_state(
     )
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
-    if index.decisions_read:
+    record_decisions_read(state, index.decisions_read)
+    if index.decision_step is not None and index.decision_step.already_read:
         mining_state.keep_ledger(state, prior)
     keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
@@ -808,7 +817,7 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    record_decision_lanes(state, repo_path, ran_with_model=index.decisions_read or docs.by_model)
+    record_decision_lanes(state, repo_path, ran_with_model=index.decisions_read is not None or docs.by_model)
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,

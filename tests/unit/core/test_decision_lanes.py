@@ -89,44 +89,34 @@ def test_planned_calls_count_marker_batches_and_unreadable_adrs(tmp_path: Path) 
     assert extractor.planned_model_calls(("adr",)) == 1
 
 
-def _model_state(commit: str) -> dict:
-    from repowise.core.analysis.decisions.mining_state import record_success
+def test_the_input_fingerprint_moves_only_with_what_a_model_reads(tmp_path: Path) -> None:
+    def fingerprint(code: str, sha: str = "a" * 40) -> str:
+        commit = {"sha": sha, "message": "refactor: we decided to use ints instead of floats"}
+        extractor = DecisionExtractor(repo_path=tmp_path, source_map={"a.py": code.encode()})
+        extractor._git_archaeology_candidates = lambda: ([commit], {})  # type: ignore[method-assign]
+        return extractor.input_fingerprint()
 
-    state: dict = {"docs_mode": "llm"}
-    for source in ("inline_marker", "git_archaeology", "adr", "pr", "comment"):
-        record_success(state, source, commit)
-    return state
+    first = fingerprint("# WHY: ints are exact\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nx = 1\n")
+    same = fingerprint("# WHY: ints are exact\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nx = 2\n")
+    assert first == same
+    assert fingerprint("# WHY: floats are fast\n") != fingerprint("# WHY: ints are exact\n")
+    assert fingerprint("x = 1\n") != fingerprint("x = 1\n", sha="b" * 40)
+
+    before = fingerprint("x = 1\n")
+    (tmp_path / "docs" / "adr").mkdir(parents=True)
+    (tmp_path / "docs" / "adr" / "0001-a.md").write_text("# A\n", encoding="utf-8")
+    assert fingerprint("x = 1\n") != before
 
 
-def test_decisions_are_read_again_only_after_a_change(tmp_path: Path) -> None:
-    import subprocess
+def test_the_plan_counts_agent_sessions_when_a_model_reads_them(tmp_path: Path) -> None:
+    from repowise.core.decision_lanes import plan_index_decisions
 
-    from repowise.core.analysis.decisions.mining_state import record_failure
-    from repowise.core.decision_lanes import decisions_read_at
-
-    def git(*args: str) -> str:
-        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
-        return subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
-    git("init", "-q")
-    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "CLAUDE.md").write_text("# Notes\n", encoding="utf-8")
-    git("add", ".")
-    git("commit", "-qm", "one")
-    head = git("rev-parse", "HEAD").strip()
-
-    assert decisions_read_at(_model_state(head), tmp_path, head)
-    assert not decisions_read_at(_model_state("0" * 40), tmp_path, head)
-    assert not decisions_read_at({**_model_state(head), "docs_mode": "deterministic"}, tmp_path, head)
-    assert not decisions_read_at(
-        {**_model_state(head), PENDING_DECISION_LANES_KEY: ["pr"]}, tmp_path, head
-    )
-    failed = _model_state(head)
-    record_failure(failed, "comment", head, "timeout")
-    assert not decisions_read_at(failed, tmp_path, head)
-
-    (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")
-    assert not decisions_read_at(_model_state(head), tmp_path, head)
+    repo = _repo(tmp_path, "decisions:\n  preset: balanced\n")
+    plan = plan_index_decisions(repo, _inputs()).plan
+    assert plan is not None
+    # Five calls for the session lane, and 30,000 tokens of discovery at 5,000 a call.
+    assert (plan.lanes, plan.calls) == (("session",), 5 + 6)
+    assert lanes_label(plan.lanes) == "agent sessions"
 
 
 def _inputs() -> SimpleNamespace:

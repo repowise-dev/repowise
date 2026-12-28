@@ -116,10 +116,18 @@ def _index(monkeypatch, run: Any) -> dict[str, Any]:
     return seen
 
 
-def _extract(run: Any, *, accepted: bool) -> None:
+def _step(*, already_read: bool = False) -> Any:
+    from repowise.cli.commands.init_cmd._decisions import DecisionStep
+    from repowise.core.decision_lanes import IndexDecisions
+
+    return DecisionStep(IndexDecisions(None, "input"), already_read)
+
+
+def _extract(run: Any, *, accepted: bool, already_read: bool = False) -> None:
     """What follows the cost question: generation attaches the tracker, then decisions run."""
     from repowise.cli.commands.init_cmd._decisions import extract_decisions
 
+    run.decision_step = _step(already_read=already_read)
     run.provider._cost_tracker = run.cost_tracker
     run.spend_accepted = accepted
     extract_decisions(run)
@@ -140,6 +148,7 @@ def test_accepted_decisions_are_billed(tmp_path, monkeypatch):
 
     assert _cost_rows(tmp_path) == [("decision_extraction", 1)]
     assert run.result.llm_cost_usd == run.cost_tracker.session_cost > 0
+    assert run.decisions_read == "input"
 
 
 def test_a_declined_price_reads_decisions_without_the_model(tmp_path, monkeypatch):
@@ -149,13 +158,28 @@ def test_a_declined_price_reads_decisions_without_the_model(tmp_path, monkeypatc
 
     assert run.result.decision_report is not None
     assert run.cost_tracker.session_cost == 0
+    assert run.decisions_read is None
+
+
+def test_a_failed_extraction_is_a_gap_and_is_tried_again(tmp_path, monkeypatch):
+    from repowise.core.pipeline import orchestrator
+
+    async def _failing(_repo_path: Any, *, progress: Any, **_: Any) -> None:
+        progress.on_message("warning", "Decision extraction skipped: boom")
+
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _failing)
+    _extract(run, accepted=True)
+
+    assert run.gaps == ["1 warning(s) while reading decisions (see above)"]
+    assert run.decisions_read is None
 
 
 def test_decisions_a_model_already_read_are_not_extracted_again(tmp_path, monkeypatch):
     run = _run(tmp_path)
     _index(monkeypatch, run)
-    run.decisions_read = True
-    _extract(run, accepted=True)
+    _extract(run, accepted=True, already_read=True)
 
     assert _cost_rows(tmp_path) == []
 
@@ -252,6 +276,7 @@ def test_workspace_init_bills_each_repos_decisions_after_its_price(tmp_path, mon
         index_only=False,
         dry_run=False,
     )
+    monkeypatch.setattr(workspace, "plan_decision_step", lambda *_a, **_k: _step())
     index = workspace._index_repo(SimpleNamespace(path=tmp_path, alias="r"), ctx, _Provider())
     assert seen.get("llm_client") is None
     assert _cost_rows(tmp_path) == []

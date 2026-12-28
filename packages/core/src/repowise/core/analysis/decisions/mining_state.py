@@ -53,12 +53,6 @@ def keep_ledger(state: dict[str, Any], prior: Mapping[str, Any]) -> None:
         state[DECISION_MINING_STATE_KEY] = prior[DECISION_MINING_STATE_KEY]
 
 
-def source_read_at(state: Mapping[str, Any] | None, source: str, commit: str) -> bool:
-    """Whether *source*'s last run succeeded and covered *commit*."""
-    entry = _entries(state).get(source, {})
-    return entry.get("last_status") == "ok" and entry.get("last_success_commit") == commit
-
-
 def _stamp() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 

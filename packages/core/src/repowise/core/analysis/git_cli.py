@@ -309,17 +309,6 @@ def clean_blobs(repo_path: str, pathspecs: Sequence[str]) -> dict[str, str]:
     return blobs
 
 
-def tracked_files_edited(repo_path: str | Path) -> bool:
-    """Whether a tracked file differs from ``HEAD`` by more than what repowise wrote into it.
-
-    Untracked files do not count: editor setup leaves some behind.
-    """
-    root = str(repo_path)
-    ours = [f":(top,exclude){path[1:]}" for path in generated_worktree_paths(root)]
-    status = ["status", "--porcelain", "--untracked-files=no", "--", ":(top)", *ours]
-    return bool(_git(status, root, check=False).strip())
-
-
 def generated_worktree_paths(repo_path: str) -> tuple[str, ...]:
     """Root-anchored patterns for managed files whose uncommitted change is repowise's alone.
 

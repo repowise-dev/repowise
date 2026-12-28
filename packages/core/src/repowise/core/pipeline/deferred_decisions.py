@@ -40,6 +40,7 @@ async def extract_deferred_decisions(
         git_metadata_list=result.git_metadata_list,
         vector_store=result.vector_store,
         repo_path=str(repo_path),
+        by_model=llm_client is not None,
     )
     if not saved:
         # The final persist writes the analysis rows again, these among them.

@@ -154,7 +154,7 @@ hooks (`--distill-hook`) comes after it.
 
 - `--no-prose` leaves the model-written pages as stubs and skips decision extraction from PRs, commits and comments. [`repowise generate`](#repowise-generate-path) fills both later. Semantic search needs an embedder.
 - With a model, the plan prices the written pages and the decisions a model reads (PRs, history, comments, code markers) together. Both start after the price is shown, and after your yes when it is over $2. Before that, the only model call is a check of the connection: a few tokens, not made by `--dry-run`.
-- Running `init` again at the same commit does not read decisions again. A new commit, an edited tracked file or `--force` does, and the plan shows the price.
+- Running `init` again reads decisions with the model again only when their commits, PR texts, comments, markers or ADRs changed, or with `--force`. The plan then shows the price.
 - `--no-distill-hook`, `--no-claude-md` and `--no-agents` save to repo config, so they mean "never".
 - In a workspace, `--distill-hook` and `--hook` apply to every selected repo.
 

@@ -17,6 +17,9 @@ from typing import Any
 #: ``state.json`` key holding the lanes still waiting on a model.
 PENDING_DECISION_LANES_KEY = "decision_lanes_pending"
 
+#: ``state.json`` key holding the fingerprint of what a model last read for decisions.
+DECISIONS_READ_KEY = "decisions_read"
+
 #: Words for each source a model reads, in the order they are named to a user.
 _LANE_WORDS: tuple[tuple[str, str], ...] = (
     ("pr", "PRs"),
@@ -24,6 +27,7 @@ _LANE_WORDS: tuple[tuple[str, str], ...] = (
     ("comment", "comments"),
     ("inline_marker", "code markers"),
     ("adr", "ADR files"),
+    ("session", "agent sessions"),
 )
 
 #: Pseudo page type the cost estimator prices one decision-extraction call as.
@@ -116,13 +120,21 @@ def plan_decision_lanes(
     return DecisionLanePlan(lanes, _extractor(repo_path, inputs).planned_model_calls(lanes))
 
 
-def plan_index_decisions(repo_path: Path, inputs: Any) -> DecisionLanePlan | None:
-    """Every index source that would call a model, or ``None`` when none has anything to read.
+@dataclass(frozen=True)
+class IndexDecisions:
+    """What a whole extraction with a model reads: its price, and a hash of its input."""
 
-    *inputs* as for :func:`plan_decision_lanes`.
-    """
+    #: ``None`` when no enabled source has anything for a model.
+    plan: DecisionLanePlan | None
+    fingerprint: str
+
+
+def plan_index_decisions(repo_path: Path, inputs: Any) -> IndexDecisions:
+    """Plan the extraction an index runs. *inputs* as for :func:`plan_decision_lanes`."""
     from repowise.core.analysis.decisions.policy import resolve_policy
+    from repowise.core.cost_estimator.heuristics import _TOKEN_HEURISTICS
     from repowise.core.repo_config import load_repo_config
+    from repowise.core.sessions.miners.decisions import MAX_SESSION_CALLS
 
     policy = resolve_policy(load_repo_config(repo_path)).policy
     extractor = _extractor(repo_path, inputs)
@@ -131,27 +143,25 @@ def plan_index_decisions(repo_path: Path, inputs: Any) -> DecisionLanePlan | Non
         for key in policy.enabled_index_sources()
         if policy.llm_allowed(key)
     }
+    # The transcripts are not read yet, so these are ceilings. Discovery makes one
+    # call, of up to its own token budget: count it as the calls that would fill.
+    if policy.llm_allowed("session"):
+        calls["session"] = MAX_SESSION_CALLS
+    if policy.llm_allowed("session_discovery"):
+        per_call = _TOKEN_HEURISTICS[DECISION_CALL_TYPE][0]
+        extra = -(-policy.discovery.max_input_tokens // per_call)
+        calls["session"] = calls.get("session", 0) + extra
     lanes = tuple(key for key, count in calls.items() if count)
-    return DecisionLanePlan(lanes, sum(calls.values())) if lanes else None
+    plan = DecisionLanePlan(lanes, sum(calls.values())) if lanes else None
+    return IndexDecisions(plan, extractor.input_fingerprint())
 
 
-def decisions_read_at(state: Mapping[str, Any], repo_path: Path, commit: str | None) -> bool:
-    """Whether a model already read every enabled source at *commit*, with no edit since.
-
-    Decisions are stored, not rebuilt, so such an index has nothing to extract again.
-    """
-    from repowise.core.analysis.decisions.mining_state import source_read_at
-    from repowise.core.analysis.decisions.policy import resolve_policy
-    from repowise.core.analysis.git_cli import tracked_files_edited
-    from repowise.core.docs_mode import resolve_docs_mode
-    from repowise.core.repo_config import load_repo_config
-
-    if not commit or resolve_docs_mode(state) != "llm" or state.get(PENDING_DECISION_LANES_KEY):
-        return False
-    policy = resolve_policy(load_repo_config(repo_path)).policy
-    return all(
-        source_read_at(state, key, commit) for key in policy.enabled_index_sources()
-    ) and not tracked_files_edited(repo_path)
+def record_decisions_read(state: dict[str, Any], fingerprint: str | None) -> None:
+    """Stamp what a model read this run; ``None`` (it read nothing) removes the stamp."""
+    if fingerprint is None:
+        state.pop(DECISIONS_READ_KEY, None)
+    else:
+        state[DECISIONS_READ_KEY] = fingerprint
 
 
 async def planned_lane_calls(session: Any, repo_id: str, repo_path: Path) -> int:
