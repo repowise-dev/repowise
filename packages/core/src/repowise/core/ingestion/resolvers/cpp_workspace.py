@@ -393,12 +393,19 @@ def _register_precompiled(
     for t in targets:
         own.setdefault(t.name, []).extend(t.precompiled_headers)
         passed.setdefault(t.name, []).extend(t.passed_precompiled_headers)
+    lender = {t.name: t.precompiled_from for t in targets if t.precompiled_from}
     for t in targets:
-        own[t.name] += own.get(t.precompiled_from, ())
         for linked in t.link_deps:
             own[t.name] += passed.get(linked, ())
     for t in targets:
-        headers = dict.fromkeys(h for h in own[t.name] if h in path_set)
+        # What a target lends it may have from another one.
+        found, name = list(own[t.name]), lender.get(t.name)
+        asked = {t.name}
+        while name is not None and name not in asked:
+            asked.add(name)
+            found += own.get(name, ())
+            name = lender.get(name)
+        headers = dict.fromkeys(h for h in found if h in path_set)
         for source in t.sources if headers else ():
             if source in path_set and not source.endswith(".c"):
                 known = index.precompiled_headers.get(source, ())
