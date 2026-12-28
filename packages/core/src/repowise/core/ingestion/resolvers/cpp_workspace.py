@@ -398,18 +398,21 @@ def _register_precompiled(
         for linked in t.link_deps:
             own[t.name] += passed.get(linked, ())
     for t in targets:
-        # What a target lends it may have from another one.
-        found, name = list(own[t.name]), lender.get(t.name)
-        asked = {t.name}
-        while name is not None and name not in asked:
-            asked.add(name)
-            found += own.get(name, ())
-            name = lender.get(name)
+        found = (h for name in _lenders(t.name, lender) for h in own.get(name, ()))
         headers = dict.fromkeys(h for h in found if h in path_set)
         for source in t.sources if headers else ():
             if source in path_set and not source.endswith(".c"):
                 known = index.precompiled_headers.get(source, ())
                 index.precompiled_headers[source] = tuple(dict.fromkeys((*known, *headers)))
+
+
+def _lenders(name: str | None, lender: dict[str, str]) -> list[str]:
+    """The target *name* and those it has its precompiled headers from, one through the other."""
+    found: list[str] = []
+    while name is not None and name not in found:
+        found.append(name)
+        name = lender.get(name)
+    return found
 
 
 _MAX_HEADER_CANDIDATES = 200
