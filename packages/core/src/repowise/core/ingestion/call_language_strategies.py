@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase, is_cpp_header
+from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -88,9 +88,7 @@ class _LanguageCallStrategies:
     Strategies are named rather than bound so a probe can substitute one.
 
     ``member_bare_fallback`` lets a member or chained call nothing claimed fall
-    back to the bare-name tiers; ``chain_bare_fallback`` withholds that from a
-    call chained on another call (``a.b().c()``) alone, which is resolved by
-    its inner call's return type or not at all. ``inherited_typed_receiver`` lets a typed
+    back to the bare-name tiers. ``inherited_typed_receiver`` lets a typed
     receiver whose type lacks the method answer with the one ancestor that
     declares it; ``inherited_fields`` lets a receiver be typed from a field an
     ancestor declares. ``member_exclusive`` makes ``member`` the only answer to
@@ -108,7 +106,6 @@ class _LanguageCallStrategies:
     member: tuple[str, ...] = ()
     member_fallback: tuple[str, ...] = ()
     member_bare_fallback: bool = True
-    chain_bare_fallback: bool = True
     inherited_typed_receiver: bool = False
     inherited_fields: bool = False
     member_exclusive: bool = False
@@ -259,18 +256,6 @@ def _is_free_function(symbol: Symbol | None) -> bool:
     )
 
 
-# C++ reaches the typed fallback and registers no `member` strategy, so an
-# `obj->m()` is looked for in the caller's own file, in what it includes, and
-# then in the global pair index. `c` shares this object and is excluded a layer
-# up instead: it is absent from `_LANGUAGE_PATTERNS`, and a struct declares no
-# method for the pair index to hold. A field a base class declares types a
-# receiver as an own one does (``lexer_.ReadToken()`` in a derived parser).
-_CPP_STRATEGIES = _LanguageCallStrategies(
-    free=("_resolve_cpp_included_call", "_resolve_cpp_same_target"),
-    member_fallback=_TYPED_RECEIVER,
-    inherited_fields=True,
-)
-
 # Rust's crate-root strategy is deliberately absent: it runs for every language
 # today, and gating it here would drop crate-name receivers in mixed repos.
 _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
@@ -290,13 +275,13 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "php": _LanguageCallStrategies(engine="_php_engine"),
     "python": _LanguageCallStrategies(engine="_python_engine"),
     "gdscript": _LanguageCallStrategies(engine="_gdscript_engine"),
-    # Swift and Dart register the fallback: neither has a package tier of its
-    # own, so a typed receiver is looked for in the caller's file, in what the
-    # file imports, and then in the global pair index. A Dart chained call is
-    # resolved by its inner call's return type or not at all: on pub its bare
-    # name bound `File(p).statSync()` and `.then()` to repo functions. The
-    # flag reaches chains only, since no Dart member call has a bare twin.
     "swift": _LanguageCallStrategies(engine="_swift_engine"),
+    # Dart has no package tier of its own, so a typed receiver is looked for in
+    # the caller's file, in what the file imports, and then in the global pair
+    # index. A chained call is resolved by its inner call's return type or not
+    # at all: on pub its bare name bound `File(p).statSync()` and `.then()` to
+    # repo functions. The flag reaches chains only, since no Dart member call
+    # has a bare twin.
     "dart": _LanguageCallStrategies(
         constructor=("_resolve_dart_named_constructor",),
         member_fallback=_TYPED_RECEIVER,
@@ -308,10 +293,10 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # The type engine answers every Rust call: paths, methods and chains.
     "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
     # The type engine answers every C++ call, those of a C repo's headers too.
-    "cpp": _LanguageCallStrategies(
-        engine="_cpp_engine", follows_barrels=False, inherited_fields=True
+    "cpp": _LanguageCallStrategies(engine="_cpp_engine", follows_barrels=False),
+    "c": _LanguageCallStrategies(
+        free=("_resolve_cpp_included_call", "_resolve_cpp_same_target")
     ),
-    "c": _CPP_STRATEGIES,
     # Pascal types a field, parameter or local (``FToast: TToast``); a typed
     # receiver whose class lacks the method answers with the ancestor that
     # declares it, and a field may be declared by an ancestor too.
@@ -385,8 +370,6 @@ class LanguageStrategiesMixin:
         # built" from "built but unavailable" (no repo_path / no go files).
         self._go_index: Any = None
         self._go_index_built = False
-
-        # Whether any symbol is a Kotlin Multiplatform ``expect``; None until asked.
 
         # Kotlin Multiplatform source-set dependencies; None until asked.
         self._source_set_graph: SourceSetGraph | None = None
@@ -602,7 +585,7 @@ class LanguageStrategiesMixin:
         if own is not None:
             # The caller's package owns the name, so no import can: a call to
             # the caller itself is recursion, or nothing.
-            if self._refuses_recursion(own, caller_id, call):
+            if self._refuses_recursion(own, caller_id):
                 return None
             origin = "enclosing_class" if package else "same_file"
             return ResolvedCall(caller_id, own, 0.95, call.line, origin)
@@ -733,7 +716,7 @@ class LanguageStrategiesMixin:
                 return None
             if sym_id is None:
                 continue
-            if self._refuses_recursion(sym_id, caller_id, call):
+            if self._refuses_recursion(sym_id, caller_id):
                 return None
             own = depth == 0 and not dispatch.is_super
             origin = dispatch.origin if own else dispatch.inherited_origin
@@ -822,7 +805,7 @@ class LanguageStrategiesMixin:
             # Tcl only looks further when the command is absent here; two
             # candidates it cannot tell apart leave the call unresolved.
             hit = _tcl_pick(found, file_path, sourced, _tcl_origins(namespace))
-            if hit is None or self._refuses_recursion(hit[0], caller_id, call):
+            if hit is None or self._refuses_recursion(hit[0], caller_id):
                 return None
             sym_id, origin = hit
             own = namespace is not None and namespace == current and call.scope_name is None
@@ -968,11 +951,8 @@ class LanguageStrategiesMixin:
     def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
         """Does a written ``#include`` lead *file_path* to a declaration of *name*?
 
-        A type it uses widens the include closure too, and is no include. A
-        header may take names from the units that include it, so its closure stands.
+        A type it uses widens the include closure too, and is no include.
         """
-        if is_cpp_header(file_path, self._language_of(file_path)):
-            return True
         key = (file_path, name)
         known = self._cpp_declared_in_includes.get(key)
         if known is None:
