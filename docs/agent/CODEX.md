@@ -99,6 +99,8 @@ codex exec --ephemeral --sandbox read-only --json --cd /absolute/path/to/repo -
 
 Repowise sends the prompt on stdin, reads token usage from the JSONL output, and prices `codex_cli/*` at `$0.00`, since your subscription pays. `--model` is passed to Codex only when you configure a model.
 
+A page is plain text generation, so the run gets no shell, web search, plugins, hooks or MCP servers: Repowise adds `--disable` and `--config` flags for the features and servers your Codex lists. The rest of your Codex config, such as the model, provider and proxy settings, applies as usual.
+
 | `--reasoning` | Codex `model_reasoning_effort` |
 |---|---|
 | `minimal` | `minimal` when the model offers it, else `low` |

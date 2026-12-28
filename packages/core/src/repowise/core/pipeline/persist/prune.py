@@ -293,6 +293,14 @@ class _FileLiveness:
             self._committed.update((path, path in found) for path in new)
         return frozenset(path for path in paths if self._committed[path])
 
+    def key(self, path: str) -> str | None:
+        """An index-relative *path* as this instance's rows spell it; None when they cannot."""
+        try:
+            prefix = self._root.resolve().relative_to(self.base.resolve()).as_posix()
+        except ValueError:
+            return None
+        return path if prefix == "." else f"{prefix}/{path}"
+
     @property
     def base(self) -> Path:
         """The folder this instance's paths are relative to."""
@@ -347,6 +355,7 @@ async def prune_deleted_file_rows(
     live_hint: set[str] | None = None,
     pruned: set[str] | None = None,
     left_index: set[str] | None = None,
+    outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
 ) -> tuple[int, list[str]]:
     """Delete file-scoped rows for files that are gone, on an incremental update.
@@ -374,7 +383,12 @@ async def prune_deleted_file_rows(
 
     *left_index* names plugin-extracted documents that are still on disk but
     can no longer be indexed (a source or its Markdown over its size ceiling, or
-    newly excluded). They count as gone whatever the disk says.
+    newly excluded), and *outside_links* the links to files outside the
+    repository. They count as gone whatever the disk says. A link keeps its git
+    row, as on a full run: git tracks the link itself.
+
+    Both are relative to the indexed folder, like every table but
+    ``git_metadata``, whose rows are relative to the git root.
 
     A file a commit deleted is never held back, however many went with it. Only
     files that are missing with no commit to say so count towards the floor.
@@ -418,18 +432,20 @@ async def prune_deleted_file_rows(
     )
 
     hint = live_hint or set()
-    gone = left_index or set()
+    gone = (left_index or set()) | (outside_links or set())
     liveness = _FileLiveness(repo_path)
     git_liveness = _FileLiveness(repo_path, git_root_keyed=True)
+    git_gone = {key for path in left_index or () if (key := git_liveness.key(path))}
     refusals: list[str] = []
     deleted: set[str] = set()
 
     def _dead(persisted: set[str], label: str, live: _FileLiveness = liveness) -> list[str]:
         """Paths in *persisted* that no longer exist, or [] if the floor fired."""
         persisted = {p for p in persisted if not _is_synthetic_node(p)}
-        dead = [p for p in persisted if p not in hint and (p in gone or not live.is_live(p))]
+        left = git_gone if live is git_liveness else gone
+        dead = [p for p in persisted if p not in hint and (p in left or not live.is_live(p))]
 
-        missing = [p for p in dead if p not in gone]
+        missing = [p for p in dead if p not in left]
         # Files known to have left count on neither side: a large deletion must
         # not make room for files that are missing for no known reason.
         total = len(persisted) - (len(dead) - len(missing))

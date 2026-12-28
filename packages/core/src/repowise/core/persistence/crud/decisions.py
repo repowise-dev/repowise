@@ -47,6 +47,7 @@ from .decision_repairs import (  # noqa: F401
     note_deleted_decisions,
     purge_private_decisions,
     purge_proposed_decisions_by_source,
+    purge_proposed_decisions_in_files,
     purge_proposed_decisions_outside_files,
     reconcile_decision_confidence,
     reconcile_source_ranks,

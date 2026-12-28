@@ -90,6 +90,12 @@ Repowise sends the prompt on stdin, reads the text and token usage from the
 JSONL output, and prices `opencode/*` at `$0.00`, since OpenCode's own
 subscription pays.
 
+A page is plain text generation, so it runs as an agent named `repowise-page`
+that has no tools, and your MCP servers do not start for it (early 2.x versions
+still start them). On OpenCode v2 each page uses a private server
+(`--standalone`). The rest of your OpenCode config, such as the model, provider,
+login and plugins, applies as usual.
+
 ### Default model
 
 `opencode/default` uses OpenCode's configured default model; no
@@ -136,7 +142,7 @@ variants cannot be read, the level is sent as it is.
 | Auth | OpenCode providers | `codex login` |
 | Output format | JSONL via `--format json` | JSONL via `--json` |
 | Reasoning modes | Model variant (OpenCode v2) | `model_reasoning_effort` mapping |
-| Sandbox | OpenCode manages its own | `--sandbox read-only` |
+| Sandbox | None needed: the page agent has no tools | `--sandbox read-only` |
 | Model discovery | `opencode models` | `codex debug models --bundled` |
 | MCP host integration | `opencode.jsonc`, `AGENTS.md` (Good tier) | `.codex/config.toml`, hooks, plugin, prompts (Full tier) |
 | API keys stored | No | No |

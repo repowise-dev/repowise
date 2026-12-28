@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.ingestion.traverser import is_output_dir
 from repowise.core.private_paths import is_private_path
 
@@ -88,7 +89,7 @@ def tracked_files(repo_path: Path) -> set[Path] | None:
             continue
         try:
             tracked.add((repo_path / rel).resolve())
-        except OSError:
+        except (OSError, RuntimeError):  # a looped link
             continue
     return tracked or None
 
@@ -106,7 +107,9 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
     tracked = tracked_files(repo_path)
 
     for dirpath, dirnames, filenames in walk_repo(
-        repo_path, prune_dirs=_SKIP_DIRS, prune=is_output_dir
+        repo_path,
+        prune_dirs=_SKIP_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_path),
     ):
         # Skip setuptools build metadata: PKG-INFO embeds the README
         # verbatim, so example marker lines in docs become spurious
@@ -121,13 +124,15 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
                 continue
             if tracked is not None and not _is_tracked(fpath, tracked):
                 continue
+            if link_leaves(fpath, repo_path):
+                continue
             yield fpath
 
 
 def _is_tracked(fpath: Path, tracked: set[Path]) -> bool:
     try:
         return fpath.resolve() in tracked
-    except OSError:
+    except (OSError, RuntimeError):
         return False
 
 

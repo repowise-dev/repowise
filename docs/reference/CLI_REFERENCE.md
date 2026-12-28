@@ -367,9 +367,10 @@ repowise serve --port 8080 --ui-port 8081
 | `--no-open` | Don't open the UI in a browser. It opens only in an interactive terminal outside CI. Env `REPOWISE_NO_OPEN`. | off |
 | `--refresh-ui` | Re-download the UI tarball. | off |
 
-The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
-(`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+The UI needs Node >= 20, else the server runs API-only. When repowise itself runs from its source checkout
+(`uv run repowise serve`), the UI is that checkout's build (`packages/web/.next/standalone/`), made with npm when it is
+missing or older than its sources. Without npm, when the build fails, and in every other install, it is a cached download
+in `~/.repowise/web/`, else a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
 it, or its URL on an internal mirror). Unset, it is the matching GitHub release. With `REPOWISE_OFFLINE` set, only a local
 tarball or folder is used.
 

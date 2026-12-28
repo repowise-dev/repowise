@@ -25,6 +25,7 @@ from typing import Any
 from repowise.core.inventory.versions import is_newer_version
 from repowise.core.inventory.versions import release_parts as parse_release
 from repowise.core.platform.telemetry import update_check_disabled
+from repowise.core.source_checkout import checkout_root
 
 from .changelog import (
     ChangelogEntry,
@@ -91,18 +92,9 @@ def suggest_update_command(executable: str | None, python: str) -> tuple[str, st
 
 
 def editable_checkout() -> Path | None:
-    """Return the repo root when repowise is running from a source checkout.
-
-    Detected by the package not living under ``site-packages``/``dist-packages``
-    while a parent directory carries both ``pyproject.toml`` and ``.git``.
-    """
-    pkg = Path(__file__).resolve()
-    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
-        return None
-    for parent in pkg.parents:
-        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
-            return parent
-    return None
+    """The checkout repowise runs from, when git can update it (an unpacked archive has no ``.git``)."""
+    root = checkout_root()
+    return root if root and (root / ".git").exists() else None
 
 
 def upgrade_command_for(

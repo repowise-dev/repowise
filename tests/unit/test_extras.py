@@ -439,14 +439,18 @@ def test_an_installed_copy_never_takes_the_checkout_path(
     assert _plugin(VENV, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
 
 
-def test_checkout_plugin_is_found_above_the_code(tmp_path: Path) -> None:
+def test_checkout_plugin_comes_from_the_checkout_repowise_runs_from(
+    monkeypatch, tmp_path: Path
+) -> None:
     pkg = tmp_path / "plugins" / "repowise-sentry"
     pkg.mkdir(parents=True)
-    code = tmp_path / "packages" / "core" / "src" / "extras.py"
-    assert extras._checkout_plugin("repowise-sentry", code) is None  # no pyproject.toml yet
+    monkeypatch.setattr(extras, "checkout_root", lambda: tmp_path)
+    assert extras._checkout_plugin("repowise-sentry") is None  # no pyproject.toml yet
     (pkg / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-    assert extras._checkout_plugin("repowise-sentry", code) == pkg.resolve()
-    assert extras._checkout_plugin("repowise-postgres", code) is None
+    assert extras._checkout_plugin("repowise-sentry") == pkg
+    assert extras._checkout_plugin("repowise-postgres") is None
+    monkeypatch.setattr(extras, "checkout_root", lambda: None)
+    assert extras._checkout_plugin("repowise-sentry") is None
 
 
 class _Dist:

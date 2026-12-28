@@ -2,12 +2,12 @@
 
 This provider delegates generation to the local OpenCode CLI via ``opencode run``.
 It uses the user's existing OpenCode installation and authentication (``opencode providers``)
-without requiring a separate API key.
+without requiring a separate API key. Each page runs as an agent of its own that has
+no tools, set through ``OPENCODE_CONFIG_CONTENT``.
 
 Security: uses ``asyncio.create_subprocess_exec`` (no shell), validates model names
-against a safe character set, resolves all paths before passing them to the
-subprocess, and enforces a read-only permission profile via ``OPENCODE_CONFIG_CONTENT``
-(highest-precedence config that a project-local ``opencode.json`` cannot loosen).
+against a safe character set, and resolves all paths before passing them to the
+subprocess.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
@@ -28,6 +29,7 @@ import structlog
 from repowise.core.providers.llm.agent_cli import (
     EXEC_TIMEOUT_SECONDS,
     AgentCliProvider,
+    asked_once,
     iter_jsonl,
     model_label,
     normalize_model,
@@ -46,24 +48,15 @@ log = structlog.get_logger(__name__)
 _DEFAULT_MODEL_LABEL = "opencode/default"
 _EXEC_TIMEOUT_SECONDS = EXEC_TIMEOUT_SECONDS
 _CATALOG_TIMEOUT_SECONDS = 10
+_SETUP_TIMEOUT_SECONDS = 30
 _VARIANT_ATTEMPTS = 3
 
-_OPENCODE_READONLY_CONFIG = json.dumps(
-    {
-        "permission": {
-            k: "deny"
-            for k in (
-                "edit",
-                "bash",
-                "webfetch",
-                "websearch",
-                "external_directory",
-                "doom_loop",
-                "task",
-            )
-        }
-    }
-)
+# A page is plain text generation, so it runs as an agent that has no tools. It is
+# an agent of its own, so the settings of the user's agents stay theirs.
+_PAGE_AGENT = "repowise-page"
+_NO_TOOLS = {"permission": {"*": "deny"}}
+# Leaves out the config files of the working folder and the folders above it.
+_USER_CONFIG_ONLY = {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}
 
 
 _validate_model_name = partial(validate_model_name, "opencode")
@@ -159,20 +152,128 @@ def _parse_models_output(output: str) -> list[str]:
     return models
 
 
-@lru_cache(maxsize=4)
-def _load_opencode_model_catalog(opencode_cmd: str) -> list[str] | None:
-    try:
-        completed = subprocess.run(
-            [opencode_cmd, "models"],
+def _query_opencode(
+    opencode_cmd: str,
+    args: list[str],
+    timeout: float = _CATALOG_TIMEOUT_SECONDS,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a local ``opencode`` query, from an empty folder.
+
+    The answer is about the user's setup, whatever folder repowise runs in. A v2
+    server that the query starts can keep the folder open, so removing it may fail.
+    """
+    with tempfile.TemporaryDirectory(
+        prefix="repowise-opencode-", ignore_cleanup_errors=True
+    ) as empty_dir:
+        return subprocess.run(
+            [opencode_cmd, *args],
             capture_output=True,
             check=False,
-            text=True,
             encoding="utf-8",
             errors="replace",
             # Inside a stdio MCP server stdin is the JSON-RPC pipe; never share it.
             stdin=subprocess.DEVNULL,
-            timeout=_CATALOG_TIMEOUT_SECONDS,
+            timeout=timeout,
+            cwd=empty_dir,
+            env=env,
         )
+
+
+def _setup_output(opencode_cmd: str, args: list[str]) -> str:
+    """What a query that every page depends on prints; raise when it fails.
+
+    It reads the same config files as the page. The model lists do not get the
+    setting: on v2 they can start the background server, which would keep it for
+    the user's own sessions.
+    """
+    label = f"`opencode {' '.join(args)}`"
+    try:
+        completed = _query_opencode(
+            opencode_cmd, args, _SETUP_TIMEOUT_SECONDS, {**os.environ, **_USER_CONFIG_ONLY}
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ProviderError("opencode", f"{label} did not run: {type(exc).__name__}.") from exc
+    if completed.returncode != 0:
+        raise ProviderError("opencode", f"{label} failed: {tail(completed.stderr, max_chars=500)}")
+    return completed.stdout
+
+
+@asked_once("opencode")
+def _private_server_args(opencode_cmd: str) -> tuple[str, ...]:
+    """The flag that gives a v2 run a server of its own.
+
+    A server reads its settings when it starts, and a page brings its own. v1 has
+    no shared server and rejects the flag.
+    """
+    version = re.search(r"(\d+)\.\d+", _setup_output(opencode_cmd, ["--version"]))
+    if version is None:
+        raise ProviderError("opencode", "`opencode --version` did not print a version.")
+    return () if int(version.group(1)) < 2 else ("--standalone",)
+
+
+def _user_configs(opencode_cmd: str) -> list[dict[str, Any]]:
+    """The user's OpenCode config: merged into one on v1, one per file on v2.
+
+    Empty on early v2, which cannot print it from a private server.
+    """
+    args = ["debug", "config", *_private_server_args(opencode_cmd)]
+    try:
+        found = json.loads(_setup_output(opencode_cmd, args))
+        if isinstance(found, dict):
+            return [found]
+        return [source["info"] for source in found if isinstance(source.get("info"), dict)]
+    except ProviderError as exc:
+        if "Unrecognized flag: --standalone" in str(exc):
+            return []
+        raise
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ProviderError("opencode", "could not read `opencode debug config`.") from exc
+
+
+@asked_once("opencode")
+def _page_config(opencode_cmd: str) -> str:
+    """The config a page run adds to the user's: one agent, without tools.
+
+    The agent keeps the model and variant of the user's default agent. Their MCP servers are
+    switched off by name so that none starts for a page. When the names are not
+    known they do start, and the agent still cannot call them.
+    """
+    v2 = bool(_private_server_args(opencode_cmd))
+    # v2 drops an entry that is not complete; v1 merges this into the user's.
+    off = {"type": "local", "command": ["disabled"], "enabled": False} if v2 else {"enabled": False}
+    default_agent = "build"
+    agents: dict[str, Any] = {}
+    servers: set[str] = set()
+    for config in _user_configs(opencode_cmd):
+        default_agent = config.get("default_agent") or default_agent
+        agents.update(config.get("agents" if v2 else "agent") or {})
+        mcp = config.get("mcp") or {}
+        servers.update((mcp.get("servers") or {}) if v2 else mcp)
+
+    page_agent: dict[str, Any] = {"mode": "primary", **_NO_TOOLS}
+    users_agent = agents.get(default_agent) or {}
+    if users_agent.get("variant"):  # v1; v2 has it in the model
+        page_agent["variant"] = users_agent["variant"]
+    model = users_agent.get("model")
+    if isinstance(model, dict):  # v2
+        variant = f"#{model['variant']}" if model.get("variant") else ""
+        model = f"{model.get('providerID')}/{model.get('model')}{variant}"
+    if model:
+        page_agent["model"] = model
+    return json.dumps(
+        {
+            **_NO_TOOLS,
+            "agent": {_PAGE_AGENT: page_agent},
+            "mcp": dict.fromkeys(sorted(servers), off),
+        }
+    )
+
+
+@lru_cache(maxsize=4)
+def _load_opencode_model_catalog(opencode_cmd: str) -> list[str] | None:
+    try:
+        completed = _query_opencode(opencode_cmd, ["models"])
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -203,23 +304,6 @@ class _VariantsUnavailableError(Exception):
     """The variants could not be read this time, which says nothing about a model."""
 
 
-def _is_opencode_v1(opencode_cmd: str) -> bool:
-    try:
-        completed = subprocess.run(
-            [opencode_cmd, "--version"],
-            capture_output=True,
-            check=False,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=_CATALOG_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    version = re.search(r"(\d+)\.\d+", completed.stdout)
-    return version is not None and int(version.group(1)) < 2
-
-
 def _load_opencode_variants(opencode_cmd: str) -> dict[str, tuple[str, ...]] | None:
     """Each model's variants, or None when they could not be read."""
     try:
@@ -240,20 +324,13 @@ def _read_opencode_variants(opencode_cmd: str) -> dict[str, tuple[str, ...]]:
         if attempt:
             time.sleep(1)
         try:
-            completed = subprocess.run(
-                [opencode_cmd, "api", "GET", "/api/model"],
-                capture_output=True,
-                check=False,
-                encoding="utf-8",
-                errors="replace",
-                stdin=subprocess.DEVNULL,
-                timeout=_CATALOG_TIMEOUT_SECONDS,
-            )
+            completed = _query_opencode(opencode_cmd, ["api", "GET", "/api/model"])
         except (OSError, subprocess.SubprocessError) as exc:
             raise _VariantsUnavailableError from exc
         if completed.returncode != 0:
-            if _is_opencode_v1(opencode_cmd):
-                return {}
+            with contextlib.suppress(ProviderError):
+                if not _private_server_args(opencode_cmd):  # v1
+                    return {}
             raise _VariantsUnavailableError
         if variants := _parse_model_variants(completed.stdout):
             return variants
@@ -393,7 +470,12 @@ class OpenCodeProvider(AgentCliProvider):
             "json",
             "--title",
             f"repowise_auto_{uuid.uuid4().hex}",
+            "--agent",
+            _PAGE_AGENT,
+            *_private_server_args(self._executable),
         ]
+        # Asked here for subprocess_env, which runs on the event loop.
+        _page_config(self._executable)
         selector = self._model_selector(reasoning)
         if selector:
             cmd.extend(["--model", selector])
@@ -405,8 +487,8 @@ class OpenCodeProvider(AgentCliProvider):
     def subprocess_env(self) -> dict[str, str]:
         return {
             **os.environ,
-            "OPENCODE_CONFIG_CONTENT": _OPENCODE_READONLY_CONFIG,
-            "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
+            "OPENCODE_CONFIG_CONTENT": _page_config(self._executable),
+            **_USER_CONFIG_ONLY,
         }
 
     def stdout_error(self, stdout: str) -> str | None:

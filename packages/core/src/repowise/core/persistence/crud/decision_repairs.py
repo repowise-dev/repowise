@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from textwrap import shorten
 from typing import Any
 
@@ -321,6 +322,21 @@ async def purge_proposed_decisions_outside_files(
     current_file_paths: set[str],
 ) -> int:
     """Delete unreviewed extracted decisions whose evidence file left scope."""
+    return await _purge_proposed_by_file(
+        session, repository_id, lambda path: path not in current_file_paths
+    )
+
+
+async def purge_proposed_decisions_in_files(
+    session: AsyncSession, repository_id: str, file_paths: set[str]
+) -> int:
+    """Delete unreviewed extracted decisions whose evidence file is one of *file_paths*."""
+    return await _purge_proposed_by_file(session, repository_id, file_paths.__contains__)
+
+
+async def _purge_proposed_by_file(
+    session: AsyncSession, repository_id: str, gone: Callable[[str], bool]
+) -> int:
     result = await session.execute(
         select(DecisionRecord.id, DecisionRecord.evidence_file).where(
             DecisionRecord.repository_id == repository_id,
@@ -329,7 +345,7 @@ async def purge_proposed_decisions_outside_files(
             ~accepted_predicate(),
         )
     )
-    ids = [row[0] for row in result.all() if row[1] not in current_file_paths]
+    ids = [row[0] for row in result.all() if gone(row[1])]
     if not ids:
         return 0
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["can_mask", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
+__all__ = ["can_mask", "drop_bracketed", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
 _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cts", ".cjs"})
 
@@ -248,3 +248,24 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         prev_sig = ch
         i += 1
     return _blanked(text, spans)
+
+
+def drop_bracketed(text: str, opening: str, closing: str) -> str:
+    """*text* without its balanced *opening*..*closing* pairs and what they hold.
+
+    A bracket without a partner stays. One pass, however deep the nesting.
+    """
+    kept: list[str] = []
+    opened: list[int] = []  # where in *kept* each open bracket stands
+    at = 0
+    for bracket in re.finditer(f"[{re.escape(opening + closing)}]", text):
+        kept.append(text[at : bracket.start()])
+        at = bracket.end()
+        if bracket.group() == closing and opened:
+            del kept[opened.pop() :]
+            continue
+        if bracket.group() == opening:
+            opened.append(len(kept))
+        kept.append(bracket.group())
+    kept.append(text[at:])
+    return "".join(kept)
