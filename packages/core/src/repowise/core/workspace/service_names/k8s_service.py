@@ -27,10 +27,19 @@ def _labels(*maps: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+def _objects(docs: list[Any]) -> Iterable[Any]:
+    """Each document, or the items of one that is a ``kind: List``."""
+    for doc in docs:
+        if isinstance(doc, dict) and doc.get("kind") == "List":
+            yield from doc.get("items") or ()
+        else:
+            yield doc
+
+
 def read(file: SourceFile) -> Iterable[Claim]:
     if "{{" in file.text:
         return
-    for doc in load_yaml_docs(file.text):
+    for doc in _objects(load_yaml_docs(file.text)):
         if not isinstance(doc, dict) or doc.get("kind") != "Service":
             continue
         meta = doc.get("metadata") or {}
