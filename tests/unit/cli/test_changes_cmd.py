@@ -12,6 +12,8 @@ from click.testing import CliRunner
 
 from repowise.cli.commands.changes_cmd import changes_group
 from repowise.cli.helpers import run_async
+from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
+from tests.unit._cli_runner import split_runner
 
 HEAD = "c" * 40
 
@@ -194,7 +196,7 @@ def test_show_carries_the_checklist_unless_asked_not_to(tmp_path, monkeypatch):
             changes_group, ["show", "pr-5", "--path", str(root), "--format", "json"]
         ).output
     )
-    assert shown["evidence"]["schema_version"] == 1
+    assert shown["evidence"]["schema_version"] == EVIDENCE_SCHEMA_VERSION
     assert [i["kind"] for i in shown["evidence"]["items"]] == ["owners", "risk_score"]
 
     table = runner.invoke(changes_group, ["show", "pr-5", "--path", str(root)])
@@ -216,7 +218,7 @@ def test_show_carries_the_checklist_unless_asked_not_to(tmp_path, monkeypatch):
 def test_export_windows_and_formats(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     _fake_evidence(monkeypatch)
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
 
     inside = runner.invoke(
         changes_group,

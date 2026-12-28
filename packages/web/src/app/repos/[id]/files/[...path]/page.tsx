@@ -26,6 +26,7 @@ import { HeadingHashScroll } from "@/components/files/heading-hash-scroll";
 import { FileTestsPanel } from "@/components/files/file-tests-panel";
 import { FileHealthPanel } from "@/components/files/file-health-panel";
 import { FileDocReferencesPanel } from "@/components/files/file-doc-references-panel";
+import { FileWikiMarkdown } from "./file-wiki-markdown";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 
 /** Matches the sibling routes (`decisions`, the repo root, the four workspace
@@ -261,7 +262,7 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
       </p>
     )
   ) : detail.wiki_page?.content ? (
-    <WikiMarkdown content={detail.wiki_page.content} />
+    <FileWikiMarkdown repoId={id} content={detail.wiki_page.content} />
   ) : undefined;
   const panels = buildFilePanels({
     data: detail,

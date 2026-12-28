@@ -697,7 +697,7 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
         # Said, not a gap: the code index is complete, only history is missing.
         note = (
             "No git commits here, so hotspots, ownership and decisions are empty. "
-            "Commit this folder to git, then run repowise update."
+            "Commit this folder to git, then run repowise init again."
         )
         console.print(f"[{WARN}]{note}[/]")
         run.run_warnings.append(note)

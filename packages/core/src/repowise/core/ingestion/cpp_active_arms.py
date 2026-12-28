@@ -171,6 +171,19 @@ def _guards(lines: list[str], index: int, rest: str) -> bool:
 class BuildFlags:
     """The ``-D``/``-U`` settings every compilation database entry agrees on."""
 
+    @classmethod
+    def of_repo(cls, repo_path: Path) -> BuildFlags | None:
+        """What the compilation database of the repo says, None without one."""
+        entries = _database_entries(repo_path)
+        return cls(entries) if entries else None
+
+    def defines(self, name: str) -> bool | None:
+        """Whether every entry defines *name*, False where none does. None where they differ,
+        and for a name that the compiler may define."""
+        if name in self.values:
+            return True
+        return None if name in self.mixed or name.startswith("_") else False
+
     def __init__(self, entries: Iterable[dict[str, str | None]]) -> None:
         self.values: dict[str, str] = {}
         self.undefined: set[str] = set()

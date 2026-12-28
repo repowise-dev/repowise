@@ -67,9 +67,10 @@ class TestStdNameLeaks:
     def test_a_namespace_qualified_definition_is_a_free_function(self, tmp_path: Path) -> None:
         """``int util::clamp()`` names a namespace, not a class: the bare call stands."""
         _repo(tmp_path, "")
-        (tmp_path / "src" / "util.cc").write_text("int util::clamp(int x) { return x; }\n")
+        (tmp_path / "src" / "util.h").write_text("namespace util { int clamp(int x); }\n")
+        (tmp_path / "src" / "util.cc").write_text('#include "util.h"\nint util::clamp(int x) { return x; }\n')
         (tmp_path / "src" / "use.cc").write_text(
-            "using namespace util;\nint Free() { return clamp(1); }\n"
+            '#include "util.h"\nusing namespace util;\nint Free() { return clamp(1); }\n'
         )
         assert "src/util.cc::util::clamp" in _callees(tmp_path, "src/use.cc::Free")
 

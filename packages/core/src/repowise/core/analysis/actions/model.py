@@ -24,7 +24,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #:
 #: 6: Fix first's head is read from its due items alone, so a backlog item
 #: (``later``) that ranked into the first places no longer hides a due one.
-ACTIONS_MODEL_VERSION = 6
+#:
+#: 7 (0.66): the file bug fixes land in hardest leads its tier, ahead of the
+#: Fix first lead. A list stored before holds no strengths to rank it by.
+ACTIONS_MODEL_VERSION = 7
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3

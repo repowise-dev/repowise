@@ -193,6 +193,11 @@ distilled without a prompt, allow them:
 }
 ```
 
+An `allow` rule counts only for the tool it names, as in Claude Code: a command
+from the PowerShell tool needs a `PowerShell(...)` rule. A `deny` or `ask` rule
+for either tool counts for both. For Codex and Cursor the hook reads
+`PowerShell(...)` allow rules on Windows and `Bash(...)` ones elsewhere.
+
 A repo's `.repowise/config.yaml` arrives with every clone, so it can only make
 things stricter ([Configuration](#configuration)). When the agent types
 `repowise distill` itself, `repowise hook rewrite install --allow-rule` adds the

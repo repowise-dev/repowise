@@ -404,7 +404,10 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 #     (weighty unserved words, or an admission naming one), not one stray word.
 # 38: retrieval fuses a name-document leg (each production file's path and
 #     defined names), so cached citations and candidates rank differently.
-_ANSWER_SCHEMA_VERSION = 38
+# 39 (0.66): the prompt carries the functions of the found files that fit the
+#     question and whole short constants, files added from the graph rank below
+#     found ones, and confidence rules changed.
+_ANSWER_SCHEMA_VERSION = 39
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.

@@ -172,7 +172,13 @@ def _new_pool(workers: int, began: Any) -> ProcessPoolExecutor:
 
 
 def _kill_pool(pool: ProcessPoolExecutor) -> None:
-    """Stop *pool* now, including a worker stuck in a task."""
+    """Stop *pool* now, including a worker stuck in a task.
+
+    A worker killed while it sends its result leaves the pool's manager thread
+    reading the rest of it, and Python joins that thread at exit. The read ends
+    once no process holds the write end of the pipe, and this one does too.
+    """
+    results = getattr(pool, "_result_queue", None)  # ``shutdown`` drops it
     # ``kill_workers`` is 3.14+; before that the process map is the only handle.
     procs = list((getattr(pool, "_processes", None) or {}).values())
     for proc in procs:
@@ -182,6 +188,8 @@ def _kill_pool(pool: ProcessPoolExecutor) -> None:
     for proc in procs:
         with contextlib.suppress(Exception):
             proc.join(timeout=5)
+    with contextlib.suppress(Exception):
+        results._writer.close()
 
 
 class _Run:
@@ -211,7 +219,7 @@ class _Run:
         self.task_began: Any = ()
 
     def width(self, workers: int) -> int:
-        """The pool's size now: *first_workers* at first, then *workers*."""
+        """How many tasks may run now: *first_workers* at first, then *workers*."""
         if self.first_workers is None:
             return workers
         if self.began is not None and time.monotonic() - self.began >= _NARROW_FOR_S:
@@ -275,7 +283,7 @@ class _Run:
         limit: int,
     ) -> bool:
         """Hand out tasks up to *limit*; False when the pool turns out to be broken."""
-        # In flight never exceeds the worker count, so no task waits behind another.
+        # In flight never exceeds the workers it may have, so no task waits behind another.
         while queue and len(in_flight) < limit:
             idx = queue.popleft()
             try:
@@ -311,15 +319,18 @@ class _Run:
         """Run tasks in one pool until the queue drains or the pool must go."""
         solo = bool(self.suspects)
         queue = self.suspects if solo else self.queue
-        limit = 1 if solo else self.width(workers)
+        size = 1 if solo else workers
         self.task_began = MP_SPAWN.RawArray("d", len(self.items))
-        pool = _new_pool(limit, self.task_began)
+        # The pool starts a worker only for a task that finds none idle, so it holds
+        # as many as were ever in flight, and widening needs no second pool.
+        pool = _new_pool(size, self.task_began)
         in_flight: dict[Future, tuple[int, float]] = {}
         clean = False
         waiting = len(queue)
         try:
             self.start(pool)
             while queue or in_flight:
+                limit = 1 if solo else self.width(workers)
                 broken = not self.dispatch(pool, queue, in_flight, limit)
                 if broken and len(queue) == waiting:
                     # It took no task at all, and the next one may not either.
@@ -331,12 +342,7 @@ class _Run:
                 if self.collect(done, in_flight) or broken:
                     self.on_broken(in_flight, solo)
                     return
-                # Files still wait behind a narrow start. The next round has the full width,
-                # so this happens once per run and drops at most the _NARROW_FOR_S of work
-                # its narrow workers did. Waiting for them would cost more: one hanging file
-                # would hold every other file until its deadline.
-                too_narrow = not solo and queue and limit < self.width(workers)
-                if self.expire(in_flight) or too_narrow:
+                if self.expire(in_flight):
                     self.requeue(in_flight, suspect=solo)
                     return
             clean = True
@@ -370,7 +376,7 @@ def run_with_deadline(
 
     *first_workers* is for work so small that starting *workers* interpreters
     costs more than it: the run begins with that many, and if files still wait
-    after :data:`_NARROW_FOR_S` it goes on in a pool of *workers*.
+    after :data:`_NARROW_FOR_S` it goes on with up to *workers*.
 
     Fills *results* in place, aligned with *items*: the return value, the
     exception the task raised, or a :class:`ParseTimeoutError` /

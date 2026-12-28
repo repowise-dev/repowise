@@ -922,12 +922,20 @@ def _recompute_report(
     try:
         from repowise.core.ingestion.git_indexer import GitIndexer
         from repowise.core.issues.sync import stored_tracker_fixes
+        from repowise.core.pipeline.phases.git import label_co_change_structure
 
-        tracker_fixes = run_async(stored_tracker_fixes(repo_path))
-        _, metadata_list = run_async(
-            GitIndexer(repo_path, tracker_fixes=tracker_fixes).index_repo("")
+        # The history window and the co-change labels the index scores with.
+        cfg = load_config(repo_path)
+        indexer = GitIndexer(
+            repo_path,
+            commit_limit=cfg.get("commit_limit"),
+            follow_renames=cfg.get("follow_renames", False),
+            exclude_patterns=cfg.get("exclude_patterns") or None,
+            tracker_fixes=run_async(stored_tracker_fixes(repo_path)),
         )
+        _, metadata_list = run_async(indexer.index_repo(""))
         git_meta_map = {m["file_path"]: m for m in metadata_list}
+        label_co_change_structure(graph_builder, git_meta_map)
     except Exception:
         pass
 

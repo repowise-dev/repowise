@@ -149,6 +149,16 @@ def test_fix_symbol_counts_are_capped_and_bad_json_is_silent():
     assert file_signals(_GitJson(fix_symbol_counts_json="{}"), None).fix_symbol_counts is None
 
 
+def test_hotspot_verdict_is_passed_through():
+    @dataclass
+    class _GitHot(_Git):
+        is_hotspot: bool = True
+
+    assert file_signals(_GitHot(commit_count_90d=5), None).is_hotspot is True
+    # A row without the column is "no signal", not "not a hotspot".
+    assert file_signals(_Git(commit_count_90d=50), None).is_hotspot is None
+
+
 def test_naive_timestamps_are_serialized_with_an_explicit_utc_offset():
     """The stored column is naive, and a naive ISO string is a real bug on the wire.
 

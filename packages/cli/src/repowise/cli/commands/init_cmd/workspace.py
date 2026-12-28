@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -21,8 +20,9 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import refresh_read_snapshots
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
     get_default_integration_overrides,
@@ -95,6 +95,7 @@ from ._interactive import (
     warn_unresolved_hooks,
 )
 from ._options import keeps_written_docs
+from ._prepare import confirm_written_docs_replaced
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
 from ._workspace_plan import (
     WorkspaceAnswers,
@@ -641,10 +642,8 @@ def _generate_repo_with_model(
     except CostGateDeclined:
         # Declining only meant "not at that price": keep the written pages, or
         # fall back to the free template renderer rather than leave no wiki.
-        from repowise.cli.agent_events import active
-
         kept = _keep_written_docs(repo, ctx, docs)
-        if not sys.stdin.isatty() or active() is not None:
+        if _is_noninteractive_stream():
             gap = COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT
             ctx.gaps.append(f"{repo.alias}: {gap}")
         if kept:
@@ -909,6 +908,14 @@ class _WorkspaceTotals:
     embed_failures: dict[str, int] = field(default_factory=dict)
 
 
+def _confirm_wiki_overwrites(selected: list[Any]) -> bool:
+    """Ask once for every repo whose pages a model wrote; False when they stay."""
+    written = [repo.alias for repo in selected if resolve_docs_mode(load_state(repo.path)) == "llm"]
+    return not written or confirm_written_docs_replaced(
+        f"Documentation written by a model is already in: {', '.join(written)}."
+    )
+
+
 def _workspace_init(
     *,
     scan: Any,
@@ -978,13 +985,13 @@ def _workspace_init(
         embedder_name=embedder_name,
     )
     editor_options = _workspace_editor_options(no_claude_md, agents_md, codex_setup)
-    interactive = sys.stdin.isatty() and provider_name is None and not index_only and not yes
+    interactive = stdin_is_console() and provider_name is None and not index_only and not yes
     picked = _settle_repos(
         scan,
         answers,
         repo_names=repo_names,
         interactive=interactive,
-        select_all=init_all or yes or not sys.stdin.isatty(),
+        select_all=init_all or yes or not stdin_is_console(),
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
@@ -996,7 +1003,7 @@ def _workspace_init(
     named_pick, plan = picked
     # The primary the config will end up with, so provider, embedder and editor
     # setup read the same repo the workspace names.
-    pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
+    pick = kept_primary(named_pick, ask=stdin_is_console() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
     if not interactive and not (force or resume) and workspace_indexed(root, selected):
         console.print(f"  {ALREADY_INDEXED}", highlight=False)
@@ -1016,6 +1023,10 @@ def _workspace_init(
     )
     # Read before a missing model also ends up as index-only below.
     asked_for_code = answers.index_only and run_mode != "fast"
+    approve_spend = yes if approve_spend is None else approve_spend
+    unasked = dry_run or force or approve_spend
+    if asked_for_code and not unasked and not _confirm_wiki_overwrites(selected):
+        return
     models = _resolve_workspace_models(
         answers,
         selected,
@@ -1029,7 +1040,7 @@ def _workspace_init(
     from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
-    ws_config = _workspace_config(pick, ask=sys.stdin.isatty() and not yes, dry_run=dry_run)
+    ws_config = _workspace_config(pick, ask=stdin_is_console() and not yes, dry_run=dry_run)
     if repo_names:
         console.print(repos_primary_line(ws_config.default_repo, named_pick))
 
@@ -1052,7 +1063,7 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
-        approve_spend=yes if approve_spend is None else approve_spend,
+        approve_spend=approve_spend,
         asked_for_code=asked_for_code,
         resume=resume,
         onboarding=answers.onboarding,
@@ -1140,7 +1151,7 @@ def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx, *, repointed: bool)
 
     return detect_editor_setup_outcome(
         primary_path,
-        interactive=sys.stdin.isatty() and not ctx.yes,
+        interactive=stdin_is_console() and not ctx.yes,
         first_index=ctx.first_index,
         no_editor_setup=not ctx.editor_setup,
         configs_before=ctx.agent_configs_before,
@@ -1369,7 +1380,7 @@ def _resolve_repo_model(
             answers.provider_name,
             answers.model,
             repo.path,
-            interactive=sys.stdin.isatty() and not yes,
+            interactive=stdin_is_console() and not yes,
             save_key=save_key,
         )
         # Re-resolve: interactive provider selection may just have set the

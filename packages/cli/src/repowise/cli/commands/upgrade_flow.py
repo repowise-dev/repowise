@@ -317,6 +317,7 @@ async def _run_upgrade(
 ) -> tuple[list[Any], int, dict[str, Any]]:
     """Drive the full upgrade and return the generated pages."""
     from repowise.core.pipeline import rehydrate_graph_builder
+    from repowise.core.pipeline.persist import restore_stored_complexity
 
     engine, sf, repo_id = await _open_repository(repo_path)
 
@@ -351,6 +352,10 @@ async def _run_upgrade(
     parsed_files, source_map, repo_structure = _reparse(repo_path, exclude_patterns)
     # The health pass below reads attributes SQL does not store.
     graph_builder.restore_parse_only_attrs(parsed_files)
+    # Pages are written before that pass measures complexity, so they read the
+    # stored values, as an update's pages do.
+    async with get_session(sf) as session:
+        await restore_stored_complexity(session, repo_id, parsed_files, [])
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."
@@ -688,10 +693,18 @@ async def _recompute_full_tier_health(
     from repowise.core.persistence import get_session
 
     try:
+        from repowise.core.persistence.crud import (
+            recompute_git_percentiles,
+            replace_git_function_blame_for_files,
+            upsert_git_metadata_bulk,
+        )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
         from repowise.core.pipeline.persist import save_scores_and_findings
+        from repowise.core.pipeline.phases.git import label_co_change_structure
         from repowise.core.workspace.update import get_head_commit
 
+        # Hidden coupling counts only the partners the graph does not explain.
+        label_co_change_structure(graph_builder, git_meta_map)
         health_report = await _run_health_analysis(
             graph_builder,
             git_meta_map,
@@ -701,6 +714,12 @@ async def _recompute_full_tier_health(
         )
         if health_report is not None:
             async with get_session(sf) as session:
+                await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
+                await recompute_git_percentiles(session, repo_id)
+                # Before the findings: the queue composed from them reads the blame.
+                blame_rows = getattr(health_report, "function_blame_rows", None)
+                if blame_rows:
+                    await replace_git_function_blame_for_files(session, repo_id, blame_rows)
                 saved = await save_scores_and_findings(
                     session,
                     repo_id,

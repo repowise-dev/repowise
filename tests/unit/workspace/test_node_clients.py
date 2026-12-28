@@ -84,6 +84,45 @@ class TestDirectCalls:
             ("axios", "GET", "/api/ping", ""),
         }
 
+    def test_a_comment_in_the_options_keeps_the_verb(self, tmp_path: Path) -> None:
+        # An apostrophe in a comment opened a string the argument scan never closed,
+        # and a comment in front of ``method`` hid the verb behind it.
+        text = (
+            "import axios from 'axios';\n"
+            "export function del(id) {\n"
+            "  return axios('/orders', { // don't cache\n"
+            "    method: 'DELETE',\n"
+            "  });\n"
+            "}\n"
+            "export function del2(id) {\n"
+            "  return axios('/orders2', { // no cache\n"
+            "    method: 'DELETE',\n"
+            "  });\n"
+            "}\n"
+        )
+        assert _calls(_write(tmp_path, {"a.ts": text})) == {
+            ("axios", "DELETE", "/orders", ""),
+            ("axios", "DELETE", "/orders2", ""),
+        }
+
+    def test_a_comment_in_the_factory_options_keeps_the_base(self, tmp_path: Path) -> None:
+        # The same comment blind spot sat on the factory's own arguments, which
+        # took the instance's base URL with it.
+        text = (
+            "import axios from 'axios';\n"
+            "const client = axios.create({ // base path\n"
+            "  baseURL: '/v2'\n"
+            "});\n"
+            "client('/orders', { // don't cache\n"
+            "  method: 'DELETE',\n"
+            "});\n"
+            "client.get('/reports');\n"
+        )
+        assert _calls(_write(tmp_path, {"a.ts": text})) == {
+            ("axios", "DELETE", "/v2/orders", ""),
+            ("axios", "GET", "/v2/reports", ""),
+        }
+
     def test_ky_and_got_need_their_import(self, tmp_path: Path) -> None:
         text = (
             "import ky from 'ky';\nimport got from 'got';\n"

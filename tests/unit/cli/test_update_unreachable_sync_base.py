@@ -13,16 +13,10 @@ from repowise.cli.helpers import load_state, read_update_lock, save_state
 from repowise.cli.main import cli
 from repowise.core.ingestion.change_detector import ChangeDetector
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from tests.unit._cli_runner import split_runner
 
 CURRENT_GIT_HISTORY = {GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION}
 MISSING_SHA = "0" * 40
-
-
-def _split_output_runner() -> CliRunner:
-    try:
-        return CliRunner(mix_stderr=False)  # type: ignore[call-arg]
-    except TypeError:
-        return CliRunner()
 
 
 @pytest.fixture
@@ -74,7 +68,7 @@ def test_rebuild_with_json_progress_reports_done(git_repo: tuple[Path, str, str]
     repo, _c0, c1 = git_repo
     _lost(repo)
 
-    result = _split_output_runner().invoke(
+    result = split_runner().invoke(
         cli, ["update", str(repo), "--no-workspace", "--progress", "json"]
     )
 
@@ -146,7 +140,7 @@ def test_update_git_diff_failure_does_not_advance_sync_commit(
 
     monkeypatch.setattr(ChangeDetector, "get_changed_files", _boom)
 
-    result = _split_output_runner().invoke(
+    result = split_runner().invoke(
         cli, ["update", str(repo), "--no-workspace", "--progress", "json"]
     )
 
