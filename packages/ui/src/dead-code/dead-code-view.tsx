@@ -81,6 +81,28 @@ function RetryCard({
   );
 }
 
+/** One quiet line under the list: how many findings it leaves out, and the way to them. */
+function NeedALookLine({
+  count,
+  shown,
+  onToggle,
+  labels,
+}: {
+  count: number;
+  shown: boolean;
+  onToggle: () => void;
+  labels: DeadCodeLedeLabels;
+}) {
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
+      <span>{shown ? labels.needALookHint : labels.needALook(count)}</span>
+      <Button size="sm" variant="link" className="h-6 px-0 text-xs" onClick={onToggle}>
+        {shown ? labels.hideNeedALook : labels.showNeedALook}
+      </Button>
+    </p>
+  );
+}
+
 export function DeadCodeView({
   adapter,
   ledeLabels,
@@ -534,17 +556,12 @@ export function DeadCodeView({
             </>
           )}
           {statusFilter === "open" && needALook > 0 && !noneListed && !tableError && (
-            <p className="mt-3 flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
-              <span>{withNeedALook ? lede.needALookHint : lede.needALook(needALook)}</span>
-              <Button
-                size="sm"
-                variant="link"
-                className="h-6 px-0 text-xs"
-                onClick={() => setWithNeedALook((on) => !on)}
-              >
-                {withNeedALook ? lede.hideNeedALook : lede.showNeedALook}
-              </Button>
-            </p>
+            <NeedALookLine
+              count={needALook}
+              shown={withNeedALook}
+              onToggle={() => setWithNeedALook((on) => !on)}
+              labels={lede}
+            />
           )}
         </OverviewSection>
       )}
