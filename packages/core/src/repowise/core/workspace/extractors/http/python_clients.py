@@ -34,6 +34,9 @@ _ALIAS_RE = re.compile(rf"\b(?:{'|'.join(_CLIENT_MODULES)})\s+as\b")
 # Match the whole receiver so a longer identifier or an attribute never
 # counts just because its last few characters spell a client name.
 _REQUESTS_RE = re.compile(rf"(?<![.\w])(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
+# `requests.request("PATCH", url)`: the verb is the first argument, the URL the second.
+_REQUEST_RE = re.compile(r"(?<![.\w])(\w+)\.request\s*\(")
+_VERB_ARG_RE = re.compile(rf"""(["'])({METHODS})\1""", re.IGNORECASE)
 
 # A URL built on a name: `f"{API}/users"`, `API + "/users"`.
 _NAMED_BASE_RE = re.compile(r"""[fFrR]{1,2}["']+\{|[A-Za-z_][\w.]*\s*\+""")
@@ -83,7 +86,8 @@ def _client_aliases(content: str) -> set[str]:
 
 
 def requests_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``requests.<verb>(url, ...)``: a literal, an f-string or a concatenation as the URL."""
+    """``requests.<verb>(url, ...)`` and ``requests.request("<verb>", url, ...)``: a
+    literal, an f-string or a concatenation as the URL."""
     aliases = _client_aliases(content)
     for m in _REQUESTS_RE.finditer(content):
         if m.group(1).lower() not in _CLIENT_MODULES and m.group(1) not in aliases:
@@ -92,6 +96,15 @@ def requests_calls(content: str) -> Iterator[ClientCallMatch]:
         if args:
             yield ClientCallMatch(
                 client="requests", url=args[0], offset=m.start(), method=m.group(2).upper()
+            )
+    for m in _REQUEST_RE.finditer(content):
+        if m.group(1).lower() not in _CLIENT_MODULES and m.group(1) not in aliases:
+            continue
+        args = call_arguments(content, m.end() - 1)
+        verb = _VERB_ARG_RE.fullmatch(args[0].strip()) if args and len(args) > 1 else None
+        if verb is not None:
+            yield ClientCallMatch(
+                client="requests", url=args[1], offset=m.start(), method=verb.group(2).upper()
             )
 
 

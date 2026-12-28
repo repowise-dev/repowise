@@ -28,6 +28,21 @@ def test_the_url_is_read_off_the_first_argument(call: str, expected: str) -> Non
     assert _ids(f"import requests, httpx\n\n{call}\n") == [expected]
 
 
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ('requests.request("PATCH", f"{USERS}/api/users/{uid}")', "http::PATCH::/api/users/{param}"),
+        ("httpx.request('delete', '/api/users/1', timeout=5)", "http::DELETE::/api/users/1"),
+        ("requests.request(verb, '/api/users')", None),
+        ('requests.request("GET")', None),
+    ],
+)
+def test_a_request_call_reads_its_verb_off_the_first_argument(
+    call: str, expected: str | None
+) -> None:
+    assert _ids(f"import requests, httpx\n\n{call}\n") == ([expected] if expected else [])
+
+
 @pytest.mark.parametrize("call", ["requests.get(url)", "requests.get(build(url))", "requests.get()"])
 def test_an_argument_that_names_no_url_yields_nothing(call: str) -> None:
     assert _ids(f"import requests\n\n{call}\n") == []
