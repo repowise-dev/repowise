@@ -51,6 +51,14 @@ export interface DeadCodeLedeLabels {
   notJudgedTitle: string;
   /** Empty-state body when no production language is judged. */
   notJudgedEmpty: (languages: string) => string;
+  /** "12 more need a look.", the findings the list leaves out. */
+  needALook: (count: number) => string;
+  /** What `needALook` means, beside it once they are listed. */
+  needALookHint: string;
+  showNeedALook: string;
+  hideNeedALook: string;
+  /** Title of an empty list while findings need a look. */
+  noneListed: string;
 }
 
 function plural(n: number, word: string): string {
@@ -79,6 +87,11 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   notJudgedTitle: "Not judged",
   notJudgedEmpty: (languages) =>
     `Dead-code analysis does not judge ${languages}, so there is no finding count for this repository.`,
+  needALook: (count) => `${formatNumber(count)} more ${count === 1 ? "needs" : "need"} a look.`,
+  needALookHint: "Something speaks for a use, so check them first.",
+  showNeedALook: "Show them",
+  hideNeedALook: "Hide them",
+  noneListed: "Nothing sure enough to list",
 };
 
 /**
@@ -127,7 +140,10 @@ export function AnalysedAt({ at }: { at: string | null | undefined }) {
 function posture(summary: DeadCodeSummary, l: DeadCodeLedeLabels): [string, string | null] {
   const findings = summary.total_findings;
   const total = { findings, lines: summary.total_lines };
-  if (findings === 0) return [l.clean, null];
+  if (findings === 0) {
+    const more = summary.need_a_look ?? 0;
+    return more > 0 ? [l.noneReady, l.needALook(more)] : [l.clean, null];
+  }
   const ready = summary.safe_to_delete_count;
   // The count when the host sends it, since a finding of unknown size adds
   // no lines; the lines otherwise.

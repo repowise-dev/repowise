@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import ServedFinding, serve_findings
+from repowise.core.analysis.dead_code.serving import ServedFinding, serve_findings, split_listed
 from repowise.core.attribution import attribution_enabled
 from repowise.core.exclusion import build_exclude_spec, fetch_allowed_edges, is_excluded
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
@@ -200,18 +200,15 @@ async def dead_code_graph(
         )
     )
     cut = cross_repo_cut_inputs(request, repo_id)
-    findings = serve_findings(list(finding_result.scalars().all()), **cut)
+    findings, _need_a_look = split_listed(
+        serve_findings(list(finding_result.scalars().all()), **cut)
+    )
 
     if not findings:
         return DeadCodeGraphResponse(nodes=[], links=[])
 
-    # Only consider high-confidence findings
     exclude_spec = build_exclude_spec(repo.local_path)
-    findings = [
-        f
-        for f in findings
-        if f.confidence >= 0.85 and not is_excluded(f.file_path, exclude_spec)
-    ]
+    findings = [f for f in findings if not is_excluded(f.file_path, exclude_spec)]
     if not findings:
         return DeadCodeGraphResponse(nodes=[], links=[])
 

@@ -1,9 +1,9 @@
-"""Dead code: the two tiers a hand audit found all true.
+"""Dead code: what is safe to delete, and the unreachable files of the default list.
 
 ``safe_to_delete`` exports are the rows ``repowise next`` batches (open,
 re-derived safe by ``is_safe``, served, outside tests, review-only kinds out),
-one item per file. Unreachable files are listed only at the audited
-confidence and labelled check-then-delete. Everything else is one count. The
+one item per file. Unreachable files are those every dead-code surface lists
+(``serving.split_listed``), labelled check-then-delete. Everything else is a count. The
 section's count (``safe``) is the deletion-ready count every dead-code
 surface quotes; check-first files are not in it.
 Production code only: scripts, docs examples, data and tests stay out.
@@ -35,10 +35,6 @@ from ..model import (
 )
 
 SECTION = "dead_code"
-#: Unreachable files listed: the confidence rung (a file untouched for six
-#: months, nothing reaching it) whose sample a hand audit found 8 of 8 dead.
-#: Lower rungs (0.6 at 85%, 0.4 at 72%) are counted, never listed.
-UNREACHABLE_MIN_CONFIDENCE = 0.9
 
 
 def _priority() -> float:
@@ -107,7 +103,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
 
 
 async def _unreachable(ctx: FirstLookContext) -> tuple[list[Item], int]:
-    from repowise.core.analysis.dead_code.serving import serve_findings
+    from repowise.core.analysis.dead_code.serving import serve_findings, split_listed
     from repowise.core.analysis.finding_registry import excluded_types, is_served
     from repowise.core.persistence.models import DeadCodeFinding
 
@@ -124,18 +120,15 @@ async def _unreachable(ctx: FirstLookContext) -> tuple[list[Item], int]:
     excluded = excluded_types()
     items = []
     empty = 0
-    for f in serve_findings(list(rows), None, None):
+    cut = ctx.cross_repo or {}
+    listed, _rest = split_listed(serve_findings(list(rows), cut.get("lookup"), cut.get("alias")))
+    for f in listed:
         path = f.file_path
-        if (
-            (f.confidence or 0) < UNREACHABLE_MIN_CONFIDENCE
-            or not is_served("dead_code", f.kind, path, excluded)
-            or not ctx.is_production(path)
-        ):
+        if not is_served("dead_code", f.kind, path, excluded) or not ctx.is_production(path):
             continue
         # A finding with no lines names nothing to delete; unknown lines
         # (``None``) stay listed. ``repowise dead-code`` still shows both.
-        # Count the ones dropped here: they are high-confidence, so counting
-        # them as not-listed would render them as lower-confidence.
+        # Counted, so ``not_listed`` leaves them out.
         if f.lines == 0:
             empty += 1
             continue
@@ -175,7 +168,9 @@ async def collect(ctx: FirstLookContext) -> Collected:
     batch = outcome.actions[0] if outcome.actions else None
     unreachable, empty = await _unreachable(ctx)
     items = await _exports(ctx) + unreachable
-    summary = await get_dead_code_summary(ctx.session, ctx.repository_id)
+    summary = await get_dead_code_summary(
+        ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
+    )
     listed = sum(i.locations_total for i in items)
     return Collected(
         tuple(items),
@@ -187,9 +182,8 @@ async def collect(ctx: FirstLookContext) -> Collected:
             "safe_exports": sum(i.locations_total for i in items if i.rule == "safe_to_delete"),
             "unreachable_files": sum(1 for i in items if i.rule == "unreachable_file"),
             "open_findings": summary["total_findings"],
-            # Empty high-confidence findings are dropped above for having no
-            # lines, not for low confidence; do not call them lower-confidence.
             "not_listed": max(summary["total_findings"] - empty - listed, 0),
+            "need_a_look": summary["need_a_look"],
             # ``render_action`` on this id is the whole-batch "delete them all" prompt.
             "batch_action_id": batch.action_id if batch else None,
         },

@@ -218,9 +218,14 @@ async def build_l1(session: AsyncSession, repo_id: str) -> C4L1:
 
 
 async def build_l2(
-    session: AsyncSession, repo_id: str, *, include_co_changes: bool = False
+    session: AsyncSession,
+    repo_id: str,
+    *,
+    include_co_changes: bool = False,
+    cut: dict | None = None,
 ) -> C4L2:
-    """Container view; ``include_co_changes`` overlays co-change relations."""
+    """Container view; ``include_co_changes`` overlays co-change relations, and
+    *cut* is the dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
     repo = await load_repo(session, repo_id)
     containers, file_to_container, _ = await _detect_containers(session, repo_id, repo)
     externals, _ = await _external_views(session, repo_id)
@@ -228,7 +233,7 @@ async def build_l2(
     file_to_external = await external_node_to_system_id(session, repo_id)
 
     containers = await _annotate_container_signals(
-        session, repo_id, containers, file_to_container
+        session, repo_id, containers, file_to_container, cut
     )
 
     relations = await aggregate_relations(
@@ -264,7 +269,9 @@ async def container_dependencies(
     return containers, relations
 
 
-async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str) -> C4L3 | None:
+async def build_l3(
+    session: AsyncSession, repo_id: str, container_id_value: str, cut: dict | None = None
+) -> C4L3 | None:
     """Return L3 view for one container, or ``None`` if it doesn't exist."""
     repo = await load_repo(session, repo_id)
     containers, file_to_container, files = await _detect_containers(session, repo_id, repo)
@@ -280,7 +287,7 @@ async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str)
     # header card matches what L2 shows.
     container = (
         await _annotate_container_signals(
-            session, repo_id, [container], file_to_container
+            session, repo_id, [container], file_to_container, cut
         )
     )[0]
 
@@ -321,7 +328,11 @@ async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str)
 
 
 async def build_model(
-    session: AsyncSession, repo_id: str, *, include_components: bool = True
+    session: AsyncSession,
+    repo_id: str,
+    *,
+    include_components: bool = True,
+    cut: dict | None = None,
 ) -> C4Model:
     """Build every C4 level in one pass, for callers that need the whole model.
 
@@ -342,7 +353,7 @@ async def build_model(
 
     file_to_external = await external_node_to_system_id(session, repo_id)
     containers = await _annotate_container_signals(
-        session, repo_id, containers, file_to_container
+        session, repo_id, containers, file_to_container, cut
     )
 
     edges = await load_edges(session, repo_id)
@@ -379,7 +390,7 @@ async def build_model(
 
     # Every per-file signal is read once here and rolled up to both levels, so
     # the metadata costs a fixed number of queries rather than one per box.
-    per_file = await _per_file_signals(session, repo_id)
+    per_file = await _per_file_signals(session, repo_id, cut)
     box_signals = build_box_signals(file_to_container, **per_file)
     if file_to_component:
         box_signals.update(build_box_signals(file_to_component, **per_file))
@@ -398,7 +409,9 @@ async def build_model(
     )
 
 
-async def _per_file_signals(session: AsyncSession, repo_id: str) -> dict[str, dict]:
+async def _per_file_signals(
+    session: AsyncSession, repo_id: str, cut: dict | None
+) -> dict[str, dict]:
     """Read the per-file health, ownership and layer sources, once each."""
     git_rows = (
         await session.execute(
@@ -418,7 +431,7 @@ async def _per_file_signals(session: AsyncSession, repo_id: str) -> dict[str, di
     # louder claim than the gap it actually is.
     file_bus_factors = {row[0]: row[3] for row in git_rows if row[3]}
 
-    dead_paths = sorted(await dead_file_paths(session, repo_id))
+    dead_paths = sorted(await dead_file_paths(session, repo_id, cut))
 
     # Layer membership is curated per file; a box inherits the layers of the
     # files it holds. Layer node ids carry the KG "file:" prefix, the graph
@@ -509,6 +522,7 @@ async def _annotate_container_signals(
     repo_id: str,
     containers: list[Container],
     file_to_container: dict[str, str],
+    cut: dict | None,
 ) -> list[Container]:
     """Populate each container's ``hotspot_count`` / ``dead_count`` from the
     persisted git-metadata hotspots and open unreachable-file findings."""
@@ -523,7 +537,7 @@ async def _annotate_container_signals(
             )
         ).all()
     }
-    dead_paths = await dead_file_paths(session, repo_id)
+    dead_paths = await dead_file_paths(session, repo_id, cut)
     counts = count_box_signals(file_to_container, hotspot_paths, dead_paths)
     annotated: list[Container] = []
     for c in containers:

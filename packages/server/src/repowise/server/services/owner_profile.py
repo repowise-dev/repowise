@@ -83,10 +83,10 @@ async def _git_rows(session: AsyncSession, repo_id: str) -> list[dict[str, Any]]
     return rows
 
 
-async def _load_owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
+async def _load_owner_data(session: AsyncSession, repo_id: str, cut: dict | None) -> OwnerData:
     git_rows = await _git_rows(session, repo_id)
     # The findings the Dead code page counts, so a person's dead lines add up to it.
-    dead_rows, _outside = await shown_production_findings(session, repo_id)
+    dead_rows, _outside = await shown_production_findings(session, repo_id, **(cut or {}))
     commit_rows = (
         await session.execute(
             select(
@@ -107,25 +107,28 @@ async def _load_owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
     return OwnerData(git_rows, resolve, accs, module_totals)
 
 
-async def owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
-    """The owner fold for *repo_id*, built once per index state."""
+async def owner_data(session: AsyncSession, repo_id: str, cut: dict | None = None) -> OwnerData:
+    """The owner fold for *repo_id*, built once per index state; *cut* is the
+    dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
     return await per_index(
-        session, repo_id, "owners.data", lambda: _load_owner_data(session, repo_id)
+        session, repo_id, "owners.data", lambda: _load_owner_data(session, repo_id, cut)
     )
 
 
 async def aggregate_owners(
-    session: AsyncSession, repo_id: str
+    session: AsyncSession, repo_id: str, cut: dict | None = None
 ) -> tuple[dict[str, OwnerAccumulator], dict[str, int]]:
     """Per-owner accumulators and files per module for *repo_id*."""
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
     return data.accs, data.module_totals
 
 
-async def owner_summary(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+async def owner_summary(
+    session: AsyncSession, repo_id: str, cut: dict | None = None
+) -> dict[str, Any]:
     """The repository's knowledge-risk summary, built once per index state."""
     # Read first: ``per_index`` holds a lock that is not reentrant.
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
 
     async def build() -> dict[str, Any]:
         return build_owner_summary(data.git_rows, data.resolve, data.accs)
@@ -133,9 +136,11 @@ async def owner_summary(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return await per_index(session, repo_id, "owners.summary", build)
 
 
-async def knowledge_matrix(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+async def knowledge_matrix(
+    session: AsyncSession, repo_id: str, cut: dict | None = None
+) -> dict[str, Any]:
     """Every file's knowledge row, built once per index state."""
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
 
     async def build() -> dict[str, Any]:
         result = await session.execute(

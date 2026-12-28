@@ -70,13 +70,19 @@ adds an evidence line saying why. The exact numbers are in
 | Tier | Confidence | Meaning |
 |------|-----------|---------|
 | High | `>= 0.7` | No references found. Strong cleanup candidate. |
-| Medium | `0.4` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
-| Low | `< 0.4` | Plausibly used at runtime (dynamic loading, reflection, published API). Investigate first. |
+| Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
+| Low | `< 0.5` | Needs a look: something speaks for a use (dynamic loading, reflection, published API). Investigate first. |
 
 The CLI, the dashboard and `get_dead_code` use the same tier floors and the
 same [cross-repo cut](#workspaces), so a finding lands in the same tier on
-each. The default `min_confidence` is `0.4` everywhere, which hides the low
-tier unless you ask for it.
+each.
+
+Every list and every count holds the high and medium tiers. The stored rest is
+one number beside it, `N more need a look`, and `need_a_look` in the summaries
+of the API and `get_dead_code`. `--min-confidence 0.4` (or `min_confidence=0.4`)
+lists everything stored, and the dashboard opens it with **Show them**. The two
+numbers always add up to what is stored, in the CLI, the dashboard, the reports
+and MCP alike.
 
 ### `safe_to_delete`
 
@@ -140,9 +146,8 @@ never as zero findings.
 
 ### Empty results
 
-An empty report means no finding cleared the confidence floor, not that the
-repository has no dead code. The CLI prints how many findings were hidden
-below the floor. An index whose dead-code pass failed also reads as empty.
+An empty list means no finding was sure enough to list, not that the
+repository has no dead code. Every surface says how many more need a look. An index whose dead-code pass failed also reads as empty.
 Pass `--min-confidence 0.0` to compute live.
 
 ### False positives and dynamic code
@@ -186,8 +191,8 @@ is built.
 ## Tuning and suppressing
 
 - **Confidence floor.** `--min-confidence` (CLI) or `min_confidence` (MCP).
-  The index stores findings at `0.4` and above, so the CLI computes a fresh
-  analysis below that floor.
+  The default is `0.5`. The index stores findings at `0.4` and above: `0.4`
+  lists all of them, and below it the CLI computes a fresh analysis.
 - **Scope.** `--kind`, `--no-unreachable`, `--no-unused-exports`,
   `--include-internals`, `--no-include-zombie-packages`. Passing `--kind`
   overrides the individual toggles.
@@ -269,7 +274,7 @@ and no Apex finding is deletion-ready. The rules are in
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--min-confidence FLOAT` | `0.4` | Minimum confidence. Below `0.4` the analysis runs live. |
+| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds what needs a look. Below `0.4` the analysis runs live. |
 | `--safe-only` | off | Only deletion-ready findings. |
 | `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |

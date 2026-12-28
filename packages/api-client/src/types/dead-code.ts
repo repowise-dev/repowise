@@ -37,6 +37,8 @@ export interface DeadCodePatchRequest {
 
 export interface DeadCodeSummaryResponse {
   total_findings: number;
+  /** Stored findings the default list leaves out. Absent from older hosts. */
+  need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
   /** Deletion-ready findings, the ones `deletable_lines` sums. */

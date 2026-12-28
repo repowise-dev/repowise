@@ -22,10 +22,11 @@
 import { useId, useMemo, useState } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
-import type {
-  DeadCodeFinding,
-  DeadCodeStatus,
-  DeadCodeSummary,
+import {
+  DEAD_CODE_CONFIDENCE,
+  type DeadCodeFinding,
+  type DeadCodeStatus,
+  type DeadCodeSummary,
 } from "@repowise-dev/types/dead-code";
 
 import { Button } from "../ui/button";
@@ -95,6 +96,8 @@ export function DeadCodeView({
   const [promptIds, setPromptIds] = useState<string[] | null>(null);
   /** Which slice the findings table shows; the lede and the list stay open-only. */
   const [statusFilter, setStatusFilter] = useState<DeadCodeStatus>("open");
+  /** Whether the open list also holds the findings the default list only counts. */
+  const [withNeedALook, setWithNeedALook] = useState(false);
   // Optimistic row state lives here, not in the table: the list and the table
   // read one slice, so resolving a row (or undoing it) moves both together.
   const [overrides, setOverrides] = useState<Record<string, DeadCodeFinding>>({});
@@ -119,9 +122,13 @@ export function DeadCodeView({
     error: findingsError,
     mutate: mutateFindings,
   } = useSWR<DeadCodeFinding[]>(
-    `dead-code-findings:${adapter.cacheKey}:all`,
-    () => adapter.listFindings({ limit: FINDINGS_LIMIT }),
-    { revalidateOnFocus: false },
+    `dead-code-findings:${adapter.cacheKey}:${withNeedALook ? "stored" : "all"}`,
+    () =>
+      adapter.listFindings({
+        limit: FINDINGS_LIMIT,
+        ...(withNeedALook ? { min_confidence: DEAD_CODE_CONFIDENCE.STORED } : {}),
+      }),
+    { revalidateOnFocus: false, keepPreviousData: true },
   );
 
   // Reviewing an already-actioned finding is a second, narrower question than
@@ -136,7 +143,13 @@ export function DeadCodeView({
     statusFilter === "open"
       ? null
       : `dead-code-findings:${adapter.cacheKey}:${statusFilter}`,
-    () => adapter.listFindings({ limit: FINDINGS_LIMIT, status: statusFilter }),
+    () =>
+      adapter.listFindings({
+        limit: FINDINGS_LIMIT,
+        status: statusFilter,
+        // A triaged finding stays reviewable whatever its confidence.
+        min_confidence: DEAD_CODE_CONFIDENCE.STORED,
+      }),
     { revalidateOnFocus: false },
   );
 
@@ -179,10 +192,12 @@ export function DeadCodeView({
   // Nothing open, per the summary and the payload. Keyed off the fetched
   // payload, not the locally filtered list: resolving the last row must not
   // swap the sections out, or undo would restore it into a remounted page.
+  const needALook = summary?.need_a_look ?? 0;
   const clean =
     statusFilter === "open" &&
     !findingsError &&
     fetched.length === 0 &&
+    needALook === 0 &&
     (summary?.total_findings ?? 0) === 0 &&
     (findings !== undefined || summary !== undefined);
   // A zero is clean only after a run. `null` is a host saying no run is
@@ -345,12 +360,14 @@ export function DeadCodeView({
   );
 
   const openCount = findingsList.length;
+  const noneListed =
+    statusFilter === "open" && openCount === 0 && needALook > 0 && !withNeedALook;
   const sectionDescription = tableLoading
     ? "Loading…"
     : statusFilter !== "open"
       ? `${reviewTruncated ? "The first " : ""}${formatNumber(tableFindings.length)} ${DEAD_CODE_STATUS_LABELS[statusFilter].toLowerCase()} finding${tableFindings.length === 1 ? "" : "s"}. Reopen one to put it back on the open list.`
       : truncated && summary
-        ? `Showing the first ${formatNumber(openCount)} of ${formatNumber(summary.total_findings)} open findings. Every action can be undone for six seconds.`
+        ? `Showing the first ${formatNumber(openCount)} of ${formatNumber(summary.total_findings + (withNeedALook ? needALook : 0))} open findings. Every action can be undone for six seconds.`
         : "Resolve, acknowledge or mark a false positive. Every action can be undone for six seconds.";
 
   return (
@@ -463,6 +480,13 @@ export function DeadCodeView({
               title="Every finding is resolved or set aside"
               description="Switch the status above to review or reopen one."
             />
+          ) : noneListed ? (
+            // Findings are stored, so an empty list is no all-clear.
+            <EmptyState
+              title={lede.noneListed}
+              description={`${lede.needALook(needALook)}${lede.separator}${lede.needALookHint}`}
+              action={{ label: lede.showNeedALook, onClick: () => setWithNeedALook(true) }}
+            />
           ) : (
             <>
               {/* A failed refresh over data we already hold: say so, but keep
@@ -487,6 +511,19 @@ export function DeadCodeView({
                 isLoading={tableLoading}
               />
             </>
+          )}
+          {statusFilter === "open" && needALook > 0 && !noneListed && !tableError && (
+            <p className="mt-3 flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
+              <span>{withNeedALook ? lede.needALookHint : lede.needALook(needALook)}</span>
+              <Button
+                size="sm"
+                variant="link"
+                className="h-6 px-0 text-xs"
+                onClick={() => setWithNeedALook((on) => !on)}
+              >
+                {withNeedALook ? lede.hideNeedALook : lede.showNeedALook}
+              </Button>
+            </p>
           )}
         </OverviewSection>
       )}

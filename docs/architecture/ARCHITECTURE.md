@@ -981,7 +981,7 @@ documentation, including confidence percentages and safety assessment.
 
 ```
 repowise dead-code [PATH]
-  --min-confidence FLOAT    (default: 0.4)
+  --min-confidence FLOAT    (default: 0.5)
   --safe-only               only show safe_to_delete=True findings
   --kind TYPE               filter by kind
   --package PKG             filter by monorepo package

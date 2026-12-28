@@ -48,13 +48,15 @@ SAFE_CONFIDENCE_THRESHOLD: float = 0.7
 # below the deletion-ready threshold so no verdict is issued on it.
 NO_GIT_SIGNAL_CONFIDENCE: float = 0.5
 
-# Confidence ceiling applied to a finding that carries a runtime-load risk
-# factor. 0.4 is the default ``min_confidence`` floor across CLI, REST router,
-# and MCP tools (which import this value as their single source of truth), so the
-# finding still surfaces (as a medium / review-required candidate) but never
-# reads as deletion-ready.
+# Confidence ceiling of a finding with a real doubt, such as a runtime-load risk
+# factor. It is stored and counted as "needs a look", under ``LIST_FLOOR``, so
+# the default list leaves it out and it never reads as deletion-ready.
 RISK_CAP_CONFIDENCE: float = 0.4
 
+# The floor of the default list on every surface, above the stored floor: a
+# stored finding under it is counted as "needs a look" and listed on request
+# (``serving.split_listed``).
+LIST_FLOOR: float = 0.5
 
 class Doubt(Enum):
     """What can speak against a finding. Raised with ``DeadCodeFindingData.doubt``."""
@@ -90,8 +92,9 @@ class Doubt(Enum):
     OUTSIDE_USE = auto()
 
 
-# The one place that says how far a doubt lowers a finding. ``RISK_CAP_CONFIDENCE``
-# is still listed; 0.3 is under the floor, so only a lower ``min_confidence`` shows it.
+# The one place that says how far a doubt lowers a finding. From ``LIST_FLOOR`` it
+# is still listed, at ``RISK_CAP_CONFIDENCE`` it "needs a look", and 0.3 is under
+# what an analysis keeps by default.
 DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.UNPROVEN_ABSENCE: 0.6,
     Doubt.WEAK_LANGUAGE: 0.5,

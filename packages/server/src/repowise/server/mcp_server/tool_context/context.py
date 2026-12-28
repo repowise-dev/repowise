@@ -90,6 +90,7 @@ from repowise.server.mcp_server._changes import change_cards, is_change_target, 
 from repowise.server.mcp_server._components import component_cards, is_component_target
 from repowise.server.mcp_server._episodes import enrich_episode_counts as _enrich_episodes
 from repowise.server.mcp_server._helpers import (
+    _cross_repo_cut,
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
@@ -548,6 +549,7 @@ async def _component_cards(
             repo_root=ctx.path,
             exclude_spec=exclude_spec,
             ownership=ownership,
+            cut=_cross_repo_cut(ctx.alias),
         )
     except Exception as exc:
         return {t: exc for t in targets}

@@ -504,7 +504,11 @@ def _write_first_look(run: InitRun, steps: Any) -> Any:
 
 async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
-    from repowise.cli.helpers import repo_index_session
+    from repowise.cli.helpers import (
+        cross_repo_cut_inputs,
+        find_workspace_root,
+        repo_index_session,
+    )
     from repowise.cli.ui.finish_panel import FirstLook
     from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.marks import item_statuses
@@ -524,7 +528,13 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
         if report is None and provider is not None and run.cost_tracker is not None:
             provider._cost_tracker = run.cost_tracker
         report = report or await write_first_look(
-            session, repo_id, root, provider=provider, settings=settings, app_url=web
+            session,
+            repo_id,
+            root,
+            provider=provider,
+            settings=settings,
+            app_url=web,
+            cross_repo=cross_repo_cut_inputs(root, find_workspace_root(root)),
         )
         statuses = await item_statuses(session, repo_id, report.items())
     if provider is not None and run.cost_tracker is not None:

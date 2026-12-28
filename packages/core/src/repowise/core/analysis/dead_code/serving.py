@@ -23,6 +23,7 @@ from repowise.core.analysis.dead_code.constants import (
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
 from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
+    LIST_FLOOR,
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
     path_risk_factors,
@@ -48,7 +49,7 @@ from repowise.core.references import path_identity, stable_entity_id
 # the same tier.
 TIER_FLOORS: dict[str, float] = {
     "high": SAFE_CONFIDENCE_THRESHOLD,
-    "medium": RISK_CAP_CONFIDENCE,
+    "medium": LIST_FLOOR,
     "low": 0.0,
 }
 
@@ -59,20 +60,67 @@ TIER_DESCRIPTIONS: dict[str, str] = {
         "before deleting."
     ),
     "medium": (
-        f"Medium confidence ({RISK_CAP_CONFIDENCE}-{SAFE_CONFIDENCE_THRESHOLD}): Likely unused "
+        f"Medium confidence ({LIST_FLOOR}-{SAFE_CONFIDENCE_THRESHOLD}): Likely unused "
         "but may have indirect references. Review before deleting."
     ),
     "low": (
-        f"Low confidence (<{RISK_CAP_CONFIDENCE}): Potentially used via dynamic imports or "
-        "reflection. Investigate first."
+        f"Low confidence (<{LIST_FLOOR}): Needs a look. Something speaks for a use, such as a "
+        "dynamic import or reflection. Investigate first."
     ),
 }
 
 SUMMARY_SCOPE = (
-    "total_findings, by_kind, deletable_lines and safe_to_delete_count cover every "
-    "open finding in production code; filtered_findings and tiers cover what the filters kept "
-    f"(min_confidence defaults to {RISK_CAP_CONFIDENCE})"
+    "total_findings, by_kind, deletable_lines and safe_to_delete_count cover open production "
+    f"findings from {LIST_FLOOR} up, need_a_look counts the rest; filtered_findings and tiers "
+    "cover what the filters kept"
 )
+
+#: The ``min_confidence`` that lists every stored finding.
+EVERYTHING_STORED = RISK_CAP_CONFIDENCE
+
+
+def passes_floor(f: Any, min_confidence: float) -> bool:
+    """Whether a request for *min_confidence* shows this finding. At
+    :data:`EVERYTHING_STORED` or under it the request is for all that is stored,
+    a row a cut has lowered since included."""
+    return min_confidence <= EVERYTHING_STORED or (field(f, "confidence") or 0.0) >= min_confidence
+
+
+def split_listed(served: Iterable[Any]) -> tuple[list, list]:
+    """``(listed, need a look)``: the default list, and the stored rest it only counts.
+
+    The one split behind every list, rollup and count. Pass
+    :func:`serve_findings` rows, so a finding a cross-repo or runtime cut
+    lowered counts under what it is shown with.
+    """
+    listed: list = []
+    rest: list = []
+    for f in served:
+        (listed if (field(f, "confidence") or 0.0) >= LIST_FLOOR else rest).append(f)
+    return listed, rest
+
+
+def finding_order(f: Any) -> tuple:
+    """The sort key every list uses: confidence, then lines, then place."""
+    return (
+        -(field(f, "confidence") or 0.0),
+        -(field(f, "lines") or 0),
+        field(f, "file_path"),
+        field(f, "start_line", None) or 0,
+        field(f, "symbol_name", None) or "",
+    )
+
+
+def need_a_look_text(count: int, how: str) -> str | None:
+    """``"12 more need a look: <how>"``, *how* being the surface's way to list
+    them; ``None`` when there are none."""
+    if not count:
+        return None
+    return f"{count} more {'needs' if count == 1 else 'need'} a look: {how}"
+
+
+#: How a person lists what needs a look.
+NEED_A_LOOK_COMMAND = f"repowise dead-code --min-confidence {EVERYTHING_STORED}"
 
 
 def excluded_kinds(
@@ -149,7 +197,7 @@ class FindingFilters:
             applied["excluded_kinds"] = sorted(self.excluded_kinds)
         if self.safe_only:
             applied["safe_only"] = True
-        if self.min_confidence != RISK_CAP_CONFIDENCE:
+        if self.min_confidence != LIST_FLOOR:
             applied["min_confidence"] = self.min_confidence
         if self.directory:
             applied["directory"] = self.directory
@@ -175,7 +223,7 @@ def _predicates(filters: FindingFilters) -> list[Callable[[Any], bool]]:
     if filters.safe_only:
         checks.append(is_safe)
     if filters.min_confidence > 0:
-        checks.append(lambda f: field(f, "confidence") >= filters.min_confidence)
+        checks.append(lambda f: passes_floor(f, filters.min_confidence))
     if filters.directory:
         prefix = filters.directory.rstrip("/") + "/"
         checks.append(lambda f: field(f, "file_path").startswith(prefix))
@@ -191,18 +239,21 @@ def apply_filters(findings: list, filters: FindingFilters) -> list:
     return [f for f in findings if all(check(f) for check in checks)]
 
 
-def summary_counts(shown: list) -> dict[str, Any]:
-    """Counts over every shown open finding; merge per-repo parts with
+def summary_counts(served: list) -> dict[str, Any]:
+    """Counts over the default list, and ``need_a_look`` for the rest
+    (:func:`split_listed`); merge per-repo parts with
     :func:`merge_summary_counts` so no caller holds every repo's rows at once.
     Pass :func:`serve_findings` rows so safe counts agree with the tiers.
     """
+    listed, rest = split_listed(served)
     by_kind: dict[str, int] = {}
-    for f in shown:
+    for f in listed:
         kind = field(f, "kind")
         by_kind[kind] = by_kind.get(kind, 0) + 1
-    safe = [f for f in shown if is_safe(f)]
+    safe = [f for f in listed if is_safe(f)]
     return {
-        "total_findings": len(shown),
+        "total_findings": len(listed),
+        "need_a_look": len(rest),
         "deletable_lines": sum(field(f, "lines") or 0 for f in safe),
         "safe_to_delete_count": len(safe),
         "by_kind": by_kind,
@@ -213,7 +264,7 @@ def merge_summary_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """Sum :func:`summary_counts` parts; ``by_kind`` keeps first-seen order."""
     merged = summary_counts([])
     for part in parts:
-        for key in ("total_findings", "deletable_lines", "safe_to_delete_count"):
+        for key in ("total_findings", "need_a_look", "deletable_lines", "safe_to_delete_count"):
             merged[key] += part[key]
         for kind, count in part["by_kind"].items():
             merged["by_kind"][kind] = merged["by_kind"].get(kind, 0) + count
@@ -395,6 +446,7 @@ def build_summary(
     outside production code (:func:`split_production`)."""
     summary: dict[str, Any] = {
         "total_findings": counts["total_findings"],
+        **({"need_a_look": counts["need_a_look"]} if counts["need_a_look"] else {}),
         "filtered_findings": filtered_count,
         "deletable_lines": counts["deletable_lines"],
         "safe_to_delete_count": counts["safe_to_delete_count"],
@@ -518,14 +570,17 @@ def split_production(
     return kept, other
 
 
-def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
-    """The unreachable files a headline counts: production code only, as
-    :func:`split_production` reads it. *origins* is each file's stored
-    ``code_origin``; a file without one falls back on its path.
+def headline_unreachable(
+    findings: list, origins: Mapping[str, str | None], *, need_a_look: bool = False
+) -> int:
+    """The unreachable files a headline counts: those on the default list
+    (:func:`split_listed`) in production code, or with *need_a_look* those it
+    leaves out. *origins* is each file's stored ``code_origin``; a file without
+    one falls back on its path.
     """
     return sum(
         1
-        for f in findings
+        for f in split_listed(findings)[need_a_look]
         if field(f, "kind") == "unreachable_file"
         and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
@@ -708,7 +763,7 @@ def build_tiers(
     for name, items in banded.items():
         if tier is not None and tier != name:
             continue
-        items.sort(key=lambda f: (-f["confidence"], -(f["lines"] or 0)))
+        items.sort(key=finding_order)
         if on_overflow is not None and len(items) > limit:
             on_overflow(name, items[limit:])
         tiers[name] = _tier_block(name, items, limit)
@@ -755,8 +810,9 @@ def rollup_by_owner(findings: list) -> list[dict]:
     return _rollup(findings, "owner", lambda f: field(f, "primary_owner") or "unowned")
 
 
-def compute_impact(tiers: dict) -> dict:
-    """Total impact across the tiers served."""
+def compute_impact(tiers: dict, need_a_look: int = 0) -> dict:
+    """Total impact across the tiers served; *need_a_look* is the summary's
+    count, so empty tiers beside it do not read as "no dead code"."""
     total_lines = sum(t["lines"] for t in tiers.values())
     # Approximate: only the findings a tier shows count toward safe lines.
     safe_lines = sum(
@@ -765,11 +821,11 @@ def compute_impact(tiers: dict) -> dict:
     return {
         "total_lines_reclaimable": total_lines,
         "safe_lines_reclaimable": safe_lines,
-        "recommendation": _recommendation(tiers),
+        "recommendation": _recommendation(tiers, need_a_look),
     }
 
 
-def _recommendation(tiers: dict) -> str:
+def _recommendation(tiers: dict, need_a_look: int) -> str:
     """Point at the best tier that has findings, never at an empty one."""
     if tiers.get("high", {}).get("count"):
         return (
@@ -787,6 +843,8 @@ def _recommendation(tiers: dict) -> str:
             "Only 'low' tier findings — they may be used via dynamic imports or reflection. "
             "Investigate before deleting."
         )
+    if more := need_a_look_text(need_a_look, f"min_confidence={EVERYTHING_STORED}"):
+        return f"Nothing sure enough to list matches your filters. {more}."
     return "No dead code found matching your filters."
 
 

@@ -14,7 +14,7 @@ a path says otherwise.
 |--------|------|
 | `analyzer.py` | `DeadCodeAnalyzer`: the four detectors, confidence scoring, caps, rescues. |
 | `constants.py` | Never-flag globs, framework decorator lists, dynamic-dispatch name patterns, non-package directories, language sets. |
-| `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
+| `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `LIST_FLOOR` (0.5, the default list), `RISK_CAP_CONFIDENCE` (0.4, the stored floor and the cap of a doubt). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
@@ -359,10 +359,18 @@ or Java `@interface` carrying one of these annotations counts as one
 
 ## Serving
 
-`TIER_FLOORS` in `serving.py` is `{"high": 0.7, "medium": 0.4, "low": 0.0}`,
+`TIER_FLOORS` in `serving.py` is `{"high": 0.7, "medium": 0.5, "low": 0.0}`,
 built from the `risk_factors.py` constants. The TypeScript mirror is
 `DEAD_CODE_CONFIDENCE` in `packages/types/src/dead-code.ts`, so CLI, web and
 MCP tier identically.
+
+`split_listed` divides served rows into the default list (`LIST_FLOOR` and up)
+and the rest, which surfaces only count as `need_a_look`. Every list, rollup and
+count goes through it after the cuts below, `summary_counts` and
+`shown_production_findings` for most of them, so listed plus need-a-look is what
+is stored. A `min_confidence` of `0.4` or less asks for everything stored: it
+also returns rows a cut lowered under `0.4` (`passes_floor`). A lookup by id is
+never filtered. `finding_order` is the one sort: confidence, lines, path.
 
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and
 the file, attention, actions, related-work, graph, chat, export and report

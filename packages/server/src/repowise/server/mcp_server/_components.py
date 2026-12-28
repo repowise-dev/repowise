@@ -133,10 +133,11 @@ async def component_cards(
     repo_root: Any,
     exclude_spec: Any,
     ownership: bool = False,
+    cut: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """get_context cards for ``component:<name>`` *targets*: components resolved
     once and each fact table read once for the whole batch, in turn on *session*.
-    *ownership* adds each card's declared against observed ownership block."""
+    *cut* is the dead-code cross-repo cut's inputs. *ownership* adds each card's declared against observed ownership block."""
     found = await _load(session, repository, repo_root, exclude_spec)
     wanted = {t: found.resolved.get(t[len(COMPONENT_PREFIX) :].strip()) for t in targets}
     to_fold = {
@@ -145,7 +146,7 @@ async def component_cards(
         if c is not None and found.resolved.files[c.name]
     }
     rollups = (
-        await component_rollups(session, repository.id, to_fold, found.test_files)
+        await component_rollups(session, repository.id, to_fold, found.test_files, cut=cut)
         if to_fold
         else {}
     )

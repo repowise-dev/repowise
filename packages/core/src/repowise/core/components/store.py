@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -250,12 +250,15 @@ async def component_rollups(
     repository_id: str,
     files_by_component: dict[str, list[str]],
     test_files: set[str],
+    *,
+    cut: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Rollup figures per component name, from one read of each fact table.
 
     The union of every component's files is read once per table (chunked
     ``IN``), and the dead-code run status once, whatever the batch size; the
     rows are then partitioned by file, so each component folds only its own.
+    *cut* is ``lookup`` and ``alias`` for the dead-code cross-repo cut.
     """
     files = sorted({f for paths in files_by_component.values() for f in paths})
     git = await _rows_for(
@@ -272,7 +275,9 @@ async def component_rollups(
     )
     # The findings the Dead code page counts: open, in production code.
     findings, _outside = (
-        await shown_production_findings(session, repository_id) if files else ([], {})
+        await shown_production_findings(session, repository_id, **(cut or {}))
+        if files
+        else ([], {})
     )
     in_batch = set(files)
     dead = [(f.file_path, f.lines) for f in findings if f.file_path in in_batch]

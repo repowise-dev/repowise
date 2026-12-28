@@ -5,12 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.risk_factors import (
-    RISK_CAP_CONFIDENCE,
-)
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
     FindingFilters,
     ServedFinding,
+    finding_order,
     serve_findings,
     split_production,
 )
@@ -53,7 +52,12 @@ async def list_dead_code(
     repo_id: str,
     request: Request,
     kind: str | None = Query(None, description="Filter by finding kind"),
-    min_confidence: float = Query(RISK_CAP_CONFIDENCE, ge=0.0, le=1.0),
+    min_confidence: float = Query(
+        LIST_FLOOR,
+        ge=0.0,
+        le=1.0,
+        description="The default is the list; 0.4 adds the findings that need a look.",
+    ),
     status: str = Query("open"),
     safe_only: bool = Query(False),
     limit: int = Query(100, ge=1, le=500),
@@ -61,12 +65,11 @@ async def list_dead_code(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[DeadCodeFindingResponse]:
     """List dead code findings for a repository."""
-    # The cut only lowers confidence, so the SQL floor keeps a superset.
+    # No SQL floor: a request for everything stored includes the rows a cut lowered.
     rows = await crud.get_dead_code_findings(
         session,
         repo_id,
         kind=kind,
-        min_confidence=min_confidence,
         status=status,
         include_unverified=include_unverified,
     )
@@ -78,7 +81,7 @@ async def list_dead_code(
     findings, _outside = split_production(
         findings, await finding_origins(session, repo_id, findings)
     )
-    findings.sort(key=lambda f: -f.confidence)
+    findings.sort(key=finding_order)
     return [_response(f) for f in findings[:limit]]
 
 

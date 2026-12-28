@@ -202,6 +202,7 @@ async def _current(
     store_missing: bool,
     app_url: str | None,
     unavailable: Mapping[str, str] | None,
+    cross_repo: Mapping[str, Any] | None,
 ) -> tuple[FirstLookReport, FirstLookReport | None, bool]:
     """The report at the index now, the stored one, and whether this call stored it."""
     from .write import build_report, write_first_look
@@ -209,10 +210,17 @@ async def _current(
     baseline = await load_baseline(session, repository_id, root)
     if baseline is None and store_missing:
         current = await write_first_look(
-            session, repository_id, root, app_url=app_url, unavailable=unavailable
+            session,
+            repository_id,
+            root,
+            app_url=app_url,
+            unavailable=unavailable,
+            cross_repo=cross_repo,
         )
         return current, current, True
-    report = await build_report(session, repository_id, root, unavailable=unavailable)
+    report = await build_report(
+        session, repository_id, root, unavailable=unavailable, cross_repo=cross_repo
+    )
     return report, baseline, False
 
 
@@ -267,6 +275,7 @@ async def build_living(
     store_missing: bool = False,
     app_url: str | None = None,
     unavailable: Mapping[str, str] | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> LivingReport:
     """The report at the index now, against the stored one, with every item's status.
 
@@ -275,11 +284,12 @@ async def build_living(
     is its own baseline. *unavailable* maps a section key to why this store
     holds no inputs for it (:func:`.collect.collect_first_look`): the section
     is listed as unavailable instead of collected, and a baseline's items in
-    it are left out (neither carried nor resolved).
+    it are left out (neither carried nor resolved). *cross_repo* is
+    :attr:`.context.FirstLookContext.cross_repo`.
     """
     root = Path(repo_root) if repo_root is not None else None
     current, baseline, wrote = await _current(
-        session, repository_id, root, store_missing, app_url, unavailable
+        session, repository_id, root, store_missing, app_url, unavailable, cross_repo
     )
     if baseline is None:
         statuses = await item_statuses(session, repository_id, current.items())

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { getDeadCodeSummary, listDeadCode } from "@repowise-dev/api-client/dead-code";
 import type { DeadCodeFindingResponse } from "@repowise-dev/api-client/types";
+import { deadCodeConfidenceTier } from "@repowise-dev/types/dead-code";
 import {
   baseName,
   openFileCommand,
@@ -11,11 +12,11 @@ import {
 const FINDINGS_KEY = "deadcode:findings";
 const SUMMARY_KEY = "deadcode:summary";
 
-/** Confidence tiers, most-confident first, with their inclusive lower bounds. */
-const TIERS: Array<{ key: string; label: string; min: number }> = [
-  { key: "high", label: "High", min: 0.75 },
-  { key: "medium", label: "Medium", min: 0.5 },
-  { key: "low", label: "Low", min: 0 },
+/** Confidence tiers, most-confident first. */
+const TIERS = [
+  { key: "high", label: "High" },
+  { key: "medium", label: "Medium" },
+  { key: "low", label: "Low" },
 ];
 
 /**
@@ -35,7 +36,10 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
     if (findings.length === 0) {
       // A failed summary throws to the tree's error row, never to "clean".
       const summary = await this.cached(SUMMARY_KEY, () => getDeadCodeSummary(repoId));
-      // No findings only means "clean" once an analysis has actually run.
+      // No findings only means "clean" once an analysis has actually run, and
+      // with nothing left that the default list only counts.
+      const more = summary.need_a_look ?? 0;
+      if (more > 0) return [this.messageNode(`${more} ${more === 1 ? "needs" : "need"} a look`)];
       return [
         summary.analyzed_at
           ? this.messageNode(
@@ -48,7 +52,7 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
 
     const roots: RepoTreeNode[] = [];
     for (const tier of TIERS) {
-      const rows = findings.filter((f) => tierOf(f.confidence) === tier.key);
+      const rows = findings.filter((f) => deadCodeConfidenceTier(f.confidence) === tier.key);
       if (rows.length === 0) continue;
       roots.push({
         key: `tier:${tier.key}`,
@@ -76,12 +80,4 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
       command: openFileCommand(this.ctx, row.file_path, row.start_line),
     };
   }
-}
-
-/** Maps a 0-1 confidence to its tier key. */
-function tierOf(confidence: number): string {
-  for (const tier of TIERS) {
-    if (confidence >= tier.min) return tier.key;
-  }
-  return "low";
 }
