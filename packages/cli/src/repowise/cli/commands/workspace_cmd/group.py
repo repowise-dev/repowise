@@ -535,7 +535,7 @@ def workspace_set_default(alias: str) -> None:
     previous_default = ws_config.default_repo
 
     # Update is_primary flags on all entries
-    for repo_entry in ws_config.repos:
+    for repo_entry in (*ws_config.repos, *(m.entry for m in ws_config.left_out)):
         repo_entry.is_primary = repo_entry.alias == alias
 
     ws_config.default_repo = alias

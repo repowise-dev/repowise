@@ -213,6 +213,27 @@ def test_add_without_an_index_names_a_command_that_works(ws, monkeypatch) -> Non
     assert "Skipped sibling:" in _run(ws, monkeypatch, "workspace", "list").output
 
 
+def test_a_server_says_when_the_index_is_newer_than_itself(ws, tmp_path) -> None:
+    from repowise.core.workspace.registry import RepoRegistry
+
+    _list_members(ws, "inside", "../sibling")
+    registry = RepoRegistry(workspace_root=ws, ws_config=WorkspaceConfig.load(ws))
+    with pytest.raises(ValueError, match="Skipped sibling"):
+        registry.resolve_repo_param("sibling")
+    _indexed(tmp_path / "sibling")
+    with pytest.raises(ValueError, match="Restart"):
+        registry.resolve_repo_param("sibling")
+
+
+def test_init_names_a_skipped_member_whose_alias_it_takes(ws, monkeypatch) -> None:
+    _repo(ws / "sibling")
+    _list_members(ws, "../sibling", "inside")
+    flags = ("--yes", "--index-only", "--no-editor-setup")
+    result = _run(ws, monkeypatch, "init", ".", *flags)
+    assert "Dropped sibling" in result.output
+    assert _aliases(ws) == (["inside", "sibling"], [])
+
+
 def test_init_keeps_it_listed(ws, monkeypatch) -> None:
     _repo(ws / "second")
     _list_members(ws, "../sibling", "inside")

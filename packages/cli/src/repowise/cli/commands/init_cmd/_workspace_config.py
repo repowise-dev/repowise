@@ -60,7 +60,9 @@ def build_workspace_config(pick: WorkspacePick, *, console: Console, ask: bool) 
     replace, kept, clashed = _settle_left_out(root, left_out, picked, console=console, ask=ask)
     repos = _merged_repos(root, previous, picked, kept)
     aliases = {e.alias for e in repos}
-    existing.left_out = [m for m in skipped if not replace and m.entry.alias not in aliases]
+    taken, skipped = _partition(skipped, lambda m: m.entry.alias in aliases)
+    _report_kept(console, [], [m.entry for m in taken], [])
+    existing.left_out = [] if replace else skipped
     keep_primary = not replace and not pick.primary_picked
     primary = _primary(existing.default_repo, repos, clashed, pick.primary_alias, keep_primary)
     return _finish(existing, repos, primary)
@@ -155,7 +157,7 @@ def _partition(items: list[Any], pred: Callable[[Any], bool]) -> tuple[list[Any]
 
 
 def _finish(config: Any, repos: list[Any], primary: str) -> Any:
-    for entry in repos:
+    for entry in (*repos, *(m.entry for m in config.left_out)):
         entry.is_primary = entry.alias == primary
     config.repos = repos
     config.default_repo = primary
