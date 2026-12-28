@@ -13,6 +13,7 @@ import math
 import os
 import time
 from collections.abc import Collection, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -400,6 +401,7 @@ def _rescore_stale_findings(
     force_full_rescore: bool,
     git_persisted: bool,
     timings: PhaseTimings | None,
+    write_began: datetime,
 ) -> tuple[Any, Any, Any]:
     """Re-score health and rescan security repo-wide when they are stale.
 
@@ -423,6 +425,7 @@ def _rescore_stale_findings(
                 parsed_files or [],
                 exclude_patterns or [],
                 timings=timings,
+                rewrite_since=write_began,
             )
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
@@ -892,6 +895,7 @@ def _persist_index_only_update(
     # no longer agrees with the commit about to be recorded (#5410).
     prune_refusals: list[str] = []
     degraded_before_persist = len(degraded)
+    write_began = datetime.now(UTC)
     run_async(
         persist_incremental_index(
             repo_path,
@@ -945,6 +949,7 @@ def _persist_index_only_update(
             force_full_rescore=force_full_rescore,
             git_persisted="Git persist" not in failed_steps,
             timings=timings,
+            write_began=write_began,
         )
     )
     stored_dependency_fps = state.get("config_dependency_fingerprints")
@@ -1206,11 +1211,14 @@ async def _rescore_health_from_db(
     exclude_patterns: list[str],
     *,
     timings: PhaseTimings | None = None,
+    rewrite_since: datetime | None = None,
 ) -> None:
     """Full-replace health re-score reading git metadata from the DB.
 
     Shared by the config-changed rebuild path and the periodic decay re-score
     (#728); the work lives in core so the workspace update can run it too.
+    The health history gets one point of the re-scored store, in place of the
+    one this update took at or after *rewrite_since*.
     Stages record ``rescore.*`` rows in *timings*.
     """
     await rescore_health_from_store(
@@ -1220,6 +1228,8 @@ async def _rescore_health_from_db(
         exclude_patterns,
         log=console.print,
         timings=timings,
+        snapshot=True,
+        rewrite_since=rewrite_since,
     )
 
 
@@ -1437,6 +1447,7 @@ def run_decay_health_rescore(
     exclude_patterns: list[str],
     *,
     timings: PhaseTimings | None = None,
+    rewrite_since: datetime | None = None,
 ) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
@@ -1449,7 +1460,12 @@ def run_decay_health_rescore(
     try:
         run_async(
             _rescore_health_from_db(
-                repo_path, graph_builder, parsed_files, exclude_patterns, timings=timings
+                repo_path,
+                graph_builder,
+                parsed_files,
+                exclude_patterns,
+                timings=timings,
+                rewrite_since=rewrite_since,
             )
         )
         return True

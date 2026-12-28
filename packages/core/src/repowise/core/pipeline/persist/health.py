@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,13 +94,16 @@ async def leave_out_false_positives(session: Any, repo_id: str) -> None:
     await session.flush()
 
 
-async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
+async def snapshot_health_from_store(
+    session: Any, repo_id: str, *, rewrite_since: datetime | None = None
+) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
     One writer for the full index and the incremental update. A partial report
     cannot be snapshotted directly, because it holds only the changed files and
     a snapshot has to describe the whole repository; the store after the write
-    holds exactly that, on both paths.
+    holds exactly that, on both paths. *rewrite_since* is what
+    ``save_health_snapshot`` says of it.
 
     Best-effort: a snapshot that fails to write is logged and never fails the
     run that produced the rows it describes. Returns False only for that failure.
@@ -143,7 +147,9 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
         )
         fields = snapshot_fields(kpis, metrics, findings)
         if fields is not None:
-            await save_health_snapshot(session, repo_id, **fields)
+            await save_health_snapshot(
+                session, repo_id, **fields, rewrite_since=rewrite_since
+            )
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
         return False
