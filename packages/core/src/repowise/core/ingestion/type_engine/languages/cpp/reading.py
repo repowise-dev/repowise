@@ -47,6 +47,8 @@ INT: Type = ("x", "int", ())
 _TRUTH = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||", "and", "or"})
 _ORDER = ("int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long")
 _ORDER += ("float", "double", "long double")
+#: What GoogleMock is told a method of a mock by, written as the second argument.
+_MOCKING = frozenset({"EXPECT_CALL", "ON_CALL"})
 #: More steps than this through ``operator->`` and the type is given up.
 _MAX_ARROWS = 8
 
@@ -871,6 +873,9 @@ class CppReader:
         args = self._arguments(given)
         if ref[3] is not None:
             return self._call_in_scope(callee, args, given)
+        if name in _MOCKING:
+            # ``EXPECT_CALL(mock, f(1))`` names the ``f`` of the mock, and no free function.
+            self._not_called(given[1:])
         known, t = self._find(name)
         if known and (t is None or t[0] != "#"):
             self._note(site, _HELD)

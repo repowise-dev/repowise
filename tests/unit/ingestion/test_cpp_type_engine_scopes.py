@@ -608,3 +608,20 @@ void f(Box&& box) {
     assert found == {
         "field": "4", "param": "4", "moved": "3", "inner": "4", "named": "7", "given": "8",
     }  # fmt: skip
+
+
+@pytest.mark.parametrize("macro", ["", "#define EXPECT_CALL(mock, call) SET(mock, call)\n"])
+def test_what_a_mock_expects_is_no_free_function(asked: Asked, macro: str) -> None:
+    found = asked(macro + """struct Mock { MOCK_METHOD(int, send, (int)); };
+int send(int number);
+int make();
+void f(Mock mock) {
+  EXPECT_CALL(mock, /*expected*/send(/*argument*/make())).WillOnce(Return(1));
+  ON_CALL(mock, /*set*/send(_));
+  EXPECT_EQ(/*called*/send(1), 1);
+}
+""")
+    first = 2 + bool(macro)
+    assert found == {
+        "expected": "?name", "argument": str(first + 1), "set": "?name", "called": str(first),
+    }  # fmt: skip
