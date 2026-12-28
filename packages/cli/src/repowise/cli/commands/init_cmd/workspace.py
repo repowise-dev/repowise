@@ -800,6 +800,11 @@ def _repo_state(
     return state
 
 
+def _decisions_by_model(index: _RepoIndex, docs: _RepoDocs) -> bool:
+    """A model read the decisions, now or before. ``workspace add`` has it write only pages."""
+    return index.decisions_read is not None or (docs.by_model and index.provider is not None)
+
+
 def _stamp_repo_scope(
     state: dict[str, Any], repo_path: Path, ctx: _WorkspaceCtx, index: _RepoIndex, docs: _RepoDocs
 ) -> None:
@@ -823,11 +828,7 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    # Without a provider on the index a model wrote the pages only (workspace add).
-    mined = docs.by_model and repo_provider is not None
-    record_decision_lanes(
-        state, repo_path, ran_with_model=mined or index.decisions_read is not None
-    )
+    record_decision_lanes(state, repo_path, ran_with_model=_decisions_by_model(index, docs))
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,
