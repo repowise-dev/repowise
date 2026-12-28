@@ -266,6 +266,29 @@ class TestJaxRsRecognition:
         ]
         assert [p for _off, p in jaxrs_class_paths(source)] == ["/v1"]
 
+    def test_a_path_written_above_the_verb_is_its_sub_path(self) -> None:
+        source = (
+            "@Path(\"/v1\")\npublic class R {\n"
+            '  @GET\n  public R all() { return null; }\n'
+            '  @Path("/{id}")\n  @Produces({"text/plain"})\n  @GET\n  public R one() { return null; }\n'
+            '  // @Path("/old")\n  @POST\n  public R add() { return null; }\n'
+            "  @Path(Paths.NAME)\n  @PUT\n  public R named() { return null; }\n}\n"
+        )
+        assert [(r.verb, r.path) for r in jaxrs_routes(source)] == [
+            ("GET", ""),
+            ("GET", "/{id}"),
+            ("POST", ""),
+            ("PUT", None),
+        ]
+
+    def test_a_path_above_a_verb_stays_with_its_own_kotlin_function(self) -> None:
+        source = (
+            '@Path("/v1")\nclass R {\n'
+            '  @Path("/a")\n  @GET\n  fun a() = "a"\n'
+            '  @GET\n  @Path("/b")\n  fun b() = "b"\n}\n'
+        )
+        assert [(r.verb, r.path) for r in jaxrs_routes(source)] == [("GET", "/a"), ("GET", "/b")]
+
     def test_a_method_path_is_not_read_as_the_class_prefix(self) -> None:
         # Both are spelled `@Path`; only the declaration each one reaches apart.
         source = (

@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import chain
+from itertools import chain, takewhile
 from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
@@ -1460,6 +1460,9 @@ _JAXRS_VERB_RE = re.compile(rf"@(?P<verb>{_JAXRS_VERBS})\b")
 # Any `@Path(...)`, literal or not.
 _JAXRS_PATH_OPEN_RE = re.compile(r"@Path\s*\(")
 
+# Annotations in a row, their arguments left out.
+_ANNOTATION_RUN_RE = re.compile(r"(?:@[\w.]+|[\s()])*")
+
 # A MicroProfile REST client: a JAX-RS interface whose routes are calls out.
 _MICROPROFILE_CLIENT_RE = re.compile(r"@RegisterRestClient\b")
 
@@ -1498,6 +1501,12 @@ def jaxrs_class_paths(content: str) -> list[tuple[int, str]]:
     return out
 
 
+def _only_annotations(content: str, start: int, end: int) -> bool:
+    """Whether *content* holds nothing but annotations and comments from *start* to *end*."""
+    code = takewhile(lambda at: at[0] < end, _jvm_code(content, start))
+    return _ANNOTATION_RUN_RE.fullmatch("".join(c for _, c, depth in code if depth == 0)) is not None
+
+
 def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     """Verb-annotated resource methods in *content*.
 
@@ -1505,10 +1514,21 @@ def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     ``None`` when it names one this cannot read (a constant); the class prefix
     is stitched on by the consumer, the only side that knows how to compose one.
     """
+    annotations = micronaut_annotations(content)
+    paths = [m for m in _JAXRS_PATH_OPEN_RE.finditer(content) if m.start() in annotations]
     for m in _JAXRS_VERB_RE.finditer(content):
         end = _jaxrs_decl_end(content, m.start())
-        sub = _JAXRS_PATH_RE.search(content, m.end(), end)
-        if sub is None and _JAXRS_PATH_OPEN_RE.search(content, m.end(), end):
+        above = next((p.start() for p in reversed(paths) if p.start() < m.start()), None)
+        if (
+            above is not None
+            and _jaxrs_decl_end(content, above) == end
+            and _only_annotations(content, above, m.start())
+        ):
+            sub = _JAXRS_PATH_RE.match(content, above)
+            path = sub.group("path") if sub else None
+        elif (sub := _JAXRS_PATH_RE.search(content, m.end(), end)) is None and (
+            _JAXRS_PATH_OPEN_RE.search(content, m.end(), end)
+        ):
             path = None
         else:
             path = sub.group("path") if sub else ""
