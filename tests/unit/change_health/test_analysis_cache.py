@@ -15,8 +15,7 @@ import pytest
 
 from repowise.core.analysis.change_health import ChangeHealthDeltaService, DeltaRequest
 from repowise.core.analysis.change_health import analyzer as analyzer_mod
-from repowise.core.analysis.health import complexity
-from repowise.core.analysis.health import engine as engine_mod
+from repowise.core.analysis.health import complexity, version
 from repowise.core.analysis.health import walk_cache as walk_cache_mod
 from repowise.core.ingestion import parse_cache as parse_cache_mod
 
@@ -107,7 +106,7 @@ def test_a_new_analyzer_version_keeps_the_walks(repo, tmp_path, monkeypatch):
     # The walk keys on the walker's code, so a scoring-only bump re-uses it.
     cache = tmp_path / "cache"
     expected = _comparable(repo, cache)
-    monkeypatch.setattr(engine_mod, "HEALTH_ANALYZER_VERSION", -1)
+    monkeypatch.setattr(version, "HEALTH_ANALYZER_VERSION", -1)
     counter = _Counter(monkeypatch)
     assert _comparable(repo, cache) == expected
     assert counter.walks == 0

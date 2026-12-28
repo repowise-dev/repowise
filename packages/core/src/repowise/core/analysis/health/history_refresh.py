@@ -23,8 +23,6 @@ from typing import Any
 
 from .biomarker_names import canonical_biomarker
 from .biomarkers.base import BiomarkerResult, FileContext
-from .biomarkers.function_hotspot import BIOMARKER as FUNCTION_HOTSPOT
-from .biomarkers.registry import registered_biomarkers
 from .complexity.languages import has_health_dialect
 from .finding_identity import finding_public_id
 from .function_churn import FileChurn, read_candidates
@@ -56,7 +54,9 @@ def refreshed_markers(function_churn: Mapping[str, FileChurn] | None) -> frozens
     """The markers a refresh judges again, given the function changes the index has."""
     if function_churn is None:
         return REFRESHABLE_MARKERS
-    return REFRESHABLE_MARKERS | {FUNCTION_HOTSPOT.name}
+    from .biomarkers.function_hotspot import BIOMARKER
+
+    return REFRESHABLE_MARKERS | {BIOMARKER.name}
 
 
 @dataclass
@@ -136,6 +136,8 @@ def refresh_history(
     *repo_function_mod_p80* the bar they give; ``None`` for the first leaves
     ``function_hotspot`` as stored.
     """
+    # Every update imports this module, and most re-judge nothing: the detectors load here.
+    from .biomarkers.registry import registered_biomarkers
     from .file_evaluator import _RunConfig  # it imports this module
 
     run = _RunConfig.read(config)

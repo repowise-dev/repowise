@@ -8,7 +8,7 @@ import {
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 import { healthBandColor } from "../health/tokens";
 import { formatNumber } from "../lib/format";
-import { docPageCount } from "./overview-model";
+import { docPageCount, ownedFilesTotal } from "./overview-model";
 import { INLINE_LINK } from "../shared/link-styles";
 
 export interface SnapshotCopy {
@@ -161,7 +161,7 @@ export function buildSnapshotFigures(
       key: "ownership",
       label: c.ownership,
       value: formatNumber(sole),
-      caption: c.ownershipCaption(sole, stats.file_count),
+      caption: c.ownershipCaption(sole, ownedFilesTotal(summary)),
       href: `${hrefs.base}/owners`,
     });
   }

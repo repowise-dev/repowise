@@ -21,6 +21,7 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 from ...models import RefactoringPayoff, RefactoringSuggestion, _now_utc
 from .._shared import _BATCH_SIZE
 from .function_facts import get_file_facts
+from .refactoring import plan_is_gone
 
 _MEASURES = ("ccn", "nloc", "params")
 
@@ -136,7 +137,7 @@ async def plan_payoff(session: AsyncSession, row: RefactoringSuggestion) -> dict
     is what left the target, beside the plan's own prediction in its
     ``evidence`` (``ccn_removed``, ``slice_nloc``).
     """
-    if row.status != "resolved" or row.status_reason != "no_longer_detected":
+    if not plan_is_gone(row.status, row.status_reason):
         return None
     payoff = (
         await session.execute(

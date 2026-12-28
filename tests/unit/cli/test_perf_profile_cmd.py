@@ -10,12 +10,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands import perf_profile_cmd
 from repowise.cli.commands.perf_cmd import perf_group
 from repowise.core.evidence.profile_command import ProfilePlan, ProfileRefusal
 from repowise.core.persistence.models import FunctionFact, Repository
+from tests.unit._cli_runner import split_runner
 from tests.unit.cli.test_evidence_cmd import _db, _indexed_copy, _stored
 
 #: Writes a repowise-evidence-v1 profile of ``src/app.py::build`` to the path it is given.
@@ -75,7 +75,7 @@ def _stand_in(
 
 
 def _profile(*args: str):
-    return CliRunner(mix_stderr=False).invoke(perf_group, ["profile", *args])
+    return split_runner().invoke(perf_group, ["profile", *args])
 
 
 def test_one_command_profiles_stores_shows_the_rows_and_saves_a_baseline(repo, monkeypatch) -> None:

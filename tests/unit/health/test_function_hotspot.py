@@ -71,6 +71,8 @@ def test_positive_high_churn_high_ccn():
     assert len(findings) == 1
     assert findings[0].biomarker_type == "function_hotspot"
     assert findings[0].details["modification_count"] >= 5
+    # Blame sees only commits that still own a line, so the count is a lower bound.
+    assert "modified across at least 8 commits" in findings[0].reason
     assert findings[0].severity in {Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL}
 
 

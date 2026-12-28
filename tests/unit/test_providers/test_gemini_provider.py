@@ -356,3 +356,29 @@ def test_other_gemini_400_stays_unclassified():
     error = ProviderError("gemini", "400 INVALID_ARGUMENT. bad schema", status_code=400)
 
     assert describe_provider_error(error) is None
+
+
+# ---------------------------------------------------------------------------
+# Thinking levels per model
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "levels"),
+    [
+        ("gemini-3.5-flash-lite", ("minimal", "low", "medium", "high")),
+        ("gemini-3.8-flash", ("low", "medium", "high")),
+        ("gemini-3-pro-preview", ("low", "high")),
+        ("gemini-3.1-flash-lite-image", ("minimal", "high")),
+        # Think, but answer 400 to any thinking level.
+        ("gemini-2.5-flash", ()),
+        ("gemini-9-unknown", ("low", "medium", "high")),
+    ],
+)
+def test_a_thinking_model_offers_only_the_levels_it_takes(monkeypatch, model, levels):
+    listed = {gemini_module._gemini_cache_key(None): {model}}
+    monkeypatch.setattr(gemini_module, "_GEMINI_THINKING_MODELS_BY_BASE", listed)
+    option = gemini_module._gemini_model_option({"name": f"models/{model}", "thinking": True}, "x")
+
+    assert option.reasoning_modes == ("auto", *levels)
+    assert GeminiProvider(api_key="k", model=model).supported_reasoning_modes() == ("auto", *levels)

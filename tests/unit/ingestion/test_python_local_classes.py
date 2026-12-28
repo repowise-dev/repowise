@@ -428,7 +428,7 @@ def test_a_local_class_has_the_methods_of_its_bases(tmp_path, base, call):
     assert ("make", stop) in _edges(_graph(tmp_path, parsed), "calls")
 
 
-def test_a_method_behind_an_unread_base_or_on_a_function_is_not_guessed(tmp_path):
+def test_a_method_behind_a_library_base_is_linked_and_one_on_a_function_is_not(tmp_path):
     parsed = _parse(tmp_path, """from elsewhere import Far
 
 class Base:
@@ -443,9 +443,24 @@ def make():
     leaf.stop()
     wrap.stop()
 """)
-    assert not {target for _, target in _edges(_graph(tmp_path, parsed), "calls")} & {
-        "Base::stop", "make::wrap::stop",
-    }
+    targets = {target for _, target in _edges(_graph(tmp_path, parsed), "calls")}
+    assert "Base::stop" in targets
+    assert "make::wrap::stop" not in targets
+
+
+def test_a_method_behind_a_base_without_a_name_is_not_guessed(tmp_path):
+    parsed = _parse(tmp_path, """from elsewhere import far
+
+class Base:
+    def stop(self): pass
+
+def make():
+    class Leaf(far(), Base): pass
+    leaf = Leaf()
+    leaf.stop()
+""")
+    targets = {target for _, target in _edges(_graph(tmp_path, parsed), "calls")}
+    assert "Base::stop" not in targets
 
 
 def test_a_value_in_a_local_class_body_is_the_name_the_function_binds(tmp_path):

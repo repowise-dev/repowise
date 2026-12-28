@@ -29,7 +29,12 @@
  * their care avoiding.
  */
 
-import { formatScore } from "@repowise-dev/types/health";
+import {
+  bandForScore,
+  FAIR_MIN,
+  formatScore,
+  isWeakHealthBand,
+} from "@repowise-dev/types/health";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
   HealthCoverageResponse,
@@ -48,9 +53,6 @@ import { RiskCoverageScatter } from "./risk-coverage-scatter";
 import { scoreBadgeClass } from "./tokens";
 import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
 import { CiHint } from "../shared/ci-hint";
-
-/** Below this, a file no test reaches is worth leading with. */
-const AT_RISK_SCORE = 6;
 
 /** The floor statement the hero and the list share. */
 export const UNREACHED_TITLE = "No test reaches these through the graph";
@@ -137,7 +139,8 @@ export function InferredTestsView({
   const atRisk = useMemo(
     () =>
       map.files.filter(
-        (f) => isGap(f) && f.health_score != null && f.health_score < AT_RISK_SCORE,
+        (f) =>
+          isGap(f) && f.health_score != null && isWeakHealthBand(bandForScore(f.health_score)),
       ).length,
     [map.files],
   );
@@ -227,7 +230,7 @@ export function InferredTestsView({
               not counted as unreached.
             </p>
             <p>
-              The figure counts the unreached files that also score as weak. Treat the
+              The figure counts the unreached files that also score as weak, under {FAIR_MIN}. Treat the
               list as a floor. It misses code a framework invokes rather than your code
               calling it, such as route handlers, CLI commands and plugin registries.
               Reaching is not executing either, so &ldquo;a test reaches this&rdquo; is
