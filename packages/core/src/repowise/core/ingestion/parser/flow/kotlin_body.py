@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
 from ...type_engine.facts import REST, UNREAD, Bound, Expr, Param, TRef, plain
 from ...type_engine.limits import MAX_NESTING
+from .chains import ChainReader
 
 if TYPE_CHECKING:
     from .kotlin import KotlinFile
@@ -230,8 +231,13 @@ def _as_type(node: Any) -> TRef:
     return UNREAD
 
 
-class KotlinBody:
+class KotlinBody(ChainReader):
     """Reads the expressions and statements of one member."""
+
+    CALL = "call_expression"
+    LINKS = frozenset(
+        {"call_expression", "navigation_expression", "index_expression", "unary_expression"}
+    )
 
     def __init__(self, file: KotlinFile, owner: int) -> None:
         self.file = file
@@ -278,6 +284,9 @@ class KotlinBody:
         return len(self.sites) - 1
 
     def _call_expression(self, node: Any) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         inside = named(node)
         callee, targs, args = inside[0], None, None
         last = None
