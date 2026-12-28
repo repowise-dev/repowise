@@ -37,8 +37,8 @@ _GEM = re.compile(rf"gem\s*\(?\s*{_NAME}")
 _GEMSPEC_DEP = re.compile(rf"\.add_(?P<kind>runtime_|development_)?dependency\s*\(?\s*{_NAME}")
 # The version strings that follow a name: ``, "~> 7.1", ">= 7.1.2"``, or in a list
 # of nothing else.
-_VERSION = r"""(?:"[^"]*"|'[^']*')"""
-_VERSIONS = re.compile(rf"(?:\s*,\s*(?:{_VERSION}|\[\s*{_VERSION}(?:\s*,\s*{_VERSION})*\s*\]))*")
+_LITERAL = r"""(?:"[^"]*"|'[^']*')"""
+_VERSIONS = re.compile(rf"(?:\s*,\s*(?:{_LITERAL}|\[\s*{_LITERAL}(?:\s*,\s*{_LITERAL})*\s*\]))*")
 # How RubyGems writes a string in a gemspec it generates: ``%q<rack>.freeze``.
 _PERCENT_Q = re.compile(r"%q<([^<>]*)>")
 _FREEZE = re.compile(r"""(?<=["'])\.freeze\b""")
