@@ -33,6 +33,7 @@ from repowise.core.analysis.decisions.policy import (
 )
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.forges import detect_forge, get_forge
+from repowise.core.redaction import redact_secrets
 
 from .adr import (
     _ADR_STATUS_MAP,
@@ -849,8 +850,12 @@ class DecisionExtractor:
             except Exception as exc:
                 # Recorded as well as logged: the CLI pins core logging to
                 # ERROR, so the report is where a failed source shows up.
-                failures[name] = f"{type(exc).__name__}: {exc}"
-                logger.warning("decision_extractor.source_failed", source=name, error=str(exc))
+                failures[name] = f"{type(exc).__name__}: {redact_secrets(str(exc))}"
+                logger.warning(
+                    "decision_extractor.source_failed",
+                    source=name,
+                    error=redact_secrets(str(exc)),
+                )
                 return []
             finally:
                 if on_step:

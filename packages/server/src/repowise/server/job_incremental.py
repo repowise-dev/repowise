@@ -8,6 +8,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.redaction import redact_secrets
 from repowise.server.job_state import _load_state
 
 logger = structlog.get_logger(__name__)
@@ -98,7 +99,7 @@ async def _incremental_page_regen(
         return pages
 
     except Exception as exc:
-        logger.warning("incremental_page_regen_failed", error=str(exc))
+        logger.warning("incremental_page_regen_failed", error=redact_secrets(str(exc)))
         return []
 
 

@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from repowise.core.redaction import redact_secrets
+
 #: Answers worth one more try: a busy or briefly failing host.
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 #: Methods safe to send twice. A POST that timed out or met a 5xx may have
@@ -37,7 +39,7 @@ class ForgeApiError(Exception):
     """A request failed; ``status`` is the HTTP status, ``None`` when unreachable."""
 
     def __init__(self, message: str, status: int | None = None) -> None:
-        super().__init__(message)
+        super().__init__(redact_secrets(message))
         self.status = status
 
 

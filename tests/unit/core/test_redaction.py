@@ -5,8 +5,12 @@ Every value is made up and joined from parts, so no scanner reads one here.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from repowise.core.forges.rest import ForgeApiError
+from repowise.core.providers.llm.base import ProviderError
 from repowise.core.redaction import redact_secrets
 
 _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
@@ -33,6 +37,7 @@ _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
         "AK" + "IA" + "ABCDEFGH234567AB",
         "np" + "m_" + _RUN[:36],
         "py" + "pi-AgE" + _RUN,
+        "AS" + "IA" + "ABCDEFGH234567AB",
     ],
 )
 def test_a_token_with_an_issuer_prefix_is_blanked(token: str) -> None:
@@ -67,7 +72,29 @@ def test_a_token_before_the_host_is_blanked(userinfo: str) -> None:
         "npm_config_registry_for_internal_packages_only",
         "pypi-publish-to-the-internal-index",
         "github_patches/ghs_helpers.py and hf_hub_download",
+        "github_pat_authentication and github_pat_expiry_warning",
+        "sk_test_authentication, rk_prod_environment1",
+        "xoxo-hugs-and-kisses",
+        "ASIAPACIFICSOUTHEAST",
     ],
 )
 def test_names_paths_and_hashes_stay_readable(text: str) -> None:
     assert redact_secrets(text) == text
+
+
+def test_a_key_is_blanked_after_a_name_joined_to_it() -> None:
+    assert redact_secrets("key_" + "sk" + "-" + _RUN) == "key_[redacted]"
+
+
+@pytest.mark.parametrize("piece", ["ey" + "J-", "github" + "_pat_", "xox" + "b-", "sk" + "-", "a:"])
+def test_a_long_line_of_repeats_takes_no_time(piece: str) -> None:
+    text = piece * 20_000
+    started = time.perf_counter()
+    redact_secrets(text)
+    assert time.perf_counter() - started < 2
+
+
+def test_provider_and_forge_errors_hold_no_token() -> None:
+    token = "sk" + "-" + _RUN
+    assert str(ProviderError("openai", f"bad key {token}", 401)) == "[openai] bad key [redacted]"
+    assert str(ForgeApiError(f"bad token {token}", 401)) == "bad token [redacted]"

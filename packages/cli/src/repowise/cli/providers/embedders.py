@@ -11,6 +11,7 @@ from repowise.cli.providers.keys import (
     embedder_key_env_vars,
     resolve_embedder_api_key,
 )
+from repowise.core.redaction import redact_secrets
 
 
 def _embedder_kwargs(embedder_name: str, repo_path: Any = None) -> dict[str, Any]:
@@ -329,7 +330,7 @@ def build_embedder(
                 searched = f"\nNo API key was found in any of:\n{places}"
 
         # Escaped: an install hint such as "repowise[local-embed]" is not markup.
-        problem = f"{type(exc).__name__}: {escape(str(exc))}{searched}"
+        problem = f"{type(exc).__name__}: {escape(redact_secrets(str(exc)))}{searched}"
         if not fallback:
             err_console.print(
                 f"[red]Embedder '{embedder_name_resolved}' could not be built:[/red] {problem}"

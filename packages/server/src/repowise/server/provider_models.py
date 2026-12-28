@@ -198,7 +198,7 @@ def _fetch(provider_id: str, kwargs: dict[str, Any]) -> _Fetched:
         if spec.api_key_envs and not secret:
             message = f"Add an API key for {spec.label} to list its models."
         else:
-            message = f"{spec.label} is not set up: {exc}"
+            message = f"{spec.label} is not set up: {redact_secrets(str(exc))}"
         return _failed(provider_id, _redact(message, secret, base_url))
     try:
         options = _discover(provider)
@@ -287,6 +287,13 @@ _DESCRIBERS = (
 
 
 _USERINFO = re.compile(r"(https?://)[^/\s@]+@")
+# A provider quotes a rejected key cut short. Elsewhere this would eat words such as ``sk-learn``.
+_SHORT_KEY = re.compile(r"(?<![A-Za-z0-9])sk-[\w-]{4,}")
+
+
+def redact_provider_error(text: str) -> str:
+    """:func:`redact_secrets`, and the short ``sk-`` pieces only a provider's answer holds."""
+    return redact_secrets(_SHORT_KEY.sub("[redacted]", text))
 
 
 def _redact(text: str, secret: Any, base_url: str | None = None) -> str:
@@ -296,7 +303,7 @@ def _redact(text: str, secret: Any, base_url: str | None = None) -> str:
     text = _USERINFO.sub(r"\1", text)
     if secret and secret != LOCAL_SERVER_API_KEY:
         text = text.replace(str(secret), "***")
-    return redact_secrets(text)
+    return redact_provider_error(text)
 
 
 _NUMBER = re.compile(r"\d+")

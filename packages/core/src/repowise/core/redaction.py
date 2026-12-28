@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 _SECRET_PATTERNS = (
-    re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"),  # OpenAI / Anthropic
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}"),  # OpenAI / Anthropic
     re.compile(r"\bAIza[A-Za-z0-9_-]{10,}"),  # Google
     re.compile(r"\bAQ\.A[A-Za-z0-9_-]{30,}"),  # Google, the newer key form
     re.compile(r"\bgsk_[A-Za-z0-9]{20,}"),  # Groq
@@ -18,18 +18,18 @@ _SECRET_PATTERNS = (
     re.compile(r"\btgp_v1_[A-Za-z0-9_-]{20,}"),  # Together
     re.compile(r"\bhf_[A-Za-z0-9]{30,}"),  # Hugging Face
     # A JSON web token: Eden AI keys, and what many gateways hand out.
-    re.compile(r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}(?:\.[\w-]+)?"),
+    re.compile(r"(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}(?:\.[\w-]+)?"),
     re.compile(r"\bghs_\d+_[\w-]{10,}(?:\.[\w-]+)*"),  # GitHub app, with its app id
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{10,}"),  # GitHub
-    re.compile(r"\bgithub_pat_\w{10,}"),  # GitHub fine-grained
+    re.compile(r"\bgithub_pat_[A-Za-z0-9]{16,}\w*"),  # GitHub fine-grained
     re.compile(r"\bgl(?:pat|dt|rt|ptt|oas|imt|cbt)-[\w.-]{10,}"),  # GitLab
     re.compile(r"\bGR1348941[\w-]{10,}"),  # GitLab runner registration
     re.compile(r"\b[0-9A-Za-z]{76}AZDO[0-9A-Za-z]{4}\b"),  # Azure DevOps
     re.compile(r"\bAT(?:ATT3xFf|CTT3xFf|BB)[\w=-]{20,}"),  # Atlassian, Bitbucket
-    re.compile(r"\bxox[a-z]-[A-Za-z0-9-]{10,}"),  # Slack
+    re.compile(r"\bxox(?:[a-ceprs]-\d|d-)[A-Za-z0-9-]{9,}"),  # Slack
     re.compile(r"\bxapp-\d-[A-Za-z0-9-]{10,}"),  # Slack app
-    re.compile(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{10,}"),  # Stripe
-    re.compile(r"\b(?:AKIA|ASIA)[A-Z2-7]{16}\b"),  # AWS access key id
+    re.compile(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{20,}"),  # Stripe
+    re.compile(r"\b(?:AKIA|ASIA(?=[A-Z]{0,15}[2-7]))[A-Z2-7]{16}\b"),  # AWS access key id
     re.compile(r"\bnpm_[A-Za-z0-9]{30,}"),
     re.compile(r"\bpypi-AgE[\w-]{10,}"),
 )

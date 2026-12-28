@@ -20,6 +20,7 @@ import structlog
 from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
 from repowise.core.providers.llm.error_hints import describe_provider_error
+from repowise.core.redaction import redact_secrets
 
 from .. import onboarding as _onboarding
 from ..agent_digest import MODULE_SIGNALS_KEY, module_signals, split_questions
@@ -134,7 +135,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
     a reader. Stamping both meant a keyless wiki flagged every model-written
     page it had, which is all of them.
     """
-    page.metadata[STUB_FALLBACK_ERROR] = str(exc)[:500]
+    page.metadata[STUB_FALLBACK_ERROR] = redact_secrets(str(exc))[:500]
     hint = describe_provider_error(exc)
     if hint is not None:
         page.metadata[STUB_FALLBACK_HINT] = hint.as_dict()
@@ -143,7 +144,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
         "page_generation.stub_fallback",
         page_type=page_type,
         target_path=page.target_path,
-        error=str(exc),
+        error=redact_secrets(str(exc)),
     )
     return page
 
