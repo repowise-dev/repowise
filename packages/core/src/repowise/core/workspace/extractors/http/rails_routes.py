@@ -43,7 +43,7 @@ _SINGULAR_ACTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
 
 _NAMESPACE_RE = re.compile(r"\bnamespace\s+(?::(\w+)|\"([^\"]+)\"|'([^']+)')")
 _SCOPE_RE = re.compile(
-    r"\bscope\s+(?:path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
+    r"\bscope\s+(?:(?:\w+:[^\n]*?,\s*)?path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
 )
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
