@@ -835,11 +835,11 @@ class DjangoModels:
         package holding ``models.py`` (or the ``models/`` package), renamed by
         an ``AppConfig.label`` in its ``apps.py``."""
         parts = path.split("/")
-        if parts[-1] == "models.py" and len(parts) >= 2:
-            pkg = parts[:-1]
-        elif "models" in parts[:-1]:
+        if "models" in parts[:-1]:  # first: `shop/models/models.py` is of `shop`
             at = len(parts) - 2 - parts[:-1][::-1].index("models")
             pkg = parts[:at]
+        elif parts[-1] == "models.py" and len(parts) >= 2:
+            pkg = parts[:-1]
         else:
             return None
         if not pkg:

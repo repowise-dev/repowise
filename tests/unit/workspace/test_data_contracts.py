@@ -560,6 +560,20 @@ class TestOrmProviders:
             ("data::orders_orderitem", "orders/models/order.py", 3, ContractOrigin.NAME_CONVENTION)
         ]
 
+    def test_a_models_module_inside_the_models_package_keeps_the_app_label(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "shop/orders/models/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Order(models.Model):\n"
+            "    qty = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::orders_order"]
+
     def test_jpa_table_annotation(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
