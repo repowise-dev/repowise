@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from ...ingestion.models import EXTENSION_TO_LANGUAGE
+from ...ingestion.resolvers.typescript import relative_candidates
+from ...ingestion.source_mask import mask_source
 from .dynamic_markers import read_source_text
 
 
@@ -85,6 +89,31 @@ def _posix_normpath(config_dir: Path, raw: str) -> str:
     import posixpath
 
     return posixpath.normpath(posixpath.join(config_dir.as_posix(), raw))
+
+
+#: An ES import or re-export, ``import()`` or ``require()`` of one literal, in
+#: code whose string bodies are blanked: the last group spans the specifier.
+_JS_IMPORT_RE = re.compile(
+    r"""(?<![\w$])(?<![^.]\.)(?:(?:import|require)\s*\(|from|import)\s*(["'`])( +)\1"""
+)
+
+
+def relative_js_imports(path: str, blob: bytes, exists: Callable[[str], bool]) -> Iterator[str]:
+    """Each file the JS or TS text *blob* of *path* imports by a relative path.
+
+    An import that several existing files fit is left out: which one it loads is
+    the build's choice.
+    """
+    suffix = Path(path).suffix.lower()
+    if EXTENSION_TO_LANGUAGE.get(suffix) not in ("javascript", "typescript") or b"./" not in blob:
+        return
+    text = blob.decode("utf-8", "replace")
+    for m in _JS_IMPORT_RE.finditer(mask_source(text, suffix, strings=True)):
+        specifier = text[slice(*m.span(2))]
+        if specifier.startswith(("./", "../")):
+            fits = {p for p in relative_candidates(specifier, path, sfc=True) if exists(p)}
+            if len(fits) == 1:
+                yield fits.pop()
 
 
 def _find_ts_export_aliases(parsed_files: dict) -> dict[str, dict[str, str]]:

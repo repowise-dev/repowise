@@ -121,6 +121,7 @@ from .source_prepasses import (  # noqa: F401  (moved scans re-exported)
     _find_jsx_namespace_files,
     _find_ts_export_aliases,
     _posix_normpath,
+    relative_js_imports,
 )
 from .swift_reachability import (
     build_swift_named_files,
@@ -232,6 +233,7 @@ class DeadCodeAnalyzer:
         self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
         self._unindexed_specifiers: set[str] = set()
+        self._unindexed_imports: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
         # the raw text of *every* indexed file rather than of a suffix-filtered
         # subset. Empty when a caller has no source access, which is what makes
@@ -632,6 +634,7 @@ class DeadCodeAnalyzer:
             return self._unindexed_tokens
 
         tokens: dict[str, str] = {}
+        unread = {path for path, _ in self._unindexed_source_files}
         for rel_path, blob, is_template in self._unread_texts():
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
@@ -643,6 +646,9 @@ class DeadCodeAnalyzer:
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
                 for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
+            self._unindexed_imports.update(
+                relative_js_imports(rel_path, blob, lambda p: p in unread or p in self.graph)
             )
             # Swift's same-module type references can explain a whole-file
             # finding, but generated/vendor sources cannot vouch for liveness.
@@ -679,17 +685,24 @@ class DeadCodeAnalyzer:
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]
     ) -> list[DeadCodeFindingData]:
-        """Downgrade findings an unread file could explain.
+        """Drop the files an unread script imports; downgrade findings an unread file could explain.
 
-        Mutates in place and returns the same list. Never raises a finding's
-        confidence and never deletes one: a reader still sees the candidate,
-        but it stops claiming to be deletion-ready on evidence we do not have.
+        A relative import that fits one file uses that file, though not each of
+        its exports. Anything weaker is a doubt: a reader still sees the
+        candidate, but it stops claiming to be deletion-ready on evidence we do
+        not have. Never raises a finding's confidence.
         """
         if not self._unindexed_source_files:
             return findings
         tokens = self._unindexed_identifier_tokens()
         if not tokens:
             return findings
+        findings = [
+            f
+            for f in findings
+            if f.kind is not DeadCodeKind.UNREACHABLE_FILE
+            or f.file_path not in self._unindexed_imports
+        ]
 
         # Sorted so the same skipped set always yields the same evidence text.
         skipped = sorted(path for path, _ in self._unindexed_source_files)

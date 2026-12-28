@@ -206,3 +206,102 @@ class TestUnindexedPathImport:
         finding = _finding(symbol_name="Orphan", file_path="registry/blocks/login/page.tsx")
         _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
         assert finding.confidence == 0.9
+
+
+def _file_kept(
+    repo: Path,
+    text: str,
+    target: str = "gen/a.mjs",
+    *,
+    others: tuple[str, ...] = (),
+    importer: str = "gen/index.mjs",
+    reason: str = "generated",
+) -> bool:
+    """Whether *target* is still reported when the unread *importer* holds *text*."""
+    path = repo / importer
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    graph = nx.DiGraph()
+    graph.add_nodes_from([target, *others], node_type="file")
+    finding = _finding(symbol_name=None, file_path=target, kind=DeadCodeKind.UNREACHABLE_FILE)
+    export = _finding(symbol_name="Orphan", file_path=target)
+    kept = DeadCodeAnalyzer(
+        graph, repo_root=repo, unindexed_source_files=[(importer, reason)]
+    )._clamp_for_unindexed_importers([finding, export])
+    # An import of the file does not vouch for each of its exports.
+    assert kept[-1] is export
+    return kept[0] is finding
+
+
+class TestUnreadRelativeImport:
+    """A relative import in an unread script uses the one file it fits."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'const load = () => import("./a.mjs")',
+            "import a from './a.mjs'",
+            "import './a.mjs'",
+            "export * from './a.mjs'",
+            "import {\n  one,\n  two,\n} from './a.mjs'",
+            "const all = [...require('./a.mjs')]",
+            'import(/* webpackChunkName: "a" */ `./a.mjs`)',
+            "import a from '../gen/a.mjs'",
+        ],
+    )
+    def test_import_syntax_drops_the_file(self, tmp_path: Path, text: str) -> None:
+        assert not _file_kept(tmp_path, text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "const path = './a.mjs'",
+            "read('./a.mjs')",
+            "loader.require('./a.mjs')",
+            "// import a from './a.mjs'",
+            "/** @type {import('./a.mjs').A} */",
+            "const code = \"import './a.mjs'\"",
+            "import a from 'a.mjs'",
+            "import(`./${name}.mjs`)",
+        ],
+    )
+    def test_any_other_mention_does_not(self, tmp_path: Path, text: str) -> None:
+        assert _file_kept(tmp_path, text)
+
+    def test_a_file_skipped_for_its_size_counts_too(self, tmp_path: Path) -> None:
+        text = "import a from './gen/a'"
+        assert not _file_kept(
+            tmp_path, text, "gen/a/index.ts", importer="app.ts", reason="over_max_size"
+        )
+
+    def test_the_path_starts_at_the_folder_of_the_writer(self, tmp_path: Path) -> None:
+        assert _file_kept(tmp_path, "import './a.mjs'", importer="index.mjs")
+
+    @pytest.mark.parametrize("other", ["gen/a.js", "gen/a/index.ts"])
+    def test_an_import_two_files_fit_stays_a_doubt(self, tmp_path: Path, other: str) -> None:
+        assert not _file_kept(tmp_path, "import './a'", "gen/a.ts")
+        assert _file_kept(tmp_path, "import './a'", "gen/a.ts", others=(other,))
+
+    def test_a_page_template_is_no_importer(self, tmp_path: Path) -> None:
+        text = '<script type="module">import "./a.mjs"</script>'
+        assert _file_kept(tmp_path, text, importer="gen/page.ejs", reason="template")
+
+    def test_each_unread_file_is_scanned_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.dead_code import analyzer as analyzer_mod
+
+        scanned: list[str] = []
+        scan = analyzer_mod.relative_js_imports
+        monkeypatch.setattr(
+            analyzer_mod,
+            "relative_js_imports",
+            lambda path, *rest: scanned.append(path) or scan(path, *rest),
+        )
+        (tmp_path / "index.mjs").write_text("import './a.mjs'", encoding="utf-8")
+        analyzer = _analyzer(tmp_path, [("index.mjs", "generated")])
+        for name in ("a.mjs", "b.mjs"):
+            analyzer._clamp_for_unindexed_importers(
+                [_finding(symbol_name=None, file_path=name, kind=DeadCodeKind.UNREACHABLE_FILE)]
+            )
+        assert scanned == ["index.mjs"]
