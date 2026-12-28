@@ -888,3 +888,29 @@ def test_reading_an_attribute_that_finds_no_type_keeps_nothing(tmp_path: Path, b
         "Host.cs": f"public class Host {{ public {body} }}\n".encode(),
     }
     assert "Other.cs" in _flagged(_report(tmp_path, sources))
+
+
+@pytest.mark.parametrize(
+    ("read", "held"), [("ExcludeFromCodeCoverageAttribute", True), ("OtherAttribute", False)]
+)
+def test_a_type_whose_inert_attribute_a_scan_reads_is_never_deletion_ready(
+    tmp_path: Path, read: str, held: bool
+) -> None:
+    sources = {
+        "App.csproj": b'<Project Sdk="Microsoft.NET.Sdk"></Project>',
+        "Lib/Old.cs": (
+            b"namespace App.Lib;\n[ExcludeFromCodeCoverage]\npublic class Old {}\n"
+            b"public class Used { public void Go() {} }\n"
+        ),
+        "Main.cs": (
+            b"using App.Lib;\nnamespace App;\n"
+            b"class Run { Used u; void X(Used v) { v.Go(); } }\n"
+        ),
+        "Host.cs": (
+            "public class Host { public object All(Assembly a) => "
+            f"a.GetTypes().Where(t => t.IsDefined(typeof({read}))); }}\n"
+        ).encode(),
+    }
+    (finding,) = [f for f in _report(tmp_path, sources).findings if f.symbol_name == "Old"]
+    assert finding.safe_to_delete is not held, finding.evidence
+    assert held is any("Carries [ExcludeFromCodeCoverage]" in e for e in finding.evidence)

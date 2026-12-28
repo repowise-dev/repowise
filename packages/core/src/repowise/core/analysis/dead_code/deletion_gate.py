@@ -19,8 +19,10 @@ Two entry points share one predicate (:func:`_blockers`):
 from __future__ import annotations
 
 import os
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -83,6 +85,7 @@ class GateFacts:
         repo_root: Any | None = None,
         open_calls: OpenCalls | None = None,
         source_map: dict[str, bytes] | None = None,
+        looked_for: AbstractSet[str] = frozenset(),
     ) -> GateFacts:
         """Facts for the findings in *ready* (those still deletion-ready)."""
         file_languages = {
@@ -103,7 +106,7 @@ class GateFacts:
                 else {}
             ),
             maybe_called=_maybe_called(graph, file_languages, open_calls),
-            marked=_marked(graph, ready, file_languages, source_map, repo_root),
+            marked=_marked(graph, ready, file_languages, source_map, repo_root, looked_for),
         )
 
 
@@ -191,6 +194,7 @@ def _marked(
     languages: Mapping[str, str],
     source_map: dict[str, bytes] | None,
     repo_root: Any | None,
+    looked_for: AbstractSet[str],
 ) -> dict[tuple[str, str, int | None], str]:
     """The *ready* findings that carry, or have a member that carries, a mark not known inert."""
     by_file: dict[str, list[Any]] = defaultdict(list)
@@ -207,42 +211,57 @@ def _marked(
             unread = None
         except OSError:
             unread = "Its source could not be read, so what marks it carries is unknown"
+        file_marks = _PlacedMarks(symbols, placed)
         for finding in findings:
             name = finding.symbol_name or ""
-            marks = _marks_of(finding, symbols, placed) if placed else []
-            mark = unknown_mark(languages[path], [*marks, *fragments.get(name, ())])
+            marks = file_marks.carried_by(name, finding.start_line, finding.end_line)
+            marks += fragments.get(name, ())
+            mark = unknown_mark(languages[path], marks, looked_for)
             line = f"Carries {mark}, which something may look for" if mark else unread
             if line:
                 found[path, name, finding.start_line] = line
     return found
 
 
-def _marks_of(finding: Any, symbols: list[dict], placed: list[tuple[int, str]]) -> list[str]:
-    """Those of its file's ``(line, mark)`` pairs that *finding* or one of its members carries."""
-    spans = [_reach(finding.start_line, finding.end_line, symbols)]
-    # A member can stand elsewhere: in a Rust ``impl``, or below a C++ class.
-    spans += [
-        _reach(data.get("start_line"), data.get("end_line"), symbols)
-        for data in symbols
-        if data.get("parent_name") == finding.symbol_name
-    ]
-    return [mark for line, mark in placed if any(first <= line <= last for first, last in spans)]
+class _PlacedMarks:
+    """The ``(line, mark)`` pairs of one file, and which of them a declaration carries."""
 
+    def __init__(self, symbols: list[dict], placed: list[tuple[int, str]]) -> None:
+        self._placed = sorted(placed)
+        self._edges = [0]
+        self._members: dict[str, list[tuple[int | None, int | None]]] = defaultdict(list)
+        for data in symbols:
+            span = data.get("start_line"), data.get("end_line")
+            self._edges += [line for line in span if line]
+            self._members[data.get("parent_name") or ""].append(span)
+        self._edges.sort()
 
-def _reach(first: int | None, last: int | None, symbols: list[dict]) -> tuple[int, float]:
-    """The lines a mark of the declaration at *first* to *last*, or of what is inside it, stands on.
+    def carried_by(self, name: str, first: int | None, last: int | None) -> list[str]:
+        """The marks on *name*, declared at *first* to *last*, or on one of its members."""
+        reaches = {self._reach(first, last)}
+        # A member can stand elsewhere: in a Rust ``impl``, or below a C++ class.
+        reaches.update(
+            self._reach(*span)
+            for span in self._members.get(name, ())
+            if None in (first, last, *span) or not first <= span[0] <= span[1] <= last
+        )
+        return [
+            mark
+            for start, end in reaches
+            for _line, mark in self._placed[
+                bisect_left(self._placed, (start, "")) : bisect_left(self._placed, (end + 1, ""))
+            ]
+        ]
 
-    Some parsers start a declaration below its marks, so the reach begins where the symbol
-    before it ends, or the one around it begins.
-    """
-    if first is None or last is None:
-        return 1, float("inf")
-    before = 0
-    for data in symbols:
-        start, end = data.get("start_line") or 0, data.get("end_line") or 0
-        if start < first:
-            before = max(before, end if end < first else start)
-    return before + 1, last
+    def _reach(self, first: int | None, last: int | None) -> tuple[int, float]:
+        """The lines a mark of the declaration at *first* to *last*, or inside it, stands on.
+
+        Some parsers start a declaration below its marks, so the reach begins where the symbol
+        before it ends, or the one around it begins.
+        """
+        if first is None or last is None:
+            return 1, float("inf")
+        return self._edges[max(bisect_left(self._edges, first) - 1, 0)] + 1, last
 
 
 def _partial_marks(graph: Any, ready: list[Any]) -> dict[str, list[str]]:
@@ -376,8 +395,11 @@ def apply_deletion_gate(
     repo_root: Any | None = None,
     open_calls: OpenCalls | None = None,
     source_map: dict[str, bytes] | None = None,
+    looked_for: AbstractSet[str] = frozenset(),
 ) -> list[Any]:
     """Withhold ``safe_to_delete`` from every finding a reason blocks.
+
+    *looked_for* names marks this repository's own scans read, inert elsewhere.
 
     Each withheld finding gets the reasons as evidence lines. The repository
     facts are built only when some finding is still deletion-ready. Mutates
@@ -386,7 +408,7 @@ def apply_deletion_gate(
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls, source_map)
+    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls, source_map, looked_for)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:

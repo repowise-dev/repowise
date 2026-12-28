@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 
 from ...ingestion.decorator_names import decorator_base as _decorator_base
 from ...ingestion.source_mask import mask_source
@@ -151,12 +152,14 @@ def written_marks(path: str, language: str, read: Callable[[], str]) -> list[tup
     return marks
 
 
-def unknown_mark(language: str, marks: Iterable[str]) -> str | None:
-    """The first of *marks* not known to be inert, as its language writes it.
+def unknown_mark(
+    language: str, marks: Iterable[str], looked_for: AbstractSet[str] = frozenset()
+) -> str | None:
+    """The first of *marks* not known to be inert, or in *looked_for*, as its language writes it.
 
     Something may look for what carries it: a reflection scan, a container, a build step.
     """
-    inert = _INERT_MARKS.get(language, frozenset())
+    inert = _INERT_MARKS.get(language, frozenset()) - looked_for
     if language in _AT_LANGUAGES:
         names = {base.rpartition(":")[2] for base in _decorator_bases(marks)}
         if language == "python":
@@ -164,7 +167,7 @@ def unknown_mark(language: str, marks: Iterable[str]) -> str | None:
         shown = "@{}"
     else:
         names, shown = attribute_names(marks, on_return=True), "[{}]"
-    if inert is _C_INERT:
+    if language in ("c", "cpp"):
         names = {re.sub(r"^__(\w+)__$", r"\1", n) for n in names}
     first = min((n for n in names if n.rpartition(".")[2] not in inert), default=None)
     return None if first is None else shown.format(first)

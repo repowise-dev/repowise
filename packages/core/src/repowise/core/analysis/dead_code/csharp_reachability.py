@@ -50,7 +50,7 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
 from ...ingestion.type_names import bare_type_name
@@ -600,10 +600,19 @@ def _reaches_base(
     return bool(seen & bases)
 
 
+class Discovered(NamedTuple):
+    """What the runtime finds without its name being written."""
+
+    #: ``(file, type)`` of each type found.
+    types: frozenset[tuple[str, str]]
+    #: Every attribute a scan reads, inert ones too: ``Obsolete`` for ``ObsoleteAttribute``.
+    attributes: frozenset[str]
+
+
 def scanned_implementations(
     graph: Any, source_map: Mapping[str, bytes], parsed_files: Mapping[str, Any] | None = None
-) -> frozenset[tuple[str, str]]:
-    """``(file, type)`` for each C# type the runtime discovers by type or attribute.
+) -> Discovered:
+    """The C# types the runtime discovers by type or attribute.
 
     A class qualifies when it inherits, directly or transitively, from a type a
     scan collects (:func:`.csharp_scans.read_scans`), carries an attribute a scan
@@ -630,7 +639,8 @@ def scanned_implementations(
 
     scans = read_scans(graph, source_map)
     export_attr_names = spellings(_EXPORT_ATTRIBUTES)
-    # ``!t.IsDefined(typeof(ObsoleteAttribute))`` looks for the other types.
+    # ``!t.IsDefined(typeof(ObsoleteAttribute))`` looks for the other types, so reading an inert
+    # one proves no use. The deletion gate still holds back what carries it.
     read_attr_names = spellings({a for a in scans.attributes if unknown_mark("csharp", [a])})
     # Reading an attribute finds it on a derived class too, unless its reader opts out.
     handed_down = spellings(_INHERITED_EXPORT_ATTRIBUTES) | read_attr_names
@@ -657,12 +667,12 @@ def scanned_implementations(
         or (d.get("name") or "").endswith(scans.suffixes)
         or _com_visible(d)
     }
-    if not bases:
-        return frozenset(out)
-    out.update(
-        _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
-    )
-    return frozenset(out)
+    if bases:
+        out.update(
+            _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
+        )
+    read = frozenset(name.removesuffix("Attribute") for name in scans.attributes)
+    return Discovered(frozenset(out), read)
 
 
 def _used_interfaces(

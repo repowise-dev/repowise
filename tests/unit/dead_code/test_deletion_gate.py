@@ -380,6 +380,14 @@ def test_an_inert_mark_withholds_nothing(tmp_path, path, source):
     assert not _says(_gate_source(tmp_path, {path: source}, path, "Foo"), "Carries")
 
 
+def test_marks_of_a_class_with_many_members_are_read_from_the_whole_class(tmp_path):
+    body = "".join(f"  m{i}() {{ return {i}; }}\n" for i in range(50))
+    source = f"export class Before {{}}\nexport class Foo {{\n{body}  @Input() last = 1;\n}}\n"
+    source += "@Component()\nexport class After {}\n"
+    assert _says(_gate_source(tmp_path, {"a.ts": source}, "a.ts", "Foo"), "Carries @Input")
+    assert not _says(_gate_source(tmp_path, {"a.ts": source}, "a.ts", "Before"), "Carries")
+
+
 def test_a_mark_on_another_fragment_of_a_partial_class_withholds_it(tmp_path):
     files = {
         "A.cs": "public partial class Foo {}\n",
