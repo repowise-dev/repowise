@@ -194,7 +194,9 @@ class TestDeclaredSymbolAt:
         finally:
             await index.close()
 
-    async def test_a_match_on_a_declaration_line_names_that_symbol(self, tmp_path: Path) -> None:
+    async def test_a_match_on_a_declaration_line_names_that_symbol(
+        self, tmp_path: Path
+    ) -> None:
         """A gRPC servicer class, not the first method inside it."""
         index = await make_repo_index(
             tmp_path,
@@ -255,7 +257,9 @@ class TestBindSymbolIds:
         assert all(c.symbol_id is None for c in contracts)
         assert counts == {"identity_unindexed_provider": 1, "identity_unindexed_consumer": 1}
 
-    async def test_a_file_the_parser_never_saw_is_counted_separately(self, tmp_path: Path) -> None:
+    async def test_a_file_the_parser_never_saw_is_counted_separately(
+        self, tmp_path: Path
+    ) -> None:
         """A ``.sql`` file has no symbols, so no binding rule can reach it."""
         index = await make_repo_index(tmp_path, {"app/api.py": [_symbol("users", 11, 14)]})
         try:
@@ -627,10 +631,7 @@ async def test_a_node_handler_from_another_module_is_not_guessed(tmp_path: Path)
         ("app.get('/x', check(schema, listUsers));", None),
         ("app.get(\n  '/x',\n  (req, res) => a(),\n);", [4, 4]),
         ("app.route('/x').get(auth, (req, res) => {\n  a();\n});", [2, 4]),
-        (
-            "app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);",
-            [4, 5],
-        ),
+        ("app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);", [4, 5]),
         ("app.get('/x', ({ query }, res) => {\n  a();\n}, );", [2, 4]),
         ("app.get('/x', async (req: Request<{ id: string }>, res) => {\n  a();\n});", [2, 4]),
         ("app.get('/x', wrap<Q>(async <T,>(q: T, cb: () => void) => {\n  a();\n}));", [2, 4]),

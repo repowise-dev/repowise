@@ -156,10 +156,9 @@ EDITED_KEY = "edited"
 # A Compose service's settings are filled from the ``.env`` beside its file.
 # In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
 # file's constant of its name, and a comment does not hide a call's verb.
-# Version 22 ties a MyBatis XML statement to the mapper method its ``namespace``
-# and ``id`` name (#8068): each statement is its own row, and SQL only in a
-# ``<sql>`` fragment a statement includes is a row with no method.
-CONTRACTS_VERSION = 22
+# A MyBatis XML statement is its own row, tied to the mapper method its ``namespace``
+# and ``id`` name; SQL only in a ``<sql>`` fragment it includes is a row with no method.
+CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -909,7 +908,9 @@ async def run_contract_extraction(
         names = await asyncio.to_thread(
             build_service_name_map, repo_paths, workspace_root, services_by_repo
         )
-    matched = link_contracts(all_contracts, contract_config.service_bases, names, services_by_repo)
+    matched = link_contracts(
+        all_contracts, contract_config.service_bases, names, services_by_repo
+    )
     links = matched.links
 
     # Merge manual links
