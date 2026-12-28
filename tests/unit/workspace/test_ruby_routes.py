@@ -335,6 +335,41 @@ end
         assert providers["http::GET::/hello"] == ContractOrigin.ROUTE_REGISTRATION
 
 
+    def test_namespace_prefixes_its_routes(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app.rb",
+            """require 'sinatra'
+require 'sinatra/namespace'
+
+namespace '/api' do
+  get '/items' do
+    items.each do |item|
+      item
+    end
+  end
+
+  namespace '/v2' do
+    get '/items' do
+    end
+  end
+
+  post '/items' do
+  end
+end
+
+get '/health' do
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/api/items",
+            "http::GET::/api/v2/items",
+            "http::POST::/api/items",
+            "http::GET::/health",
+        }
+
+
 class TestGrapeRoutes:
     def test_grape_api_structure(self, tmp_path: Path) -> None:
         _write(
