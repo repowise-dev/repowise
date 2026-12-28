@@ -43,7 +43,8 @@ class SqlAlchemyDjangoDialect:
     requires = ("table", "Table", "op.execute")
 
     _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
-    _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]", re.MULTILINE)
+    # A schema is written with its quotes: `'"crm"."orders"'`, or `'crm"."orders'`.
+    _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"](?!\S)", re.MULTILINE)
     _CREATE_TABLE_RE = re.compile(r"\bop\.create_table\s*\(")
     _EXECUTE_RE = re.compile(r"\bop\.execute\s*\(")
     # The first string literal inside an ``op.execute`` argument: the SQL
@@ -185,7 +186,12 @@ class SqlAlchemyDjangoDialect:
         if ctx.has_any(("__tablename__",)):
             found += found_names(self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE)
         if ctx.has_any(("db_table",)):
-            found += found_names(self._DB_TABLE_RE, content, ContractOrigin.EXPLICIT_TABLE)
+            found += found_names(
+                self._DB_TABLE_RE,
+                content,
+                ContractOrigin.EXPLICIT_TABLE,
+                lambda name: name.replace('"', ""),
+            )
         if ctx.has_any(("True",)):
             found += found_names(
                 self._SQLMODEL_RE, content, ContractOrigin.NAME_CONVENTION, str.lower
