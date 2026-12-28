@@ -226,7 +226,7 @@ class Chooser:
         parameters. None where an argument plainly does not go."""
         pairs = [*zip(args, asked, strict=True)]
         for arg, to in pairs:
-            if arg.type is not None and to is not None and self._never_goes(arg.type, to):
+            if arg.type is not None and to is not None and self._never_goes(arg, to):
                 return None
         for arg, to in pairs:
             if arg.open is None and not arg.functions:
@@ -261,9 +261,16 @@ class Chooser:
             return own
         return (*own, info.key)
 
-    def _never_goes(self, a: Any, p: Any) -> bool:
-        """Whether an *a* is plainly no *p*, asked before the type parameters are solved."""
-        return _is_plain(a) and _is_plain(p) and self._relate.passes(a, p) is None
+    def _never_goes(self, arg: Given, p: Any) -> bool:
+        """Whether *arg* is plainly no *p*, asked before the type parameters are solved."""
+        return _is_plain(arg.type) and _is_plain(p) and self._passes(arg, p) is None
+
+    def _passes(self, arg: Given, p: Type) -> int | None:
+        """How far *arg* is from a *p*. What goes by ``&`` is written back, so it is not
+        converted."""
+        if arg.mode == BY_REFERENCE:
+            return self._relate.converts(arg.type, p)
+        return self._relate.passes(arg.type, p)
 
     @staticmethod
     def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
@@ -328,7 +335,7 @@ class Chooser:
         for i, arg in enumerate(args):
             if arg.open is not None or arg.functions:
                 continue
-            score = self._relate.passes(arg.type, self._closed(asked[i], bound, owners))
+            score = self._passes(arg, self._closed(asked[i], bound, owners))
             if score is None:
                 return None
             scores[i] = score

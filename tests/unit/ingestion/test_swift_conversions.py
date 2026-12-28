@@ -101,6 +101,16 @@ func run(d: Double, size: CGFloat, sizes: [CGFloat], l: Label) {
     }
 
 
+def test_what_goes_by_reference_is_not_converted(one) -> None:
+    assert one("""
+func update(_ x: inout CGFloat, _ tag: Any) {}
+func update(_ x: inout Double, _ tag: Int) {}
+func run() {
+    var size: CGFloat = 0; «size»update(&size, 1); var d: Double = 0; «double»update(&d, 1)
+}
+""") == {"size": "update#2(_:CGFloat,_:Any)", "double": "update#2(_:Double,_:Int)"}
+
+
 def test_a_number_is_no_text(one) -> None:
     assert one("""
 class A {} ; class B {}
@@ -175,11 +185,13 @@ func run() {
 
 @pytest.mark.parametrize("stored", [
     "var count: Int?", "var count = 1", "let count = 1", "static let count: Int = 1",
-    "var count: Int { 1 }", "@Environment(\\.count) private var count", "@State private var count = 1",
+    "var count: Int { 1 }", "@Environment(\\.count) private var count", "@FocusState private var count: Bool",
 ])
 def test_that_initializer_asks_for_no_property_that_has_a_value(one, stored: str) -> None:
-    assert one(_MODEL + f"struct Step {{ {stored}; let act: (Model) -> Void }}\n" + """
-func run() { _ = Step { model in model.«it»stop() } }
+    # Inside the type, as a private property makes the initializer private.
+    assert one(_MODEL + f"struct Step {{ {stored}; let act: (Model) -> Void\n" + """
+    static func run() { _ = Step { model in model.«it»stop() } }
+}
 """) == {"it": "Model.stop"}
 
 
