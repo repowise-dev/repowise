@@ -274,6 +274,13 @@ def resolve_db_url(repo_path: str | Path | None = None) -> str:
     return _default_db_url(repo_path)
 
 
+def existing_db_url(repo_path: str | Path) -> str:
+    """:func:`resolve_db_url` without creating the folder, for a background job:
+    an index deleted since the job started must stay deleted."""
+    configured = get_configured_db_url()
+    return configured or f"sqlite+aiosqlite:///{get_repo_db_path(repo_path).as_posix()}"
+
+
 def has_db_store(repo_path: str | Path | None = None) -> bool:
     """Whether :func:`resolve_db_url` has a store that already exists.
 
