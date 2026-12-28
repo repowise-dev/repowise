@@ -1294,7 +1294,7 @@ class FileTraverser:
 
     def _stat_inside(self, abs_path: Path) -> os.stat_result | None:
         """The file's stat, or None for a link to a file outside the repository."""
-        stat = os.lstat(abs_path)
+        stat = abs_path.lstat()
         if not stat_mode.S_ISLNK(stat.st_mode):
             return stat
         target = abs_path.stat()
