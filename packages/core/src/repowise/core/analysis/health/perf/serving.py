@@ -591,10 +591,11 @@ class PlanLink:
 
 def plan_link(row: Any, plan: Any | None, public_id: str | None = None) -> PlanLink:
     """The link for one opportunity row, given its stored plan row (if any)."""
-    if plan is None:
-        # The materialized state already distinguishes "no safe plan" from
-        # "a strategy exists but this index has no plan row".
-        state = field(row, "plan_state")
+    # The materialized state already distinguishes "no safe plan" from "a
+    # strategy exists but this index has no plan row", and it outranks the row:
+    # a plan someone decided stays stored after the analysis stops building it.
+    state = field(row, "plan_state")
+    if plan is None or state != "available":
         return PlanLink(state if state != "available" else "not_persisted")
     return PlanLink("available", row_id=str(field(plan, "id")), public_id=public_id)
 

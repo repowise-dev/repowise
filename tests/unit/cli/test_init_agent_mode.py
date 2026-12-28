@@ -8,7 +8,6 @@ import json
 
 import click
 import pytest
-from click.testing import CliRunner
 from rich.console import Console
 
 from repowise.cli import agent_events
@@ -20,6 +19,7 @@ from repowise.cli.ui.brand import THEME, print_phase_header
 from repowise.cli.ui.mode_names import TITLE_BUILT_FROM_CODE
 from repowise.cli.ui.progress_json import JsonProgressCallback
 from repowise.cli.ui.result_panels import print_completion_panel
+from tests.unit._cli_runner import split_runner
 
 _SUMMARY_KEYS = {
     "v",
@@ -69,7 +69,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def _init(repo, *flags):
-    return CliRunner(mix_stderr=False).invoke(
+    return split_runner().invoke(
         cli, ["init", str(repo), "--no-workspace", "--yes", "--no-prose", *flags]
     )
 
@@ -272,7 +272,7 @@ def test_json_workspace_init_ends_with_its_own_summary(tmp_path, monkeypatch):
         g.index.add(["app.py"])
         g.index.commit("init")
 
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         cli,
         [
             "init", str(tmp_path), "--yes", "--all", "--no-prose",

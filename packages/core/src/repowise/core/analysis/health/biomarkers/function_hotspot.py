@@ -109,7 +109,7 @@ def refresh_replayed(
 
 def _reason(name: str, changes: int, p80: int, shape) -> str:
     return (
-        f"{name} has been modified across {changes} commits (repo p80={p80}) "
+        f"{name} has been modified across at least {changes} commits (repo p80={p80}) "
         f"and carries CCN={shape.ccn} / nesting={shape.max_nesting}"
     )
 

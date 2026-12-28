@@ -218,6 +218,41 @@ def _working_tree_file_count(repo_path: Path) -> int:
     return sum(1 for _ in FileTraverser(repo_path).traverse())
 
 
+def _never_indexed(repo_path: Path, state: dict[str, Any]) -> bool:
+    """Whether the store holds no index: ``security scan --history`` makes one to
+    keep its findings in. An unfinished ``init`` is not that; it can be resumed."""
+    from repowise.cli.helpers import open_index
+
+    if _incomplete_index(repo_path, state) is not None:
+        return False
+
+    async def _query() -> bool:
+        from sqlalchemy import select as sa_select
+
+        from repowise.core.persistence import get_session
+        from repowise.core.persistence.models import GraphNode, Page, Repository
+
+        async with open_index(repo_path) as sessions:
+            if sessions is None:
+                return False
+            async with get_session(sessions) as session:
+                for table in (GraphNode, Page):
+                    rows = sa_select(table.id).join(
+                        Repository, Repository.id == table.repository_id
+                    )
+                    here = rows.where(Repository.local_path == str(repo_path)).limit(1)
+                    if (await session.execute(here)).first() is not None:
+                        return False
+                return True
+
+    try:
+        return run_async(_query())
+    except Exception as exc:  # the readers below say what is wrong with it
+        if damaged_index(exc):
+            raise
+        return False
+
+
 def _mapping_report(repo_path: Path) -> dict[str, Any]:
     """Compare the index's file rows against the checkout they should describe.
 
@@ -1112,10 +1147,15 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         return
 
     state = load_state(repo_path)
-    scope = resolve_index_scope(state, load_config(repo_path))
-    storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
+    if has_db and not state and _never_indexed(repo_path, state):
+        notices.print("[yellow]No index yet. Run `repowise init`.[/yellow]")
+        if fmt == "json":
+            emit_json({"repo": str(repo_path), "indexed": False})
+        return
+    scope = resolve_index_scope(state, load_config(repo_path))
+    storage_bytes = directory_bytes(repowise_dir)
     # Read first: a damaged index ends the run here, before a table that reads
     # healthy. Any other error is held until the state table is printed: on a
     # wiki.db whose schema predates the current models a reader should still get

@@ -796,6 +796,14 @@ class DeadCodeAnalyzer:
                 continue
             yield edge.get("imported_names", [])
 
+    def _in_dynamic_package(self, path: str) -> bool:
+        """Whether a file in *path*'s folder loads code at runtime.
+
+        Every finding it caps names it as the reason, so the cap and the
+        evidence line both ask here.
+        """
+        return str(Path(path).parent) in self._dynamic_import_dirs
+
     def _git_fields(self, file_path: str) -> dict[str, Any]:
         """The git-activity fields a symbol finding carries for *file_path*."""
         git_meta = self.git_meta_map.get(file_path, {})

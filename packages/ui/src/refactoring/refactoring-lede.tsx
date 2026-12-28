@@ -142,9 +142,9 @@ export function RefactoringLede({
       unit={
         files
           ? `one per file, across ${plural(files, "file", "files")}` +
-            // The plans Fix first takes, the board's own count: "worth doing
-            // first" is Fix first's due items, a count of a different unit.
-            (counts ? `; ${formatNumber(counts.eligible)} in the Fix first queue` : "")
+            // The board's "Worth doing" scope. Not the Fix first queue, which
+            // lists only the items due now and keeps the rest in its backlog.
+            (counts ? `; ${formatNumber(counts.eligible)} worth doing` : "")
           : undefined
       }
       action={action}
@@ -163,8 +163,10 @@ export function RefactoringLede({
           <span className="font-medium text-[var(--color-text-primary)]">
             {formatNumber(mechanical)} of {plural(steps, "step is", "steps are")} mechanical,
           </span>{" "}
-          ready to hand to an agent as written; the other {formatNumber(judgment)} want a
-          person&apos;s judgment first.
+          ready to hand to an agent as written
+          {judgment > 0
+            ? `; the other ${plural(judgment, "wants", "want")} a person's judgment first.`
+            : "."}
         </p>
       ) : null}
       <LedeChips

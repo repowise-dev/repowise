@@ -29,7 +29,9 @@ import re
 # Java and C# gain SQL, command, deserialization and TLS rules read from the
 # syntax tree.
 #
-# 12 (0.66): a file in an example folder below the root is rated as an example's.
+# 12 (0.66): a file in an example folder below the root is rated as an example's,
+# and Rust test code inside a source file as a test's. An SQL statement is no
+# hard-coded credential.
 SECURITY_SCANNER_VERSION = 12
 
 
@@ -76,6 +78,12 @@ _DECLARED_TYPE = (
     r"|\s+(?:(?i:as)\s+)?(?i:string))"
 )
 
+
+# How an SQL statement opens, up to the word that no other text has in that place.
+_SQL_OPENING = (
+    r"\s*\(?\s*(?:SELECT\b.*\bFROM|INSERT\s+INTO|UPDATE\b.*\bSET|DELETE\s+FROM|MERGE\s+INTO"
+    r"|REPLACE\s+INTO|WITH\b.*\bSELECT)"
+)
 
 _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     *_CALL_PATTERNS,

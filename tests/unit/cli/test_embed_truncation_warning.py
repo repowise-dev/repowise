@@ -6,8 +6,6 @@ import logging
 import subprocess
 from pathlib import Path
 
-from click.testing import CliRunner
-
 from repowise.cli.commands.update_cmd import command as update_command_mod
 from repowise.cli.commands.update_cmd.command import UpdateOutcome
 from repowise.cli.main import cli
@@ -18,6 +16,7 @@ from repowise.core.persistence.vector_store import (
     reset_truncated_embed_count,
 )
 from repowise.core.providers.embedding.base import MockEmbedder
+from tests.unit._cli_runner import split_runner
 
 
 def test_truncated_embed_warning_formats_singular_and_plural() -> None:
@@ -59,7 +58,7 @@ def test_keyless_init_emits_no_truncation_warning(
     prev_level = core_logger.level
     try:
         with caplog.at_level(logging.DEBUG, logger="repowise.core"):
-            result = CliRunner(mix_stderr=False).invoke(
+            result = split_runner().invoke(
                 cli,
                 [
                     "init",
@@ -102,7 +101,7 @@ def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
     core_logger = logging.getLogger("repowise.core")
     prev_level = core_logger.level
     try:
-        result = CliRunner(mix_stderr=False).invoke(
+        result = split_runner().invoke(
             cli,
             [
                 "init",
@@ -149,7 +148,7 @@ def test_init_verbose_surfaces_per_page_truncation_log(
     prev_level = core_logger.level
     try:
         with caplog.at_level(logging.DEBUG, logger="repowise.core"):
-            result = CliRunner(mix_stderr=False).invoke(
+            result = split_runner().invoke(
                 cli,
                 [
                     "init",

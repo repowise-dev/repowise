@@ -318,8 +318,8 @@ def scan_commits(
 
 def current_fingerprint(repo_path: str) -> dict[str, Any]:
     """What a freshly computed row would be pinned to, without comparing."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
     from repowise.core.analysis.health.perf.causal import PERFORMANCE_MODEL_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
 
     return {
         "analyzer_version": HEALTH_ANALYZER_VERSION,

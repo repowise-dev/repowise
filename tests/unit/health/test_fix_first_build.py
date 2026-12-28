@@ -744,7 +744,7 @@ def test_a_function_item_shows_its_own_history_never_another_functions() -> None
     findings = [*FINDINGS, _hotspot("Client.__init__", 7), _hotspot("Engine.run", 9)]
     core = next(i for i in _build(findings=findings).items if i.kind == "refactor")
     values = [c.value for c in core.context]
-    assert "Engine.run changed in 9 commits" in values
+    assert "Engine.run changed in at least 9 commits" in values
     assert not any("__init__" in v for v in values)
     # File-level history still rides along.
     assert ("recent changes", "changed 12 times in 90 days") in [
