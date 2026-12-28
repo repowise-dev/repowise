@@ -81,6 +81,7 @@ Caps to `0.40`, which takes a file off the default list:
 | `FILE_NAMED` | another file that is not prose writes its stem or its top-level module name, in any casing (`UserAvatar`, `user_avatar`, `user-avatar`) |
 | `TYPE_NAMED` | another file writes the name of a type it declares |
 | `FOLDER_UNREACHED` | it is one of two or more files of its language in its folder and none is reached (not Go, where the folder is one package) |
+| `UNCOMPILED` | its language needs a build (C#, Java, Kotlin, Scala, Go, Rust, Dart) and the unit it lies in is of another ecosystem, so that unit may read it as data (`finding_helpers.doubt_uncompiled`; every kind of finding in the file) |
 | `UNKNOWN_MARK` | something in it carries an attribute, annotation or decorator not known to be inert ([unknown marks](#rule-lists-the-user-page-summarises)) |
 | `WEAK_LANGUAGE` | its language is in `_WEAK_RESOLVER_LANGUAGES`: every tag whose `import_support` is not `full`, plus PHP, Ruby and Swift |
 | `ENTRY_SHAPE` | its shape is that of a file loaded by path (`entry_shape.py`) |

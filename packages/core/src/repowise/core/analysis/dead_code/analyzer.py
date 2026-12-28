@@ -87,6 +87,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _one_per_place,
     _symbol_span,
     doubt_files,
+    doubt_uncompiled,
 )
 from .go_name_uses import drop_go_package_uses
 from .godot_scripts import computed_loads
@@ -498,6 +499,7 @@ class DeadCodeAnalyzer:
         # After the last drop: a file proven used vouches for its folder and is in no doubt.
         doubt_files(findings, Doubt.NAMED_BY_PATH, named_by_path(findings, self.mentions))
         doubt_files(findings, Doubt.FOLDER_UNREACHED, unreached_folders(findings, self.graph))
+        doubt_uncompiled(findings, self._build_units)
         findings = doubt_marked(
             findings,
             self.graph,

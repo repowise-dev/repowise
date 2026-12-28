@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
 
+from ...build_units.model import path_language
 from .file_reachability import CSHARP_SUFFIX
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import Doubt
+
+if TYPE_CHECKING:
+    from ...build_units import BuildUnitIndex
+
+#: Languages nothing runs before a build compiles them, with the ecosystems that do. Not
+#: C, C++ and Swift, which a Makefile or an Xcode project may compile unseen.
+_COMPILED_BY: dict[str, frozenset[str]] = {
+    "csharp": frozenset({"dotnet"}),
+    "dart": frozenset({"dart"}),
+    "go": frozenset({"go"}),
+    "java": frozenset({"gradle", "maven"}),
+    "kotlin": frozenset({"gradle", "maven"}),
+    "rust": frozenset({"cargo"}),
+    "scala": frozenset({"gradle", "maven", "scala"}),
+}
 
 
 def _is_synthetic_node(node: str) -> bool:
@@ -43,6 +60,32 @@ def doubt_files(
             finding.doubt(doubt, line)
         elif finding.kind is DeadCodeKind.UNUSED_EXPORT:
             finding.doubt(Doubt.FILE_IN_DOUBT, f"Its file may be in use. {line}")
+
+
+def doubt_uncompiled(
+    findings: Iterable[DeadCodeFindingData], build_units: BuildUnitIndex | None
+) -> None:
+    """Doubt what stands in a file of a unit that cannot compile its language.
+
+    A C# file inside a Python package is a template, a stub or a sample the
+    package reads, and nothing calls into it. A file with no unit, or in one only
+    a manifest names, says nothing.
+    """
+    if build_units is None:
+        return
+    lines: dict[str, str | None] = {}
+    for finding in findings:
+        path = finding.file_path
+        if path not in lines:
+            compilers = _COMPILED_BY.get(path_language(path))
+            units = build_units.units_owning(path) if compilers else ()
+            data = units and not any(u.ecosystem in {"manifest", *compilers} for u in units)
+            lines[path] = data and (
+                f"No build file compiles it: it lies in '{units[0].name}' "
+                f"({units[0].ecosystem}), which may read it as data"
+            )
+        if line := lines[path]:
+            finding.doubt(Doubt.UNCOMPILED, line)
 
 
 def _csharp_exports(findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:
