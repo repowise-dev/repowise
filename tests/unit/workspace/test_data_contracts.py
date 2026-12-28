@@ -385,6 +385,29 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::orders" in {c.contract_id for c in contracts}
 
+    def test_alembic_helper_calls_in_strings_and_comments_do_not_count(
+        self, tmp_path: Path
+    ) -> None:
+        # An example call in a docstring or comment creates nothing.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    """Example: _make(\'retired\')"""\n'
+            '    # _make("archived")\n'
+            '    _make("orders")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::orders" in ids
+        assert "data::retired" not in ids
+        assert "data::archived" not in ids
+
     def test_alembic_create_table_records_the_schema_keyword(self, tmp_path: Path) -> None:
         # `schema=` trails the column list, so the name has to come off the
         # call's argument list rather than the string right after the paren.
