@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
+    TIER_FLOORS,
     FindingFilters,
     ServedFinding,
     finding_order,
     serve_findings,
     split_production,
+    tier_of,
 )
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import finding_origins
@@ -58,6 +62,9 @@ async def list_dead_code(
         le=1.0,
         description="The default is the list; 0.4 adds the findings that need a look.",
     ),
+    tier: Literal["high", "medium", "low"] | None = Query(
+        None, description="One tier only; low is the findings that need a look."
+    ),
     status: str = Query("open"),
     safe_only: bool = Query(False),
     limit: int = Query(100, ge=1, le=500),
@@ -73,6 +80,8 @@ async def list_dead_code(
         status=status,
         include_unverified=include_unverified,
     )
+    if tier == "low":
+        min_confidence = TIER_FLOORS["low"]
     filters = FindingFilters(
         kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
     )
@@ -81,6 +90,8 @@ async def list_dead_code(
     findings, _outside = split_production(
         findings, await finding_origins(session, repo_id, findings)
     )
+    if tier:
+        findings = [f for f in findings if tier_of(f.confidence) == tier]
     findings.sort(key=finding_order)
     return [_response(f) for f in findings[:limit]]
 

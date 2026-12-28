@@ -33,13 +33,14 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
     const findings = await this.cached(FINDINGS_KEY, () =>
       listDeadCode(repoId, { limit: 500 }),
     );
-    if (findings.length === 0) {
-      // A failed summary throws to the tree's error row, never to "clean".
-      const summary = await this.cached(SUMMARY_KEY, () => getDeadCodeSummary(repoId));
-      // No findings only means "clean" once an analysis has actually run, and
-      // with nothing left that the default list only counts.
-      const more = summary.need_a_look ?? 0;
-      if (more > 0) return [this.messageNode(`${more} ${more === 1 ? "needs" : "need"} a look`)];
+    // A failed summary throws to the tree's error row, never to "clean".
+    const summary = await this.cached(SUMMARY_KEY, () => getDeadCodeSummary(repoId));
+    // What the default list leaves out, so an empty tree is no all-clear.
+    const more = summary.need_a_look ?? 0;
+    const needALook =
+      more > 0 ? [this.messageNode(`${more} more ${more === 1 ? "needs" : "need"} a look`)] : [];
+    if (findings.length === 0 && more === 0) {
+      // No findings only means "clean" once an analysis has actually run.
       return [
         summary.analyzed_at
           ? this.messageNode(
@@ -62,7 +63,7 @@ export class DeadCodeTreeProvider extends RepowiseTreeProvider {
         children: rows.map((row) => this.findingNode(row)),
       });
     }
-    return roots;
+    return [...roots, ...needALook];
   }
 
   private findingNode(row: DeadCodeFindingResponse): RepoTreeNode {

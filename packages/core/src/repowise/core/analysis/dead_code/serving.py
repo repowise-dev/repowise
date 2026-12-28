@@ -64,15 +64,14 @@ TIER_DESCRIPTIONS: dict[str, str] = {
         "but may have indirect references. Review before deleting."
     ),
     "low": (
-        f"Low confidence (<{LIST_FLOOR}): Needs a look. Something speaks for a use, such as a "
-        "dynamic import or reflection. Investigate first."
+        f"Low confidence (<{LIST_FLOOR}): Needs a look, something speaks for a use. "
+        "Investigate first."
     ),
 }
 
 SUMMARY_SCOPE = (
-    "total_findings, by_kind, deletable_lines and safe_to_delete_count cover open production "
-    f"findings from {LIST_FLOOR} up, need_a_look counts the rest; filtered_findings and tiers "
-    "cover what the filters kept"
+    "total_findings, by_kind, deletable_lines, safe_to_delete_count: open production "
+    f"findings from {LIST_FLOOR} up; filtered_findings, tiers: after the filters"
 )
 
 #: The ``min_confidence`` that lists every stored finding.

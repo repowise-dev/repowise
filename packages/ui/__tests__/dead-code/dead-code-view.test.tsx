@@ -496,11 +496,9 @@ describe("DeadCodeView findings that need a look", () => {
     confidence: 0.4,
     safe_to_delete: false,
   };
-  /** The default list, or everything stored when asked for it. */
+  /** The default list, or the tier it leaves out. */
   const fetches = (listed: DeadCodeFinding[]) =>
-    vi.fn(async (opts?: { min_confidence?: number }) =>
-      opts?.min_confidence === 0.4 ? [...listed, DOUBT] : listed,
-    );
+    vi.fn(async (opts?: { tier?: "low" }) => (opts?.tier === "low" ? [DOUBT] : listed));
 
   it("counts them in one quiet line that opens and closes the rest", async () => {
     const adapter = makeAdapter({
@@ -533,6 +531,25 @@ describe("DeadCodeView findings that need a look", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Show them" }));
     expect((await screen.findAllByText("calledByName")).length).toBeGreaterThan(0);
+  });
+
+  it("does not put a reopened doubtful finding on the default list", async () => {
+    const adapter = makeAdapter({
+      getSummary: vi.fn(async () => ({ ...SUMMARY, need_a_look: 1 })),
+      listFindings: vi.fn(async (opts?: { status?: string }) =>
+        opts?.status === "resolved" ? [{ ...DOUBT, status: "resolved" as const }] : FINDINGS,
+      ),
+      patchFinding: vi.fn(async (_id, patch) => ({ ...DOUBT, status: patch.status })),
+    });
+    renderView(<DeadCodeView adapter={adapter} />);
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Resolved" }));
+    fireEvent.click(await findRowButton("Reopen src/util/helpers.ts"));
+    await waitFor(() => expect(adapter.patchFinding).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("radio", { name: "Open" }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Unused exports/ }));
+    expect(screen.getAllByText("unusedHelper").length).toBeGreaterThan(0);
+    expect(screen.queryByText("calledByName")).not.toBeInTheDocument();
   });
 
   it("says nothing for a host that does not report them", async () => {

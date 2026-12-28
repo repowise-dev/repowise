@@ -28,13 +28,14 @@ export interface DeadCodeAdapter {
    * List findings. `status` defaults to `"open"` server-side; the view passes
    * it explicitly so an acknowledged or false-positive finding can be reviewed
    * and reopened, which was otherwise only possible from a toast that expires
-   * after six seconds. `min_confidence` defaults to the default list's floor;
-   * the view passes the stored floor to open the findings that need a look.
+   * after six seconds. Without `min_confidence` or `tier` it is the default
+   * list; `tier: "low"` is the findings that need a look.
    */
   listFindings(opts?: {
     limit?: number;
     status?: DeadCodeStatus;
     min_confidence?: number;
+    tier?: "low";
   }): Promise<DeadCodeFinding[]>;
   /**
    * Kick off a fresh analysis pass (host owns auth + job dispatch). Returning

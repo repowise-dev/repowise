@@ -297,6 +297,8 @@ async def test_every_surface_reads_the_same_two_numbers(
     summary = (await client.get(f"{url}/summary")).json()
     listed = (await client.get(url)).json()
     stored = (await client.get(url, params={"min_confidence": 0.4})).json()
+    rest = (await client.get(url, params={"tier": "low"})).json()
+    assert listed + rest == stored
     tool = await get_dead_code()
     tool_all = await get_dead_code(min_confidence=0.4)
     async with get_session(factory) as session:

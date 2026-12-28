@@ -122,13 +122,21 @@ export function DeadCodeView({
     error: findingsError,
     mutate: mutateFindings,
   } = useSWR<DeadCodeFinding[]>(
-    `dead-code-findings:${adapter.cacheKey}:${withNeedALook ? "stored" : "all"}`,
-    () =>
-      adapter.listFindings({
-        limit: FINDINGS_LIMIT,
-        ...(withNeedALook ? { min_confidence: DEAD_CODE_CONFIDENCE.STORED } : {}),
-      }),
-    { revalidateOnFocus: false, keepPreviousData: true },
+    `dead-code-findings:${adapter.cacheKey}:all`,
+    () => adapter.listFindings({ limit: FINDINGS_LIMIT }),
+    { revalidateOnFocus: false },
+  );
+
+  // Its own page: behind a full first page the rest would never arrive.
+  const {
+    data: needALookFindings,
+    isLoading: loadingNeedALook,
+    error: needALookError,
+    mutate: mutateNeedALook,
+  } = useSWR<DeadCodeFinding[]>(
+    withNeedALook ? `dead-code-findings:${adapter.cacheKey}:need-a-look` : null,
+    () => adapter.listFindings({ limit: FINDINGS_LIMIT, tier: "low" }),
+    { revalidateOnFocus: false },
   );
 
   // Reviewing an already-actioned finding is a second, narrower question than
@@ -153,21 +161,30 @@ export function DeadCodeView({
     { revalidateOnFocus: false },
   );
 
-  const fetched = useMemo(() => findings ?? [], [findings]);
+  const listed = useMemo(() => findings ?? [], [findings]);
+  const fetched = useMemo(
+    () => (withNeedALook ? [...listed, ...(needALookFindings ?? [])] : listed),
+    [listed, withNeedALook, needALookFindings],
+  );
   // The server hands back at most FINDINGS_LIMIT rows with no total, so a full
   // page means "there may be more" and the counts below have to be scoped.
-  const truncated = fetched.length >= FINDINGS_LIMIT;
+  const truncated =
+    listed.length >= FINDINGS_LIMIT ||
+    (withNeedALook && (needALookFindings?.length ?? 0) >= FINDINGS_LIMIT);
 
   const findingsList = useMemo(() => {
     const inPayload = new Set(fetched.map((f) => f.id));
     // A finding reopened from the review list is not in the open payload, but
     // it is open now and belongs in the list. Refetching instead would race the
     // optimistic override that is masking it.
-    const reopened = Object.values(overrides).filter((f) => !inPayload.has(f.id));
+    const reopened = Object.values(overrides).filter(
+      (f) =>
+        !inPayload.has(f.id) && (withNeedALook || f.confidence >= DEAD_CODE_CONFIDENCE.MEDIUM),
+    );
     return [...fetched.map((f) => overrides[f.id] ?? f), ...reopened].filter(
       (f) => f.status === "open",
     );
-  }, [fetched, overrides]);
+  }, [fetched, overrides, withNeedALook]);
   const safeFindings = useMemo(
     () => findingsList.filter((f) => f.safe_to_delete),
     [findingsList],
@@ -182,9 +199,13 @@ export function DeadCodeView({
       .filter((f) => f.status === statusFilter);
   }, [statusFilter, findingsList, reviewFindings, overrides]);
 
-  const tableLoading = statusFilter === "open" ? loadingFindings : loadingReview;
-  const tableError = statusFilter === "open" ? findingsError : reviewError;
-  const retryTable = () => void (statusFilter === "open" ? mutateFindings() : mutateReview());
+  const tableLoading =
+    statusFilter === "open" ? loadingFindings || loadingNeedALook : loadingReview;
+  const tableError = statusFilter === "open" ? (findingsError ?? needALookError) : reviewError;
+  const retryTable = () =>
+    void (statusFilter === "open"
+      ? Promise.all([mutateFindings(), mutateNeedALook()])
+      : mutateReview());
   // The review fetch is capped the same way, and there is no server-side total
   // for a non-open status, so the hint can only say the count is a first page.
   const reviewTruncated = (reviewFindings?.length ?? 0) >= FINDINGS_LIMIT;
@@ -260,7 +281,7 @@ export function DeadCodeView({
       await adapter.waitForAnalysis(jobId);
       // The pass rewrites the findings, so local optimistic state is stale.
       setOverrides({});
-      await Promise.all([mutateSummary(), mutateFindings(), mutateReview()]);
+      await Promise.all([mutateSummary(), mutateFindings(), mutateNeedALook(), mutateReview()]);
       toast.success("Dead-code findings refreshed.");
     } catch (err) {
       toast.error(
