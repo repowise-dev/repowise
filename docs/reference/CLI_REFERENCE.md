@@ -757,7 +757,7 @@ repowise security scan --history --since v1.0.0 --to HEAD
 | `--all-patterns` | Also code smells (`eval`, `os.system`, weak hashes, …), besides leaked secrets. | off |
 | `--format` | `table` or `json`. Deprecated alias `--output` wins. | `table` |
 
-Findings land in the index (shown by the local server's security view). The command prints counts.
+Findings land in the index (shown by the local server's security view). The command prints counts. A revision git does not have, or a folder outside git, exits 2 and scans nothing.
 
 #### `repowise security check [REVSPEC]`
 
@@ -1776,7 +1776,7 @@ repowise saved --missed
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--by` | `operation`, `surface`, `agent`, `model`, `day`. | `operation` |
-| `--since` | ISO date, that day included. | |
+| `--since` | Include events at or after this ISO date or timestamp. Dates start at local midnight. A timestamp without an offset uses local time. | |
 | `--model` | Prices `--missed` estimates only. | latest agent session model, else `claude-sonnet-4-6` |
 | `--missed` | Distillable-looking commands that were not rewritten. | off |
 | `--missed-days` | `--missed` window. | `7.0` |
@@ -2550,7 +2550,7 @@ repowise uninstall --all --dry-run --format json
 | Group | What it covers |
 |------|-------------|
 | `agents` | Every wired agent, both scopes, via each target's uninstall |
-| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md` |
+| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md`; the auto-sync and security git hooks |
 | `index` | The repo's `.repowise/` |
 | `global` | `~/.repowise/`: login, caches, telemetry preference |
 
@@ -2563,6 +2563,7 @@ repowise uninstall --all --dry-run --format json
 
 - **No `--yes`:** a partial uninstall has no safe default. With no terminal and no scope it prints the inventory, removes nothing and exits non-zero.
 - **Never pre-selected:** the index (costly to rebuild) and `~/.repowise/` (shared by every repo). **Never touched:** the package (pip, uv, pipx) and the Claude Code plugin (`/plugin uninstall`). It prints each command.
+- **Background jobs:** before it removes the index it stops this repo's own background scan and change summaries. If one does not stop in 20 seconds, the index stays and the row says so.
 - One agent only: [`repowise agents remove --target=<id>`](../agent/INTEGRATIONS.md).
 
 **Exit codes** (each refusal prints its reason on the row):

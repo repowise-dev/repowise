@@ -509,16 +509,17 @@ repo-wide name match, which the source comments label as a guess.
 Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go and Swift.
+Go.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
-JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+language in place of the tiers. C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, C++,
+TypeScript and JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
 expression of a method body from the facts the parser stored for the file, applies the
 language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
-TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
-stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin, argument labels,
+extensions and protocols in Swift, includes and overloads in C++), and
+stamps its edges `type_engine`. Where the rules of C#, Java, Rust, Kotlin, Swift or C++ leave several
 members it makes no edge. In the others a value that may be one of a few classes gets an
 edge to the method of each.
 
@@ -1530,9 +1531,14 @@ Users can see at a glance how much to trust each page.
 
 ### Jinja2 prompts, not hardcoded strings
 
-All LLM prompts are Jinja2 templates in `packages/core/queries/prompts/`. Users can
-override any prompt by placing a file with the same name in `.repowise/prompts/`.
-This lets power users tune generation quality without forking the project.
+Prompts for wiki pages are rendered from the Jinja2 templates in
+`packages/core/src/repowise/core/generation/templates/`. The system prompt of each
+page type is a constant in `page_generator/prompts.py`, in the same package.
+
+To change how pages read without forking the project, choose a wiki style. A custom
+style in `.repowise/styles/<name>/` adds its own instructions to these prompts through
+`style.yaml`. Its optional `templates/` folder can replace a bundled template with a
+file of the same name. See [Styles](../layers/WIKI.md#styles).
 
 ### Cascade budget
 

@@ -19,6 +19,7 @@ _NOT_GRAPH_SOURCES = {
     "__init__.py",
     "analysis/__init__.py",
     "analysis/graph_view.py",
+    "author_identity.py",
     "cache_seal.py",
     "cancellation.py",
     "code_digest.py",

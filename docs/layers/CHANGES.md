@@ -136,7 +136,7 @@ With a model configured, each change also gets a short summary: a headline anyon
 
 - Summaries are written in the background after `repowise update`, for the newest 50 changes that have none. Each change is sent to the model once.
 - After a first `init`, they are written at the next update or when you first open the list in the dashboard.
-- `repowise costs` shows the spend under `change_summary`.
+- `update` says how many model calls it leaves in the background and about what they cost, when the model has a known price. `repowise costs` shows the spend under `change_summary`.
 - Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE` set, or with no model configured. An API key that is only found in the environment counts once a model has written the repo's documentation.
 
 ### The record and its in-toto export

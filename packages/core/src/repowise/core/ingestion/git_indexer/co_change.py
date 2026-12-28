@@ -194,7 +194,7 @@ def _walk_commits(
     current_ordinal: int = 0
     commits_seen: int = 0
 
-    for line in raw.splitlines():
+    for line in raw.split("\n"):
         if line == "\x00" or line.startswith("\x00"):
             # Commit boundary — flush previous, parse timestamp.
             tally.add_commit(current, current_ts, current_ordinal)

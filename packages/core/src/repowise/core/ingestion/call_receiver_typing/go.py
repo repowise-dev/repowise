@@ -120,7 +120,21 @@ class GoReturnTypes:
     def _go_embedded_method(
         self, file_path: str, type_name: str, method_name: str
     ) -> tuple[str, str] | None:
-        """Resolve a method promoted through a repository-defined Go interface embed."""
+        """Use the selector walk for local structs and the interface walk for specs."""
+        package = posixpath.dirname(file_path)
+        owner = self._only_type_in_dir(type_name, package)
+        if owner is not None:
+            path = self._symbol_paths_by_id[owner]
+            walker = self._go_selectors()
+            if type_name in walker.facts(path).structs:
+                # A method on the owner belongs to the direct tiers, including
+                # any refusal they made for conflicting build variants.
+                if (type_name, method_name) in self._global_methods and any(
+                    posixpath.dirname(source) == package
+                    for source, _ in self._global_methods[type_name, method_name]
+                ):
+                    return None
+                return walker.promoted_method((package, type_name), method_name)
         type_id = self._go_visible_interface(file_path, type_name)
         if type_id is None:
             return None

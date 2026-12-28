@@ -29,6 +29,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -130,7 +131,7 @@ async def run_repo_contract_extraction(
     alias = repo_path.name
     out_path = repo_contracts_path(repo_path)
     contract_config = repo_contract_config()
-    wanted = _relevance(contract_config)
+    wanted = _Relevance(contract_config)
     excludes = _repo_exclude_patterns(repo_path)
     # The repo's own exclude_patterns decide the walk too, so they key reuse.
     config_fp = hashlib.sha256(
@@ -441,7 +442,19 @@ def _read_quietly(path: Path) -> ContractStore | None:
 class _Relevance:
     """Which paths can change what extraction reads."""
 
-    extensions: frozenset[str]
+    contract_config: ContractConfig
+
+    @cached_property
+    def extensions(self) -> frozenset[str]:
+        """What the enabled extractors read; they load for the first path asked about,
+        since most updates have none."""
+        from .contracts import _enabled_extractors
+
+        return frozenset(
+            e.lower()
+            for extractor in _enabled_extractors(self.contract_config)
+            for e in extractor.source_extensions()
+        )
 
     def __call__(self, rel_path: str) -> bool:
         """True for a file an extractor reads or a service-name source.
@@ -467,15 +480,6 @@ class _Relevance:
             return True  # the same, for a crate, and so for the prefix a router is nested at
         parents = tuple(p.lower() for p in path.parts[:-1])
         return any(source.gates(name, parents) for source in SOURCES)
-
-
-def _relevance(contract_config: ContractConfig) -> _Relevance:
-    from .contracts import _enabled_extractors
-
-    extensions: frozenset[str] = frozenset()
-    for extractor in _enabled_extractors(contract_config):
-        extensions |= extractor.source_extensions()
-    return _Relevance(frozenset(e.lower() for e in extensions))
 
 
 def _git_lines(repo_path: Path, args: list[str]) -> list[str] | None:

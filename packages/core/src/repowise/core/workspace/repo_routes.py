@@ -143,7 +143,7 @@ def routes_fingerprint(
     """What the stored rows were read with: extractor versions, the analyzer's for its code
     origins, the repo's excludes and services, and the code that built the *graph* their
     handlers were found in (``graph_fingerprint()`` of it)."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
 
     from .contracts import CONTRACTS_VERSION
     from .repo_contracts import _repo_exclude_patterns
@@ -166,9 +166,9 @@ def routes_relevant(paths: Iterable[str]) -> bool:
 
     ``.gitattributes`` can: it marks folders vendored or generated.
     """
-    from .repo_contracts import _relevance
+    from .repo_contracts import _Relevance
 
-    relevant = _relevance(_route_config())
+    relevant = _Relevance(_route_config())
     return any(PurePosixPath(p).name == ".gitattributes" or relevant(p) for p in paths)
 
 

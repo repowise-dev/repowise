@@ -887,7 +887,12 @@ def expand_scope(
     source_map = graph_builder._source_map
     # The calls of a file whose reads are kept (Python, TypeScript, JavaScript, Rust) are
     # reached through those reads (`_files_resting_on` below), on an annotated value too.
-    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
+    # Those of C++ are as well, but a declaration is paired with its body by name.
+    unread = {
+        p: pf
+        for p, pf in parsed_files.items()
+        if pf.file_info.language not in READS_KEPT or pf.file_info.language in _C_LANGUAGES
+    }
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
     spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
     edited = {*plan.scope, *rerouted}

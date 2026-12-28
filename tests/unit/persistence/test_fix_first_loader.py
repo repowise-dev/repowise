@@ -115,7 +115,7 @@ async def test_loader_orders_by_the_stored_function_history(async_session) -> No
     )
     assert loaded == built
     facts = [{f.factor: f.value for f in i.why_ranked} for i in loaded.items]
-    assert {"9 commits", "3 commits"} <= {f.get("function changed in") for f in facts}
+    assert {"at least 9 commits", "at least 3 commits"} <= {f.get("function changed in") for f in facts}
 
 
 async def test_loader_without_function_history_keeps_the_file_weight(async_session) -> None:

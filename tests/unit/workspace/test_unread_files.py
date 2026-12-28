@@ -522,8 +522,8 @@ def test_an_unread_prisma_schema_leaves_the_models_of_the_others(
         "model Post {\n  id Int @id\n  userId Int\n"
         "  user User @relation(fields: [userId], references: [id])\n}\n"
     )
-    create = "prisma.post.create({ data: { id: 1, userId: 2 } })"
-    query = _TS + f"export async function g(prisma) {{\n  return {create};\n}}\n"
+    update = "prisma.post.update({ where: { id: 1 }, data: { userId: 2 } })"
+    query = _TS + f"export async function g(prisma) {{\n  return {update};\n}}\n"
     texts = {"bad.prisma": bad, "good.prisma": good, "query.ts": query}
     whole = [s for s in read_sites(texts) if s.file_path == "query.ts"]
     assert ("user", "select", 5) in {(s.name, s.verb, s.line) for s in whole}
@@ -531,3 +531,17 @@ def test_an_unread_prisma_schema_leaves_the_models_of_the_others(
     inputs: dict[str, Any] = {}
     assert [s for s in read_sites(texts, inputs) if s.file_path == "query.ts"] == whole
     assert _unread(inputs) == ["bad.prisma"]
+
+
+def test_the_warning_says_what_is_missing_and_why(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _fail_on_module(monkeypatch, "bad.py")
+    texts = {"good.py": GOOD, "bad.py": PLAIN, "newer.py": PLAIN + "\ndef (:\n"}
+    read_sites(texts, {})
+    version = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+    assert [record.getMessage() for record in caplog.records] == [
+        "Some database queries in 1 file(s) may be missing, because "
+        f"{version}, which runs repowise, cannot parse them: newer.py",
+        "Some database queries in 1 file(s) may be missing, because reading them failed: bad.py",
+    ]

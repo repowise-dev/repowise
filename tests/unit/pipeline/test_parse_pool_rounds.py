@@ -44,6 +44,7 @@ class _FakePool:
         self.generation = generation
         self.began = began
         self.pending: list[Future] = []
+        self.widest = 0
         self.killed = False
         self.broken = False
 
@@ -57,6 +58,7 @@ class _FakePool:
         if item != "never begins":
             self.began[idx] = time.monotonic()
         self.pending.append(fut)
+        self.widest = max(self.widest, sum(not f.done() for f in self.pending))
         if item in ("hang", "never begins") or (item in ("victim", "last") and self.generation == 0):
             return fut
         if item == "crash unseen" and self.generation == 0:
@@ -184,7 +186,7 @@ def _run_from_one_worker(items: list[str], timeout: float | None) -> list:
 
 def test_small_work_stays_with_the_workers_it_began_with(pools) -> None:
     assert _run_from_one_worker(["a", "b", "c"], None) == ["A", "B", "C"]
-    assert [workers for workers, _pool in pools] == [1]
+    assert [pool.widest for _workers, pool in pools] == [1]
 
 
 def test_files_behind_a_hanging_one_do_not_wait_for_its_deadline(monkeypatch, pools) -> None:
@@ -203,8 +205,9 @@ def test_files_behind_a_hanging_one_do_not_wait_for_its_deadline(monkeypatch, po
     )
     assert isinstance(results[0], ParseTimeoutError)
     assert results[1:] == ["A", "B", "C"]
-    assert [workers for workers, _pool in pools] == [1, 8]
     assert max(at for i, at in finished if i) < 1.0
+    assert len(pools) == 1, "widening keeps the running workers"
+    assert pools[0][1].widest > 1
 
 
 def test_no_deadline_waits_for_a_slow_task(pools) -> None:

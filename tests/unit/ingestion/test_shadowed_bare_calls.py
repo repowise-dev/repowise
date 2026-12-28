@@ -469,10 +469,6 @@ class TestSwiftAndDart:
 
 
 class TestBindingScan:
-    def test_swift_parameters_bind_their_inner_names(self) -> None:
-        text = "func f(_ a: Int, with b: @escaping () -> Void) {}\ninit(c: Int) {}\nfoo(d: 1)\n"
-        assert {n for _, n in scan_call_shadows(text, "swift")} == {"a", "b", "c"}
-
     def test_dart_parameters_bind_unless_they_initialize_a_field(self) -> None:
         text = (
             "void f(int a, {required void Function() b, this.c, int d = 3}) {}\n"

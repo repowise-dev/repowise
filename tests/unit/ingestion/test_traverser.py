@@ -978,6 +978,22 @@ class TestFileTraverser:
         files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
         assert [p for p in files if p.startswith("src/") and files[p]] == ["src/cart.vitest.ts"]
 
+    def test_a_script_running_nodes_runner_promotes_only_files_that_hold_a_case(
+        self, tmp_path: Path
+    ) -> None:
+        texts = {
+            "package.json": '{"scripts": {"test": "node --test"}}',
+            "index.js": "export const add = (a, b) => a + b;\n",
+            "test.js": 'import test from "node:test";\ntest("adds", () => {});\n',
+            # A ``test`` command of a CLI has the name and no case.
+            "commands/test.js": "export function run(args) {\n  return spawn(args);\n}\n",
+        }
+        (tmp_path / "commands").mkdir()
+        for path, text in texts.items():
+            (tmp_path / path).write_text(text)
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert [p for p in files if files[p]] == ["test.js"]
+
     def test_file_info_fields(self, tmp_path: Path) -> None:
         (tmp_path / "calc.py").write_text("class Calc: pass")
         traverser = FileTraverser(tmp_path)

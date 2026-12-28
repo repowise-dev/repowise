@@ -38,7 +38,7 @@ _SCG_RE = re.compile(
     r"^spring\.cloud\.gateway(?:\.server\.webflux|\.server\.webmvc|\.mvc)?\.routes\[(\d+)\]\.(.+)$"
 )
 _ZUUL_RE = re.compile(r"^zuul\.routes\.([^.\[]+)(?:\.([^.]+))?$")
-_PROPERTY_RE = re.compile(r"^\s*([^#!\s=:][^=:\s]*)\s*[=:]\s*(.*?)\s*$", re.MULTILINE)
+_PROPERTY_RE = re.compile(r"^\s*([^#!\s=:][^=:\s]*)\s*[=:][ \t]*(.*?)\s*$", re.MULTILINE)
 _LIST_ITEM_RE = re.compile(r"^(predicates|filters)\[(\d+)\](?:\.(.+))?$")
 _REWRITE_RE = re.compile(r"^(/[^()*?+\\$^\[]*?)/?\??\(\?<(\w+)>\.\*\)$")
 _REPLACEMENT_RE = re.compile(r"^(/?[^$]*?)/?\$\\?\{(\w+)\}$")

@@ -252,15 +252,34 @@ def test_error_lines(line: str) -> None:
         '  File "app/jobs.py", line 88, in run',
         " ❯ cart.test.ts:3:45",
         "  on main.tf line 12, in resource",
+        "e: file:///w/src/Main.kt:12:5 Unresolved reference 'foo'.",
+        "e: /w/src/Main.kt: (12, 5): Unresolved reference: foo",
     ],
 )
 def test_locations_are_failure_lines_but_not_error_lines(line: str) -> None:
     assert is_failure_line(line) and not is_error_line(line)
 
 
-@pytest.mark.parametrize("line", ["a mirror", "terror", "tests/test_a.py ....", "E", "> build"])
+@pytest.mark.parametrize("line", ["a mirror", "terror", "tests/test_a.py ....", "E", "> build", "e: 0.93"])
 def test_ordinary_lines_are_not_failures(line: str) -> None:
     assert not is_failure_line(line)
+
+
+def test_gradle_keeps_kotlin_errors_and_warnings(store) -> None:
+    error = "e: file:///w/src/Main.kt:12:5 Unresolved reference 'foo'."
+    warning = "w: file:///w/src/Main.kt:20:9 Variable 'x' is never used."
+    tasks = "".join(f"> Task :m{i}:compileKotlin UP-TO-DATE\n" for i in range(60))
+    raw = f"{tasks}> Task :app:compileKotlin FAILED\n{error}\n{warning}\n{tasks}BUILD FAILED in 3s\n"
+    result = distill_output(raw, command="gradle build", exit_code=1, store=store)
+    assert result.distilled
+    assert error in result.text
+    assert warning in result.text
+
+
+def test_only_a_lowercase_w_is_a_kotlin_warning() -> None:
+    raw = "\n".join(f"line {i}" for i in range(30)) + "\nW: 3 files skipped\n" + "tail\n" * 14
+    out = filter_registry.get("build_output").distill(raw, command="gradle build")
+    assert "W: 3 files skipped" not in out
 
 
 def test_quiet_pytest_keeps_the_exception_and_where_it_was_raised(store) -> None:

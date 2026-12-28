@@ -143,3 +143,50 @@ def test_clamp_reads_the_derived_set_not_the_file_set():
     report = analyzer.analyze(dict(_DETECT_UNREACHABLE_ONLY))
 
     assert _unreachable(report, "pkg_b/orphan.py").confidence == pytest.approx(1.0)
+
+
+_DYNAMIC_LINE = "Package uses dynamic imports or runtime-resolved edges"
+
+
+def test_the_dynamic_import_reason_is_given_only_beside_a_dynamic_import():
+    """A recent commit also gives 0.4, and that row names the commit instead."""
+    recent = {"commit_count_90d": 2, "last_commit_at": _old_date(days=5), "age_days": 500}
+    analyzer = DeadCodeAnalyzer(
+        _orphan_graph(), git_meta_map={"pkg_a/orphan.py": recent, "pkg_b/orphan.py": recent}
+    )
+    report = analyzer.analyze(dict(_DETECT_UNREACHABLE_ONLY))
+
+    beside = _unreachable(report, "pkg_a/orphan.py")
+    elsewhere = _unreachable(report, "pkg_b/orphan.py")
+    assert beside.confidence == elsewhere.confidence == pytest.approx(0.4)
+    assert _DYNAMIC_LINE in beside.evidence
+    assert _DYNAMIC_LINE not in elsewhere.evidence
+    assert "Changed in the last 90 days" in elsewhere.evidence
+
+
+def test_an_unused_export_gives_the_dynamic_import_reason_only_beside_one():
+    """A risky path also caps an export at 0.4, without any dynamic import near it."""
+    symbol = {"name": "unused_thing", "kind": "function", "visibility": "public"}
+    graph = _build_graph(
+        nodes={
+            "pkg_a/dispatcher.py": {"symbol_count": 1, "symbols": []},
+            "pkg_a/handler.py": {"symbol_count": 1, "symbols": []},
+            "pkg_a/other.py": {"symbol_count": 1, "symbols": [dict(symbol)]},
+            "scripts/helper.py": {"symbol_count": 1, "symbols": [dict(symbol)]},
+            "app.py": {"is_entry_point": True, "symbol_count": 1, "symbols": []},
+        },
+        edges=[
+            ("pkg_a/dispatcher.py", "pkg_a/handler.py", {"edge_type": "dynamic_uses"}),
+            ("app.py", "pkg_a/other.py", {"edge_type": "imports", "imported_names": ["x"]}),
+            ("app.py", "scripts/helper.py", {"edge_type": "imports", "imported_names": ["x"]}),
+        ],
+    )
+    report = DeadCodeAnalyzer(graph, git_meta_map={}).analyze(
+        {"detect_unreachable_files": False, "detect_zombie_packages": False, "min_confidence": 0.0}
+    )
+    said = {
+        f.file_path: any(line.startswith(_DYNAMIC_LINE) for line in f.evidence)
+        for f in report.findings
+        if f.kind == DeadCodeKind.UNUSED_EXPORT
+    }
+    assert said == {"pkg_a/other.py": True, "scripts/helper.py": False}

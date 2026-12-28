@@ -153,9 +153,9 @@ def test_the_call_resolver_reuses_the_warmed_cpp_index(
     # call resolver's own index does not, so it keeps building that one.
     from repowise.core.ingestion.resolvers import cpp_workspace
 
-    (tmp_path / "CMakeLists.txt").write_text("add_library(core a.cpp b.cpp)\n")
-    (tmp_path / "a.cpp").write_text("int run() { return helper(); }\n")
-    (tmp_path / "b.cpp").write_text("int helper() { return 1; }\n")
+    (tmp_path / "CMakeLists.txt").write_text("add_library(core a.c b.c)\n")
+    (tmp_path / "a.c").write_text("int run() { return helper(); }\n")
+    (tmp_path / "b.c").write_text("int helper() { return 1; }\n")
     built = []
     real = cpp_workspace.build_cpp_workspace_index
 
@@ -170,4 +170,4 @@ def test_the_call_resolver_reuses_the_warmed_cpp_index(
     )[2].graph()
 
     assert len(built) == builds
-    assert graph.has_edge("a.cpp::run", "b.cpp::helper")
+    assert graph.has_edge("a.c::run", "b.c::helper")

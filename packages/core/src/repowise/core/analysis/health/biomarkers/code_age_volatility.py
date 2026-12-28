@@ -102,7 +102,7 @@ class CodeAgeVolatilityDetector:
                     reason=(
                         f"{fc.name} has a median line age of "
                         f"{int(median_age_days)} days but has been "
-                        f"modified by {recent_mod} commits in the last 30 days"
+                        f"modified by at least {recent_mod} commits in the last 30 days"
                     ),
                 )
             )

@@ -386,8 +386,7 @@
         "receiver_call": {
           "target_name": "Text",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 374,
         "scope_name": null,
@@ -427,8 +426,7 @@
         "receiver_call": {
           "target_name": "Text",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 644,
         "scope_name": null,
