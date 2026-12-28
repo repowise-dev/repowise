@@ -29,6 +29,7 @@ from repowise.cli.commands.serve_cmd import (
     _ports,
     _web_assets,
 )
+from repowise.core import source_checkout
 
 from ._real_call_guard import guard_real_calls
 
@@ -324,22 +325,30 @@ def test_web_is_cached_requires_server_js_and_matching_marker(web_cache) -> None
     assert serve_cmd._web_is_cached("1.0.0") is True
 
 
-def test_find_local_web_walks_up_from_cwd(monkeypatch, tmp_path) -> None:
-    repo = tmp_path / "repo"
-    (repo / "packages" / "web").mkdir(parents=True)
-    (repo / "packages" / "web" / "package.json").write_text("{}")
-    deep = repo / "a" / "b"
-    deep.mkdir(parents=True)
-    monkeypatch.setattr(_web_assets, "__file__", str(tmp_path / "x" / "y" / "serve_cmd.py"))
-    monkeypatch.chdir(deep)
-    assert serve_cmd._find_local_web() == (repo / "packages" / "web").resolve()
+def test_find_local_web_is_the_running_checkouts(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(_web_assets, "checkout_root", lambda: tmp_path)
+    assert serve_cmd._find_local_web() is None  # no packages/web/package.json yet
+    web = tmp_path / "packages" / "web"
+    web.mkdir(parents=True)
+    (web / "package.json").write_text("{}")
+    monkeypatch.chdir(tmp_path.parent)
+    assert serve_cmd._find_local_web() == web
 
 
-def test_find_local_web_none_without_package_json(monkeypatch, tmp_path) -> None:
-    (tmp_path / "packages" / "web").mkdir(parents=True)  # no package.json
-    monkeypatch.setattr(_web_assets, "__file__", str(tmp_path / "x" / "serve_cmd.py"))
-    monkeypatch.chdir(tmp_path)
-    assert serve_cmd._find_local_web() is None
+def test_an_installed_repowise_uses_the_released_web_ui(monkeypatch, tmp_path, web_cache) -> None:
+    project = tmp_path / "project"
+    web = project / "packages" / "web"
+    web.mkdir(parents=True)
+    (web / "package.json").write_text("{}")
+    (project / "src").mkdir()
+    module = project / ".venv/Lib/site-packages/repowise/core/source_checkout.py"
+    monkeypatch.setattr(
+        _web_assets, "checkout_root", lambda: source_checkout.checkout_root(module)
+    )
+    monkeypatch.setattr(_web_assets, "_build_local_web", lambda _web, _npm: True)
+    monkeypatch.setattr(_web_assets, "_download_web", lambda _version: True)
+    monkeypatch.chdir(project / "src")
+    assert _frontend._resolve_web_bundle(refresh_ui=False) == (True, None)
 
 
 def _make_web_tree(root: Path) -> tuple[Path, Path]:

@@ -309,6 +309,15 @@ def test_running_upgrade_command_follows_the_interpreter(monkeypatch, executable
     assert rel.running_upgrade_command() == expected
 
 
+def test_editable_checkout_is_a_repowise_checkout_with_git(monkeypatch, tmp_path):
+    monkeypatch.setattr(rel, "checkout_root", lambda: tmp_path)
+    assert rel.editable_checkout() is None  # an unpacked archive
+    (tmp_path / ".git").mkdir()
+    assert rel.editable_checkout() == tmp_path
+    monkeypatch.setattr(rel, "checkout_root", lambda: None)
+    assert rel.editable_checkout() is None
+
+
 def test_running_upgrade_command_in_a_checkout(monkeypatch, tmp_path):
     monkeypatch.setattr(rel.sys, "executable", "/opt/venv/bin/python")
     monkeypatch.setattr(rel, "editable_checkout", lambda: tmp_path)
