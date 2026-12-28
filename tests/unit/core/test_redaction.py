@@ -42,6 +42,7 @@ _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
         "py" + "pi-AgE" + _RUN,
         "AS" + "IA" + "ABCDEFGH234567AB",
         "AS" + "IA" + "QWERTYUIOPLKJHGF",
+        "AS" + "IA" + "PACIFIC" + "QWERTYUIO",
     ],
 )
 def test_a_token_with_an_issuer_prefix_is_blanked(token: str) -> None:
@@ -80,6 +81,7 @@ def test_a_token_before_the_host_is_blanked(userinfo: str) -> None:
         "sk_test_authentication, rk_prod_environment1",
         "xoxo-hugs-and-kisses",
         "ASIA" + "PACIFICSOUTHEAST",
+        "ASIA" + "PACIFICNORTHEAST",
     ],
 )
 def test_names_paths_and_hashes_stay_readable(text: str) -> None:
