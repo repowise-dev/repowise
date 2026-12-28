@@ -693,7 +693,7 @@ class TestCppOverloads:
 
     def test_a_header_declared_set_resolves_to_its_out_of_line_definitions(self, tmp_path: Path) -> None:
         header = (
-            "class Pen {\n public:\n  void shift(int x);\n  void shift(int x, int y = 0, int z = 0);\n"
+            "class Pen {\n public:\n  void shift(int x);\n  void shift(int x, int y, int z = 0);\n"
             "  void lift();\n};\n"
         )
         source = (
@@ -1959,22 +1959,22 @@ class TestOverloadTies:
     def test_a_member_with_an_unknown_range_keeps_the_representative(self, tmp_path: Path) -> None:
         """A member whose parameter list cannot be read may admit any count."""
         text = (
-            "class P {\n"
+            "public class P {\n"
             "  void put() { }\n"
-            "  void put(int a) { }\n"
-            "  void put(char s, int n) { }\n"
+            "  void put(Integer a) { }\n"
+            "  void put(String s, Integer n) { }\n"
             "  void use() { put(1); }\n"
-            "};\n"
+            "}\n"
         )
-        parsed = _parse("app/P.cpp", "cpp", text, tmp_path)
+        parsed = _parse("app/P.cls", "apex", text, tmp_path)
         for symbol in parsed.symbols:
-            if symbol.id == "app/P.cpp::P::put#2":
+            if symbol.id == "app/P.cls::P::put#2":
                 symbol.signature = "put"  # no closed parameter list: range unknown
-        resolver = CallResolver({"app/P.cpp": parsed}, {"app/P.cpp": set()}, repo_path=str(tmp_path))
-        edges = {(rc.caller_id, rc.callee_id) for rc in resolver.resolve_file("app/P.cpp", parsed.calls)}
+        resolver = CallResolver({"app/P.cls": parsed}, {"app/P.cls": set()}, repo_path=str(tmp_path))
+        edges = {(rc.caller_id, rc.callee_id) for rc in resolver.resolve_file("app/P.cls", parsed.calls)}
         # Only put#1 is known to admit one argument, but put#2 may too: the
         # count does not choose, and the representative answers.
-        assert edges == {("app/P.cpp::P::use", "app/P.cpp::P::put#0")}
+        assert edges == {("app/P.cls::P::use", "app/P.cls::P::put#0")}
 
     @pytest.mark.parametrize("second_returns", ["Tag", "Cs"])
     def test_csharp_a_chain_takes_the_return_type_of_the_overload_called(

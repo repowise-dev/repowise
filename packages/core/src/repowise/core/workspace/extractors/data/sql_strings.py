@@ -250,10 +250,12 @@ def _cpp_sql(literal: str) -> str:
 
 # A literal must contain one of these verb shapes to be treated as SQL at all.
 # ``UPDATE`` alone matches prose ("update the settings"), so it requires its
-# ``SET`` companion; ``SELECT`` requires ``FROM``.
+# ``SET`` companion; ``SELECT`` requires ``FROM``. ``INSERT OR`` takes SQLite's five
+# conflict words only, as "insert or update into list" is prose.
+_INSERT_INTO = r"\bINSERT\s+(?:(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)|IGNORE)\s+)?INTO\s"
 _SQL_VERB_RE = re.compile(
     r"\bSELECT\s[\s\S]+?\sFROM\s"
-    r"|\bINSERT\s+INTO\s"
+    rf"|{_INSERT_INTO}"
     r"|\bUPDATE\s+\S+\s+SET\s"
     r"|\bDELETE\s+FROM\s"
     r"|\bMERGE\s+INTO\s",
@@ -272,7 +274,7 @@ _TABLE_TOKEN = r'([A-Za-z_"\[`][\w."\[\]`$]*)'
 _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("select", re.compile(r"\bFROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
     ("join", re.compile(r"\bJOIN\s+" + _TABLE_TOKEN, re.IGNORECASE)),
-    ("insert", re.compile(r"\bINSERT\s+INTO\s+" + _TABLE_TOKEN, re.IGNORECASE)),
+    ("insert", re.compile(_INSERT_INTO + r"\s*" + _TABLE_TOKEN, re.IGNORECASE)),
     # ``ON DUPLICATE KEY UPDATE c = ...`` and ``DO UPDATE SET`` name no table.
     (
         "update",

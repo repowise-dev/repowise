@@ -444,3 +444,18 @@ def test_a_header_whose_base_enters_its_context_refuses() -> None:
     reason = include_reach_refusal(graph, seed, parsed, scope=("a.cpp",))
 
     assert reason == "frag.inl: a base of its classes can be followed differently"
+
+
+def test_a_header_that_many_files_share_is_walked_once() -> None:
+    reads: list[str] = []
+
+    class Counted(dict):
+        def get(self, key, default=None):
+            reads.append(key)
+            return super().get(key, default)
+
+    parts = {f"part{n}.h" for n in range(50)}
+    units = [f"unit{n}.cpp" for n in range(50)]
+    includes = Counted({"all.h": parts} | {unit: {"all.h"} for unit in units})
+    assert include_reach._reach_of(units, includes) == {"all.h"} | parts
+    assert len(reads) == len(units) + 1 + len(parts)

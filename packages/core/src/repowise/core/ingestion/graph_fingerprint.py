@@ -21,6 +21,7 @@ GRAPH_SOURCES = (
     "ingestion",
     # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
     "ingestion/resolvers/dotnet/_data/types.json.gz",
+    "ingestion/type_engine/stubs/cpp.h",
     "ingestion/type_engine/stubs/csharp.cs",
     "ingestion/type_engine/stubs/java/android_app.java",
     "ingestion/type_engine/stubs/java/android_content.java",

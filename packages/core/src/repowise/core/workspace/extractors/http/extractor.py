@@ -32,7 +32,12 @@ from .go import GoDialect
 from .go_clients import GoClientsDialect
 from .grape import GrapeDialect
 from .hapi import HapiDialect
-from .java_clients import JavaClientsDialect, MicroProfileClientsDialect, SpringClientsDialect
+from .java_clients import (
+    JavaClientsDialect,
+    MicroProfileClientsDialect,
+    RetrofitClientsDialect,
+    SpringClientsDialect,
+)
 from .javalin import JavalinDialect
 from .jaxrs import JaxRsDialect
 from .js_clients import JsClientsDialect
@@ -110,6 +115,7 @@ CONSUMER_DIALECTS: tuple[ContractDialect, ...] = (
     ApexCalloutsDialect(),
     SpringClientsDialect(),
     MicroProfileClientsDialect(),
+    RetrofitClientsDialect(),
     RefitDialect(),
 )
 
