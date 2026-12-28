@@ -18,6 +18,7 @@ from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.index import MemberInfo
+from repowise.core.ingestion.type_engine.languages.python.operations import Operations
 
 _MARK = re.compile("«(\\w+)»")
 
@@ -306,7 +307,7 @@ def go(both: Both, late: Late, early: Early):
 """)
     assert found == {
         "above": "Left.a", "skipped": "Right.b", "diamond": "Right.b",
-        "behind_unread": "?receiver", "before_unread": "Base.a", "unread": "outside",
+        "behind_unread": "Base.a", "before_unread": "Base.a", "unread": "outside",
     }
 
 
@@ -941,8 +942,7 @@ class Open(models.Model):
         ("d.owner.group.«2»label()", "?receiver"),
         ("d.owner.group.«2»rename()", "outside"),
         ("d.«2»save()", "Doc.save"),
-        # A class behind the outside one has the name too: either may answer.
-        ("d.«2»label()", "?receiver"),
+        ("d.«2»label()", "Base.label"),
         ("o.«2»delete()", "?receiver"),
         ("Doc.objects.first().«2»save()", "?receiver"),
     ],
@@ -1051,6 +1051,109 @@ def test_an_object_another_package_keeps_is_not_known(tmp_path: Path) -> None:
         "    current.«own»needed()\n",
     }
     assert _ask(tmp_path, files) == {"kept": "?receiver", "own": "outside"}
+
+
+_BEHIND = """from django.forms import ModelForm
+from django.test import TestCase
+from django.views import View
+from django.views.generic import RedirectView
+from rest_framework.views import APIView
+from rest_framework.viewsets import ModelViewSet
+from shelf import Shelf, make_base
+
+class Mixin:
+    fixed = 1
+    def make(self): ...
+    def both(self): ...
+    def setUp(self): ...
+    def dispatch(self): ...
+    def assertTrue(self): ...
+    def get(self): ...
+    def perform_create(self): ...
+    def save(self): ...
+    def get_permissions(self): ...
+    def __len__(self): ...
+    @classmethod
+    def build(cls): ...
+    @property
+    def size(self): ...
+class Second:
+    def both(self): ...
+class Unread(Shelf):
+    def own(self): ...
+    def both(self): ...
+
+"""
+
+
+@pytest.mark.parametrize(
+    ("bases", "call", "runs"),
+    [
+        pytest.param("TestCase, Mixin", "self.«1»make()", "Mixin.make", id="library base first"),
+        pytest.param("Mixin, TestCase", "self.«1»setUp()", "Mixin.setUp", id="mixin first"),
+        pytest.param("Shelf, Mixin", "self.«1»make()", "Mixin.make", id="library class of no known kind"),
+        pytest.param("Shelf, Mixin", "self.«1»setUp()", "Mixin.setUp", id="the name is another library's"),
+        pytest.param("TestCase, Mixin", "type(self).«1»build()", "Mixin.build", id="on the class"),
+        pytest.param("TestCase, Mixin, Second", "self.«1»both()", "?receiver", id="two mixins have it"),
+        pytest.param("TestCase, Mixin", "self.«1»setUp()", "?receiver", id="known to be a TestCase's"),
+        pytest.param("TestCase, Mixin", "self.«1»assertTrue()", "?receiver", id="an assertion of a TestCase"),
+        pytest.param("View, Mixin", "self.«1»dispatch()", "?receiver", id="known to be a View's"),
+        pytest.param("RedirectView, Mixin", "self.«1»get()", "?receiver", id="known to be a RedirectView's"),
+        pytest.param("ModelViewSet, Mixin", "self.«1»perform_create()", "?receiver", id="a view set's"),
+        pytest.param("ModelForm, Mixin", "self.«1»save()", "?receiver", id="a model form's"),
+        pytest.param("View, Mixin", "self.«1»save()", "Mixin.save", id="the name is another class's"),
+        pytest.param("APIView, Mixin", "self.«1»get_permissions()", "?receiver", id="an API view's"),
+        pytest.param("TestCase, Mixin", "self.«1»__len__()", "?receiver", id="dunder"),
+        pytest.param("TestCase, Mixin", "self.«1»size()", "?receiver", id="a property is not what runs"),
+        pytest.param("TestCase, Mixin", "self.«1»fixed()", "?receiver", id="a value is not what runs"),
+        pytest.param("TestCase, Mixin", "super().«1»make()", "?receiver", id="super"),
+        pytest.param("Unread, Mixin", "self.«1»make()", "Mixin.make", id="own base with an unread parent"),
+        pytest.param("Unread, Mixin", "self.«1»own()", "Unread.own", id="the own base has it"),
+        pytest.param("Unread, Mixin", "self.«1»both()", "Unread.both", id="the own base has it before the mixin"),
+        pytest.param("dict, Shelf, Mixin", "self.«1»keys()", "outside", id="a library class that was read"),
+        pytest.param("make_base(), Mixin", "self.«1»make()", "?receiver", id="any class may be the base"),
+        pytest.param("Mixin, make_base()", "self.«1»make()", "Mixin.make", id="any class after the mixin"),
+    ],
+)
+def test_a_method_behind_a_library_class_nobody_read(one, bases: str, call: str, runs: str) -> None:
+    text = f"class Case({bases}):\n    def test(self):\n        {call}\n"
+    assert one(_BEHIND + text) == {"1": runs}
+
+
+def test_a_line_of_classes_too_long_to_follow_leaves_the_call_open(one, monkeypatch) -> None:
+    def too_long(*_):
+        raise evaluate.LimitError
+
+    monkeypatch.setattr(Operations, "behind_unread", too_long)
+    text = "class Case(TestCase, Mixin):\n    def test(self):\n        self.«1»make()\n"
+    assert one(_BEHIND + text) == {"1": "?receiver"}
+
+
+def test_a_callback_that_is_held_names_no_function(one) -> None:
+    """The protocol says what fits, not what runs."""
+    assert one("""from typing import Protocol
+from unittest import TestCase
+class Act(Protocol):
+    def __call__(self): ...
+class Held:
+    def __init__(self, act: Act):
+        self.act = act
+    def test(self):
+        self.«own»act()
+class Case(TestCase, Held):
+    def test(self):
+        self.«held»act()
+""") == {"own": "?receiver", "held": "?receiver"}
+
+
+def test_a_link_past_a_library_class_says_so(tmp_path: Path) -> None:
+    text = "class Case(TestCase, Mixin):\n    def own(self): ...\n    def test(self):\n        self.make()\n        self.own()\n"
+    parsed = _parsed(tmp_path, {"m.py": _BEHIND + text})
+    calls = [call for call in parsed["m.py"].calls if call.target_name in ("make", "own")]
+    found = _resolver(parsed).resolve_file("m.py", calls)
+    assert {(c.callee_id.rpartition("::")[2], c.confidence, c.origin) for c in found} == {
+        ("make", 0.90, "self_inherited"), ("own", 0.93, "type_engine"),
+    }
 
 
 def test_a_class_beside_an_outside_base_may_have_the_name(one) -> None:
