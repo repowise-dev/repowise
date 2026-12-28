@@ -805,6 +805,37 @@ class TestOrmProviders:
 
 
 class TestSqlStringConsumers:
+    def test_heredoc_sql(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/Orders.php",
+            "<?php\n"
+            "$rows = $pdo->query(<<<SQL\n"
+            "    SELECT id FROM orders WHERE note = 'it''s' AND total > $min\n"
+            "    SQL);\n"
+            "$sql = <<<'SQL'\n"
+            "DELETE FROM carts WHERE id = 1\n"
+            "SQL;\n",
+        )
+        _write(
+            tmp_path,
+            "app/report.rb",
+            "rows = connection.select_all(<<~SQL.squish, name)\n"
+            "  SELECT id FROM invoices WHERE id = #{id}\n"
+            "SQL\n"
+            "list << item\n"
+            "connection.execute(<<-'STMT')\n"
+            "  UPDATE payments SET paid = 1\n"
+            "STMT\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {(c.contract_id, c.role) for c in contracts} == {
+            ("data::orders", "consumer"),
+            ("data::carts", "consumer"),
+            ("data::invoices", "consumer"),
+            ("data::payments", "consumer"),
+        }
+
     def test_parseable_select(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
