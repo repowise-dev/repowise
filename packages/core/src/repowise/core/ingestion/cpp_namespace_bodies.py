@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from .models import Symbol
-from .type_engine.facts import TypeDecl, unpack_header
+from .type_engine.facts import TRef, TypeDecl, unpack_header
 
 #: ``(file, id it is indexed under, symbol)`` of a definition.
 Row = tuple[str, str, Symbol]
@@ -32,18 +32,13 @@ class _Scope(NamedTuple):
 
     #: The full name of the namespace around it, empty for the global one.
     space: str = ""
-    #: What stands in front of its name: ``a::b`` for ``int a::b::f() { }``.
-    written: str = ""
+    #: The namespaces that the name in front of its own, as in ``int a::f() { }``, can mean.
+    named: frozenset[str] = frozenset()
 
     def defines_in(self, space: str) -> bool:
         """Whether a body here may be of a function of the namespace *space*. C++ allows it
         only in one that encloses *space*."""
-        if not self.written or (self.space and not f"{space}::".startswith(f"{self.space}::")):
-            return False
-        around = self.space.split("::") if self.space else []
-        return any(
-            "::".join((*around[:count], self.written)) == space for count in range(len(around) + 1)
-        )
+        return space in self.named and (not self.space or f"{space}::".startswith(f"{self.space}::"))
 
 
 _GLOBAL = _Scope()
@@ -88,26 +83,71 @@ class NamespaceBodies:
         scopes = self._scopes.get(path)
         if scopes is None:
             flow = self._parsed_files[path].flow
+            types = unpack_header(flow).types if flow is not None else ()
+            brought = _brought(types)
             scopes = self._scopes[path] = {
                 m.symbol_id: scope
-                for t in (unpack_header(flow).types if flow is not None else ())
-                if (scope := _scope(t)) is not None
+                for t in types
+                if (scope := _scope(t, brought)) is not None
                 for m in t.members
                 if m.symbol_id is not None
             }
         return scopes.get(symbol_id, _GLOBAL)
 
 
-def _scope(t: TypeDecl) -> _Scope | None:
+def _brought(types: Iterable[TypeDecl]) -> dict[str, list[tuple[str, str]]]:
+    """``{namespace: [(alias, what it names)]}`` for the ``namespace x = a::b;`` in each, with an
+    empty alias for a ``using namespace a::b;``."""
+    return {
+        _path(t.name): [
+            ("" if m.kind == "using" else m.name, written)
+            for m in t.members
+            if (m.kind == "alias" or (m.kind == "using" and m.name == "*"))
+            and (written := _written(m.ret))
+        ]
+        for t in types
+        if t.kind == "namespace"
+    }
+
+
+def _scope(t: TypeDecl, brought: Mapping[str, list[tuple[str, str]]]) -> _Scope | None:
     if t.kind == "namespace":
-        return _Scope("" if t.name == "::" else t.name)
+        return _Scope(_path(t.name))
     if t.kind != "impl":
         return None
+    space, written = _path(t.space), _written(t.target)
+    if not written:
+        return _Scope(space)
+    named = set()
+    first, _, rest = written.partition("::")
+    around = _enclosing(space)
+    for outer in around:
+        named.add(_joined(outer, written))
+        for alias, target in brought.get(outer, ()):
+            if not alias or alias == first:
+                inner = written if not alias else rest
+                named |= {_joined(place, target, inner) for place in _enclosing(outer)}
+    return _Scope(space, frozenset(named))
+
+
+def _path(space: str) -> str:
+    return "" if space == "::" else space
+
+
+def _joined(*parts: str) -> str:
+    return "::".join(filter(None, parts))
+
+
+def _enclosing(space: str) -> list[str]:
+    """*space* and the namespaces around it, the global one last."""
+    parts = space.split("::") if space else []
+    return ["::".join(parts[:count]) for count in range(len(parts), -1, -1)]
+
+
+def _written(ref: TRef) -> str:
+    """The name *ref* writes, empty for one of a template, which is a class."""
     names: list[str] = []
-    ref = t.target
     while ref is not None and ref[0] == "n" and ref[2] is None:
         names.append(ref[1])
         ref = ref[3]
-    # What is left is a template, which is a class, or the ``::`` in front.
-    written = "::".join(reversed(names)) if ref is None or ref[0] == "root" else ""
-    return _Scope("" if t.space == "::" else t.space, written)
+    return "::".join(reversed(names)) if ref is None or ref[0] == "root" else ""

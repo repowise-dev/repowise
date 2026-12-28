@@ -646,3 +646,21 @@ class TestBodyOutsideItsNamespace:
         (tmp_path / "geo.cpp").write_text('#include "geo.h"\nint geo::Area() { return 1; }\n')
         (tmp_path / "vendor.cpp").write_text("namespace vendor { struct geo {}; }\n")
         assert _build(tmp_path).nodes["geo.h::Area"]["defined_by"] == "geo.cpp::geo::Area"
+
+    def test_the_namespace_is_named_in_another_way(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text(
+            "namespace outer::inner { int used(); int aliased(); int both(); }\n"
+        )
+        (tmp_path / "apart.h").write_text("namespace apart::inner { int used(); }\n")
+        (tmp_path / "geo.cpp").write_text(
+            '#include "geo.h"\n#include "apart.h"\nusing namespace outer;\n'
+            "namespace deep = outer::inner;\n"
+            "int inner::used() { return 1; }\nint deep::aliased() { return 1; }\n"
+            "namespace outer { namespace in = inner; int in::both() { return 1; } }\n"
+            "void g() { using namespace apart; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert nodes["geo.h::used"]["defined_by"] == "geo.cpp::inner::used"
+        assert nodes["geo.h::aliased"]["defined_by"] == "geo.cpp::deep::aliased"
+        assert nodes["geo.h::both"]["defined_by"] == "geo.cpp::in::both"
+        assert "defined_by" not in nodes["apart.h::used"]
