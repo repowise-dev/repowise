@@ -585,6 +585,13 @@ def test_pyproject_comments_and_duplicate_ruff_format_not_recorded(tmp_path):
     assert "typecheck (python)" not in cmds
 
 
+def test_a_dev_dependency_alone_names_the_python_command(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[dependency-groups]\ndev = ["mypy>=1.10", "pytest"]\n', encoding="utf-8-sig"
+    )
+    assert detect_build_commands(tmp_path) == {"test": "pytest", "typecheck": "mypy ."}
+
+
 def test_detects_pnpm_when_lockfile_present(tmp_path):
     pkg = {"name": "app", "scripts": {"test": "vitest"}}
     (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")

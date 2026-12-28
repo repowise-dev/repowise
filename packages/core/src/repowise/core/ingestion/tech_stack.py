@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import re
-import tomllib
 from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass
 from functools import partial
@@ -596,20 +595,9 @@ def _add_pyproject_command(commands: dict[str, str], key: str, command: str) -> 
         commands.setdefault(f"{key} (python)", command)
 
 
-def _pyproject_declares_tool(text: str, tool: str, *, allow_dep: bool = True) -> bool:
-    """Whether *pyproject.toml* configures *tool* (or declares it as a dependency)."""
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-        return bool(re.search(rf"\b{re.escape(tool)}\b", uncommented))
-    tools = data.get("tool")
-    if isinstance(tools, dict) and tool in tools:
-        return True
-    if not allow_dep:
-        return False
-    uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    return bool(re.search(rf"\b{re.escape(tool)}\b", uncommented))
+def _pyproject_declares_tool(text: str, tool: str) -> bool:
+    """Whether *pyproject.toml* names *tool*, as a table or a dependency, outside comments."""
+    return any(tool in line.split("#", 1)[0] for line in text.splitlines())
 
 
 def _package_format_runs_ruff(repo_path: Path) -> bool:
@@ -635,7 +623,7 @@ def _add_pyproject_commands(repo_path: Path, commands: dict[str, str]) -> None:
         "format" in commands and _package_format_runs_ruff(repo_path)
     ):
         _add_pyproject_command(commands, "format", "ruff format .")
-    if _pyproject_declares_tool(text, "mypy", allow_dep=False):
+    if _pyproject_declares_tool(text, "mypy"):
         _add_pyproject_command(commands, "typecheck", "mypy .")
 
 
