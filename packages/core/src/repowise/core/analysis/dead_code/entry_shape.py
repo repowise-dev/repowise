@@ -39,7 +39,7 @@ from ...ingestion.commonjs_exports import EXPORTS_DEFAULT_RE, EXPORTS_MEMBER_RE,
 from ...ingestion.extractors.visibility import _TS_BLOCK_COMMENT
 from ...ingestion.languages.registry import REGISTRY
 from .models import DeadCodeFindingData, DeadCodeKind
-from .risk_factors import RISK_CAP_CONFIDENCE
+from .risk_factors import Doubt
 
 #: Siblings sharing one export shape before the set reads as a convention.
 MIN_COHORT_SIZE = 3
@@ -256,8 +256,6 @@ def clamp_entry_shaped(
     cohort_shapes = _cohort_shapes(shapes, cohort_size)
 
     for finding in unreachable:
-        if finding.confidence <= RISK_CAP_CONFIDENCE:
-            continue
         path = finding.file_path
         reason = _entry_reason(
             path,
@@ -266,11 +264,8 @@ def clamp_entry_shaped(
             cohort_size.get(path),
             cohort_shapes.get(str(PurePosixPath(path).parent), set()),
         )
-        if reason is None:
-            continue
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-        finding.safe_to_delete = False
-        finding.evidence.append(reason)
+        if reason is not None:
+            finding.doubt(Doubt.ENTRY_SHAPE, reason)
     return findings
 
 
