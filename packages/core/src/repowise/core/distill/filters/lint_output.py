@@ -62,6 +62,9 @@ _GOLANGCI_RE = re.compile(
 
 _SUMMARY_RE = re.compile(r"^Found \d+ error|^\[\*\] \d+ fixable|^No errors found|^\d+ issues?[:.]")
 
+# The count appended to a line that stands for its identical repeats.
+_REPEAT_NOTE_RE = re.compile(r"  \(×\d+\)$")
+
 #: Anchors shown per rule group before "+N more".
 _MAX_ANCHORS = 5
 #: Sample-message cap on group lines (anchors carry the location detail).
@@ -394,7 +397,7 @@ def _render(raw_lines: list[str], diags: list[_Diag], trailing: list[str]) -> st
     # Belt-and-braces for the cardinal invariant: any raw error-classified
     # line that did not survive the grouping is appended verbatim (identical
     # repeats collapse to one annotated copy).
-    rendered = "\n".join(out)
+    rendered = {_REPEAT_NOTE_RE.sub("", ln) for ln in out}
     rescued: dict[str, int] = {}
     for ln in raw_lines:
         if ln.strip() and is_error_line(ln) and ln not in rendered:

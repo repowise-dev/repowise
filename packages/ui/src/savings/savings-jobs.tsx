@@ -48,8 +48,7 @@ export function SavingsJobs({
             </div>
             <div className="text-right tabular-nums">
               {empty ? (
-                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-tertiary)]">
-                  <span aria-hidden className="h-1.5 w-1.5 rounded-full border border-[var(--color-text-tertiary)]" />
+                <span className="text-xs text-[var(--color-text-tertiary)]">
                   {notSetUp.includes(job.id) ? copy.jobNotSetUp : copy.jobNone}
                 </span>
               ) : job.pricedInputUsd > 0 ? (

@@ -505,3 +505,37 @@ def test_an_abstract_migration_base_is_not_a_root(tmp_path: Path) -> None:
         "public abstract class OldBase : Migration { }\n"
     )
     assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "using UnityEditor;\n[CustomEditor(typeof(Player))]\npublic class PlayerEditor : Editor { }\n",
+        "using UnityEditor;\n[InitializeOnLoad]\nstatic class Boot { static Boot() { } }\n",
+        'using UnityEditor;\nstatic class Tools { [MenuItem("Tools/Run")] static void Run() { } }\n',
+        "using UnityEngine;\nclass Boot { [RuntimeInitializeOnLoadMethod] static void Go() { } }\n",
+        "using UnityEditor.Callbacks;\nclass B { [PostProcessBuild(1)] static void Go(int a) { } }\n",
+        "using UnityEditor.AssetImporters;\n"
+        '[ScriptedImporter(1, "map")]\nclass MapImporter : ScriptedImporter { }\n',
+        "using UnityEditor;\nclass Fixer : AssetPostprocessor { }\n",
+        "using UnityEditor.Build;\nclass Stamp : IPreprocessBuildWithReport { }\n",
+        'namespace UnityEditor.Acme { class T { [MenuItem("Run")] static void Run() { } } }\n',
+    ],
+    ids=["editor", "on-load", "menu", "runtime", "callback", "importer", "postprocessor", "build",
+         "inside-the-namespace"],
+)
+def test_a_class_the_unity_editor_or_player_runs_is_a_root(tmp_path: Path, text: str) -> None:
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "using UnityEngine;\npublic class Lost : MonoBehaviour { void Update() { } }\n",
+        'using Acme.Menus;\nstatic class Tools { [MenuItem("Run")] static void Run() { } }\n',
+        'using UnityEngine;\n[CreateAssetMenu(menuName = "X")]\nclass Data : ScriptableObject { }\n',
+    ],
+    ids=["component", "other-library", "creatable-asset"],
+)
+def test_a_unity_class_nothing_starts_is_not_a_root(tmp_path: Path, text: str) -> None:
+    assert _roots(tmp_path, {"A.cs": text}) == set()

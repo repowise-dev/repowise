@@ -717,19 +717,25 @@ class TestSelfBoundedReturn:
     def test_a_type_parameter_bounded_by_another_type_is_not_the_receiver(
         self, tmp_path: Path
     ) -> None:
-        """``T extends Other<T>`` is not ``Base``'s self type, so the chain stops."""
+        """``T extends Other<T>`` is not ``Base``'s self type, so the chain goes on
+        with the type it is given."""
         outer = (
             "package p;\npublic class Outer {\n"
             "    public static class Other<T> {}\n"
+            "    public static class Thing extends Other<Thing> { public void only() {} }\n"
             "    public abstract static class Base<B extends Other<B>> {\n"
             "        public B name(String n) { return null; }\n    }\n"
-            "    public static class Sub extends Base<Sub> {\n"
+            "    public static class Sub extends Base<Thing> {\n"
             "        public Sub extra(int x) { return this; }\n    }\n"
             "    public static Sub sub() { return new Sub(); }\n}\n"
         )
-        use = "package p;\nclass Use {\n    void go() {\n        Outer.sub().name(\"a\").extra(1);\n    }\n}\n"
+        use = "package p;\nclass Use {\n    void go() {\n        Outer.sub().name(\"a\").only();\n    }\n}\n"
         files = {"p/Outer.java": outer, "p/Use.java": use}
-        assert "p/Outer.java::Sub::extra" not in _resolve_with_heritage(tmp_path, files, "p/Use.java")
+        assert _resolve_with_heritage(tmp_path, files, "p/Use.java") == [
+            "p/Outer.java::Base::name",
+            "p/Outer.java::Outer::sub",
+            "p/Outer.java::Thing::only",
+        ]
 
 
 def test_a_long_superbuilder_chain_resolves_each_link_once(tmp_path: Path, monkeypatch) -> None:

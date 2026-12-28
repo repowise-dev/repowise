@@ -28,7 +28,7 @@
 ; resolve to distinct call sites via _extract_calls:851.
 (jsx_self_closing_element
   name: (member_expression
-    object: (identifier) @call.receiver
+    object: [(identifier) @call.receiver (member_expression) @call.object]
     property: (property_identifier) @call.target
   )
   (#match? @call.target "^[A-Z]")
@@ -36,7 +36,7 @@
 
 (jsx_opening_element
   name: (member_expression
-    object: (identifier) @call.receiver
+    object: [(identifier) @call.receiver (member_expression) @call.object]
     property: (property_identifier) @call.target
   )
   (#match? @call.target "^[A-Z]")

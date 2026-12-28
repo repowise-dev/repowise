@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
 import type { ChangeHealthCheckResponse } from "@repowise-dev/types/blast-radius";
-import { HealthCheckButton, HealthCheckPanel, shortRevspec } from "../../src/blast-radius/health-check-panel.js";
+import { HealthCheckPanel, shortRevspec } from "../../src/blast-radius/health-check-panel.js";
 
 const RESULT: ChangeHealthCheckResponse = {
   change_id: "branch:feat/x",
@@ -19,19 +19,11 @@ const RESULT: ChangeHealthCheckResponse = {
 };
 
 describe("HealthCheckPanel", () => {
-  it("runs only on click, and shows nothing until it has", () => {
-    const onRun = vi.fn();
-    const { container } = render(<HealthCheckPanel state={undefined} />);
+  it("shows nothing until the check has run, then its progress", () => {
+    const { container, rerender } = render(<HealthCheckPanel state={undefined} />);
     expect(container).toBeEmptyDOMElement();
-    render(<HealthCheckButton state={undefined} onRun={onRun} />);
-    expect(onRun).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Run health check/ }));
-    expect(onRun).toHaveBeenCalledOnce();
-  });
-
-  it("shows progress while running", () => {
-    render(<HealthCheckButton state={{ status: "running" }} onRun={() => {}} />);
-    expect(screen.getByRole("button", { name: /Checking/ })).toBeDisabled();
+    rerender(<HealthCheckPanel state={{ status: "running" }} />);
+    expect(screen.getByText(/Reading both sides/)).toBeInTheDocument();
   });
 
   it("cuts full shas in the revspec it names", () => {

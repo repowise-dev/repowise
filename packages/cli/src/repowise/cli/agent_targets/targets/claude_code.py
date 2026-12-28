@@ -722,6 +722,7 @@ class ClaudeCodeTarget:
         from repowise.cli.editor_integrations.claude_config import (
             claude_code_leftover_reason,
             claude_desktop_leftover_reason,
+            remove_tool_search_from_claude_code,
             uninstall_claude_code_augment_hooks,
             uninstall_claude_code_distill_allow_rules,
             uninstall_claude_code_rewrite_hook,
@@ -755,6 +756,10 @@ class ClaudeCodeTarget:
         removed = uninstall_claude_code_augment_hooks() or removed
         removed = uninstall_claude_code_distill_allow_rules() or removed
         removed = uninstall_claude_code_settings_mcp_entry() or removed
+        tool_search_removed, tool_search_note = remove_tool_search_from_claude_code()
+        removed = tool_search_removed or removed
+        if tool_search_note is not None:
+            result.notes.append(tool_search_note)
         _uninstall_user_mcp_entry(result)
         # The Desktop config too, because `install` writes it and `detect` reads
         # it. Leaving it made a removed Claude Code still look wired, so the

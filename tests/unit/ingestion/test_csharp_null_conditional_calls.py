@@ -12,10 +12,9 @@ previously at roughly 7% of Ocelot's invocation nodes.
 
 The new pattern mirrors the member-call pattern's receiver and target
 capture names, so the existing receiver-typing tiers take it with no
-resolver change. It is deliberately scoped to the plain identifier
-receiver: a chained or constructed receiver inside the conditional access
-raises its own receiver-typing question, which belongs with the patterns
-that already answer it.
+resolver change. It names the plain identifier receiver only; on any other
+object the site carries no receiver, and only the object's type binds it
+(``test_csharp_any_receiver.py``).
 
 One limitation is pre-existing, orthogonal, and NOT addressed here. The
 receiver-type scan does not read a C# nullable annotation, so
@@ -38,6 +37,10 @@ LOGGER = """\
 namespace Acme;
 public class Logger { public void LogInformation(string m) { } }
 """
+
+
+#: The one ``Log`` of the repo, which a guess by name would take.
+_LOG = "namespace Acme;\npublic class Logger { public void Log(string m) { } }\n"
 
 
 def _build(tmp_path: Path, files: dict[str, str]):
@@ -145,7 +148,7 @@ class TestTheExistingTiersResolveIt:
             (rc.callee_id, rc.origin, rc.confidence)
             for rc in resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls)
         ]
-        assert ("src/Logger.cs::Logger::LogInformation", "receiver_typed_global", 0.75) in edges
+        assert ("src/Logger.cs::Logger::LogInformation", "type_engine", 0.93) in edges
 
     def test_a_var_typed_receiver_resolves_too(self, tmp_path: Path) -> None:
         """A receiver typed from ``new`` is a different shape of the same tier."""
@@ -158,28 +161,28 @@ class TestTheExistingTiersResolveIt:
             (rc.callee_id, rc.origin, rc.confidence)
             for rc in resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls)
         ]
-        assert ("src/Logger.cs::Logger::LogInformation", "receiver_typed_global", 0.75) in edges
+        assert ("src/Logger.cs::Logger::LogInformation", "type_engine", 0.93) in edges
 
 
-class TestTheScopeIsHeld:
-    """Only the plain identifier receiver. The rest raise typing questions."""
+class TestAnyOtherObject:
+    """The site is kept without a receiver, and an untyped object binds nothing."""
 
-    def test_a_member_access_receiver_produces_no_site(self, tmp_path: Path) -> None:
-        """``a.b?.M()`` needs the type of ``a.b``, which this pattern cannot ask."""
+    def test_a_member_access_receiver_is_not_named(self, tmp_path: Path) -> None:
         src = "namespace Acme;\npublic class C { public void N() { holder.logger?.Log(\"x\"); } }\n"
-        parsed, _ = _build(tmp_path, {"src/Consumer.cs": src})
-        assert _sites(parsed, "src/Consumer.cs") == []
+        parsed, resolver = _build(tmp_path, {"src/Consumer.cs": src, "src/Logger.cs": _LOG})
+        assert _sites(parsed, "src/Consumer.cs") == [("Log", None, 2)]
+        assert resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls) == []
 
-    def test_an_index_receiver_produces_no_site(self, tmp_path: Path) -> None:
+    def test_an_index_receiver_is_not_named(self, tmp_path: Path) -> None:
         src = "namespace Acme;\npublic class C { public void N() { loggers?[0].Log(\"x\"); } }\n"
-        parsed, _ = _build(tmp_path, {"src/Consumer.cs": src})
-        assert _sites(parsed, "src/Consumer.cs") == []
+        parsed, resolver = _build(tmp_path, {"src/Consumer.cs": src, "src/Logger.cs": _LOG})
+        assert _sites(parsed, "src/Consumer.cs") == [("Log", None, 2)]
+        assert resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls) == []
 
-    def test_a_chained_conditional_produces_only_its_inner_call(self, tmp_path: Path) -> None:
-        """``x?.M()?.N()`` is two questions; this fix answers the first only."""
+    def test_a_chained_conditional_gives_both_calls(self, tmp_path: Path) -> None:
         src = "namespace Acme;\npublic class C { public void N() { x?.Log(\"a\")?.More(); } }\n"
         parsed, _ = _build(tmp_path, {"src/Consumer.cs": src})
-        assert _sites(parsed, "src/Consumer.cs") == [("Log", "x", 2)]
+        assert sorted(_sites(parsed, "src/Consumer.cs")) == [("Log", "x", 2), ("More", None, 2)]
 
     def test_a_plain_member_call_is_unaffected(self, tmp_path: Path) -> None:
         """The control: the shape that already worked must still work."""

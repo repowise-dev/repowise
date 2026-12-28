@@ -286,6 +286,12 @@ class TestPusher:
             ("consumer", "socket::users#Joined"),
         }
 
+    def test_a_channel_id_after_a_hash_is_a_parameter(self, tmp_path: Path) -> None:
+        # `#${id}` is a hole after a literal `#`, not a Spring `#{...}` expression.
+        js = "import Pusher from 'pusher-js';\npusher.subscribe(`chat#${id}`).bind('msg', f);\n"
+        rows = _extract(tmp_path, {"c.ts": js})
+        assert _ids(rows) == {("consumer", "socket::chat#{param}#msg")}
+
     def test_a_chained_bind(self, tmp_path: Path) -> None:
         js = "import Pusher from 'pusher-js';\npusher.subscribe('feed').bind('added', f);\n"
         assert _ids(_extract(tmp_path, {"c.ts": js})) == {("consumer", "socket::feed#added")}

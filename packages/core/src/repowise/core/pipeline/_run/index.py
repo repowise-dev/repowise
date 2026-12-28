@@ -10,6 +10,7 @@ import structlog
 # ``repowise.core.pipeline.orchestrator`` reaches this module too.
 from repowise.core.pipeline import orchestrator as _orch
 from repowise.core.pipeline.phases._common import _phase_done
+from repowise.core.pipeline.phases.analysis import start_clone_scan
 from repowise.core.pipeline.progress import STAGE_INGESTION, emit_stage, emit_warning
 from repowise.core.pipeline.resume import ResumePhase
 
@@ -28,6 +29,8 @@ async def run_index_phase(run: PipelineRun) -> None:
     # Persist now so an interrupted analysis can resume past the index; a
     # rehydrated index is already persisted.
     if run.resume_controller is not None and not run.skip_index:
+        if not run.limits_files:
+            run.clone_scan = start_clone_scan(run.repo_path, run.parsed_files, run.git_meta_map)
         await run.resume_controller.checkpoint_index(
             parsed_files=run.parsed_files,
             graph_builder=run.graph_builder,
@@ -112,6 +115,7 @@ async def _compute_index(run: PipelineRun) -> None:
             skip_infra=run.skip_infra,
             progress=run.progress,
             derive_environment_facts=run.derive_environment_facts,
+            require_files=run.require_files,
         ),
         _orch._run_git_indexing(
             run.repo_path,
@@ -135,23 +139,9 @@ async def _extract_external_systems(run: PipelineRun) -> list[dict]:
     if progress:
         progress.on_phase_start("external_systems", None)
     try:
-        from repowise.core.ingestion.external_systems import extract_external_systems
+        from repowise.core.ingestion.external_systems import external_system_rows
 
-        records = await asyncio.to_thread(extract_external_systems, run.repo_path)
-        external_systems = [
-            {
-                "name": r.name,
-                "display_name": r.display_name,
-                "ecosystem": r.ecosystem,
-                "category": r.category,
-                "io_kind": r.io_kind,
-                "version": r.version,
-                "declared_in": r.declared_in,
-                "is_dev_dep": r.is_dev_dep,
-                "package": r.package,
-            }
-            for r in records
-        ]
+        external_systems = await asyncio.to_thread(external_system_rows, run.repo_path)
         if progress and external_systems:
             progress.on_message(
                 "info",

@@ -7,11 +7,13 @@ in-degree counted every file ever committed alongside this one as a dependent.
 from __future__ import annotations
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
 from repowise.core.analysis.health import HealthAnalyzer
 from repowise.core.analysis.health.engine import _dependents_count
 from repowise.core.analysis.health.models import Severity
+from repowise.core.analysis.health.refactoring import RefactoringSuggestion, rank_suggestions
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.traverser import FileTraverser
 
@@ -99,3 +101,53 @@ def test_a_source_including_its_header_counts_but_the_reverse_pair_edge_does_not
     edges = [("src/foo.c", "src/foo.h", None), ("src/foo.h", "src/foo.c", "header_source_pair")]
     assert _users(edges, "src/foo.h") == 1
     assert _users(edges, "src/foo.c") == 0
+
+
+@pytest.mark.parametrize("also_a_target", [False, True])
+def test_a_plan_counts_the_callers_of_every_file_it_lists(also_a_target):
+    """The other files of a plan have no plan of their own in a pass over a few files."""
+    graph = _graph(importers=3, co_change_partners=0)
+    for i in range(2):
+        graph.add_edge(f"src/reader_{i}.py", "src/copy.py", edge_type="imports")
+
+    def plan(path: str) -> RefactoringSuggestion:
+        return RefactoringSuggestion(
+            refactoring_type="extract_helper",
+            file_path=path,
+            target_symbol=f"{path}:1-9",
+            line_start=1,
+            line_end=9,
+            plan={},
+            evidence={},
+            impact_delta=1.0,
+            effort_bucket="S",
+            blast_radius={"files": [_TARGET, "src/copy.py"]},
+            confidence="high",
+        )
+
+    plans = [plan(_TARGET), *([plan("src/copy.py")] if also_a_target else [])]
+    centrality = HealthAnalyzer(graph, parsed_files=[])._refactoring_centrality(plans)
+
+    assert [p.blast_radius["callers"] for p in rank_suggestions(plans, centrality=centrality)] == (
+        [5] * len(plans)
+    )
+
+
+@pytest.mark.parametrize(
+    "edge",
+    [
+        {"edge_type": "type_use"},
+        {"edge_type": "framework"},
+        {"edge_type": "imports", "hint_source": "same_package"},
+        {"edge_type": "imports", "hint_source": "global_using"},
+        {"edge_type": "imports", "hint_source": "qualified_name"},
+    ],
+)
+def test_a_use_the_source_does_not_write_as_an_import_is_not_an_importer(edge):
+    graph = _graph(importers=1, co_change_partners=0)
+    graph.add_edge("src/peer.py", _TARGET, **edge)
+    graph.add_edge("src/named.py", _TARGET, edge_type="imports", hint_source="explicit_using")
+    everyone = file_dependency_neighbors(graph, _TARGET, incoming=True)
+    importers = file_dependency_neighbors(graph, _TARGET, incoming=True, imports_only=True)
+    assert everyone == ["src/consumer_0.py", "src/peer.py", "src/named.py"]
+    assert importers == ["src/consumer_0.py", "src/named.py"]

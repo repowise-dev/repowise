@@ -10,10 +10,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
+from repowise.server.mcp_server.tool_search.tool import _cut_loose_symbols
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -227,6 +229,84 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "symbol_kind", "kept"),
+    [
+        ("connect", None, 3),  # used, never defined
+        (r"connect\(", None, 5),  # a pattern
+        ("nowhere", None, 5),  # no line to read instead
+        ("run", "class", 5),  # defined, and hidden by the kind filter
+    ],
+)
+async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
+    tree, setup_mcp, session, query, symbol_kind, kept
+):
+    stem = "connect" if query.startswith("connect") else query
+    symbols = [(f"lib/m{i}.py", f"{stem}_{i}", "class", 1) for i in range(5)]
+    session.add_all(
+        WikiSymbol(
+            repository_id=setup_mcp,
+            file_path=path,
+            symbol_id=f"{path}::{name}",
+            name=name,
+            qualified_name=name,
+            kind=kind,
+            signature=name,
+            start_line=line,
+            end_line=line + 1,
+            language="python",
+        )
+        for path, name, kind, line in [*symbols, ("app/widget.py", "run", "function", 3)]
+    )
+    await session.commit()
+
+    out = await search_codebase(query, mode="symbol", symbol_kind=symbol_kind)
+
+    assert len(out["results"]) == kept
+    assert out.get("fuzzy_omitted", 0) == 5 - kept
+    assert "candidates" not in out
+
+
+@pytest.mark.parametrize(
+    ("names", "kind", "kept"), [(set(), "match", 3), ({"run"}, "match", 5), (set(), "definition", 5)]
+)
+def test_an_indexed_or_defined_name_keeps_its_similar_names(names, kind, kept):
+    out = {
+        "results": [{"path": f"{i}.py"} for i in range(5)],
+        "lines": [{"kind": kind}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, "Run", names)
+
+    assert len(out["results"]) == kept
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("lib.Open", "open"),
+        ("open(", "open"),
+        ('"open"', "open"),
+        ("lib.$open", "$open"),
+        ("file.open!", "open!"),
+    ],
+)
+def test_a_symbol_with_the_last_name_of_the_query_is_never_cut(query, name):
+    names = ["open_a", "open_b", "open_c", "open_d", name]
+    out = {
+        "results": [{"name": n, "path": f"{n}.py"} for n in names],
+        "lines": [{"kind": "match"}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, query, {name})
+
+    assert [r["name"] for r in out["results"]] == ["open_a", "open_b", "open_c", name]
+    assert out["fuzzy_omitted"] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_name_with_no_symbol_and_no_lines_keeps_its_miss_advice(tree):
     out = await search_codebase("disconnect", mode="symbol")
 
@@ -305,6 +385,27 @@ async def test_binary_holding_the_token_and_undecodable_text_are_reported(tree):
     (tree / "logo.png").unlink()
     (tree / "notes.txt").write_bytes("café 47821".encode("latin-1"))
     out = await search_codebase("café")
+    assert out["complete"] is False
+    assert "1 non-UTF-8 text files not scanned" in out["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_tracked_latin1_match_is_incomplete_even_if_argv_loses_surrogates(tree, monkeypatch):
+    (tree / "deploy/config.yaml").write_bytes(b"name: caf\xe9\n")
+    real_run = subprocess.run
+
+    def lossy_argv(cmd, *args, **kwargs):
+        if "grep" in cmd:
+            cmd = [
+                arg.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+                for arg in cmd
+            ]
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", lossy_argv)
+    out = await search_codebase("café")
+
+    assert out["lines"] == []
     assert out["complete"] is False
     assert "1 non-UTF-8 text files not scanned" in out["reasons"]
 
@@ -445,6 +546,7 @@ def _importer(session, rid: str, rel: str, target: str, names: str, language: st
                 node_id=rel,
                 node_type="file",
                 language=language,
+                is_test=is_test_related_path(rel, language),
                 created_at=_NOW,
             ),
             GraphEdge(
@@ -826,9 +928,37 @@ def test_one_call_lists_the_untracked_files_once(scan_repo, monkeypatch):
     assert len(listings) == 2
 
 
-@pytest.mark.parametrize("needle", ["a\nb", "a\0b"])
-def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, needle):
+@pytest.mark.parametrize("needle", ["a\nb", "a\0b", "café\r"])
+def test_needles_git_cannot_match_literally_use_the_python_scan(scan_repo, needle):
     assert _line_hits._files_holding(scan_repo, needle) is None
+
+
+def test_empty_needle_still_lists_every_nonempty_file(scan_repo):
+    assert sorted(_line_hits._files_holding(scan_repo, "")) == sorted(_SCAN_TREE)
+
+
+@pytest.mark.parametrize("needle", ["--café", "日本語", "café\rfoo"])
+def test_non_ascii_patterns_match_literal_bytes_in_tracked_files(scan_repo, needle):
+    (scan_repo / "docs/guide.md").write_bytes(needle.encode() + b"\n")
+    (scan_repo / "docs/api/retry.md").write_bytes("café\n".encode())
+
+    assert _line_hits._files_holding(scan_repo, needle) == ["docs/guide.md"]
+
+
+def test_non_ascii_word_and_glob_apply_to_both_encodings(scan_repo):
+    (scan_repo / "docs/guide.md").write_text("café\n", encoding="utf-8")
+    (scan_repo / "docs/api/retry.md").write_bytes(b"caf\xe9\n")
+    (scan_repo / "README.md").write_bytes(b"caf\xe9\n")
+    (scan_repo / "src/net/client.py").write_bytes(b"caf\xe9\n")
+    (scan_repo / "src/core/retry.ts").write_text("cafés\n", encoding="utf-8")
+    (scan_repo / "long.md").write_bytes(b"caf\xe9s\n")
+
+    globs = ("*.md", "*.ts")
+    held = _line_hits._files_holding(scan_repo, "café", globs=globs)
+    words = _line_hits._files_holding(scan_repo, "café", word=True, globs=globs)
+
+    assert sorted(words) == ["README.md", "docs/api/retry.md", "docs/guide.md"]
+    assert sorted(held) == sorted([*words, "long.md", "src/core/retry.ts"])
 
 
 def test_non_ascii_needle_narrows_like_an_ascii_one(scan_repo, monkeypatch):
@@ -1048,7 +1178,6 @@ def test_the_small_set_bound_is_inclusive(tmp_path):
 
 
 def test_oversized_text_is_streamed_for_its_lines(tmp_path, monkeypatch):
-    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
     lines = [f"let row{i} = {i}" for i in range(200_000)]
     lines[150_000] = 'let banner = "section1234"'
     (tmp_path / "Big.swift").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1106,6 +1235,19 @@ async def test_an_alternation_names_the_parts_that_match_nowhere(tree):
     assert [r[0] for r in _rows(out)] == ["pkg/catalog.py", "app/widget.py", "app/widget.py"]
     assert out["unmatched"] == ["nowhere_at_all"]
     assert out["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["authSERVICE", "authSERVICE|GREETING"])
+async def test_a_name_spelled_in_another_case_is_not_complete(tree, query):
+    """The symbol stage finds it case-blind while no line spells it so."""
+    out = await search_codebase(query)
+
+    assert "AuthService" in {r.get("name") for r in out["results"]}
+    assert out["complete"] is False
+    assert out["reasons"] == [
+        "authSERVICE is spelled AuthService in the index, and lines match case: search that"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1331,7 +1473,20 @@ def test_a_group_drops_its_tests_only_beside_shipped_code():
     groups = _line_hits._without_tests_beside_shipped([[shipped, test_row], only_tests], reasons)
 
     assert groups == [[shipped], only_tests]
-    assert reasons == ["1 lines in tests not shown beside shipped code: lines_omitted counts them"]
+    assert reasons == [
+        "every match outside tests is here, 1 test lines left out: lines_omitted counts them"
+    ]
+    # Something else is missing too, so the shipped matches may not all be here.
+    cut = ["over 50 lines"]
+    _line_hits._without_tests_beside_shipped([[shipped, test_row]], cut)
+    assert cut[1] == "1 test lines left out: lines_omitted counts them"
+    # The response budget can cut shipped lines after that.
+    response = {"lines": [shipped], "lines_total": 2, "complete": False, "reasons": reasons}
+    _line_hits._lines_after_budget(response)
+    assert response["reasons"] == [
+        "1 test lines left out: lines_omitted counts them",
+        "lines cut to fit the response budget",
+    ]
 
 
 @pytest.mark.parametrize("query", ["backend_of", "pkg.catalog.backend_of"])
@@ -1524,3 +1679,52 @@ def test_regex_alternation_falls_back_when_any_branch_cannot_narrow(scan_repo, m
     assert reasons == []
     assert "src/intl.py" in {r["path"] for r in rows}
     assert "src/core/retry.ts" in {r["path"] for r in rows}
+
+
+def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, monkeypatch) -> None:
+    import threading
+
+    names = [f"f{i:02}.py" for i in range(12)]
+    for name in names:
+        (tmp_path / name).write_text("NEEDLE = 1\n", encoding="utf-8")
+    real, together = _line_hits._load, threading.Barrier(4)
+
+    def slow(root, rel):
+        # Opens only once four files are being read at the same time.
+        together.wait(10)
+        return real(root, rel)
+
+    monkeypatch.setattr(_line_hits, "_load", slow)
+    rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
+    assert [r["path"] for r in rows] == names
+    assert reasons == []
+
+
+def test_a_scan_never_opens_a_path_outside_the_repo(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (tmp_path / "secret.py").write_text("NEEDLE = 1\n", encoding="utf-8")
+    opened = []
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(path))
+    rows, reasons = _line_hits.scan_literal(root, ["../secret.py"], "NEEDLE", True)
+    assert rows == [] and opened == []
+    assert reasons == ["unreadable: ../secret.py"]
+
+
+def test_a_stopped_scan_does_not_wait_for_files_still_being_read(tmp_path, monkeypatch) -> None:
+    import threading
+
+    release, finished = threading.Event(), []
+
+    def stuck(root, rel):
+        release.wait(5)
+        finished.append(rel)
+        return 0, b""
+
+    monkeypatch.setattr(_line_hits, "_load", stuck)
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    _, reasons = _line_hits.scan_literal(tmp_path, ["a.py", "b.py"], "NEEDLE", True)
+    still_reading = not finished
+    release.set()
+    assert still_reading
+    assert "scanned 0 of 2 files" in reasons[0]

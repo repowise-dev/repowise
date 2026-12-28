@@ -33,8 +33,9 @@ copy of the walker: grammar-backed for Svelte and Vue, byte-scanned for
 Razor and Astro, which have no usable tree-sitter grammar (see their locators).
 
 Binding forms are deliberately skipped rather than kept: Svelte's
-``{#each items as item}`` and ``{#await}`` heads, and Vue's ``v-for="item in
-items"`` and ``v-slot``/``#default``. They *parse* as JS — ``item in items`` is
+``{#each items as item}`` heads and the ``then value`` / ``catch error`` clause
+of an ``{#await}`` head, and Vue's ``v-for="item in items"`` and
+``v-slot``/``#default``. They *parse* as JS — ``item in items`` is
 the ``in`` operator — but mean something else, and a parse that succeeds with
 the wrong meaning is worse than a skip. The names they bind are declarations,
 not reads, so keeping them would mint phantom identifier references.
@@ -61,9 +62,25 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-# ``svelte_raw_text`` parents whose body is a plain JS expression. ``each_start``
-# and ``await_start`` are excluded — see the module docstring.
-_JS_EXPRESSION_PARENTS = frozenset({"expression", "if_start", "key_start", "html_tag"})
+# ``svelte_raw_text`` parents whose body is a plain JS expression, once
+# ``await_start`` loses its binding clause. ``each_start`` is excluded — see the
+# module docstring.
+_JS_EXPRESSION_PARENTS = frozenset(
+    {"expression", "if_start", "key_start", "html_tag", "await_start"}
+)
+
+# What the search for an ``{#await}`` head's ``then`` / ``catch`` must step over
+# (strings, comments, regexes), count (brackets) or find. A ``/`` opens a regex
+# only where an operand can start; elsewhere it divides. Svelte itself refuses a
+# clause with no whitespace before its pattern (``then{ x }``).
+_AWAIT_HEAD_TOKEN = re.compile(
+    rb"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`"""
+    rb"""|//[^\n]*|/\*.*?\*/"""
+    rb"""|(?<=[(,=:?&|!])\s*/(?![/*])(?:\\.|[^/\\\n])+/"""
+    rb"""|(?P<open>[(\[{])|(?P<close>[)\]}])"""
+    rb"""|(?<=[\s)\]}])(?P<clause>then|catch)(?=\s|$)""",
+    re.DOTALL,
+)
 
 # First characters that mark a raw text as Svelte block syntax rather than a JS
 # expression. The grammar normally routes these to their own node types, but a
@@ -216,23 +233,38 @@ def _svelte_visit(node: Node, state: dict) -> None:
         _record_script_bodies(node, state)
     elif node_type == "svelte_raw_text":
         parent = node.parent
-        if (
-            parent is not None
-            and parent.type in _JS_EXPRESSION_PARENTS
-            and _should_keep(node.text or b"")
-        ):
+        body = node.text or b""
+        if parent is not None and parent.type == "await_start":
+            body = _svelte_awaited_expression(body)
+        if parent is not None and parent.type in _JS_EXPRESSION_PARENTS and _should_keep(body):
             # The enclosing node's first and last bytes are its ``{`` and
             # ``}``. Rewriting both to ``;`` fences the expression into its
             # own statement without shifting a single offset.
             _keep(
                 state,
                 node.start_byte,
-                node.end_byte,
+                node.start_byte + len(body),
                 parent.start_byte,
                 parent.end_byte - 1,
             )
     elif node_type in _TAG_PARENTS:
         _record_tags(node, state, _svelte_component_name)
+
+
+def _svelte_awaited_expression(head: bytes) -> bytes:
+    """An ``{#await}`` head without its ``then value`` or ``catch error`` clause."""
+    depth = 0
+    for token in _AWAIT_HEAD_TOKEN.finditer(head):
+        if token["open"]:
+            depth += 1
+        elif token["close"]:
+            depth -= 1
+        elif token["clause"] and depth == 0:
+            expression = head[: token.start()]
+            # After an operator it is a name being read: ``ok ? load() : then``.
+            if not expression.rstrip().endswith((b"?", b":", b"&", b"|", b"=", b">", b",", b".")):
+                return expression
+    return head
 
 
 def _svelte_component_name(name: str) -> str | None:
@@ -1101,6 +1133,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .lang_helpers.source_prep import prepare_kotlin_source
 
         return prepare_kotlin_source(source)
+    if language == "swift" and source:
+        from .lang_helpers.source_prep import prepare_swift_source
+
+        return prepare_swift_source(source)
     if language == "cobol" and source:
         from .cobol import prepare_cobol_source
 
@@ -1117,4 +1153,8 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .lang_helpers.preproc_arms import blank_csharp_preproc_arms
 
         return blank_csharp_preproc_arms(source)
+    if language == "gdscript" and source:
+        from .lang_helpers.source_prep import prepare_gdscript_source
+
+        return prepare_gdscript_source(source)
     return source

@@ -1,6 +1,7 @@
 "use client";
 
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { SlashBreaks } from "../shared/file-path";
 import { formatLOC } from "../lib/format";
 import type { CommitFile } from "@repowise-dev/types/git";
 
@@ -14,8 +15,8 @@ export interface CommitFilesTableProps {
 const PATH: ResponsiveColumn<CommitFile> = {
   key: "path",
   header: "File",
-  cellClassName: "font-mono text-[11px] [overflow-wrap:anywhere]",
-  render: (f) => f.path,
+  cellClassName: "font-mono text-[11px] [overflow-wrap:break-word]",
+  render: (f) => <SlashBreaks text={f.path} />,
 };
 
 const LINES: ResponsiveColumn<CommitFile> = {
@@ -62,7 +63,6 @@ export function CommitFilesTable({ files, noun = "commit", className }: CommitFi
           : `Files this ${noun} touched`
       }
       stacked="sm"
-      bare
     />
   );
 }

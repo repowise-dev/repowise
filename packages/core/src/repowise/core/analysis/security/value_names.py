@@ -14,7 +14,7 @@ import base64
 import json
 import re
 
-from .patterns import _KEYWORD_KINDS
+from .patterns import _KEYWORD_KINDS, _SQL_OPENING
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
@@ -33,6 +33,9 @@ _JOINED_LOWER_WORDS = re.compile(
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
+# ``App\\Query\\Token``: a namespaced class, its separator often escaped.
+_CLASS_WORDS = rf"(?:[A-Z][a-z]{{1,{_WORD_MAX}}})+"
+_CLASS_PATH = re.compile(rf"\\{{0,2}}(?:{_CLASS_WORDS}\\{{1,2}}){{2,}}{_CLASS_WORDS}")
 # ``[link removed]``, ``(removed)``, ``[GTM_ID]``: what stands where a value was or will be.
 _BRACKETED_TEXT = re.compile(r"[\[(][A-Za-z]+(?:[ _][A-Za-z]+)*[\])]")
 # A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``), a
@@ -47,6 +50,9 @@ _MARKUP_EXPRESSION = re.compile(
 _PASSWORD_SETTING_PATH = re.compile(
     r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\.(?:[a-z0-9]+[_-])*(?:password|passwd|pwd)"
 )
+# The opening words alone may start a passphrase (``delete from-Kq7m``), so a
+# statement also has a clause, a list or a parameter.
+_SQL_STATEMENT = re.compile(rf"{_SQL_OPENING}\s.*(?:[=(?*]|\b(?:WHERE|VALUES)\b)", re.IGNORECASE)
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
@@ -66,7 +72,7 @@ _NAME_SHAPES = (
 )  # fmt: skip
 _PASSWORD_NAME_SHAPES = (*_NAME_SHAPES, _PASSWORD_SETTING_PATH)
 _SECRET_NAME_SHAPES = (
-    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _MEMBER_EXPRESSION,
+    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _CLASS_PATH, _MEMBER_EXPRESSION,
 )  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
@@ -99,6 +105,12 @@ _ROLE_WORDS = frozenset(
 _GRAMMAR_WORDS = frozenset(
     {"a", "an", "and", "be", "by", "for", "from", "in", "is", "must", "not", "of", "or", "the",
      "to", "was", "with"}
+)  # fmt: skip
+# Words that open a message about what went wrong. Read only as the first word:
+# a passphrase may hold one further in.
+_DIAGNOSTIC_WORDS = frozenset(
+    {"cannot", "expected", "failed", "invalid", "missing", "unable", "undefined", "unexpected",
+     "unknown", "unsupported"}
 )  # fmt: skip
 _MESSAGE_WORDS_MIN = 6
 # A word, a number, an error code (``PL00073``) or a format slot: a password's
@@ -169,6 +181,7 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
 def _is_message(value: str) -> bool:
     """A text of six or more words, two of them grammar words or format slots.
 
+    A first word that says what went wrong (``unknown``) counts as one of the two.
     One alone (``correct horse and battery staple pony``) may sit in a passphrase.
     """
     written = value.split()
@@ -176,7 +189,10 @@ def _is_message(value: str) -> bool:
     slots = sum(word[0] in "%{?" for word in written)
     return (
         len(words) >= _MESSAGE_WORDS_MIN
-        and slots + sum(word.lower() in _GRAMMAR_WORDS for word in words) > 1
+        and slots
+        + sum(word.lower() in _GRAMMAR_WORDS for word in words)
+        + (words[0].lower() in _DIAGNOSTIC_WORDS)
+        > 1
         and all(_MESSAGE_WORD.fullmatch(word) for word in words)
     )
 
@@ -219,13 +235,19 @@ def _is_named_after(is_password: bool, value: str, name: str) -> bool:
     return repeats and (is_constant or not value.isalpha())
 
 
+def _is_sql_statement(value: str) -> bool:
+    """``UPDATE users SET password = $1``: a statement, unless it quotes a value of its own."""
+    return _SQL_STATEMENT.match(value) is not None and not re.search(r"[\"']", value)
+
+
 def names_something(kind: str, value: str, name: str) -> bool:
-    """Whether *value*, assigned to *name*, is an identifier or a message."""
+    """Whether *value*, assigned to *name*, is an identifier, a message or a statement."""
     is_password = kind == "hardcoded_password"
     shapes = _PASSWORD_NAME_SHAPES if is_password else _SECRET_NAME_SHAPES
     return (
         any(shape.fullmatch(value) for shape in shapes)
         or _is_message(value)
+        or _is_sql_statement(value)
         or _is_word_uri(value)
         or _is_path_to(value, words_of(name))
         or _is_named_after(is_password, value, name)

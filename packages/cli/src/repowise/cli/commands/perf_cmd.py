@@ -26,9 +26,8 @@ from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
-    get_db_url_for_repo,
     get_repowise_dir,
-    reconcile_schema_best_effort,
+    open_index,
     resolve_command_target,
     run_async,
 )
@@ -971,18 +970,17 @@ def _current_snapshot(repo_path: Path, workload: str | None, fmt: str) -> dict:
 
 
 async def _read_current(repo_path: Path, workload: str | None) -> dict | None:
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import (
         benchmark_results,
         get_repository_by_path,
         list_evidence_runs,
     )
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        async with get_session(create_session_factory(engine)) as session:
+    async with open_index(repo_path) as sessions:
+        if sessions is None:
+            return None
+        async with get_session(sessions) as session:
             repo_row = await get_repository_by_path(session, str(repo_path))
             if repo_row is None:
                 return None
@@ -990,8 +988,6 @@ async def _read_current(repo_path: Path, workload: str | None) -> dict | None:
             newest = perf_check.newest_runs(runs, workload)
             rows = await benchmark_results(session, [run.id for run in newest.values()])
             return perf_check.snapshot(newest, rows)
-    finally:
-        await engine.dispose()
 
 
 def _emit_snapshot_saved(name: str, path: Path, snap: dict, fmt: str) -> None:

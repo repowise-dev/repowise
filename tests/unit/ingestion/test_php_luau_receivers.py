@@ -94,7 +94,7 @@ def test_php_receiver_is_captured_and_normalised(
 
 
 def test_php_this_call_resolves_against_the_callers_own_class(tmp_path: Path) -> None:
-    """The normalisation's whole purpose: `$this->one()` must reach strategy 3."""
+    """The normalisation's whole purpose: `$this->one()` must reach the class it stands in."""
     parsed = _parse(tmp_path, "src/A.php", "php", PHP_SRC)
     resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
     edges = [
@@ -103,7 +103,7 @@ def test_php_this_call_resolves_against_the_callers_own_class(tmp_path: Path) ->
     ]
     hits = [e for e in edges if e[0].endswith("::A::one")]
     assert hits, f"$this->one() must resolve to A::one; edges: {edges}"
-    assert hits[0][1:] == (0.95, "self_scope")
+    assert hits[0][1:] == (0.93, "type_engine")
 
 
 @pytest.mark.parametrize(

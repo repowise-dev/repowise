@@ -175,11 +175,14 @@ def causal_key(facts: ObservationFacts) -> CausalKey:
     the loop's, so splitting per loop would need the walk to carry the loop
     line into ``details`` first.
 
+    The context is the path's, except for test code inside a production file: a
+    loop in a Rust ``#[cfg(test)]`` module runs in a test, whatever its file is.
+
     Everything outside these tuples is display or derived data and stays out:
     prose, lines, sinks, storage ids, rank factors, confidence, reachability,
     and provenance.
     """
-    context = execution_context(facts.file_path)
+    context = "test" if facts.test_code else execution_context(facts.file_path)
     family = cost_shape(facts.marker)
     helper = shared_helper(facts)
     if helper is not None:

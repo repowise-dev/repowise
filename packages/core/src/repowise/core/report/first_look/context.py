@@ -9,7 +9,9 @@ rules applied), and each file's origin is its stored ``code_origin``, read off
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,11 @@ class FirstLookContext:
     metrics: list[Any] = field(default_factory=list)
     #: What scopes every item id to this repository (:func:`repository_scope`).
     repository: str = ""
+    #: Do next's order, by action id (:func:`do_next_places`), after the
+    #: person's answers, as the overview lists it.
+    places: Mapping[str, int] = field(default_factory=dict)
+    #: The same before any answer, so a section's rows do not move as items close.
+    order: Mapping[str, int] = field(default_factory=dict)
     _origins: dict[str, str] = field(default_factory=dict)
     _cache: dict[str, Any] = field(default_factory=dict)
 
@@ -54,6 +61,12 @@ class FirstLookContext:
 
     def is_production(self, path: str) -> bool:
         return self.origin(path) == PRODUCTION
+
+    def fix_place(self, fix_id: str) -> int | None:
+        """The Do next place of the Fix first item *fix_id*; ``None`` when not listed."""
+        from repowise.core.analysis.actions.model import action_id
+
+        return self.places.get(action_id("fix_first", fix_id))
 
     def metric(self, path: str) -> Any | None:
         """The stored health metric row of *path*, or ``None``."""
@@ -83,15 +96,45 @@ class FirstLookContext:
 
 
 async def load_context(
-    session: Any, repository_id: str, repo_root: Path | None = None
+    session: Any, repository_id: str, repo_root: Path | None = None, *, facts: Any | None = None
 ) -> FirstLookContext:
+    """The context at the index now; *facts* are :func:`load_repo_facts`, read here when not given."""
     from repowise.core.persistence.crud.analysis.actions import load_repo_facts
     from repowise.core.persistence.crud.analysis.health.metrics import get_health_metrics
 
-    facts = await load_repo_facts(session, repository_id)
+    if facts is None:
+        facts = await load_repo_facts(session, repository_id)
     metrics = await get_health_metrics(session, repository_id)
     scope = await repository_scope(session, repository_id, repo_root)
-    return FirstLookContext(session, repository_id, repo_root, facts, metrics, repository=scope)
+    places, order = await _do_next(session, repository_id, facts)
+    return FirstLookContext(
+        session,
+        repository_id,
+        repo_root,
+        facts,
+        metrics,
+        repository=scope,
+        places=places,
+        order=order,
+    )
+
+
+async def _do_next(
+    session: Any, repository_id: str, facts: Any
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Do next's places after the person's answers, and before any."""
+    from repowise.core.analysis.actions import rank_actions, rule_actions
+    from repowise.core.analysis.actions.engine import do_next_places
+    from repowise.core.persistence.crud.analysis.actions import get_action_states
+
+    try:
+        async with session.begin_nested():
+            states = await get_action_states(session, repository_id)
+    except Exception:  # an index from before answers were kept
+        states = {}
+    ruled, now = rule_actions(facts), datetime.now(UTC)
+    order = do_next_places(rank_actions(ruled, now=now))
+    return do_next_places(rank_actions(ruled, states, now=now)) if states else order, order
 
 
 async def repository_scope(session: Any, repository_id: str, repo_root: Path | None) -> str:

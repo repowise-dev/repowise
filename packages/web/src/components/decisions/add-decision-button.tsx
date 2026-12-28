@@ -11,28 +11,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@repowise-dev/ui/ui/dialog";
-import {
-  DecisionAgentHero,
-  DecisionAgentPrompts,
-} from "@repowise-dev/ui/decisions/decision-agent-prompts";
-import { recordPromptKinds } from "@repowise-dev/ui/decisions/decision-review-lanes";
-import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
+import { toast } from "sonner";
+import { DecisionAgentHero } from "@repowise-dev/ui/decisions/decision-agent-prompts";
+import { DocsMoreMenu, type DocsMenuItem } from "@repowise-dev/ui/docs/docs-more-menu";
+import { writeClipboard } from "@repowise-dev/ui/health/ai-prompt-button";
 import type {
   DecisionAgentPromptKind,
   DecisionCreateInput,
-  DecisionRecord,
 } from "@repowise-dev/types/decisions";
 import { createDecision, getDecisionAgentPrompt } from "@/lib/api/decisions";
 import { useTranslations } from "next-intl";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const FOOT_LINK =
-  "rounded text-xs text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 
 /**
  * The page's handoff: the discovery prompt the server rendered, the same text
- * `repowise decision discover` prints, behind one copy button. Beside it the
- * other two prompts (record what nobody wrote down, move working agreements
- * into CLAUDE.md) and the manual path, a person recording one by hand. The
+ * `repowise decision discover` prints, behind one copy button. More holds
+ * the other prompts (review every record, record what nobody wrote down, move
+ * working agreements into CLAUDE.md) and the manual path, a person recording
+ * one by hand. The
  * form is shared, so hosted mounts the same fields behind its own client.
  */
 export function DecisionAgentPanel({ repoId }: { repoId: string }) {
@@ -42,7 +41,7 @@ export function DecisionAgentPanel({ repoId }: { repoId: string }) {
   const { data: discover, error } = useDecisionAgentPromptState(repoId, "discover");
   const agreements = useDecisionAgentPrompt(repoId, "agreements");
   const add = useDecisionAgentPrompt(repoId, "add");
-  // A server that predates the kind refuses it; the read then fails and no button shows.
+  // A server that predates the kind refuses it; the read then fails and the menu leaves it out.
   const reviewAll = useDecisionAgentPrompt(repoId, "review_all");
 
   const handleSubmit = React.useCallback(
@@ -66,6 +65,21 @@ export function DecisionAgentPanel({ repoId }: { repoId: string }) {
       : t("hero.addDescription")
     : undefined;
 
+  const copyItem = (key: string, label: string, text: string | undefined): DocsMenuItem[] =>
+    text
+      ? [
+          {
+            key,
+            label,
+            restoresFocus: true,
+            onSelect: () =>
+              void writeClipboard(text).then((ok) =>
+                ok ? toast.success(t("hero.copied")) : toast.error(t("hero.menuCopyFailed")),
+              ),
+          },
+        ]
+      : [];
+
   return (
     <>
       <DecisionAgentHero
@@ -75,28 +89,30 @@ export function DecisionAgentPanel({ repoId }: { repoId: string }) {
         copyLabel={t("hero.copy")}
         copiedLabel={t("hero.copied")}
         failedLabel={t("hero.copyFailed")}
-        reviewAll={reviewAll && { text: reviewAll.text, label: t("hero.reviewAll") }}
+        handoff={
+          <DocsMoreMenu
+            label={t("hero.more")}
+            groups={[
+              {
+                key: "prompts",
+                label: t("hero.morePrompts"),
+                items: [
+                  ...copyItem("review_all", t("hero.reviewAll"), reviewAll?.text),
+                  ...copyItem("add", t("hero.recordMissed"), checking ? add?.text : undefined),
+                  ...copyItem("agreements", t("agent.agreements"), agreements?.text),
+                ],
+              },
+              {
+                key: "manual",
+                items: [{ key: "by-hand", label: t("hero.addByHand"), onSelect: () => setOpen(true) }],
+              },
+            ]}
+          />
+        }
         footnote={
           <span>
             {t.rich("hero.footnote", { code: (chunks) => <code>{chunks}</code> })}
           </span>
-        }
-        links={
-          <>
-            {checking && add?.text && (
-              <AiPromptButton variant="ghost" copyText={() => add.text} label={t("hero.recordMissed")} />
-            )}
-            {agreements?.text && (
-              <AiPromptButton
-                variant="ghost"
-                copyText={() => agreements.text}
-                label={t("agent.agreements")}
-              />
-            )}
-            <button type="button" className={FOOT_LINK} onClick={() => setOpen(true)}>
-              {t("hero.addByHand")}
-            </button>
-          </>
         }
       />
       {/* No discover prompt (a failed read): the manual path stays reachable. */}
@@ -164,43 +180,4 @@ export function useDecisionAgentPrompt(
   decisionId?: string,
 ) {
   return useDecisionAgentPromptState(repoId, kind, decisionId).data;
-}
-
-/**
- * One record's agent prompts, rendered by the server for its id, for the
- * record's drawer. Each kind is its own fetch, so the buttons appear as their
- * prompts arrive.
- */
-export function DecisionRecordPrompts({
-  repoId,
-  decision: d,
-}: {
-  repoId: string;
-  decision: Pick<DecisionRecord, "id" | "currency" | "pinned" | "status">;
-}) {
-  return (
-    <>
-      {recordPromptKinds(d).map((kind) => (
-        <RecordPrompt key={kind} repoId={repoId} decisionId={d.id} kind={kind} />
-      ))}
-    </>
-  );
-}
-
-function RecordPrompt({
-  repoId,
-  decisionId,
-  kind,
-}: {
-  repoId: string;
-  decisionId: string;
-  kind: ReturnType<typeof recordPromptKinds>[number];
-}) {
-  const t = useTranslations("decisions");
-  const prompt = useDecisionAgentPrompt(repoId, kind, decisionId);
-  return (
-    <DecisionAgentPrompts
-      prompts={[prompt ? { text: prompt.text, label: t(`agent.${kind}`) } : null]}
-    />
-  );
 }

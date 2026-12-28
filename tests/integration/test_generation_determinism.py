@@ -27,7 +27,7 @@ import networkx as nx
 import pytest
 
 from repowise.core.generation.context_assembler import ContextAssembler
-from repowise.core.generation.models import GenerationConfig, scc_page_slug
+from repowise.core.generation.models import GenerationConfig
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import PackageInfo, ParsedFile, RepoStructure
@@ -119,7 +119,7 @@ class TestPageIdStability:
         assert by_type(forward) == by_type(reverse)
 
     def test_titles_are_identical(self, two_runs):
-        """Titles carry the derived ids (community numbers, cycle slugs), so a
+        """Titles carry the derived ids (community numbers), so a
         stable id set with unstable titles still means a churning wiki."""
         forward, reverse = two_runs
         f = {p.page_id: p.title for p in forward}
@@ -127,28 +127,9 @@ class TestPageIdStability:
         assert f == r
 
 
-class TestSccSlug:
-    """SCC pages motivated the content-derived id. The sample repo has exactly
-    one cycle, so its slug is stable whatever the ordering does; these exercise
-    the slug's properties directly instead."""
-
-    def test_slug_ignores_member_order(self):
-        assert scc_page_slug(["b.py", "a.py"]) == scc_page_slug(["a.py", "b.py"])
-
-    def test_slug_distinguishes_different_cycles(self):
-        assert scc_page_slug(["a.py", "b.py"]) != scc_page_slug(["a.py", "c.py"])
-
-    def test_slug_is_page_id_shaped(self):
-        slug = scc_page_slug(["a.py", "b.py"])
-        assert slug.startswith("scc-")
-        # No path separator and no extension: the MCP answer layer uses that
-        # shape to keep graph ids out of agent-readable file targets.
-        assert "/" not in slug and "." not in slug
-
+class TestImportLoopOrder:
     def test_component_order_survives_graph_insertion_order(self):
         """GraphBuilder-level check that the component list itself is stable."""
-        import threading
-
         from repowise.core.ingestion.graph._metrics import MetricsMixin
 
         cycles = [("a.py", "b.py"), ("c.py", "d.py"), ("e.py", "f.py")]
@@ -156,19 +137,10 @@ class TestSccSlug:
         def components(edge_order):
             g = nx.DiGraph()
             for u, v in edge_order:
-                g.add_edge(u, v)
-                g.add_edge(v, u)
-            # The mixin reads the subgraph cache and its lock, both of which
-            # GraphBuilder.__init__ owns. A double that stands in for the mixin
-            # has to carry them or it is testing a state the real class never
-            # has.
-            holder = type(
-                "H",
-                (MetricsMixin,),
-                {"_cycle_subgraph_cache": None, "_subgraph_lock": threading.Lock()},
-            )()
+                g.add_edge(u, v, edge_type="imports")
+                g.add_edge(v, u, edge_type="imports")
+            holder = type("H", (MetricsMixin,), {})()
             holder.graph = lambda: g
-            holder.file_subgraph = lambda: g
             return [sorted(c) for c in holder.strongly_connected_components()]
 
         assert components(cycles) == components(list(reversed(cycles)))

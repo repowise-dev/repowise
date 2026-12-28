@@ -5,21 +5,19 @@ import { usePathname } from "next/navigation";
 import { X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Callout } from "@repowise-dev/ui/shared/callout";
-import { useChangelog, useMetaVersion } from "@/lib/hooks/use-meta-version";
+import { useMetaVersion } from "@/lib/hooks/use-meta-version";
 import {
   decideMoment,
   rememberRepo,
-  startNewSurfaces,
-  visitNewSurface,
   type UpgradeMoment,
 } from "@/lib/release-moment";
 import { WhatsNewModal } from "./whats-new-modal";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * The once-per-version "you just upgraded" moment: the What's new dialog for a
- * minor release, a quiet note for a patch, nothing on a fresh browser. Also
- * clears a page's "New" mark once it is visited. The decision itself lives in
- * `decideMoment`.
+ * minor release, a quiet note for a patch, nothing on a fresh browser. The
+ * decision itself lives in `decideMoment`.
  *
  * `?whats-new=preview` (dialog) and `?whats-new=patch` (note) replay it on
  * demand, using the newest changelog entry, without changing what this
@@ -50,7 +48,6 @@ export function ReleaseMoment({ firstRepoId = null }: { firstRepoId?: string | n
           if (!open) setMoment("none");
         }}
         version={preview ? null : version}
-        fresh
       />
     </>
   );
@@ -84,16 +81,7 @@ function useReleaseMoment(firstRepoId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version]);
 
-  // A preview marks the newest entry's pages, which in a development build is
-  // the next release's.
-  const { entries } = useChangelog(preview);
-  const newest = entries[0];
   useEffect(() => {
-    if (preview && newest) startNewSurfaces(newest.version, newest.highlights ?? []);
-  }, [preview, newest]);
-
-  useEffect(() => {
-    if (pathname) visitNewSurface(pathname);
     rememberRepo(pathname, firstRepoId);
   }, [pathname, firstRepoId]);
 
@@ -135,7 +123,7 @@ function UpdatedNote({
         <button
           type="button"
           onClick={onOpen}
-          className="text-[var(--color-accent-primary)] underline-offset-2 hover:underline"
+          className={INLINE_LINK}
         >
           {t("seeWhatChanged")}
         </button>

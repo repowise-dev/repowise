@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from repowise.core.ingestion.markdown_fence import fence_after
+
 # A comment prefix, including Sphinx's ``#:`` for documented attributes.
 _COMMENT_PREFIX = r"^\s*(?:#:?|//|--|/\*|\*)\s*"
 _COMMENT_PREFIX_RE = re.compile(_COMMENT_PREFIX)
@@ -17,22 +19,32 @@ MARKER_RE = re.compile(
     + r"\s*:\s*(?P<text>.+)",
 )
 
-# Regex to detect fenced code blocks in markdown files (``` or ~~~).
-_CODE_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-
 
 def strip_code_blocks(text: str) -> str:
     """Remove fenced code blocks from markdown to avoid parsing examples."""
     lines = text.splitlines()
     out: list[str] = []
-    in_fence = False
+    fence = ""
     for line in lines:
-        if _CODE_FENCE_RE.match(line):
-            in_fence = not in_fence
+        was_in_fence = bool(fence)
+        fence = fence_after(line, fence)
+        if was_in_fence or fence:
             continue
-        if not in_fence:
-            out.append(line)
+        out.append(line)
     return "\n".join(out)
+
+
+def _fence_after_markdown(suffix: str, line: str, fence: str) -> str:
+    """The fence open after *line* in a Markdown-family file.
+
+    reST also uses ``~~~`` as a heading underline, so it keeps the line
+    toggle instead of CommonMark fence rules.
+    """
+    if suffix == ".rst":
+        if line.lstrip().startswith(("```", "~~~")):
+            return "" if fence else "rst"
+        return fence
+    return fence_after(line, fence)
 
 
 def find_markers(rel_path: str, text: str) -> list[dict]:
@@ -44,15 +56,15 @@ def find_markers(rel_path: str, text: str) -> list[dict]:
     lines = text.splitlines()
     # Track whether we're inside a fenced code block in markdown
     # files so we don't treat example markers as real decisions.
-    is_markdown = Path(rel_path).suffix.lower() in (".md", ".mdx", ".rst")
-    in_code_fence = False
+    suffix = Path(rel_path).suffix.lower()
+    is_markdown = suffix in (".md", ".mdx", ".rst")
+    fence = ""
     found: list[dict] = []
     for line_num, line in enumerate(lines, start=1):
         if is_markdown:
-            if _CODE_FENCE_RE.match(line):
-                in_code_fence = not in_code_fence
-                continue
-            if in_code_fence:
+            was_in_fence = bool(fence)
+            fence = _fence_after_markdown(suffix, line, fence)
+            if was_in_fence or fence:
                 continue
         m = MARKER_RE.match(line)
         if not m:

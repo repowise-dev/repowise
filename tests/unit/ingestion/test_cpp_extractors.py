@@ -130,6 +130,35 @@ void Free() { }
         assert by_name["Free"].kind == "function"
         assert by_name["Free"].parent_name is None
 
+    @pytest.mark.parametrize("namespaces", ["", "a::", "a::b::", "a::b::c::"])
+    @pytest.mark.parametrize(
+        ("definition", "name"),
+        [
+            ("void {}recv() {{ }}", "recv"),
+            ("int* {}pointer() {{ return nullptr; }}", "pointer"),
+            ("char** {}lines() {{ return nullptr; }}", "lines"),
+            ("int& {}reference() {{ static int v; return v; }}", "reference"),
+            ("int*& {}slot() {{ static int* p; return p; }}", "slot"),
+            ("int*&& {}moved() {{ return nullptr; }}", "moved"),
+            ("{}~Client() {{ }}", "~Client"),
+            ("bool {}operator==(const Client&) {{ return true; }}", "operator=="),
+            ("Client& {}operator=(const Client&) {{ return *this; }}", "operator="),
+            ("Client* {}operator->() {{ return this; }}", "operator->"),
+        ],
+    )
+    def test_definition_binds_to_innermost_qualifier(
+        self, parser: ASTParser, definition: str, name: str, namespaces: str
+    ) -> None:
+        src = definition.format(f"{namespaces}Client::").encode()
+        symbols = parser.parse_file(_file(), src).symbols
+        assert [(s.name, s.parent_name, s.kind) for s in symbols] == [(name, "Client", "method")]
+
+    def test_call_in_deeply_qualified_definition_has_its_caller(self, parser: ASTParser) -> None:
+        src = b"void helper() { }\nvoid app::core::Outer::Inner::run() { helper(); }\n"
+        result = parser.parse_file(_file(), src)
+        run = next(s for s in result.symbols if s.name == "run")
+        assert [c.caller_symbol_id for c in result.calls if c.target_name == "helper"] == [run.id]
+
     def test_qualified_definition_after_multibyte_text_binds_to_class(
         self, parser: ASTParser
     ) -> None:
@@ -185,6 +214,29 @@ class Combined : public Bases... {};
 
 class TestCppPhase2Captures:
     """Symbol-graph hardening (Phase 2): new tree-sitter captures."""
+
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        symbols = parser.parse_file(_file(), f"{returned} slot(int i);".encode()).symbols
+        assert [(s.name, s.kind) for s in symbols] == [("slot", "function")]
+
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_member_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        source = f"struct C {{ {returned} slot(int i); }};".encode()
+        symbols = parser.parse_file(_file("a.hpp"), source).symbols
+        assert [(s.name, s.kind, s.parent_name) for s in symbols] == [
+            ("C", "struct", None),
+            ("slot", "method", "C"),
+        ]
+
+    def test_a_macro_that_wraps_the_name_is_not_the_function(self, parser: ASTParser) -> None:
+        """``void *ALLOC_FN(Allocate)(size_t n) {}`` defines no ``ALLOC_FN``."""
+        src = b"void *ALLOC_FN(Allocate)(size_t n) { return get(n); }"
+        assert parser.parse_file(_file(), src).symbols == []
 
     def test_destructor_declaration_extracted(self, parser: ASTParser) -> None:
         """``~Foo();`` in a class body lands as a symbol named ``~Foo``."""

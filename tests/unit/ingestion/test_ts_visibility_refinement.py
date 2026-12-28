@@ -148,6 +148,10 @@ _CJS_WRITES = [
     "Object.assign(module.exports, { run });",
     'Object.defineProperty(exports, "run", { value: run });',
     'Object.defineProperty(module.exports, "run", { value: run });',
+    "module[`exports`] = { run };",
+    "module.exports.api.run = run;",
+    "exports.api.run = run;",
+    'Object.defineProperty(module, "exports", { value: { run } });',
 ]
 
 

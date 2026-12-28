@@ -185,7 +185,7 @@ def test_flow_api_name_drops_the_suffix_and_a_legacy_version() -> None:
 
 
 def test_read_flow_collects_names_and_skips_comments() -> None:
-    refs = read_flow(_MAIN_FLOW.encode())
+    refs = read_flow(_MAIN_FLOW.encode(), "Main.flow")
     assert refs is not None
     assert refs.apex_actions == ["acme__Mailer", "other__Mailer", "LegacyPlugin"]
     assert refs.flows == ["child_flow"]
@@ -196,8 +196,8 @@ def test_read_flow_collects_names_and_skips_comments() -> None:
     assert (refs.start_object, refs.trigger_type, refs.process_type) == (
         "Account", "RecordAfterSave", "Flow"
     )  # fmt: skip
-    assert read_flow(b"<CustomObject/>") is None
-    assert read_flow(b"<Flow><broken") is None
+    assert read_flow(b"<CustomObject/>", "a") is None
+    assert read_flow(b"<Flow><broken", "a") is None
 
 
 def test_flows_are_symbols_linked_to_apex_flows_and_components(tmp_path: Path) -> None:
