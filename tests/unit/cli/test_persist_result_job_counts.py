@@ -16,6 +16,7 @@ from sqlalchemy import select
 from repowise.cli._repo_session import open_repo_db
 from repowise.cli.commands.init_cmd.persistence import persist_result
 from repowise.core.generation.models import STUB_FALLBACK_ERROR, GeneratedPage
+from repowise.core.ingestion import GraphBuilder
 from repowise.core.persistence import get_session
 from repowise.core.persistence.models import GenerationJob
 
@@ -47,7 +48,7 @@ def _result(pages: list[GeneratedPage]) -> SimpleNamespace:
     return SimpleNamespace(
         repo_name="r",
         index_persisted_incrementally=True,
-        graph_builder=None,
+        graph_builder=GraphBuilder(),
         parsed_files=[],
         file_infos=[],
         generated_pages=pages,

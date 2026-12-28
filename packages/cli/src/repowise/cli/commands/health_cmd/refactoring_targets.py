@@ -22,7 +22,7 @@ from rich.table import Table
 
 from repowise.cli.helpers import console
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
-from repowise.core.analysis.health.models import primary_finding
+from repowise.core.analysis.health.models import work_lead
 
 
 def _suggestion_to_dict(s: object) -> dict[str, Any]:
@@ -127,7 +127,7 @@ def _render_stored_refactoring_targets(
         return not (module_filter and not path.startswith(module_filter))
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -227,7 +227,7 @@ def _render_plan_recipe(repo_path: Path, plan_id: str, *, fmt: str) -> bool:
     from .persist import _read_store
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -281,7 +281,7 @@ def _build_targets(
         m = metric_by_path.get(path)
         nloc = m.nloc if m is not None else 0
         score = m.score if m is not None else 10.0
-        primary = primary_finding(fs)
+        primary = work_lead(fs)
         # None means every finding here is advisory, which deducts nothing and
         # so names no work for a table ranked by impact over effort.
         if primary is None:

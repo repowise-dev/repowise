@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { BlastRadiusResponse } from "@repowise-dev/types/blast-radius";
 import { AffectedByModule, ChangedFilesList } from "../../src/blast-radius/affected-files.js";
@@ -34,8 +33,7 @@ const RESULT: BlastRadiusResponse = {
 };
 
 function Dependents() {
-  const [q, setQ] = useState("");
-  return <AffectedByModule reach={readReach(RESULT, ["src/core.py"])} fileHref={undefined} query={q} onQueryChange={setQ} />;
+  return <AffectedByModule reach={readReach(RESULT, ["src/core.py"])} fileHref={undefined} />;
 }
 
 describe("ChangedFilesList", () => {
@@ -75,7 +73,7 @@ describe("AffectedByModule", () => {
       ...RESULT,
       transitive_affected: Array.from({ length: 8 }, (_, i) => ({ path: `src/m/f${i}.py`, depth: 1 })),
     };
-    render(<AffectedByModule reach={readReach(many, ["src/core.py"])} fileHref={undefined} query="" onQueryChange={() => {}} />);
+    render(<AffectedByModule reach={readReach(many, ["src/core.py"])} fileHref={undefined} />);
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getAllByRole("listitem").filter((li) => li.textContent?.includes(".py")).length).toBeGreaterThanOrEqual(5);
     expect(screen.queryByText("f7.py")).toBeNull();

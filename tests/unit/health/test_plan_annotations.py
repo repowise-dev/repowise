@@ -107,9 +107,9 @@ def test_moving_a_public_method_names_its_callers() -> None:
     assert "3 callers" in notes.risks[0].text and "`Pricing`" in notes.risks[0].text
     private = plan("move_method", target_symbol="Order._total", blast_radius={"callers": 3})
     assert not annotate_any(private, AnnotationFacts())
-    # A split names its importers; a local extraction moves nothing out.
+    # A split names the files that use it; a local extraction moves nothing out.
     split = plan("split_file", line_start=None, blast_radius={"dependent_count": 1})
-    assert annotate(split, AnnotationFacts()).risks[0].text.startswith("1 file imports from")
+    assert annotate(split, AnnotationFacts()).risks[0].text.startswith("1 file uses this file")
     assert not annotate_any(plan(blast_radius={"callers": 9}), AnnotationFacts())
 
 

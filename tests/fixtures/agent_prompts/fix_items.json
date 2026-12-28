@@ -153,7 +153,7 @@
         "improves": "defect",
         "title": "Extract lines 60-122 of Klass.method into compute_info",
         "target": {"file_path": "src/a.py", "symbol": "src/a.py::Klass.method", "line_start": 12, "line_end": 90},
-        "why": "Klass.method: CCN 15, 44 lines, nests 3 deep; 4 files import it.",
+        "why": "Klass.method: CCN 15, 44 lines, nests 3 deep; 4 files use it.",
         "facts": [
           {"label": "health recoverable", "value": "+1.7", "basis": "inferred"},
           {"label": "steps", "value": "5 (2 mechanical)", "basis": "measured"},
@@ -171,7 +171,7 @@
         },
         "gain": {"kind": "health_points", "value": 1.671, "text": "+1.7 health on this file"},
         "effort": {"bucket": "S", "basis": "sized by the stored plan"},
-        "risk": {"level": "low", "dependents": 4, "files_touched": 2, "text": "Touches 2 files; 4 files import it."},
+        "risk": {"level": "low", "dependents": 4, "files_touched": 2, "text": "Touches 2 files; 4 files use it."},
         "confidence": {"level": "high", "reason": "2 of 5 steps proven mechanical by the plan"},
         "verify": {
           "tests": [
@@ -217,7 +217,7 @@
         },
         "gain": {"kind": "health_points", "value": 0.4, "text": "+0.4 health on this file"},
         "effort": {"bucket": "XL", "basis": "1,094 lines"},
-        "risk": {"level": "high", "dependents": 4, "files_touched": 1, "text": "Touches 1 file; 4 files import it."},
+        "risk": {"level": "high", "dependents": 4, "files_touched": 1, "text": "Touches 1 file; 4 files use it."},
         "confidence": {"level": "low", "reason": "no plan proves the steps"},
         "verify": {
           "tests": [{"path": "packages/ui/__tests__/graph-flow.test.tsx", "reason": "imports the file"}],

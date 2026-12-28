@@ -7,7 +7,7 @@ commands scales with data, not code.
 
 The one guarantee the applier adds on top of the raw declaration is our
 cardinal invariant: a ``strip_lines_matching`` / ``keep_lines_matching`` / cap
-can never drop a line :func:`is_error_line` classifies as a failure. A filter
+can never drop a line :func:`is_failure_line` classifies as a failure. A filter
 author literally cannot author an error line away, and a ``match_output``
 short-circuit only fires on fully error-free output. That keeps the
 errors-first contract independent of who wrote the filter, which is what makes
@@ -16,7 +16,7 @@ accepting data-authored definitions safe.
 Supported fields (proven sufficient for the built-in set):
 
 ``description``, ``priority``, ``min_lines``, ``match_command``,
-``match_content``, ``strip_ansi``, ``strip_lines_matching``,
+``match_content``, ``strip_lines_matching``,
 ``keep_lines_matching``, ``replace``, ``match_output`` (short-circuit, gated on
 error-free output), ``truncate_lines_at``, ``max_lines``, ``tail_lines``,
 ``on_empty``.
@@ -31,12 +31,15 @@ from typing import Any
 
 import structlog
 
-from repowise.core.distill.filters.base import OutputFilter, cap_block, is_error_line
+from repowise.core.distill.filters.base import (
+    OutputFilter,
+    cap_block,
+    is_error_line,
+    is_failure_line,
+)
 from repowise.core.distill.registry import filter_registry
 
 logger = structlog.get_logger(__name__)
-
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 #: Directory of built-in TOML filter definitions (one file = one filter family).
 _BUILTIN_DIR = Path(__file__).parent / "filters_toml"
@@ -56,7 +59,6 @@ class TomlFilter(OutputFilter):
         self.priority = int(spec.get("priority", 50))
         self.min_lines = int(spec.get("min_lines", 8))
         self.description = str(spec.get("description", ""))
-        self._strip_ansi = bool(spec.get("strip_ansi", False))
         self._cmd_re = _opt_re(spec.get("match_command"))
         self._content_re = _opt_re(spec.get("match_content"))
         self._strip = [re.compile(p) for p in spec.get("strip_lines_matching", [])]
@@ -83,8 +85,7 @@ class TomlFilter(OutputFilter):
     # -- distillation ----------------------------------------------------------
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
-        text = _ANSI_RE.sub("", output) if self._strip_ansi else output
-        lines = text.splitlines()
+        lines = output.splitlines()
 
         short = self._try_short_circuit(lines)
         if short is not None:
@@ -116,8 +117,8 @@ class TomlFilter(OutputFilter):
         """Keep/strip, then replace and truncate — never touching error lines."""
         kept: list[str] = []
         for ln in lines:
-            error = is_error_line(ln)
-            # Invariant: an error line is always kept, whatever the rules say.
+            error = is_failure_line(ln)
+            # Invariant: a failure line is always kept, whatever the rules say.
             if not self._keep_line(ln) and not error:
                 continue
             kept.append(ln if error else self._rewrite_line(ln))
@@ -143,7 +144,7 @@ class TomlFilter(OutputFilter):
         filters: the caps preserve error lines already, but a re-scan is cheap
         insurance against a future cap that forgets to.
         """
-        rendered = "\n".join(kept)
+        rendered = set(kept)
         rescued = [ln for ln in original if ln.strip() and is_error_line(ln) and ln not in rendered]
         if rescued:
             kept = [*kept, *rescued]

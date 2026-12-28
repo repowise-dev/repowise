@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.helpers import run_async
+from tests.unit._cli_runner import split_runner
 from tests.unit.cli.test_report_first_look_cmd import _index
 
 
@@ -109,7 +110,7 @@ def test_mark_at_a_workspace_root_marks_in_the_primary_repo(workspace: Path) -> 
 def test_workspace_notice_stays_off_stdout_reports(workspace: Path, args: tuple[str, ...]) -> None:
     from repowise.cli.main import cli
 
-    result = CliRunner(mix_stderr=False).invoke(cli, list(args))
+    result = split_runner().invoke(cli, list(args))
     assert result.exit_code == 0, result.output
     assert "[workspace]" not in result.stdout
     assert "[workspace]" in result.stderr
@@ -118,7 +119,7 @@ def test_workspace_notice_stays_off_stdout_reports(workspace: Path, args: tuple[
 def test_unknown_repo_alias_under_mark_json_is_a_json_error(workspace: Path) -> None:
     from repowise.cli.main import cli
 
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         cli, ["mark", "fl_000000000000", "done", "--json", "--repo", "nope"]
     )
     assert result.exit_code != 0

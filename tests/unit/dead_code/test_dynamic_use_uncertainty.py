@@ -36,10 +36,13 @@ from repowise.core.analysis.dead_code import (
     DeadCodeKind,
 )
 from repowise.core.analysis.dead_code.risk_factors import (
+    DOUBT_CONFIDENCE,
     RISK_CAP_CONFIDENCE,
-    UNPROVEN_EXPORT_CONFIDENCE,
+    Doubt,
 )
 from tests.unit.dead_code._helpers import _build_graph, _old_date
+
+UNPROVEN_EXPORT_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.UNPROVEN_ABSENCE]
 
 _EXPORT_ONLY = {
     "detect_unreachable_files": False,

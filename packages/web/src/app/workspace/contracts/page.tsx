@@ -23,6 +23,7 @@ import { contractsListHref, type ContractListFilters } from "./contract-href";
 import { ContractsTable } from "./contracts-table";
 import { LinksSection } from "./links-table";
 import { NeedsAttention } from "./needs-attention";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("contracts");
@@ -215,7 +216,7 @@ export default async function ContractsPage({ searchParams }: Props) {
                       first: (chunks) => (
                         <Link
                           href={contractsListHref({ ...filters, page: 1 })}
-                          className="text-[var(--color-accent-primary)] hover:underline"
+                          className={INLINE_LINK}
                         >
                           {chunks}
                         </Link>
@@ -245,7 +246,7 @@ export default async function ContractsPage({ searchParams }: Props) {
           link: (chunks) => (
             <Link
               href="/workspace/system-map"
-              className="text-[var(--color-accent-primary)] hover:underline"
+              className={INLINE_LINK}
             >
               {chunks}
             </Link>

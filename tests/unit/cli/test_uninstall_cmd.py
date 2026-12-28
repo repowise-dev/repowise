@@ -128,7 +128,8 @@ def test_no_terminal_and_no_scope_flag_removes_nothing_and_exits_non_zero(repo: 
     assert (repo / ".repowise").exists()
     assert (repo / ".mcp.json").exists()
     # It still says where it looked, which is the half that makes the refusal useful.
-    assert str(repo / ".repowise") in result.output
+    assert str(repo) in result.output
+    assert "│ .repowise " in result.output
     assert "--all" in result.output
 
 
@@ -406,7 +407,8 @@ def test_the_inventory_is_printed_even_when_nothing_is_there(repo: Path) -> None
     """A trust command that prints nothing on a clean machine has proven nothing."""
     result = _invoke(["uninstall", str(repo), "--all", "--dry-run"])
 
-    assert str(repo / ".repowise") in result.output
+    assert str(repo) in result.output
+    assert "│ .repowise " in result.output
     assert "pip uninstall repowise" in result.output or "uninstall repowise" in result.output
 
 
@@ -720,6 +722,41 @@ class TestPostCommitHookRemoval:
         ]
         assert hook_rows and hook_rows[0]["action"] == "not-found"
 
+    @pytest.mark.parametrize("own_line", ["", "echo mine\n"])
+    def test_the_security_hook_goes_too_and_the_users_lines_stay(
+        self, repo: Path, own_line: str
+    ) -> None:
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        hook = hooks._hooks_dir(repo) / "pre-commit"
+        if own_line:
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!/bin/sh\n{own_line}", encoding="utf-8")
+        assert hooks.install_security(repo) == "installed"
+
+        payload = _payload(["uninstall", str(repo), "--keep-index"])
+
+        row = next(r for r in payload["results"] if "security hook" in r["label"])
+        assert row["action"] == "removed"
+        assert hooks.security_status(repo) == "not installed"
+        assert hook.exists() is bool(own_line)
+        if own_line:
+            assert hook.read_text(encoding="utf-8") == f"#!/bin/sh\n{own_line}"
+
+    def test_a_pre_commit_hook_that_is_not_ours_is_not_listed(self, repo: Path) -> None:
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        hook = hooks._hooks_dir(repo) / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b"\x7fELF\xff\xfe")
+
+        payload = _payload(["uninstall", str(repo), "--keep-index"])
+
+        assert not [r for r in payload["results"] if "security hook" in r["label"]]
+        assert hook.read_bytes() == b"\x7fELF\xff\xfe"
+
     def test_a_global_hooks_path_is_blocked_and_named(self, repo: Path) -> None:
         from repowise.cli import hooks
 
@@ -780,3 +817,29 @@ class TestPostCommitHookRemoval:
         assert hook_row["action"] == "kept"
         assert "could not be read" in hook_row["reason"]
         assert (hooks_dir / "post-commit").exists()
+
+
+@pytest.mark.parametrize("args", [["--all", "--dry-run"], ["--all"]])
+def test_paths_are_shown_from_the_repo_and_the_home_folder(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    _wire_everything(repo)
+    monkeypatch.setattr("repowise.cli.commands.uninstall_cmd.console._width", 80)
+
+    shown = _invoke(["uninstall", str(repo), *args]).output
+
+    assert "…" not in shown
+    for path in (".claude/CLAUDE.md", ".mcp.json", ".repowise", "~/.repowise"):
+        assert f"│ {path} " in shown
+    # Named once, above the table.
+    assert shown.count(str(repo)) == 1
+
+
+def test_a_machine_wide_path_says_so_when_the_repo_holds_the_home_folder(repo: Path) -> None:
+    from repowise.cli.commands.uninstall_cmd import _shown_path
+
+    home = Path.home()
+    assert _shown_path(home / ".repowise", home) == "~/.repowise"
+    assert _shown_path(home / ".repowise", home.parent) == "~/.repowise"
+    assert _shown_path("db.internal/repowise", repo) == "db.internal/repowise"
+    assert _shown_path(repo, repo) == str(repo)

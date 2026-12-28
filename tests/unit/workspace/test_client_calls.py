@@ -315,6 +315,50 @@ class TestLiteralSpan:
         assert (row.url, row.method) == ('`/wins${q ? `?${q}` : ""}`', "DELETE")
 
 
+class TestFetchCallee:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "if (m.startsWith('Failed to fetch (') && m.endsWith(')')) {}",
+            "const hint = \"call fetch('/api/x') first\";",
+            "prefetch('/api/x');",
+            "refetch('/api/x');",
+            "this.#fetch('/api/x');",
+            "router.fetch('/api/x');",
+            "router\n  .fetch('/api/x');",
+            "router.\n  fetch('/api/x');",
+            "it('doesn\\'t', () => 'Failed to fetch (' + ')');",
+        ],
+    )
+    def test_text_that_only_looks_like_a_fetch_call_is_not_read(self, content):
+        from repowise.core.workspace.extractors.http.js_clients import fetch_calls
+
+        assert list(fetch_calls(content)) == []
+
+    @pytest.mark.parametrize(
+        ("content", "url"),
+        [
+            ("fetch('/x');", "'/x'"),
+            ("await fetch(`/x`);", "`/x`"),
+            ("window.fetch('/x');", "'/x'"),
+            ("globalThis.fetch('/x');", "'/x'"),
+            ("window\n  .fetch('/x');", "'/x'"),
+            ("window?.fetch('/x');", "'/x'"),
+            ("return fetch('/x');", "'/x'"),
+            ("<p>Don't</p>\n<a onClick={() => fetch('/x')} />", "'/x'"),
+            ("<p>Don't wait</p><a onClick={() => fetch('/x')} />", "'/x'"),
+            ("ofetch('/x');", "'/x'"),
+            ("$fetch('/x');", "'/x'"),
+            ("const a = `${await fetch('/x')}`;", "'/x'"),
+        ],
+    )
+    def test_a_fetch_call_is_still_read(self, content, url):
+        from repowise.core.workspace.extractors.http.js_clients import fetch_calls
+
+        (row,) = fetch_calls(content)
+        assert (row.url, row.method) == (url, None)
+
+
 class TestOptionsMethod:
     def test_a_method_on_a_later_line_of_the_options_is_read(self):
         from repowise.core.workspace.extractors.http.js_clients import fetch_calls, wrapper_calls

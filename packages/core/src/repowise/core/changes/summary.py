@@ -170,16 +170,20 @@ def read_reply(content: str) -> dict[str, str] | None:
 
 
 def summaries_wanted(repo_path: Path | str) -> bool:
-    """Whether summaries run here: the setting on, online, and a model configured.
+    """Whether summaries run here: the setting on, online, and a model chosen.
 
+    Nobody starts these by hand, so a key that was only found is not used.
     Constructs nothing and never raises: a broken config reads as no model.
     """
     from repowise.core.platform.offline import is_offline
     from repowise.core.providers.llm.registry import provider_available_for_repo
+    from repowise.core.providers.llm.resolve import background_model_allowed
     from repowise.core.settings.writers import current
 
     try:
         if not current(repo_path, "changes.summaries").value:
+            return False
+        if not background_model_allowed(repo_path):
             return False
     except Exception:
         return False
@@ -342,23 +346,57 @@ async def start_if_missing(session: Any, repo_id: str, repo_path: Path | str) ->
     return await asyncio.to_thread(start_summaries, repo_path, repo_id, reader=True)
 
 
-async def start_after_update(session_factory: Any, repo_id: str, repo_path: Path | str) -> bool:
+async def start_after_update(session_factory: Any, repo_id: str, repo_path: Path | str) -> int:
     """For an update whose index has committed: start a run when one of the
-    newest changes has no summary. Never raises."""
+    newest changes has no summary. Never raises.
+
+    Returns how many changes the started run is asked to summarise, one model
+    call each; ``0`` when none was started.
+    """
     from repowise.core.persistence.crud import changes_without_summary
     from repowise.core.persistence.database import get_session
 
     try:
         if not summaries_wanted(repo_path):
-            return False
+            return 0
         async with get_session(session_factory) as session:
             pending = await changes_without_summary(
                 session, repo_id, PROMPT_VERSION, newest=NEWEST
             )
     except Exception as exc:
         logger.debug("change_summary_check_failed", error=str(exc))
-        return False
-    return bool(pending) and start_summaries(repo_path, repo_id)
+        return 0
+    return len(pending) if pending and start_summaries(repo_path, repo_id) else 0
+
+
+def background_spend_line(repo_path: Path | str, calls: int) -> str:
+    """What an update says about the *calls* it just handed to the background.
+
+    The run spends after the update has printed its own cost, so the update
+    names the calls, their estimated price and the setting that stops them.
+    """
+    from repowise.core.cost_estimator import PageTypePlan, estimate_cost
+    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+    price = ""
+    with contextlib.suppress(Exception):  # an unread price must not hide the calls
+        selection = resolve_llm(repo_path)
+        provider, model = selection.provider or "", selection.model or ""
+        spec = PROVIDER_SPECS.get(provider)
+        if spec is not None and spec.agent:
+            price = f" ({spec.note})"
+        elif spec is None or not spec.local:  # a local model is free, whatever its name
+            plan = PageTypePlan(page_type=OPERATION, count=calls, level=0)
+            usd = estimate_cost([plan], provider, model).estimated_cost_usd
+            if usd:  # nothing for a model without a known price
+                amount = "under $0.01" if usd < 0.01 else f"about ${usd:.2f}"
+                price = f", {amount} with {model}"
+    count = f"up to {calls} model call{'' if calls == 1 else 's'}"
+    return (
+        f"Change summaries: {count} in the background{price}, not part of this update's cost. "
+        "Turn off: repowise config set changes.summaries false"
+    )
 
 
 def start_summaries(repo_path: Path | str, repo_id: str, *, reader: bool = False) -> bool:
@@ -386,6 +424,7 @@ __all__ = [
     "FIELDS",
     "NEWEST",
     "PROMPT_VERSION",
+    "background_spend_line",
     "build_input",
     "build_provider",
     "read_reply",

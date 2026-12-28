@@ -131,6 +131,22 @@ def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
     assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
 
 
+@pytest.mark.parametrize(
+    ("name", "is_dev"),
+    [
+        ("requirements.txt", False),
+        ("requirements-prod.txt", False),
+        ("requirements-dev.txt", True),
+        ("requirements-test.txt", True),
+        ("requirements_lint.txt", True),
+        ("requirements-docs-3.12.txt", True),
+    ],
+)
+def test_requirements_file_name_decides_dev(tmp_path, name, is_dev):
+    p = _write(tmp_path, name, "pkg==1.0\n")
+    assert [r.is_dev_dep for r in pypi.parse(p, tmp_path)] == [is_dev]
+
+
 def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
     p = tmp_path / "requirements-dev.txt"
     p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
@@ -161,6 +177,20 @@ def test_requirements_txt(tmp_path):
     records = pypi.parse(p, tmp_path)
     names = {r.name for r in records}
     assert names == {"fastapi", "requests"}
+
+
+def test_requirements_txt_urls_and_paths_are_not_packages(tmp_path):
+    p = _write(
+        tmp_path,
+        "requirements.txt",
+        "git+https://github.com/o/tool.git@main#egg=tool\n"
+        "https://example.com/pkg-1.0-py3-none-any.whl\n"
+        "file:///opt/wheels/local.whl\n"
+        "vendor/patched.whl\n"
+        "requests==2.31.0\n"
+        "mylib @ git+https://github.com/o/mylib\n",
+    )
+    assert [r.name for r in pypi.parse(p, tmp_path)] == ["requests", "mylib"]
 
 
 def test_malformed_pyproject_returns_empty(tmp_path):

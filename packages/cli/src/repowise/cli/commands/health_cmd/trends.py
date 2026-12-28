@@ -7,6 +7,7 @@ import json
 import click
 from rich.table import Table
 
+from repowise.cli.errors import no_index_error
 from repowise.cli.helpers import console, run_async
 
 # Rich style, mark and label per alert kind. ``history_drag`` is a fall the
@@ -23,7 +24,8 @@ def _render_trend(repo_path: object, *, fmt: str) -> None:
 
     Reads through the existing CLI db-url helper so this works on
     workspace and single-repo indexes alike. When no snapshots exist
-    (e.g. health was never run), prints a friendly hint.
+    (e.g. health was never run), prints a friendly hint. With no index at all
+    it says so, before opening a store would create an empty one.
     """
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
     from repowise.core.analysis.health.trends import diff_snapshots, recent_kpis
@@ -36,6 +38,10 @@ def _render_trend(repo_path: object, *, fmt: str) -> None:
         get_repository_by_path,
         list_health_snapshots,
     )
+    from repowise.core.persistence.database import has_db_store
+
+    if not has_db_store(repo_path):
+        raise no_index_error(repo_path)
 
     async def _fetch() -> tuple[list[dict], object]:
         url = get_db_url_for_repo(repo_path)

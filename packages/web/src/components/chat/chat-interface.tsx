@@ -20,13 +20,18 @@ import { useModelReady } from "@/components/setup/use-setup-actions";
 interface ChatInterfaceProps {
   repoId: string;
   repoName?: string;
+  /** Questions about this repository's own files, ahead of the general ones on an empty chat. */
+  starters?: readonly string[];
   /** Question to send immediately on mount (quick-ask deep links, `?q=`). */
   initialQuestion?: string;
 }
 
+const NO_STARTERS: readonly string[] = [];
+
 export function ChatInterface({
   repoId,
   repoName,
+  starters = NO_STARTERS,
   initialQuestion,
 }: ChatInterfaceProps) {
   const t = useTranslations("chat");
@@ -51,14 +56,17 @@ export function ChatInterface({
   const emptyChatSuggestions = useMemo(
     () =>
       [
-        t("emptySuggestions.treemap"),
-        t("emptySuggestions.riskiest"),
-        t("emptySuggestions.weeklyChanges"),
-        t("emptySuggestions.healthSlide"),
-        t("emptySuggestions.coverageGaps"),
-        t("emptySuggestions.deadCode"),
-      ].map((text) => ({ text, source: "static" as const })),
-    [t],
+        ...starters.map((text) => ({ text, source: "page" as const })),
+        ...[
+          t("emptySuggestions.treemap"),
+          t("emptySuggestions.riskiest"),
+          t("emptySuggestions.weeklyChanges"),
+          t("emptySuggestions.healthSlide"),
+          t("emptySuggestions.coverageGaps"),
+          t("emptySuggestions.deadCode"),
+        ].map((text) => ({ text, source: "static" as const })),
+      ],
+    [starters, t],
   );
   const visibleSuggestions =
     suggestions ?? (pageContext.kind === "chat" ? emptyChatSuggestions : undefined);

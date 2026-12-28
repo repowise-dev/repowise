@@ -401,3 +401,15 @@ def test_files_of_a_graph_share_the_names_they_write(repo):
     assert one.calls[0].target_name is two.calls[0].target_name
     assert one.imports[0].raw_statement is two.imports[0].raw_statement
     assert one.imports[0].bindings[0].local_name is two.calls[0].target_name
+
+
+def test_a_parse_as_another_language_is_a_miss(tmp_path):
+    """The same bytes at the same path read as C by one caller, C++ by another."""
+    from repowise.core.analysis.change_health.analyzer import _file_info
+    from repowise.core.ingestion.parser import parse_file
+
+    raw = b"int one(void);\n"
+    cache = ParseCache(tmp_path)
+    cache.put(parse_file(_file_info("a.h", "cpp", raw), raw, None), compute_content_hash(raw))
+    assert cache.get(_file_info("a.h", "cpp", raw), compute_content_hash(raw)) is not None
+    assert cache.get(_file_info("a.h", "c", raw), compute_content_hash(raw)) is None

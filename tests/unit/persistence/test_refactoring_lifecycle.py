@@ -24,6 +24,7 @@ from repowise.core.persistence.crud.analysis import (
     update_refactoring_suggestion_status,
     upsert_refactoring_suggestions,
 )
+from repowise.core.persistence.crud.analysis.refactoring import plan_is_gone
 from repowise.core.persistence.models import RefactoringSuggestion as SuggestionRow
 from tests.unit.persistence.helpers import insert_repo
 
@@ -174,6 +175,49 @@ async def test_acknowledged_survives_the_next_analysis(async_session):
     await async_session.commit()
     await async_session.refresh(row)
     assert row.status == "acknowledged"
+
+
+@pytest.mark.asyncio
+async def test_an_acknowledged_plan_is_acknowledged_again_when_its_code_returns(async_session):
+    repo = await insert_repo(async_session)
+    plans = [_suggestion("a.py", "Foo"), _suggestion("b.py", "Bar")]
+    await save_refactoring_suggestions(async_session, repo.id, plans)
+    [mine, other] = sorted(await _all_rows(async_session, repo.id), key=lambda r: r.file_path)
+    await update_refactoring_suggestion_status(
+        async_session, repo.id, mine.id, "acknowledged", note="after the release"
+    )
+
+    # Gone for two runs, so the second must not forget what the first kept.
+    for _ in range(2):
+        await upsert_refactoring_suggestions(
+            async_session, repo.id, [], file_paths=["a.py", "b.py"]
+        )
+    assert mine.status == other.status == "resolved"
+    assert plan_is_gone(mine.status, mine.status_reason)
+    assert plan_is_gone(other.status, other.status_reason)
+    assert await get_refactoring_suggestions(async_session, repo.id) == []
+
+    await save_refactoring_suggestions(async_session, repo.id, plans)
+    assert (mine.status, mine.status_reason, mine.status_note) == (
+        "acknowledged",
+        None,
+        "after the release",
+    )
+    assert (other.status, other.status_reason) == ("open", None)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_given_while_the_plan_was_gone_wins(async_session):
+    repo = await insert_repo(async_session)
+    plan = _suggestion("a.py", "Foo")
+    await save_refactoring_suggestions(async_session, repo.id, [plan])
+    [row] = await _all_rows(async_session, repo.id)
+    await update_refactoring_suggestion_status(async_session, repo.id, row.id, "acknowledged")
+    await save_refactoring_suggestions(async_session, repo.id, [])
+    await update_refactoring_suggestion_status(async_session, repo.id, row.id, "false_positive")
+
+    await save_refactoring_suggestions(async_session, repo.id, [plan])
+    assert row.status == "false_positive"
 
 
 @pytest.mark.asyncio

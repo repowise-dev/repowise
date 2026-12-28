@@ -20,7 +20,9 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from repowise.core.ingestion.languages.families import can_call
 from repowise.core.ingestion.languages.go_build_constraints import (
     ConstraintError,
     render,
@@ -144,6 +146,35 @@ async def stored_open_calls(session: AsyncSession, repo_id: str) -> StoredOpenCa
     )
 
 
+async def _called_namesakes(session: AsyncSession, repo_id: str, method: GraphNode) -> list[str]:
+    """The other methods of *method*'s name that code able to call *method* does call."""
+    caller = aliased(GraphNode)
+    rows = await session.execute(
+        select(GraphNode.node_id, caller.language)
+        .join(
+            GraphEdge,
+            (GraphEdge.repository_id == GraphNode.repository_id)
+            & (GraphEdge.target_node_id == GraphNode.node_id),
+        )
+        .join(
+            caller,
+            (caller.repository_id == GraphEdge.repository_id)
+            & (caller.node_id == GraphEdge.source_node_id),
+        )
+        .where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.name == method.name,
+            GraphNode.kind == "method",
+            GraphNode.node_id != method.node_id,
+            GraphEdge.edge_type == "calls",
+            # A call from its own body or the namesake's says nothing of outside callers.
+            GraphEdge.source_node_id.not_in((GraphNode.node_id, method.node_id)),
+        )
+        .distinct()
+    )
+    return sorted({target for target, by in rows if can_call(by or "", method.language or "")})
+
+
 async def callers_basis(
     session: AsyncSession, repo_id: str, node: GraphNode, *, cache_key: str
 ) -> dict[str, Any]:
@@ -170,6 +201,14 @@ async def callers_basis(
         return {**basis, "note": f"{partly}, and one may call this symbol. {basis['note']}"}
     if not basis["resolved_call_edges"]:
         return basis
+    # A call through a base or interface the graph does not tie to this class is bound there.
+    if node.kind == "method" and (called := await _called_namesakes(session, repo_id, node)):
+        others = called[0] if len(called) == 1 else f"{len(called)} other methods"
+        note = (
+            f"Some calls to this name were bound to {others}, "
+            "so an empty list is not proof that nothing calls this one."
+        )
+        return {**basis, "unresolved_call_sites": 0, "note": note}
     note = (
         "No undecided call could run this symbol. A name built at run time and code outside "
         "the index are not seen."

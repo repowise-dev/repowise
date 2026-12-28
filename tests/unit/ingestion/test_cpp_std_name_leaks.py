@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -65,9 +67,10 @@ class TestStdNameLeaks:
     def test_a_namespace_qualified_definition_is_a_free_function(self, tmp_path: Path) -> None:
         """``int util::clamp()`` names a namespace, not a class: the bare call stands."""
         _repo(tmp_path, "")
-        (tmp_path / "src" / "util.cc").write_text("int util::clamp(int x) { return x; }\n")
+        (tmp_path / "src" / "util.h").write_text("namespace util { int clamp(int x); }\n")
+        (tmp_path / "src" / "util.cc").write_text('#include "util.h"\nint util::clamp(int x) { return x; }\n')
         (tmp_path / "src" / "use.cc").write_text(
-            "using namespace util;\nint Free() { return clamp(1); }\n"
+            '#include "util.h"\nusing namespace util;\nint Free() { return clamp(1); }\n'
         )
         assert "src/util.cc::util::clamp" in _callees(tmp_path, "src/use.cc::Free")
 
@@ -198,3 +201,44 @@ class TestUnrelatedClassMember:
             "#pragma once\nstruct Cleaner {\n  void Run();\n};\n"
         )
         assert _callees(tmp_path, "src/use.cc::Cleaner::Run") == {"src/util.cc::Error"}
+
+
+class TestStdSubNamespaces:
+    """``std::chrono::f`` is the library's, though the repository has an ``f`` of its own."""
+
+    def _use(self, root: Path, call: str) -> set[str]:
+        _repo(root, "")
+        (root / "src" / "time.h").write_text(
+            "#pragma once\nnamespace lib {\nnamespace chrono {\n"
+            "template <typename To> int convert(int from) { return from; }\n"
+            "inline int start(int from) { return from; }\n}\n}\n"
+        )
+        (root / "src" / "use.cc").write_text(
+            f'#include <chrono>\n#include "time.h"\nint Free(int x) {{ return {call}; }}\n'
+        )
+        return _callees(root, "src/use.cc::Free")
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "std::chrono::convert<int>(x)",
+            "std::chrono::start(x)",
+            "std::experimental::chrono::convert<int>(x)",
+            "std::experimental::chrono::start(x)",
+        ],
+    )
+    def test_a_std_call_links_to_no_repo_function(self, tmp_path: Path, call: str) -> None:
+        assert not self._use(tmp_path, call)
+
+    @pytest.mark.parametrize(
+        ("call", "name"),
+        [
+            ("lib::chrono::convert<int>(x)", "convert"),
+            ("lib::chrono::start(x)", "start"),
+            ("chrono::start(x)", "start"),
+        ],
+    )
+    def test_a_call_into_the_repo_namespace_still_links(
+        self, tmp_path: Path, call: str, name: str
+    ) -> None:
+        assert any(t.endswith(f"::{name}") for t in self._use(tmp_path, call))

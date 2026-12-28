@@ -7,6 +7,7 @@ import { scoreTextColor } from "../health/tokens";
 import { fileEntityPath } from "../shared/entity";
 import { PathText } from "../shared/path-text";
 import type { OwnershipLabels } from "./labels";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * Directories of files that carry knowledge risk, area first and files on
@@ -75,7 +76,7 @@ export function KnowledgeAreaRow({
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((o) => !o)}
-          className="group flex min-w-0 flex-1 items-start gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className="group flex min-w-0 flex-1 items-start gap-2 max-sm:basis-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           <span
             aria-hidden
@@ -139,7 +140,7 @@ function AreaFiles({
           <button
             type="button"
             onClick={() => setAll(true)}
-            className="mt-1 text-xs text-[var(--color-accent-primary)] hover:underline"
+            className={`mt-1 text-xs ${ACTION_LINK}`}
           >
             {labels.showAllFiles(files.length)}
           </button>
@@ -214,7 +215,7 @@ export function KnowledgeAreaList<T>({
         <button
           type="button"
           onClick={() => setLimit(areas.length)}
-          className="self-start text-xs text-[var(--color-accent-primary)] hover:underline"
+          className={`self-start text-xs ${ACTION_LINK}`}
         >
           {showAllLabel(areas.length)}
         </button>

@@ -47,7 +47,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: {
       default: "repowise",
-      template: "%s — repowise",
+      template: "%s · repowise",
     },
     description: t("description"),
   };

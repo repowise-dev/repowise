@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 
+from repowise.core.stats_highlights import file_mix
 from repowise.core.workspace.cross_repo import MAX_EDGES, MAX_EDGES_PER_REPO_PAIR
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics
 from repowise.core.workspace.repo_stats import health_before, query_repo_stats
@@ -1266,6 +1267,29 @@ class TestQueryRepoStats:
         )
 
         assert query_repo_stats(db_path)["top_language"] == "python"
+
+    @pytest.mark.parametrize(
+        ("languages", "expected"),
+        [
+            pytest.param(
+                ["python", "python", "markdown", "markdown", "markdown"], "python", id="docs"
+            ),
+            pytest.param(["python", "python", "go", "go", "markdown"], "go", id="tie"),
+            pytest.param(["json", "markdown", "markdown"], "markdown", id="docs-only"),
+        ],
+    )
+    def test_top_language_agrees_with_the_overview(
+        self, tmp_path: Path, languages: list[str], expected: str
+    ) -> None:
+        """The overview's first code language; the most common one with no code."""
+        db_path = tmp_path / ".repowise" / "wiki.db"
+        nodes = [(f"f{i}", "file", language) for i, language in enumerate(languages)]
+        self._make_wiki_db(db_path, rows=[], graph_nodes=nodes)
+
+        mix = file_mix({"node_id": path, "language": language} for path, _, language in nodes)
+        ranked = mix["languages"] or mix["docs_config_languages"]
+
+        assert query_repo_stats(db_path)["top_language"] == expected == ranked[0]["language"]
 
 
 # ---------------------------------------------------------------------------

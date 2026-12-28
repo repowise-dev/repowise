@@ -37,21 +37,21 @@ export function ModuleHealthCard({ module, onClick, compact }: ModuleHealthCardP
               {module.file_count} files · {module.symbol_count} symbols
             </p>
           </div>
-          <HealthChip score={module.health_score} size="sm" />
+          <HealthChip score={module.health_score} />
         </div>
 
         <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-          <MetricTile size="sm" icon={<Flame className="h-3 w-3 text-[var(--color-warning)]" />} label="Hotspots" value={module.hotspot_count} />
-          <MetricTile size="sm" icon={<Trash2 className="h-3 w-3 text-[var(--color-error)]" />} label="Dead lines" value={module.dead_code_lines} />
-          <MetricTile size="sm" icon={<BookOpen className="h-3 w-3 text-[var(--color-info)]" />} label="Doc" value={`${Math.round(module.doc_coverage_pct)}%`} />
-          <MetricTile size="sm" icon={<Users className="h-3 w-3 text-[var(--color-accent-primary)]" />} label="Bus med" value={module.median_bus_factor.toFixed(1)} />
-          <MetricTile size="sm" icon={<ShieldAlert className="h-3 w-3 text-[var(--color-error)]" />} label="Bus min" value={module.min_bus_factor} />
-          <MetricTile size="sm" icon={<Lightbulb className="h-3 w-3 text-[var(--color-caution)]" />} label="Decisions" value={module.decision_count} />
+          <MetricTile icon={<Flame className="h-3 w-3 text-[var(--color-warning)]" />} label="Hotspots" value={module.hotspot_count} />
+          <MetricTile icon={<Trash2 className="h-3 w-3 text-[var(--color-error)]" />} label="Dead lines" value={module.dead_code_lines} />
+          <MetricTile icon={<BookOpen className="h-3 w-3 text-[var(--color-info)]" />} label="Doc" value={`${Math.round(module.doc_coverage_pct)}%`} />
+          <MetricTile icon={<Users className="h-3 w-3 text-[var(--color-text-secondary)]" />} label="Bus med" value={module.median_bus_factor.toFixed(1)} />
+          <MetricTile icon={<ShieldAlert className="h-3 w-3 text-[var(--color-error)]" />} label="Bus min" value={module.min_bus_factor} />
+          <MetricTile icon={<Lightbulb className="h-3 w-3 text-[var(--color-caution)]" />} label="Decisions" value={module.decision_count} />
         </div>
 
         <div className="mt-3 flex items-center justify-between text-xs">
           <span className="truncate text-[var(--color-text-secondary)]">
-            {module.primary_owner ?? "—"}
+            {module.primary_owner ?? "No owner"}
             {module.primary_owner && (
               <span className="ml-1 text-[var(--color-text-tertiary)]">
                 {Math.round(module.primary_owner_pct * 100)}%
@@ -60,9 +60,7 @@ export function ModuleHealthCard({ module, onClick, compact }: ModuleHealthCardP
           </span>
           <div className="flex items-center gap-1">
             {module.is_silo && (
-              <Badge variant="outdated" className="text-[10px]">
-                silo
-              </Badge>
+              <span className="text-[var(--color-text-tertiary)]">one main author</span>
             )}
             <Badge variant="outline" className="text-[10px]">
               churn {Math.round(module.avg_churn_percentile)}

@@ -108,6 +108,12 @@ def test_what_is_not_a_base_path(rel: str, text: str) -> None:
     assert list(read(SourceFile(Path(rel), text))) == []
 
 
+def test_an_empty_property_does_not_take_the_next_line() -> None:
+    text = "spring.datasource.password=\nserver.servlet.context-path=/x\n"
+    [claim] = read(SourceFile(Path("svc/src/main/resources/application.properties"), text))
+    assert claim.base_path == "/x"
+
+
 def test_a_config_server_file_names_the_app_it_is_called() -> None:
     [claim] = read(SourceFile(Path("shared/orders.yml"), "server.servlet.context-path: /orders\n"))
     assert (claim.name, claim.base_path, claim.at) == ("orders", "/orders", None)

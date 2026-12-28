@@ -47,6 +47,50 @@ def external_indexer() -> bool:
         return True
 
 
+def _factory_bind(factory: Any):
+    return getattr(factory, "kw", {}).get("bind")
+
+
+def _safe_db_url(bind: Any) -> str | None:
+    """The engine URL for logs, with any password hidden."""
+    if bind is None:
+        return None
+    url = getattr(bind, "url", None)
+    if url is None:
+        return None
+    if hasattr(url, "render_as_string"):
+        return url.render_as_string(hide_password=True)
+    return str(url)
+
+
+def _wiki_db_checkout(factory: Any) -> str | None:
+    """The repo checkout a per-repo ``wiki.db`` factory serves, if the URL names one."""
+    database = getattr(getattr(_factory_bind(factory), "url", None), "database", None)
+    if not database:
+        return None
+    path = Path(database)
+    if path.name == "wiki.db" and path.parent.name == ".repowise":
+        return str(path.parent.parent)
+    return None
+
+
+def _paths_owned_by_factory(app_state: Any, factory: Any) -> set[str]:
+    """Checkouts whose canonical store is *factory*, without opening that database.
+
+    ``workspace_sessions`` is repo_id → factory and ``workspace_path_to_repo_id``
+    is local_path → repo_id; a sqlite ``…/.repowise/wiki.db`` URL names the
+    checkout even when the path map was never filled (API-registered repos).
+    """
+    sessions = getattr(app_state, "workspace_sessions", None) or {}
+    owned_ids = {rid for rid, candidate in sessions.items() if candidate is factory}
+    path_to_id = getattr(app_state, "workspace_path_to_repo_id", None) or {}
+    paths = {path for path, rid in path_to_id.items() if rid in owned_ids}
+    checkout = _wiki_db_checkout(factory)
+    if checkout:
+        paths.add(checkout)
+    return paths
+
+
 def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
     """Read the persisted baseline and current HEAD for one repository.
 
@@ -175,82 +219,100 @@ def setup_scheduler(
         from sqlalchemy import select
 
         from repowise.core.persistence import crud
+        from repowise.core.persistence.database import get_session
         from repowise.core.persistence.models import GenerationJob, Repository
+        from repowise.server.repo_db import repo_session_factories
 
         # A repo registered through the API also has a mirror row in the
         # primary database, read last: poll each checkout once, on its own db.
         polled: set[str] = set()
-        try:
-            async for factory, session in _repo_sessions(app_state, session_factory):
-                result = await session.execute(select(Repository))
-                repos = result.scalars().all()
+        factories = repo_session_factories(app_state, session_factory)
+        owned_by_workspace: set[str] = set()
+        for factory in factories:
+            if factory is not session_factory:
+                owned_by_workspace.update(_paths_owned_by_factory(app_state, factory))
+        for factory in factories:
+            try:
+                async with get_session(factory) as session:
+                    result = await session.execute(select(Repository))
+                    repos = result.scalars().all()
 
-                for repo in repos:
-                    if not repo.local_path or repo.local_path in polled:
-                        continue
-                    polled.add(repo.local_path)
+                    for repo in repos:
+                        if not repo.local_path or repo.local_path in polled:
+                            continue
+                        # A workspace wiki.db owns this checkout; do not enqueue
+                        # into the primary registry when that file is unreadable.
+                        if factory is session_factory and repo.local_path in owned_by_workspace:
+                            continue
+                        polled.add(repo.local_path)
 
-                    # Keep each repo sequential, but move its complete
-                    # filesystem + Git inspection off the server event loop.
-                    inspection = await asyncio.to_thread(_inspect_repository, repo.local_path)
-                    if inspection is None:
-                        continue
-                    stored_commit, current_head = inspection
+                        # Keep each repo sequential, but move its complete
+                        # filesystem + Git inspection off the server event loop.
+                        inspection = await asyncio.to_thread(_inspect_repository, repo.local_path)
+                        if inspection is None:
+                            continue
+                        stored_commit, current_head = inspection
 
-                    if stored_commit and current_head == stored_commit:
-                        continue
+                        if stored_commit and current_head == stored_commit:
+                            continue
 
-                    # A running `repowise update` will advance the baseline itself.
-                    if await asyncio.to_thread(read_update_lock, Path(repo.local_path)):
-                        continue
+                        # A running `repowise update` will advance the baseline itself.
+                        if await asyncio.to_thread(read_update_lock, Path(repo.local_path)):
+                            continue
 
-                    # Check no active job already
-                    active = await session.execute(
-                        select(GenerationJob.id)
-                        .where(GenerationJob.repository_id == repo.id)
-                        .where(GenerationJob.status.in_(["pending", "running"]))
-                        .limit(1)
-                    )
-                    if active.scalar_one_or_none() is not None:
-                        continue
-
-                    # Enqueue a sync job
-                    job = await crud.upsert_generation_job(
-                        session,
-                        repository_id=repo.id,
-                        status="pending",
-                        config={
-                            "mode": "sync",
-                            "trigger": "polling_fallback",
-                            "before": stored_commit or "",
-                            "after": current_head,
-                        },
-                    )
-                    await session.commit()
-
-                    logger.info(
-                        "polling_sync_enqueued",
-                        extra={
-                            "repo_id": repo.id,
-                            "repo_name": repo.name,
-                            "stored": stored_commit,
-                            "head": current_head,
-                        },
-                    )
-
-                    # Launch the job in the background if app_state is available
-                    if app_state is not None:
-                        from repowise.server.job_executor import execute_job
-
-                        task = asyncio.create_task(
-                            execute_job(job.id, app_state, session_factory_override=factory),
-                            name=f"poll-job-{job.id}",
+                        # Check no active job already
+                        active = await session.execute(
+                            select(GenerationJob.id)
+                            .where(GenerationJob.repository_id == repo.id)
+                            .where(GenerationJob.status.in_(["pending", "running"]))
+                            .limit(1)
                         )
-                        bg_tasks: set = getattr(app_state, "background_tasks", set())
-                        bg_tasks.add(task)
-                        task.add_done_callback(bg_tasks.discard)
-        except Exception:
-            logger.exception("polling_fallback_failed")
+                        if active.scalar_one_or_none() is not None:
+                            continue
+
+                        # Enqueue a sync job
+                        job = await crud.upsert_generation_job(
+                            session,
+                            repository_id=repo.id,
+                            status="pending",
+                            config={
+                                "mode": "sync",
+                                "trigger": "polling_fallback",
+                                "before": stored_commit or "",
+                                "after": current_head,
+                            },
+                        )
+                        await session.commit()
+
+                        logger.info(
+                            "polling_sync_enqueued",
+                            extra={
+                                "repo_id": repo.id,
+                                "repo_name": repo.name,
+                                "stored": stored_commit,
+                                "head": current_head,
+                            },
+                        )
+
+                        # Launch the job in the background if app_state is available
+                        if app_state is not None:
+                            from repowise.server.job_executor import execute_job
+
+                            task = asyncio.create_task(
+                                execute_job(job.id, app_state, session_factory_override=factory),
+                                name=f"poll-job-{job.id}",
+                            )
+                            bg_tasks: set = getattr(app_state, "background_tasks", set())
+                            bg_tasks.add(task)
+                            task.add_done_callback(bg_tasks.discard)
+            except Exception:
+                # One unreadable database must not stop polling the rest.
+                # Mark its checkouts polled so a primary mirror cannot pick them up.
+                polled.update(_paths_owned_by_factory(app_state, factory))
+                logger.exception(
+                    "polling_fallback_failed",
+                    extra={"db": _safe_db_url(_factory_bind(factory))},
+                )
 
     scheduler.add_job(
         check_staleness,

@@ -5,7 +5,10 @@ from __future__ import annotations
 import math
 import posixpath
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
+
+from repowise.core.analysis.held_origins import stored_origin
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
 from ..facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts, RepoFacts
@@ -428,6 +431,28 @@ def is_fragile(f: FileFacts, ctx: RepoContext) -> bool:
     )
 
 
+def fix_pressure(f: FileFacts) -> float:
+    """How strongly bug fixes keep landing in *f*: what Do next and the repo
+    report lead with.
+
+    Bug fixes times commits, both in 90 days, lifted by how many files import
+    it (on a log scale, so a hub does not lead on reach alone) and by how low
+    its health score is, so a file of constants everyone edits does not lead.
+    """
+    reach = math.log2(2 + (f.dependents or 0))
+    weakness = 11.0 - (f.score if f.score is not None else 10.0)
+    return f.fix_commits_90d * f.commits_90d * reach * weakness
+
+
+def _hotspot(f: FileFacts | None, ctx: RepoContext) -> float | None:
+    """*f*'s :func:`fix_pressure` when it is a fragile file of production code."""
+    if f is None or not is_fragile(f, ctx):
+        return None
+    if stored_origin(f.origin, f.is_test, unscored_path=f.path) != "production":
+        return None
+    return fix_pressure(f)
+
+
 def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     """Busy files where bug fixes keep landing, with the next step their tests allow."""
     rule = "fragile_file"
@@ -443,7 +468,7 @@ def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     named = fix_first_paths(facts)
     fragile = sorted(
         (f for f in facts.files.values() if is_fragile(f, ctx) and f.path not in named),
-        key=lambda f: -(f.fix_commits_90d * f.commits_90d),
+        key=lambda f: -fix_pressure(f),
     )
     touched = [f for f in fragile if ctx.in_week(f.last_commit_at)]
     week_rows = {f.path for f in touched[:FRAGILE_WEEK_ROWS]}
@@ -451,7 +476,8 @@ def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     for f in fragile:
         step = _fragile_step(f)
         if step is not None:
-            actions.append(_fragile_action(f, step, facts, week=f.path in week_rows))
+            action = _fragile_action(f, step, facts, week=f.path in week_rows)
+            actions.append(replace(action, hotspot=_hotspot(f, ctx)))
     return RuleOutcome(rule, "evaluated", "", tuple(actions))
 
 
@@ -472,8 +498,8 @@ def _fragile_why(f: FileFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], s
         "were bug fixes that changed its code."
     )
     if f.dependents and f.dependents >= 5:
-        why.append(WhyFact("files that import it", str(f.dependents)))
-        impact += f" {f.dependents} files import it."
+        why.append(WhyFact("files that use it", str(f.dependents)))
+        impact += f" {f.dependents} files use it."
     return tuple(why), impact
 
 
@@ -501,7 +527,7 @@ def _fragile_action(
         confidence="high" if variant in ("raise", "simplify", "review") else "medium",
         done_when=done,
         marker=lead.biomarker if lead else None,
-        weight=float(f.fix_commits_90d * f.commits_90d),
+        weight=fix_pressure(f),
         fingerprint=fingerprint(variant, f.fix_commits_90d // 5),
         details=(
             (
@@ -615,6 +641,11 @@ def fix_concentration(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
                 members=[(p, production[p]) for p in members],
                 includes=includes,
                 anchor=ctx.anchor,
+                # The folder speaks for these files, so it leads where they would.
+                hotspot=max(
+                    (h for p in includes if (h := _hotspot(production[p], ctx)) is not None),
+                    default=None,
+                ),
             )
         )
     reason = (
@@ -634,6 +665,7 @@ def _folder_action(
     members: list[tuple[str, FileFacts]],
     includes: tuple[str, ...],
     anchor: datetime | None,
+    hotspot: float | None,
 ) -> Action:
     """The folder's action: ``fixes`` is (the folder's bug-fix commits, the
     repository's), ``files`` (its production files, the repository's)."""
@@ -663,6 +695,7 @@ def _folder_action(
         confidence="medium",
         done_when="Its share of bug-fix commits falls over the next 90 days.",
         weight=float(n),
+        hotspot=hotspot,
         evidence_total=len(members),
         includes=includes,
         fingerprint=fingerprint(share // 5),
@@ -779,6 +812,7 @@ def fix_first(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
                 weight=float(len(facts.fix_first) - item.rank),
                 value=item.value,
                 priority=ceiling,
+                hotspot=_hotspot(facts.files.get(target.file_path), ctx),
                 evidence_ids=tuple(
                     x for x in (item.source.opportunity_id, *item.source.finding_ids) if x
                 ),

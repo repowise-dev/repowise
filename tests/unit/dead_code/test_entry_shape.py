@@ -176,7 +176,7 @@ def test_files_with_no_exports_are_not_a_cohort():
     assert all(f.confidence == 1.0 for f in out.values())
 
 
-def test_an_already_capped_sibling_still_counts_but_is_not_touched_again():
+def test_an_already_capped_sibling_counts_and_gets_the_line_but_keeps_its_number():
     paths = ["jobs/a.py", "jobs/b.py", "jobs/c.py"]
     findings = [_file(paths[0], confidence=0.3), _file(paths[1]), _file(paths[2])]
     clamp_entry_shaped(
@@ -184,7 +184,8 @@ def test_an_already_capped_sibling_still_counts_but_is_not_touched_again():
         {p: _handler(p).encode() for p in paths},
         {p: frozenset({"handle"}) for p in paths},
     )
-    assert findings[0].confidence == 0.3 and findings[0].evidence == []
+    assert findings[0].confidence == 0.3
+    assert "One of 3 unreachable files" in findings[0].evidence[-1]
     assert all(_capped(f) for f in findings[1:])
 
 

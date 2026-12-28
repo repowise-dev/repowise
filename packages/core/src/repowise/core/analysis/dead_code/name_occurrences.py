@@ -80,7 +80,7 @@ from .constants import (
 from .entry_shape import export_shape
 from .jvm_name_scope import JvmNameScope
 from .models import DeadCodeFindingData, DeadCodeKind
-from .risk_factors import RISK_CAP_CONFIDENCE
+from .risk_factors import RISK_CAP_CONFIDENCE, Doubt
 from .token_cache import scanned
 
 #: Identifier shape, matched over raw bytes so nothing has to be decoded — the
@@ -110,12 +110,6 @@ def _is_js_ts(path: str | None) -> bool:
     if not path:
         return False
     return PurePosixPath(path).suffix.lower() in _JS_TS_EXTENSIONS
-
-#: Where an unused internal lands when its own file could not be searched for
-#: it: the declaration's extent is unknown, or the name is one the scan cannot
-#: see. Below :data:`RISK_CAP_CONFIDENCE`, so the default report hides it rather
-#: than showing a finding nothing has checked.
-UNVERIFIED_INTERNAL_CONFIDENCE = 0.3
 
 
 class _Answer(Enum):
@@ -272,10 +266,10 @@ def demote_used_in_own_file(
 
 def _mark_export_only(finding: DeadCodeFindingData, used_at: str | None) -> None:
     finding.export_only = True
-    finding.confidence = min(finding.confidence, UNVERIFIED_INTERNAL_CONFIDENCE)
-    finding.safe_to_delete = False
     finding.reason = f"'{finding.symbol_name}' is used in its own file; only its export is unused"
-    finding.evidence.append(f"Used in its own file at {used_at}; at most it need not be public")
+    finding.doubt(
+        Doubt.EXPORT_ONLY, f"Used in its own file at {used_at}; at most it need not be public"
+    )
 
 
 def demote_exports_used_in_own_code(
@@ -511,10 +505,9 @@ def clamp_unverified_absence(
                 if verdict.answer is _Answer.SPAN_UNKNOWN
                 else "could not be searched for across the repository"
             )
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-        finding.safe_to_delete = False
-        finding.evidence.append(
-            f"'{name}' {detail}, so the absence of an import does not establish disuse"
+        finding.doubt(
+            Doubt.NAMED_ELSEWHERE,
+            f"'{name}' {detail}, so the absence of an import does not establish disuse",
         )
     return findings
 
@@ -572,8 +565,8 @@ def drop_internals_used_in_own_file(
     that is this module's textual ceiling, and it only ever costs recall.
 
     When the file was read but the question could not be asked (no span, or a
-    name the identifier scan cannot see), the finding stays but falls to
-    :data:`UNVERIFIED_INTERNAL_CONFIDENCE`. A file with no source at all is
+    name the identifier scan cannot see), the finding stays with
+    :attr:`Doubt.OWN_FILE_UNCHECKED`. A file with no source at all is
     left as it was: nothing was established either way.
     """
     by_file: dict[str, list[DeadCodeFindingData]] = {}
@@ -600,10 +593,10 @@ def drop_internals_used_in_own_file(
             if verdict.answer is _Answer.SPAN_UNKNOWN or not searchable_token(
                 finding.symbol_name, path=finding.file_path
             ):
-                finding.confidence = min(finding.confidence, UNVERIFIED_INTERNAL_CONFIDENCE)
-                finding.evidence.append(
+                finding.doubt(
+                    Doubt.OWN_FILE_UNCHECKED,
                     f"'{finding.symbol_name}' could not be checked against the rest of "
-                    "its own file, so its disuse is unverified"
+                    "its own file, so its disuse is unverified",
                 )
         kept.append(finding)
     return kept
@@ -775,8 +768,12 @@ def clamp_path_mentions(
     run = _loaded_findings(in_scope, named_in, source_map)
     kept = [f for f in findings if id(f) not in run]
     for finding in kept:
-        if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
-            _cap_named_by_path(finding, named_in.get(finding.file_path))
+        namers = named_in.get(finding.file_path)
+        if namers and finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+            finding.doubt(
+                Doubt.NAMED_BY_PATH,
+                f"Named by path in {namers[0]}, which may load it without an import",
+            )
     return kept
 
 
@@ -959,13 +956,6 @@ def _registry_loaded(
     return "default" in shape and name not in shape
 
 
-def _cap_named_by_path(finding: DeadCodeFindingData, namers: list[str] | None) -> None:
-    """Cap *finding* to the review tier when a file names it by path."""
-    if not namers or finding.confidence <= RISK_CAP_CONFIDENCE:
-        return
-    finding.confidence = RISK_CAP_CONFIDENCE
-    finding.safe_to_delete = False
-    finding.evidence.append(f"Named by path in {namers[0]}, which may load it without an import")
 def _is_reference_assembly(path: str) -> bool:
     """A .NET reference-assembly source: ``src/libraries/X/ref/X.cs``."""
     return path.endswith(".cs") and "/ref/" in f"/{path}"
@@ -1036,9 +1026,9 @@ def clamp_named_types(
         if written is None:
             continue
         path, name = written
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-        finding.evidence.append(
-            f"Its type '{name}' is written in {path}, which may use it without an import"
+        finding.doubt(
+            Doubt.TYPE_NAMED,
+            f"Its type '{name}' is written in {path}, which may use it without an import",
         )
     return findings
 

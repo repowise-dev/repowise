@@ -144,6 +144,22 @@ def test_interpolation_strings_and_assignments(tmp_path: Path) -> None:
     assert found["org.foo:bar"].version == "2"
 
 
+def test_globs_in_strings_are_not_comments(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "build.gradle",
+        """
+        jar { include '**/*.class' }
+        dependencies {
+            implementation 'com.google.guava:guava:33.6.0-jre' // see https://guava.dev/*
+            /* testImplementation 'commented:out:1' */
+        }
+        test { exclude '**/*IT.class' }
+        """,
+    )
+    assert [name for _, name in _by_name(tmp_path)] == ["com.google.guava:guava"]
+
+
 def test_gradle_properties_is_a_version_input_not_a_manifest() -> None:
     for name in ("gradle.properties", "app/gradle.properties"):
         assert affects_packages(name)

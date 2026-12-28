@@ -9,6 +9,7 @@ from repowise.core.code_origin import path_origin
 from ..parser.flow import library_modules
 from ..resolvers.jvm_gradle import declaration_rank
 from ..type_engine.engine import TypeEngine
+from ..type_engine.facts import unpack_header
 from ..type_engine.languages.kotlin.frontend import kotlin_engine
 from ..type_engine.languages.kotlin.java import java_header
 
@@ -27,25 +28,28 @@ class KotlinTypes:
             for path, parsed in parsed_files.items()
             if parsed.file_info.language == "kotlin" and parsed.flow is not None
         }
-        declared = {
-            symbol.name
-            for parsed in parsed_files.values()
-            if parsed.file_info.language in ("java", "kotlin")
-            for symbol in parsed.symbols
-            if symbol.kind in ("class", "interface", "enum")
-        }
-        java = [
-            (path, java_header(parsed, self._java_package(path), declared))
+        others = {
+            path: parsed.flow
             for path, parsed in parsed_files.items()
-            if parsed.file_info.language == "java"
+            if parsed.file_info.language == "java" and parsed.flow is not None
+        }
+        declared = self._jvm_types() if others else ()
+        java = [
+            (path, java_header(unpack_header(flow), declared)) for path, flow in others.items()
         ]
         return kotlin_engine(
             library_modules("kotlin"), files, java, cache(self._kotlin_rank), cache(self._sees)
         )
 
-    def _java_package(self, path: str) -> str:
-        index = self._get_jvm_index()  # type: ignore[attr-defined]
-        return (index.package_for_file(path) if index is not None else None) or ""
+    def _jvm_types(self) -> frozenset[str]:
+        """The names of the types that the Java and Kotlin files declare."""
+        return frozenset(
+            symbol.name
+            for parsed in self._parsed_files.values()  # type: ignore[attr-defined]
+            if parsed.file_info.language in ("java", "kotlin")
+            for symbol in parsed.symbols
+            if symbol.kind in ("class", "interface", "enum")
+        )
 
     def _sees(self, importer: str, candidate: str) -> bool:
         """Whether *importer* may see a declaration of *candidate* at all."""
