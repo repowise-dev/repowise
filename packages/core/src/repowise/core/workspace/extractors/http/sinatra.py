@@ -23,7 +23,7 @@ _SINATRA_ROUTE_RE = re.compile(
     r"\b(?P<verb>get|post|put|patch|delete|options|head)\s*"
     r"(?:\(\s*)?"
     r"(?:[\"'](?P<path>[^\"']+)[\"']|:(?P<sym>\w+))"
-    r"(?:\s*,\s*[^do{\n]+)?"
+    r"(?:\s*,\s*[^\n]*?(?=\s+do\b|\s*\)\s*\{))?"
     r"\s*\)?"
     r"\s*(?:do|\{)"
 )

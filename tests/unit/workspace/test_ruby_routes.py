@@ -335,6 +335,23 @@ end
         assert providers["http::GET::/hello"] == ContractOrigin.ROUTE_REGISTRATION
 
 
+    def test_a_route_with_conditions_is_read(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app.rb",
+            "require 'sinatra'\n"
+            "get '/report', provides: 'json' do\nend\n"
+            "get '/admin', host_name: 'admin.example.com' do\nend\n"
+            "post('/orders', provides: :json) { create }\n"
+            "get '/not-a-route', params: { id: 1 }\n",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/report",
+            "http::GET::/admin",
+            "http::POST::/orders",
+        }
+
+
 class TestGrapeRoutes:
     def test_grape_api_structure(self, tmp_path: Path) -> None:
         _write(
