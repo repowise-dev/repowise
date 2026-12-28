@@ -1901,6 +1901,7 @@ repowise workspace add ../shared --no-index           # register only
 
 - Provider, model, embedder and excludes inherit from the primary repo's `.repowise/config.yaml`.
 - To make it the default: [`repowise workspace set-default`](#repowise-workspace-set-default-alias).
+- With `--no-index`, a repo outside the workspace folder is skipped until you run `repowise init <path>` ([why](../scale/WORKSPACES.md#repos-outside-the-workspace-folder)).
 
 ### `repowise workspace remove <alias>`
 

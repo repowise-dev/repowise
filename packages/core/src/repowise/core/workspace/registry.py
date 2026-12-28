@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from repowise.core.git_head import CheckoutMatch, match_checkout
 from repowise.core.ingestion.source_view import DiskSource, SourceView
+from repowise.core.workspace.members import why_left_out
 
 _log = logging.getLogger("repowise.workspace.registry")
 
@@ -442,6 +443,13 @@ class RepoRegistry:
         matched = self.match_checkout(repo)
         if matched is not None:
             return matched[0]
+        left_out = self._ws_config.get_left_out(repo)
+        if left_out is not None:
+            if why_left_out(self._workspace_root, left_out.entry) is not None:
+                raise ValueError(left_out.line)
+            raise ValueError(
+                f"Repo '{repo}' was indexed after this server started. Restart it to read that repo."
+            )
         available = self.get_all_aliases()
         raise ValueError(f"Unknown repo '{repo}'. Available: {available}")
 
