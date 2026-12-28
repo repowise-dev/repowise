@@ -17,3 +17,12 @@ def fast_retry_waits(monkeypatch):
     under test while making the sleeps negligible.
     """
     monkeypatch.setattr(_llm_base, "_WAIT_SCALE", 0.001)
+
+
+@pytest.fixture(autouse=True)
+def no_codex_setup_queries(monkeypatch) -> None:
+    """Building a Codex command asks the installed CLI for its features and MCP
+    servers; answer for it so no test needs, or runs, a real Codex."""
+    from repowise.core.providers.llm import codex_cli
+
+    monkeypatch.setattr(codex_cli, "_text_only_args", lambda *_a: ("--disable", "shell_tool"))

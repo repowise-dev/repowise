@@ -28,6 +28,7 @@ from repowise.core.persistence.models import (
     Page,
     Repository,
 )
+from repowise.core.private_paths import servable_path
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
 from repowise.server.deps import (
     cross_repo_cut_inputs,
@@ -987,32 +988,6 @@ async def _is_indexed_file(session: AsyncSession, repo_id: str, file_path: str) 
     return bool(await crud.get_health_metrics(session, repo_id, file_paths=[file_path]))
 
 
-# Credential-bearing file names refused wherever they appear in the path
-# (not just the first segment): indexed or not, the file-content endpoint must
-# never hand these out. Ordinary source and config files stay readable.
-_CREDENTIAL_FILE_NAMES = frozenset(
-    {
-        ".env",
-        "id_rsa",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-        "secrets.yml",
-        "secrets.yaml",
-        "secrets.json",
-    }
-)
-
-
-def _is_credential_file_name(name: str) -> bool:
-    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
-
-    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
-    """
-    folded = name.casefold()
-    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
-
-
 @router.get("/{repo_id}/file-content")
 async def get_file_content(
     repo_id: str,
@@ -1021,28 +996,15 @@ async def get_file_content(
 ) -> PlainTextResponse:
     """Return raw file content from the repository's local checkout.
 
-    Only files the indexer actually recorded are servable. Containment in the
-    repo root is not a sufficient guard on its own: ``.repowise/.env`` (the
-    user's provider API keys) and ``.git/config`` live inside the root too, so
-    the endpoint was an exfiltration path for anything under the checkout.
+    Only files the indexer recorded are servable, and never a private one
+    (:mod:`repowise.core.private_paths`).
     """
     repo = await _get_repo_or_404(session, repo_id)
 
-    # Backs up the index membership test below. Only credential directories are
-    # named; other dot-paths (e.g. `.github/`) are indexed and readable.
-    segments = file_path.replace("\\", "/").split("/")
-    if segments and segments[0].casefold() in (".git", ".repowise"):
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Credential-bearing names are refused in any directory, not only at the
-    # root: ``config/.env`` or ``deploy/id_rsa`` is as sensitive as ``.env``.
-    if any(_is_credential_file_name(segment) for segment in segments if segment):
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Cheap containment first: an out-of-tree probe shouldn't cost three queries.
-    base = Path(repo.local_path).resolve()
-    target = (base / file_path).resolve()
-    if not target.is_relative_to(base):
+    # Private files (`.env`, `.git/`, `.repowise/`) are refused even when
+    # indexed; other dot-paths (`.github/`) are readable.
+    target = servable_path(repo.local_path, file_path)
+    if target is None:
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     if not await _is_indexed_file(session, repo_id, file_path):

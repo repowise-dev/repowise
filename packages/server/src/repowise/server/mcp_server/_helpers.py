@@ -29,6 +29,7 @@ from repowise.core.persistence.sql import (  # noqa: F401
     escape_like,
     is_missing_table,
 )
+from repowise.core.private_paths import is_private_path
 from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._query_shape import _is_path  # noqa: F401
 from repowise.server.mcp_server._why_relevance import floor_ranked, question_terms
@@ -903,7 +904,8 @@ def read_repo_file_text(
 ) -> str | None:
     """Read a repo-relative file's live text, or None when it cannot be served.
 
-    Refuses any path that resolves outside *repo_root*: several tools serve
+    Refuses a private file (:mod:`repowise.core.private_paths`) and any path
+    that resolves outside *repo_root*: several tools serve
     live bytes for a path that came out of the index, and an index row is not
     a trust boundary. Decoding is lossy on purpose (``errors="replace"``): a
     card describing a latin-1 file should degrade to mojibake in one field,
@@ -917,6 +919,19 @@ def read_repo_file_text(
     """
     source = source_for(repo_root)
     return source.read(file_path, allow_extracted=allow_extracted) if source is not None else None
+
+
+def private_file_error(target: str) -> str | None:
+    """The refusal for a target (``path``, ``path:line`` or ``path::Name``) whose
+    path is private, else ``None``. It reads the same when no such file exists."""
+    path, qualified, _ = target.partition("::")
+    # A bare word is a symbol name first: a variable can be called ``id_rsa``.
+    if (not qualified and path.isidentifier()) or not is_private_path(path):
+        return None
+    return (
+        f"'{path}' is a private path (credentials, or git and repowise data), "
+        "which repowise tools do not read."
+    )
 
 
 #: The start of every field's reason on a request served with no source.

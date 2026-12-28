@@ -517,6 +517,7 @@ def workspace(wired, monkeypatch):
     _engine, _store, published, repo = wired
     ws_root = repo / "ws"
     (repo / "code" / ".repowise").mkdir(parents=True)
+    (repo / "code" / ".repowise" / "state.json").write_text("{}")
     ws_root.mkdir()
     (ws_root / ".repowise-workspace.yaml").write_text(
         "version: 1\ndefault_repo: other\nrepos:\n"

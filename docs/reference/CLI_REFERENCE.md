@@ -120,7 +120,7 @@ hooks (`--distill-hook`) comes after it.
 | `--max-file-pages` | File-page cap by importance. `0` gives every eligible file a page. Saved to `config.yaml`. | size policy (Page volume) |
 | `--folder-coverage` | `GLOB=PCT` file-page floor for a folder, repeatable (`src/core=1.0` gives every eligible file there a page). Saved as `folder_coverage`. | none |
 | `--test-run` | Model docs for the top 10 files by PageRank. Not with `--no-prose` or `--mode fast`. | off |
-| `--dry-run` | Plan and cost estimate, no wiki. | off |
+| `--dry-run` | Plan and cost estimate, no wiki and no model call. | off |
 | `--exclude` / `-x` | Gitignore-style pattern. Repeatable. | |
 | `--skip-tests` | No docs for test files. | off |
 | `--skip-infra` | No docs for infra (Dockerfiles, Makefiles, Terraform). | off |
@@ -129,7 +129,7 @@ hooks (`--distill-hook`) comes after it.
 | `--commit-limit` | Newest commits read for file history and co-change. Saved. | `5000` |
 | `--follow-renames` | Track renames via `git log --follow` (slower, more accurate). Saved. | off |
 | `--resume` | Continue an interrupted run: skips finished phases and writes only missing pages, never paying twice. | off |
-| `--force` | Re-index from scratch in the invoked mode. Never calls a model (`repowise update --full` does). | off |
+| `--force` | Re-index from scratch in the invoked mode. It does not turn a model on by itself; with one chosen, every written page and decision is made again. | off |
 | `--seed-from` | Explicit base checkout to seed from. Linked worktrees auto-seed, see [WORKTREES.md](../scale/WORKTREES.md). | auto-detected base |
 | `--no-seed` | Full init even in a linked worktree. | seeding on |
 
@@ -153,6 +153,8 @@ hooks (`--distill-hook`) comes after it.
 | `-v`, `--verbose` | Per-phase internals and debug logs. | off |
 
 - `--no-prose` leaves the model-written pages as stubs and skips decision extraction from PRs, commits and comments. [`repowise generate`](#repowise-generate-path) fills both later. Semantic search needs an embedder.
+- With a model, the plan prices the written pages and the decisions a model reads (PRs, history, comments, code markers) together. Both start after the price is shown, and after your yes when it is over $2. Before that, the only model call is a check of the connection: a few tokens, not made by `--dry-run`.
+- Running `init` again reads decisions with the model again only when their commits, PR texts, comments, markers or ADRs changed, or with `--force`. The plan then shows the price.
 - `--no-distill-hook`, `--no-claude-md` and `--no-agents` save to repo config, so they mean "never".
 - In a workspace, `--distill-hook` and `--hook` apply to every selected repo.
 
@@ -436,7 +438,8 @@ repowise ask "how is width resolved?" --scope packages/cli/
 
 Plus the [shared options](#shared-options-ask-context-symbol-why).
 
-- Same as MCP `get_answer`. It is the one query command that costs an LLM call.
+- Same as MCP `get_answer`. With a model set up for repowise it costs one LLM call, the only query command that does. Without one it prints the ranked evidence and calls no model.
+- **Set up** means: a provider in the repo's `config.yaml` (`repowise config set provider <name>`), as the global default or in `REPOWISE_PROVIDER`; a key saved in `.repowise/.env` or in the server's Settings; `REPOWISE_DOC_MODEL`; or documentation that provider already wrote here. An API key (or `OLLAMA_BASE_URL`) only found in the environment is not used: one line names it and the command that turns it on.
 - `confidence: high` is grounded in the content and citable directly. Low confidence returns `best_guesses` (a file plus why).
 - A speed question with stored runtime evidence also prints the measured rows the answer names and the run's verify line.
 
@@ -1900,6 +1903,7 @@ repowise workspace add ../shared --no-index           # register only
 
 - Provider, model, embedder and excludes inherit from the primary repo's `.repowise/config.yaml`.
 - To make it the default: [`repowise workspace set-default`](#repowise-workspace-set-default-alias).
+- With `--no-index`, a repo outside the workspace folder is skipped until you run `repowise init <path>` ([why](../scale/WORKSPACES.md#repos-outside-the-workspace-folder)).
 
 ### `repowise workspace remove <alias>`
 
