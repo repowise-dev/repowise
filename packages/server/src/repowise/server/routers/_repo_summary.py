@@ -7,6 +7,8 @@ fixed number of queries, plus the indexed-commit versus live-HEAD comparison.
 from __future__ import annotations
 
 import contextlib
+import functools
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import and_, case, func, select
@@ -29,6 +31,9 @@ from repowise.server.services.hotspots import DEFAULT_HELD, shown_hotspot, unsco
 
 # One grouped query's answer: ``(repository_id, figures)`` per row.
 _Figures = list[tuple[str, dict[str, Any]]]
+
+# ``lookup`` and ``alias`` of a repository's dead-code cross-repo cut, by its id.
+_CutFor = Callable[[str], dict[str, Any]]
 
 
 def _fresh_case(column: Any, value: Any) -> Any:
@@ -77,10 +82,10 @@ async def _page_figures(session: AsyncSession) -> _Figures:
     ]
 
 
-async def _dead_export_figures(session: AsyncSession) -> _Figures:
+async def _dead_export_figures(session: AsyncSession, cut_for: _CutFor | None = None) -> _Figures:
     # Open unused exports in production code: the one dead-code figure the
     # dashboard quotes, counted as the Dead code page counts it.
-    counts = await production_counts_by_repo(session, ("unused_export",))
+    counts = await production_counts_by_repo(session, ("unused_export",), cut_for=cut_for)
     return [(repo_id, {"dead_export_count": n}) for repo_id, n in counts.items()]
 
 
@@ -142,20 +147,21 @@ _SECTIONS = (
     _file_figures,
     _symbol_figures,
     _page_figures,
-    _dead_export_figures,
     _hotspot_figures,
     _health_figures,
 )
 
 
-async def _summary_rows_for(session: AsyncSession) -> dict[str, dict[str, Any]]:
+async def _summary_rows_for(
+    session: AsyncSession, cut_for: _CutFor | None = None
+) -> dict[str, dict[str, Any]]:
     """Headline figures for every repo in one database: one grouped query per section.
 
     A missing table (never analysed, older store) zeroes that section instead of
     failing the dashboard, the same contract as ``routers/stats.py``.
     """
     out: dict[str, dict[str, Any]] = {}
-    for section in _SECTIONS:
+    for section in (*_SECTIONS, functools.partial(_dead_export_figures, cut_for=cut_for)):
         with contextlib.suppress(SQLAlchemyError):
             for repo_id, figures in await section(session):
                 out.setdefault(repo_id, {}).update(figures)

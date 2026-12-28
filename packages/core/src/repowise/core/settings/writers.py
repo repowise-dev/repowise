@@ -37,6 +37,7 @@ __all__ = [
     "read_config",
     "reset_value",
     "set_value",
+    "unchanged",
     "write_file_value",
 ]
 
@@ -258,6 +259,15 @@ def reset_value(root: Path | str, key: str) -> Change:
     setting = registry.get(key)
     _refuse_unwritable(setting)
     return _write(Path(root), setting, None)
+
+
+def unchanged(root: Path | str, key: str) -> Change:
+    """The report of a ``set`` that had nothing to write."""
+    setting = registry.get(key)
+    config = read_config(root, setting)
+    written = lookup(config, key)
+    now = _unraised(setting, config, written)
+    return Change(Moved(setting, now, now, written, written))
 
 
 def write_file_value(root: Path | str, key: str, value: Any) -> None:

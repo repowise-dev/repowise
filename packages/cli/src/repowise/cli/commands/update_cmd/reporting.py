@@ -287,28 +287,26 @@ def _dead_code_counts(
     if changed_paths is not None:
         scope = set(changed_paths)
         findings = [f for f in findings if f.file_path in scope]
-    from repowise.core.analysis.dead_code.serving import headline_unreachable
+    from repowise.core.analysis.dead_code.serving import headline_counts
 
     # No stored origins in hand here: the path decides, as it does in init
     # for a file without a health row.
-    unreachable = headline_unreachable(findings, {})
-    unused = sum(1 for f in findings if f.kind.value == "unused_export")
-    return unreachable, unused
+    counts = headline_counts(findings, {})
+    kinds = counts["by_kind"]
+    return kinds.get("unreachable_file", 0), kinds.get("unused_export", 0), counts["need_a_look"]
 
 
 def _dead_code_line(dead_code_report: Any, changed_paths: list[str] | None = None) -> str:
-    """The panel's dead-code line, naming its scope beside the repo-wide total.
+    """The panel's dead-code line, naming its scope.
 
-    The run log prints the report's repo-wide total of every kind, so a
-    scoped count shown bare would contradict it ("findings: 14" against
-    "0 unreachable").
+    No repo-wide total: the report also holds the findings someone resolved, so
+    it would not match the list.
     """
-    unreachable, unused = _dead_code_counts(dead_code_report, changed_paths)
+    unreachable, unused, rest = _dead_code_counts(dead_code_report, changed_paths)
     line = f"{unreachable} unreachable · {unused} unused exports"
-    if changed_paths is None:
-        return line
-    total = len(dead_code_report.findings) if dead_code_report else 0
-    return f"{line} in changed files" + (f" · {total} findings repo-wide" if total else "")
+    if rest:
+        line += f" · {rest} more {'needs' if rest == 1 else 'need'} a look"
+    return line if changed_paths is None else f"{line}, in changed files"
 
 
 def show_full_completion(

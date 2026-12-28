@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.pr_blast import PRBlastRadiusAnalyzer
+from repowise.core.analysis.risk_semantics import STRUCTURAL_REACH_MODERATE_DEPENDENTS
 from repowise.core.persistence.models import (
     GitCommit,
     GitCommitFile,
@@ -204,6 +205,49 @@ async def test_counts_tests_apart_and_names_the_changed_files_owner(client, sess
     assert body["changed_owners"] == [{"email": "bo@example.com", "name": "Bo Chen", "files": 1}]
 
 
+async def test_signals_flag_a_test_by_its_code_origin(session, client, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    session.add(
+        HealthFileMetric(
+            repository_id=rid, file_path="src/checks/verify.py", score=8.0, code_origin="test"
+        )
+    )
+    await session.commit()
+    paths = ["spec/models/user_spec.rb", "src/checks/verify.py", "src/spec/models.py"]
+
+    result = await PRBlastRadiusAnalyzer(session, rid).analyze_files(paths, with_graph=True)
+
+    signals = {s["path"]: s["is_test"] for s in result["affected_signals"]}
+    assert signals == {
+        "spec/models/user_spec.rb": True,
+        "src/checks/verify.py": True,
+        "src/spec/models.py": False,
+    }
+
+
+async def test_dependents_flagged_as_tests_do_not_raise_the_band(session, client, tmp_path, monkeypatch):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    paths = [f"src/checks/c{i}.py" for i in range(STRUCTURAL_REACH_MODERATE_DEPENDENTS + 1)]
+    analyzer = PRBlastRadiusAnalyzer(session, rid)
+
+    async def reached(*_args, **_kwargs):
+        return [{"path": p, "depth": 1, "via": "src/core.py"} for p in paths]
+
+    monkeypatch.setattr(analyzer, "_transitive_affected", reached)
+    monkeypatch.setattr(analyzer, "_compute_overall_risk", lambda *_: 0.0)
+    before = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+    session.add_all(
+        HealthFileMetric(repository_id=rid, file_path=p, score=8.0, code_origin="test") for p in paths
+    )
+    await session.commit()
+    after = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+
+    assert before["structural_impact_band"] == "moderate"
+    assert after["structural_impact_band"] == "localized"
+
+
 async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
     """The MCP risk tool reuses analyze_files; the drawing data stays opt-in."""
     repo = await create_test_repo(client, tmp_path)
@@ -310,6 +354,60 @@ async def test_paths_are_relative_to_a_checkout_below_the_git_root(client, tmp_p
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["a.py"]
+
+
+async def _working_tree(client, repo_id: str) -> tuple[dict, dict]:
+    """``(the candidate listing, the working tree's change reply)``."""
+    base = f"/api/repos/{repo_id}/blast-radius"
+    listing = (await client.get(f"{base}/changes", params={"warm": False})).json()
+    reply = await client.post(f"{base}/change", json={"change_id": "working-tree"})
+    assert reply.status_code == 200, reply.text
+    return listing, reply.json()
+
+
+async def test_repowise_own_files_are_not_uncommitted_work(client, tmp_path):
+    """``init`` leaves its config and its agent entries in the tree; neither is the reader's change."""
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / ".repowise").mkdir()
+    (repo_dir / ".repowise" / "config.yaml").write_text("provider: mock\n", encoding="utf-8")
+    entry = '{"mcpServers": {"repowise": {"command": "repowise", "args": ["mcp"]}}}\n'
+    (repo_dir / ".mcp.json").write_text(entry, encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    listing, tree = await _working_tree(client, repo["id"])
+    assert [c["kind"] for c in listing["changes"]] == ["branch"]
+    assert listing["default_id"] == "branch:feat/x"
+    # A saved link to the uncommitted changes shows none, not the last commit's score.
+    assert (tree["changed_files"], tree["review"]) == ([], None)
+    assert tree["review_unavailable"]
+
+    # The user's own work beside them is listed alone, and scored.
+    (repo_dir / "app.py").write_text("import core\nprint(core.x)\n", encoding="utf-8")
+    listing, tree = await _working_tree(client, repo["id"])
+    assert (listing["default_id"], listing["changes"][0]["files_changed"]) == ("working-tree", 1)
+    assert tree["changed_files"] == ["app.py"]
+    assert tree["review"] is not None, tree["review_unavailable"]
+
+    # So is their own entry in a file repowise writes to as well.
+    (repo_dir / ".mcp.json").write_text(
+        entry.replace('"repowise": {', '"mine": {"command": "x"}, "repowise": {'), encoding="utf-8"
+    )
+    _, tree = await _working_tree(client, repo["id"])
+    assert tree["changed_files"] == [".mcp.json", "app.py"]
+
+
+async def test_files_the_score_skips_do_not_show_the_last_commits_score(client, tmp_path):
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / "notes.txt").write_text("todo\n", encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    _, tree = await _working_tree(client, repo["id"])
+
+    assert tree["changed_files"] == ["notes.txt"]
+    assert tree["review"] is None
+    assert tree["review_unavailable"] == "No uncommitted change the score reads."
 
 
 async def test_branch_file_count_matches_what_the_analysis_reads(client, tmp_path):

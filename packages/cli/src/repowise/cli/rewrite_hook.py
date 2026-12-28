@@ -82,6 +82,13 @@ from repowise.cli.shell_lexer import (
     parse_redirect,
     tokenize,
 )
+from repowise.cli.shell_words import (
+    bash_word,
+    expand,
+    powershell_words,
+    program_expansion,
+    runs_code,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -616,16 +623,30 @@ EXECUTING_FAMILIES = frozenset(
     {"test_output", "lint_output", "build_output", "install_output", "infra_plan"}
 )
 
-#: Flags that make a read-only tool write a file or run a program. A one-letter
+#: Flags that make a read-only tool write a file, run a program or follow links,
+#: which can lead out of the repo. A one-letter
 #: flag also matches inside a bundle (``-nO``) and with its value attached; a
 #: long flag matches bare or as ``--flag=value``.
 _WRITE_OR_EXEC_FLAGS: dict[str, frozenset[str]] = {
     "git": frozenset({"--output", "--ext-diff", "--open-files-in-pager", "-O"}),
-    "rg": frozenset({"--pre"}),
-    "find": frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"}),
-    "tree": frozenset({"-o"}),
+    "grep": frozenset({"-R", "--dereference-recursive"}),
+    "egrep": frozenset({"-R", "--dereference-recursive"}),
+    "fgrep": frozenset({"-R", "--dereference-recursive"}),
+    "ls": frozenset({"-L", "--dereference"}),
+    "rg": frozenset({"--pre", "--hostname-bin", "-L", "--follow"}),
+    "find": frozenset(
+        {"-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from", "-L", "-follow"}
+    ),
+    # `-C` moves to a folder first, so the paths after it are read from there.
+    "fd": frozenset(
+        {"-x", "-X", "--exec", "--exec-batch", "-L", "--follow", "-C", "--base-directory"}
+    ),
+    "tree": frozenset({"-o", "-R", "-l"}),
+    "kubectl": frozenset({"--kubeconfig", "--profile-output", "--cache-dir"}),
+    "printf": frozenset({"-v"}),
     "journalctl": frozenset(
         {
+            "--cursor-file",
             "--vacuum-size",
             "--vacuum-time",
             "--vacuum-files",
@@ -640,15 +661,43 @@ _WRITE_OR_EXEC_FLAGS: dict[str, frozenset[str]] = {
     ),
 }
 
-#: ``tsc`` flags that write or never return even under ``--noEmit``.
+#: ``tsc`` options that write or never return even under ``--noEmit``, without
+#: their dashes: the compiler takes one or two.
 _TSC_WRITE_FLAGS = frozenset(
-    {"--init", "-b", "--build", "-w", "--watch", "--generatetrace", "--generatecpuprofile"}
+    {
+        "init",
+        "b",
+        "build",
+        "w",
+        "watch",
+        "i",
+        "incremental",
+        "composite",
+        "tsbuildinfofile",
+        "generatetrace",
+        "generatecpuprofile",
+    }
 )
+
+#: A bare tool name, the form the per-tool checks above are kept under.
+_PLAIN_TOOL_RE = re.compile(r"[A-Za-z][\w-]*|:")
+#: The same for a command the user's own rule names, which may be a path.
+_PLAIN_COMMAND_RE = re.compile(r"[\w./\\:~+-]+")
+#: Variables ``cmd.exe`` fills in that are not in the environment.
+_CMD_DYNAMIC_VARS = frozenset(
+    {"CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDCMDLINE", "CMDEXTVERSION"}
+)
+#: Each ``cd`` may fail or be skipped, so the paths after it are judged from
+#: both folders. More of them than this is not worth following.
+_MAX_BASES = 8
 
 # An argument that names a path outside the repo: absolute (POSIX, UNC or a
 # drive letter), home-relative, or climbing out with a `..` component.
 _OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
 _PATH_SEP_RE = re.compile(r"[\\/]")
+# The same path as the attached value of a flag, also behind others or a `=`:
+# `-nf/etc/x`, `-f=/etc/x`.
+_OUTSIDE_FLAG_VALUE_RE = re.compile(r"-\w+=?(?:[~/\\]|:[\\/]|\.\.(?:[\\/]|$))")
 
 
 def auto_approvable(
@@ -656,6 +705,7 @@ def auto_approvable(
     cwd: str = "",
     repo_root: str = "",
     allowed: Callable[[list[str]], bool] | None = None,
+    shell: str = SHELL_POSIX,
 ) -> bool:
     """Whether a rewrite of *command* may carry ``allow``.
 
@@ -668,6 +718,13 @@ def auto_approvable(
     repo, runs a tool through an environment prefix, a path or a wrapper
     (``FOO=1 git status``, ``/tmp/git status``, ``npx tsc``), or writes a file
     through a redirect other than ``2>/dev/null``.
+
+    The checks read each argument as :mod:`repowise.cli.shell_words` expects
+    the program to receive it in *shell*, not the text. A word it is not sure
+    of (a variable, a substitution, a PowerShell expression, a glob that
+    matches a link) is not approved. The hook sees the files and the
+    environment, not the state of the shell: an alias, a shell option or a
+    variable set only there is not taken into account.
 
     Given *cwd*, every relative path is also resolved, following symlinks and
     any ``cd`` earlier in the chain, and must land inside *repo_root* (or
@@ -683,17 +740,81 @@ def auto_approvable(
     Deliberately separate from the per-repo posture: the final decision is
     ``allow`` only when the posture says ``allow`` and this says True.
     """
-    segments = _approval_segments(command)
-    if segments is None:
+    powershell = shell == SHELL_POWERSHELL
+    segments = _powershell_segments(command) if powershell else _approval_segments(command)
+    if segments is None or (allowed is not None and _runs_code(command, shell)):
         return False
     boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
-    base = cwd
+    bases = [cwd]
     for words, piped in segments:
-        if not _segment_passes(words, piped, base, boundary, allowed):
+        if allowed is not None and _rule_covers(words, allowed):
+            continue
+        for base in list(bases):
+            received = _received_words(words, base, powershell)
+            if received is None or not _segment_passes(received, piped, base, boundary):
+                return False
+            if powershell and received and _shadowed(received[0], base):
+                return False
+            if base and received and received[0] == "cd":
+                bases.append(os.path.join(base, received[1]))
+        if len(bases) > _MAX_BASES:
             return False
-        if base and words and words[0] == "cd":
-            base = os.path.join(base, words[1].strip("\"'"))
     return True
+
+
+def _rule_covers(words: list[str], allowed: Callable[[list[str]], bool]) -> bool:
+    """Whether the user's own rules approve this segment."""
+    if not words or words[0] == "cd" or not _PLAIN_COMMAND_RE.fullmatch(words[0]):
+        return False
+    return allowed(words)
+
+
+def _powershell_segments(command: str) -> list[tuple[list[str], bool]] | None:
+    """:func:`_approval_segments` for PowerShell, where only one simple command gets here."""
+    words = powershell_words(_STDERR_MERGE_RE.sub("", command.strip()))
+    return None if words is None else [(words, False)]
+
+
+def _received_words(words: list[str], base: str, powershell: bool) -> list[str] | None:
+    """*words* as the program gets them, or None when one of them is not certain."""
+    received: list[str] = []
+    for word in words:
+        value = word if powershell else bash_word(word)
+        if value is None or (powershell and _changes_on_the_way(value)):
+            return None
+        # PowerShell off Windows expands globs for a program too.
+        shell_words = (
+            [value] if powershell and os.name == "nt" else expand(value, base)
+        )
+        for each in shell_words or [None]:
+            final = None if each is None else program_expansion(each, base)
+            if final is None:
+                return None
+            # One argument, or the ones a tool makes of it: judge both.
+            received.extend(dict.fromkeys([each, *final]))
+    return received
+
+
+def _changes_on_the_way(word: str) -> bool:
+    """Whether PowerShell or ``cmd.exe``, which runs the wrapped command, alters *word*.
+
+    Windows PowerShell drops an empty argument. ``cmd.exe`` fills in
+    ``%NAME%`` and ``%NAME:~0,1%`` for a variable that exists.
+    """
+    if not word:
+        return True
+    if os.name != "nt":
+        return False
+    names = (re.split("[:%]", rest)[0].upper() for rest in word.split("%")[1:])
+    return any(name in _CMD_DYNAMIC_VARS or name in os.environ for name in names if name)
+
+
+def _shadowed(tool: str, folder: str) -> bool:
+    """Whether ``cmd.exe``, which looks in the current folder first, finds *tool* there."""
+    if os.name != "nt" or not folder:
+        return False
+    endings = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+    return any(os.path.exists(os.path.join(folder, tool + ending)) for ending in endings if ending)
 
 
 def _segment_passes(
@@ -701,11 +822,8 @@ def _segment_passes(
     piped: bool,
     base: str,
     boundary: str,
-    allowed: Callable[[list[str]], bool] | None,
 ) -> bool:
-    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here."""
-    if allowed is not None and words and words[0] != "cd" and allowed(words):
-        return True
+    """Whether one segment of :func:`auto_approvable` is read-only and in the repo."""
     if not _segment_approvable(words, piped):
         return False
     return not base or all(_resolves_within(word, base, boundary) for word in words[1:])
@@ -759,6 +877,8 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
     """Whether one segment is read-only by construction (see :func:`auto_approvable`)."""
     if not words:
         return True
+    if not _PLAIN_TOOL_RE.fullmatch(words[0]):
+        return False
     head = " ".join(words)
     first = _bare_tool(words, head)
     if first is None:
@@ -775,9 +895,9 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
 def _builtin_segment_verdict(first: str, words: list[str], piped: bool) -> bool | None:
     """The verdict for a segment that is not a family command, or None if it is one."""
     if first == "cd":
-        # A bare `cd` goes home and `cd -` goes back, so the relative paths
-        # after either would be judged against the wrong directory.
-        return len(words) == 2 and not words[1].strip("\"'").startswith("-")
+        return len(words) == 2 and _is_one_known_folder(words[1])
+    if (first == "printf" or piped) and _has_write_or_exec_flag(first, words[1:]):
+        return False
     if first in _INERT_SEGMENT_TOKENS:
         return True
     if first in READONLY_SEGMENT_TOOLS:
@@ -785,6 +905,17 @@ def _builtin_segment_verdict(first: str, words: list[str], piped: bool) -> bool 
     if piped and is_plain_stdin_filter(words):
         return True
     return None
+
+
+def _is_one_known_folder(target: str) -> bool:
+    """Whether ``cd`` can only go to *target* itself, which later paths are judged from.
+
+    ``-`` and ``+1`` name an earlier folder, a glob goes to what it matches, and
+    with ``CDPATH`` set a plain name may be found somewhere else.
+    """
+    if not target or target.startswith(("-", "+")) or re.search(r"[*?\[]", target):
+        return False
+    return not os.environ.get("CDPATH") or target.startswith("./")
 
 
 def _bare_tool(words: list[str], head: str) -> str | None:
@@ -814,15 +945,19 @@ def _arg_value(word: str) -> str:
 
 
 def _reaches_outside_repo(word: str) -> bool:
-    """Whether *word*, or the value of the flag it spells, is a path outside the repo.
+    """Whether *word*, or the value of the flag it may spell, is a path outside the repo.
 
     Ceiling: a search pattern that starts with ``/`` (``rg "/api/v1"``) reads
     as a path too, which costs that rewrite its approval and never more.
     """
     value = _arg_value(word)
-    if not value:
-        return False
-    return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
+    if _OUTSIDE_FLAG_VALUE_RE.match(word) or _OUTSIDE_REPO_RE.match(value):
+        return True
+    return any(_climbs(each) or _climbs(each.replace("\\", "")) for each in (word, value))
+
+
+def _climbs(value: str) -> bool:
+    return ".." in _PATH_SEP_RE.split(value)
 
 
 def _resolves_within(word: str, base: str, boundary: str) -> bool:
@@ -831,8 +966,16 @@ def _resolves_within(word: str, base: str, boundary: str) -> bool:
     Words that are not paths (patterns, revisions) resolve to a name that does
     not exist under *base*, which is inside, so they cost nothing.
     """
-    value = _arg_value(word)
-    return not value or _is_within(os.path.join(base, value), boundary)
+    # A word like a flag is a file name after the first operand in BSD tools,
+    # and after `--` in all of them.
+    for value in {word, _arg_value(word)}:
+        if value and not _is_within(os.path.join(base, value), boundary):
+            return False
+    if not re.match(r"-[^-]", word):
+        return True
+    # The value may start later, behind other letters or a `=`: `-nfFILE`.
+    paths = (os.path.join(base, word[start:]) for start in range(3, len(word)))
+    return all(_is_within(path, boundary) for path in paths if os.path.lexists(path))
 
 
 def _is_within(path: str, root: str) -> bool:
@@ -848,14 +991,18 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def _has_write_or_exec_flag(tool: str, args: list[str]) -> bool:
-    """Whether *args* carry a flag that makes *tool* write a file or run a program."""
+    """Whether *args* carry one of the flags of *tool* in :data:`_WRITE_OR_EXEC_FLAGS`."""
     flags = _WRITE_OR_EXEC_FLAGS.get(tool)
     if not flags:
         return False
     letters = {flag[1] for flag in flags if len(flag) == 2}
     for arg in args:
         bare = arg.strip("\"'")
-        if bare.split("=", 1)[0] in flags:
+        # git and journalctl take a long flag by any clear start of it.
+        stem = bare.split("=", 1)[0]
+        if stem in flags or (
+            len(stem) > 3 and stem.startswith("--") and any(f.startswith(stem) for f in flags)
+        ):
             return True
         if bare.startswith("-") and not bare.startswith("--") and letters & set(bare[1:]):
             return True
@@ -869,11 +1016,14 @@ def _tsc_checks_only(args: list[str]) -> bool:
     load only in an editor's language service), so with emit off it reads and
     reports. ``--noEmit false`` turns emit back on.
     """
-    lowered = [arg.strip("\"'").lower() for arg in args]
-    if "--noemit" not in lowered or _TSC_WRITE_FLAGS.intersection(lowered):
+    lowered = [arg.lower() for arg in args]
+    if any(arg.startswith("@") for arg in lowered):
+        return False  # a file of more arguments
+    options = [arg.lstrip("-") if arg.startswith("-") else "" for arg in lowered]
+    if options.count("noemit") != 1 or _TSC_WRITE_FLAGS.intersection(options):
         return False
-    position = lowered.index("--noemit")
-    return lowered[position + 1 : position + 2] != ["false"]
+    position = options.index("noemit")
+    return not {"false", "null", ""}.intersection(lowered[position + 1 : position + 2])
 
 
 # ---------------------------------------------------------------------------
@@ -989,7 +1139,26 @@ def _repo_posture(repo_root: str, family: str, touched: tuple[str, ...]) -> tupl
     return None, "ask" in (permission, families.get(family))
 
 
-def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
+def _is_one_odd_word(command: str) -> bool:
+    """Whether *command* is one word that ``distill`` would read as shell text.
+
+    It runs a lone argument as written, so the word would be read a second time.
+    """
+    words = [token.text for token in tokenize(command.strip()) if token.kind == "arg"]
+    return len(words) == 1 and not _PLAIN_COMMAND_RE.fullmatch(words[0])
+
+
+def _runs_code(command: str, shell: str) -> bool:
+    """Whether a word of *command* runs a command of its own, or may.
+
+    An allow rule approves the command as written, not what a word of it runs.
+    """
+    if shell == SHELL_POWERSHELL:
+        return _powershell_segments(command) is None and bool(re.search(r"[({$@]", command))
+    return any(runs_code(token.text) for token in tokenize(command) if token.kind == "arg")
+
+
+def _unruled_permission(command: str, cwd: str, repo_root: str, shell: str) -> str:
     """The posture for a command no user rule covers.
 
     ``allow`` when every segment is read-only by construction
@@ -1002,13 +1171,13 @@ def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     allow rule covers it or it is read-only. In a mode that never prompts,
     :func:`_ask_under_mode` turns that ``ask`` into what the mode allows.
     """
-    if auto_approvable(command, cwd, repo_root):
+    if auto_approvable(command, cwd, repo_root, shell=shell):
         return "allow"
     # Only a command that needs it pays for reading the rules a second time.
     from repowise.cli.claude_rules import allowed_segment_matcher
 
-    allowed = allowed_segment_matcher(cwd, repo_root)
-    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed):
+    allowed = allowed_segment_matcher(cwd, repo_root, shell)
+    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed, shell):
         return "allow"
     return "ask"
 
@@ -1241,6 +1410,8 @@ def _decide(
     chain: tuple[str, ...] = ()
     if split is not None:
         head_command, needs_inner_shell = split
+        if not needs_inner_shell and _is_one_odd_word(command):
+            return None, BAIL_SHAPE, _find_repo_root(cwd)
         family = _classify_head(head_command)
         if family is None:
             return None, BAIL_UNRECOGNIZED, _find_repo_root(cwd)
@@ -1273,10 +1444,16 @@ def _decide(
     # Claude Code to decide, and an allow carries over to the rewrite.
     from repowise.cli.claude_rules import user_rule_for
 
-    rule = user_rule_for(command, cwd, repo_root)
+    rule = user_rule_for(command, cwd, repo_root, shell)
     if rule in ("deny", "ask"):
         return None, BAIL_USER_RULE, repo_root
-    permission = "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root)
+    if rule == "allow":
+        if permission_mode != "bypassPermissions" and _runs_code(command, shell):
+            # Claude Code judges each part itself, so the original goes to it.
+            return None, BAIL_PERMISSION, repo_root
+        permission = "allow"
+    else:
+        permission = _unruled_permission(command, cwd, repo_root, shell)
     if repo_asks:
         permission = "ask"
     if permission == "ask":
@@ -1343,6 +1520,12 @@ def _select_adapter(argv: list[str]):
 def main() -> None:
     try:
         adapter = _select_adapter(sys.argv[1:])
+        # The payload is UTF-8. Windows decodes a pipe with its code page, which
+        # turns `é` into two other letters, and the rewrite would run those.
+        # Strict, so a payload that is not UTF-8 leaves the command alone.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict")
         request = adapter.parse_hook_payload(sys.stdin.read())
         if request is not None:
             source = adapter.savings_source

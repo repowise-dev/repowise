@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getProviders: vi.fn(),
   setActiveProvider: vi.fn(),
   getProviderModels: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock("@/lib/api/providers", () => ({
@@ -19,6 +20,8 @@ vi.mock("@/lib/api/providers", () => ({
   removeProviderKey: vi.fn(),
   validateProviderKey: vi.fn(),
 }));
+
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: vi.fn(), info: vi.fn() } }));
 
 import { ProviderSection } from "./provider-section";
 
@@ -77,6 +80,21 @@ describe("ProviderSection", () => {
         baseUrl: "http://localhost:1234/v1",
       }),
     );
+  });
+
+  it("says why the server kept the address, and keeps the draft", async () => {
+    const reason = "OpenAI already has an API key, so its address (base_url) can't be changed from here.";
+    mocks.setActiveProvider.mockRejectedValue(new Error(`API error 403: ${reason}`));
+    renderSection();
+
+    const url = await screen.findByLabelText("Base URL");
+    fireEvent.change(url, { target: { value: "https://gateway.example/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(expect.any(String), { description: reason }),
+    );
+    expect((url as HTMLInputElement).value).toBe("https://gateway.example/v1");
   });
 
   it("asks for the live list only when the model list opens", async () => {

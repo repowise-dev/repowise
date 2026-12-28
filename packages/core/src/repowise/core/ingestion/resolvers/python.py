@@ -13,6 +13,7 @@ from ..languages.python_modules import (
     _is_package_dir,
     build_python_module_index,
     dotted_module_for,
+    import_root_of,
     source_roots,
 )
 from .context import ResolverContext
@@ -50,11 +51,9 @@ def _importable_path(path: str, ctx: ResolverContext) -> bool:
     module = dotted_module_for(path, ctx.path_set)
     if not module or module.split(".")[0] not in STDLIB_NAMES:
         return True
-    parts = Path(path).with_suffix("").parts
-    depth = module.count(".") + 1 + (parts[-1] == "__init__")
-    root = Path(*parts[:-depth])
-    return root.as_posix() == "." or (
-        root.name == "src" and not _is_package_dir(root.as_posix(), ctx.path_set)
+    root = import_root_of(path, ctx.path_set)
+    return not root or (
+        root.rpartition("/")[2] == "src" and not _is_package_dir(root, ctx.path_set)
     )
 
 
@@ -113,7 +112,7 @@ def _resolve_file(module_path: str, importer_path: str, ctx: ResolverContext) ->
         hit = _module_file(_under(root, dotted), ctx.path_set)
         if hit:
             return hit
-    return _resolve_in_repo(module_path, dotted, ctx)
+    return _resolve_in_repo(module_path, dotted, ctx) or _resolve_in_root_package(module_path, ctx)
 
 
 def _relative_stem(module_path: str, importer_path: str) -> str:
@@ -228,12 +227,8 @@ def _resolve_in_own_root(
     # A stdlib name stays external, as for any other package member.
     if module_path.split(".")[0] in STDLIB_NAMES:
         return None
-    own = dotted_module_for(importer_path, ctx.path_set)
-    if not own:
-        return None
-    parts = Path(importer_path).with_suffix("").parts
-    depth = own.count(".") + 1 + (parts[-1] == "__init__")
-    return _module_file(_under("/".join(parts[:-depth]), dotted), ctx.path_set)
+    own = import_root_of(importer_path, ctx.path_set)
+    return None if own is None else _module_file(_under(own, dotted), ctx.path_set)
 
 
 def _resolve_in_repo(module_path: str, dotted: str, ctx: ResolverContext) -> str | None:
@@ -252,6 +247,29 @@ def _resolve_in_repo(module_path: str, dotted: str, ctx: ResolverContext) -> str
         or _module_file(f"src/{dotted}", ctx.path_set)
         or _suffix_match(module_path, dotted, ctx)
     )
+
+
+def _root_package_name(ctx: ResolverContext) -> str | None:
+    """The import name of the package the repository root is, or None if it is not one.
+
+    Repo paths do not carry the root's own name, so it is read from the folder.
+    A GitHub archive or a clone of one sits in ``<name>-master`` or
+    ``<name>-main``. Any other folder name that differs from the package's
+    leaves its imports external: a guess could claim a third-party package.
+    """
+    if ctx.repo_path is None or not _is_package_dir("", ctx.path_set):
+        return None
+    name = ctx.repo_path.resolve().name
+    name = name.removesuffix("-master").removesuffix("-main")
+    return name if name.isidentifier() and name not in STDLIB_NAMES else None
+
+
+def _resolve_in_root_package(module_path: str, ctx: ResolverContext) -> str | None:
+    """*module_path* under the repository root, when the root is the package it names."""
+    head, _, rest = module_path.partition(".")
+    if head != _root_package_name(ctx):
+        return None
+    return _module_file(rest.replace(".", "/"), ctx.path_set) if rest else "__init__.py"
 
 
 def _suffix_match(module_path: str, dotted: str, ctx: ResolverContext) -> str | None:
@@ -310,7 +328,8 @@ def resolve_python_import_all(
                 continue
             # Keep submodules in the package already resolved above; a merged
             # index can otherwise select another root's same-named package.
-            hit = _module_file(f"{base_dir}/{name}", ctx.path_set)
+            stem = name if base_dir == "." else f"{base_dir}/{name}"
+            hit = _module_file(stem, ctx.path_set)
             if hit is None and not imp.is_relative:
                 hit = index.get(f"{imp.module_path}.{name}")
             if hit is None or hit == base:

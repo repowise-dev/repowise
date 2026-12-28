@@ -1897,6 +1897,7 @@ export interface DeadCodePatchRequest {
 
 export interface DeadCodeSummaryResponse {
   total_findings: number;
+  need_a_look?: number;
   confidence_summary: Record<string, unknown>;
   deletable_lines: number;
   safe_to_delete_count?: number | null;
@@ -1907,6 +1908,7 @@ export interface DeadCodeSummaryResponse {
   outside_production?: Record<string, unknown>;
   judged_languages?: string[];
   not_judged?: Record<string, number>;
+  coverage?: string | null;
 }
 
 /**

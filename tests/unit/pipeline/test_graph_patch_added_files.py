@@ -90,6 +90,14 @@ _PATCHED = {
         {**_C, "lib/late.c": "#include <late.h>\nint go(void) { return late(); }\n"},
         {"lib/late.h": "int late(void);\n"},
     ),
+    "header-beside-the-file-that-quotes-its-library-name": (
+        {
+            **_C,
+            "inc/threads.h": "int count(void);\n",
+            "lib/use.c": '#include "threads.h"\nint go(void) { return count(); }\n',
+        },
+        {"lib/threads.h": "static inline int count(void) { return 4; }\n"},
+    ),
     "stylesheet-in-a-new-folder": (_TS, {"site/theme/site.css": "p { color: red }\n"}),
     "image-in-a-new-folder": (_TS, {"site/img/a.png": "PNG\n"}),
     "excluded-source-a-module-imports": (

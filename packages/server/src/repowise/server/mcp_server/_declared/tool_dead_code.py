@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._tool_loading import answering
 
@@ -15,7 +16,7 @@ from repowise.server.mcp_server._tool_loading import answering
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
-    min_confidence: float | str = 0.4,
+    min_confidence: float | str = LIST_FLOOR,
     safe_only: bool = False,
     limit: int = 10,
     tier: str | None = None,
@@ -38,13 +39,13 @@ async def get_dead_code(
     Args:
         kind: unreachable_file | unused_export | unused_internal | unused_method |
             zombie_package.
-        min_confidence: default 0.4 (0.7 = cleanup-ready), or a tier name.
-        tier: "high" | "medium" | "low".
+        min_confidence: default 0.5 (0.7 = cleanup-ready), or a tier name.
+        tier: "high" | "medium" | "low" (needs a look, only counted by default).
         safe_only: deletion-ready findings only.
         limit: max findings per tier (up to 25).
         directory, owner: path-prefix or primary-owner filter.
         group_by: "directory" | "owner".
-        include_internals: also scan private symbols.
+        include_internals: private symbols (withheld: only the CLI lists them).
         include_zombie_packages, no_unreachable, no_unused_exports,
             include_unverified: switch finding kinds on or off.
         finding_id: one finding by its ``id``, any status, every field.

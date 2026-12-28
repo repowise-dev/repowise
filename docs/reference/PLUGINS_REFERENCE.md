@@ -984,7 +984,8 @@ each repo and return only what the allowed ones hold.
 Four routes ask about every repo the server holds, and one `False` is a 403:
 `POST /api/workspace/sync`, `DELETE /api/workspace/repos/{alias}`,
 `DELETE /api/providers/{provider_id}/key`, and `POST /api/repos` for a path
-that is already registered.
+that is already registered. The `GET /api/workspace` routes, and a chat session
+over the workspace, ask about every member the same way, as they answer from all.
 
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that

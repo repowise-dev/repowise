@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 from rich.table import Table
 
 from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.helpers import console, load_config, save_model_choice, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
 from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 
+from ._decisions import DecisionStep, plan_decision_step, price_decisions
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT
 from ._options import InitRun, keeps_written_docs
 from .generation import (
@@ -262,6 +262,7 @@ def _run_generation_phase(
     folder_coverage_rules: tuple[str, ...] = (),
     cost_tracker: Any | None = None,
     keeps_docs: bool = False,
+    decision_step: DecisionStep | None = None,
 ) -> tuple[bool, bool]:
     """Run the LLM generation phase for a single-repo init.
 
@@ -271,7 +272,8 @@ def _run_generation_phase(
     ``result`` in place with the generated pages, vector store, and enriched KG.
 
     ``reuse_prior_pages=False`` is ``--force``: every page is regenerated
-    instead of reused from the prior run (issue #1089). ``keeps_docs`` is what
+    instead of reused from the prior run (issue #1089). ``decision_step``
+    adds the price of the decisions this run extracts once the cost is accepted. ``keeps_docs`` is what
     declining the cost does: leave written pages alone, or build from code.
     """
     from repowise.core.generation import GenerationConfig
@@ -305,18 +307,12 @@ def _run_generation_phase(
     )
 
     _print_generation_plan(est, result, provider, concurrency=concurrency, onboarding=onboarding)
+    if decision_step is not None:
+        est = price_decisions(est, decision_step, provider, indent="  ")
 
-    if dry_run:
-        console.print("  Dry run: no pages generated.")
-        return True, False
-
-    # The single cost question. It declines rather than raises when it cannot
-    # ask: init's index is not yet persisted, so raising would discard the run;
-    # the caller's fallback renders the structural wiki and saves the index.
-    # `generate` and `update --full` raise instead: their index already exists.
     concept_n = concept_page_count(plans)
     console.print(
-        f"  Writing [bold]{concept_n:,}[/bold] subsystem pages with "
+        f"  {'Would write' if dry_run else 'Writing'} [bold]{concept_n:,}[/bold] subsystem pages with "
         f"[{VALUE}]{provider.model_name}[/]. {spend_phrase(est, concurrency)}."
     )
     structural = structural_page_summary(plans)
@@ -328,6 +324,14 @@ def _run_generation_phase(
     first_look = first_look_plan_line(repo_path, provider)
     if first_look:
         console.print(f"  [dim]{first_look}[/dim]")
+    if dry_run:
+        console.print("  Dry run: no pages generated.")
+        return True, False
+
+    # The single cost question. It declines rather than raises when it cannot
+    # ask: init's index is not yet persisted, so raising would discard the run;
+    # the caller's fallback renders the structural wiki and saves the index.
+    # `generate` and `update --full` raise instead: their index already exists.
     if cost_gate_declined(est, yes=yes, message="  Continue?", keeps_docs=keeps_docs):
         console.print("  Skipping the model.")
         return False, True
@@ -375,6 +379,9 @@ def _render_template_wiki(run: InitRun, *, embedder_was_requested: bool) -> None
 def _generate_with_model(run: InitRun) -> bool:
     """The priced branch. True when it was a dry run and init should stop."""
     opts = run.opts
+    run.decision_step = plan_decision_step(
+        run.result, run.repo_path, force=opts.force, dry_run=opts.dry_run
+    )
     gen_stop, cost_declined = _run_generation_phase(
         repo_path=run.repo_path,
         result=run.result,
@@ -401,10 +408,12 @@ def _generate_with_model(run: InitRun) -> bool:
         # nothing is carried over from the prior run (issue #1089).
         reuse_prior_pages=not opts.force,
         cost_tracker=run.cost_tracker,
+        decision_step=run.decision_step,
         keeps_docs=keeps_written_docs(run.prior_docs_mode, asked_for_code=opts.index_only),
     )
     if gen_stop:
         return True
+    run.spend_accepted = not cost_declined
     if cost_declined:
         _after_cost_declined(run)
     return False
@@ -414,7 +423,7 @@ def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
     run.cost_declined = True
     kept = run.go_on_without_model()
-    if not sys.stdin.isatty() or run.opts.progress == "json":
+    if _is_noninteractive_stream():
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
         # Declining new pages is no request to replace the written ones.

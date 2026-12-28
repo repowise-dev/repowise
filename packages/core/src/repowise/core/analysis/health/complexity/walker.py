@@ -48,6 +48,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.rust_test_code import in_test_lines
+
 from ...symbol_body import body_digest, body_parts, body_rows, crowded_long_lines, rows_between
 from ..asserts.lexicon import assert_dialect as _assert_dialect
 from ..mocks.lexicon import mock_dialect as _mock_dialect
@@ -280,10 +282,7 @@ def walk_file(
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),
-            test_code=any(
-                start <= fn_node.start_point[0] + 1 <= end
-                for start, end in scan.rust_test_line_ranges
-            ),
+            test_code=in_test_lines(fn_node.start_point[0] + 1, scan.rust_test_line_ranges),
             deepest_block=(deepest[0], deepest[1]) if deepest else None,
             facts=finish_facts(),
         )

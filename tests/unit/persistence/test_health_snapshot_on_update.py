@@ -9,6 +9,7 @@ the only view that describes the whole repository after a partial write.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -57,6 +58,33 @@ async def test_snapshot_describes_every_stored_file(async_session) -> None:
     assert json.loads(snap.per_file_scores_json) == {"a.py": 6.0, "b.py": 9.0}
     assert snap.worst_performer_path == "a.py"
     assert snap.worst_performer_score == 6.0
+
+
+async def test_a_run_that_scores_twice_leaves_one_point(async_session) -> None:
+    """The second pass rewrites its own run's snapshot, never an earlier run's."""
+    repo_id = await _seed(async_session)
+    await snapshot_health_from_store(async_session, repo_id)
+    began = datetime.now(UTC)
+    a_py = (
+        await async_session.execute(
+            select(HealthFileMetric).where(HealthFileMetric.file_path == "a.py")
+        )
+    ).scalar_one()
+
+    # Nothing taken since: appended, the earlier run's stays.
+    a_py.score = 3.0
+    await snapshot_health_from_store(async_session, repo_id, rewrite_since=began)
+    _, own = await _snapshots(async_session, repo_id)
+    own_id, taken_at = own.id, own.taken_at
+    # Taken since: rewritten in place, so what names it by id reads the new scores.
+    a_py.score = 7.0
+    await snapshot_health_from_store(async_session, repo_id, rewrite_since=began)
+
+    async_session.expire_all()
+    earlier, newest = await _snapshots(async_session, repo_id)
+    assert earlier.worst_performer_score == 6.0
+    assert json.loads(newest.per_file_scores_json) == {"a.py": 7.0, "b.py": 9.0}
+    assert (newest.id, newest.taken_at) == (own_id, taken_at)
 
 
 async def test_no_stored_metrics_writes_no_snapshot(async_session) -> None:

@@ -98,7 +98,7 @@ class TestJavaChainedFieldCalls:
         assert call.receiver_name == "".join(receiver.split())
         edges = _edges(tmp_path, {"A.java": ("java", source)})
         assert [e for e in edges if e[0] == "A.java::U::u" and e[1].endswith("::get")] == [
-            ("A.java::U::u", "A.java::Attrs::get", 0.93, "receiver_chain_same_file")
+            ("A.java::U::u", "A.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_each_hop_reads_the_imports_of_its_declaring_file(self, tmp_path: Path) -> None:
@@ -125,7 +125,7 @@ class TestJavaChainedFieldCalls:
         }
         edges = _edges(tmp_path, files, links)
         assert [e for e in edges if e[0] == "use/U.java::U::u"] == [
-            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_same_package_hops_resolve_without_imports(self, tmp_path: Path) -> None:
@@ -145,7 +145,7 @@ class TestJavaChainedFieldCalls:
         }
         edges = _edges(tmp_path, files)
         assert [e for e in edges if e[0] == "p/U.java::U::u"] == [
-            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_an_unresolved_qualified_type_does_not_fall_back_to_a_bare_class(
@@ -942,3 +942,46 @@ class TestCsChainedFieldCalls:
         )
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
         assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::Leaf::Get")]
+
+
+def test_a_go_chain_that_starts_on_a_field_links_every_call(tmp_path: Path) -> None:
+    edges = _edges(tmp_path, {
+        "query/query.go": (
+            "go",
+            "package query\n\ntype Store struct{}\n\ntype Query struct{}\n\n"
+            "func (s *Store) NewQuery() *Query { return nil }\n"
+            "func (q *Query) Limit(n int) *Query { return q }\n"
+            "func (q *Query) Run() {}\n",
+        ),
+        "api/api.go": (
+            "go",
+            'package api\n\nimport "m/query"\n\ntype handler struct{ store *query.Store }\n\n'
+            "func (h *handler) list() {\n\th.store.NewQuery().Limit(1).Run()\n}\n",
+        ),
+    }, {"api/api.go": {"m/query": "query/query.go"}})  # fmt: skip
+    assert {callee for caller, callee, *_ in edges if caller.endswith("list")} == {
+        "query/query.go::Store::NewQuery",
+        "query/query.go::Query::Limit",
+        "query/query.go::Query::Run",
+    }
+
+
+def test_a_go_chain_through_an_interface_follows_the_written_result(tmp_path: Path) -> None:
+    edges = _edges(tmp_path, {
+        "store/store.go": (
+            "go",
+            'package store\n\nimport "database/sql"\n\ntype Job struct{}\n\nfunc (j *Job) Run() {}\n\n'
+            "type Store interface {\n\tNew() *Job\n\tConn() *sql.DB\n}\n",
+        ),
+        "api/api.go": (
+            "go",
+            'package api\n\nimport "m/store"\n\ntype runner struct{}\n\n'
+            "func (r *runner) Run() {}\nfunc (r *runner) Close() {}\n\n"
+            "type handler struct{ store store.Store }\n\n"
+            "func (h *handler) field() {\n\th.store.New().Run()\n\th.store.Conn().Close()\n}\n"
+            "func given(s store.Store) {\n\ts.New().Run()\n\ts.Conn().Close()\n}\n",
+        ),
+    }, {"api/api.go": {"m/store": "store/store.go"}})  # fmt: skip
+    called = {"store/store.go::Store::New", "store/store.go::Store::Conn", "store/store.go::Job::Run"}
+    for name in ("field", "given"):
+        assert {callee for caller, callee, *_ in edges if caller.endswith(name)} == called

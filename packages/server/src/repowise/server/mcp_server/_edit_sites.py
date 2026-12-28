@@ -39,6 +39,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
+from repowise.core.private_paths import NOT_SEARCHED, is_private_path
 from repowise.core.pyparse import parse_python
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.server._test_flags import FileTestFlags, file_test_flags
@@ -233,13 +234,27 @@ def _read_lines(root: Path, rel: str) -> list[str] | None:
     return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
 
 
-def first_call_line(lines_json: str | None) -> int | None:
-    """The earliest line in an edge's ``call_lines_json``, or None when it records none."""
+#: What a caller row says of the lines its call stands on.
+CALL_LINE_FIELDS = ("call_line", "call_lines_total")
+
+
+def call_line_fields(lines_json: str | None) -> dict[str, int]:
+    """``call_line``, the earliest line in an edge's ``call_lines_json``, and
+    ``call_lines_total`` where the caller calls on several; empty when it records none."""
     try:
-        lines = [int(n) for n in json.loads(lines_json or "[]")]
+        lines = {n for n in map(int, json.loads(lines_json or "[]")) if n > 0}
     except (TypeError, ValueError):
-        return None
-    return min((n for n in lines if n > 0), default=None)
+        return {}
+    if not lines:
+        return {}
+    several = {"call_lines_total": len(lines)} if len(lines) > 1 else {}
+    return {"call_line": min(lines), **several}
+
+
+def drop_call_line(row: dict[str, Any]) -> None:
+    """Take back what *row* says of its call lines, where the live file was not read or moved."""
+    for key in CALL_LINE_FIELDS:
+        row.pop(key, None)
 
 
 def _word(name: str) -> re.Pattern[str]:
@@ -437,12 +452,12 @@ async def attach_call_text(
         if key in moved:
             rows[i].pop("line", None)
             asks.pop(i, None)
-            rows[i].pop("call_line", None)
+            drop_call_line(rows[i])
     for i, key in asks.items():
         if text := texts.get(key):
             rows[i]["text"] = text
         else:
-            rows[i].pop("call_line", None)
+            drop_call_line(rows[i])
 
 
 #: A runtime load: ``import(...)``, ``importlib.import_module(...)``, ``__import__(...)``.
@@ -2172,6 +2187,7 @@ async def _edit_set(
     # Committed since the index or edited since: either way the graph's lines
     # predate the file, so it is read like an uncommitted edit.
     unseen = sorted(set(unseen) | set(filter_path_list(committed, spec)))
+    unseen = [f for f in unseen if not is_private_path(f)]
     dirty = frozenset(unseen)
 
     language = await _node_language(session, repo_id, node)
@@ -2354,6 +2370,7 @@ async def edit_set_block(
         _report_left(collector, node.node_id, "references.files", rest)
     out: dict[str, Any] = {
         "complete": not reasons,
+        "not_searched": NOT_SEARCHED,
         "sites_total": sum(len(n) for kinds in by_file.values() for n in kinds.values()),
     }
     if cut:

@@ -70,6 +70,72 @@ replace github.com/internal/lib => ../lib
     assert by_name["github.com/gin-gonic/gin"].version == "v1.10.0"
 
 
+def test_go_major_version_suffix_is_not_the_module_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/labstack/echo/v4 v4.12.0
+    github.com/jackc/pgx/v5 v5.6.0
+    github.com/go-resty/resty/v2 v2.13.1
+    gopkg.in/yaml.v3 v3.0.1
+    github.com/gin-gonic/gin v1.10.0
+)
+""",
+    )
+    records = go.parse(p, tmp_path)
+    assert [(r.name, r.display_name, r.category, r.io_kind) for r in records] == [
+        ("github.com/labstack/echo/v4", "Echo", "framework", None),
+        ("github.com/jackc/pgx/v5", "Pgx", "library", "db"),
+        ("github.com/go-resty/resty/v2", "Resty", "library", "network"),
+        ("gopkg.in/yaml.v3", "Yaml", "library", None),
+        ("github.com/gin-gonic/gin", "Gin", "framework", None),
+    ]
+
+
+def test_go_module_does_not_take_another_ecosystems_boundary(tmp_path):
+    # ``sh`` is a Python subprocess wrapper; Go's ``mvdan.cc/sh`` parses shell scripts.
+    p = _write(tmp_path, "go.mod", "module x\n\nrequire mvdan.cc/sh/v3 v3.8.0\n")
+    assert [(r.display_name, r.io_kind) for r in go.parse(p, tmp_path)] == [("Sh", None)]
+
+
+def test_go_module_is_not_network_for_an_npm_or_python_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/example/ws/v2 v2.0.0
+    github.com/example/request v1.0.0
+    google.golang.org/grpc v1.66.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == [None, None, "network"]
+
+
+def test_go_module_keeps_its_kind_for_a_name_go_also_uses(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/carlmjohnson/requests v0.24.0
+    github.com/headzoo/surf v1.0.0
+    example.com/acme/databases v1.0.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == ["network", "network", None]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,
@@ -302,3 +368,77 @@ def test_directory_build_props_is_a_version_input_not_a_manifest():
         assert not is_manifest_path(name)
     assert not affects_packages("Directory.Build.targets")
     assert affects_packages("Directory.Packages.props")
+
+
+def test_cargo_workspace_dependencies_are_inherited(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+serde = { version = "1.0.200", features = ["derive"] }
+tokio = "=1.38.0"
+pg = { package = "tokio-postgres", version = "0.7" }
+fork = { git = "https://example.com/fork" }
+core = { path = "crates/core" }
+""",
+    )
+    _write(tmp_path, "crates/core/Cargo.toml", '[package]\nname = "my-core"\n')
+    _write(
+        tmp_path,
+        "crates/api/Cargo.toml",
+        """
+[package]
+name = "api"
+
+[dependencies]
+serde.workspace = true
+pg = { workspace = true, optional = true }
+fork.workspace = true
+core.workspace = true
+missing.workspace = true
+regex = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+""",
+    )
+    records = extract_external_systems(tmp_path)
+    assert [(r.name, r.version, r.package, r.is_dev_dep) for r in records] == [
+        ("serde", "1.0.200", None, False),
+        ("pg", "0.7", "tokio-postgres", False),
+        ("missing", None, None, False),
+        ("regex", "1", None, False),
+        ("tokio", "=1.38.0", None, True),
+    ]
+
+
+def test_cargo_nested_workspace_uses_its_own_dependencies(tmp_path):
+    _write(tmp_path, "Cargo.toml", '[workspace]\n[workspace.dependencies]\nserde = "1.0.1"\n')
+    _write(
+        tmp_path,
+        "tools/Cargo.toml",
+        """
+[package]
+name = "tools"
+
+[workspace.dependencies]
+serde = "1.0.2"
+
+[dependencies]
+serde.workspace = true
+""",
+    )
+    records = extract_external_systems(tmp_path)
+    assert [(r.name, r.version) for r in records] == [("serde", "1.0.2")]
+
+
+def test_cargo_one_failing_manifest_keeps_the_others_crates(tmp_path):
+    good = _write(tmp_path, "good/Cargo.toml", '[dependencies]\nserde = "1"\n')
+    # Nested past the TOML reader's recursion limit.
+    bad = _write(tmp_path, "bad/Cargo.toml", "x = " + "[" * 100_000 + "\n")
+    records = extract_external_systems(tmp_path, [bad, good])
+    assert [(r.name, r.declared_in) for r in records] == [("serde", "good/Cargo.toml")]

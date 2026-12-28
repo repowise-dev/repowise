@@ -379,6 +379,20 @@ Run `init .` in the workspace folder and the others from anywhere inside it. Eve
 | `repowise workspace metrics` | [Architecture metrics](#architecture-metrics) |
 | `repowise workspace impacted-tests <repo:path>` | [Tests to run in other repos](#cross-repo-test-impact) |
 
+### Repos outside the workspace folder
+
+`repowise workspace add ../sibling` adds and indexes a repo that is not under the workspace folder. Every later update covers it.
+
+The config alone does not start an index there. On another machine, such as a teammate's, a listed repo outside the folder is skipped until it has an index, with one line that names the command:
+
+```
+Skipped sibling: /home/me/sibling is outside the workspace folder and has no index. To include it, run: repowise init /home/me/sibling
+```
+
+Run that once. Until then the other repos update as usual, and the entry stays in the config. The same line appears in `workspace list`, `status` and `doctor`. A link inside the folder that leads out of it counts as outside.
+
+A folder that is a bare git repository is skipped too. List a clone that has its files checked out, or a worktree.
+
 ## Keep it up to date
 
 - After editing the workspace config or changing code, run `repowise update --workspace`. It updates the repos that changed, then the links. `repowise init .` indexes every repo again, so you do not need it for this.

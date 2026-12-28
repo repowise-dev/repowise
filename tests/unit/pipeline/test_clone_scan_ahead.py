@@ -52,9 +52,7 @@ def _replace_worker(monkeypatch, target, *args) -> list:
         return started[-1]
 
     context = SimpleNamespace(Pipe=pipe, Process=process)
-    monkeypatch.setattr(
-        isolation, "multiprocessing", SimpleNamespace(get_context=lambda _method: context)
-    )
+    monkeypatch.setattr(isolation, "spawn_context", lambda: context)
     return started
 
 
@@ -178,9 +176,7 @@ def test_stopping_ends_a_worker_that_stalls_after_its_report(files, monkeypatch)
         return SimpleNamespace(poll=receiver.poll, recv=recv, close=receiver.close), sender
 
     context = SimpleNamespace(Pipe=pipe, Process=real.Process)
-    monkeypatch.setattr(
-        isolation, "multiprocessing", SimpleNamespace(get_context=lambda _method: context)
-    )
+    monkeypatch.setattr(isolation, "spawn_context", lambda: context)
     monkeypatch.setattr(isolation, "_worker", _stall_after_sending)
     scan = CloneScanAhead(files, {}, None)
     assert reported.wait(60)

@@ -9,6 +9,7 @@ from repowise.core.analysis.dead_code import (
     DeadCodeAnalyzer,
     DeadCodeKind,
 )
+from repowise.core.analysis.dead_code.risk_factors import WEAK_DOUBT_CONFIDENCE
 from tests.unit.dead_code._helpers import _build_graph, _old_date
 
 
@@ -129,7 +130,7 @@ def test_at_prefixed_decorator_excluded():
 
 
 def test_dynamic_edge_clamps_unreachable_confidence():
-    """A file in a package that has dynamic graph edges should have confidence clamped to 0.4."""
+    """A file in a package that has dynamic graph edges is in weak doubt."""
     g = _build_graph(
         nodes={
             "pkg/orphan.py": {
@@ -178,7 +179,7 @@ def test_dynamic_edge_clamps_unreachable_confidence():
 
     findings = [f for f in report.findings if f.file_path == "pkg/orphan.py"]
     assert len(findings) == 1
-    assert findings[0].confidence == pytest.approx(0.4)
+    assert findings[0].confidence == pytest.approx(WEAK_DOUBT_CONFIDENCE)
     assert any("dynamic" in e.lower() for e in findings[0].evidence)
 
 

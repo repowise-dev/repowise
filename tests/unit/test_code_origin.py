@@ -450,6 +450,23 @@ def test_generated_tag_must_be_the_banner_line(line: str) -> None:
     assert code_origin("pkg/x.py", text) == "production"
 
 
+def test_browserify_prelude_is_generated() -> None:
+    old = """(function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){var a=typeof require=="function"&&require;if(!u&&a)return a(o,!0);var f=new Error("Cannot find module '"+o+"'");throw f.code="MODULE_NOT_FOUND",f}return s(o)}return r}})({},{},[]);"""
+    newer = """(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);var a=new Error("Cannot find module '"+i+"'");throw a.code="MODULE_NOT_FOUND",a}return r}}return r})()({},{});"""
+    assert code_origin("lib/jekyll/livereload.js", old) == "generated"
+    assert code_origin("lib/jekyll/livereload.js", newer) == "generated"
+    plain = "const req = typeof require === 'function' && require;\nmodule.exports = { req };\n"
+    assert code_origin("lib/hand.js", plain) == "production"
+    loader = (
+        "const req = typeof require === 'function' && require;\n"
+        "if (req) {\n"
+        "  try { req('optional') }\n"
+        "  catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e }\n"
+        "}\n"
+    )
+    assert code_origin("lib/hand.js", loader) == "production"
+
+
 def test_generated_banner_negatives() -> None:
     # A string literal mentioning codegen is not a banner.
     assert code_origin("pkg/x.py", 'MSG = "auto-generated client"\n') == "production"
@@ -2331,3 +2348,13 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin(path, mixed + "using System;", project="playnite") == "production"
     bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
     assert code_origin(path, bare, project="playnite") == "production"
+
+
+def test_owes_a_test_exempts_infra_languages_like_dockerfile() -> None:
+    from repowise.core.code_origin import owes_a_test, path_origin
+
+    assert path_origin("Dockerfile") == "production"
+    assert owes_a_test("Dockerfile") is False
+    assert owes_a_test("deploy/Dockerfile") is False
+    assert owes_a_test("src/app.py") is True
+    assert owes_a_test("src/core.clj") is True

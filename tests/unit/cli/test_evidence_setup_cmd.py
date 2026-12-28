@@ -14,6 +14,7 @@ from repowise.cli.commands.coverage_cmd import coverage_group
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.models import Repository
+from tests.unit._cli_runner import split_runner
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ def _index(root: Path) -> None:
 
 
 def _setup(*args: str):
-    return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["setup", *args])
+    return split_runner().invoke(evidence_cmd.evidence_group, ["setup", *args])
 
 
 def test_a_repository_never_indexed_gets_a_plan_and_no_store(repo: Path) -> None:
@@ -143,7 +144,7 @@ def test_the_text_shows_every_note_the_json_has() -> None:
 
 
 def test_coverage_setup_prints_the_coverage_part_of_the_plan(repo: Path) -> None:
-    alias = CliRunner(mix_stderr=False).invoke(coverage_group, ["setup", "--format", "json"])
+    alias = split_runner().invoke(coverage_group, ["setup", "--format", "json"])
 
     assert alias.exit_code == 0, (alias.output, alias.exception)
     full = json.loads(_setup("--format", "json").stdout)

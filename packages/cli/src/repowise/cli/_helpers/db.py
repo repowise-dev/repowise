@@ -12,7 +12,7 @@ import click
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +111,31 @@ async def repo_index_session(
                 _note_damage(damage)
             opened = None
         yield opened
+
+
+@contextlib.asynccontextmanager
+async def open_index(root: Path) -> AsyncIterator[async_sessionmaker[AsyncSession] | None]:
+    """Yield sessions on the store of *root*, or ``None`` where there is none.
+
+    For a command whose answer is the index. The store is never made here: an
+    empty one would make the repository look indexed to the next command. A
+    storage error reaches the caller, unlike in :func:`repo_index_session`.
+    """
+    from repowise.cli import helpers as _facade  # patch point for tests
+    from repowise.core.persistence import create_engine, create_session_factory
+    from repowise.core.persistence.database import has_db_store
+
+    # Before the URL is asked for: working out the default one makes .repowise/.
+    if not has_db_store(root):
+        yield None
+        return
+    url = _facade.get_db_url_for_repo(root)
+    await _facade.reconcile_schema_best_effort(url)
+    engine = create_engine(url)
+    try:
+        yield create_session_factory(engine)
+    finally:
+        await engine.dispose()
 
 
 async def adopt_moved_repo_best_effort(root: Path) -> bool:

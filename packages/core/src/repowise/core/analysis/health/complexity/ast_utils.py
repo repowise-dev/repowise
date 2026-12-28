@@ -423,13 +423,12 @@ def _is_bound_value(node: Node, holder: Node) -> bool:
     return value is not None and value.start_byte <= node.start_byte < value.end_byte
 
 
+_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
+
+
 def _find_call_callback_callee(node: Node) -> str | None:
     parent = node.parent
-    while parent is not None and parent.type in {
-        "parenthesized_expression",
-        "as_expression",
-        "satisfies_expression",
-    }:
+    while parent is not None and parent.type in _TRANSPARENT_LAMBDA_PARENTS:
         parent = parent.parent
     if parent is None or parent.type != "arguments":
         return None
@@ -441,18 +440,26 @@ def _find_call_callback_callee(node: Node) -> str | None:
         return None
     path = _node_text(callee)
     if not _PLAIN_PATH.fullmatch(path):
-        # A chained callee (``z.object({...}).superRefine``) would carry every
-        # argument in its text; its identifier path names the same call.
-        path = ".".join(_identifier_chain(callee, lower=False))
+        # A chained callee (``new Command().name(...).action``) keeps only
+        # its root (assigned variable if any, else first identifier) and the
+        # final method name, unless it is a test-suite wrapper chain.
+        segments = _identifier_chain(callee, lower=False)
+        if not segments:
+            return None
+        if len(segments) == 1:
+            path = segments[0]
+        elif any(segment in _TEST_SUITE_CALLBACK_CALLEES for segment in segments):
+            path = ".".join(segments)
+        else:
+            bound = _find_assigned_lambda_name(call)
+            root = bound if bound and _PLAIN_PATH.fullmatch(bound) else segments[0]
+            path = f"{root}.{segments[-1]}"
     if len(path) > _MAX_CALLEE_PATH:
         # Start the kept tail at a segment boundary; one identifier longer than
         # the cap has none, so its own tail stands.
         tail = path[-_MAX_CALLEE_PATH:]
         path = tail.partition(".")[2] or tail
     return path or None
-
-
-_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
 
 
 def _is_test_suite_callback(node: Node, lmap: LanguageNodeMap) -> bool:
@@ -935,19 +942,25 @@ def param_arity(param: Node) -> int:
     return 1
 
 
+_ARGUMENT_KINDS = frozenset(
+    {"argument_list", "arguments", "type_arguments", "type_argument_list", "template_string"}
+)
+
+
 def _identifier_chain(node: Node, *, lower: bool = True) -> list[str]:
     """Every identifier under *node*, lowercased unless *lower* is false, in
     document order.
 
     Order is load-bearing: the last entry is the name being called, the rest
     the receiver path. Value and type argument lists (including C#'s
-    ``type_argument_list``) are never descended into.
+    ``type_argument_list`` and a tagged call's template) are never descended
+    into.
     """
     names: list[str] = []
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if cur.type in ("argument_list", "arguments", "type_arguments", "type_argument_list"):
+        if cur.type in _ARGUMENT_KINDS:
             continue
         if cur.type.endswith(_IDENTIFIER_SUFFIX) and cur.text is not None:
             text = cur.text.decode("utf-8", "replace")

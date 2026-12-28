@@ -788,27 +788,6 @@ def _count_arguments(arg_node: Node) -> int:
     return sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
 
 
-# Java literal nodes and the type each one has, for the overload tie-break.
-_JAVA_LITERAL_TYPES = {
-    "true": "boolean",
-    "false": "boolean",
-    "character_literal": "char",
-    "string_literal": "String",
-    "null_literal": "null",
-}
-_JAVA_INTEGER_LITERALS = frozenset(
-    {
-        "decimal_integer_literal",
-        "hex_integer_literal",
-        "octal_integer_literal",
-        "binary_integer_literal",
-    }
-)
-_JAVA_FLOATING_LITERALS = frozenset(
-    {"decimal_floating_point_literal", "hex_floating_point_literal"}
-)
-
-
 # Apex literal nodes and the type each one has; ``null`` matches no exact type.
 _APEX_LITERAL_TYPES = {
     "string_literal": "String",
@@ -818,12 +797,12 @@ _APEX_LITERAL_TYPES = {
 
 
 def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
-    """A call's argument expressions, for a language whose overloads read them (Java, Apex, C++).
+    """A call's argument expressions, for a language whose overloads read them (Apex, C++).
 
     Read from the argument list already in hand, the way ``_count_arguments``
     counts it.
     """
-    if language not in ("java", "apex", "cpp") or not arg_nodes:
+    if language not in ("apex", "cpp") or not arg_nodes:
         return []
     skip_types = frozenset({"(", ")", ",", "{", "}"})
     return [
@@ -958,7 +937,7 @@ def _cpp_number_type(lowered: str) -> str | None:
 
 
 def _argument_literal_types(
-    arguments: list[Node], src: str, language: str = "java"
+    arguments: list[Node], src: str, language: str
 ) -> tuple[str | None, ...] | None:
     """The type of each literal argument, None where an argument is no literal.
 
@@ -968,160 +947,17 @@ def _argument_literal_types(
     if language == "cpp":
         marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
         return marks if any(marks) else None
-    literal_type = _apex_literal_type if language == "apex" else _java_literal_type
-    types = tuple(literal_type(argument, src) for argument in arguments)
+    types = tuple(_apex_literal_type(argument, src) for argument in arguments)
     return types if any(types) else None
 
 
-def _argument_name(node: Node, src: str, language: str | None = None) -> str | None:
-    if node.type == "identifier":
-        return node_text(node, src)
-    if language == "java":
-        return _java_argument_name(node, src)
-    return None
-
-
-def _java_argument_name(node: Node, src: str) -> str | None:
-    if node.type == "field_access":
-        owner = node.child_by_field_name("object")
-        field = node.child_by_field_name("field")
-        if owner is not None and node_text(owner, src) == "this" and field is not None:
-            return f"this.{node_text(field, src)}"
-    elif node.type == "method_invocation":
-        return _java_call_argument(node, src)
-    return None
-
-
-def _java_call_argument(node: Node, src: str) -> str | None:
-    target = node.child_by_field_name("name")
-    if target is None:
-        return None
-    owner = node.child_by_field_name("object")
-    args = node.child_by_field_name("arguments")
-    receiver = node_text(owner, src) if owner is not None else ""
-    count = _count_arguments(args) if args is not None else 0
-    return f"call:{receiver}:{node_text(target, src)}:{count}"
-
-
-def _argument_names(
-    arguments: list[Node], src: str, language: str | None = None
-) -> tuple[str | None, ...] | None:
-    """Each argument that is a bare name (a local, parameter or field) or ``this.field``, else None.
+def _argument_names(arguments: list[Node], src: str) -> tuple[str | None, ...] | None:
+    """Each argument that is a bare name (a local, parameter or field), else None.
 
     None overall when no argument is one. The resolver reads their declared types.
     """
-    names = tuple(_argument_name(a, src, language) for a in arguments)
+    names = tuple(node_text(a, src) if a.type == "identifier" else None for a in arguments)
     return names if any(names) else None
-
-
-# A unary operator on a literal, by operand type: ``-'a'`` promotes to int.
-_JAVA_SIGN_TYPES = {
-    "char": "int",
-    "int": "int",
-    "long": "long",
-    "float": "float",
-    "double": "double",
-}
-_JAVA_UNARY_TYPES: dict[str, dict[str, str]] = {
-    "-": _JAVA_SIGN_TYPES,
-    "+": _JAVA_SIGN_TYPES,
-    "~": {"char": "int", "int": "int", "long": "long"},
-    "!": {"boolean": "boolean"},
-}
-
-
-def _java_literal_type(node: Node, src: str) -> str | None:
-    if node.type == "unary_expression":
-        operator = node.child_by_field_name("operator")
-        operand = node.child_by_field_name("operand")
-        if operator is None or operand is None:
-            return None
-        literal = _java_literal_type(operand, src)
-        return _JAVA_UNARY_TYPES.get(node_text(operator, src), {}).get(literal or "")
-    if node.type in _JAVA_INTEGER_LITERALS:
-        return "long" if node_text(node, src).endswith(("l", "L")) else "int"
-    if node.type in _JAVA_FLOATING_LITERALS:
-        return "float" if node_text(node, src).endswith(("f", "F")) else "double"
-    return _java_expression_type(node, src)
-
-
-def _java_expression_type(node: Node, src: str) -> str | None:
-    """A class literal, a String concatenation or a lambda's shape; else a plain literal."""
-    if node.type == "class_literal":
-        return "Class"
-    if node.type == "binary_expression":
-        return _java_concatenation_type(node, src)
-    if node.type == "lambda_expression":
-        return _java_lambda_shape(node)
-    return _JAVA_LITERAL_TYPES.get(node.type)
-
-
-def _java_concatenation_type(node: Node, src: str) -> str | None:
-    """``"id " + id`` is a String: a ``+`` with a String literal operand."""
-    operator = node.child_by_field_name("operator")
-    if operator is None or node_text(operator, src) != "+":
-        return None
-    operands = (node.child_by_field_name("left"), node.child_by_field_name("right"))
-    if any(o is not None and _java_literal_type(o, src) == "String" for o in operands):
-        return "String"
-    return None
-
-
-# Expression bodies that suit a void and a value-returning interface alike.
-_JAVA_EITHER_BODIES = frozenset(
-    {"assignment_expression", "update_expression", "object_creation_expression"}
-)
-
-
-def _java_lambda_shape(node: Node) -> str | None:
-    """A lambda as ``->N:value``, ``->N:void`` or ``->N:either``, N its parameter count.
-
-    Read by overload choice against functional interfaces (``Runnable`` vs
-    ``Supplier``). A body that is a bare method call may or may not yield a
-    value, and a block ending in a throw fits both, so neither is judged.
-    """
-    body = node.child_by_field_name("body")
-    if body is None or body.type == "method_invocation":
-        return None
-    count = _lambda_parameter_count(node)
-    if body.type in _JAVA_EITHER_BODIES:
-        return f"->{count}:either"
-    if body.type != "block":
-        return f"->{count}:value"
-    returns = _block_returns(body)
-    if not returns and _ends_in_throw(body):
-        return None
-    return f"->{count}:{'value' if any(returns) else 'void'}"
-
-
-def _lambda_parameter_count(node: Node) -> int:
-    params = node.child_by_field_name("parameters")
-    if params is None:
-        return 0
-    if params.type == "identifier":
-        return 1
-    return sum(1 for c in params.named_children if "comment" not in c.type)
-
-
-def _ends_in_throw(block: Node) -> bool:
-    statements = [c for c in block.named_children if "comment" not in c.type]
-    return bool(statements) and statements[-1].type == "throw_statement"
-
-
-def _block_returns(block: Node) -> list[bool]:
-    """Whether each ``return`` in a lambda's own block carries a value.
-
-    A nested lambda's or class body's returns belong to it, not this lambda.
-    """
-    found: list[bool] = []
-    stack = list(block.named_children)
-    while stack:
-        node = stack.pop()
-        if node.type == "return_statement":
-            found.append(node.named_child_count > 0)
-        elif node.type not in ("lambda_expression", "class_body"):
-            stack.extend(node.named_children)
-    return found
 
 
 def _apex_literal_type(node: Node, src: str) -> str | None:

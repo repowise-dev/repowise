@@ -976,6 +976,22 @@ class TestFileTraverser:
         files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
         assert [p for p in files if p.startswith("src/") and files[p]] == ["src/cart.vitest.ts"]
 
+    def test_a_script_running_nodes_runner_promotes_only_files_that_hold_a_case(
+        self, tmp_path: Path
+    ) -> None:
+        texts = {
+            "package.json": '{"scripts": {"test": "node --test"}}',
+            "index.js": "export const add = (a, b) => a + b;\n",
+            "test.js": 'import test from "node:test";\ntest("adds", () => {});\n',
+            # A ``test`` command of a CLI has the name and no case.
+            "commands/test.js": "export function run(args) {\n  return spawn(args);\n}\n",
+        }
+        (tmp_path / "commands").mkdir()
+        for path, text in texts.items():
+            (tmp_path / path).write_text(text)
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert [p for p in files if files[p]] == ["test.js"]
+
     def test_file_info_fields(self, tmp_path: Path) -> None:
         (tmp_path / "calc.py").write_text("class Calc: pass")
         traverser = FileTraverser(tmp_path)
@@ -1913,6 +1929,18 @@ class TestEntryPointFlag:
         assert "src/demo/plugins/__init__.py" in flagged
         assert "src/demo/cli/other.py" not in flagged
 
+    def test_pyproject_saved_with_a_bom_still_flags_console_scripts(self, tmp_path: Path) -> None:
+        # ``plugins`` is not a conventional entry stem, so the module is
+        # flagged only through ``[project.scripts]`` and not by its filename.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\n[project.scripts]\ndemo = "demo.plugins:main"\n',
+            encoding="utf-8-sig",
+        )
+        p = tmp_path / "src" / "demo" / "plugins.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("def main(): pass")
+        assert "src/demo/plugins.py" in self._flagged(tmp_path)
+
     def test_a_console_script_target_outranks_the_candidacy_rule(self, tmp_path: Path) -> None:
         # ``pyproject.toml`` *names* the module a launcher imports, so it is
         # evidence, not a guess about the filename — the glue-leaf rule must
@@ -2055,6 +2083,26 @@ class TestUnknownLanguageFileRecording:
             ("nav.hbs", "template"),
         ]
         assert len(unread) == 4
+
+    def test_cython_has_its_own_list_and_is_read_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A full capped list, and a reader that stops early, lose nothing to it.
+        monkeypatch.setattr(traverser_mod, "_MAX_UNKNOWN_LANGUAGE_PATHS", 2)
+        for name in ("a.pyx", "b.xml", "c.PXD", "d.xml", "e.pxi", "f.ftl"):
+            (tmp_path / name).write_text("text\n")
+        traverser = FileTraverser(tmp_path)
+        assert list(traverser.traverse()) == []
+
+        assert traverser.stats.unknown_language_files_truncated is False
+        assert traverser.stats.unindexed_source_files() == [
+            ("f.ftl", "template"),
+            ("b.xml", "unknown_language"),
+            ("d.xml", "unknown_language"),
+            ("a.pyx", "unknown_language"),
+            ("c.PXD", "unknown_language"),
+            ("e.pxi", "unknown_language"),
+        ]
 
     def test_stays_off_the_size_skip_list(self, tmp_path: Path) -> None:
         # The two lists are separate so unparsed docs never crowd the

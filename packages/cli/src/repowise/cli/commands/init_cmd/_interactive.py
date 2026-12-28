@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -286,7 +285,7 @@ def offer_hook_install(
         )
         return []
 
-    if flag is None and not yes and sys.stdin.isatty():
+    if flag is None and not yes and stdin_is_console():
         try:
             return _offer_hook_install_prompts(console_obj, repo_paths, aliases)
         except (click.Abort, EOFError):

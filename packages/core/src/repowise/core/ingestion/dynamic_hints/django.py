@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from repowise.core.pyparse import parse_python
 
+from ..languages.python_modules import import_root_of
+from ..type_names import bare_type_name
 from .base import DynamicEdge, DynamicHintExtractor
 
 #: Reads a module's syntax tree and returns the class names Django uses there.
 UsedNames = Callable[[ast.Module], set[str]]
+#: ``(dotted name, repo root, import root)`` to a repo-relative file, or ``None``.
+Find = Callable[[str, Path, str], str | None]
+#: A dotted name to a repo-relative file, as one settings or urls file writes it.
+Locate = Callable[[Find, str], str | None]
 
 
 def _last_segment(node: ast.expr) -> str:
@@ -98,45 +105,107 @@ def _used_names(path: Path, used_names: UsedNames | None) -> tuple[str, ...]:
     return tuple(sorted(used_names(tree)))
 
 
-def _app_to_path(app: str, repo_root: Path) -> str | None:
-    """Attempt to resolve a dotted app name to an __init__.py under repo_root."""
+class _ImportRoots:
+    """Finds the file a dotted name means in the settings or urls file that writes it.
+
+    The name is looked up where that file's project is imported from: the
+    nearest folder above it with a ``manage.py`` (the script's own folder is
+    first on ``sys.path``), else the folder its own package is imported from.
+    The repository root comes second, as projects are also run from there
+    (``backend.shop``), but never for a file of another project.
+    """
+
+    def __init__(self, repo_root: Path, inits: Iterable[Path], manage_files: Iterable[Path]) -> None:
+        self._repo_root = repo_root
+        self._init_files = inits
+        self._projects = {p.relative_to(repo_root).parent for p in manage_files}
+
+    @cached_property
+    def _inits(self) -> set[str]:
+        """The ``__init__.py`` files, read only for a file no ``manage.py`` is above."""
+        return {p.relative_to(self._repo_root).as_posix() for p in self._init_files}
+
+    def _project_of(self, path: str) -> Path | None:
+        return next((d for d in Path(path).parents if d in self._projects), None)
+
+    def _own_root(self, source: str, project: Path | None) -> str:
+        """The folder *source*'s project is imported from, ``""`` for the repository root."""
+        if project is None:
+            return import_root_of(source, self._inits) or ""
+        return "/".join(project.parts)
+
+    def locate(self, source: str, find: Find, name: str) -> str | None:
+        project = self._project_of(source)
+        own = self._own_root(source, project)
+        found = find(name, self._repo_root, own)
+        if found or not own:
+            return found
+        found = find(name, self._repo_root, "")
+        return found if found and self._project_of(found) in (None, project) else None
+
+
+def _app_to_path(app: str, repo_root: Path, root: str) -> str | None:
+    """Attempt to resolve a dotted app name to an __init__.py under *root*."""
     # Try direct directory: myapp/__init__.py
-    direct = repo_root / app / "__init__.py"
+    direct = repo_root / root / app / "__init__.py"
     if direct.exists():
         return str(direct.relative_to(repo_root).as_posix())
     # Try dotted path: myapp.sub → myapp/sub/__init__.py
     dotted = app.replace(".", "/") + "/__init__.py"
-    dotted_path = repo_root / dotted
+    dotted_path = repo_root / root / dotted
     if dotted_path.exists():
         return str(dotted_path.relative_to(repo_root).as_posix())
     return None
 
 
-def _module_to_path(module: str, repo_root: Path) -> str | None:
-    """Attempt to resolve a dotted module string to a .py file under repo_root."""
+def _module_to_path(module: str, repo_root: Path, root: str) -> str | None:
+    """Attempt to resolve a dotted module string to a .py file under *root*."""
     as_path = module.replace(".", "/")
     # Try as a .py file directly
-    candidate = repo_root / (as_path + ".py")
+    candidate = repo_root / root / (as_path + ".py")
     if candidate.exists():
         return str(candidate.relative_to(repo_root).as_posix())
     # Try as __init__.py inside a package
-    candidate = repo_root / as_path / "__init__.py"
+    candidate = repo_root / root / as_path / "__init__.py"
     if candidate.exists():
         return str(candidate.relative_to(repo_root).as_posix())
     return None
 
 
-def _installed_app_init(entry: str, repo_root: Path) -> str | None:
+def _dotted_member(entry: str, locate: Locate) -> tuple[str, str] | None:
+    """The module a dotted path names and the member after it, or ``None``.
+
+    ``app.middleware.TimingMiddleware`` names the class ``TimingMiddleware``
+    in ``app/middleware.py``, and ``app.middleware`` alone names that module
+    with no member. A third-party path
+    (``django.middleware.security.SecurityMiddleware``) resolves to nothing,
+    as before.
+    """
+    module = locate(_module_to_path, entry)
+    if module is not None:
+        return module, ""
+    # Django names one member here, a class or a function, so the module is
+    # the path without that last name. A path whose module is missing stays
+    # unresolved rather than falling back to a parent package that never held
+    # the member.
+    member = bare_type_name(entry)
+    if not member or member == entry:
+        return None
+    module = locate(_module_to_path, entry[: len(entry) - len(member) - 1])
+    return (module, member) if module is not None else None
+
+
+def _installed_app_init(entry: str, repo_root: Path, root: str) -> str | None:
     """The ``__init__.py`` of the app an ``INSTALLED_APPS`` entry names.
 
     An entry is an app package (``polls``) or an ``AppConfig`` path
     (``polls.apps.PollsConfig``), whose app is the package holding the module.
     """
-    init = _app_to_path(entry, repo_root)
+    init = _app_to_path(entry, repo_root, root)
     if init is not None or "." not in entry:
         return init
     module_name = entry[: entry.rindex(".")]
-    module = _module_to_path(module_name, repo_root)
+    module = _module_to_path(module_name, repo_root, root)
     if module is None:
         return None
     module_path = PurePosixPath(module)
@@ -172,7 +241,13 @@ def _extract_string_value(node: ast.expr) -> str | None:
     return None
 
 
-_SETTINGS_NAMES = ("INSTALLED_APPS", "ROOT_URLCONF", "MIDDLEWARE")
+_SETTINGS_NAMES = (
+    "INSTALLED_APPS",
+    "ROOT_URLCONF",
+    "MIDDLEWARE",
+    "AUTHENTICATION_BACKENDS",
+    "TEMPLATES",
+)
 _INCLUDE_RE = re.compile(r"""include\(\s*['\"]([\w\.]+)['\"]""")
 
 
@@ -191,11 +266,29 @@ def settings_entries(tree: ast.Module) -> list[tuple[str, list[str]]]:
     return found
 
 
+def _template_context_processors(node: ast.expr) -> list[str]:
+    """The ``context_processors`` strings of a ``TEMPLATES`` setting.
+
+    They sit in ``OPTIONS`` of a template backend entry, so the dicts are
+    walked rather than the list itself.
+    """
+    results: list[str] = []
+    for sub in ast.walk(node):
+        if not isinstance(sub, ast.Dict):
+            continue
+        for key, value in zip(sub.keys, sub.values, strict=False):
+            if isinstance(key, ast.Constant) and key.value == "context_processors":
+                results.extend(_extract_string_list(value))
+    return results
+
+
 def _setting_strings(name: str, value: ast.expr) -> list[str]:
-    if name != "ROOT_URLCONF":
-        return _extract_string_list(value)
-    module = _extract_string_value(value)
-    return [module] if module else []
+    if name == "ROOT_URLCONF":
+        module = _extract_string_value(value)
+        return [module] if module else []
+    if name == "TEMPLATES":
+        return _template_context_processors(value)
+    return _extract_string_list(value)
 
 
 def edge_strings(path: str, blob: bytes) -> list | None:
@@ -220,18 +313,19 @@ class DjangoDynamicHints(DynamicHintExtractor):
     name = "django_settings"
 
     def extract(self, repo_root: Path) -> list[DynamicEdge]:
-        edges: list[DynamicEdge] = []
-        edges.extend(self._scan_settings(repo_root))
-        edges.extend(self._scan_urls(repo_root))
-        return edges
+        settings_files = self._settings_files(repo_root)
+        urls_files = list(self._rglob(repo_root, "urls.py"))
+        if not settings_files and not urls_files:
+            return []
+        roots = _ImportRoots(
+            repo_root, self._rglob(repo_root, "__init__.py"), self._rglob(repo_root, "manage.py")
+        )
+        return [
+            *self._scan_settings(repo_root, settings_files, roots),
+            *self._scan_urls(repo_root, urls_files, roots),
+        ]
 
-    def _scan_settings(self, repo_root: Path) -> list[DynamicEdge]:
-        edges: list[DynamicEdge] = []
-        # Convention modules per app ``__init__``, shared by every settings
-        # file that installs the app (``base.py``, ``dev.py``, ``prod.py``).
-        app_modules: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
-
-        # Collect all settings files
+    def _settings_files(self, repo_root: Path) -> list[Path]:
         settings_files: list[Path] = list(self._rglob(repo_root, "settings.py"))
         for settings_dir in self._rglob(repo_root, "settings"):
             if settings_dir.is_dir():
@@ -242,6 +336,15 @@ class DjangoDynamicHints(DynamicHintExtractor):
                 settings_files.extend(
                     p for p in self._rglob(settings_dir, "*.py") if p.parent == settings_dir
                 )
+        return settings_files
+
+    def _scan_settings(
+        self, repo_root: Path, settings_files: list[Path], roots: _ImportRoots
+    ) -> list[DynamicEdge]:
+        edges: list[DynamicEdge] = []
+        # Convention modules per app ``__init__``, shared by every settings
+        # file that installs the app (``base.py``, ``dev.py``, ``prod.py``).
+        app_modules: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
 
         for settings_file in settings_files:
             try:
@@ -255,32 +358,52 @@ class DjangoDynamicHints(DynamicHintExtractor):
             except ValueError:
                 continue
 
+            locate = partial(roots.locate, rel_settings)
             for name, values in settings_entries(tree):
                 if name == "INSTALLED_APPS":
                     for app in values:
-                        edges.extend(
-                            self._installed_app_edges(rel_settings, app, repo_root, app_modules)
-                        )
-                    continue
-                # ROOT_URLCONF and MIDDLEWARE name modules.
-                for module in values:
-                    resolved = _module_to_path(module, repo_root)
-                    if resolved:
-                        edges.append(
-                            DynamicEdge(
-                                source=rel_settings,
-                                target=resolved,
-                                edge_type="dynamic_imports",
-                                hint_source=self.name,
+                        init = locate(_installed_app_init, app)
+                        if init is not None:
+                            edges.extend(
+                                self._installed_app_edges(rel_settings, init, repo_root, app_modules)
                             )
+                    continue
+                # ROOT_URLCONF names a module; MIDDLEWARE,
+                # AUTHENTICATION_BACKENDS and TEMPLATES name a module and a
+                # member of it (a class or a context processor function).
+                for entry in values:
+                    if name == "ROOT_URLCONF":
+                        resolved = locate(_module_to_path, entry)
+                        if resolved:
+                            edges.append(
+                                DynamicEdge(
+                                    source=rel_settings,
+                                    target=resolved,
+                                    edge_type="dynamic_imports",
+                                    hint_source=self.name,
+                                )
+                            )
+                        continue
+                    found = _dotted_member(entry, locate)
+                    if found is None:
+                        continue
+                    target, member = found
+                    edges.append(
+                        DynamicEdge(
+                            source=rel_settings,
+                            target=target,
+                            edge_type="dynamic_uses" if member else "dynamic_imports",
+                            hint_source=self.name,
+                            imported_names=(member,) if member else (),
                         )
+                    )
 
         return edges
 
     def _installed_app_edges(
         self,
         rel_settings: str,
-        app: str,
+        init: str,
         repo_root: Path,
         app_modules: dict[str, list[tuple[str, tuple[str, ...]]]],
     ) -> list[DynamicEdge]:
@@ -290,9 +413,6 @@ class DjangoDynamicHints(DynamicHintExtractor):
         them; any other gets ``dynamic_imports``, which marks the module
         loaded and none of its symbols used.
         """
-        init = _installed_app_init(app, repo_root)
-        if init is None:
-            return []
         if init not in app_modules:
             app_modules[init] = self._convention_modules(repo_root, init)
         return [
@@ -324,10 +444,12 @@ class DjangoDynamicHints(DynamicHintExtractor):
                 found.append((rel, _used_names(path, used_names)))
         return found
 
-    def _scan_urls(self, repo_root: Path) -> list[DynamicEdge]:
+    def _scan_urls(
+        self, repo_root: Path, urls_files: list[Path], roots: _ImportRoots
+    ) -> list[DynamicEdge]:
         edges: list[DynamicEdge] = []
 
-        for urls_file in self._rglob(repo_root, "urls.py"):
+        for urls_file in urls_files:
             try:
                 source = urls_file.read_text(encoding="utf-8", errors="ignore")
                 rel_urls = urls_file.relative_to(repo_root).as_posix()
@@ -336,7 +458,7 @@ class DjangoDynamicHints(DynamicHintExtractor):
 
             for match in _INCLUDE_RE.finditer(source):
                 module = match.group(1)
-                resolved = _module_to_path(module, repo_root)
+                resolved = roots.locate(rel_urls, _module_to_path, module)
                 if resolved:
                     edges.append(
                         DynamicEdge(

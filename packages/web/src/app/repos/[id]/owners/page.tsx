@@ -11,12 +11,12 @@
 import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import useSWR from "swr";
-import { Users } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
 import { ContributorsPanel } from "@/components/owners/contributors-panels";
 import { CONTRIBUTOR_TABS, useContributorsUrl } from "@/components/owners/use-contributors-url";
 import { getOwnersSummary } from "@/lib/api/owners";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export default function ContributorsPage() {
   const t = useTranslations("views.contributors");
@@ -28,7 +28,7 @@ export default function ContributorsPage() {
   const quiet = summary.data?.quiet_owners_total;
 
   return (
-    <PageShell icon={<Users />} title={t("title")} description={t("description")}>
+    <PageShell icon={<VIEW_ICONS.ownership />} title={t("title")} description={t("description")}>
       <ViewTabs
         aria-label={t("tabsLabel")}
         tabs={CONTRIBUTOR_TABS.map((tabId) => ({

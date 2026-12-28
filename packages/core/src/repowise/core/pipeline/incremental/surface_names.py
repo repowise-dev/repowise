@@ -40,6 +40,9 @@ _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
+#: The languages whose headers Swift can be handed.
+_HEADER_LANGUAGES = _INCLUDE_LANGUAGES | {"objectivec"}
+_HEADERS = (".h", ".hh", ".hpp")
 
 _DECLARED_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
 
@@ -111,6 +114,8 @@ def _unspelled(name: str, language: str | None = None) -> bool:
     """A member no call site names: a constructor or another dunder."""
     if name == "constructor":
         return language in _JS_CONSTRUCTOR_LANGUAGES
+    if language == "swift" and name in ("init", "deinit"):
+        return True
     return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
 
 
@@ -121,7 +126,8 @@ def _value_members(parsed: Any | None) -> set[tuple[str, str]]:
     whose typed reads are kept is reached through its reads. The names (``default``,
     ``get``) stand in most files.
     """
-    if parsed is None or parsed.file_info.language not in READS_KEPT:
+    # The class of a C++ function defined outside it is in another file, and no such object.
+    if parsed is None or parsed.file_info.language not in READS_KEPT - _INCLUDE_LANGUAGES:
         return set()
     kinds: dict[str, set[str]] = defaultdict(set)
     for sym in parsed.symbols:
@@ -457,6 +463,22 @@ def path_set_reason(
         or _language_set_reason(parsed_files, surface_edits, added)
         or _python_module_reason(parsed_files, added, current, previous)
     )
+
+
+def swift_header_reason(
+    surface_edits: Mapping[str, tuple[Any | None, Any | None]], parsed_files: Collection[Any]
+) -> str | None:
+    """Why an edit may change which headers the repo's Swift files are handed, or ``None``.
+
+    A header shows Swift what it includes, however far, and no name in the edit says that.
+    """
+    for path, (before, after) in sorted(surface_edits.items()):
+        if (after or before).file_info.language not in _HEADER_LANGUAGES or not path.endswith(_HEADERS):
+            continue
+        old, new = ({i.module_path for i in pf.imports} if pf is not None else None for pf in (before, after))
+        if old != new and any(pf.file_info.language == "swift" for pf in parsed_files):
+            return f"{path}: which headers Swift files see changed"
+    return None
 
 
 def rust_module_reason(surface_edits: Mapping[str, tuple[Any | None, Any | None]]) -> str | None:

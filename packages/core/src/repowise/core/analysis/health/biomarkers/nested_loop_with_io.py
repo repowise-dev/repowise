@@ -37,6 +37,13 @@ class NestedLoopWithIoDetector:
             if hit.kind != _KIND:
                 continue
             phrasing = _BOUNDARY_PHRASING.get(hit.detail, "an I/O call")
+            if hit.loop is not None and hit.loop.chunked:
+                reason = f"{phrasing} runs once per batch inside an outer loop (batched call)"
+            else:
+                reason = (
+                    f"{phrasing} runs inside a nested loop (O(n·m) round-trips); "
+                    "batch the inner query or restructure the loops"
+                )
             out.append(
                 BiomarkerResult(
                     biomarker_type=self.name,
@@ -45,10 +52,7 @@ class NestedLoopWithIoDetector:
                     line_start=hit.line,
                     line_end=hit.line,
                     details={"boundary_kind": hit.detail, **hit.loop_facts()},
-                    reason=(
-                        f"{phrasing} runs inside a nested loop (O(n·m) round-trips); "
-                        "batch the inner query or restructure the loops"
-                    ),
+                    reason=reason,
                 )
             )
         return out

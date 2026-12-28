@@ -145,12 +145,19 @@ def _lock_for(name: str) -> asyncio.Lock:
     return lock
 
 
-def _cached(repo_id: str, key: str, name: str) -> Any | None:
+def _cached(repo_id: str, key: str, name: str, variant: Any = None) -> Any | None:
     entry = _CACHE.get(repo_id)
     if entry is None or entry[0] != key or name not in entry[1]:
         return None
+    if entry[1].get(_variant_of(name)) != variant:
+        return None
     _CACHE.move_to_end(repo_id)
     return entry[1][name]
+
+
+def _variant_of(name: str) -> str:
+    """Where a projection's *variant* sits, beside its value."""
+    return f"{name}:variant"
 
 
 async def per_index(
@@ -160,6 +167,7 @@ async def per_index(
     build: Callable[[], Awaitable[_T]],
     *,
     persist: bool = False,
+    variant: Any = None,
 ) -> _T:
     """``await build()``, reused until this repo's index changes.
 
@@ -169,6 +177,10 @@ async def per_index(
     rows a health or dead-code run rewrites keeps the in-memory copy only,
     since those runs leave the key where it was and a restart is its refresh.
 
+    *variant* is anything else the value depends on, compared by equality. Only
+    the newest variant is kept, and it is not part of a stored copy, so do not
+    combine it with *persist*.
+
     Keyed by :func:`index_state_key`, shared with the server's other per-index
     caches. Callers must treat the result as read-only: it is shared across
     questions.
@@ -177,11 +189,11 @@ async def per_index(
         await session.execute(select(Repository).where(Repository.id == repo_id))
     ).scalar_one_or_none()
     key = index_state_key(repository)
-    hit = _cached(repo_id, key, name)
+    hit = _cached(repo_id, key, name, variant)
     if hit is not None:
         return hit
     async with _lock_for(name):
-        hit = _cached(repo_id, key, name)
+        hit = _cached(repo_id, key, name, variant)
         if hit is not None:
             return hit
         stored_at = _stored_path(repository, repo_id, name) if persist else None
@@ -192,6 +204,8 @@ async def per_index(
             entry = (key, {})
             _CACHE[repo_id] = entry
         entry[1][name] = value
+        if variant is not None or _variant_of(name) in entry[1]:
+            entry[1][_variant_of(name)] = variant
         _CACHE.move_to_end(repo_id)
         while len(_CACHE) > _CACHE_MAX_REPOS:
             _CACHE.popitem(last=False)

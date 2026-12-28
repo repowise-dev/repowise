@@ -367,25 +367,34 @@ async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
         return (repo_id,)
 
 
-async def _open_to_repo_scope(request: Request, principal: Principal, action: Action) -> bool:
-    """Whether a repo-scoped *principal* may call a route that names no repo: a
-    filtered listing, or a workspace read when its scope covers every member."""
+def _reads_workspace(request: Request, action: Action) -> bool:
+    """Whether the route answers from every member of the workspace."""
     path = getattr(request.scope.get("route"), "path", None) or ""
-    if (request.method, path) in _SCOPE_FILTERED_ROUTES:
-        return True
-    if action is not Action.READ or not (path + "/").startswith("/api/workspace/"):
-        return False
+    return action is Action.READ and (path + "/").startswith("/api/workspace/")
+
+
+async def _covers_workspace(principal: Principal) -> bool:
     # Here, not at the top: it loads the MCP SDK, which the web app starts without.
     from repowise.server.mcp_server._http_auth import may_read_workspace
 
     return await may_read_workspace(principal)
 
 
+async def _open_to_repo_scope(request: Request, principal: Principal, action: Action) -> bool:
+    """Whether a repo-scoped *principal* may call a route that names no repo: a
+    filtered listing, or a workspace read when its scope covers every member."""
+    path = getattr(request.scope.get("route"), "path", None) or ""
+    if (request.method, path) in _SCOPE_FILTERED_ROUTES:
+        return True
+    return _reads_workspace(request, action) and await _covers_workspace(principal)
+
+
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
     """403 unless the route's repo is in scope for the request's action. A
     repo-scoped principal is refused on routes that name no repo, except those
     :func:`_open_to_repo_scope` allows; an action-aware authorizer decides
-    them from the action alone."""
+    them from the action alone, and is asked about every member before a
+    workspace read."""
     authorizer = get_authorizer()
     if not checks_repo_access(principal, authorizer):
         return
@@ -401,7 +410,12 @@ async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
         if await _open_to_repo_scope(request, principal, action):
             return
     elif authorize_repo(principal, (), action, authorizer):
-        return
+        # Without a workspace the route itself answers that there is none.
+        in_workspace = getattr(request.app.state, "workspace_config", None) is not None
+        if not (in_workspace and _reads_workspace(request, action)):
+            return
+        if await _covers_workspace(principal):
+            return
     raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 

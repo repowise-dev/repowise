@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionEdge, DecisionRecord
 
@@ -61,7 +62,9 @@ async def _lineage_records(
         missing_records = list(
             (
                 await session.execute(
-                    select(DecisionRecord).where(DecisionRecord.id.in_(missing_ids))
+                    select(DecisionRecord).where(
+                        DecisionRecord.id.in_(missing_ids), await servable_rows(session)
+                    )
                 )
             )
             .scalars()

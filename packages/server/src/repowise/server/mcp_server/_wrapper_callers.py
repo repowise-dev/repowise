@@ -20,7 +20,7 @@ from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
-from repowise.server.mcp_server._edit_sites import first_call_line
+from repowise.server.mcp_server._edit_sites import call_line_fields
 
 #: Same floor as the direct caller rows, so a hop row is no weaker than they are.
 MIN_CALL_CONFIDENCE = 0.7
@@ -186,8 +186,7 @@ async def forwarding_wrapper_callers(
             row["via"] = edge.resolution_origin
         if rests_on_guess((edge, wrapper_id)):
             row["guess"] = True
-        if call_line := first_call_line(edge.call_lines_json):
-            row["call_line"] = call_line
+        row |= call_line_fields(edge.call_lines_json)
         row["via_wrapper"] = wrapper_id
         rows.append(row)
 

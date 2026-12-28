@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import click
+from rich.markup import escape
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
@@ -23,6 +24,7 @@ from repowise.cli.ui.mascot import owl_status
 from repowise.cli.ui.mode_names import BUILT_FROM_CODE, INDEX_ONLY, model_name, written_by
 from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
+from repowise.core.redaction import redact_secrets
 
 from ._options import InitRun
 
@@ -89,7 +91,7 @@ def _resolve_or_fall_back(run: InitRun) -> None:
             opts.provider_name,
             opts.model,
             run.repo_path,
-            interactive=sys.stdin.isatty() and not opts.yes and not opts.index_only,
+            interactive=stdin_is_console() and not opts.yes and not opts.index_only,
             save_key=opts.save_key,
         )
     except click.ClickException as exc:
@@ -118,7 +120,7 @@ def _resolve_or_fall_back(run: InitRun) -> None:
         # the user to set a key they have already set. That includes an
         # endpoint in config.yaml nobody here confirmed: the reason says how.
         if getattr(exc, "reason", None) == "provider_setup_failed" or getattr(exc, "extra", None):
-            console.print(f"  [dim]{exc}[/dim]")
+            console.print(f"  [dim]{escape(redact_secrets(str(exc)))}[/dim]", soft_wrap=True)
 
 
 def note_subscription_cli(run: InitRun) -> None:
@@ -255,7 +257,6 @@ def resolve_docs_provider(run: InitRun) -> None:
         provider=getattr(run.provider, "provider_name", None),
     )
     _print_provider_summary(run)
-    # Nothing to verify when there is no provider: this run renders from
-    # templates and never calls a model.
-    if run.provider is not None:
+    # Nothing to verify when no model is called: no provider, or a dry run.
+    if run.provider is not None and not run.opts.dry_run:
         verify_provider(run.provider, run.resolved_reasoning, run.repo_path)

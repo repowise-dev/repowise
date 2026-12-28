@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
+from repowise.core.programs import user_environ
+
 # cmd.exe consumes these before the child ever sees them. ``^`` escapes each
 # one for exactly one round of parsing, which is all ``cmd /c`` does.
 _CMD_METACHARS = frozenset('"&|<>^()')
@@ -178,7 +180,7 @@ def run_command(
     """
     if stop_after is not None and os.name == "nt":
         raise ValueError("stop_after needs SIGINT, which Windows cannot send to one process group")
-    full_env = None if env is None else {**os.environ, **env}
+    full_env = {**user_environ(), **(env or {})}
     meter = _TreeCpu.start() if measure_cpu else None
     with tempfile.TemporaryFile() as out:
         stoppable = stoppable or stop_after is not None

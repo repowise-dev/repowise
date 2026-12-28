@@ -37,7 +37,7 @@ def test_self_field_receiver_does_not_duplicate() -> None:
     calls = _parse_calls("func load() {\n    let items = self.repo.fetchAll()\n}\n")
     assert len(calls) == 1
     assert calls[0].target_name == "fetchAll"
-    assert calls[0].receiver_name == "repo"
+    assert calls[0].receiver_name == "self.repo"
 
 
 def test_chained_call_receiver_captures_both_calls() -> None:
@@ -88,6 +88,9 @@ def test_subscripts_are_excluded_from_calls() -> None:
     assert calls == []
 
 
-def test_chained_call_on_subscript_does_not_fall_back_to_bare_name() -> None:
+def test_a_call_on_an_element_says_that_its_object_has_no_name() -> None:
     calls = _parse_calls("func read() {\n    items[0].foo()\n    obj.items[0].bar()\n}\n")
-    assert calls == []
+    assert [(c.target_name, c.receiver_name, c.on_unnamed_object) for c in calls] == [
+        ("foo", None, True),
+        ("bar", None, True),
+    ]

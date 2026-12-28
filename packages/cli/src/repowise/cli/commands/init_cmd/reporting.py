@@ -294,6 +294,7 @@ def _dead_finding(result: Any) -> dict[str, Any]:
     findings = report.findings
     return {
         "dead_unreachable": headline_unreachable(findings, origins),
+        "dead_need_a_look": headline_unreachable(findings, origins, need_a_look=True),
         "dead_safe": sum(1 for f in findings if is_safe(f)),
     }
 

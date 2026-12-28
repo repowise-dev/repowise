@@ -8,8 +8,8 @@ from repowise.core.analysis.dead_code import (
     c_name_uses,
     jsx_prop_guards,
     module_strings,
-    name_occurrences,
 )
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.token_cache import _CACHE_FILENAME, token_cache
 
 SOURCE = {
@@ -22,12 +22,12 @@ NAMES = {b"run_task", b"other", b"absent_name"}
 
 
 def _scan(source: dict[str, bytes]) -> tuple:
-    code = c_name_uses._CodeOnly(source)
+    uses = c_name_uses._UseIndex(Mentions(source), NAMES, {})
     index = module_strings._ModuleIndex(["pkg/helpers.py"])
     return (
-        name_occurrences.occurrence_files(source, NAMES),
-        name_occurrences.occurrence_files(code, NAMES, code.identifiers),
-        name_occurrences._files_naming({"src/config/setup.ts"}, source),
+        Mentions(source).writers(NAMES),
+        uses._code_identifiers("src/b.c"),
+        Mentions(source).namers({"src/config/setup.ts"}),
         module_strings._named_by_strings(source, index, {"src/a.py": "src"}),
     )
 
@@ -48,7 +48,7 @@ def test_changed_file_is_rescanned(tmp_path: Path) -> None:
         _scan(SOURCE)
     changed = {**SOURCE, "src/c.ts": b"absent_name();\n"}
     with token_cache(tmp_path):
-        found = name_occurrences.occurrence_files(changed, NAMES)
+        found = Mentions(changed).writers(NAMES)
     assert found[b"absent_name"] == {"src/c.ts"}
     assert "src/c.ts" not in found[b"other"]
 

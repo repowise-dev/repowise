@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import chain
+from itertools import chain, takewhile
 from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
@@ -1101,7 +1101,12 @@ def _rust_route_calls(
             yield head, content[head.end() : close]
 
 
-def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMatch:
+def _rust_route(
+    head: re.Match[str], verb: str, call: re.Match[str] | None
+) -> RouteMatch:
+    """The route of *head*, served by the ``handler`` that *call*, a match in the text
+    after *head*, names."""
+    handler = call.group("handler") if call else None
     return RouteMatch(
         verb=verb.upper(),
         path=head.groupdict().get("path"),
@@ -1109,6 +1114,7 @@ def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMat
         handler=handler,
         offset=head.start(),
         paren_offset=head.start("paren"),
+        handler_offset=head.end() + call.start("handler") if call and handler else None,
     )
 
 
@@ -1129,7 +1135,7 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
             m = _AXUM_METHOD_RE.match(region, i)
             if m is None:
                 continue
-            yield _rust_route(head, m.group("verb"), m.group("handler"))
+            yield _rust_route(head, m.group("verb"), m)
 
 
 def actix_routes(content: str) -> Iterator[RouteMatch]:
@@ -1146,7 +1152,7 @@ def actix_routes(content: str) -> Iterator[RouteMatch]:
             elif to := _ACTIX_TO_RE.match(region, i):
                 break
         if verb is not None:
-            yield _rust_route(head, verb.group("verb"), to.group("handler") if to else None)
+            yield _rust_route(head, verb.group("verb"), to)
 
 
 # ---------------------------------------------------------------------------
@@ -1454,6 +1460,9 @@ _JAXRS_VERB_RE = re.compile(rf"@(?P<verb>{_JAXRS_VERBS})\b")
 # Any `@Path(...)`, literal or not.
 _JAXRS_PATH_OPEN_RE = re.compile(r"@Path\s*\(")
 
+# Annotations in a row, their arguments left out.
+_ANNOTATION_RUN_RE = re.compile(r"(?:@[\w.]+|[\s()])*")
+
 # A MicroProfile REST client: a JAX-RS interface whose routes are calls out.
 _MICROPROFILE_CLIENT_RE = re.compile(r"@RegisterRestClient\b")
 
@@ -1492,6 +1501,12 @@ def jaxrs_class_paths(content: str) -> list[tuple[int, str]]:
     return out
 
 
+def _only_annotations(content: str, start: int, end: int) -> bool:
+    """Whether *content* holds nothing but annotations and comments from *start* to *end*."""
+    code = takewhile(lambda at: at[0] < end, _jvm_code(content, start))
+    return _ANNOTATION_RUN_RE.fullmatch("".join(c for _, c, depth in code if depth == 0)) is not None
+
+
 def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     """Verb-annotated resource methods in *content*.
 
@@ -1499,10 +1514,21 @@ def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     ``None`` when it names one this cannot read (a constant); the class prefix
     is stitched on by the consumer, the only side that knows how to compose one.
     """
+    annotations = micronaut_annotations(content)
+    paths = [m for m in _JAXRS_PATH_OPEN_RE.finditer(content) if m.start() in annotations]
     for m in _JAXRS_VERB_RE.finditer(content):
         end = _jaxrs_decl_end(content, m.start())
-        sub = _JAXRS_PATH_RE.search(content, m.end(), end)
-        if sub is None and _JAXRS_PATH_OPEN_RE.search(content, m.end(), end):
+        above = next((p.start() for p in reversed(paths) if p.start() < m.start()), None)
+        if (
+            above is not None
+            and _jaxrs_decl_end(content, above) == end
+            and _only_annotations(content, above, m.start())
+        ):
+            sub = _JAXRS_PATH_RE.match(content, above)
+            path = sub.group("path") if sub else None
+        elif (sub := _JAXRS_PATH_RE.search(content, m.end(), end)) is None and (
+            _JAXRS_PATH_OPEN_RE.search(content, m.end(), end)
+        ):
             path = None
         else:
             path = sub.group("path") if sub else ""
@@ -2294,6 +2320,70 @@ def microprofile_rest_clients(
             literal = _JAXRS_PATH_RE.match(content, m.start())
             paths[_jaxrs_decl_end(content, m.start())] = literal.group("path") if literal else None
     return [(start, end, args, paths.get(start, "")) for start, end, args in clients]
+
+
+# A Retrofit interface declares calls out with the JAX-RS verb names, but the
+# path rides inside the verb annotation (`@GET("users/{id}")`) and `@Path`
+# names a parameter, so the JAX-RS reader takes the parameter for the route.
+# Which verb names are Retrofit's is settled by the imports: a simple name is
+# imported once, so `@GET` in a file importing `retrofit2.http.GET` cannot be
+# Jakarta's, and a resource beside the client keeps the verbs it imported
+# from Jakarta.
+_RETROFIT_VERBS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+_RETROFIT_IMPORT_RE = re.compile(
+    r"^[^\S\n]*import\s+retrofit2\.http\.(\w+|\*)(?:\s+as\s+(\w+))?\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+# An explicit import of a verb name wins over the wildcard beside it.
+_OTHER_VERB_IMPORT_RE = re.compile(
+    rf"^[^\S\n]*import\s+(?!retrofit2\.http\.)[\w.]+\.({'|'.join(_RETROFIT_VERBS)})\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+_RETROFIT_PATH_RE = re.compile(r"""\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']*)["']\s*\)""")
+
+
+def _retrofit_annotation_names(content: str) -> dict[str, str]:
+    """Annotation name -> verb, for the verb names *content* imports from Retrofit."""
+    names: dict[str, str] = {}
+    for m in _RETROFIT_IMPORT_RE.finditer(content):
+        imported, alias = m.group(1), m.group(2)
+        if imported == "*":
+            taken = set(_OTHER_VERB_IMPORT_RE.findall(content))
+            names.update({verb: verb for verb in _RETROFIT_VERBS if verb not in taken})
+        elif imported in _RETROFIT_VERBS:
+            names[alias or imported] = imported
+    return names
+
+
+def retrofit_routes(
+    content: str, annotations: set[int] | None = None
+) -> Iterator[RouteMatch]:
+    """Calls a Retrofit interface in *content* declares, verb and path in one annotation.
+
+    Only verb names imported from ``retrofit2.http`` (or written fully
+    qualified) are read. ``path`` is ``None`` when the argument is not one
+    literal, and for a bare verb, whose URL arrives in an ``@Url`` parameter.
+    """
+    if "retrofit2.http" not in content:
+        return
+    names = _retrofit_annotation_names(content)
+    qualified = rf"retrofit2\.http\.(?P<qualified>{'|'.join(_RETROFIT_VERBS)})"
+    simple = rf"(?P<simple>{'|'.join(map(re.escape, names))})" if names else None
+    pattern = re.compile(rf"@(?:{qualified}|{simple})\b" if simple else rf"@{qualified}\b")
+    code = micronaut_annotations(content) if annotations is None else annotations
+    for m in pattern.finditer(content):
+        if m.start() not in code:
+            continue
+        args = _spring_args(content, m.end())
+        literal = _RETROFIT_PATH_RE.fullmatch(args) if args else None
+        yield RouteMatch(
+            verb=m.group("qualified") or names[m.group("simple")],
+            path=literal.group("path") if literal else None,
+            receiver=None,
+            handler=None,
+            offset=m.start(),
+            paren_offset=m.start(),
+        )
 
 
 def _client_types(

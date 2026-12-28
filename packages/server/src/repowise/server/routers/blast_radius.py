@@ -339,6 +339,9 @@ async def _review(
         if selecting is not None:
             selecting.cancel()
         raise
+    if revspec is None and not scored.working_tree:
+        # The score fell back to HEAD, which is not the change being read.
+        return None, "No uncommitted change the score reads."
     try:
         tests = (
             await selecting

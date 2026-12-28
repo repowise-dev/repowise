@@ -434,6 +434,17 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
+# Browserify's prelude: the module loader probes for ``require`` and throws
+# ``MODULE_NOT_FOUND`` inside its wrapper. Both the older ``(function e(t,n,r)``
+# and the newer ``(function(){function r(e,n,t)`` wrapper start the bundle, so
+# anchor the probe to the wrapper and keep hand-written optional loaders out.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"(?:\(function\s+e\(t,n,r\)\s*\{|\(function\(\)\s*\{\s*function\s+r\(e,n,t\))"
+    r"[\s\S]{0,300}?"
+    r"(?:typeof\s+require\s*===?\s*[\"']function[\"']\s*&&\s*require"
+    r"|[\"']function[\"']\s*===?\s*typeof\s+require\s*&&\s*require)"
+    r"[\s\S]{0,1200}?MODULE_NOT_FOUND"
+)
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -460,7 +471,9 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at)
+        or _ESBUILD_HELPER_RE.match(body, code_at)
+        or _BROWSERIFY_PRELUDE_RE.search(body, code_at, min(len(body), code_at + 4096))
     )
 
 
@@ -2139,16 +2152,31 @@ def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> Code
     return path_origin(path)
 
 
+def _is_infra_language_path(path: str) -> bool:
+    """Whether the language registry classifies *path* as a passthrough infra language."""
+    from .ingestion.languages.registry import REGISTRY
+
+    pure = PurePosixPath(path.replace("\\", "/"))
+    lang = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
+    spec = REGISTRY.get(lang)
+    return bool(spec is not None and spec.is_infra and spec.is_passthrough)
+
+
 def owes_a_test(path: str, origin: str | None = None) -> bool:
     """Whether a missing test for *path* is a gap worth naming.
 
     Only shipped code owes one. Generated, vendored, build, tooling, docs
-    example and data code, and a schema migration, read "no test" as noise: every
-    surface that says a file is untested (``pr_blast.file_tests``, the health
-    biomarkers, the inventory's "Untested" filter) asks this. *origin* is the
-    stored ``code_origin`` when there is one; without it the path decides.
+    example and data code, infra files, and a schema migration, read "no test"
+    as noise: every surface that says a file is untested (``pr_blast.file_tests``,
+    the health biomarkers, the inventory's "Untested" filter) asks this.
+    *origin* is the stored ``code_origin`` when there is one; without it the
+    path decides.
     """
-    return (origin or path_origin(path)) == "production" and not is_migration_path(path)
+    return (
+        (origin or path_origin(path)) == "production"
+        and not is_migration_path(path)
+        and not _is_infra_language_path(path)
+    )
 
 
 def prefer_production(

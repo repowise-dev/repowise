@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -52,10 +52,6 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
 _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
-# A quoted string (kept, so a ``//`` in a URL or a path is not a comment) or a line comment.
-_TRAILING_COMMENT_RE = re.compile(
-    r"""(?P<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*"""
-)
 # ``project(':x').projectDir = file('dir')`` or ``new File(settingsDir, 'dir')``,
 # in either quote style. A path held in a variable does not match.
 _PROJECT_DIR_RE = re.compile(
@@ -81,8 +77,10 @@ _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
     r"^\s*(application|java-library|maven-publish|signing|java|war|ear)\s*$", re.MULTILINE
 )
-_GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# A string is matched first: ``'**/*.class'`` opens no comment.
+_GRADLE_COMMENT_RE = re.compile(
+    r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*""", re.DOTALL
+)
 # One plugin entry ending in ``apply false``, with its optional ``version``.
 _APPLY_FALSE_RE = re.compile(
     r"""(?:\bid\s*\(?\s*["'][^"']+["']\s*\)?|\balias\s*\([^)]*\)|`[^`]+`)"""
@@ -167,10 +165,6 @@ class JvmGradleIndex:
 # Settings parsing
 # ---------------------------------------------------------------------------
 
-def _strip_line_comments(code: str) -> str:
-    return _TRAILING_COMMENT_RE.sub(lambda m: m.group("string") or "", code)
-
-
 def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     """Return (module_names, project_dir_overrides) from settings.gradle(.kts)."""
     if not settings_file.is_file():
@@ -182,10 +176,7 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
 
     # Drop comments first: a comment between two items would otherwise end
     # the list, and a commented-out include or projectDir would still register.
-    code = _GRADLE_BLOCK_COMMENT_RE.sub(
-        lambda m: "\n" * m.group(0).count("\n"), text
-    )
-    code = _strip_line_comments(code)
+    code = strip_gradle_comments(text)
 
     modules: list[str] = []
     for match in _INCLUDE_RE.finditer(code):
@@ -218,7 +209,7 @@ def included_builds(settings_text: str) -> list[str]:
 def plugin_builds(settings_text: str) -> list[str]:
     """The :func:`included_builds` a settings script composes in only for their
     Gradle plugins: those inside ``pluginManagement { }``."""
-    text = _strip_line_comments(_GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    text = strip_gradle_comments(settings_text)
     opening = _PLUGIN_MANAGEMENT_RE.search(text)
     if opening is None:
         return []
@@ -289,6 +280,21 @@ _HELPER_RE = re.compile(
 # ``project(":core:util")`` and ``(projects.core.util)``.
 _PROJECT_RE = re.compile(r"""\bproject\s*\(\s*(?:path\s*[=:]\s*)?["'](:[^"']+)["']""")
 _ACCESSOR_RE = re.compile(r"\(\s*projects\.([\w.]+)")
+# How a statement that names one starts: ``testImplementation(files(``, ``"api"(``, ``implementation ``,
+# ``add("testImplementation", ``.
+_CONFIGURATION_RE = re.compile(
+    r"""\s*(?:else\b\s*)?(?:if\s*\((?:[^()\n]|\([^()\n]*\))*\)\s*)?(?:\w+\s*\.\s*)*"""
+    r"""(?:add(?:\s*\(\s*|\s+)["'](\w+)["']\s*,|["'`]?(\w+)["'`]?\s*[(\s])"""
+)
+_FIXTURES_RE = re.compile(r"\btestFixtures\s*\(\s*(?:(?:platform|enforcedPlatform)\s*\(\s*)*\Z")
+#: How far back the start of a statement is looked for.
+_STATEMENT_LENGTH = 4000
+# What stands behind one whose test classes are asked for: ``project(":a").sourceSets.test.output``
+# and ``project(path: ":a", configuration: "testArtifacts")``.
+_TEST_OUTPUT_RE = re.compile(
+    r"""\s*\)?\s*(?:\.\s*sourceSets\s*(?:\.\s*|\[\s*["'])test\b|,\s*configuration\s*[:=]\s*["']test(?!Fixtures))"""
+)
+_TEST_CONFIGURATION_RE = re.compile(r"^test|Test")
 
 # The default hierarchy template (Kotlin 1.9.20+): who each platform group sits under.
 _COMMON = "common"
@@ -476,15 +482,61 @@ class SourceSetGraph:
     modules: dict[str, SourceSetModule] = field(default_factory=dict)
     # The modules each module's build script names (``project(":a:b")``), as ``a/b``.
     projects: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Those of them that only its tests need.
+    of_tests: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules each module's ``pom.xml`` depends on.
+    poms: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules that what each module ships is built with, by either kind of build, and
+    # those whose tests (a ``test-jar``) or ``testFixtures`` it is built with.
+    shipped: dict[str, frozenset[str]] = field(default_factory=dict)
+    test_jars: dict[str, frozenset[str]] = field(default_factory=dict)
+    fixtures: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The modules with a Gradle script.
+    scripted: set[str] = field(default_factory=set)
+    _lent: dict[str, tuple[frozenset[str], frozenset[str]]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def module_distance(self, importer: str, candidate: str) -> int:
         """0 for a file of the *importer*'s own module, 1 for one of a module its build
-        script names, 2 for any other."""
+        script names, 2 for any other. What only the tests need is far from shipped code."""
         located, other = _locate_source_set(importer), _locate_source_set(candidate)
         if located is None or other is None or located[0] == other[0]:
             return 0
-        named = self.projects.get(located[0], ())
+        ships = _is_shipped(located[1])
+        if other[0] in (self.shipped if ships else self.poms).get(located[0], ()):
+            return 1
+        far = self.of_tests.get(located[0], ()) if ships else ()
+        named = (name for name in self.projects.get(located[0], ()) if name not in far)
         return 1 if any(_is_project(other[0], name, located[0]) for name in named) else 2
+
+    def leaves_out(self, importer: str, candidate: str) -> bool:
+        """Whether *candidate* is test code and *importer* shipped code built without it."""
+        located, other = _locate_source_set(importer), _locate_source_set(candidate)
+        if located is None or other is None or not _is_shipped(located[1]):
+            return False
+        if other[1] == "testFixtures":
+            # Without its script nobody knows whom they are lent to.
+            told = located[0] in self.scripted and other[0] in self.scripted
+            return told and other[0] not in self._lent_to(located[0])[1]
+        return bool(_OF_TESTS.search(other[1])) and other[0] not in self._lent_to(located[0])[0]
+
+    def _lent_to(self, module: str) -> tuple[frozenset[str], frozenset[str]]:
+        """The modules whose tests, and those whose fixtures, reach what *module* ships:
+        a module passes on what it is built with."""
+        if module not in self._lent:
+            reached = [module]
+            seen = {module}
+            for one in reached:
+                more = self.shipped.get(one, frozenset()) - seen
+                seen |= more
+                reached += sorted(more)
+            tests, fixtures = (
+                frozenset().union(*(lent.get(one, ()) for one in reached))
+                for lent in (self.test_jars, self.fixtures)
+            )
+            self._lent[module] = (tests, fixtures)
+        return self._lent[module]
 
     def scope(self, importer: str, candidate: str) -> tuple[SourceSetModule, str, str] | None:
         """``(module, importer's set, candidate's set)`` when both sit in one multiplatform module."""
@@ -511,6 +563,62 @@ def _locate_source_set(path: str) -> tuple[str, str] | None:
     return path[: match.start()], match.group(0).strip("/").split("/")[1]
 
 
+#: ``test``, ``androidTest``, ``testDebug``; ``testFixtures`` may be lent to other code.
+_OF_TESTS = re.compile(r"^test(?!Fixtures)|Test")
+
+
+def _is_shipped(name: str) -> bool:
+    """Whether the source set *name* is known to be no test code. A set of any other name
+    (``it``, ``jmh``) may well use the tests' helpers."""
+    return name in ("main", "debug", "release") or name.endswith("Main")
+
+
+def _link_poms(graph: SourceSetGraph, roots: Iterable[str], repo_path: Path) -> None:
+    """Adds what the ``pom.xml`` of each module in *roots* depends on."""
+    from ..external_systems.maven_model import load_maven_reactor
+
+    poms = [pom for root in roots if (pom := repo_path / root / "pom.xml").is_file()]
+    if not poms:
+        return
+    made = {
+        project.manifest.rpartition("/")[0]: project
+        for project in load_maven_reactor(repo_path, poms).projects
+        if not project.has_unresolved_coordinate
+    }
+    makers: dict[str, set[str]] = {}
+    for root, project in made.items():
+        makers.setdefault(project.coordinate, set()).add(root)
+    for root, project in made.items():
+        for needed in project.dependencies:
+            found = makers.get(needed.coordinate)
+            if found is None:
+                continue
+            graph.poms[root] = graph.poms.get(root, frozenset()) | found
+            if needed.scope not in ("compile", "provided", "system"):
+                continue
+            graph.shipped[root] = graph.shipped.get(root, frozenset()) | found
+            if needed.dependency_type == "test-jar" or needed.classifier == "tests":
+                graph.test_jars[root] = graph.test_jars.get(root, frozenset()) | found
+
+
+def _link_script(graph: SourceSetGraph, root: str, script: str, roots: Container[str]) -> None:
+    """Adds the modules that the Gradle *script* of the module *root* names."""
+    if not script:
+        return
+    graph.scripted.add(root)
+    if not (projects := _named_projects(script)):
+        return
+    graph.projects[root] = projects
+    shipped, lent, tests = _shipped_projects(script)
+    graph.of_tests[root] = frozenset(projects) - shipped
+    kinds = (graph.shipped, shipped), (graph.fixtures, lent), (graph.test_jars, tests)
+    for linked, names in kinds:
+        above = [root[:i] for i in range(len(root) + 1) if root[i : i + 1] in ("", "/")]
+        places = {f"{at}/{name}" for at in above for name in names} | names
+        if found := frozenset(place for place in places if place in roots):
+            linked[root] = linked.get(root, frozenset()) | found
+
+
 def _read_build_script(module_dir: Path) -> str:
     """The comment-free text of *module_dir*'s ``build.gradle(.kts)``, or ``""``."""
     texts: list[str] = []
@@ -519,19 +627,82 @@ def _read_build_script(module_dir: Path) -> str:
             text = (module_dir / build_name).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-        texts.append(_GRADLE_LINE_COMMENT_RE.sub("", text))
+        texts.append(strip_gradle_comments(text))
     return "\n".join(texts)
+
+
+def _project_uses(script: str) -> Iterator[tuple[str, int, int]]:
+    """Each module that a build *script* names, as a directory, and where that is written."""
+    for match in _PROJECT_RE.finditer(script):
+        yield match.group(1).strip(":").replace(":", "/"), match.start(), match.end()
+    for match in _ACCESSOR_RE.finditer(script):
+        dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
+        yield dashed.replace(".", "/"), match.start() + 1, match.end()
 
 
 def _named_projects(script: str) -> tuple[str, ...]:
     """The modules a build *script* names, as directories: ``project(":a:b")``, and the
     accessor ``projects.a.bC`` for ``:a:b-c``. What they pass on (``api``) is not followed."""
-    paths = [m.group(1).strip(":").replace(":", "/") for m in _PROJECT_RE.finditer(script)]
-    for match in _ACCESSOR_RE.finditer(script):
-        dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
-        paths.append(dashed.replace(".", "/"))
-    return tuple(sorted({p for p in paths if p}))
+    return tuple(sorted({name for name, _, _ in _project_uses(script) if name}))
+
+
+def _statement_before(script: str, at: int) -> str:
+    """The text from the start of the statement around *at* up to there. A line goes on
+    after an open bracket or a comma."""
+    depth = 0
+    i = at
+    first = max(0, at - _STATEMENT_LENGTH)
+    while i > first:
+        char = script[i - 1]
+        if char in ")]":
+            depth += 1
+        elif char in "([":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (
+            char in "{};" or (char == "\n" and script[first : i - 1].rstrip()[-1:] not in tuple("([,"))
+        ):
+            break
+        i -= 1
+    return script[i:at]
+
+
+def _shipped_projects(script: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """The modules a build *script* names for more than its tests, and those of them whose
+    ``testFixtures`` and whose tests it asks for."""
+    shipped: set[str] = set()
+    lent: set[str] = set()
+    tests: set[str] = set()
+    for name, at, end in _project_uses(script):
+        before = _statement_before(script, at)
+        use = _CONFIGURATION_RE.match(before)
+        if not name or (use and _TEST_CONFIGURATION_RE.search(use.group(1) or use.group(2))):
+            continue
+        shipped.add(name)
+        if _FIXTURES_RE.search(before):
+            lent.add(name)
+        if _TEST_OUTPUT_RE.match(script, end):
+            tests.add(name)
+    return frozenset(shipped), frozenset(lent), frozenset(tests)
+
+
+# What makes a framework for Apple of a multiplatform module.
+_MAKES_FRAMEWORK_RE = re.compile(
+    r"\bbinaries\s*(?:\.\s*|\{[^}]*?\b)framework\b|\bcocoapods\s*\{|\bXCFramework\s*\("
+)
+_FRAMEWORK_RE = re.compile(r"""\bbaseName\s*=?\s*["'](\w+)["']|\bXCFramework\s*\(\s*["'](\w+)["']""")
+
+
+def framework_names(module_dir: Path) -> list[str]:
+    """What Swift imports the Kotlin module in *module_dir* as: the names its build script
+    gives its Apple frameworks, else its own. None where the script declares no framework
+    or gives it a name that cannot be read."""
+    script = _read_build_script(module_dir)
+    if not _MAKES_FRAMEWORK_RE.search(script):
+        return []
+    said = {one or other for one, other in _FRAMEWORK_RE.findall(script)}
+    if said or re.search(r"\bbaseName\b", script):
+        return sorted(said)
+    return [re.sub(r"\W", "_", module_dir.name)]
 
 
 def build_script_facts(script_path: Path) -> list[Any]:
@@ -545,6 +716,8 @@ def build_script_facts(script_path: Path) -> list[Any]:
         bool(_MULTIPLATFORM_PLUGIN_RE.search(script)),
         _parse_source_set_edges(script, known),
         sorted(set(_HELPER_RE.findall(script))),
+        framework_names(script_path.parent),
+        *map(sorted, _shipped_projects(script)),
         _named_projects(script),
     ]
 
@@ -570,10 +743,11 @@ def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> Sour
             names_by_module.setdefault(located[0], set()).add(located[1])
 
     graph = SourceSetGraph()
+    if repo_path is not None:
+        _link_poms(graph, names_by_module, repo_path)
     for root, names in names_by_module.items():
         script = _read_build_script(repo_path / root) if repo_path is not None else ""
-        if projects := _named_projects(script):
-            graph.projects[root] = projects
+        _link_script(graph, root, script, names_by_module)
         if not (
             any(_is_template_set(name) for name in names)
             or _MULTIPLATFORM_PLUGIN_RE.search(script)
@@ -720,8 +894,7 @@ def strip_gradle_comments(text: str) -> str:
 
     The same syntax as Java, Kotlin and Groovy sources, so a plugin class reads the same way.
     """
-    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+    return _GRADLE_COMMENT_RE.sub(lambda m: m.group(1) or "\n" * m.group(0).count("\n"), text)
 
 
 def plugins_in_script(text: str) -> frozenset[str]:

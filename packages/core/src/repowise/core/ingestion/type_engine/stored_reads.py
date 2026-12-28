@@ -21,7 +21,7 @@ from .reads import Key, ReadLog
 #: The languages rows are kept for: those with an engine whose changed declarations an
 #: update patches around. One that logs more kinds of keys (C#'s "ns" and
 #: "project") needs them in :func:`changed_keys` first.
-READS_KEPT = frozenset({"python", "typescript", "javascript", "rust"})
+READS_KEPT = frozenset({"python", "typescript", "javascript", "rust", "cpp"})
 
 #: Per file, each key once. Tuples, as a set takes three times the memory of one, or more.
 Rows = Mapping[str, tuple[Key, ...]]
@@ -91,7 +91,8 @@ def changed_keys(path: str, before: Header | None, after: Header | None) -> set[
     """The keys of what an edit to *path* declares differently. None: no such file.
 
     An import is a declaration too. That one leads elsewhere though nobody edited it is
-    for the caller to say (``("import", path, module)``)."""
+    for the caller to say (``("import", path, module)``), and that the includes of a file
+    do (``("reach", path)``) shows only once the graph is built."""
     old, new = _declared(path, before), _declared(path, after)
     changed = {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
     if before is None or after is None:

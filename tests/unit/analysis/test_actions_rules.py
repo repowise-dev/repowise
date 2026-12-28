@@ -157,6 +157,23 @@ def test_leads_carry_the_shared_break_up_verdict() -> None:
     }
 
 
+def test_a_finding_that_costs_no_points_still_leads_to_a_review() -> None:
+    from repowise.core.analysis.actions.build import with_leads
+
+    def row(marker: str, impact: float) -> dict:
+        return {"file_path": "src/a.py", "biomarker_type": marker, "severity": "medium",
+                "function_name": "run", "line_start": 1, "line_end": 9, "reason": "",
+                "health_impact": impact, "details_json": "{}"}
+
+    files = {"src/a.py": _file("src/a.py", tests_reaching=3)}
+    out = with_leads(files, [row("io_in_loop", 0.0), row("change_entropy", 0.5)])
+    (a,) = _run(code.fragile_file, _facts(list(out.values()))).actions
+    assert a.title == "Review why fixes keep landing in `src/a.py`: tests reach it"
+    # Advisory alone stays silent.
+    out = with_leads(files, [row("assertion_free_test", 0.0)])
+    assert out["src/a.py"].lead is None
+
+
 def test_fragile_covered_without_lead_is_silent() -> None:
     f = _file("src/a.py", line_coverage_pct=91.0)
     assert _run(code.fragile_file, _facts([f])).actions == ()

@@ -140,9 +140,13 @@ Scoped tokens are an optional second credential. List them in
   session listings return only what is in scope. The `GET /api/workspace`
   routes answer a token that covers every member of the workspace.
 - **Shared settings**, such as a provider's API key, need a token without
-  `repos`.
+  `repos`. So does a provider's address (`base_url`), for one repository too:
+  `PATCH /api/providers/active` and `PATCH /api/repos/{id}/settings` answer
+  `403` with the command to run on the server's machine. See
+  [CONFIG.md](CONFIG.md#provider-auto-detection).
 - **A token with `tools`** is refused on every REST route except chat, which
-  runs only the tools in its scope.
+  runs only the tools in its scope. A webhook route without a secret refuses
+  it too.
 - **MCP over streamable HTTP and SSE** uses the same check. A missing bearer
   gets `401` and `WWW-Authenticate: Bearer resource_metadata="..."`, pointing at
   an RFC 9728 document under `/.well-known/oauth-protected-resource`. Set
@@ -190,9 +194,11 @@ probe endpoints are open:
 | `GET /api/jobs/{job_id}/stream` | bearer, or the per-job `?token=` in section 4.1, because an `EventSource` cannot set headers |
 | everything else under `/api` | bearer |
 
-With no webhook secret configured, loopback callers are accepted and a
-non-loopback caller gets `403`. A bad signature is
-`401 {"detail": "Invalid signature"}`. A missing `sha256=` prefix on the GitHub
+With no webhook secret configured, a server without a key or a tokens file
+accepts loopback callers. Otherwise a delivery needs a bearer: the key, or a
+token without `tools`, whose `repos` must cover the repository a push syncs.
+Any other caller gets `403`.
+A bad signature is `401 {"detail": "Invalid signature"}`. A missing `sha256=` prefix on the GitHub
 route is `401`, a present `sha256=` prefix on the Gitea route is `401` (Gitea
 and Forgejo send bare hex), and a bad GitLab token is
 `401 {"detail": "Invalid token"}`.

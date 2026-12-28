@@ -57,16 +57,14 @@ async def _sync(
     (``--source``), a source whose settings are set runs even where it does not
     apply, so its own refusal says why.
     """
-    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.cli.helpers import open_index
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.source_sync import busy, not_configured, source_lock
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        factory = create_session_factory(engine)
+    async with open_index(repo_path) as factory:
+        if factory is None:
+            return None
         async with get_session(factory) as session:
             if await get_repository_by_path(session, str(repo_path)) is None:
                 return None
@@ -83,8 +81,6 @@ async def _sync(
                 _log.warning("source %s not synced: %s", p.ledger_id, type(exc).__name__)
                 results.append(_failed(p, exc))
         return results
-    finally:
-        await engine.dispose()
 
 
 async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:

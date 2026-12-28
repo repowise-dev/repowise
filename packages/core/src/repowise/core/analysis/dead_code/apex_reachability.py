@@ -35,9 +35,9 @@ from ...ingestion.traverser import is_output_dir
 from .constants import never_flag_path
 from .contract_methods import APEX_PLATFORM_TYPES
 from .file_reachability import has_dependency_importer
+from .mentions import IDENTIFIER_RE, MIN_ANSWERABLE_NAME_LEN
 from .models import DeadCodeFindingData, DeadCodeKind
-from .name_occurrences import IDENTIFIER_RE, MIN_ANSWERABLE_NAME_LEN
-from .risk_factors import UNPROVEN_EXPORT_CONFIDENCE
+from .risk_factors import Doubt
 
 APEX_LANGUAGE = "apex"
 
@@ -559,8 +559,7 @@ def settle_apex_findings(
         if _apex_symbol_used(f, liveness, source_map, headers, token_lines):
             continue
         if f.kind is DeadCodeKind.UNUSED_EXPORT:
-            f.confidence = min(f.confidence, UNPROVEN_EXPORT_CONFIDENCE)
-            f.safe_to_delete = False
+            f.doubt(Doubt.UNPROVEN_ABSENCE)
             if f.symbol_kind == "method":
                 # Nothing imports a method, so state the search that was made.
                 f.reason = f"Public method '{f.symbol_name}' is not named by any live code or metadata"

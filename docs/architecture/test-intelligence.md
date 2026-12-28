@@ -267,6 +267,10 @@ tests with a setting that is not read (`dir`, `roots`, `projects` of Jest,
 `testPathIgnorePatterns`), changes nothing. The index applies the same rule, so such a file
 leaves the production health numbers, dead code and entry points.
 
+Node's own runner and AVA need no config, so a `package.json` script that runs one counts as it:
+under `"test": "node --test"`, `test.js`, `parse-test.js` and `test-parse.js` are tests when they
+declare a case. AVA takes `test.js` only at the root, `src/` or `source/`.
+
 ## Module-level changes
 
 pytest-cov records a module's top-level lines (imports, constants, class bodies,

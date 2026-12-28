@@ -34,6 +34,7 @@ from repowise.server.mcp_server._helpers import (
     filter_path_list,
     filter_rows_by_attr,
     is_excluded,
+    private_file_error,
 )
 from repowise.server.mcp_server._references import symbol_identity
 from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
@@ -155,6 +156,11 @@ def _size_exclusion_note(repo_root: Any, target: str) -> str | None:
         f"({size_bytes // 1024:,} KB). It has no page and no symbols, and "
         "`repowise update` will not create them. Read the file directly."
     )
+
+
+async def _private(q: TargetQuery) -> Resolution | None:
+    error = private_file_error(q.target)
+    return {"target": q.target, "error": error} if error else None
 
 
 async def _excluded(q: TargetQuery) -> Resolution | None:
@@ -488,9 +494,11 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     return miss
 
 
-#: The ladder, in precedence order. The first four are the indexed kinds; the
-#: rest are fallbacks for targets with no page and no symbol row.
+#: The ladder, in precedence order. The first two refuse a path, the next three
+#: are the indexed kinds, and the rest are fallbacks for targets with no page
+#: and no symbol row.
 _RESOLVERS: tuple[Resolver, ...] = (
+    _private,
     _excluded,
     _file_page,
     _module_page,

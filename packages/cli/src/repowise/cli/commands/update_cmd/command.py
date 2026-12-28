@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -89,6 +90,7 @@ from repowise.core.pipeline.index_ahead import (
     record_index_ahead,
 )
 from repowise.core.reasoning import REASONING_MODES
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 
 from .config_changes import classify_config_changes, retain_stale_buckets
@@ -221,8 +223,8 @@ def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> N
         try:
             outcome = embed_owed_pages(repo_path, embedder)
         except Exception as exc:
-            log.debug("owed_vectors_failed", error=str(exc))
-            message = f"Pages an earlier run left out of semantic search were not embedded: {exc}"
+            log.debug("owed_vectors_failed", error=redact_secrets(str(exc)))
+            message = f"Pages an earlier run left out of semantic search were not embedded: {redact_secrets(str(exc))}"
             warn(escape(message))
             run.degraded.append(message)
             return
@@ -325,12 +327,12 @@ def _record_timings(repo_path: Any, timings: PhaseTimings) -> None:
 def _refresh_editor_stamp(
     repo_path: Any, agents_md: bool | None, degraded: list[str] | None = None
 ) -> None:
-    """Re-stamp managed editor files (CLAUDE.md / AGENTS.md), best-effort.
+    """Refresh managed editor files (CLAUDE.md / AGENTS.md), best-effort.
 
     Runs on every update outcome — including the "already up to date" and
-    "no changed files" fast paths, matching the workspace flow — so the
-    "Last indexed" stamp always reflects the latest successful sync check
-    instead of freezing at the last content-changing run.
+    "no changed files" fast paths, matching the workspace flow — so the block
+    always reflects the latest successful sync check instead of freezing at the
+    last content-changing run.
     """
     try:
         from repowise.cli.editor_integrations.defaults import get_default_project_file_overrides
@@ -365,17 +367,15 @@ def _surface_release_news(*, written_by: str | None) -> None:
     from repowise.cli.whats_new import (
         load_changelog_entries,
         render_update_advisory,
-        render_whats_new,
+        render_upgrade_summary,
     )
 
     if written_by and written_by != __version__:
-        entries = load_changelog_entries()
-        render_whats_new(
+        render_upgrade_summary(
             console,
-            entries,
+            load_changelog_entries(),
             since_version=written_by,
             up_to_version=__version__,
-            title=f"Upgraded to v{__version__} - what's new",
         )
     render_update_advisory(console, get_cli_update_check_cached())
 
@@ -1013,6 +1013,7 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             concurrency=opts.concurrency,
             yes=opts.yes,
         )
+        refresh_read_snapshots(run.repo_path)
         refresh_repo_contracts(run.repo_path)
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
@@ -1329,8 +1330,8 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     if run.extraction_changed:
         run.git_is_current = False
     _announce_rework(run)
-    # Not in ``git_is_current``: the rescan parses on its own, and every exit that
-    # skips the re-parse runs it instead.
+    # Not in ``git_is_current``: every exit that skips the re-parse runs the rescan
+    # itself, with a parse of its own.
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
@@ -2096,11 +2097,16 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         stale_pages=load_stale_file_page_ages(run.repo_path),
     )
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages, stale_front_pages
+    from .stale_targets import (
+        stale_flow_pages,
+        stale_front_pages,
+        stale_pages_naming_gone_files,
+    )
 
     stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
     if not opts.dry_run:
         stale_front_pages(run, file_diffs)
+    stale_pages_naming_gone_files(run, file_diffs, opts)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
@@ -2340,35 +2346,59 @@ def _run_partial_analyses(run: UpdateRun) -> None:
     )
 
 
-def _is_prose(path: str) -> bool:
-    from repowise.core.ingestion.languages.registry import REGISTRY
+def _prose_paths_moved(run: UpdateRun) -> bool:
+    """Whether the changed prose names other files by path than it did at the last index."""
+    from repowise.core.analysis.change_health.sources import read_blobs
+    from repowise.core.analysis.dead_code.mentions import split_words
 
-    suffix = Path(path).suffix.lower()
-    # .mdx imports mark components reachable; .rst is read for symbol names.
-    return suffix != ".mdx" and REGISTRY.from_extension(suffix) in ("markdown", "asciidoc")
+    if not run.file_diffs:
+        return False
+    was = {fd.path: fd.old_path or fd.path for fd in run.file_diffs}
+    base = run.base_ref or ""
+    before = read_blobs(str(run.repo_path), [(base, old) for old in was.values()]) if base else None
+    if before is None:
+        return True
+
+    def paths(blob: bytes | None) -> set[bytes]:
+        # Without the full stop of a sentence, which would make its last word a path.
+        written = {token.rstrip(b".") for token in split_words(blob or b"", is_js=False).paths}
+        return {token for token in written if b"." in token or b"/" in token}
+
+    for path, old in was.items():
+        written, now = paths(before.get((base, old))), paths(run.source_map.get(path))
+        # A relative path means another file once its writer has moved.
+        if written != now or (now and path != old):
+            return True
+    return False
 
 
 def _dead_code_unchanged(run: UpdateRun) -> bool:
     """Whether the stored dead-code findings still stand and nothing this run reads new ones.
 
-    True only when every changed file is prose, no analyzer, parser, renderer,
-    history or config change forces a re-score, and no page render in this run
-    consumes the report. (The knowledge graph takes the report but does not read it.)
+    True only when every changed file is prose that names the same files by path
+    as before, no analyzer, parser, renderer, history or config change forces a
+    re-score, and no page render in this run consumes the report. (The knowledge
+    graph takes the report but does not read it.)
     """
+    from repowise.core.analysis.dead_code.constants import is_prose
+
     config = run.config
     if rework_pending(run) or config.changed:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
-    if not all(map(_is_prose, changed)):
+    if not all(map(is_prose, changed)):
         return False
     # A page can show a C# method being called, or embed its file.
     if changed and any(path.endswith(".cs") for path in run.source_map):
+        return False
+    # A path in a doc is a doubt about an unreachable file.
+    if _prose_paths_moved(run):
         return False
     # Index-only renders template wikis only.
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":
         return True
     rendered = run.affected.regenerate if run.affected is not None else []
-    return all(map(_is_prose, rendered)) and not run.stale_deterministic_ids
+    return all(map(is_prose, rendered)) and not run.stale_deterministic_ids
 
 
 def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
@@ -2822,6 +2852,22 @@ def _covered_paths(run: UpdateRun) -> list[str]:
     return persisted_paths(run.file_diffs, run.graph_builder)
 
 
+def _summary_sources(run: UpdateRun) -> list[str]:
+    """A file rewrite can remove a name still used by the pages above it.
+
+    Feed both writes the same cascade seeds. The index write marks summaries
+    pending before generation; the docs write keeps only unwritten ones stale.
+    A rename also appears in the symbol diff as a removal and an addition.
+    """
+    rewritten = set(run.affected.regenerate)
+    removed = [
+        diff.path
+        for diff in run.file_diffs
+        if diff.path in rewritten and diff.symbol_diff and diff.symbol_diff.removed
+    ]
+    return [*run.affected.decay_only, *removed]
+
+
 def _save_index(run: UpdateRun) -> IndexSave:
     """Commit the rebuilt index, its re-scores and its sync pointer.
 
@@ -2848,7 +2894,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         history_window_changed=run.config.git_changed,
         reconcile_full_scope=run.config.traversal_changed,
         rewritten_paths=run.affected.regenerate,
-        decayed_paths=run.affected.decay_only,
+        decayed_paths=_summary_sources(run),
         require_config_rebuild_success=run.config.rebuild_required,
         log=console.print,
         degraded=run.degraded,
@@ -2861,13 +2907,20 @@ def _save_index(run: UpdateRun) -> IndexSave:
     for state in (stored, run.state):
         record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
     save_state(run.repo_path, stored)
+    write_began = datetime.now(UTC)
     with _errors_reported(run):
         run_async(save_index(write))
-    _rescore_after_persist(run, write.failed_steps)
+    _rescore_after_persist(run, write.failed_steps, write_began)
     # The write above only rescanned the changed files.
     if run.scanner_changed:
         with timed(run.timings, "security_rescan"):
-            rescan_security_if_changed(run.repo_path, run.state, run.exclude_patterns)
+            rescan_security_if_changed(
+                run.repo_path,
+                run.state,
+                run.exclude_patterns,
+                parsed_files=run.parsed_files,
+                source_map=run.source_map,
+            )
     save_index_state(run, write.failed_steps)
     return write
 
@@ -2901,8 +2954,8 @@ def _start_docs_pass(opts: UpdateOptions, run: UpdateRun) -> DocsPass:
         run.repo_path,
         reasoning=opts.reasoning,
         interactive=_docs_provider_prompt_allowed(run.emitter),
-        # --yes answers no questions, so it never installs a package either.
-        allow_install=not opts.yes,
+        # --yes answers no questions: no package installed, no address confirmed.
+        ask=not opts.yes,
     )
 
     # Persist this update's model spend to llm_costs, as init does.
@@ -2993,7 +3046,7 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
         provider=docs.provider,
         graph_builder=run.graph_builder,
         knowledge_graph_result=run.knowledge_graph_result,
-        decay_paths=run.affected.decay_only,
+        decay_paths=docs.index.decayed_paths,
         parsed_files=run.parsed_files,
         source_map=run.source_map,
         reconcile_full_generation=run.full_generation,
@@ -3025,7 +3078,9 @@ def _full_rescore_this_run(run: UpdateRun) -> bool:
     )
 
 
-def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
+def _rescore_after_persist(
+    run: UpdateRun, failed_steps: list[str], write_began: datetime
+) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
@@ -3041,6 +3096,7 @@ def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
                 run.parsed_files,
                 run.exclude_patterns,
                 timings=run.timings,
+                rewrite_since=write_began,
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.

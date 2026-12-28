@@ -239,3 +239,114 @@ class TestInstalledHookScript:
         assert ".update.log" in _HOOK_SCRIPT
         # And no silent /dev/null sink — that was the original bug.
         assert "> /dev/null 2>&1" not in _HOOK_SCRIPT or ">> \"$LOG\"" in _HOOK_SCRIPT
+
+    def test_hook_foreground_runs_one_rev_parse_and_one_date(self):
+        import re
+
+        from repowise.cli.hooks import _HOOK_SCRIPT
+
+        foreground = _HOOK_SCRIPT.split("  (\n", 1)[0]
+        code_lines = [
+            line for line in foreground.splitlines() if not line.lstrip().startswith("#")
+        ]
+        code = "\n".join(code_lines)
+
+        assert len(re.findall(r"\bgit rev-parse\b", code)) == 1
+        assert len(re.findall(r"\bdate\b", code)) == 1
+
+    def test_hook_runs_trailing_line_when_state_json_is_missing(self, git_repo):
+        import shutil
+
+        sh = shutil.which("sh")
+        if sh is None:
+            pytest.skip("no POSIX sh to run the hook under")
+
+        install(git_repo)
+        hook = git_repo / ".git" / "hooks" / "post-commit"
+        hook.write_text(
+            hook.read_text(encoding="utf-8") + 'echo trailing-ran > "$PWD/trailing.txt"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        subprocess.run([sh, str(hook)], cwd=git_repo, check=True, timeout=30)
+
+        assert (git_repo / "trailing.txt").read_text(encoding="utf-8").strip() == "trailing-ran"
+        assert not (git_repo / ".repowise" / ".update.queued").exists()
+
+    def test_hook_writes_queued_json_and_log_line_shape(self, git_repo, monkeypatch):
+        import json
+        import os
+        import re
+        import shutil
+
+        from repowise.cli import hooks
+
+        sh = shutil.which("sh")
+        git = shutil.which("git")
+        if sh is None or git is None:
+            pytest.skip("no POSIX sh or git to run the hook under")
+
+        monkeypatch.setattr(hooks, "_pinned_repowise", lambda: "repowise")
+        (git_repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+        subprocess.run(["git", "add", "seed.txt"], cwd=git_repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed"],
+            cwd=git_repo,
+            check=True,
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=git_repo, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+        install(git_repo)
+        (git_repo / ".repowise").mkdir()
+        (git_repo / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+
+        env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        subprocess.run(
+            [sh, str(git_repo / ".git" / "hooks" / "post-commit")],
+            cwd=git_repo,
+            env=env,
+            check=True,
+            timeout=30,
+        )
+
+        queued = json.loads((git_repo / ".repowise" / ".update.queued").read_text(encoding="utf-8"))
+        assert queued["target_commit"] == head
+        assert isinstance(queued["queued_at"], int) and queued["queued_at"] > 0
+
+        log = (git_repo / ".repowise" / ".update.log").read_text(encoding="utf-8")
+        assert re.search(
+            rf"--- post-commit hook fired at \S+ \S+ +\d+ \d\d:\d\d:\d\d \S+ \d{{4}} for HEAD {head} ---",
+            log,
+        ), f"unexpected log line: {log!r}"
+
+    def test_hook_handles_unborn_head(self, git_repo, monkeypatch):
+        import json
+        import shutil
+
+        from repowise.cli import hooks
+
+        sh = shutil.which("sh")
+        if sh is None:
+            pytest.skip("no POSIX sh to run the hook under")
+
+        monkeypatch.setattr(hooks, "_pinned_repowise", lambda: "repowise")
+        install(git_repo)
+        (git_repo / ".repowise").mkdir()
+        (git_repo / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+        hook = git_repo / ".git" / "hooks" / "post-commit"
+        hook.write_text(
+            hook.read_text(encoding="utf-8") + 'echo after-unborn > "$PWD/after.txt"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        subprocess.run([sh, str(hook)], cwd=git_repo, check=True, timeout=30)
+
+        assert (git_repo / "after.txt").read_text(encoding="utf-8").strip() == "after-unborn"
+        queued = json.loads((git_repo / ".repowise" / ".update.queued").read_text(encoding="utf-8"))
+        assert queued["target_commit"] == ""
+        assert isinstance(queued["queued_at"], int) and queued["queued_at"] > 0
+

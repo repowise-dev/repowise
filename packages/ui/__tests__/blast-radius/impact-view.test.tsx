@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import axe from "axe-core";
 import type { ReactElement } from "react";
@@ -205,6 +205,30 @@ describe("ImpactView with a change list", () => {
     expect(screen.getByText("2 files changed, no test found to run.")).toBeInTheDocument();
     release();
     expect(await screen.findByText("1 file changed, no test found to run.")).toBeInTheDocument();
+  });
+});
+
+describe("a slow read", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("says a first read can take a while, and starts that wait again for the next pick", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const analyzeChange = vi.fn(() => new Promise<ChangeBlastRadiusResponse>(() => {}));
+    renderView(
+      <ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })} />,
+    );
+    const note = await screen.findByText(/^Reading what depends on/);
+    expect(note).not.toHaveTextContent("can take a minute");
+    // In steps: the note is on screen a moment before the effect that starts its timer runs.
+    for (let i = 0; i < 20 && !note.textContent?.includes("can take a minute"); i++) {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+    }
+    expect(note).toHaveTextContent("can take a minute on a large repository.");
+
+    await openPicker(/Change under review/);
+    fireEvent.click(screen.getByRole("radio", { name: /Branches/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /feat\/x/ }));
+    expect(await screen.findByText(/^Reading what depends on feat\/x/)).not.toHaveTextContent("can take a minute");
   });
 });
 

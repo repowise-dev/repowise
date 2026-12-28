@@ -7,6 +7,7 @@ from evidence. Also dead code, code health and generated documentation.
 """
 
 from repowise.cli._stdio import _ensure_utf8_stdio
+from repowise.core.programs import look_outside_the_working_folder
 
 # Reconfigure stdout/stderr to UTF-8 with ``errors="replace"`` before any
 # Rich Console is constructed downstream. Without this, Windows shells
@@ -15,5 +16,9 @@ from repowise.cli._stdio import _ensure_utf8_stdio
 # printed — see issue #271. Safe and silent on Linux/macOS where stdio
 # is already UTF-8.
 _ensure_utf8_stdio()
+
+# Here, since every entry point (CLI, MCP server, web server, hooks) imports this
+# package before it starts any process.
+look_outside_the_working_folder()
 
 __version__ = "0.65.0"

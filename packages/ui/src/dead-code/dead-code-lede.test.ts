@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
-import { notJudgedLanguages, nothingJudged } from "./dead-code-lede";
+import { deadCodeBadge, notJudgedLanguages, nothingJudged } from "./dead-code-lede";
 
 const BASE: DeadCodeSummary = {
   total_findings: 0,
@@ -9,6 +9,13 @@ const BASE: DeadCodeSummary = {
   total_lines: 0,
   by_kind: {},
 };
+
+it("shows no 0 badge while findings need a look or nothing was judged", () => {
+  expect(deadCodeBadge(BASE)).toBe(0);
+  expect(deadCodeBadge({ ...BASE, need_a_look: 3 })).toBeUndefined();
+  expect(deadCodeBadge({ ...BASE, total_findings: 2, need_a_look: 3 })).toBe(2);
+  expect(deadCodeBadge({ ...BASE, judged_languages: [], not_judged: { cobol: 1 } })).toBeUndefined();
+});
 
 describe("not-judged coverage", () => {
   it("is unresolved only when every production language is one no pass judges", () => {
