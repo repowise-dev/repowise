@@ -20,6 +20,7 @@ is why the CLI creates the repository row *before* starting the pipeline
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -267,6 +268,7 @@ class ResumeController:
         decision_report: Any | None,
         git_metadata_list: list[dict],
         dead_code_failed: bool = False,
+        decisions_deferred: bool = False,
         doc_drift_report: Any | None = None,
         vector_store: Any | None = None,
         repo_path: str | None = None,
@@ -328,6 +330,7 @@ class ResumeController:
             metadata={
                 "decision_extraction_completed": extraction_completed,
                 "decisions_count": decisions_count,
+                "decisions_deferred": decisions_deferred,
             },
         )
         logger.info("resume_checkpoint_analysis", repo_id=self._repo_id)
@@ -339,6 +342,9 @@ class ResumeController:
             return False
         if job.metadata.get("decision_extraction_completed") is True:
             return True
+        if job.metadata.get("decisions_deferred") is True:
+            # Rows in the store are an earlier run's, not this one's.
+            return False
         from repowise.core.persistence import get_session
         from repowise.core.persistence.crud import list_decisions
 
@@ -355,8 +361,15 @@ class ResumeController:
         self,
         decision_report: Any,
         progress: Any | None = None,
-    ) -> None:
-        """Persist backfilled decisions for a resumed run and record completion."""
+        *,
+        git_metadata_list: Sequence[dict] = (),
+        vector_store: Any | None = None,
+        repo_path: str | None = None,
+    ) -> bool:
+        """Persist decisions extracted after the analysis checkpoint and record completion.
+
+        False when the write failed, which was then said to the user.
+        """
         from repowise.core.persistence import get_session
 
         view = SimpleNamespace(
@@ -364,15 +377,17 @@ class ResumeController:
             health_report=None,
             decision_report=decision_report,
             doc_drift_report=None,
-            git_metadata_list=[],
+            git_metadata_list=list(git_metadata_list),
             generated_pages=None,
-            vector_store=None,
+            vector_store=vector_store,
+            repo_path=repo_path,
         )
         try:
             async with get_session(self._sf) as session:
                 await persist_analysis(view, session, self._repo_id)
             decisions_count = len(getattr(decision_report, "decisions", []) or [])
             await self.mark_decision_extraction_completed(count=decisions_count)
+            return True
         except Exception as exc:
             logger.warning("resume_backfill_decision_persist_failed", error=str(exc))
             emit_warning(
@@ -380,6 +395,7 @@ class ResumeController:
                 f"Backfilled decisions not saved ({exc}); "
                 "a subsequent resumed run will re-run decision extraction.",
             )
+            return False
 
     async def mark_decision_extraction_completed(self, count: int = 0) -> None:
         """Update the completed ANALYSIS job record to reflect that decision extraction finished."""

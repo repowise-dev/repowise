@@ -69,7 +69,10 @@ async def _rehydrate_analysis(run: PipelineRun) -> bool:
         logger.warning("resume_rehydrate_analysis_failed_recomputing", error=str(exc))
         return False
     if not await controller.has_completed_decision_extraction():
-        await _backfill_decisions(run)
+        if run.defer_decisions:
+            run.decisions_deferred = True
+        else:
+            await _backfill_decisions(run)
     return True
 
 
@@ -106,6 +109,23 @@ async def _backfill_decisions(run: PipelineRun) -> None:
         )
 
 
+async def _extract_decisions(run: PipelineRun) -> Any | None:
+    """Decision extraction beside the other analyses, or None when the caller does it later."""
+    if run.defer_decisions:
+        run.decisions_deferred = True
+        return None
+    return await _orch._run_decision_extraction(
+        run.repo_path,
+        llm_client=run.llm_client,
+        graph_builder=run.graph_builder,
+        git_meta_map=run.git_meta_map,
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        progress=run.progress,
+        no_model_reason=_no_model_reason(run),
+    )
+
+
 async def _compute_analysis(run: PipelineRun) -> None:
     """Run dead code, health, decisions and doc drift concurrently.
 
@@ -136,16 +156,7 @@ async def _compute_analysis(run: PipelineRun) -> None:
             clone_scan=run.clone_scan,
             progress=progress,
         ),
-        _orch._run_decision_extraction(
-            run.repo_path,
-            llm_client=run.llm_client,
-            graph_builder=run.graph_builder,
-            git_meta_map=run.git_meta_map,
-            parsed_files=run.parsed_files,
-            source_map=run.source_map,
-            progress=progress,
-            no_model_reason=_no_model_reason(run),
-        ),
+        _extract_decisions(run),
         _orch._run_doc_drift_analysis(
             run.source_map,
             file_infos=run.file_infos,
@@ -307,6 +318,7 @@ async def _checkpoint_analysis(run: PipelineRun) -> None:
             dead_code_failed=run.dead_code_failed,
             health_report=run.health_report,
             decision_report=run.decision_report,
+            decisions_deferred=run.decisions_deferred,
             doc_drift_report=run.doc_drift_report,
             git_metadata_list=run.git_metadata_list,
             vector_store=run.vector_store,

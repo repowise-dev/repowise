@@ -87,6 +87,7 @@ from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
+from ._decisions import decisions_need_no_run, extract_and_save, price_decisions
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT, exit_on_gaps
 from ._ingest import structural_generation_config
 from ._interactive import (
@@ -145,6 +146,7 @@ def _run_workspace_generation(
     reuse_prior_pages: bool = True,
     cost_tracker: Any | None = None,
     keeps_docs: bool = False,
+    decisions_read: bool = True,
 ) -> list[Any]:
     """Run LLM generation for a single repo in the workspace init flow.
 
@@ -180,6 +182,9 @@ def _run_workspace_generation(
         embedder=embedder_name_resolved,
     )
 
+    est = price_decisions(
+        est, result, provider, repo_path, already_read=decisions_read, indent="    "
+    )
     # Same decision and same stakes as the single-repo flow, so the count and
     # the price carry the same emphasis; in a per-repo loop this line can go by
     # a dozen times, which makes plain text easier to miss, not harder.
@@ -381,8 +386,10 @@ class _RepoIndex:
     #: HEAD before the code was read: the commit this index holds. HEAD can move
     #: while documentation is generated.
     indexed_commit: str | None
-    #: Billed by decision mining during indexing, reused by generation.
+    #: Shared by documentation and decision extraction.
     cost_tracker: Any = None
+    #: A model already read the decisions of this commit.
+    decisions_read: bool = False
 
 
 @dataclass
@@ -403,6 +410,11 @@ class _RepoDocs:
     #: The pages a model wrote earlier were left as they are.
     kept: bool = False
     pages_kept: int = 0
+
+    @property
+    def by_model(self) -> bool:
+        """This run's model wrote the pages, at a price that was accepted."""
+        return self.docs_mode == "llm" and not self.kept
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
@@ -439,8 +451,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     if not ctx.dry_run:
         sweep_orphan_temps(get_repowise_dir(repo.path))
 
-    # The index phase mines decisions with a model too, so it needs the provider,
-    # bound to this repo: a provider that shells out runs in the repo's directory.
+    # Bound to this repo: a provider that shells out runs in the repo's directory.
     repo_provider = (
         None if ctx.dry_run else _workspace_generation_provider_for_repo(ctx.provider, repo.path)
     )
@@ -452,6 +463,8 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     result = index.result
 
     docs = _generate_repo_docs(repo, ctx, index)
+    if not ctx.dry_run:
+        _extract_repo_decisions(repo.path, index, docs)
     docs_outcome = (docs.pages_kept or len(result.generated_pages or []), docs.skip_reason)
 
     # A dry run writes nothing for this repo: the index was computed in memory
@@ -540,8 +553,8 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
                 exclude_patterns=ctx.exclude_patterns if ctx.exclude_patterns else None,
                 include_submodules=ctx.include_submodules,
                 generate_docs=False,
-                llm_client=repo_provider,
-                cost_tracker=cost_tracker,
+                # No model call before the repo's price was shown.
+                defer_decisions=repo_provider is not None,
                 mode=(
                     OrchestratorMode.FAST if ctx.run_mode == "fast" else OrchestratorMode.STANDARD
                 ),
@@ -554,16 +567,31 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     console.print(
         f"    [{OK}]{glyph('ok')}[/] {result.file_count:,} files, {result.symbol_count:,} symbols"
     )
-    # Persisted now: generation may not run for this repo, and flushes only its own.
-    if cost_tracker is not None:
-        flush_cost_tracker(cost_tracker)
     return _RepoIndex(
         result=result,
         callback=callback,
         provider=repo_provider,
         indexed_commit=indexed_commit,
         cost_tracker=cost_tracker,
+        decisions_read=repo_provider is not None
+        and decisions_need_no_run(result, repo.path, indexed_commit, force=ctx.force),
     )
+
+
+def _extract_repo_decisions(repo_path: Path, index: _RepoIndex, docs: _RepoDocs) -> None:
+    """The decisions indexing left out, with the model only when it wrote the documentation."""
+    if index.decisions_read or not index.result.decisions_deferred:
+        return
+    model = index.provider if docs.by_model else None
+    with progress_steps(console, cost=model is not None) as steps:
+        progress = index.callback.rebind(steps)
+        run_async(
+            extract_and_save(
+                index.result, repo_path, model=model, progress=progress, checkpoint=False
+            )
+        )
+    if model is not None and index.cost_tracker is not None:
+        flush_cost_tracker(index.cost_tracker)
 
 
 def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _RepoDocs:
@@ -624,6 +652,7 @@ def _generate_repo_with_model(
             language=ctx.language,
             reuse_prior_pages=not ctx.force,
             cost_tracker=index.cost_tracker,
+            decisions_read=index.decisions_read,
             keeps_docs=keeps_written_docs(
                 resolve_docs_mode(load_state(repo.path)), asked_for_code=ctx.asked_for_code
             ),
@@ -741,6 +770,8 @@ def _repo_state(
     )
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
+    if index.decisions_read:
+        mining_state.keep_ledger(state, prior)
     keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
     if LEDGER_KEY in prior:
@@ -777,7 +808,7 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    record_decision_lanes(state, repo_path, ran_with_model=repo_provider is not None)
+    record_decision_lanes(state, repo_path, ran_with_model=index.decisions_read or docs.by_model)
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,

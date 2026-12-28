@@ -15,6 +15,7 @@ from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 
+from ._decisions import decisions_need_no_run, price_decisions
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT
 from ._options import InitRun, keeps_written_docs
 from .generation import (
@@ -261,6 +262,7 @@ def _run_generation_phase(
     folder_coverage_rules: tuple[str, ...] = (),
     cost_tracker: Any | None = None,
     keeps_docs: bool = False,
+    decisions_read: bool = True,
 ) -> tuple[bool, bool]:
     """Run the LLM generation phase for a single-repo init.
 
@@ -270,7 +272,8 @@ def _run_generation_phase(
     ``result`` in place with the generated pages, vector store, and enriched KG.
 
     ``reuse_prior_pages=False`` is ``--force``: every page is regenerated
-    instead of reused from the prior run (issue #1089). ``keeps_docs`` is what
+    instead of reused from the prior run (issue #1089). ``decisions_read``
+    False prices the decisions this run extracts once the cost is accepted. ``keeps_docs`` is what
     declining the cost does: leave written pages alone, or build from code.
     """
     from repowise.core.generation import GenerationConfig
@@ -304,6 +307,9 @@ def _run_generation_phase(
     )
 
     _print_generation_plan(est, result, provider, concurrency=concurrency, onboarding=onboarding)
+    est = price_decisions(
+        est, result, provider, repo_path, already_read=decisions_read, indent="  "
+    )
 
     concept_n = concept_page_count(plans)
     console.print(
@@ -374,6 +380,9 @@ def _render_template_wiki(run: InitRun, *, embedder_was_requested: bool) -> None
 def _generate_with_model(run: InitRun) -> bool:
     """The priced branch. True when it was a dry run and init should stop."""
     opts = run.opts
+    run.decisions_read = decisions_need_no_run(
+        run.result, run.repo_path, run.indexed_commit, force=opts.force
+    )
     gen_stop, cost_declined = _run_generation_phase(
         repo_path=run.repo_path,
         result=run.result,
@@ -400,10 +409,12 @@ def _generate_with_model(run: InitRun) -> bool:
         # nothing is carried over from the prior run (issue #1089).
         reuse_prior_pages=not opts.force,
         cost_tracker=run.cost_tracker,
+        decisions_read=run.decisions_read,
         keeps_docs=keeps_written_docs(run.prior_docs_mode, asked_for_code=opts.index_only),
     )
     if gen_stop:
         return True
+    run.spend_accepted = not cost_declined
     if cost_declined:
         _after_cost_declined(run)
     return False

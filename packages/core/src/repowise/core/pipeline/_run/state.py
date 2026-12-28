@@ -44,6 +44,8 @@ class PipelineRun:
     coverage_report_paths: list[Path] | None
     #: ``FetchedIssueLinks`` the host fetched before the index existed.
     issue_links: tuple[Any, ...] = ()
+    #: The caller extracts decisions itself, once the user has agreed to the price.
+    defer_decisions: bool = False
 
     # Index phase outputs.
     skip_index: bool = False
@@ -68,6 +70,8 @@ class PipelineRun:
     dead_code_failed: bool = False
     health_report: Any = None
     decision_report: Any = None
+    #: Decision extraction is still to be done, by the caller.
+    decisions_deferred: bool = False
     doc_drift_report: Any = None
     gen_dead_code_report: Any = None
     gen_decision_report: Any = None

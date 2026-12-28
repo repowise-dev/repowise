@@ -17,11 +17,13 @@ from typing import Any
 #: ``state.json`` key holding the lanes still waiting on a model.
 PENDING_DECISION_LANES_KEY = "decision_lanes_pending"
 
-#: Words for each model-only lane, in the order they are named to a user.
+#: Words for each source a model reads, in the order they are named to a user.
 _LANE_WORDS: tuple[tuple[str, str], ...] = (
     ("pr", "PRs"),
     ("git_archaeology", "history"),
     ("comment", "comments"),
+    ("inline_marker", "code markers"),
+    ("adr", "ADR files"),
 )
 
 #: Pseudo page type the cost estimator prices one decision-extraction call as.
@@ -112,6 +114,44 @@ def plan_decision_lanes(
     if not lanes:
         return None
     return DecisionLanePlan(lanes, _extractor(repo_path, inputs).planned_model_calls(lanes))
+
+
+def plan_index_decisions(repo_path: Path, inputs: Any) -> DecisionLanePlan | None:
+    """Every index source that would call a model, or ``None`` when none has anything to read.
+
+    *inputs* as for :func:`plan_decision_lanes`.
+    """
+    from repowise.core.analysis.decisions.policy import resolve_policy
+    from repowise.core.repo_config import load_repo_config
+
+    policy = resolve_policy(load_repo_config(repo_path)).policy
+    extractor = _extractor(repo_path, inputs)
+    calls = {
+        key: extractor.planned_model_calls((key,))
+        for key in policy.enabled_index_sources()
+        if policy.llm_allowed(key)
+    }
+    lanes = tuple(key for key, count in calls.items() if count)
+    return DecisionLanePlan(lanes, sum(calls.values())) if lanes else None
+
+
+def decisions_read_at(state: Mapping[str, Any], repo_path: Path, commit: str | None) -> bool:
+    """Whether a model already read every enabled source at *commit*, with no edit since.
+
+    Decisions are stored, not rebuilt, so such an index has nothing to extract again.
+    """
+    from repowise.core.analysis.decisions.mining_state import source_read_at
+    from repowise.core.analysis.decisions.policy import resolve_policy
+    from repowise.core.analysis.git_cli import tracked_files_edited
+    from repowise.core.docs_mode import resolve_docs_mode
+    from repowise.core.repo_config import load_repo_config
+
+    if not commit or resolve_docs_mode(state) != "llm" or state.get(PENDING_DECISION_LANES_KEY):
+        return False
+    policy = resolve_policy(load_repo_config(repo_path)).policy
+    return all(
+        source_read_at(state, key, commit) for key in policy.enabled_index_sources()
+    ) and not tracked_files_edited(repo_path)
 
 
 async def planned_lane_calls(session: Any, repo_id: str, repo_path: Path) -> int:

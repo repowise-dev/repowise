@@ -726,8 +726,22 @@ class DecisionExtractor:
                 snippets.append((fp, prose))
         return snippets
 
+    def _marker_calls(self) -> int:
+        """Model calls for the inline markers: ``_MARKERS_PER_CALL`` of one file at a time."""
+        return sum(
+            -(-len(find_markers(rel_path, text)) // _MARKERS_PER_CALL)
+            for rel_path, text in self._iter_scan_targets(None)
+        )
+
+    def _unstructured_adrs(self) -> int:
+        """ADR files the parser cannot read, each of which takes one model call."""
+        loaded = (self._read_adr(path) for path in find_adr_files(self._repo_path))
+        return sum(
+            1 for adr in loaded if adr is not None and self._parse_adr(adr[1], adr[0]) is None
+        )
+
     def planned_model_calls(self, sources: Collection[str]) -> int:
-        """Upper bound on named model-only calls; makes no model or store calls.
+        """Upper bound on the named sources' model calls; makes no model or store calls.
 
         PR candidates narrow further on the first async mining call when no
         existing-PR set was supplied: that call loads the store's provenance.
@@ -737,6 +751,8 @@ class DecisionExtractor:
             "git_archaeology": lambda: (len(self._git_archaeology_candidates()[0]), _GIT_BATCH),
             "pr": lambda: (len(self._pr_body_candidates()[0]), _PR_BATCH),
             "comment": lambda: (len(self._comment_snippets()), _COMMENT_BATCH),
+            "inline_marker": lambda: (self._marker_calls(), 1),
+            "adr": lambda: (self._unstructured_adrs(), 1),
         }
         calls = 0
         for source in sources:

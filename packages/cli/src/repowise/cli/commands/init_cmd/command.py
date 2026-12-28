@@ -44,6 +44,7 @@ from repowise.core.update_lock import (
 )
 
 from ._agent_summary import init_output
+from ._decisions import extract_decisions
 from ._exit import exit_interrupted
 from ._finish import (
     complete_setup,
@@ -704,6 +705,7 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
 
     if _generate(run):
         return
+    extract_decisions(run)
 
     # A declined cost gate or a missing provider persists like index-only.
     run.effective_index_only = run.opts.index_only or run.cost_declined or run.no_provider

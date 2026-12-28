@@ -39,7 +39,6 @@ from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.pipeline.held_files import tree_of_result
 from repowise.core.settings.model import flag
 
-from ._ingest import decision_llm_client
 from ._interactive import (
     offer_distill_rewrite_hook,
     offer_hook_install,
@@ -305,7 +304,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=decision_llm_client(run) is not None
+        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read
     )
     # The ledger has to read "ran" from the first status page: init's
     # extraction is the only one this index has had (#6031).

@@ -134,8 +134,7 @@ class InitRun:
     keep_written_docs: bool = False
     total_phases: int = 4
     result: Any = None
-    # Built before indexing (decision mining calls the model) and reused by
-    # generation; None when the run calls no model.
+    # Shared by documentation and decision extraction; None when the run calls no model.
     cost_tracker: Any = None
     # PhaseTimingRecorder shared by every stage.
     recorder: Any = None
@@ -148,6 +147,10 @@ class InitRun:
     # Embedder of the template wiki, None when none was rendered.
     index_only_embedder: str | None = None
     cost_declined: bool = False
+    #: The price was shown and accepted (or was under the question's threshold).
+    spend_accepted: bool = False
+    #: A model already read the decisions of this commit; nothing to extract or pay for.
+    decisions_read: bool = False
     # Asked-for work a stage could not do; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
     effective_index_only: bool = False
