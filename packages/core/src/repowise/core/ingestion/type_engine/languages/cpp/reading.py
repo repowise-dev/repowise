@@ -1029,9 +1029,9 @@ class CppReader:
                 continue
             seen.add(macro.id)
             for name, ref, _ in macro.decl.bounds:
-                if name:
+                if name.isidentifier():
                     found.setdefault(name, set()).add(self._type(ref))
-                elif ref is not None:
+                elif not name and ref is not None:
                     pending += self._names.macros(ref[1], self._at.path)
         for name, types in found.items():
             self._bind(name, lvalue(types.pop()) if len(types) == 1 else None)

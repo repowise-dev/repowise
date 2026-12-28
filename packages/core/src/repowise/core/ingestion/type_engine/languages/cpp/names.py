@@ -13,13 +13,14 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
 from ....languages.specs.cpp import SPEC
-from ...facts import Bound, TRef
+from ...facts import Bound, Member, TRef
 from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...types import Type, bounded, parameters_in, parts, rebuilt, substitute
 from ...values import Hit
 
 GLOBAL = "::"
+EXPANDS = "#expands"
 STD = "std"
 FUNCTIONS = frozenset({"function", "method", "constructor"})
 #: The kinds of member that name a type or a scope.
@@ -83,6 +84,15 @@ def is_const(t: Type) -> bool:
     while t is not None and t[0] == "&":
         t = t[1]
     return t is not None and t[0] == "k"
+
+
+def _with(ref: Any, values: Mapping[str, TRef]) -> Any:
+    """*ref* with each name of *values* replaced by what a macro is given for it."""
+    if not isinstance(ref, tuple):
+        return ref
+    if len(ref) == 4 and ref[0] == "n" and ref[2] is None and ref[3] is None and ref[1] in values:
+        return values[ref[1]]
+    return tuple(_with(part, values) for part in ref)
 
 
 def is_unseen(t: Type) -> bool:
@@ -657,7 +667,8 @@ class Names:
     def _unseen(self, name: str, args: Any, at: Place) -> Type:
         def compute() -> bool:
             held = (m for i in self.index.declaring(name) for m in self.index.own(i, name))
-            return any(m.decl.kind != "forward" for m in held)
+            # What a ``using a::b;`` brings in is declared where it comes from.
+            return any(m.decl.kind not in ("forward", "using") for m in held)
 
         if name in _PLAIN:
             # A macro in front of it made it look like a class.
@@ -1020,7 +1031,7 @@ class Names:
                     break
                 if info is None:
                     return _UNSEEN
-                held = self.index.own(info, name)
+                held = self.index.own(info, name) or self._by_macro(info, name)
                 if not held:
                     continue
                 shape = self.shape(found)
@@ -1037,6 +1048,43 @@ class Names:
             return Found(_once(hits), chain.unseen or any(i is not None and i.library for _, i, _ in chain.chain))
 
         return self.index.answer(("members", t, name), compute, _UNSEEN)
+
+    def _by_macro(self, info: TypeInfo, name: str) -> Sequence[MemberInfo]:
+        """The types *name* that the macros in the class *info* declare."""
+        expanded = self.index.own(info, EXPANDS)
+        if not expanded:
+            return ()
+
+        def compute() -> dict[str, tuple[MemberInfo, ...]]:
+            found: dict[str, dict[TRef, MemberInfo]] = {}
+            for call in expanded:
+                for named, ref in self._expanded(call):
+                    known = found.setdefault(named, {})
+                    if ref not in known:
+                        alias = Member(named, "alias", ret=ref, line=call.decl.line)
+                        id_ = f"{info.key}::{named}#macro{len(known)}"
+                        known[ref] = replace(call, decl=alias, known_id=id_)
+            return {named: tuple(known.values()) for named, known in found.items()}
+
+        return self.index.answer(("by macro", info.key), compute, {}).get(name, ())
+
+    def _expanded(self, call: MemberInfo) -> Iterator[tuple[str, TRef]]:
+        """The types that the macro *call* names, and those the macros in it do."""
+        pending = [(call.decl.ret, tuple(p.type for p in call.decl.params), 0)]
+        for ref, given, depth in pending:
+            assert ref is not None
+            for macro in self.macros(ref[1], call.place.path, call.decl.line):
+                if len(macro.decl.params) != len(given):
+                    continue
+                values = {p.name: g for p, g in zip(macro.decl.params, given, strict=True)}
+                for bound in macro.decl.bounds:
+                    made = _with(bound.type, values)
+                    if bound.param == "()" and depth < _MAX_USING and made is not None:
+                        pending.append((made, made[2], depth + 1))
+                    elif bound.param.startswith("typedef "):
+                        named = _with(("n", bound.param[8:], None, None), values)
+                        if named is not None and named[0] == "n":
+                            yield named[1], made
 
     def _defined_outside(self, owner: TypeInfo, name: str) -> tuple[Hit, ...]:
         """The nested type ``struct A::B { };`` that *owner* only declares."""

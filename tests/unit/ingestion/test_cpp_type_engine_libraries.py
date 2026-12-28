@@ -110,3 +110,51 @@ void Panel::go(bool b, Part* p) {
     assert found == {
         "first": "4", "macro": "4", "second": "5", "branch": "5", "other": "4", "member": "1", "lambda": "5",
     }  # fmt: skip
+
+
+_POINTERS = """#pragma once
+#include <boost/intrusive_ptr.hpp>
+using boost::intrusive_ptr;
+#define POINTERS(klass) \\
+  typedef intrusive_ptr<klass> Ptr; \\
+  using List = std::vector<Ptr>
+#define OBJECT(klass) \\
+  POINTERS(klass); \\
+  static int kind();
+#define NAMED(klass, name) typedef intrusive_ptr<const klass> name
+"""
+
+
+def test_a_macro_names_types_in_a_class(asked: Asked) -> None:
+    found = asked({
+        "pointers.h": _POINTERS,
+        "main.cpp": """#include "pointers.h"
+struct Base { POINTERS(Base); void go(); void up(); };
+struct Host : Base { OBJECT(Host); NAMED(Host, View); void go(); void see() const; void own(Ptr p); };
+struct Plain : Base { void go(); };
+void use(const Host::Ptr& h, Host::View v, Host::List all, Base::Ptr b, Plain::Ptr p, intrusive_ptr<Host> w) {
+  h->/*host*/go(); h->/*base*/up(); v->/*view*/see(); w->/*written*/go();
+  b->/*other*/go(); p->/*inherited*/go();
+  for (auto& one : all) one->/*list*/go();
+}
+void Host::own(Ptr p) { p->/*inside*/go(); }
+""",
+    })  # fmt: skip
+    assert found == {
+        "host": "3", "base": "2", "view": "3", "written": "3", "other": "2", "inherited": "2", "list": "3",
+        "inside": "3",
+    }  # fmt: skip
+
+
+def test_a_macro_with_two_definitions_names_no_type(asked: Asked) -> None:
+    found = asked("""struct A { void go(); };
+struct B { void go(); };
+#ifdef FAST
+#define HOLDS(K) typedef A* Held
+#else
+#define HOLDS(K) typedef B* Held
+#endif
+struct Host { HOLDS(Host); HELD(Host); };
+void use(Host::Held h, Host::Ptr p) { h->/*either*/go(); p->/*undefined*/go(); }
+""")
+    assert found["either"].startswith("?") and found["undefined"].startswith("?")

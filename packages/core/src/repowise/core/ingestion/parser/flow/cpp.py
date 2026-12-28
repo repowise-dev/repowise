@@ -15,6 +15,8 @@ kind            what the member holds
 ``using``       ``ret``, the name it brings in; ``*`` for ``using namespace``
 ``inline``      an inline namespace in this one
 ``macro``       in ``::``, as a macro has no scope
+``expands``     in a class, named :data:`EXPANDS`: a macro that stands there as a member,
+                with what it is given as the parameters
 ``undef``       in ``::``, where a file takes a macro back
 ``type``        ``value``: ``(name, arity)`` of a type declared here
 ``forward``     a type declared here and defined elsewhere: a nested one in an ``impl``
@@ -58,6 +60,8 @@ from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, firs
 from .symbols import SymbolIds
 
 GLOBAL = "::"
+#: What a class holds the macros under that stand in it.
+EXPANDS = "#expands"
 #: The parameters of a template and what is known of them.
 _Templates = tuple[tuple[str, ...], tuple[Bound, ...]]
 _NO_TEMPLATES: _Templates = ((), ())
@@ -75,6 +79,9 @@ _SPECIFYING = frozenset(
     {"storage_class_specifier", "virtual", "explicit_function_specifier", "type_qualifier"}
 )
 _ACCESS = frozenset({"public", "protected", "private"})
+#: Whether the text of a macro may name a type, and a macro in it with plain arguments.
+_NAMES_TYPE_RE = re.compile(r"\btypedef\b|\busing\s+\w+\s*=")
+_HANDS_ON_RE = re.compile(r"\s*([A-Za-z_]\w*)\s*\(([\w\s,]+)\)\s*")
 _NO_BODY = frozenset({"delete_method_clause", "default_method_clause", "pure_virtual_clause"})
 
 
@@ -267,13 +274,40 @@ class _File(BodyReader):
                 name,
                 "macro",
                 made,
-                bounds=macro_variables(value, {p.name for p in made}),
+                bounds=(*macro_variables(value, {p.name for p in made}), *self._macro_types(value, made)),
                 ret=held,
                 mods=mods,
                 symbol_id=symbol,
                 line=node.start_point[0] + 1,
             )
         )
+
+    def _macro_types(self, value: str, params: tuple[Param, ...]) -> Iterator[Bound]:
+        """The types that a macro with the text *value* names where it stands in a class, as
+        ``typedef Name``, and as ``()`` the macros that it hands one of its *params*."""
+        if not params:
+            return
+        value = value.replace("\\\r\n", " ").replace("\\\n", " ")
+        if _NAMES_TYPE_RE.search(value) is not None:
+            source = f"struct S {{ {value};\n}};".encode()
+            read = Parser(_get_language("cpp")).parse(source).root_node.named_children[0]
+            body = read.child_by_field_name("body")
+            for item in body.named_children if body is not None else ():
+                written = item.child_by_field_name("type")
+                if item.has_error or written is None or written.child_by_field_name("body") is not None:
+                    continue
+                if item.type == "alias_declaration":
+                    name = text(item.child_by_field_name("name"))
+                    yield Bound(f"typedef {name}", self.type(written))
+                elif item.type == "type_definition":
+                    for name, made, _ in self._typedefs_of(self.based(item), item.children_by_field_name("declarator")):
+                        yield Bound(f"typedef {name}", made)
+        own = {p.name for p in params}
+        for part in value.split(";"):
+            called = _HANDS_ON_RE.fullmatch(part)
+            given = [g.strip() for g in called[2].split(",")] if called is not None else []
+            if called is not None and not own.isdisjoint(given):
+                yield Bound("()", ("n", called[1], tuple(("n", g, None, None) for g in given), None))
 
     def _directive(self, node: Any, _at: _Scope, _templates: tuple[Any, ...]) -> None:
         if text(node.child_by_field_name("directive")).replace(" ", "") == "#undef":
@@ -756,6 +790,8 @@ class _File(BodyReader):
             self._outside(named, member, at, around)
         else:
             at.members.append(member)
+            if at.number is not None and body is None and "unread" in mods:
+                at.members.append(Member(EXPANDS, "expands", params, ret=("n", name, None, None), line=member.line))
 
     def _function_name(
         self, node: Any, named: Any, at: _Scope, qualified: bool
@@ -917,6 +953,20 @@ class _File(BodyReader):
             Member(name, "alias", (), tparams, bounds, read, self._arms, symbol_id=symbol, line=node.start_point[0] + 1)
         )
 
+    def _typedefs_of(self, base: TRef, declarators: Iterable[Any]) -> Iterator[tuple[str, TRef, Any]]:
+        """The names that the *declarators* of a ``typedef`` give, what each stands for, and
+        where it is written."""
+        for declarator in declarators:
+            made = self.wrapped(base, declarator)
+            if made.node is None:
+                continue
+            name, read = text(made.node), made.type
+            if made.function is not None:
+                params = self.parameters(made.function.child_by_field_name("parameters"))
+                read = ("fn", tuple(p.type for p in params), made.type)
+            if read != ("n", name, None, None):
+                yield name, read, made.node
+
     def _typedefs(self, node: Any, at: _Scope, templates: tuple[Any, ...]) -> None:
         written = node.child_by_field_name("type")
         declarators = node.children_by_field_name("declarator")
@@ -931,17 +981,8 @@ class _File(BodyReader):
                 base = self.based_on(written, ())
         else:
             base = self.based(node)
-        for declarator in declarators:
-            made = self.wrapped(base, declarator)
-            if made.node is None:
-                continue
-            name, read = text(made.node), made.type
-            if made.function is not None:
-                params = self.parameters(made.function.child_by_field_name("parameters"))
-                read = ("fn", tuple(p.type for p in params), made.type)
-            if read == ("n", name, None, None):
-                continue
-            symbol = self._symbol(name, node, made.node)
+        for name, read, named in self._typedefs_of(base, declarators):
+            symbol = self._symbol(name, node, named)
             at.members.append(
                 Member(name, "alias", ret=read, mods=self._arms, symbol_id=symbol, line=node.start_point[0] + 1)
             )
