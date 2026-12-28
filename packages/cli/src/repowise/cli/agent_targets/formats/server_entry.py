@@ -269,19 +269,35 @@ def _is_absolute_command(command: str) -> bool:
 def _command_still_works(command: object) -> bool:
     """Whether a stored ``command`` still launches, so a merge should keep it.
 
-    A bare ``repowise`` resolves through PATH at launch. An absolute path is
+    A bare ``repowise`` is kept only when PATH finds it. An absolute path is
     kept only when it names a ``repowise`` script that is a real file, so a
     wrapper such as ``uv.exe`` or a directory is not paired with generated
     args.
     """
     if command == LOCAL_NAME:
-        return True
+        return _bare_name_launches()
     if not isinstance(command, str) or not _is_absolute_command(command):
         return False
     name = PurePosixPath(command.replace("\\", "/")).name.lower()
     if name not in (LOCAL_NAME, f"{LOCAL_NAME}.exe"):
         return False
     return Path(command).is_file()
+
+
+def _bare_name_launches() -> bool:
+    """Whether PATH finds ``repowise`` outside the activated environment.
+
+    An editor started from the desktop does not inherit an activated virtualenv
+    (``uv run`` activates one too) nor the working folder a relative entry is read
+    from, so a script found only there does not count.
+    """
+    import os
+
+    from repowise.core.programs import find_program
+
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    lasting = [f for f in folders if os.path.isabs(f) and not _under_active_env(Path(f))]
+    return find_program(LOCAL_NAME, os.pathsep.join(lasting)) is not None
 
 
 def _kept_command(stored: object, generated: object) -> object | None:
@@ -299,8 +315,8 @@ def merge_server_entry(stored: Mapping, generated: Mapping, *, keep_command: boo
 
     Generated keys win so a moved repo or changed description takes effect,
     but with *keep_command* a stored command that still launches is kept: a
-    bare ``repowise`` or an existing absolute path to repowise. Only a dead
-    pinned path (or a different command) is replaced, so a refresh from a
+    bare ``repowise`` on PATH or an existing absolute path to repowise. Only one
+    that cannot start (or a different command) is replaced, so a refresh from a
     throwaway venv cannot overwrite a working repo-shared config with a path
     that disappears with that venv. Per-user configs pass false so they keep
     re-pinning the running install.
