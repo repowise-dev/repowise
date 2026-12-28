@@ -293,8 +293,9 @@ def _handle_resources(
     res_names = [g[0] or g[1] for g in names]
     # The resource's own options only, not a `path:` inside an inline block.
     path_m = _RESOURCE_PATH_RE.search(_BLOCK_START_RE.split(rest, maxsplit=1)[0])
-    if path_m and len(res_names) == 1:
-        res_names = [next(g for g in path_m.groups() if g is not None).strip("/")]
+    segment = (path_m.group(1) or path_m.group(2) or "").strip("/") if path_m else ""
+    if segment and len(res_names) == 1:
+        res_names = [segment]
     filter_opts = _parse_options(rest)
     is_singular = kind == "resource"
     actions = _SINGULAR_ACTIONS if is_singular else _PLURAL_ACTIONS

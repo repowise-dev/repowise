@@ -169,6 +169,21 @@ end
             "http::GET::/api/articles/{param}/comments",
         }
 
+    @pytest.mark.parametrize("path", ["", "/"])
+    def test_an_empty_path_option_leaves_the_resource_name(self, tmp_path: Path, path: str) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            f"""Rails.application.routes.draw do
+  resources :photos, path: "{path}", only: [:index, :show]
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/photos",
+            "http::GET::/photos/{param}",
+        }
+
     def test_a_path_option_inside_an_inline_block_is_not_the_outer_resources(
         self, tmp_path: Path
     ) -> None:
