@@ -259,3 +259,12 @@ void set(const Own& a);
 void run() { /*it*/set(tr("x")); }
 """)
     assert found == {"it": "4"}
+
+
+def test_a_null_pointer_compared_beside_the_repos_own_equals_is_read(asked: Asked) -> None:
+    found = asked("""struct Text { Text(char c); Text(QStringView s); };
+bool operator==(const Text& a, const Text& b);
+void after();
+void run(std::unique_ptr<int> p) { if (p == nullptr) return; /*after*/after(); }
+""")
+    assert found == {"after": "3"}

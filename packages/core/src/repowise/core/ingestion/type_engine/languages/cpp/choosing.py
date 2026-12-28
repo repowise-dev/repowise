@@ -574,7 +574,7 @@ class Chooser:
         if a[0] in ("a", "f"):
             return (CONVERTED, 60, 0) if p[1] == "bool" else None
         if a[0] != "c":
-            return None if a == ("x", "void", ()) or a[1] in _QT_TEXTS else _OPEN
+            return None if a[0] == "x" and (a[1] == "void" or a[1] in _QT_TEXTS) else _OPEN
         info = self._index.info(a)
         is_enum = info is not None and info.kind == "enum"
         return _enum_to_number(info, p) if is_enum else self._from_class(a, p)
@@ -788,7 +788,7 @@ def _to_library(a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
     """How an *a* becomes the type *p* of a library, of which only the name is known."""
     if a[0] == "x" and a[1] not in NUMBERS and is_open(a) and a[1] == p[1]:
         return _OPEN
-    if a[1] == "?QString" and p[1] in _QT_VIEWS:
+    if a[0] == "x" and a[1] == "?QString" and p[1] in _QT_VIEWS:
         return (MADE, 0, 0)
     # Of ``nullptr`` only the word becomes one.
     return None if p[1] in ("void", "va_list", "FILE", "nullptr_t") else _OPEN
