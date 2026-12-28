@@ -132,7 +132,7 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 A table has the id `data::<table>` and shows as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph).
 
-**The name.** An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural. In PHP, a query through a model of the repo (`Post::where(...)->get()`, or `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
+**The name.** An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural, the Django `<app_label>_<model_name>` in lower case (`Meta.app_label` or `AppConfig.label` when set). In PHP, a query through a model of the repo (`Post::where(...)->get()`, or `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
 
 **Who links to whom.**
 
