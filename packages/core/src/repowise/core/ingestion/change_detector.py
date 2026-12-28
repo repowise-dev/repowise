@@ -970,26 +970,27 @@ def working_tree_paths(repo_path: Path) -> list[str]:
 
 
 def _working_tree_paths(repo_path: Path) -> Generator[str, None, None]:
-    try:
-        from repowise.core.git_repo import Repo
+    from git.exc import GitError
 
-        repo = Repo(repo_path, search_parent_directories=True)
-    except Exception:
+    detector = ChangeDetector(repo_path)
+    repo = detector._get_repo()
+    if repo is None:
         return
     try:
-        detector = ChangeDetector(repo_path)
-        detector._repo = repo
-        detector._prefix = _prefix_in_repo(repo, repo_path)
         output_dirs: dict[Path, bool] = {}
         for item in _diff_items(repo, detector._prefix, repo.head.commit.hexsha):
             paths = dict.fromkeys((detector._within(item.b_path), detector._within(item.a_path)))
-            for path in paths:
-                if path and _counts_as_change(path, repo_path, output_dirs, item):
-                    yield path
-        for path in detector._untracked_files(repo):
-            if _counts_as_change(path, repo_path, output_dirs):
-                yield path
-    except Exception as exc:
+            yield from (
+                path
+                for path in paths
+                if path and _counts_as_change(path, repo_path, output_dirs, item)
+            )
+        yield from (
+            path
+            for path in detector._untracked_files(repo)
+            if _counts_as_change(path, repo_path, output_dirs)
+        )
+    except (GitError, OSError, ValueError) as exc:
         log.warning("working tree check failed", path=str(repo_path), error=str(exc))
     finally:
         repo.close()
