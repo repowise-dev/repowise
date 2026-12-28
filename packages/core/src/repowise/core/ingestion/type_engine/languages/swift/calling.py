@@ -518,15 +518,33 @@ class Caller(Walker):
         """Answers a call that no function of the *name* takes."""
         self.settle(args, [OF_THEIRS] * len(args) if self.is_of_apple(on) else ())
         own = [h for h in misfits if not h.member.library]
-        near = [h for h in own if self.chooser.placed(h.member, args) is not None]
+        near = self._placing(own, args)
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
         outside = on is not None and (on[0] == "x" or self._is_library(on))
         if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
-        self.answer(site, self._why_none(name, misfits, own, on, outside))
+        if outside and near and not self._is_theirs_by_labels(name, misfits, args, on):
+            self.answer(site, _untaken(near))
+        else:
+            self.answer(site, self._why_none(name, misfits, own, on, outside))
         return None
+
+    def _placing(self, hits: Iterable[Hit], args: Sequence[Given]) -> list[Hit]:
+        """Those of *hits* that the labels of *args* go to."""
+        return [h for h in hits if self.chooser.placed(h.member, args) is not None]
+
+    def _is_theirs_by_labels(
+        self, name: str, misfits: Iterable[Hit], args: Sequence[Given], on: Type
+    ) -> bool:
+        """Whether the library type *on* is known to have a function *name* that is called
+        with the labels of *args*."""
+        placed = self._placing(misfits, args)
+        if any(h.member.library or _calls_a_twin(h.member, args) for h in placed):
+            return True
+        above = classes_above(on[1]) if on is not None and on[0] == "x" else ()
+        return any(of in above and _takes(other, args) for of, other in OF_APPLE.get(name, ()))
 
     def _why_none(
         self, name: str, misfits: list[Hit], own: list[Hit], on: Type, outside: bool
@@ -604,7 +622,10 @@ class Caller(Walker):
             self.settle(args)
             return ("x", info.name, ())
         made = [fit.member for fit in best] or [h.member for h in hits]
-        if best and self._may_be_outside(best, args):
+        near = self._placing(hits, args) if not best and (info is None or info.library) else ()
+        if near and not self._is_theirs_by_labels(INIT, near, args, t):
+            self.answer(site, _untaken(near))
+        elif best and self._may_be_outside(best, args):
             self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
         else:
             self.answer(site, self._made_by(t, info, made, bool(best)))
@@ -683,7 +704,21 @@ def _part(hits: Sequence[Hit], key: tuple[Any, ...]) -> _Part:
 
 
 def _symbols(hits: Iterable[Hit]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(s for h in hits if (s := h.member.decl.symbol_id) is not None))
+    """The symbols of *hits*, that of its type for an initializer."""
+    held = (
+        h.member.owner.symbol_id
+        if h.member.decl.kind == "constructor" and h.member.owner is not None
+        else h.member.decl.symbol_id
+        for h in hits
+    )
+    return tuple(dict.fromkeys(s for s in held if s is not None))
+
+
+def _untaken(near: Iterable[Hit]) -> Answer:
+    """What a call on an outside type is said to run whose labels go to *near*, functions of
+    the repo that do not take its arguments. It compiles, so either nobody has read a
+    function of theirs, or an argument was read wrong."""
+    return Answer(unknown="member", candidates=_symbols(near))
 
 
 def _undecided(between: tuple[str, ...], on: Type) -> Answer:
@@ -695,23 +730,32 @@ def _has_a_twin(fit: Fit, of: str, args: Sequence[Given], unread: bool) -> bool:
     """Whether the outside type *of* is known, or likely, to have one like the function *fit*
     of an extension that takes *args*."""
     decl = fit.member.decl
-    labels = labels_of(a.label for a in args if a.mode != TRAILING)
-
-    def takes(other: str) -> bool:
-        # The labels of closures behind the parentheses are not written.
-        return other.startswith(labels) and other.count(":") + other.count(BEHIND) == len(args)
-
-    if (unread or fit.unfilled) and any(
-        takes(m.removeprefix(TWICE)) for m in decl.mods if m.startswith(TWICE)
-    ):
+    if (unread or fit.unfilled) and _calls_a_twin(fit.member, args):
         return True
     if not fit.unfilled:
         return False
     if decl.name == INIT:
         # Every type may have one without arguments, and one without labels for what is unread.
-        return not args or (fit.maybe and not labels.replace("_:", ""))
+        return not args or (fit.maybe and not _written_labels(args).replace("_:", ""))
     above = classes_above(of)
-    return any(owner in above and takes(other) for owner, other in OF_APPLE.get(decl.name, ()))
+    return any(owner in above and _takes(other, args) for owner, other in OF_APPLE.get(decl.name, ()))
+
+
+def _calls_a_twin(member: MemberInfo, args: Sequence[Given]) -> bool:
+    """Whether the body of *member* calls one of its own name that is called as with *args*."""
+    marks = (m for m in member.decl.mods if m.startswith(TWICE))
+    return any(_takes(mark.removeprefix(TWICE), args) for mark in marks)
+
+
+def _written_labels(args: Sequence[Given]) -> str:
+    return labels_of(a.label for a in args if a.mode != TRAILING)
+
+
+def _takes(labels: str, args: Sequence[Given]) -> bool:
+    """Whether a function with *labels* is called with *args*. The labels of closures behind
+    the parentheses are not written."""
+    written = labels.count(":") + labels.count(BEHIND)
+    return written == len(args) and labels.startswith(_written_labels(args))
 
 
 def _is_static(hit: Hit) -> bool:
