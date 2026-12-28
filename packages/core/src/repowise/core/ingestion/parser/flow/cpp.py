@@ -25,7 +25,8 @@ kind            what the member holds
 A definition outside its class or namespace (``R A::f() {}``) is a member of an ``impl``
 that targets ``A``. A specialisation is a type of its own, its arguments in the name, with
 the template it is one of as target. In the bounds of a declaration ``=T`` is the default
-of its parameter ``T``, ``...T`` marks a pack and ``#N`` a value.
+of its parameter ``T``, ``...T`` marks a pack and ``#N`` a value. ``this`` is the class whose
+member the macro of a test makes its body.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from ...type_engine.facts import (
 )
 from ..grammars import _get_language
 from .cpp_body import BodyReader, bodied, macro_value, macro_variables, shows_nothing
+from .cpp_fixtures import Fixtures
 from .cpp_syntax import AUTO, GIVEN, SPECIFIERS, Declared, child_of, final, first, text
 from .symbols import SymbolIds
 
@@ -129,6 +131,7 @@ class _File(BodyReader):
     def __init__(self, ids: SymbolIds, source: bytes) -> None:
         super().__init__(ids)
         self._source = source
+        self._fixtures = Fixtures(ids.written)
         self._namespaces: dict[str, _Scope] = {}
         self._types: list[TypeDecl | None] = []
         self._classes: dict[int, _Scope] = {}
@@ -741,6 +744,10 @@ class _File(BodyReader):
             mods = (*mods, *self._arms)
         else:
             mods = (*mods, "declared")
+        if "unread" in mods:
+            tested = self._fixtures.of_test(name, _listed(function), node.start_byte)
+            if tested is not None:
+                bounds, mods = (*bounds, *tested), tuple(m for m in mods if m != "unread")
         member = Member(
             name, kind, params, tparams, bounds, ret, mods,
             symbol_id=symbol, line=node.start_point[0] + 1, body=body, value=value,
@@ -981,18 +988,26 @@ class _File(BodyReader):
             ref = self.ref(named)
             if ref is not None and ref[3] is not None and ref[3][0] == "n":
                 at = self._impl(ref[3], at, ((), ()))
-        self._loose(node, at, templates, params)
+        bounds = self._fixtures.of_block(node) if node.type == "compound_statement" else ()
+        self._loose(node, at, templates, params, bounds)
 
     def _loose(
-        self, node: Any, at: _Scope, _templates: tuple[Any, ...], params: tuple[Param, ...] = ()
-    ) -> None:
+        self, node: Any, at: _Scope, _templates: tuple[Any, ...],
+        params: tuple[Param, ...] = (), bounds: tuple[Bound, ...] = (),
+    ) -> None:  # fmt: skip
         """An expression outside any function: a macro call, a default argument."""
         sites, self.sites = self.sites, []
         root = self.expression(node)
         if self.sites:
-            at.members.append(Member("", "init", params, body=len(self._bodies)))
+            at.members.append(Member("", "init", params, bounds=bounds, body=len(self._bodies)))
             self._bodies.append(Body(root, tuple(self.sites)))
         self.sites = sites
+
+
+def _listed(function: Any) -> list[Any]:
+    """What stands between the parentheses of a declarator."""
+    listed = function.child_by_field_name("parameters")
+    return [c for c in listed.named_children if c.type != "comment"] if listed is not None else []
 
 
 def _is_qualified(node: Any) -> bool:

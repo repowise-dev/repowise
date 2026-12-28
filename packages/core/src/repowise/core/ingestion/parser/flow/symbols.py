@@ -15,10 +15,13 @@ class SymbolIds:
     """Which symbol a declaration node became, and which nodes became none on purpose."""
 
     def __init__(
-        self, symbols: Iterable[Symbol], dropped: Iterable[Symbol], called: Iterable[CallSite] = ()
+        self, symbols: Iterable[Symbol], dropped: Iterable[Symbol], called: Iterable[CallSite] = (),
+        written: bytes = b"",
     ) -> None:
         self._ids: dict[tuple[int, str], list[str]] = {}
         self._symbols = list(symbols)
+        #: The text of the file, with what the grammar was not shown.
+        self.written = written
         #: The calls of the file, from a lowering that reads them too.
         self.calls: list[CallSite] = []
         #: The calls that a query found, by the place of the name.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.unit.ingestion.conftest import Asked
 
 
@@ -38,3 +40,43 @@ void Store::run(QDatabase* db, sqlite3* raw, Mine* mine, Lib::A::Tag* tag) {
         # The graph has one symbol for ``A::Tag*`` and ``B::Tag*``.
         "tag": "store.cpp:7", "unknown": "?overload",
     }  # fmt: skip
+
+
+_FIXTURES = """struct Other { void hit(); };
+struct Fixture { void hit(); };
+namespace deep { struct Inner { void hit(); }; }
+"""
+
+
+@pytest.mark.parametrize(
+    ("test", "line"),
+    [
+        ("BOOST_FIXTURE_TEST_CASE(one, Fixture)\n{", "2"),
+        ("BOOST_FIXTURE_TEST_CASE(Other, deep::Inner) {", "3"),
+        ('BOOST_FIXTURE_TEST_CASE(one, Fixture, *label("x")) {', "2"),
+        ('TEST_CASE_METHOD(Fixture, "one", "[tag]") {', "2"),
+        ('TEST_CASE_FIXTURE(Fixture, "one") {', "2"),
+        ("BOOST_FIXTURE_TEST_SUITE(all, Fixture)\nBOOST_AUTO_TEST_CASE(one)\n{", "2"),
+        ("BOOST_FIXTURE_TEST_SUITE(all, Fixture)\nBOOST_AUTO_TEST_SUITE(in)\nBOOST_AUTO_TEST_CASE(one)\n{", "2"),
+        (
+            "BOOST_FIXTURE_TEST_SUITE(all, Fixture)\nBOOST_FIXTURE_TEST_SUITE(in, Other)\n"
+            "BOOST_AUTO_TEST_SUITE_END()\nBOOST_AUTO_TEST_CASE(one)\n{",
+            "2",
+        ),
+    ],
+)
+def test_a_test_sees_the_members_of_its_fixture(asked: Asked, test: str, line: str) -> None:
+    assert asked(f"{_FIXTURES}{test}\n  /*it*/hit();\n}}\n") == {"it": line}
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        "BOOST_AUTO_TEST_CASE(Fixture)\n{",
+        "BOOST_FIXTURE_TEST_SUITE(all, Fixture)\nBOOST_AUTO_TEST_SUITE_END()\nBOOST_AUTO_TEST_CASE(one)\n{",
+        'TEST_CASE("Fixture") {',
+    ],
+)
+def test_a_test_without_a_fixture_sees_no_members(asked: Asked, test: str) -> None:
+    (found,) = asked(f"{_FIXTURES}{test}\n  /*it*/hit();\n}}\n").values()
+    assert found.startswith("?")

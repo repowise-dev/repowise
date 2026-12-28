@@ -108,14 +108,22 @@ class CppReader:
             if param.name:
                 self._scopes[0][param.name] = lvalue(None if param.mode is not None else t)
         self._this = self._object(member.decl.mods)
-        if "unread" in member.decl.mods and params and self._this is None:
-            first = bare(params[0])
+        if self._this is None:
+            first = self._made_part_of(member, params)
             if first is not None and first[0] == "c":
                 self._fixture, self._this = first, ("a", first)
                 info = self._index.info(first)
                 if info is not None:
                     # What the class calls by a short name is called that here too.
                     self._at = replace(self._at, owner=info)
+
+    def _made_part_of(self, member: MemberInfo, params: tuple[Type, ...]) -> Type:
+        """The class that a macro in front of the body, as ``TEST_F(Fixture, name)``, derives
+        the one around it from."""
+        for bound in member.decl.bounds:
+            if bound.param == "this":
+                return self._names.read(bound.type, self._at)
+        return bare(params[0]) if "unread" in member.decl.mods and params else None
 
     # -- Scopes ----------------------------------------------------------------------
 

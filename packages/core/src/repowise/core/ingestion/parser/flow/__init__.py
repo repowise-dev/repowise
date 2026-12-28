@@ -57,8 +57,9 @@ def flow_facts(
     symbols: Iterable[Symbol],
     dropped: Iterable[Symbol],
     calls: Iterable[CallSite] = (),
+    written: bytes = b"",
 ) -> tuple[bytes | None, list[CallSite]]:
-    """The packed facts of one file, None where its language has no lowering, and its
+    """The packed facts of one file, *written* so, None where its language has no lowering, and its
     calls where the lowering reads those too: all of them, or those none of *calls* is.
 
     A file that cannot be lowered keeps its parse and loses only its facts: without them
@@ -68,7 +69,7 @@ def flow_facts(
     if lower is None:
         return None, []
     make_room()
-    ids = SymbolIds(symbols, dropped, calls)
+    ids = SymbolIds(symbols, dropped, calls, written)
     try:
         return pack(lower(root, source, ids)), ids.calls
     except Exception as exc:
