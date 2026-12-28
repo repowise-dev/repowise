@@ -83,7 +83,7 @@ async def save_health_snapshot(
     than passed in, so every writer records them without a new argument; write
     drift before calling this.
     """
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
 
     snap = HealthSnapshot(
         id=_new_uuid(),
