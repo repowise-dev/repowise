@@ -100,3 +100,17 @@ def test_go_second_binding(tmp_path):
 
 def test_rust_mutable_value(tmp_path):
     assert rust(tmp_path, "let mut f = Worker::run; f(w);") == {"lib.rs::Worker::run"}
+
+
+def test_go_multiple_results_are_not_individual_bindings(tmp_path):
+    body = """
+func pair(w Worker) (func(), int) { return w.ExecuteJob, 1 }
+func Process(w Worker) { f, x := pair(w); f(); _ = x }
+"""
+    assert targets(tmp_path, body) == {"sample.go::pair"}
+
+
+def test_go_missing_expression_list():
+    from repowise.core.ingestion.parser.calls import _go_items
+
+    assert _go_items(None) == []
