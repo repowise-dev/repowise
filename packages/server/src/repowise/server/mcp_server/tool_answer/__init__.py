@@ -4,7 +4,7 @@ Façade: the tool used to be a single 1356-line ``tool_answer.py``. It is now
 a package (orchestrator + retrieval / symbols / synthesis / confidence /
 config). Importers keep working unchanged — ``from ...tool_answer import
 get_answer`` still resolves, and reading that name imports ``answer``, which
-registers the tool via the ``@mcp.tool()`` decorator.
+answers the tool ``_declared`` lists.
 
 ``get_answer`` binds on first attribute access, not at import: a leaf such as
 ``tool_answer.confidence`` initialises this package first, and an eager import

@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_json
+
 from ...entry_points import orientation_entry_points
 from ..docs import (
     DocSection,
@@ -37,7 +39,13 @@ from ..slots import SLOT_GETTING_STARTED, SLOT_HOW_IT_WORKS, SLOT_TITLES
 from ..stated_commands import StatedCommand, stated_commands
 from ..surface import Surface, Surfaces
 
+MAX_ENTRY_POINTS = 6
 _MAX_MANIFEST_SCRIPTS = 16
+#: The list as the keyless template prints it: above every quoted document, which
+#: can hold the same heading.
+_ENTRY_SECTION = re.compile(
+    r"\s*# Getting Started\n\s*(?:## Toolchain\n\s*[^\n]+\n\s*)?## Entry points\n((?:\s*- `.+`(?:\n|\Z))+)"
+)
 _MAX_DEPS_LISTED = 12
 _DOC_CHARS = 16000
 _INTRO_CHARS = 4000
@@ -152,7 +160,7 @@ def _manifest_scripts(source_map: dict[str, bytes]) -> list[ManifestScript]:
     scripts: list[ManifestScript] = []
     for path, data in manifests:
         try:
-            payload = json.loads(data.decode("utf-8"))
+            payload = load_json(data.decode("utf-8"), path)
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         declared = payload.get("scripts") if isinstance(payload, dict) else None
@@ -212,6 +220,12 @@ def _partition_dependencies(
     return package_managers, runtime[:_MAX_DEPS_LISTED], dev[:_MAX_DEPS_LISTED]
 
 
+def listed_entry_points(content: str) -> list[str]:
+    """The entry points a page written without a model lists."""
+    section = _ENTRY_SECTION.match(content)
+    return re.findall(r"^- `(.+)`$", section[1], re.MULTILINE) if section else []
+
+
 def _user_doc_filter(path: str) -> bool:
     return is_user_doc(path) and not is_dev_doc(path)
 
@@ -255,7 +269,7 @@ def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
         api=found.api,
         manifest_scripts=manifest_scripts,
         stated_commands=stated,
-        entry_points=orientation_entry_points(signals.repo_structure, limit=6),
+        entry_points=orientation_entry_points(signals.repo_structure, limit=MAX_ENTRY_POINTS),
         neighbours=neighbours,
         word_budget=_THIN_WORDS if documented < _THIN_CHARS else _WORDS,
     )

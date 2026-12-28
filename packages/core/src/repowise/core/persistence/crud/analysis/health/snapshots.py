@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from .....utc import as_utc
 from ....models import DocDriftFinding, HealthSnapshot, _new_uuid, _now_utc
 
 # Rolling history kept per repo. Older snapshots are deleted on insert.
@@ -63,6 +64,7 @@ async def save_health_snapshot(
     production_average: float | None = None,
     maintainability_average: float | None = None,
     taken_at: datetime | None = None,
+    rewrite_since: datetime | None = None,
 ) -> HealthSnapshot:
     """Append a snapshot; prune oldest rows past ``HEALTH_SNAPSHOT_RETENTION``.
 
@@ -82,8 +84,12 @@ async def save_health_snapshot(
     The stored doc drift count and the analyzer version are read here rather
     than passed in, so every writer records them without a new argument; write
     drift before calling this.
+
+    ``rewrite_since`` is for a run that scores twice: its own first snapshot,
+    the newest one if taken at or after that moment, gets these values and keeps
+    its id and time, so the history has one point per run.
     """
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
 
     snap = HealthSnapshot(
         id=_new_uuid(),
@@ -104,6 +110,12 @@ async def save_health_snapshot(
         doc_drift_count=await _doc_drift_count(session, repository_id),
         analyzer_version=HEALTH_ANALYZER_VERSION,
     )
+    own = await _newest_snapshot(session, repository_id) if rewrite_since else None
+    if own is not None and as_utc(own.taken_at) >= as_utc(rewrite_since):
+        snap.id, snap.taken_at = own.id, own.taken_at
+        snap = await session.merge(snap)
+        await session.flush()
+        return snap
     session.add(snap)
     await session.flush()
 
@@ -120,6 +132,15 @@ async def save_health_snapshot(
             await session.delete(row)
         await session.flush()
     return snap
+
+
+async def _newest_snapshot(session: AsyncSession, repository_id: str) -> HealthSnapshot | None:
+    return await session.scalar(
+        select(HealthSnapshot)
+        .where(HealthSnapshot.repository_id == repository_id)
+        .order_by(HealthSnapshot.taken_at.desc(), HealthSnapshot.id.desc())
+        .limit(1)
+    )
 
 
 async def list_health_snapshots(

@@ -5,8 +5,7 @@
  * changes, a minor release (x.y.0, or any release with highlights) opens the
  * What's new dialog once, and a patch shows a quiet "Updated to vX" note. A
  * fresh browser stores the version and shows nothing; a browser with earlier
- * repowise state but no stored version counts as an upgrade. Highlighted pages carry a
- * "New" mark in the nav until visited, or for 14 days. The welcome
+ * repowise state but no stored version counts as an upgrade. The welcome
  * (`welcome-moment.ts`) shares a session guard with it: one interruption per
  * session.
  *
@@ -19,8 +18,8 @@ import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
+/** Written by earlier versions, for the "New" marks they drew in the nav. */
 const NEW_SURFACES_KEY = "repowise:new-surfaces";
-const NEW_SURFACES_EVENT = "repowise:new-surfaces";
 const LAST_REPO_KEY = "repowise:last-repo";
 /** Set once, on the first visit of a browser with no earlier repowise use. */
 const NEW_BROWSER_KEY = "repowise:new-browser";
@@ -28,7 +27,6 @@ const NEW_BROWSER_KEY = "repowise:new-browser";
 const SESSION_MOMENT_KEY = "repowise:session-moment";
 /** Keys this module writes itself, which say nothing about earlier use. */
 const OWN_KEYS = new Set([LAST_SEEN_KEY, NEW_SURFACES_KEY, LAST_REPO_KEY, NEW_BROWSER_KEY]);
-export const NEW_MARK_DAYS = 14;
 
 export type UpgradeMoment = "none" | "dialog" | "notice";
 
@@ -151,103 +149,6 @@ export function takeSessionMoment(): void {
   }
 }
 
-// --- "New" marks ------------------------------------------------------------
-
-export interface NewSurfaces {
-  version: string;
-  /** When the upgrade was first seen, ms since epoch. */
-  since: number;
-  /** Highlight routes, with `:id` left in for repo-scoped pages. */
-  routes: string[];
-  visited: string[];
-}
-
-export function readNewSurfaces(): NewSurfaces | null {
-  const raw = read(NEW_SURFACES_KEY);
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw) as NewSurfaces;
-    return Array.isArray(v.routes) && Array.isArray(v.visited) ? v : null;
-  } catch {
-    // A hand-edited or truncated value: no marks, and the next upgrade rewrites it.
-    return null;
-  }
-}
-
-function saveNewSurfaces(value: NewSurfaces): void {
-  write(NEW_SURFACES_KEY, JSON.stringify(value));
-  window.dispatchEvent(new Event(NEW_SURFACES_EVENT));
-}
-
-export function startNewSurfaces(version: string, highlights: ChangelogHighlight[]): void {
-  const routes = highlights.map((h) => h.href).filter((h): h is string => !!h);
-  saveNewSurfaces({ version, since: Date.now(), routes, visited: [] });
-}
-
-function segments(path: string): string[] {
-  return path.split("/").filter(Boolean);
-}
-
-/** `/repos/abc/chat/123` matches `/repos/:id/chat`. A route that names a query
- *  (`/repos/:id/code-health?tab=dead-code`) matches only a location that
- *  carries it, so a highlighted tab is not cleared by opening another tab. */
-export function routeMatches(route: string, location: string): boolean {
-  const [routePath = "", routeQuery = ""] = route.split("?");
-  const [path = "", query = ""] = location.split("?");
-  const want = segments(routePath);
-  const have = segments(path);
-  if (have.length < want.length) return false;
-  if (!want.every((p, i) => p === ":id" || p === have[i])) return false;
-  const params = new URLSearchParams(query);
-  return [...new URLSearchParams(routeQuery)].every(([k, v]) => params.get(k) === v);
-}
-
-/** Whether the nav entry at `href` is where a highlighted `route` lives: its
- *  own page, or a page or tab beneath it that has no entry of its own
- *  (`/settings/setup` under Settings, `?tab=dead-code` on Code Health). The
- *  root and `exact` entries own only their own page, so Dashboard never claims
- *  every route and the workspace overview never claims its siblings. A route
- *  above every entry (`/repos/:id/report`) marks none. */
-export function navOwnsRoute(route: string, href: string, exact = false): boolean {
-  const have = segments(route.split("?")[0] ?? "");
-  const want = segments(href);
-  if (have.length < want.length) return false;
-  if ((exact || want.length === 0) && have.length !== want.length) return false;
-  return want.every((p, i) => have[i] === ":id" || have[i] === p);
-}
-
-/** Whether `location` (a page plus its query, such as a tab's URL) is exactly
- *  a highlighted route that names a query: the mark inside a page. */
-export function tabOwnsRoute(route: string, location: string): boolean {
-  if (!route.includes("?")) return false;
-  const depth = (s: string) => segments(s.split("?")[0] ?? "").length;
-  return depth(route) === depth(location) && routeMatches(route, location);
-}
-
-/** Routes still marked "New" for `now`. */
-export function activeNewRoutes(value: NewSurfaces | null, now: number): string[] {
-  if (!value || now - value.since > NEW_MARK_DAYS * 24 * 60 * 60 * 1000) return [];
-  return value.routes.filter((r) => !value.visited.includes(r));
-}
-
-/** Records a visit to `location` (a pathname, or one with its query for a
- *  tab), clearing the mark of the route it opens. */
-export function visitNewSurface(location: string): void {
-  const value = readNewSurfaces();
-  const hit = activeNewRoutes(value, Date.now()).find((r) => routeMatches(r, location));
-  if (!value || !hit) return;
-  saveNewSurfaces({ ...value, visited: [...value.visited, hit] });
-}
-
-export function subscribeNewSurfaces(onChange: () => void): () => void {
-  window.addEventListener(NEW_SURFACES_EVENT, onChange);
-  window.addEventListener("storage", onChange);
-  return () => {
-    window.removeEventListener(NEW_SURFACES_EVENT, onChange);
-    window.removeEventListener("storage", onChange);
-  };
-}
-
 /** A highlight's route for the current repository, or null when it needs one
  *  and there is none. */
 export function resolveHighlightHref(href: string | null | undefined, repoId: string | null): string | null {
@@ -285,9 +186,9 @@ export function previewMoment(search: string): UpgradeMoment | null {
   return PREVIEWS[new URLSearchParams(search).get("whats-new") ?? ""] ?? null;
 }
 
-/** The moment due on load: a `?whats-new=` replay, or the real upgrade check,
- *  which also starts the "New" marks for that release. When the welcome
- *  already showed this session, the upgrade waits for the next one. */
+/** The moment due on load: a `?whats-new=` replay, or the real upgrade check.
+ *  When the welcome already showed this session, the upgrade waits for the
+ *  next one. */
 export function decideMoment(
   version: string,
   highlights: ChangelogHighlight[],
@@ -301,10 +202,7 @@ export function decideMoment(
     return { moment: "none", preview: false };
   }
   const moment = takeUpgradeMoment(version, highlights.length > 0);
-  if (moment !== "none") {
-    startNewSurfaces(version, highlights);
-    takeSessionMoment();
-  }
+  if (moment !== "none") takeSessionMoment();
   return { moment, preview: false };
 }
 

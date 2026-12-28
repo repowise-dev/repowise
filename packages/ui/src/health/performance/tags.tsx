@@ -4,6 +4,7 @@ import type { PerformanceEvidenceMark, PerformanceOpportunity } from "@repowise-
 
 import { LowerPriorityTag } from "../lower-priority-tag";
 import { PreviewBadge } from "../preview-badge";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /** Each runtime evidence state as a word, and the reason beside it. Never a colour. */
 function markWords(mark: PerformanceEvidenceMark): { word: string; why: string; ink: boolean } {
@@ -59,7 +60,7 @@ function EvidenceMark({ opportunity }: { opportunity: PerformanceOpportunity }) 
   if (!mark) return null;
   const { word, why, ink } = markWords(mark);
   return (
-    <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-[var(--color-text-tertiary)]">
+    <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
       <EvidenceWordTag ink={ink}>{word}</EvidenceWordTag>
       {why ? <span>{why}</span> : null}
     </p>
@@ -87,14 +88,9 @@ export function OpportunityTags({ opportunity }: { opportunity: PerformanceOppor
   );
 }
 
-const WORD_TAG_CLS =
-  "inline-block whitespace-nowrap rounded border px-1 font-mono text-[10px] uppercase leading-4 tracking-[0.12em]";
-
 /**
- * A word in a bordered tag, on the `VerificationTag` pattern: what runtime
- * evidence says about a row. A word, never a colour; `ink` lifts the one
- * that carries news. With `onClick` it is a button, for a tag that opens what
- * it names.
+ * What runtime evidence says about a row, in plain grey words; `ink` lifts the
+ * one that carries news. With `onClick` it is a link that opens what it names.
  */
 export function EvidenceWordTag({
   children,
@@ -108,17 +104,22 @@ export function EvidenceWordTag({
   /** The button's accessible name, when the word alone does not say what it opens. */
   label?: string | undefined;
 }) {
-  const tone = ink
-    ? "border-[var(--color-text-tertiary)] text-[var(--color-text-primary)]"
-    : "border-[var(--color-border-default)] text-[var(--color-text-secondary)]";
-  if (!onClick) return <span className={`${WORD_TAG_CLS} ${tone}`}>{children}</span>;
+  if (!onClick) {
+    return (
+      <span
+        className={`text-xs ${ink ? "font-medium text-[var(--color-text-primary)]" : "text-[var(--color-text-tertiary)]"}`}
+      >
+        {children}
+      </span>
+    );
+  }
   return (
     <button
       type="button"
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`${WORD_TAG_CLS} ${tone} hover:border-[var(--color-border-hover)] hover:text-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
+      className={`rounded text-xs ${ACTION_LINK} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
     >
       {children}
     </button>

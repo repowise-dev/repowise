@@ -7,7 +7,8 @@ from dataclasses import replace
 import networkx as nx
 import pytest
 
-from repowise.core.entries.model import CLI, TOOL, Entry
+from repowise.core.entries.declared import declared_entries
+from repowise.core.entries.model import CLI, KIND_LABELS, ROUTE, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
@@ -37,6 +38,12 @@ def _wide(g: nx.DiGraph, root: str, prefix: str, n: int = 14) -> None:
         _call(g, root, node, 50 + i)
 
 
+def _declared_plans(g: nx.DiGraph, docs=(), read=lambda _path: [], **names) -> list:
+    """The plans of the entries *g*'s decorators declare."""
+    entries = declared_entries(g, read, **names)
+    return select_flow_plans(g, entries=entries, docs=docs, read=read)
+
+
 # ---------------------------------------------------------------------------
 # Selection
 # ---------------------------------------------------------------------------
@@ -49,11 +56,23 @@ def test_a_declared_command_is_picked_even_when_production_code_calls_it():
     _wide(g, "cli/cmds.py::init_command", "engine")
     # A second command reuses init: the old rule ("nothing calls it") dropped init.
     _call(g, "cli/cmds.py::update_command", "cli/cmds.py::init_command", 55)
-    plans = select_flow_plans(g, program="tool")
+    plans = _declared_plans(g, program="tool")
     init = next(p for p in plans if p.entry_id == "cli/cmds.py::init_command")
     assert init.kind == CLI
     assert init.public == "tool init"
     assert init.title == "How tool init works"
+
+
+def test_one_function_serving_two_methods_is_named_with_both():
+    g = nx.DiGraph()
+    _add(g, "app/auth.py::register", 1, 40)
+    _wide(g, "app/auth.py::register", "engine")
+    names = ["GET /register", "POST /register", "GET /signup"]
+    entries = [Entry("app/auth.py::register", ROUTE, name) for name in names]
+    (plan,) = select_flow_plans(g, entries=entries)
+    assert plan.names == ("GET /register", "POST /register")
+    assert plan.public == "GET or POST /register"
+    assert plan.title == "How a request to GET or POST /register is handled"
 
 
 def test_documented_entries_outrank_bigger_undocumented_ones():
@@ -63,7 +82,7 @@ def test_documented_entries_outrank_bigger_undocumented_ones():
     _wide(g, "srv/a.py::get_big", "big", n=16)
     _wide(g, "srv/b.py::get_answer", "ans", n=13)
     docs = [DocSection("README.md", "Tools", 1, 9, "", ("get_answer(question)",))] * 5
-    plans = select_flow_plans(g, docs=docs)
+    plans = _declared_plans(g, docs=docs)
     assert [p.entry_id for p in plans][:2] == ["srv/b.py::get_answer", "srv/a.py::get_big"]
     assert plans[0].title == "How the get_answer tool answers a call"
 
@@ -84,10 +103,10 @@ def _two_doors(second: str) -> nx.DiGraph:
 def test_a_command_and_a_tool_running_one_engine_get_one_page_under_the_better_documented():
     docs = [DocSection("docs/a.md", "Tools", 1, 9, "", ("get_health(targets)",))] * 3
     docs.append(DocSection("docs/b.md", "CLI", 1, 9, "", ("tool health",)))
-    plans = select_flow_plans(_two_doors("@mcp.tool()"), program="tool", docs=docs)
+    plans = _declared_plans(_two_doors("@mcp.tool()"), program="tool", docs=docs)
     assert [p.public for p in plans] == ["get_health"]
     # Two commands of one CLI sharing that engine are two operations.
-    plans = select_flow_plans(_two_doors('@cli.command("check")'), program="tool", docs=docs)
+    plans = _declared_plans(_two_doors('@cli.command("check")'), program="tool", docs=docs)
     assert sorted(p.public for p in plans) == ["tool check", "tool health"]
 
 
@@ -99,7 +118,7 @@ def test_an_engine_most_entries_run_does_not_merge_them():
         _add(g, node, 1, 9, decorators=[deco])
         _wide(g, node, f"more{n}")
         _call(g, node, "engine/core.py::analyze", 60)
-    plans = select_flow_plans(g, program="tool")
+    plans = _declared_plans(g, program="tool")
     assert {"get_health", "tool health"} <= {p.public for p in plans}
 
 
@@ -123,7 +142,7 @@ def test_the_readme_first_example_is_walked_before_better_mentioned_entries():
         DocSection("README.md", "Quickstart", 4, 9, "", ("tool serve --port 8000",)),
         *[DocSection("docs/tools.md", "Tools", 1, 9, "", ("get_big(x)",))] * 5,
     ]
-    plans = select_flow_plans(g, program="tool", docs=docs)
+    plans = _declared_plans(g, program="tool", docs=docs)
     assert [p.public for p in plans] == ["tool serve", "get_big"]
 
 
@@ -199,6 +218,42 @@ def test_the_trace_skips_presentation_and_context_managers_and_classes_each_call
     assert len(plan.steps) <= 20
 
 
+def _kept(root: str, *callees: str) -> set[str]:
+    """Names of the *callees* that become steps of a flow starting at *root*."""
+    g = nx.DiGraph()
+    _add(g, root, 1, 9)
+    for line, node in enumerate(callees, 2):
+        _add(g, node, 1, 20)
+        _call(g, root, node, line)
+        for i in range(3):
+            leaf = f"lib/{node.rpartition('::')[2]}/{i}.py::helper{i}"
+            _add(g, leaf, 1, 2)
+            _call(g, node, leaf, 3 + i)
+    (plan,) = select_flow_plans(g, entries=[Entry(root, CLI, "run")])
+    return {s.name for s in plan.steps} & {c.rpartition("::")[2] for c in callees}
+
+
+def test_a_folder_the_flow_starts_in_says_nothing_about_its_callees():
+    store, notice = "ui/src/store/orders.ts::saveOrder", "ui/src/notices/bar.ts::openBar"
+    assert _kept("ui/src/views/app.ts::run", store, notice) == {"saveOrder"}
+    # From outside, the folder is what sets the callee apart.
+    assert _kept("cmd/app.ts::run", store, "db/orders.ts::insert") == {"insert"}
+
+
+def test_a_name_presents_by_its_first_word_only():
+    names = [
+        "validate_hex_color",
+        "print_summary",
+        "_echo_line",
+        "store_print_job",
+        "_setup_logging",
+        "setupLogging",
+        "printSummary",
+    ]
+    kept = _kept("app/run.py::run", *(f"app/m{i}.py::{name}" for i, name in enumerate(names)))
+    assert kept == {"validate_hex_color", "store_print_job"}
+
+
 def test_call_context_reads_the_enclosing_block():
     lines = _SOURCE["app/run.py"]
     assert call_context(lines, 2, 1) == "with"
@@ -216,14 +271,14 @@ def test_call_context_reads_the_enclosing_block():
 
 def test_every_step_gets_an_excerpt_with_its_call_sites():
     g = _traced_graph()
-    (plan,) = select_flow_plans(g, read=_read)
+    (plan,) = _declared_plans(g, read=_read)
     material = build_material(plan, g, _read, ())
     root = material.excerpts[0]
     assert "    9         build(data)" in root  # the window around a traced call
     assert len(material.excerpts) == len(plan.steps)
     ctx = flow_context(plan, g, {}, {}, material=material)
     assert {s["name"] for s in ctx["exits"]} == {"bail", "recover"}
-    assert ctx["public"] == "run" and ctx["kind"] == CLI
+    assert ctx["public"] == "run" and ctx["kind"] == KIND_LABELS[CLI]
 
 
 def test_a_small_code_cap_drops_the_deepest_steps_code_first():
@@ -260,7 +315,6 @@ def test_a_narrow_citation_inside_a_step_is_kept_and_a_wrong_one_is_grounded():
 
 
 def test_a_package_reexport_in_parentheses_is_public_api():
-    from repowise.core.entries.declared import declared_entries
     from repowise.core.entries.model import API
 
     g = nx.DiGraph()
@@ -268,7 +322,7 @@ def test_a_package_reexport_in_parentheses_is_public_api():
     g.add_node("pkg/__init__.py", node_type="file")
     source = {"pkg/__init__.py": ["from .app import (", "    serve,  # the server", "    _private,", ")"]}
     entries = declared_entries(g, lambda p: source.get(p, []))
-    assert [(e.kind, e.public) for e in entries] == [(API, "serve")]
+    assert [(e.kind, e.name) for e in entries] == [(API, "serve")]
 
 
 def test_a_call_in_a_braced_catch_block_is_a_handler():
@@ -295,7 +349,7 @@ def test_a_command_is_named_after_the_script_that_reaches_it():
     _add(g, "src/acme/cli/cmds.py::init_command", 10, 40, decorators=['@cli.command("init")'])
     _wide(g, "src/acme/cli/cmds.py::init_command", "engine")
     scripts = {"acme-admin": "acme/admin", "acme-cli": "acme/cli"}
-    (plan,) = select_flow_plans(g, program="acme-admin", scripts=scripts)
+    (plan,) = _declared_plans(g, program="acme-admin", scripts=scripts)
     assert plan.public == "acme-cli init"
 
 
@@ -337,7 +391,7 @@ def _with_implementations(*names: str, base: str = "app/store.py") -> nx.DiGraph
 
 
 def _steps(g: nx.DiGraph) -> dict[str, object]:
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     return {s.symbol_id: s for s in plan.steps}
 
 
@@ -363,7 +417,7 @@ def test_an_implementation_that_does_nothing_is_still_an_alternative():
     g = _with_implementations("disk", "null")
     _wide(g, "app/run.py::run", "other")
     source = {**_INTERFACE, "app/null.py": ["def save(self):", "    pass"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/store.py::Store::save")
     assert [i.path for i in step.one_of] == ["app/disk.py", "app/null.py"]
 
@@ -378,7 +432,7 @@ def test_a_direct_call_wins_over_one_through_the_interface_in_any_edge_order():
         for callee, line in ordered:
             _call(g, "app/run.py::run", callee, line)
         g.nodes["app/disk.py::disk::save"]["name"] = "save"
-        (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+        (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
         step = next(s for s in plan.steps if s.path == "app/disk.py")
         seen.add((step.call_line, step.context, step.via))
     assert seen == {(4, "always", None)}
@@ -400,7 +454,7 @@ def test_a_step_names_the_interface_only_when_its_own_caller_does():
     _call(g, "app/first.py::first", "app/store.py::Store::save", 9)
     _call(g, "app/second.py::second", "app/disk.py::disk::save", 4)
     source = {**_INTERFACE, "app/second.py": ["def second(disk):", "", "", "    disk.save()"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.path == "app/disk.py")
     assert (plan.steps[step.parent].name, step.via) == ("second", None)
 
@@ -416,7 +470,7 @@ def test_a_call_to_super_runs_the_base_and_no_override():
     g = _with_implementations("disk", "cloud", base="app/base.py")
     _wide(g, "app/run.py::run", "other")
     source = {**_INTERFACE, "app/run.py": ["def run(self):", "    super().save()"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
     assert step.one_of == () and step.via is None
 
@@ -430,7 +484,7 @@ def test_a_call_to_super_keeps_no_override_of_another_call():
     _call(g, "app/run.py::run", "app/api.py::IStore::save", 3)
     run = ["def run(self, s):", "    super().save()", "    if s: s.save()"]
     source = {**_INTERFACE, "app/run.py": run, "app/api.py": ["class IStore:", "    def save(self): ..."]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
     assert (step.call_line, step.one_of, step.has_body) == (2, (), True)
 
@@ -438,9 +492,9 @@ def test_a_call_to_super_keeps_no_override_of_another_call():
 def test_the_files_of_the_alternatives_make_the_page_stale():
     g = _with_implementations("disk", "cloud")
     _wide(g, "app/run.py::run", "other")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert {"app/disk.py", "app/cloud.py"} <= set(plan.files)
-    (plan,) = select_flow_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
+    (plan,) = _declared_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
     assert {"app/disk.py", "app/store.py"} <= set(plan.files)
 
 
@@ -467,7 +521,7 @@ def _page(g: nx.DiGraph) -> str:
 
     from repowise.core import generation
 
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     templates = Path(generation.__file__).parent / "templates"
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(templates), undefined=jinja2.StrictUndefined)
     context = flow_context(plan, g, {}, {})
@@ -499,7 +553,7 @@ def test_a_base_method_with_a_body_is_not_said_to_be_replaced(names, said, box):
     g = _with_implementations(*names, base="app/base.py")
     assert said in _page(g)
     assert "One of these runs" not in _page(g)
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert box in flow_diagram(plan, {})
 
 
@@ -507,7 +561,7 @@ def test_the_diagram_counts_the_implementations_of_an_interface():
     from repowise.core.generation.page_generator.flow import flow_diagram
 
     g = _with_implementations("cloud", "disk")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert "store.py, 2 implementations" in flow_diagram(plan, {})
 
 
@@ -523,7 +577,7 @@ def test_the_reuse_subject_follows_the_implementations():
     from repowise.core.generation.page_generator.flow import _subject
 
     g = _with_implementations("a", "b")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     material = build_material(plan, g, lambda path: [], ())
     at = next(i for i, step in enumerate(plan.steps) if step.one_of)
     step = plan.steps[at]
@@ -540,6 +594,7 @@ def test_the_reuse_subject_follows_the_implementations():
         subject(has_body=not step.has_body),
         subject(via=step.one_of[0]),
         subject(parent=step.parent + 1),
+        subject(jobs=(other,)),
         subject(one_of=(replace(step.one_of[0], end_line=77), *step.one_of[1:])),
     }
-    assert len(told) == 6
+    assert len(told) == 7

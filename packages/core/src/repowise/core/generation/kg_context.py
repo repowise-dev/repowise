@@ -64,7 +64,7 @@ class KnowledgeGraphContext:
         self._edges_by_source: dict[str, list[dict]] = {}
         self._edges_by_target: dict[str, list[dict]] = {}
         self._loaded = False
-        if data is not None:
+        if data:
             # In-memory KG (the pipeline result's export dict). The artifact
             # file is only written during persistence — AFTER generation — so
             # a fresh init has no file to read and silently lost every

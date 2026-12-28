@@ -9,7 +9,7 @@
 import { useState } from "react";
 import { neighbourWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
-import { MICRO_LABEL, NOTE } from "./system-answers";
+import { MICRO_LABEL, NOTE } from "./map-styles";
 import type { NeighbourRow, Neighbours } from "./system-view";
 
 /** Rows a side lists before "Show more". */
@@ -92,7 +92,7 @@ function Side({ side, title, onOpen, copy }: { side: SideState; title: string; o
         ))}
         {side.hidden > 0 && (
           <li>
-            <button type="button" onClick={side.toggle} className={`${ROW} text-xs font-medium text-[var(--color-accent-primary)]`} style={{ height: ROW_HEIGHT }}>
+            <button type="button" onClick={side.toggle} className={`${ROW} text-xs font-medium text-[var(--color-text-primary)] underline underline-offset-[3px]`} style={{ height: ROW_HEIGHT }}>
               {side.all ? copy.showFewer : copy.showMore(side.hidden)}
             </button>
           </li>

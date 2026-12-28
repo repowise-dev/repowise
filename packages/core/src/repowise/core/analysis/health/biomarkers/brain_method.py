@@ -100,7 +100,7 @@ class BrainMethodDetector:
                         "centrality_floor": floor,
                         **shape_details(fn),
                     },
-                    reason=f"{reason}, in a file imported by {ctx.dependents_count} others",
+                    reason=f"{reason}, in a file used by {ctx.dependents_count} others",
                 )
             )
         return out

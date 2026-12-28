@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import posixpath
+import subprocess
 from dataclasses import make_dataclass
 from pathlib import Path, PurePosixPath
 
@@ -262,6 +263,14 @@ def test_k8s_service_alone_in_its_repo_and_helm_templates(tmp_path: Path) -> Non
     )
     hosts = _mapped(build_service_name_map(_repos(tmp_path, "orders", "chart")))
     assert hosts == {"orders-api": ("orders", "k8s_service")}
+
+
+def test_an_empty_spring_application_name_names_nothing(tmp_path: Path) -> None:
+    from repowise.core.workspace.service_names.base import SourceFile
+    from repowise.core.workspace.service_names.spring import read
+
+    text = "spring.application.name=\nserver.port=80\n"
+    assert list(read(SourceFile(tmp_path / "application.properties", text))) == []
 
 
 def test_spring_application_name_from_main_resources_only(tmp_path: Path) -> None:
@@ -635,6 +644,10 @@ def test_the_fingerprint_changes_with_the_fields_of_an_entry(
     monkeypatch.setattr(service_names, "ServiceName", make_dataclass("Entry", ["name"]))
     assert service_names_fingerprint({"a": "1"}, None) != fingerprint
 
+    fingerprint = service_names_fingerprint({"a": "1"}, None)
+    monkeypatch.setattr(service_names, "_FOLDERS_READ", "another rule")
+    assert service_names_fingerprint({"a": "1"}, None) != fingerprint
+
 
 @pytest.mark.parametrize(
     ("ref", "expected"),
@@ -875,3 +888,30 @@ def test_a_base_path_maven_fills_in_is_not_read(tmp_path: Path) -> None:
     m = build_service_name_map({"shop": tmp_path / "shop"})
     assert [name for _, name in m.entries] == ["orders"]
     assert not m.base_paths
+
+
+@pytest.mark.parametrize("in_git", [True, False])
+def test_a_folder_git_ignores_holds_no_config_of_the_system(tmp_path: Path, in_git: bool) -> None:
+    root, url = tmp_path / "shop", "ORDERS_URL=http://orders:8080\n"
+    for rel, text in {
+        ".gitignore": ".env\nscratch/\nkept/\n",
+        "app.env": url,
+        "deploy/.env": url,  # ignored itself, in a folder that is not
+        "scratch/old/app.env": url,
+        "kept/app.env": url,  # tracked in an ignored folder
+        "new/app.env": url,  # not added yet
+    }.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    if in_git:
+        for args in (["init", "-q"], ["add", "-f", "kept", "app.env", ".gitignore"]):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+    found = service_names._Reading()
+    service_names._walk("shop", root, found)
+
+    files = {f.evidence for f in found.names}
+    assert {f"shop/{d}app.env" for d in ("", "kept/", "new/")} <= files
+    assert "shop/deploy/.env" in files
+    assert ("shop/scratch/old/app.env" in files) == (not in_git)
+    assert service_names._ignored_folders(root) == ({"scratch"} if in_git else set())

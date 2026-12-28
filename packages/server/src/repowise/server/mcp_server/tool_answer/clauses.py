@@ -16,6 +16,11 @@ import re
 from typing import Any
 
 from repowise.server.mcp_server._answer_pipeline import hybrid_retrieve, hydrate_hits
+from repowise.server.mcp_server._answer_pipeline.leg_record import (
+    _record_leg,
+    degraded_legs,
+    retrieval_legs,
+)
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._page_paths import hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms
@@ -42,12 +47,25 @@ def split_clauses(question: str) -> list[str]:
     return parts[:_MAX_CLAUSES] if len(parts) > 1 else []
 
 
-async def _clause_top(clause: str, ctx: Any, scope: str | None, exclude_spec: Any) -> dict | None:
-    """The best file hit for one clause. Runs as its own task, so its retrieval
-    legs never overwrite the record the whole question's legs wrote."""
+async def _clause_top(
+    clause: str, ctx: Any, scope: str | None, exclude_spec: Any
+) -> tuple[dict | None, dict[str, str]]:
+    """Return the best file and this task's retrieval outcomes, even on a miss."""
     hits = await hydrate_hits(await hybrid_retrieve(clause, ctx), ctx, scope=scope)
     hits = _rerank_by_coverage(filter_dicts_by_key(hits, "target_path", exclude_spec), clause)
-    return next((h for h in hits if hit_file_path(h) == h.get("target_path")), None)
+    top = next((h for h in hits if hit_file_path(h) == h.get("target_path")), None)
+    return top, retrieval_legs()
+
+
+def _merge_clause_result(result: tuple[dict | None, dict[str, str]] | BaseException) -> dict | None:
+    """Keep the file, if any, and report failures in the caller's leg record."""
+    if isinstance(result, BaseException):
+        _record_leg("clause", "error")
+        return None
+    top, legs = result
+    for leg in degraded_legs(legs):
+        _record_leg(leg, legs[leg])
+    return top
 
 
 async def cover_clauses(
@@ -60,14 +78,13 @@ async def cover_clauses(
     found: dict[str, dict] = {}
     clause_of: dict[str, str] = {}
     later = clauses[1:]
-    # One task per clause: each copies the context, so its legs leave the
-    # caller's leg record alone. Two clauses landing on one file count once.
-    tops = await asyncio.gather(
+    # Each hybrid retrieval starts a fresh leg record in its own task.
+    results = await asyncio.gather(
         *(asyncio.create_task(_clause_top(c, ctx, scope, exclude_spec)) for c in later),
         return_exceptions=True,
     )
-    for clause, top in zip(later, tops, strict=True):
-        if isinstance(top, dict):
+    for clause, result in zip(later, results, strict=True):
+        if (top := _merge_clause_result(result)) is not None:
             found.setdefault(top["target_path"], top)
             clause_of.setdefault(top["target_path"], clause)
     out = place_named_files(hits, list(found), found)

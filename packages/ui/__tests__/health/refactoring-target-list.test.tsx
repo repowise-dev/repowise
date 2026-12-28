@@ -5,7 +5,7 @@ import {
   type RefactoringTarget,
 } from "../../src/health/refactoring-target-list.js";
 
-const CARD_PAGE = 50;
+const ROW_PAGE = 20;
 
 function targets(n: number): RefactoringTarget[] {
   return Array.from({ length: n }, (_, i) => ({
@@ -33,24 +33,22 @@ function renderedPaths(): string[] {
 }
 
 describe("RefactoringTargetList paging", () => {
-  it("mounts a page of cards, not the whole queue", () => {
-    // The queue's own "Load more" raises the fetch to QUEUE_MAX = 500, and
-    // every one of those used to be mounted as a full card in one commit.
+  it("mounts a page of rows, not the whole queue", () => {
     render(<RefactoringTargetList targets={targets(500)} />);
-    expect(renderedPaths()).toHaveLength(CARD_PAGE);
+    expect(renderedPaths()).toHaveLength(ROW_PAGE);
     expect(renderedPaths()[0]).toBe("src/f000.py");
   });
 
   it("says how many are left and reveals another page per click", () => {
-    render(<RefactoringTargetList targets={targets(120)} />);
-    expect(screen.getByText(/Show 50 more \(70 remaining\)/, { selector: "button" })).toBeInTheDocument();
+    render(<RefactoringTargetList targets={targets(50)} />);
+    expect(screen.getByText(/Show 20 more \(30 remaining\)/, { selector: "button" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText(/Show 50 more/, { selector: "button" }));
-    expect(renderedPaths()).toHaveLength(100);
+    fireEvent.click(screen.getByText(/Show 20 more/, { selector: "button" }));
+    expect(renderedPaths()).toHaveLength(40);
 
     // The last page is short, and the control says so rather than over-promising.
-    fireEvent.click(screen.getByText(/Show 20 more \(20 remaining\)/, { selector: "button" }));
-    expect(renderedPaths()).toHaveLength(120);
+    fireEvent.click(screen.getByText(/Show 10 more \(10 remaining\)/, { selector: "button" }));
+    expect(renderedPaths()).toHaveLength(50);
     expect(screen.queryByText(/Show .* more/, { selector: "button" })).not.toBeInTheDocument();
   });
 
@@ -61,25 +59,25 @@ describe("RefactoringTargetList paging", () => {
   });
 
   it("opens enough pages to reach a highlighted target past the window", () => {
-    // The quadrant highlights by file path and the card carries the only DOM
+    // The quadrant highlights by file path and the row carries the only DOM
     // anchor for it, so a click on a deep dot would otherwise scroll to a node
     // that was never mounted — a silent no-op, and the failure a naive cap
     // introduces.
     render(<RefactoringTargetList targets={targets(300)} highlightedPath="src/f210.py" />);
     expect(renderedPaths()).toContain("src/f210.py");
     // Rounded up to a whole page, not "everything up to it".
-    expect(renderedPaths()).toHaveLength(250);
+    expect(renderedPaths()).toHaveLength(220);
   });
 
   it("returns to the first page when the list changes", () => {
     // Re-filtering is a new question; leaving the reader three pages deep in
     // results they have not seen is worse than the scroll they lose.
     const { rerender } = render(<RefactoringTargetList targets={targets(300)} />);
-    fireEvent.click(screen.getByText(/Show 50 more/, { selector: "button" }));
-    expect(renderedPaths()).toHaveLength(100);
+    fireEvent.click(screen.getByText(/Show 20 more/, { selector: "button" }));
+    expect(renderedPaths()).toHaveLength(40);
 
     rerender(<RefactoringTargetList targets={targets(300).slice(10)} />);
-    expect(renderedPaths()).toHaveLength(CARD_PAGE);
+    expect(renderedPaths()).toHaveLength(ROW_PAGE);
   });
 
   it("still shows the empty state", () => {

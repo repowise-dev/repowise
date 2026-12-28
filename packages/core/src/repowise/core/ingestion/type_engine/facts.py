@@ -11,6 +11,7 @@ A ``TRef``, a type as written::
     ("opt", TRef)  ("arr", TRef)  ("tup", TRefs, names)  ("fn", params, ret)  ("union", TRefs)
     ("self",)     the enclosing type
     ("this",)     the type of the receiver
+    ("wild", TRef, "extends" or "super")   a type argument that is a wildcard of Java
     ("unread",)   written, in a form the lowering does not read (nothing written is None)
 
 An ``Expr`` is a tuple too, its first item the form. A language lowers to the forms
@@ -21,6 +22,7 @@ it needs::
     ("this",)  ("base",)                        ("type", TRef)
     ("call", callee, args)                      ("index", expr, args)
     ("new", TRef or None, args, init, site)     ("construct", "this" or "base", args, site)
+    ("chain", call, ((name, targs, site, args), ...)): each called on what the last one gave
     ("await", expr)                             ("choice", test, exprs)
     ("seq", exprs)                              ("typed", exprs, TRef): the value is a TRef
     ("assign", target, value)                   ("binary", op, left, right)
@@ -45,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import pickle
 import zlib
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 TRef = tuple[Any, ...] | None
@@ -58,6 +61,14 @@ MAX_BODY_BYTES = 8 * 1024 * 1024
 
 #: The mode of a last parameter that takes the rest of the arguments one by one.
 REST = "rest"
+
+
+def segments(ref: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+    """The names of the ``("n", ..)`` *ref*, the outermost first."""
+    held = [ref]
+    while (before := held[-1][3]) is not None:
+        held.append(before)
+    return held[::-1]
 
 
 class Param(NamedTuple):
@@ -99,6 +110,29 @@ class Member(NamedTuple):
     overloads: tuple[str, ...] = ()
 
 
+@lru_cache(4096)
+def _expression(held: bytes) -> Expr:
+    # Packed by :func:`unpack_header` in this process.
+    read: Expr = pickle.loads(held)  # repowise-security-ignore: pickle_loads
+    return read
+
+
+class _HeldMember(Member):
+    """A :class:`Member` whose value stays packed until somebody reads it: an index has
+    one for every name of every file, and most are never asked what they hold. Only to be
+    read: two of them with equal values need not be equal, and ``_replace`` packs none."""
+
+    __slots__ = ()
+
+    @property
+    def value(self) -> Expr:  # type: ignore[override]
+        held: Any = self[_VALUE]
+        return _expression(held) if held is not None else None
+
+
+_VALUE = Member._fields.index("value")
+
+
 class TypeDecl(NamedTuple):
     """One declaration of a type. A partial type has several."""
 
@@ -120,6 +154,9 @@ class TypeDecl(NamedTuple):
     #: What an ``impl`` extends, or an ``alias`` names.
     target: TRef = None
     decorators: tuple[Expr, ...] = ()
+
+
+_MEMBERS = TypeDecl._fields.index("members")
 
 
 class Header(NamedTuple):
@@ -189,9 +226,11 @@ def _split(packed: bytes) -> tuple[bytes, bytes]:
     return packed[4:end], packed[end:]
 
 
-def member_of(row: tuple[Any, ...]) -> Member:
+def member_of(row: tuple[Any, ...], kind: type[Member] = Member) -> Member:
     """The :class:`Member` packed as the bare tuple *row*."""
-    made = Member(*row)
+    made = kind(*row)
+    if not made.params and not made.bounds:
+        return made
     return made._replace(
         params=tuple(Param(*p) for p in made.params), bounds=tuple(Bound(*b) for b in made.bounds)
     )
@@ -212,7 +251,9 @@ def _once(value: tuple[Any, ...], known: dict[Any, Any]) -> tuple[Any, ...]:
     by_id = False
     for part in value:
         kind = type(part)
-        if kind is tuple:
+        if kind is str or kind is bytes:
+            part = known.setdefault(part, part)
+        elif kind is tuple:
             part = _once(part, known)
             by_id = by_id or id(part) in known
         elif kind is bool or kind is float:
@@ -228,13 +269,32 @@ def _once(value: tuple[Any, ...], known: dict[Any, Any]) -> tuple[Any, ...]:
     return held
 
 
+def _held_member(row: tuple[Any, ...], known: dict[Any, Any]) -> Member:
+    parts = list(row)
+    if parts[_VALUE] is not None:
+        parts[_VALUE] = pickle.dumps(parts[_VALUE], 5)
+    return member_of(_once(tuple(parts), known), _HeldMember)
+
+
+def _held_type(row: tuple[Any, ...], known: dict[Any, Any]) -> TypeDecl:
+    parts = list(row)
+    members, parts[_MEMBERS] = parts[_MEMBERS], ()
+    made = _type_of(_once(tuple(parts), known))
+    return made._replace(members=tuple([_held_member(m, known) for m in members]))
+
+
 def unpack_header(packed: bytes, known: dict[Any, Any] | None = None) -> Header:
-    """The file's header. Those read with one *known* share what they have in common."""
+    """The file's header. Those read with one *known*, to be held all at once, share what
+    they have in common."""
     # The parse cache's seal is checked before these bytes are read.
     raw = zlib.decompress(_split(packed)[0])
-    rows = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
-    types, members = rows if known is None else _once(rows, known)
-    return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
+    types, members = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
+    if known is None:
+        return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
+    return Header(
+        tuple([_held_type(row, known) for row in types]),
+        tuple([_held_member(row, known) for row in members]),
+    )
 
 
 def unpack_bodies(packed: bytes) -> tuple[Body, ...]:

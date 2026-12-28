@@ -213,7 +213,7 @@ export function LedeLink({
   return (
     <A
       href={href}
-      className="inline-flex w-fit items-center gap-1 text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+      className="inline-flex w-fit items-center gap-1 text-sm font-medium text-[var(--color-text-primary)] hover:underline"
     >
       {children} <span aria-hidden>→</span>
     </A>

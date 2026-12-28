@@ -46,6 +46,8 @@ class CheckContext:
     state: dict = field(default_factory=dict)
     state_ok: bool = False
     stale_guidance: str = ""
+    # HEAD moved off the indexed commit; ``--repair`` runs an index-only update.
+    index_behind: bool = False
     drift: StoreDrift = field(default_factory=StoreDrift)
     coord_drift_color: str = "white"
     coord_drift_pct: str = "N/A"
@@ -58,6 +60,18 @@ class CheckContext:
     # A LanceDB store from before 0.63 that ``.repowise/vectors`` replaced;
     # ``--repair`` deletes it.
     legacy_vector_dir: Path | None = None
+
+    def repairable(self) -> bool:
+        """Whether the checks found anything ``--repair`` acts on."""
+        return bool(
+            self.drift.has_mismatches()
+            or self.index_behind
+            or self.registration_wedged
+            or self.agents_need_refresh
+            or self.invalid_settings
+            or self.retired_settings
+            or self.legacy_vector_dir is not None
+        )
 
 
 async def open_store(repo_path: Path):

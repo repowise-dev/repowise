@@ -282,12 +282,33 @@ export interface OverviewExploreCounts {
   decisions: { total: number; accepted: number; candidates: number; needs_review: number } | null;
   /** The Refactoring page lede: open opportunities, one per file. */
   refactoring: { opportunities_total: number; files_total: number } | null;
-  /** The Contributors page: files with one author and no second reader. */
-  ownership: { sole_owned_files: number } | null;
+  /** The Contributors page: files with one author and no second reader, of the
+   *  code files with git history. An older server omits `tracked_files`. */
+  ownership: { sole_owned_files: number; tracked_files?: number } | null;
   /** The Security page lede: matches in shipped source versus tests and docs. */
   security: { total: number; source: number; source_high: number; elsewhere: number } | null;
   /** The Tests page lede; `null` until a coverage report is ingested. */
   coverage: { line_coverage_pct: number; ingested_at: string | null } | null;
+}
+
+/** A kind of entry point, as the index stores it. */
+export type EntryKind =
+  | "program"
+  | "route"
+  | "command"
+  | "tool"
+  | "job"
+  | "consumer"
+  | "ui_page"
+  | "engine_callback"
+  | "public_api";
+
+/** What starts the code. */
+export interface OverviewStarts {
+  /** The programs' names; empty with more than three, or none. */
+  programs: string[];
+  /** The two largest kinds, in reading order, with all there are of each. */
+  kinds: { kind: EntryKind; count: number }[];
 }
 
 export interface OverviewSummaryResponse {
@@ -309,4 +330,7 @@ export interface OverviewSummaryResponse {
   sync: OverviewSyncStatus;
   /** Optional: a server predating it omits the block. */
   explore?: OverviewExploreCounts;
+  /** The How It Works page; `null` without one. `starts` is `null` when the
+   *  index does not know what starts the code, which is not "nothing". */
+  how_it_works?: { page_id: string; starts: OverviewStarts | null } | null;
 }

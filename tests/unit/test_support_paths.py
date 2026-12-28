@@ -90,6 +90,7 @@ def test_doc_dirs_are_support_but_not_examples(path: str):
 )
 def test_a_jvm_package_named_after_examples_is_not_an_example_project(path: str):
     assert not is_example_project_path(path)
+    assert not is_support_path(path)
     # Grouping and findings keep the folder-name answer.
     assert is_example_path(path)
 
@@ -184,3 +185,14 @@ def test_dotenv_dotfile_is_not_production():
     # The fallback matches the dotfile name against the sets; it does not
     # promote every dotfile, so an unnamed one stays production.
     assert file_population(".gitignore", is_test=False) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/org/acme/benchmarks/MapBench.java",
+        "documentation/spring-boot-docs/src/main/java/org/springframework/boot/docs/MyApp.java",
+    ],
+)
+def test_a_jvm_package_of_benchmarks_or_manual_snippets_is_support(path: str):
+    assert is_support_path(path)

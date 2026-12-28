@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import NamedTuple
 
 from tree_sitter import Node, Parser, Query
@@ -49,6 +49,9 @@ _TEMPLATE_PARAMETER = re.compile(r"\b(?:typename|class)\s*(?:\.\.\.\s*)?(\w+)")
 _CPP_FACT_FILES = 1024
 # What may stand ahead of a name in a ``using``.
 _QUALIFIER = r"(?:::\s*)?(?:\w+\s*::\s*)*"
+
+# What may stand between a declaration's type and its name.
+_DECLARATOR = r"\s*(?:[*&]+\s*)?(?:const\s+)?"
 
 # An alias target once template arguments are dropped: ``A::B::C`` at most.
 _ALIAS_TARGET = re.compile(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*")
@@ -979,18 +982,17 @@ class CppFieldOwners:
         """
         if not receiver.isidentifier():
             return None
-        declared = re.compile(
-            rf"((?:\b\w+\s*::\s*)+)\b{re.escape(bare)}\b(?:\s*<[^;{{}}]*?>)?\s*[*&]*\s*"
-            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
-        )
-        found = set()
+        text = self._text_of(path)
+        type_name = re.escape(bare)
         bare_too = re.search(
-            rf"(?<!::)(?<!:\s)\b{re.escape(bare)}\b\s*[*&]*\s*(?:const\s+)?\b{re.escape(receiver)}\b",
-            self._text_of(path),
+            rf"{type_name}(?<=\b{type_name})(?<!::{type_name})(?<!:\s{type_name})\b"
+            rf"{_DECLARATOR}\b{re.escape(receiver)}\b",
+            text,
         )
-        for match in declared.finditer(self._text_of(path)):
-            found.add(re.sub(r"\s+", "", match.group(1))[:-2])
-        return found.pop() if len(found) == 1 and bare_too is None else None
+        if bare_too is not None:
+            return None
+        found = set(_written_qualifiers(text, receiver, bare, only_qualified=True))
+        return found.pop() if len(found) == 1 else None
 
     def _cpp_written_qualifier(self, path: str, receiver: str, bare: str) -> str | None:
         """The last qualifier *path* writes on *bare* where it declares *receiver*.
@@ -1000,11 +1002,8 @@ class CppFieldOwners:
         """
         if not receiver.isidentifier():
             return ""
-        declared = re.compile(
-            rf"(?:\b(\w+)\s*::\s*)?\b{re.escape(bare)}\b(?:\s*<[^;{{}}]*?>)?\s*[*&]*\s*"
-            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
-        )
-        hosts = {m.group(1) for m in declared.finditer(self._text_of(path))}
+        written = _written_qualifiers(self._text_of(path), receiver, bare)
+        hosts = {bare_type_name(scope) or None for scope in written}
         return hosts.pop() if len(hosts) == 1 else (None if not hosts else "")
 
     def _typed_callee(self, sym_id: str, caller_id: str) -> str | None:
@@ -1052,6 +1051,59 @@ class CppFieldOwners:
                 names.update(sym.name for sym in candidates if _is_pure(lines, sym))
             self._pure_virtual_name_set = frozenset(names)
         return self._pure_virtual_name_set
+
+
+def _written_qualifiers(
+    text: str, receiver: str, bare: str, *, only_qualified: bool = False
+) -> Iterator[str]:
+    """The scope (``a::b``, or ``""``) of each *bare* that *text* declares *receiver* with.
+
+    Each place the type's name stands is found first and read from there, back
+    for the scope and on for the receiver: a pattern that starts at the scope
+    is tried at every word of the file.
+    """
+    type_name = re.escape(bare)
+    names = re.compile(rf"{type_name}(?<=\b{type_name})\b")
+    declares = re.compile(rf"(?:\s*<[^;{{}}]*?>)?{_DECLARATOR}\b{re.escape(receiver)}\b")
+    start = end = 0
+    while start <= len(text) and (name := names.search(text, start)) is not None:
+        start = name.start() + 1
+        if only_qualified and _qualifier_before(text, end, name.start()) is None:
+            continue
+        declared = declares.match(text, name.end())
+        if declared is not None:
+            yield _scope_before(text, end, name.start())
+            start = end = declared.end()
+
+
+def _scope_before(text: str, start: int, end: int) -> str:
+    """The ``a::b`` written right before *end* and not before *start*, without spaces."""
+    names: list[str] = []
+    while (span := _qualifier_before(text, start, end)) is not None:
+        names.append(text[slice(*span)])
+        end = span[0]
+    return "::".join(reversed(names))
+
+
+def _qualifier_before(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """Where the name of a ``name ::`` right before *end* stands, not before *start*."""
+    colons = _skip_back(text, start, end, str.isspace)
+    if not text.endswith("::", start, colons):
+        return None
+    end = _skip_back(text, start, colons - 2, str.isspace)
+    begin = _skip_back(text, start, end, _in_word)
+    return (begin, end) if begin < end else None
+
+
+def _skip_back(text: str, start: int, end: int, skipped: Callable[[str], bool]) -> int:
+    """*end* moved back over every *skipped* character, not before *start*."""
+    while end > start and skipped(text[end - 1]):
+        end -= 1
+    return end
+
+
+def _in_word(char: str) -> bool:
+    return char.isalnum() or char == "_"
 
 
 def _builds_its_class(symbol: Symbol) -> bool:

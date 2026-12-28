@@ -16,10 +16,12 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.entries.model import KIND_LABELS
 from repowise.core.entries.source import line_reader
 
 from ..architecture_mermaid import _clean
@@ -59,6 +61,7 @@ _HOW = {
     "cleanup": "as cleanup",
 }
 _ONE_OF_SHOWN = 4
+_JOBS_SHOWN = 3
 #: How a step's relation reads before the number of the step it hangs from. A function
 #: handed over is never said to be called: whoever receives it decides that.
 _REACHED = {
@@ -77,6 +80,22 @@ def _choice(step: FlowStep) -> str:
         return "One of these runs"
     many = len(step.one_of) > 1
     return "One of these overrides can run instead" if many else "An override can run instead"
+
+
+def _jobs(step: FlowStep) -> str:
+    """The sentence that names the jobs a step starts; "" when it starts none."""
+    if not step.jobs:
+        return ""
+    shared = Counter(job.name for job in step.jobs)
+    names = [
+        f"`{job.name}` (`{job.path}`)" if shared[job.name] > 1 else f"`{job.name}`"
+        for job in step.jobs[:_JOBS_SHOWN]
+    ]
+    if more := len(step.jobs) - len(names):
+        names.append(f"{more} more")
+    if len(names) == 1:
+        return f"Starts job {names[0]}, which runs separately."
+    return f"Starts jobs {', '.join(names[:-1])} and {names[-1]}, which run separately."
 
 
 def _cite(step: FlowStep | Implementation) -> str:
@@ -107,6 +126,7 @@ def _step_rows(plan: FlowPlan, graph: Any, modules: ModuleIndex) -> list[dict[st
                 "choice": _choice(step),
                 "one_of": answers[:_ONE_OF_SHOWN],
                 "one_of_more": len(answers[_ONE_OF_SHOWN:]),
+                "jobs": _jobs(step),
                 "module": module[1] if module else "",
                 "summary": first_sentence(attrs.get("docstring")),
                 # The model reads more of it than the keyless page shows.
@@ -149,7 +169,7 @@ def flow_context(
     runs = reached_by_calls(plan.steps)
     return {
         "title": plan.title,
-        "kind": plan.kind,
+        "kind": KIND_LABELS[plan.kind],
         "public": plan.public or (rows[0]["name"] if rows else ""),
         "steps": rows,
         "at_step_limit": len(rows) >= MAX_STEPS,
@@ -246,6 +266,7 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     steps = "|".join(
         f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.relation}:{s.context}"
         f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id + _cite(m) for m in s.one_of)}"
+        f":{','.join(j.symbol_id for j in s.jobs)}"
         for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])

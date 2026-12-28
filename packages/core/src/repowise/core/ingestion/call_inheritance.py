@@ -18,12 +18,12 @@ _EXTERNAL_PREFIX = "external:"
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Java's and Apex's ``super.m()``.
+    """Apex's ``super.m()``.
 
     Pascal's ``inherited m`` arrives with ``super`` as its receiver
     (languages/pascal_names.py).
     """
-    return language in ("java", "apex", "pascal") and call.receiver_name == "super"
+    return language in ("apex", "pascal") and call.receiver_name == "super"
 
 
 def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
