@@ -164,17 +164,27 @@ class _File:
         for m in code_matches(ctx, _APP_USE_RE):
             receiver = self._receiver(ctx.content, m.start())
             self._mount(ctx, receiver, m.group(1), m.group(2), m.start())
+        if path_origin(ctx.rel_path) == "production":
+            self._read_mounts_behind_middleware(ctx)
+            self._read_pathless_mounts(ctx)
+        # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.
+        for receiver, path, target, offset in route_list_mounts(ctx):
+            self._mount(ctx, receiver, path, target, offset)
+
+    def _read_mounts_behind_middleware(self, ctx: ScanContext) -> None:
+        """Record ``app.use('/prefix', auth, router)``.
+
+        Read only in production code (a test that mounts a router behind a fake
+        ``auth`` would make its real prefix ambiguous), and never inside a string.
+        """
         for m in code_matches(ctx, _USE_PATH_RE):
+            if ctx.in_string(m.start()):
+                continue
             receiver = self._receiver(ctx.content, m.start())
             for start, end in (call_arg_spans(ctx.content, m.start(1)) or [])[2:]:
                 target = _ROUTER_ARG_RE.fullmatch(ctx.content, start, end)
                 if target:
                     self._mount(ctx, receiver, m.group(2), target.group(1), m.start())
-        if path_origin(ctx.rel_path) == "production":
-            self._read_pathless_mounts(ctx)
-        # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.
-        for receiver, path, target, offset in route_list_mounts(ctx):
-            self._mount(ctx, receiver, path, target, offset)
 
     def _read_pathless_mounts(self, ctx: ScanContext) -> None:
         """Record ``router.use(imported)``: a router another module exports,
