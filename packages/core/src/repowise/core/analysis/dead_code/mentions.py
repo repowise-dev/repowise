@@ -100,6 +100,9 @@ _DASHED_RE = re.compile(rb"[A-Za-z0-9_$]+(?:-[A-Za-z0-9_$]+)+")
 #: is safe: the patterns above decide what a word holds.
 _WORD_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$@~+-./")
 _SEPARATORS_BLANKED = bytes(b if b in _WORD_BYTES else 0x20 for b in range(256))
+#: A long text is split in pieces of about this size, so that neither its copy
+#: nor its repeated words are held whole.
+_PIECE_BYTES = 1 << 18
 
 
 class Words(NamedTuple):
@@ -128,7 +131,7 @@ def split_words(blob: bytes, is_js: bool) -> Words:
     """:func:`words` of a text that is not kept between runs."""
     # Splitting in C and matching each distinct word once is about twice as
     # fast as matching the text itself.
-    text = b"\n".join(set(blob.translate(_SEPARATORS_BLANKED).split()))
+    text = b"\n".join(_distinct_words(blob))
     names = frozenset((JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE).findall(text))
     parts = IDENTIFIER_RE.findall(b"\n".join(n for n in names if b"$" in n)) if is_js else ()
     return Words(
@@ -146,6 +149,18 @@ def any_casing(name: str) -> bytes:
     if len(encoded) != len(name) or len(encoded) < MIN_ANSWERABLE_NAME_LEN:
         return b""
     return encoded.lower().translate(None, b"_-.")
+
+
+def _distinct_words(blob: bytes) -> set[bytes]:
+    found: set[bytes] = set()
+    start = 0
+    while start < len(blob):
+        # Cut at a line end, which no word crosses.
+        end = blob.find(b"\n", start + _PIECE_BYTES)
+        end = len(blob) if end < 0 else end
+        found.update(blob[start:end].translate(_SEPARATORS_BLANKED).split())
+        start = end
+    return found
 
 
 def _path_keys(path: str) -> list[str]:
