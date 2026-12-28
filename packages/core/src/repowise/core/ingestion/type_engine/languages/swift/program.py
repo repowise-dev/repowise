@@ -17,7 +17,7 @@ from ...frontend import Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
-from .known import ABOVE, is_optional
+from .known import ABOVE, is_optional, is_unsure
 from .names import Names
 
 if TYPE_CHECKING:
@@ -427,6 +427,9 @@ class Program:
             if not level:
                 level = [protocols.pop(0)]
             t, depth = level.pop(0)
+            if t is not None and t[0] == "i":
+                level[:0] = [(part, depth) for part in t[1]]
+                continue
             if t is None or t[0] not in ("c", "x"):
                 unseen |= t is None
                 unknown |= t is None
@@ -514,7 +517,7 @@ class Program:
         if not is_part(t):
             return t
         assert t is not None
-        if t[0] == "l":
+        if t[0] == "l" and not is_unsure(t):
             return self.reduced(t[1])
         if t[0] == "p":
             return self.associated(self.reduced(t[1]), t[3])

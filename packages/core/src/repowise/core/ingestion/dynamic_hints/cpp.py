@@ -64,44 +64,72 @@ _FUNC_DEF_RE = re.compile(
 # Statement / block delimiters. No component of _FUNC_DEF_RE can match
 # across a ``;``, ``{`` or ``}``: the prefix class, the ``[^;{}]*`` arg
 # span, the whitespace runs and the trailing-return class all exclude
-# them. The single exception is the ``noexcept\(([^)]*)\)`` argument
-# span, handled by the fallback below.
+# them. The one exception is the argument of ``noexcept(...)``.
 _DELIM_RE = re.compile(r"[;{}]")
 
-# A _FUNC_DEF_RE match can only cross a delimiter through noexcept
-# arguments that themselves contain ``;``/``{``/``}``. Files containing
-# that (pathological, never seen in real code) take the full-text scan.
-_NOEXCEPT_HOLE_RE = re.compile(r"noexcept\s*\([^)]*[;{}]")
+# The pieces :func:`_def_start` reads a definition by: what precedes a ``(``,
+# the name it ends in, and what may stand between the parameters and the body.
+_BEFORE_PAREN_RE = re.compile(r"(?<![\w:<>,\s*&])[\w:<>,\s*&]++\(")
+_DEF_NAME_RE = re.compile(r"(?:\w+::)?[a-zA-Z_]\w*")
+_AFTER_PARAMS_RE = re.compile(
+    r"\)\s*(?:const\s+)?(?:noexcept\s*(?:\([^)]*\))?\s*)?(?:override\s+)?"
+    r"(?:->\s*[\w:<>,\s\*&]+\s+)?\{"
+)
+
+
+def _def_start(text: str, pos: int, end: int) -> int | None:
+    """Where the ``_FUNC_DEF_RE`` match that ends at the ``{`` before *end* starts.
+
+    *pos* is where the delimiter before that brace ends. Searching with the
+    pattern itself rereads the text up to the brace from every ``name(``, and
+    in a header of macros that can be 100k characters. The parameters can only
+    close at the last ``)``, or at the one before it when ``noexcept(...)``
+    stands between, so the heads in front of those two are read once.
+    """
+    last = text.rfind(")", pos, end)
+    if last == -1:
+        return None
+    for close in (text.rfind(")", 0, last), last):
+        after = _AFTER_PARAMS_RE.match(text, close, end) if close != -1 else None
+        if after is None or after.end() != end:
+            continue
+        # Before *pos* only when the ``noexcept`` argument holds a delimiter.
+        since = pos if close >= pos else 1 + max(text.rfind(d, 0, close) for d in ";{}")
+        start = _head_start(text, since, close)
+        if start is not None:
+            return start
+    return None
+
+
+def _head_start(text: str, pos: int, close: int) -> int | None:
+    """The line start of the first ``type name(`` in ``text[pos:close]``."""
+    for m in _BEFORE_PAREN_RE.finditer(text, pos, close):
+        head = text[m.start() : m.end() - 1].rstrip()
+        words = head.rsplit(None, 1)
+        if not words or not _DEF_NAME_RE.fullmatch(words[-1]):
+            continue
+        # ``^`` holds where the text begins and after a line break.
+        line = 0 if m.start() == 0 else head.find("\n") + 1
+        if (line or m.start() == 0) and line <= len(head) - len(words[-1]):
+            return m.start() + line
+    return None
 
 
 def _iter_func_defs(text: str):
-    """Yield ``_FUNC_DEF_RE`` matches via delimiter-windowed search.
+    """Yield the ``_FUNC_DEF_RE.finditer(text)`` matches, brace by brace.
 
-    Equivalent to ``_FUNC_DEF_RE.finditer(text)`` but immune to the
-    pattern's catastrophic backtracking on long runs of prefix-class
-    characters (large initializer lists, expression-template headers),
-    which cost tens of seconds per file at WinUI-monorepo scale.
-
-    Every match ends at a ``{`` and, delimiter-crossing being impossible
-    (see ``_DELIM_RE``), lies entirely between the previous delimiter
-    and that brace. Searching the original pattern window-by-window with
-    ``pattern.search(text, pos, endpos)`` preserves ``^``/anchor
-    semantics against the full string, so each windowed hit is a
-    verbatim full-text match, at most one per window (one ``{``).
-    Windows without a ``(`` cannot satisfy the mandatory arg span and
-    are skipped outright.
+    Every match ends at a ``{``, and at most one ends at each. :func:`_def_start`
+    finds where it starts, and the pattern is matched only there, against the
+    full string so ``^`` keeps its meaning.
     """
-    if _NOEXCEPT_HOLE_RE.search(text):
-        yield from _FUNC_DEF_RE.finditer(text)
-        return
     pos = 0
     for dm in _DELIM_RE.finditer(text):
-        d = dm.start()
-        if text[d] == "{" and text.find("(", pos, d) != -1:
-            m = _FUNC_DEF_RE.search(text, pos, d + 1)
-            if m is not None:
+        end = dm.end()
+        if dm.group() == "{":
+            start = _def_start(text, pos, end)
+            if start is not None and (m := _FUNC_DEF_RE.match(text, start, end)):
                 yield m
-        pos = d + 1
+        pos = end
 
 
 # Kinds that name a function by ordinary lookup, so a definition in the

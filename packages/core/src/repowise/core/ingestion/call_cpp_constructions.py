@@ -2,18 +2,15 @@
 
 C++ spells a construction and a conversion like a call, so a bare call can
 land on a class, one of its constructors or a type alias. The constructions
-written without a call (``new T(..)``, ``new T{..}``, ``T{..}``, ``T v(..)``,
-``T v{..}``) are call sites too, with the type as target, and bind by the first
-rule; one that lands on anything but a class or its constructor (a function,
-an alias) draws no edge. Two rules settle a call:
+written without a call (``new T(..)``, ``T v(..)``) are call sites too, with the
+type as target, and bind by the first rule. Two rules settle a call:
 
 - ``T()``, ``T(x)`` and ``T(a, b)`` on a repository class that declares
   constructors call the one whose parameters admit that argument count, chosen
   the way any overload set is (an exact arity first, then defaults). A tie the
   overload phases cannot break, or no constructor that fits, draws no edge:
   neither the class node nor a constructor of another arity is what the call
-  ran. ``T<int>(x)`` names the class template: which constructors it has is its
-  specialization's. A class that declares no constructor at all (value-initialisation,
+  ran. A class that declares no constructor at all (value-initialisation,
   an aggregate) is named by the class node.
 - ``Alias(x)`` through a ``using``/``typedef`` of a non-class type
   (``using size_type = uint32_t``), of a library type (``std::pair<..>``) or of
@@ -93,10 +90,6 @@ class CppConstructionMixin:
         callee = self._symbols_by_id.get(resolved.callee_id)
         if callee is None or call.receiver_name or call.receiver_call:
             return resolved
-        if call.is_construction and self._cpp_builds_no_class(callee):
-            # ``new T(..)``, ``T v(..)`` or ``T{..}`` builds a class: a same-named
-            # function, variable or alias is not what ran.
-            return None
         if callee.language != "cpp":
             return resolved
         if callee.kind == "type_alias":
@@ -107,14 +100,6 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
-        if call.argument_types == ():
-            # ``T<int>(x)``: a specialization may hold other constructors than those read here.
-            class_id = (
-                callee.id
-                if callee.kind in _CONSTRUCTIBLE_KINDS
-                else self._cpp_constructed_class(callee)
-            )
-            return replace(resolved, callee_id=class_id) if class_id else None
         found = self._deciding_members(
             self._cpp_runnable_constructors(members, resolved.caller_id),
             call.argument_count,
@@ -144,14 +129,6 @@ class CppConstructionMixin:
                 )
                 not in scopes
             )
-        )
-
-    def _cpp_builds_no_class(self, callee: Symbol) -> bool:
-        """Is C or C++ *callee* neither a class nor a constructor, so no construction reaches it?"""
-        return (
-            callee.language in ("c", "cpp")
-            and callee.kind not in _CONSTRUCTIBLE_KINDS
-            and not self._is_cpp_constructor(callee)
         )
 
     def _cpp_mark_unrunnable(self, path: str, constructors: list[Symbol]) -> None:
@@ -240,7 +217,7 @@ class CppConstructionMixin:
             members = self._cpp_constructors[key] = tuple(ranges.items())
         return members
 
-    def _cpp_one_constructed_type(self, candidates: set[str], call: CallSite) -> str | None:
+    def _cpp_one_constructed_type(self, candidates: set[str]) -> str | None:
         """The one class *candidates* construct, when they are a class and its own constructors.
 
         The class stands for the set; ``_cpp_type_name_callee`` then picks the

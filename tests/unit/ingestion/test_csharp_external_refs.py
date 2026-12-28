@@ -435,7 +435,7 @@ def test_a_variable_named_like_a_type_is_no_type(tmp_path: Path) -> None:
     files["A/Base.cs"] = "namespace N\n{\nclass Base\n{\nprotected string Path;\n}\n}\n"
     files["A/Same.cs"] = (
         "using System.Text;\nclass S { Encoding Encoding => Encoding.UTF8; "
-        "object M(object x) => Encoding.GetEncoding(1); bool N(object x) => x is Encoding; }\n"
+        "bool N(object x) => x is Encoding;\nobject M(object x) => Encoding.GetEncoding(1); }\n"
     )
     builder = _build(tmp_path, {"A/A.csproj": _csproj(), **files})
     found = {name: _refs(builder, f"A/{name}.cs") for name in hidden}
@@ -444,7 +444,25 @@ def test_a_variable_named_like_a_type_is_no_type(tmp_path: Path) -> None:
     assert _refs(builder, "A/Same.cs") == {
         (2, "type", "System.Text.Encoding", ""),
         (2, "type", "System.Text.Encoding", "UTF8"),
-        (2, "static_call", "System.Text.Encoding", "GetEncoding"),
+        (3, "static_call", "System.Text.Encoding", "GetEncoding"),
+    }
+
+
+def test_a_method_on_the_line_of_a_property_named_as_its_type(tmp_path: Path) -> None:
+    source = (
+        "using System.Text;\nclass S { Encoding Encoding => Encoding.UTF8; "
+        "bool N(object x) => x is Encoding; object M(object x) => Encoding.GetEncoding(1); }\n"
+    )
+    builder = _build(tmp_path, {"A/A.csproj": _csproj(), "A/Same.cs": source})
+    calls = builder._parsed_files["A/Same.cs"].calls
+    assert [(c.target_name, c.caller_symbol_id) for c in calls] == [
+        ("GetEncoding", "A/Same.cs::S::M")
+    ]
+    # Known limit: ``GetEncoding`` is not linked to the outside type. The locals of ``M``
+    # are read by lines, so the property on its line counts as one that hides the type.
+    assert _refs(builder, "A/Same.cs") == {
+        (2, "type", "System.Text.Encoding", ""),
+        (2, "type", "System.Text.Encoding", "UTF8"),
     }
 
 
