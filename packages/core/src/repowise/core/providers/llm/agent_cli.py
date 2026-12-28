@@ -30,9 +30,12 @@ import asyncio
 import contextlib
 import json
 import re
+import threading
+import time
 from abc import abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -56,6 +59,8 @@ log = structlog.get_logger(__name__)
 # A process spawn plus a full agent turn on a prompt that can carry a lot of
 # file context. Generous, because too low is not a slow page but no page.
 EXEC_TIMEOUT_SECONDS = 600
+# How long a failed setup query counts for the next pages.
+SETUP_RETRY_SECONDS = 300
 
 _MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
 
@@ -65,6 +70,41 @@ def tail(text: str, max_chars: int = 2_000) -> str:
     if len(text) <= max_chars:
         return text
     return text[-max_chars:]
+
+
+def asked_once(provider: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Keep what a setup query of *provider*'s CLI answers, per arguments.
+
+    The first pages start together: one asks, the others take its answer. A
+    ``ProviderError`` is kept too, for ``SETUP_RETRY_SECONDS``, so the next pages
+    do not each wait for it.
+    """
+
+    def decorate(ask: Callable[..., Any]) -> Callable[..., Any]:
+        lock = threading.Lock()
+        kept = lru_cache(maxsize=8)(ask)
+        failures: dict[tuple, tuple[float, str]] = {}
+
+        @wraps(ask)
+        def answer(*key: Any) -> Any:
+            with lock:
+                failed_at, error = failures.get(key, (0.0, ""))
+                if error and time.monotonic() - failed_at < SETUP_RETRY_SECONDS:
+                    raise ProviderError(provider, error)
+                try:
+                    return kept(*key)
+                except ProviderError as exc:
+                    failures[key] = (time.monotonic(), str(exc).removeprefix(f"[{provider}] "))
+                    raise
+
+        def cache_clear() -> None:
+            kept.cache_clear()
+            failures.clear()
+
+        answer.cache_clear = cache_clear
+        return answer
+
+    return decorate
 
 
 def iter_jsonl(stdout: str) -> Iterator[Any]:

@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import threading
-import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +20,7 @@ from repowise.core.providers.llm._concurrency import resolve_concurrency
 from repowise.core.providers.llm.agent_cli import (
     EXEC_TIMEOUT_SECONDS,
     AgentCliProvider,
+    asked_once,
     iter_jsonl,
     model_label,
     normalize_model,
@@ -38,7 +37,6 @@ _DEFAULT_MODEL_LABEL = "codex_cli/default"
 _EXEC_TIMEOUT_SECONDS = EXEC_TIMEOUT_SECONDS
 _CATALOG_TIMEOUT_SECONDS = 5
 _SETUP_TIMEOUT_SECONDS = 30
-_SETUP_RETRY_SECONDS = 300
 _CONCURRENCY_ENV = "REPOWISE_CODEX_CLI_CONCURRENCY"
 
 # A page is plain text generation, which needs no shell, search or other tool. Codex
@@ -87,10 +85,6 @@ _MCP_PLACEHOLDERS = {
 }
 # Codex does not start an MCP server whose name has any other character.
 _MCP_SERVER_NAME = re.compile(r"[A-Za-z0-9_.:/@-]+")
-# The first pages start together: one asks, the others take its answer.
-_SETUP_LOCK = threading.Lock()
-# A failed answer counts for the next pages too, so they do not each wait for it.
-_setup_failures: dict[tuple, tuple[float, str]] = {}
 
 
 @dataclass(frozen=True)
@@ -211,7 +205,7 @@ def _query_codex(codex_cmd: str, args: list[str], cwd: str | None = None) -> str
     return completed.stdout
 
 
-@lru_cache(maxsize=8)
+@asked_once("codex_cli")
 def _text_only_args(
     codex_cmd: str, repo_path: str, _config_mtimes: tuple[int, ...]
 ) -> tuple[str, ...]:
@@ -248,22 +242,6 @@ def _text_only_args(
     if entries:
         args.extend(["--config", f"mcp_servers={{{','.join(entries)}}}"])
     return tuple(args)
-
-
-def _text_only_args_or_last_error(
-    codex_cmd: str, repo_path: str, config_mtimes: tuple[int, ...]
-) -> tuple[str, ...]:
-    """:func:`_text_only_args`; an error is kept and raised again for a while."""
-    key = (codex_cmd, repo_path, config_mtimes)
-    with _SETUP_LOCK:
-        failed_at, error = _setup_failures.get(key, (0.0, ""))
-        if error and time.monotonic() - failed_at < _SETUP_RETRY_SECONDS:
-            raise ProviderError("codex_cli", error)
-        try:
-            return _text_only_args(*key)
-        except ProviderError as exc:
-            _setup_failures[key] = (time.monotonic(), str(exc).removeprefix("[codex_cli] "))
-            raise
 
 
 def _config_mtimes(repo_path: Path) -> tuple[int, ...]:
@@ -474,7 +452,7 @@ class CodexCliProvider(AgentCliProvider):
         return _codex_model_options(self._executable)
 
     def build_command(self, system_prompt: str, reasoning: ReasoningMode) -> list[str]:
-        text_only = _text_only_args_or_last_error(
+        text_only = _text_only_args(
             self._executable, str(self._repo_path), _config_mtimes(self._repo_path)
         )
         cmd = [

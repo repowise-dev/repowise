@@ -74,6 +74,7 @@ from repowise.core.evidence.statement_join import (
     select_list,
     statement_shape,
 )
+from repowise.core.ingestion.source_mask import drop_bracketed
 from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 
@@ -1282,12 +1283,8 @@ def _star(text: str | None) -> bool | None:
     """Whether ``.select(...)`` reads every column (``*``), given :func:`_select_text`."""
     if text is None:
         return None
-    while (bare := _EMBEDDED_RE.sub("", text)) != text:
-        text = bare  # an embedded resource's own ``*`` is not the table's
-    return any(part.strip() == "*" for part in text.split(","))
-
-
-_EMBEDDED_RE = re.compile(r"\([^()]*\)")
+    own = drop_bracketed(text, "(", ")")  # an embedded resource's ``*`` is not the table's
+    return any(part.strip() == "*" for part in own.split(","))
 
 
 def _counted(select_call: ast.Call) -> bool | None:
