@@ -48,6 +48,16 @@ NATS = TopicDialect(
             kind=TOPIC_KIND_SUBJECT,
             requires=_CLIENT,
         ),
+        TopicCall(
+            # Not on `client` or `conn`: `client.request("GET", url)` is an HTTP call.
+            head=re.compile(r"\b(?:nc|nats)\s*\.\s*(?:Request|request)\s*\("),
+            role="provider",
+            label="nc.Request",
+            extensions=_LANGUAGES,
+            name=Arg(pos=0),
+            kind=TOPIC_KIND_SUBJECT,
+            requires=_CLIENT,
+        ),
     ),
 )
 
