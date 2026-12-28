@@ -85,3 +85,45 @@ def test_a_file_starts_to_include_the_header_it_uses_a_type_of(repo: PatchedRepo
     for include in ("", '#include "iterator.h"\n', ""):
         _, wrong, _ = repo.update({**files, "path.cpp": include + "Iterator* first;\n"})
         assert not wrong, "\n".join(wrong)
+
+
+def test_a_function_defined_outside_its_namespace_is_paired_again(repo: PatchedRepo) -> None:
+    files = {
+        **_FILES,
+        "geo.h": "#pragma once\nnamespace a::geo { int area(); }\n",
+        "all.h": '#pragma once\n#include "geo.h"\n',
+        "geo.cpp": '#include "all.h"\nint a::geo::area() { return 1; }\n',
+        "uses.cpp": '#include "geo.h"\nint uses() { return a::geo::area(); }\n',
+    }
+    renamed = {"geo.h": files["geo.h"].replace("a::geo", "b::geo")}
+    paired = []
+    for changed in (
+        {}, renamed, {}, {"all.h": "#pragma once\n"}, {},
+        {"geo.cpp": files["geo.cpp"].replace("all.h", "api.h")}, {},
+        {"geo.cpp": "int nothing;\n"}, {}, {"tests/stub.cpp": '#include "../geo.h"\nint a::geo::area() { return 2; }\n'}, {},
+        {"geo.h": files["geo.h"] + "namespace b { int area(); }\n"}, {},
+    ):  # fmt: skip
+        _, wrong, _ = repo.update({**files, **changed})
+        assert not wrong, "\n".join(wrong)
+        paired.append("defined_by" in dict(repo.full[0]["geo.h::area"]))
+    assert paired == [True, False, True, False, True, False, True, False, True, True, True, False, True]
+
+
+def test_a_macro_that_names_a_type_in_a_class_changes(repo: PatchedRepo) -> None:
+    macro = "#pragma once\n#include <memory>\n#define POINTERS(K) typedef std::shared_ptr<{}> Ptr\n"
+    files = {
+        **_FILES,
+        "ptr.h": macro.format("K"),
+        "host.h": '#pragma once\n#include "ptr.h"\nclass Host { public: POINTERS(Host); void go(); };\n',
+        "host.cpp": '#include "host.h"\n#include "api.h"\nvoid Host::go() {}\n',
+        "uses.cpp": '#include "host.h"\nvoid uses(Host::Ptr h) { h->go(); }\n',
+    }
+    linked = []
+    for changed in (
+        {}, {"ptr.h": "#pragma once\n"}, {}, {"host.h": files["host.h"].replace("POINTERS(Host);", "")}, {},
+        {"ptr.h": macro.format("Job")}, {},
+    ):  # fmt: skip
+        _, wrong, _ = repo.update({**files, **changed})
+        assert not wrong, "\n".join(wrong)
+        linked.append(any(edge[0] == "uses.cpp::uses" for edge in repo.full[1] if "go" in edge[1]))
+    assert linked == [True, False, True, False, True, False, True]

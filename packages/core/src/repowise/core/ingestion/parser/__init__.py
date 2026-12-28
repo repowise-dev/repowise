@@ -309,7 +309,7 @@ class ASTParser:
         )
         local_refs, registrars, celery, celery_calls = _module_facts(lang, src, symbols, calls)
         flow, lowered_calls = flow_facts(
-            lang, file_info.path, root, source, symbols, dropped, calls, enclosing
+            lang, file_info.path, root, source, symbols, dropped, calls, enclosing, original_source
         )
         # The lowering finds a declaration at the line it has without them.
         _restore_kotlin_annotations(symbols, recovered_annotations)

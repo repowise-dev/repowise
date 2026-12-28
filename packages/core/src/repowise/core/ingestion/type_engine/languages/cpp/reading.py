@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
-from ...facts import Body, Expr, TRef
+from ...facts import Body, Bound, Expr, TRef
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...reads import PAIRED
@@ -108,14 +108,22 @@ class CppReader:
             if param.name:
                 self._scopes[0][param.name] = lvalue(None if param.mode is not None else t)
         self._this = self._object(member.decl.mods)
-        if "unread" in member.decl.mods and params and self._this is None:
-            first = bare(params[0])
+        if self._this is None:
+            first = self._made_part_of(member, params)
             if first is not None and first[0] == "c":
                 self._fixture, self._this = first, ("a", first)
                 info = self._index.info(first)
                 if info is not None:
                     # What the class calls by a short name is called that here too.
                     self._at = replace(self._at, owner=info)
+
+    def _made_part_of(self, member: MemberInfo, params: tuple[Type, ...]) -> Type:
+        """The class that a macro in front of the body, as ``TEST_F(Fixture, name)``, derives
+        the one around it from."""
+        for bound in member.decl.bounds:
+            if bound.param == "this":
+                return self._names.read(bound.type, self._at)
+        return bare(params[0]) if "unread" in member.decl.mods and params else None
 
     # -- Scopes ----------------------------------------------------------------------
 
@@ -1020,7 +1028,7 @@ class CppReader:
             if macro.id in seen:
                 continue
             seen.add(macro.id)
-            for name, ref, _ in macro.decl.bounds:
+            for name, ref, _ in filter(_is_variable, macro.decl.bounds):
                 if name:
                     found.setdefault(name, set()).add(self._type(ref))
                 elif ref is not None:
@@ -1197,6 +1205,12 @@ def _in_class(hits: Sequence[Hit]) -> bool:
 def _is_open_class(value: tuple[Any, ...], args: Iterable[Argument]) -> bool:
     """Whether the constructor of *value* that takes *args* depends on what a template is used with."""
     return is_loose(value) or any(is_loose(a.type) for a in args)
+
+
+def _is_variable(bound: Bound) -> bool:
+    """Whether a macro declares *bound* in a body, itself or by a macro in it. The others are
+    what it names where it stands in a class."""
+    return not bound.param or bound.param.isidentifier()
 
 
 #: What makes a ``Pointer<T>`` as its static member.

@@ -15,6 +15,7 @@ collide. An index that recorded no such calls answers None, not zero.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -33,6 +34,7 @@ from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 from repowise.core.persistence.crud import StoredOpenCalls, load_open_calls
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._graph_files import per_index
+from repowise.server.mcp_server._symbol_lookup import is_header_declaration
 
 RESOLVED_NOTE = (
     "Call sites the resolver could not bind or decide are not counted, so an empty list "
@@ -147,8 +149,10 @@ async def stored_open_calls(session: AsyncSession, repo_id: str) -> StoredOpenCa
 
 
 async def _called_namesakes(session: AsyncSession, repo_id: str, method: GraphNode) -> list[str]:
-    """The other methods of *method*'s name that code able to call *method* does call."""
+    """The other methods of *method*'s name that code able to call *method* does call. A C++
+    function of a namespace can be stored as either kind."""
     caller = aliased(GraphNode)
+    kinds = ("function", "method") if method.language == "cpp" else ("method",)
     rows = await session.execute(
         select(GraphNode.node_id, caller.language)
         .join(
@@ -164,7 +168,7 @@ async def _called_namesakes(session: AsyncSession, repo_id: str, method: GraphNo
         .where(
             GraphNode.repository_id == repo_id,
             GraphNode.name == method.name,
-            GraphNode.kind == "method",
+            GraphNode.kind.in_(kinds),
             GraphNode.node_id != method.node_id,
             GraphEdge.edge_type == "calls",
             # A call from its own body or the namesake's says nothing of outside callers.
@@ -173,6 +177,16 @@ async def _called_namesakes(session: AsyncSession, repo_id: str, method: GraphNo
         .distinct()
     )
     return sorted({target for target, by in rows if can_call(by or "", method.language or "")})
+
+
+def _may_run_as_a_namesake(node: GraphNode) -> bool:
+    """Whether calls that run *node* may stand at another symbol of its name: a method is called
+    through its bases, and the graph does not tie each C++ declaration to its body."""
+    if node.kind == "method":
+        return True
+    if node.language != "cpp" or not is_header_declaration(node.file_path, node.kind, node.language):
+        return False
+    return json.loads(node.community_meta_json or "{}").get("defined_by", "") is None
 
 
 async def callers_basis(
@@ -202,8 +216,8 @@ async def callers_basis(
     if not basis["resolved_call_edges"]:
         return basis
     # A call through a base or interface the graph does not tie to this class is bound there.
-    if node.kind == "method" and (called := await _called_namesakes(session, repo_id, node)):
-        others = called[0] if len(called) == 1 else f"{len(called)} other methods"
+    if _may_run_as_a_namesake(node) and (called := await _called_namesakes(session, repo_id, node)):
+        others = called[0] if len(called) == 1 else f"{len(called)} other {node.kind}s"
         note = (
             f"Some calls to this name were bound to {others}, "
             "so an empty list is not proof that nothing calls this one."

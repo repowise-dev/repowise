@@ -46,11 +46,7 @@ from .call_inheritance import InheritanceMixin, _extract_class_id, _is_super_cal
 # Re-exported: the strategy table is asserted on through this module.
 from .call_language_strategies import _LANGUAGE_CALL_STRATEGIES as _LANGUAGE_CALL_STRATEGIES
 from .call_language_strategies import LanguageStrategiesMixin
-from .call_overload_selection import (
-    C_LINKAGE_LANGUAGES,
-    OverloadSelectionMixin,
-    is_cpp_header,
-)
+from .call_overload_selection import OverloadSelectionMixin, is_cpp_header
 from .call_receiver_typing import (
     _FUNCTION_KINDS,
     _SOURCE_CACHE_FILES,
@@ -59,6 +55,7 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .call_receiver_typing.cpp_types import C_FAMILY
+from .cpp_namespace_bodies import NamespaceBodies
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -67,7 +64,7 @@ from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
 )
-from .languages.families import can_call
+from .languages.families import C_LINKAGE_LANGUAGES, can_call
 from .languages.receiver_types import holds_function
 from .models import (
     TS_JS_LANGUAGES,
@@ -843,9 +840,13 @@ class CallResolver(
         """
         redirects: dict[str, str] = {}
         wrappers = self._self_wrapping_macros(definitions)
+        outside = NamespaceBodies(definitions, self._parsed_files, self._includes)
         for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
+                bodies = outside.of(decl_file, decl)
+                shipped = [row for row in bodies if not self._built_apart(decl_file, row[0])]
+                rows = [*rows, *(shipped or bodies)]
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
                 if target is not None:
                     redirects[decl.id] = target
@@ -915,7 +916,12 @@ class CallResolver(
         """
         # ``struct buf`` and ``buf()`` live in two C name spaces: only a function defines one.
         is_function = decl.kind in _FUNCTION_KINDS
-        rows = [row for row in rows if (row[2].kind in _FUNCTION_KINDS) == is_function]
+        rows = [
+            row
+            for row in rows
+            if (row[2].kind in _FUNCTION_KINDS) == is_function
+            and row[2].language in C_LINKAGE_LANGUAGES
+        ]
         # A same-file definition shares the prototype's id: already defined.
         if any(sym.id == decl.id for _f, _i, sym in rows):
             return None

@@ -14,6 +14,7 @@ from functools import cache
 
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
 from .language_data import get_builtin_types
+from .languages.families import C_LINKAGE_LANGUAGES
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
@@ -28,10 +29,6 @@ from .symbol_identity import (
     pair_overloads,
     split_symbol_id,
 )
-
-# Languages whose prototypes and bodies pair member by member, and whose
-# ``static`` (or anonymous-namespace) symbols no other translation unit sees.
-C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
 
 
 def is_cpp_header(path: str, language: str | None) -> bool:

@@ -53,6 +53,7 @@ from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
 from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._symbol_lookup import (
+    declared_bodies,
     is_header_declaration,
     match_note,
     spotlight_owners,
@@ -544,18 +545,21 @@ async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str,
     declaration's ``definition``."""
     if note := match_note(card.query.target, sym, matches):
         docs["match_note"] = note
-    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
-        definition := await _source_definition(card, sym)
-    ):
+    if not is_header_declaration(sym.file_path, sym.kind, sym.language):
+        return
+    pairing = await declared_bodies(card.session, card.repo_id, [sym])
+    if sym.symbol_id not in pairing:
+        definition = await _definition_by_name(card, sym)
+    elif definition := pairing[sym.symbol_id]:
+        spec = card.query.exclude_spec
+        definition = None if is_excluded(file_of_symbol(definition), spec) else symbol_identity(definition)
+    if definition:
         docs["definition"] = definition
 
 
-async def _source_definition(card: CardState, sym: Any) -> str | None:
-    """The id of the C/C++ source definition a header declaration *sym* names.
-
-    The call graph attaches callers to the definition, so the declaration's own
-    callers read empty; this points at the symbol that holds them.
-    """
+async def _definition_by_name(card: CardState, sym: Any) -> str | None:
+    """The id of the one C/C++ source definition with the name of the header declaration *sym*,
+    for an index from before its pairings were stored."""
     res = await card.session.execute(
         select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
         .where(

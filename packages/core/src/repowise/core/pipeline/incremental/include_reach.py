@@ -59,6 +59,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from repowise.core.ingestion.cpp_namespace_bodies import declared_keys
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
 from repowise.core.ingestion.type_engine.stored_reads import Rows, readers, unpack_rows
 
@@ -178,7 +179,7 @@ def _reached_by_another(path: str, adjacencies: Iterable[Mapping[str, set[str]]]
 
 def _pairing_moves(parsed: Any, moved: Collection[str], parsed_files: Mapping[str, Any]) -> bool:
     """Does a file in *moved* declare a ``(parent, name)`` that *parsed* defines?"""
-    defined = {(s.parent_name, s.name) for s in parsed.symbols if not s.is_declaration}
+    defined = {key for s in parsed.symbols if not s.is_declaration for key in declared_keys(s)}
     return bool(defined) and any(
         s.is_declaration and (s.parent_name, s.name) in defined
         for path in moved
@@ -220,8 +221,8 @@ def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: 
     users = before.users.get(path, set()) | after.users.get(path, set())
     for symbol in parsed_files[path].symbols:
         if symbol.kind in _FUNCTION_KINDS and not symbol.is_declaration:
-            key = (symbol.parent_name, symbol.name)
-            users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
+            for key in declared_keys(symbol):
+                users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
     return users
 
 
