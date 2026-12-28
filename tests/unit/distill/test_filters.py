@@ -328,6 +328,21 @@ def test_cargo_output_of_a_failed_test_is_not_counted_as_passing() -> None:
     assert "test connection to db ... ok" in distilled
 
 
+def test_cargo_counts_passes_after_a_printed_failures_line() -> None:
+    raw = "\n".join(
+        [
+            "running 2 tests",
+            "failures:",
+            "test adds ... ok",
+            "test subtracts ... ok",
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+        ]
+    )
+    distilled = filter_registry.get("test_output").distill(raw, command="cargo test -- --nocapture")
+    assert distilled.splitlines()[0] == "(2 passing tests omitted)"
+    assert "adds" not in distilled
+
+
 def test_cargo_failures_section_survives(load_fixture) -> None:
     _raw, distilled = _distill(load_fixture, "cargo_test_fail.txt", "test_output", "cargo test")
     assert "store::tests::test_ttl_prune" in distilled
