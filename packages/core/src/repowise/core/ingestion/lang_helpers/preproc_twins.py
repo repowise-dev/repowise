@@ -28,7 +28,15 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from ..models import CallSite, Symbol
-from .preproc_arms import _ARM_SWITCH_RE, _DEAD_ARM_RE, _TOKEN_RE, _Arm, _Group, _GroupScan
+from .preproc_arms import (
+    _ARM_SWITCH_RE,
+    _DEAD_ARM_RE,
+    _NOT_NEWLINE_RE,
+    _TOKEN_RE,
+    _Arm,
+    _Group,
+    _GroupScan,
+)
 
 if TYPE_CHECKING:
     from ..cpp_active_arms import ArmChooser, MacroFacts
@@ -64,6 +72,21 @@ def _groups(source: bytes) -> list[_Group]:
     for match in _TOKEN_RE.finditer(source):
         scan.token(match)
     return scan.groups
+
+
+def compiled_text(source: bytes) -> bytes:
+    """*source* with its comments, strings and ``#if 0`` arms blanked, at the same offsets."""
+    scan = _RecordingScan(source)
+    hidden = []
+    for match in _TOKEN_RE.finditer(source):
+        scan.token(match)
+        if match["skip"] is not None:
+            hidden.append(match.span())
+    hidden += [(a.body_start, a.body_end) for g in scan.groups for a in g.arms if _is_dead(a.head)]
+    out = bytearray(source)
+    for start, end in hidden:
+        out[start:end] = _NOT_NEWLINE_RE.sub(b" ", source[start:end])
+    return bytes(out)
 
 
 def macro_definitions(text: str) -> list[str]:

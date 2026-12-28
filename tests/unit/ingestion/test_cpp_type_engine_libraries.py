@@ -80,3 +80,13 @@ def test_a_test_sees_the_members_of_its_fixture(asked: Asked, test: str, line: s
 def test_a_test_without_a_fixture_sees_no_members(asked: Asked, test: str) -> None:
     (found,) = asked(f"{_FIXTURES}{test}\n  /*it*/hit();\n}}\n").values()
     assert found.startswith("?")
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    ["/*\n{}\n*/", "// one \\\n{}", 'const char* text = R"(\n{}\n)";', "#if 0\n{}\n#endif", "#if 0\n{}\n#else\nint n;\n#endif"],
+)
+def test_a_suite_that_is_not_compiled_gives_no_fixture(asked: Asked, hidden: str) -> None:
+    other = hidden.format("BOOST_FIXTURE_TEST_SUITE(off, Other)")
+    text = f"{_FIXTURES}BOOST_FIXTURE_TEST_SUITE(all, Fixture)\n{other}\nBOOST_AUTO_TEST_CASE(one)\n{{\n"
+    assert asked(f"{text}  /*it*/hit();\n}}\n") == {"it": "2"}

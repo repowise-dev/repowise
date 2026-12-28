@@ -10,6 +10,7 @@ import re
 from bisect import bisect_right
 from typing import Any
 
+from ...lang_helpers.preproc_twins import compiled_text
 from ...type_engine.facts import Bound, TRef
 from .cpp_syntax import text
 
@@ -38,7 +39,7 @@ class Fixtures:
         self._held: list[TRef] = []
         # The macro lines are gone from what the grammar reads.
         if _SUITE in written:
-            self._read_suites(written)
+            self._read_suites(compiled_text(written))
 
     def _read_suites(self, written: bytes) -> None:
         around: list[TRef] = [None]
