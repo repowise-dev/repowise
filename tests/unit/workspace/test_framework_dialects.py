@@ -390,6 +390,17 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    def test_a_hono_base_path_prefixes_the_routes(self, tmp_path: Path) -> None:
+        (tmp_path / "index.ts").write_text(
+            "import { Hono } from 'hono';\n"
+            "const app = new Hono<{ Bindings: Env }>().basePath('/api');\n"
+            "const open = new Hono();\n"
+            "app.get('/users', list);\n"
+            "open.get('/health', ok);\n",
+            encoding="utf-8",
+        )
+        assert set(_providers(tmp_path)) == {"http::GET::/api/users", "http::GET::/health"}
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.

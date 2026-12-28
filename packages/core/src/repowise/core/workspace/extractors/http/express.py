@@ -79,6 +79,11 @@ _APP_USE_RE = re.compile(
     r"""(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$.]+?)"""
     r"""(?:\.routes\s*\(\s*\)|(?![\w$.]|\s*\())"""
 )
+# `const app = new Hono().basePath('/api')`: the prefix the app itself carries.
+_BASE_PATH_RE = re.compile(
+    r"""(?<![\w$.])([\w$]+)\s*(?::[^=;\n]+)?=\s*new\s+Hono\s*(?:<[^()]*>)?\s*\([^()]*\)"""
+    r"""\s*\.\s*basePath\s*\(\s*['"]([^'"]+)['"]"""
+)
 # app.use(router): a router mounted with no path, serving at its parent's prefix.
 # One bare name or inline `require('./x')`, nothing else: `app.use(cors())` and
 # `app.use(express.static(...))` are calls, never a router.
@@ -136,6 +141,7 @@ class _File:
             for r in outside_comments(ctx, express_route_chains(ctx.content))
             if r.verb in HTTP_METHODS and r.path
         ]
+        self.base_paths = {m[1]: m[2] for m in code_matches(ctx, _BASE_PATH_RE)}
         # In-file mounts: router variable -> {(receiver, path)}.
         self.local: dict[str, set[tuple[str, str]]] = {}
         # Imported mounts: (module, exported name, receiver, path, offset).
@@ -264,15 +270,16 @@ class _File:
         file, or the chain cycles.
         """
         mounts = self.local.get(var)
+        own = self.base_paths.get(var, "")
         if not mounts:
-            return var, ""
+            return var, own
         if depth > _MAX_DEPTH or len(mounts) > 1:
             return None
         receiver, path = next(iter(mounts))
         outer = self.placed(receiver, depth + 1)
         if outer is None:
             return None
-        return outer[0], compose_prefix(outer[1], path)
+        return outer[0], compose_prefix(compose_prefix(outer[1], path), own)
 
 
 def _chain_is_whole_value(content: str, start: int) -> bool:
