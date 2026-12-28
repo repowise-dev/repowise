@@ -434,3 +434,23 @@ def test_an_import_only_a_doc_comment_reads_is_cut_first():
     [suggestion] = BreakCycleDetector().detect(ctx)
 
     assert [(e["from"], e["to"]) for e in suggestion.plan["cut_edges"]] == [("b/B.java", "a/A.java")]
+
+
+def test_a_renamed_kotlin_import_is_read_under_its_new_name():
+    g = _named_graph({("a/A.kt", "b/B.kt"): ["B"], ("b/B.kt", "a/A.kt"): ["A"]})
+    sources = {
+        "a/A.kt": ["import b.B as Other", "class A { val b: Other? = null }"],
+        "b/B.kt": ["import a.A", "class B { val a: A? = null }"],
+    }
+    ctx = RefactoringContext(
+        file_path="a/A.kt",
+        language="kotlin",
+        nloc=10,
+        graph=g,
+        file_scc=("a/A.kt", "b/B.kt"),
+        read_lines=sources.get,
+    )
+
+    [suggestion] = BreakCycleDetector().detect(ctx)
+
+    assert len(suggestion.plan["equal_cuts"]) == 1

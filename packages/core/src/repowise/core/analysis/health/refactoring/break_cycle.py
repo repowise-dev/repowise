@@ -177,8 +177,14 @@ def _doc_only(
     if not lines:
         return False
     code = _STRING_OR_COMMENT.sub(lambda m: m.group(1) or " ", "\n".join(lines))
-    used = "\n".join(x for x in code.split("\n") if not x.lstrip().startswith("import "))
-    return not any(re.search(rf"\b{re.escape(n)}\b", used) for n in names)
+    imports, used = [], []
+    for line in code.split("\n"):
+        (imports if line.lstrip().startswith("import ") else used).append(line)
+    # Kotlin's ``import a.B as C``: the code reads the alias.
+    for name in list(names):
+        names += re.findall(rf"\b{re.escape(name)}\s+as\s+(\w+)", "\n".join(imports))
+    body = "\n".join(used)
+    return not any(re.search(rf"\b{re.escape(n)}\b", body) for n in names)
 
 
 def _lightest_cuts(
