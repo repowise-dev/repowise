@@ -60,6 +60,7 @@ from repowise.server.mcp_server._helpers import (
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope
 from repowise.server.mcp_server._query_terms import _MAX_TERMS, STOPWORDS
 from repowise.server.mcp_server._query_terms import content_terms as content_terms
+from repowise.server.mcp_server._symbol_lookup import body_kinds
 from repowise.server.mcp_server.tool_search_symbols import (
     _stem,
     _symbol_graph,
@@ -350,6 +351,7 @@ async def search_symbols_by_terms(
         )
         by_id = {row.symbol_id: row for row in res.scalars().all()}
 
+        kinds = await body_kinds(session, repository.id, list(by_id.values()))
         gmap, flags = await _symbol_graph(session, repository.id, by_id.values())
         deleted = await deleted_file_paths(
             session, repository.id, {r.file_path for r in by_id.values()}
@@ -384,7 +386,7 @@ async def search_symbols_by_terms(
         scored.append((_score(row, gnode, covered, flags), row))
 
     scored.sort(key=lambda pair: (-pair[0], pair[1].symbol_id or ""))
-    results = [_symbol_result(row, score) for score, row in scored[:limit]]
+    results = [_symbol_result(row, score, kinds) for score, row in scored[:limit]]
     if include_test_flag:
         for result in results:
             result["_is_test"] = flags.get(result["file"])

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, or_, select
@@ -237,13 +237,16 @@ def _candidate_filter(qtokens: set[str], qnorm: str):
     return or_(*clauses) if clauses else None
 
 
-def _symbol_result(row: WikiSymbol, score: float, kind: str | None = None) -> dict:
-    """Shape one symbol row into the issue #484 result contract."""
+def _symbol_result(row: WikiSymbol, score: float, kinds: Mapping[str, str]) -> dict:
+    """Shape one symbol row into the issue #484 result contract.
+
+    *kinds* is what ``body_kinds`` says of the rows shown.
+    """
     return {
         "type": "symbol",
         "symbol_id": row.symbol_id,
         "name": row.name,
-        "kind": kind or row.kind,
+        "kind": kinds.get(row.symbol_id, row.kind),
         "file": row.file_path,
         "start_line": row.start_line,
         "end_line": row.end_line,
@@ -517,7 +520,7 @@ async def search_symbols_single(
 
     # Highest score first; equal scores (every exact match) by the shared key.
     scored.sort(key=_rank)
-    return [_symbol_result(row, score, kinds.get(row.symbol_id)) for score, row in scored[:limit]]
+    return [_symbol_result(row, score, kinds) for score, row in scored[:limit]]
 
 
 def _norm_path(path: str) -> str:
