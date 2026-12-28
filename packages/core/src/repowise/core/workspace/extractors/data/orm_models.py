@@ -82,7 +82,7 @@ class SqlAlchemyDjangoDialect:
             args = call_arguments(content, m.end() - 1)  # m.end()-1 is the '('
             if not args:
                 continue
-            schema, schema_param, unresolved = self._schema_argument(args)
+            schema, schema_param, unresolved = self._schema_argument(content, args, m.start())
             if unresolved:
                 # A schema that cannot be read must not be dropped: the
                 # unqualified name would never meet its qualified consumers.
@@ -95,12 +95,17 @@ class SqlAlchemyDjangoDialect:
                     found.append((raw, ContractOrigin.DDL, line_at(content, pos)))
         return found
 
-    def _schema_argument(self, args: list[str]) -> tuple[str | None, str | None, bool]:
+    def _schema_argument(
+        self, content: str, args: list[str], call_pos: int
+    ) -> tuple[str | None, str | None, bool]:
         """``(schema, schema_param, unresolved)`` from a ``schema=`` keyword.
 
         A literal schema is returned as-is and ``schema=None`` as no schema.
-        A bare name is a helper parameter to trace at its call sites.
-        Anything else is unresolved.
+        A bare name is a helper parameter to trace at its call sites, or a
+        module constant read from the same file (``SCHEMA = "core"``). A
+        bare name that can be read neither way keeps the unqualified table
+        main recorded for it, rather than dropping the table. Anything else
+        is unresolved.
         """
         for arg in args[1:]:
             keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
@@ -113,7 +118,10 @@ class SqlAlchemyDjangoDialect:
             if literal is not None:
                 return literal.group(1), None, False
             if self._BARE_NAME_RE.fullmatch(value):
-                return None, value, False
+                if self._enclosing_function(content, {value}, call_pos) is not None:
+                    return None, value, False
+                _, constant = self._module_constant(content, value, call_pos)
+                return constant, None, False
             return None, None, True
         return None, None, False
 
@@ -132,11 +140,16 @@ class SqlAlchemyDjangoDialect:
         stays skipped.
         """
         name = self._BARE_STRING_RE.fullmatch(first_arg)
-        if name is not None and schema_param is None:
-            return [(name.group(1), call_pos)]
-        if name is not None:
+        literal = name.group(1) if name is not None else None
+        if literal is None and self._BARE_NAME_RE.fullmatch(first_arg):
+            found, constant = self._module_constant(content, first_arg, call_pos)
+            if found:
+                literal = constant
+        if literal is not None and schema_param is None:
+            return [(literal, call_pos)]
+        if literal is not None:
             return [
-                (f"{traced}.{name.group(1)}" if traced else name.group(1), pos)
+                (f"{traced}.{literal}" if traced else literal, pos)
                 for traced, pos in self._helper_call_tables(content, schema_param, call_pos)
             ]
         if self._BARE_NAME_RE.fullmatch(first_arg):
@@ -173,11 +186,13 @@ class SqlAlchemyDjangoDialect:
             if content[: m.start()].rstrip().endswith("def"):
                 continue  # the definition itself, not a call
             args = call_arguments(content, m.end() - 1) or []
-            table = self._call_literal(args, param, params, defaults)
+            table = self._call_literal(content, args, param, params, defaults, m.start())
             if table is None:
                 continue
             if schema_param is not None:
-                schema = self._call_literal(args, schema_param, params, defaults)
+                schema = self._call_literal(
+                    content, args, schema_param, params, defaults, m.start()
+                )
                 if schema is None:
                     continue
                 if schema:
@@ -187,18 +202,21 @@ class SqlAlchemyDjangoDialect:
 
     def _call_literal(
         self,
+        content: str,
         args: list[str],
         param: str,
         params: list[str],
         defaults: dict[str, str],
+        call_pos: int,
     ) -> str | None:
         """The literal passed for ``param`` in one call, or ``None``.
 
-        Keyword and positional arguments both count. An argument that is
-        present but not a string literal, or absent with no literal (or
-        ``None``) default to fall back on, is unresolved: ``None`` here
-        means "declare nothing", while an empty string is a traced
-        ``None`` default, i.e. deliberately unqualified.
+        Keyword and positional arguments both count, and a bare name counts
+        when it is a module constant holding a string in the same file. An
+        argument that is present but cannot be read that way, or absent
+        with no literal (or ``None``) default to fall back on, is
+        unresolved: ``None`` here means "declare nothing", while an empty
+        string is a traced ``None``, i.e. deliberately unqualified.
         """
         value = None
         for arg in args:
@@ -219,7 +237,64 @@ class SqlAlchemyDjangoDialect:
         if value == "None":
             return ""
         literal = self._BARE_STRING_RE.fullmatch(value)
-        return literal.group(1) if literal is not None else None
+        if literal is not None:
+            return literal.group(1)
+        if self._BARE_NAME_RE.fullmatch(value):
+            found, constant = self._module_constant(content, value, call_pos)
+            if found:
+                return constant or ""
+        return None
+
+    def _module_constant(
+        self, content: str, name: str, call_pos: int
+    ) -> tuple[bool, str | None]:
+        """``(readable, value)`` for a module-level ``name = "core"``.
+
+        Only a plain assignment at column zero holding a string literal (or
+        ``None``) counts, and the last assignment in the file wins; a later
+        assignment to anything else makes the name unreadable. A name an
+        enclosing function takes as a parameter, or assigns locally before
+        the call, is not the module constant and is unreadable here.
+        """
+        if self._enclosing_function(content, {name}, call_pos) is not None:
+            return False, None
+        if self._locally_assigned(content, name, call_pos):
+            return False, None
+        assignment_re = re.compile(
+            rf"^{re.escape(name)}[ \t]*(?::[^=\n]+)?[ \t]*=(?!=)[ \t]*"
+            rf"(?P<value>[^\n#]+?)[ \t]*(?:#.*)?$",
+            re.MULTILINE,
+        )
+        augmented_re = re.compile(rf"^{re.escape(name)}[ \t]*\+=", re.MULTILINE)
+        events = [(m.start(), m.group("value").strip()) for m in assignment_re.finditer(content)]
+        events += [(m.start(), None) for m in augmented_re.finditer(content)]
+        if not events:
+            return False, None
+        value = max(events)[1]
+        if value == "None":
+            return True, None
+        literal = self._BARE_STRING_RE.fullmatch(value) if value is not None else None
+        if literal is not None:
+            return True, literal.group(1)
+        return False, None
+
+    def _locally_assigned(self, content: str, name: str, call_pos: int) -> bool:
+        """Whether an enclosing function assigns ``name`` before the call."""
+        assigned_re = re.compile(
+            rf"(?m)^[ \t]+{re.escape(name)}[ \t]*(?::[^=\n]+)?[ \t]*=(?!=)"
+            rf"|\bfor[ \t]+{re.escape(name)}\b"
+            rf"|\bas[ \t]+{re.escape(name)}\b"
+            rf"|\b{re.escape(name)}[ \t]*:="
+        )
+        for m in self._DEF_RE.finditer(content):
+            if m.start() > call_pos:
+                break
+            signature_end = self._signature_end(content, m.end() - 1)
+            if call_pos >= self._body_end(content, signature_end, len(m.group("indent"))):
+                continue
+            if assigned_re.search(content, signature_end, call_pos):
+                return True
+        return False
 
     def _enclosing_function(
         self, content: str, needed: set[str], call_pos: int
