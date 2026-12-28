@@ -64,6 +64,14 @@ async def repair_decision_store(
     except Exception as _purge_err:
         _skipped("Retired-source decision purge", "decision_purge_skipped", _purge_err)
 
+    # The miners skip private files now; drop what they read from one before.
+    try:
+        from repowise.core.persistence.crud import purge_private_decisions
+
+        await purge_private_decisions(session, repo_id)
+    except Exception as _private_err:
+        _skipped("Private-file decision purge", "decision_private_purge_skipped", _private_err)
+
     # Re-stamp evidence rows left on a previous SOURCE_RANK ladder. Local stores
     # are created by ``init_db`` and never see Alembic, so the migration alone
     # would only reach hosted; this is the same repair on the path every store

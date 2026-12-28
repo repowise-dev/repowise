@@ -37,6 +37,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from repowise.core.analysis.decisions.provenance import holds_private_text
 from repowise.core.co_change import parse_partners
 
 # --- SessionStart tunables -------------------------------------------------
@@ -441,7 +442,7 @@ def _load_decisions(conn: sqlite3.Connection, where: str) -> list[dict]:
             + kind
             + ", "
             + ("COALESCE(scope_basis, '')" if _has_column(conn, "scope_basis") else "''")
-            + " FROM decision_records WHERE "
+            + ", evidence_file FROM decision_records WHERE "
             + where
         ).fetchall()
     except sqlite3.Error:
@@ -460,6 +461,7 @@ def _load_decisions(conn: sqlite3.Connection, where: str) -> list[dict]:
             "links": [],
         }
         for r in rows
+        if not holds_private_text(r[6], r[9])
     ]
     if not decisions:
         return []
@@ -750,8 +752,8 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
     node = "RTRIM(REPLACE(l.node_id, char(92), '/'), '/')"
     with contextlib.suppress(sqlite3.Error):
         for row in conn.execute(
-            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)} "
-            "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
+            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)}, "
+            "d.source, d.evidence_file FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
             f"WHERE l.link_type = 'file' AND ({node} = ?1 "
             f"OR substr(?1, 1, length({node}) + 1) = {node} || '/') "
             f"AND ({in_force}) "
@@ -759,7 +761,7 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
             "COALESCE(d.staleness_score, 0) ASC, COALESCE(d.confidence, 0) DESC, d.id",
             (rel,),
         ):
-            if row[0] not in seen:
+            if row[0] not in seen and not holds_private_text(*row[-2:]):
                 seen.add(row[0])
                 decision = _governing_row(row)
                 if decision is not None:

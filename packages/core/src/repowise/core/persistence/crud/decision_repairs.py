@@ -8,7 +8,11 @@ import structlog
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.decisions.provenance import SOURCE_RANK, rank_for_source
+from repowise.core.analysis.decisions.provenance import (
+    SOURCE_RANK,
+    holds_private_text,
+    rank_for_source,
+)
 
 from ..batches import chunked
 from ..models import (
@@ -322,6 +326,27 @@ async def purge_proposed_decisions_outside_files(
         )
     )
     ids = [row[0] for row in result.all() if row[1] not in current_file_paths]
+    if not ids:
+        return 0
+
+    await _delete_decisions(session, ids)
+    return len(ids)
+
+
+async def purge_private_decisions(session: AsyncSession, repository_id: str) -> int:
+    """Delete unreviewed decisions an earlier version mined from a private file.
+
+    One somebody accepted or dismissed is kept, and is not served.
+    """
+    result = await session.execute(
+        select(DecisionRecord.id, DecisionRecord.source, DecisionRecord.evidence_file).where(
+            DecisionRecord.repository_id == repository_id,
+            DecisionRecord.status == "proposed",
+            DecisionRecord.evidence_file.is_not(None),
+            ~accepted_predicate(),
+        )
+    )
+    ids = [row[0] for row in result.all() if holds_private_text(row[1], row[2])]
     if not ids:
         return 0
 

@@ -7,7 +7,18 @@ import subprocess
 
 import pytest
 
-from repowise.server.mcp_server import get_answer, get_context, get_symbol, search_codebase
+from repowise.core.persistence import crud
+from repowise.core.persistence.models import DecisionEvidence
+from repowise.core.private_paths import NOT_SEARCHED
+from repowise.server.mcp_server import (
+    get_answer,
+    get_context,
+    get_overview,
+    get_risk,
+    get_symbol,
+    get_why,
+    search_codebase,
+)
 from repowise.server.mcp_server._line_hits import _listed_files, files_holding_each, scan_literal
 
 PRIVATE = {
@@ -118,3 +129,59 @@ def test_a_scan_skips_a_private_file_and_a_link_to_one(checkout):
     rows, reasons = scan_literal(checkout, files, "MODE_NAME", True)
     assert [row["path"] for row in rows] == ["secrets.py"]
     assert reasons == []
+
+
+@pytest.fixture
+async def mined(checkout, session, setup_mcp):
+    """Two accepted decisions an earlier index mined, one of them from a private file."""
+    for word, path in (("private-words", "deploy/secrets.yaml"), ("ordinary-words", "secrets.py")):
+        rec = await crud.upsert_decision(
+            session,
+            repository_id=setup_mcp,
+            title=f"Keep {word} for the replica count",
+            status="active",
+            decision=f"Keep {word} for the replica count of the deployment.",
+            rationale="The shared pool has two slots.",
+            affected_files=[path, "secrets.py"],
+            source="inline_marker",
+            evidence_file=path,
+        )
+        for file in ("deploy/secrets.yaml", "secrets.py"):
+            quote = "private-words" if file.startswith("deploy") else "ordinary-words"
+            session.add(
+                DecisionEvidence(
+                    decision_id=rec.id,
+                    source="inline_marker",
+                    evidence_file=file,
+                    evidence_commit=f"{word}-{file}"[:40],
+                    source_quote=f"{quote} for the replica count",
+                )
+            )
+        await crud.accept_decision(session, rec, accepter="dev", artifact="cli", evidence=["a1b2c3d"])
+    await session.commit()
+
+
+async def test_a_decision_mined_from_a_private_file_is_not_served(mined):
+    question = "Why keep the replica count of the deployment?"
+    replies = [
+        await get_why("secrets.py"),
+        await get_why(question),
+        await get_why(targets=["secrets.py"]),
+        await get_why(),
+        await get_context(["secrets.py"], include=["decisions"]),
+        await get_context(["deploy/secrets.yaml"], include=["decisions"]),
+        await get_overview(),
+        await get_risk(["secrets.py"]),
+        await get_answer(question),
+        await search_codebase(question),
+    ]
+    for i, reply in enumerate(replies):
+        assert "private-words" not in json.dumps(reply, default=str), i
+    for reply in replies[:3]:
+        assert "ordinary-words" in json.dumps(reply, default=str)
+
+
+@pytest.mark.parametrize("query", ["MODE_NAME", "production-value", "no_such_text_anywhere"])
+async def test_a_line_search_always_says_what_it_does_not_search(checkout, query):
+    reply = await search_codebase(query, mode="literal")
+    assert reply["not_searched"] == NOT_SEARCHED

@@ -126,7 +126,16 @@ A value outside a closed vocabulary (a misspelled `kind`, `include` key or `mode
 
 ### Private files
 
-The tools do not read `.git/`, `.repowise/`, `.env` and `.env.*`, private SSH keys (`id_rsa` and the like) or `secrets.yaml`, `.yml` and `.json`, in any folder. Asked for by path, they answer that the path is private; line searches skip them, also when `complete` is true. Templates (`.env.example`, `.env.sample`, `.env.template`) are read. The web UI's file view follows the same rule.
+The tools do not read these, in any folder:
+
+- `.git/` and `.repowise/`
+- `.env`, `.envrc`, `.env.*`, `.env-*`, `.env_*` and `*.env`
+- `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.git-credentials`, `.htpasswd`, `.aws/credentials`, `.docker/config.json`, `.kube/config`
+- `secret` and `secrets` with `.json`, `.toml`, `.yaml` or `.yml`, `service-account*.json`, `*.tfvars`
+- `*.key`, `*.pem` and private SSH keys (`id_rsa` and the like)
+- a copy of one (`id_rsa.bak`)
+
+Asked for by path, they answer that the path is private. Line searches and `references` skip them, and say so in `not_searched` next to `complete`, whether there was a match or not. Decisions are not mined from them, and a stored one that was is not served. Templates (`.env.example`, `prod.tfvars.sample`, `secrets.template.yaml`) are read. The web UI's file view follows the same rule.
 
 ### Parameters accepted but not advertised
 

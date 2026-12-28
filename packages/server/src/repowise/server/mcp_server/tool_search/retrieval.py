@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from repowise.core.persistence.database import get_session
+from repowise.core.private_paths import is_private_path
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_search as _pkg
@@ -96,9 +97,11 @@ async def _safe_vector(ctx, query: str, limit: int) -> list:
     if not _pkg.store_has_semantic_vectors(ctx.vector_store):
         return []
     try:
-        return await asyncio.wait_for(
+        hits = await asyncio.wait_for(
             ctx.vector_store.search(query, limit=limit), timeout=vector_search_timeout_s()
         )
+        # A decision's vector names the file it was mined from.
+        return [h for h in hits if not is_private_path(h.target_path)]
     except TimeoutError:
         # Logged and recorded: a timeout drops the whole semantic leg and the
         # full-text-only hits that remain look like a normal result set.

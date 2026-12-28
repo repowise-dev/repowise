@@ -37,6 +37,7 @@ from ..models import (
     Repository,
 )
 from .authority import accepted_predicate, candidate_predicate
+from .decision_private import servable_rows
 
 #: Paths per ``IN`` clause, under SQLite's bound-parameter ceiling.
 _PATH_CHUNK = 500
@@ -265,6 +266,7 @@ async def background_records(
                 DecisionCandidateMeta.review_state == "open",
             ),
             DecisionRecord.source.notin_(_PENDING_SOURCES),
+            await servable_rows(session),
             or_(DecisionRecord.kind.is_(None), DecisionRecord.kind != AGREEMENT_KIND),
         )
     )
@@ -336,6 +338,7 @@ async def agreement_records(
         .where(
             DecisionRecord.repository_id == repository_id,
             DecisionRecord.kind == AGREEMENT_KIND,
+            await servable_rows(session),
             DecisionRecord.status.notin_(sorted(RETIRED_STATUSES)),
         )
         .order_by(accepted_predicate().desc(), DecisionRecord.created_at.desc())

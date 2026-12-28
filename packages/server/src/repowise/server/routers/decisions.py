@@ -17,10 +17,12 @@ from repowise.core.analysis.decisions.lifecycle import (
     HISTORY_CURRENCIES,
     is_governing,
 )
+from repowise.core.analysis.decisions.provenance import holds_private_text
 from repowise.core.analysis.decisions.review_queue import ReviewSignals, review_queue_order
 from repowise.core.persistence import crud, decision_graph
 from repowise.core.persistence.crud.decision_digest import recent_decisions
 from repowise.core.persistence.crud.decision_health import decision_hotspot_files
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.issue_links import decision_issues
 from repowise.core.persistence.models import DecisionEvidence, DecisionRecord
 from repowise.core.sessions.deliveries import decision_deliveries
@@ -122,7 +124,9 @@ async def _with_pinned(
     missing = pinned - {d.id for d in decisions}
     if not missing:
         return decisions
-    q = select(DecisionRecord).where(DecisionRecord.id.in_(sorted(missing)))
+    q = select(DecisionRecord).where(
+        DecisionRecord.id.in_(sorted(missing)), await servable_rows(session)
+    )
     if source:
         q = q.where(DecisionRecord.source == source)
     return [*decisions, *(await session.execute(q)).scalars()]
@@ -211,7 +215,10 @@ async def _attach_evidence(session: AsyncSession, items: list[DecisionRecordResp
     rows = (
         await session.execute(
             select(DecisionEvidence)
-            .where(DecisionEvidence.decision_id.in_([item.id for item in items]))
+            .where(
+                DecisionEvidence.decision_id.in_([item.id for item in items]),
+                await servable_rows(session, DecisionEvidence),
+            )
             .order_by(
                 DecisionEvidence.source_rank.desc(),
                 DecisionEvidence.confidence.desc(),
@@ -357,7 +364,9 @@ async def _recent_page(
         r.id: r
         for r in (
             await session.execute(
-                select(DecisionRecord).where(DecisionRecord.id.in_([r.id for r in recent]))
+                select(DecisionRecord).where(
+                    DecisionRecord.id.in_([r.id for r in recent]), await servable_rows(session)
+                )
             )
         ).scalars()
     }
@@ -755,7 +764,13 @@ async def list_decision_evidence(
     """
     rec = await _decision_in_repo(session, repo_id, decision_id)
     rows = await crud.list_decision_evidence(session, rec.id)
-    return {"evidence": [DecisionEvidenceResponse.from_orm(r) for r in rows]}
+    return {
+        "evidence": [
+            DecisionEvidenceResponse.from_orm(r)
+            for r in rows
+            if not holds_private_text(r.source, r.evidence_file)
+        ]
+    }
 
 
 @router.get(
