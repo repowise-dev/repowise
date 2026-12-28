@@ -561,3 +561,25 @@ def test_a_deleted_function_is_never_the_one_called(asked: Asked) -> None:
 void f(Unknown rows) { auto maker = /*made*/Maker{rows.front()}; }
 """)
     assert found == {"made": "2"}
+
+
+def test_the_name_of_an_rvalue_reference_is_a_name(asked: Asked) -> None:
+    found = asked("""#include <utility>
+struct Box {
+  const int* get() const& { return 0; }
+  int* get() & { return 0; }
+};
+struct Holder { Box&& held; void see() { held./*field*/get(); } };
+void take(const Box& b) { }
+void take(Box&& b) { }
+void f(Box&& box) {
+  box./*param*/get();
+  std::move(box)./*moved*/get();
+  auto look = [](Box&& one) { one./*inner*/get(); };
+  /*named*/take(box);
+  /*given*/take(std::move(box));
+}
+""")
+    assert found == {
+        "field": "4", "param": "4", "moved": "3", "inner": "4", "named": "7", "given": "8",
+    }  # fmt: skip

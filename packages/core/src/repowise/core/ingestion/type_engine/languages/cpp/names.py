@@ -103,8 +103,8 @@ def pointed(t: Type) -> Type:
 
 
 def lvalue(t: Type) -> Type:
-    """*t* as a name of it gives it."""
-    return t if t is None or t[0] == "&" else ("&", t, "&")
+    """*t* as a name of it gives it: what a ``T&&`` is called by is no ``&&`` itself."""
+    return None if t is None else ("&", t[1] if t[0] == "&" else t, "&")
 
 
 def around(space: str) -> Iterator[str]:
