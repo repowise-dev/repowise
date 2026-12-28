@@ -40,6 +40,7 @@ def _symbol(
         parent_name=parent,
         is_declaration=declaration,
         kind=kind,
+        language="cpp",
         signature=f"{name}() -> {returns}",
         start_line=lines[0],
         end_line=lines[1],
@@ -131,6 +132,19 @@ def test_a_new_header_declaring_what_the_unit_defines_refuses() -> None:
     parsed = _parsed("a.cpp", "a.h", "api.h")
     parsed["a.cpp"].symbols = [_symbol("open", parent="File")]
     parsed["api.h"].symbols = [_symbol("open", parent="File", declaration=True)]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach declares what it defines"
+
+
+def test_a_new_header_declaring_a_function_whose_namespace_the_unit_names_refuses() -> None:
+    """``int geo::area() {}`` is a method of ``geo`` for the parser, and its declaration is not."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "geo.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "geo.h")
+    parsed["a.cpp"].symbols = [_symbol("area", parent="geo", kind="method")]
+    parsed["geo.h"].symbols = [_symbol("area", declaration=True)]
 
     reason = include_reach_refusal(_graph(after), _seed(before), parsed)
 
