@@ -405,3 +405,54 @@ end
         assert "http::GET::/api/v1/orders/status" in ids
         assert "http::GET::/api/v1/orders/{param}" in ids
         assert "http::GET::/api/v1/orders/ping" in ids
+
+    def test_grape_blocks_inside_a_handler_keep_the_scope(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "api.rb",
+            """class API < Grape::API
+  resource :orders do
+    helpers do
+      def current
+        if params[:id] then Order.first end
+      end
+    end
+
+    get :open do
+      total = if params[:all]
+        1
+      else
+        2
+      end
+      case total
+      when 1 then begin
+        render
+      end
+      end
+      Order.all.map do |order|
+        order.id
+      end.compact
+      render(
+        class: 'orders',
+        if: total
+      )
+      return unless total
+    end
+
+    get :closed do
+      while busy? do
+        wait
+      end
+    end
+  end
+
+  get :ping do
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/orders/open",
+            "http::GET::/orders/closed",
+            "http::GET::/ping",
+        }
