@@ -156,8 +156,9 @@ _SETTING_ANY = "http-client-settings"
 _REEXPORT_REF = "http-client-reexport-ref:"
 # ``export * from '<module>'`` entries: ``http-client-star:<barrel>:<target>``.
 _MOUNT_STAR = "http-client-star:"
-# A local export shadows any ``export *`` of the same name: the lookup stops there.
-_MOUNT_BLOCKED = "http-client-blocked"
+# A local non-client export shadows a star export in its own file, not every
+# module with the same basename. The key is the module path and exported name.
+_MOUNT_BLOCKED = "http-client-blocked:"
 
 
 @dataclass(frozen=True)
@@ -405,6 +406,10 @@ def _spec_path(ctx: ScanContext, spec: str) -> str | None:
     return found if found is not None else _pure_spec_path(ctx.rel_path, spec)
 
 
+def _has_local_shadow(ctx: ScanContext, path: str | None, name: str) -> bool:
+    return path is not None and f"{_MOUNT_BLOCKED}{path}:{name}" in ctx.mounts
+
+
 def _mounted_client(
     ctx: ScanContext, module: str, imported: str, path: str | None
 ) -> tuple[_Client, str | None, str] | None:
@@ -430,9 +435,9 @@ def _mounted_client(
         if pair in seen:
             continue
         seen.add(pair)
+        if _has_local_shadow(ctx, path, imported):
+            continue  # a local non-client export in this file shadows any star export
         value = ctx.mounts.get(_key(module, imported))
-        if value == _MOUNT_BLOCKED:
-            continue  # a local export shadows any `export *` of this name
         if value is not None:
             if value.startswith(_REEXPORT_REF):
                 target, _, tail = value[len(_REEXPORT_REF) :].partition("\n")
@@ -617,11 +622,12 @@ def _barrel_mounts(ctx: ScanContext, module: str, out: dict[str, str]) -> None:
         if target != module:
             target_path = _pure_spec_path(ctx.rel_path, spec) or ""
             out[f"{_MOUNT_STAR}{module}:{target}"] = f"{target}\n{target_path}"
+    path = _module_path(ctx.rel_path)
     for m in _barrel_code_matches(ctx, _LOCAL_EXPORT_RE):
-        out[_key(module, m.group("name"))] = _MOUNT_BLOCKED
+        out[f"{_MOUNT_BLOCKED}{path}:{m.group('name')}"] = ""
     for m in _barrel_code_matches(ctx, _LOCAL_EXPORT_LIST_RE):
         for _name, alias in _named(m.group("names")):
-            out[_key(module, alias)] = _MOUNT_BLOCKED
+            out[f"{_MOUNT_BLOCKED}{path}:{alias}"] = ""
 
 
 def client_mounts(ctx: ScanContext) -> dict[str, str]:
@@ -638,6 +644,7 @@ def client_mounts(ctx: ScanContext) -> dict[str, str]:
         path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
         out.update({_key(module, name): _encode(client) for name, client in exported.items()})
         for name, client in exported.items():
+            out.pop(f"{_MOUNT_BLOCKED}{path}:{name}", None)
             if (found := client.fallback) is None:
                 continue
             # A setting of the file itself is its text; one it imports is the key of its constant.

@@ -344,6 +344,43 @@ class TestInstances:
         }
         assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/v3/other", "")}
 
+    @pytest.mark.parametrize("star", ["", "export * from './shared';\n"])
+    @pytest.mark.parametrize(
+        "local_export",
+        ["export const api = x.build();", "const local = x.build();\nexport { local as api };"],
+    )
+    def test_a_non_client_export_does_not_shadow_another_files_client(
+        self, tmp_path: Path, star: str, local_export: str
+    ) -> None:
+        files = {
+            "a/client.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/api/v2' });\n"
+            ),
+            "a/use.ts": "import { api } from './client';\napi.get('/users');\n",
+            "b/client.ts": "import x from 'y';\n" + star + local_export + "\n",
+            "b/shared.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/old' });\n"
+            ),
+            "b/use.ts": "import { api } from './client';\napi.get('/not-http');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/v2/users", "")}
+
+    def test_a_local_client_still_shadows_a_star_reexport(self, tmp_path: Path) -> None:
+        files = {
+            "web/shared.ts": (
+                "import axios from 'axios';\n"
+                "export const api = axios.create({ baseURL: '/old' });\n"
+            ),
+            "web/index.ts": (
+                "import axios from 'axios';\nexport * from './shared';\n"
+                "export const api = axios.create({ baseURL: '/new' });\n"
+            ),
+            "web/use.ts": "import { api } from './index';\napi.get('/users');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/new/users", "")}
+
     def test_star_reexports_of_one_name_from_two_modules_are_ambiguous(
         self, tmp_path: Path
     ) -> None:
