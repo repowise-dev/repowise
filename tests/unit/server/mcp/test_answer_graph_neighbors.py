@@ -150,7 +150,8 @@ async def test_ts_lead_file_users_with_kinds(session, populated_db, tmp_path):
     payload = neighbors.attach_graph_neighbors({}, rows, lead)
     assert payload["_graph_neighbors_answer"] == (
         "From the graph, src/compaction.ts is used by: src/handlers.ts:12 calls "
-        "handleCompactionEnd; src/runner.ts:3 loads it with a dynamic import."
+        "handleCompactionEnd; src/runner.ts:3 loads it with a dynamic import; "
+        "at least 1 more file outside tests."
     )
 
 
@@ -231,6 +232,7 @@ async def test_go_cap_and_production_first(session, populated_db):
     assert len(payload["graph_neighbors"]) == 8
     assert payload["graph_neighbors_total"] == 13
     assert payload["graph_neighbors_emitted"] == 8
+    assert payload["_graph_neighbors_answer"].endswith("; at least 8 more files outside tests.")
 
 
 @pytest.mark.asyncio

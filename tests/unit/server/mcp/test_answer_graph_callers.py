@@ -93,6 +93,69 @@ def test_other_questions_are_not(question, ids):
 
 
 # ---------------------------------------------------------------------------
+# The sentence
+# ---------------------------------------------------------------------------
+
+
+def _row(caller, target, *, test=False):
+    row = callers.caller_row(caller, caller.split("::")[0], 5, target, "calls")
+    return row | ({"test": True} if test else {})
+
+
+def test_the_sentence_says_which_of_two_same_named_methods_each_row_calls():
+    storage, client = "store/category.go::Storage::Create", "client/client.go::Client::Create"
+    rows = [
+        _row("api/handlers.go::save", storage),
+        _row("client/a_test.go::TestA", client, test=True),
+        _row("client/b_test.go::TestB", client, test=True),
+        _row("store/c_test.go::TestC", storage, test=True),
+    ]
+    assert callers.caller_sentence(rows) == (
+        "From the call graph: save (api/handlers.go:5) calls Storage.Create; "
+        "2 test callers of Client.Create; 1 test caller of Storage.Create."
+    )
+    # Alone, a name needs no owner.
+    assert callers.caller_sentence(rows[:1]) == (
+        "From the call graph: save (api/handlers.go:5) calls Create."
+    )
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "said"),
+    [
+        ("a/handler.go::Refresh", "b/client.go::Client::Refresh", "Refresh in handler.go"),
+        ("a/user.go::Repo::Refresh", "b/feed.go::Repo::Refresh", "Refresh in user.go"),
+        ("a/user.go::Repo::Refresh", "b/user.go::Repo::Refresh", "Refresh in a/user.go"),
+    ],
+)
+def test_a_name_its_class_cannot_tell_apart_takes_its_file(one, other, said):
+    lines = callers.caller_lines([_row("m.go::main", one), _row("n.go::run", other)])
+    assert lines[0] == f"main (m.go:5) calls {said}"
+
+
+def test_the_sentence_counts_the_callers_it_leaves_out():
+    rows = [_row(f"m{i}.go::run{i}", "a.go::Refresh") for i in range(10)]
+    assert callers.caller_sentence(rows).endswith("calls Refresh; 2 more not listed.")
+    rows = [_row(f"m{i}.go::run{i}", "a.go::Refresh") for i in range(callers._MAX_DIRECT)]
+    assert callers.caller_sentence(rows).endswith("; at least 42 more not listed.")
+
+
+def test_the_sentence_tells_two_classes_of_one_name_apart_and_counts_a_test_once():
+    built = [
+        _row(f"{f}.py::make", f"{f}.py::Client") | {"via": "constructs Client"} for f in ("a", "b")
+    ]
+    assert callers.caller_lines(built) == [
+        "make (a.py:5) constructs Client in a.py",
+        "make (b.py:5) constructs Client in b.py",
+    ]
+    queued = [
+        _row("t.py::test_it", f"{f}.py::Job::run", test=True) | {"edge_type": "starts_job"}
+        for f in ("a", "b")
+    ]
+    assert callers.caller_sentence(queued) == "From the call graph: 1 test that queues the job."
+
+
+# ---------------------------------------------------------------------------
 # caller_evidence
 # ---------------------------------------------------------------------------
 
