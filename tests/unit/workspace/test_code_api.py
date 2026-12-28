@@ -807,12 +807,17 @@ class TestJvmModules:
     def test_a_listed_module_is_published_unless_it_runs(
         self, tmp_path: Path, pattern: str, published: set[str]
     ):
-        boot = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>"
+        boot = (
+            "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId>"
+            "</plugin></plugins></build>"
+        )
         modules = {
             "deploys": DEPLOYS,
             "a-client": "",
             "skips-client": SKIPS,
-            "own-skip-client": "<properties><maven.deploy.skip>true</maven.deploy.skip></properties>",
+            "own-skip-client": (
+                "<properties><maven.deploy.skip>true</maven.deploy.skip></properties>"
+            ),
             "model": "",
             "app-client": boot,
             "war-client": "<packaging>war</packaging>",
@@ -827,7 +832,8 @@ class TestJvmModules:
     async def test_an_import_links_to_a_module_the_workspace_file_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        _write(tmp_path / "lib", {"pom.xml": _pom("core"), **_java("", "com.acme.Api", "public class Api {}")})
+        api = _java("", "com.acme.Api", "public class Api {}")
+        _write(tmp_path / "lib", {"pom.xml": _pom("core"), **api})
         use = "import com.acme.Api;\npublic class Use {}"
         _write(tmp_path / "app", {"pom.xml": _pom("app"), **_java("", "com.shop.Use", use)})
         for alias in ("lib", "app"):
@@ -835,7 +841,8 @@ class TestJvmModules:
         indexes = [await _jvm_index(tmp_path / alias, alias) for alias in ("lib", "app")]
         listed = ContractConfig(published_maven_modules=["com.acme:core"])
         store = await _extract_both(tmp_path, *indexes, monkeypatch, listed)
-        assert [link.contract_id for link in store.contract_links] == ["code::com.acme:core::com.acme.Api"]
+        linked = [link.contract_id for link in store.contract_links]
+        assert linked == ["code::com.acme:core::com.acme.Api"]
 
     def test_each_pom_is_parsed_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _write(tmp_path, {"pom.xml": _pom("a", DEPLOYS), "b/pom.xml": _pom("b", SKIPS, "a")})

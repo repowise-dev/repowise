@@ -1111,7 +1111,9 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build], listed: Collection[str] = ()) -> dict[str, str | None]:
+def _publishing(
+    builds: Mapping[str, _Build], listed: Collection[str] = ()
+) -> dict[str, str | None]:
     """A module publishes when it is no app and it, or a build enclosing it
     (a parent pom, a root ``subprojects`` block), deploys, or it is *listed*."""
     return {
@@ -1120,7 +1122,10 @@ def _publishing(builds: Mapping[str, _Build], listed: Collection[str] = ()) -> d
         and (
             d in listed
             or build.publishes_itself
-            or (not build.skips and any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
+            or (
+                not build.skips
+                and any(builds[k].deploys for k in _self_and_parents(d) if k in builds)
+            )
         )
         else None
         for d, build in builds.items()

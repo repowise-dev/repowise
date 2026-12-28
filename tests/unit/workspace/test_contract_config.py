@@ -164,7 +164,8 @@ class TestPublishedMavenModules:
 
     def test_one_bare_pattern_is_a_list_of_one_and_null_is_empty(self) -> None:
         def read(value: object) -> list[str]:
-            return ContractConfig.from_dict({"published_maven_modules": value}).published_maven_modules
+            data = {"published_maven_modules": value}
+            return ContractConfig.from_dict(data).published_maven_modules
 
         assert read("com.acme:*-client") == ["com.acme:*-client"]
         assert read(None) == []
