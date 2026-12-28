@@ -32,7 +32,7 @@ import { useCallback, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
-import { ReleaseNotice } from "@repowise-dev/ui/shared/release-notice";
+import { ReleaseNotice } from "@/components/layout/release-notice";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { Button } from "@repowise-dev/ui/ui/button";

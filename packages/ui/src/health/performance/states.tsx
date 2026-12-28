@@ -185,7 +185,7 @@ export function GoodState({
   /** "worth doing now in production code", "in all code". */
   scope: string;
   analyzedCommit: string | null | undefined;
-  /** The accounting sentence for the scope. */
+  /** What the scope leaves to investigate. */
   children?: React.ReactNode;
 }) {
   const at = analyzedCommit ? ` at ${analyzedCommit.slice(0, 7)}` : "";
