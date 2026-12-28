@@ -75,7 +75,7 @@ _WHOLE_CHAIN = 100
 # not. Refused whole rather than truncated, so the cap cannot be mistaken for
 # a complete answer. Classes local to a Python function do not count: only that
 # function can name them, so they never cost the base its other implementations.
-_MAX_IMPLEMENTATIONS = 24
+_MAX_IMPLEMENTATIONS = 50
 
 # Name-matched, no signature compared, so the relation is a possible dispatch
 # target rather than a proven override. Sits at the confidence the resolver
@@ -180,6 +180,8 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
 def is_constructor(name: str, type_id: str, language: str | None) -> bool:
     if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
         return True
+    if language == "swift" and name == "init":
+        return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
 
 
@@ -254,6 +256,7 @@ def _may_run(graph, base: str, impl: str, ancestor: str, listed: set[str]) -> bo
         impl != base
         and _is_override(graph.nodes[base], node, graph.nodes[ancestor], ancestor in listed)
         and not is_constructor(node["name"], ancestor, node.get("language"))
+        and not (node["name"] == "deinit" and node.get("language") == "swift")
         and _same_overload(base, impl)
         and _same_labels(graph.nodes[base], node)
         and _answers_for(graph, impl, ancestor)

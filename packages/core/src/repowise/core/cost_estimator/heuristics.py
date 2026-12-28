@@ -30,6 +30,8 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
     # The one first-look report call: capped sections of facts, about 30 short
     # paragraphs back, plus low-effort thinking counted as output.
     "first_look": (8_000, 3_500),
+    # One change summary: title, message, file list, facts and a capped diff.
+    "change_summary": (2_500, 400),
 }
 
 

@@ -45,7 +45,9 @@ export function WorkspaceReport(data: ReportData) {
 /** Health goes under the shorter column. In rows: a repository drawn takes about two, what we could not see four. */
 function healthGoesLeft({ work, briefing, steps, connections }: Report): boolean {
   const changed = work.length || Math.min((briefing?.repos ?? []).filter((r) => r.changes > 0).length, REPOS) * 2;
-  const drawn = Math.min(new Set(connections.links.flatMap((l) => [l.source, l.target])).size, PICTURE_CAP);
+  const linked = new Set(connections.links.flatMap((l) => [l.source, l.target])).size;
+  // Past what the picture draws there is a short list, about three repositories tall.
+  const drawn = linked > PICTURE_CAP ? 3 : linked;
   return changed + steps.length * 2 < drawn * 2 + 4;
 }
 

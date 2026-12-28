@@ -121,6 +121,7 @@ describe("FindingsView history signals", () => {
     render(<FindingsView adapter={adapter({ getHealthWorkQueue: load })} />);
     await screen.findByText("a.py");
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.change(screen.getByLabelText("Group"), { target: { value: "biomarker" } });
 
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
@@ -137,6 +138,7 @@ describe("FindingsView history signals", () => {
     render(<FindingsView adapter={adapter({ getHealthWorkQueue: load })} />);
     await screen.findByText("a.py");
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.change(screen.getByLabelText("Group"), { target: { value: "effort" } });
 
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");

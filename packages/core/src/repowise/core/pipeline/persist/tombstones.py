@@ -513,8 +513,12 @@ async def mark_deferred_pages(
         ids.update(
             pid
             for pid, _, target, meta in rows
-            if (target or "").split("::", 1)[0] in changed
-            or changed.intersection(page_metadata(meta).get("file_paths") or ())
+            # A document section is its file's own text, stored in this same run.
+            if not pid.startswith("document_section:")
+            and (
+                (target or "").split("::", 1)[0] in changed
+                or changed.intersection(page_metadata(meta).get("file_paths") or ())
+            )
         )
     return await _persist.mark_page_ids_stale(session, repo_id, ids)
 

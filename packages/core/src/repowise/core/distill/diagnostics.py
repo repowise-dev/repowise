@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from repowise.core.distill.filters.base import strip_ansi
 from repowise.core.distill.filters.lint_output import (
     _CONCISE_RE,
     _MYPY_RE,
@@ -41,6 +42,7 @@ _NOT_FOUND_RE = re.compile(
 
 def parse_diagnostics(output: str, exit_code: int) -> dict[str, Any]:
     """Parse *output* into ``{status, source, exit_code, [reason], diagnostics}``."""
+    output = strip_ansi(output)
     lint = _lint_records(output)
     # Two tools in one run (tsc + eslint, ruff + mypy): keep both. A fallback record
     # repeats a lint one only when it is the same line read as gcc or as the same format.

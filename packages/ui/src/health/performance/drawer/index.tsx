@@ -78,7 +78,6 @@ export default function OpportunityDrawer({
       }}
       eyebrow="Performance fix"
       title={opportunityTitle(current)}
-      widthClassName="md:max-w-[680px]"
     >
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex-1 space-y-7 overflow-y-auto px-5 py-5">

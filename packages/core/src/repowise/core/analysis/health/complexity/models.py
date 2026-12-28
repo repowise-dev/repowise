@@ -519,6 +519,9 @@ class PerfFnFacts:
     loop_call_facts: tuple[tuple[int, LoopFacts], ...] = ()
     # ``(call_line, loop header line)`` for the same loop-nested calls.
     loop_call_lines: tuple[tuple[int, int], ...] = ()
+    # ``(callee_name, call_line)`` of the calls made inside a closure bound to a
+    # user event: calling this function does not make them.
+    event_calls: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass

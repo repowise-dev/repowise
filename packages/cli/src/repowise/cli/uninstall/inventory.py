@@ -390,6 +390,28 @@ def _hook_item(repo_path: Path) -> Item | None:
     )
 
 
+def _security_hook_item(repo_path: Path) -> Item | None:
+    """The opt-in pre-commit security block, or ``None`` when it is not installed.
+
+    Left behind, it runs ``repowise security check`` on every commit after the
+    package is gone.
+    """
+    from repowise.cli import hooks
+
+    hooks_dir = hooks._hooks_dir(repo_path)
+    if hooks_dir is None or not hooks.security_status(repo_path).startswith("installed"):
+        return None
+    hook_path = hooks_dir / hooks.SECURITY_HOOK_NAME
+    return Item(
+        group=Group.REPO_FILES,
+        path=hook_path,
+        label="pre-commit security hook",
+        exists=True,
+        size=_size_of(hook_path),
+        blocked=hooks.removal_blocked_reason(repo_path, hooks_dir),
+    )
+
+
 def _global_items() -> list[Item]:
     """``~/.repowise/`` as one row, with the two consequences named.
 
@@ -529,9 +551,9 @@ def build_plan(repo_path: Path) -> Plan:
     plan = Plan(repo_path=repo_path)
     plan.items.extend(_agent_items(repo_path))
     plan.items.extend(_repo_file_items(repo_path))
-    hook_item = _hook_item(repo_path)
-    if hook_item is not None:
-        plan.items.append(hook_item)
+    for hook_item in (_hook_item(repo_path), _security_hook_item(repo_path)):
+        if hook_item is not None:
+            plan.items.append(hook_item)
     plan.items.append(
         Item(
             group=Group.INDEX,

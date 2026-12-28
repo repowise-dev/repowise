@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.communities import has_community
 from repowise.core.generation.models import compute_page_id
 from repowise.core.ids import framework_asset_path
+from repowise.core.ingestion.cohesion import NON_USE_HINTS, is_written_import
 from repowise.core.ingestion.models import (
     NON_DEPENDENCY_EDGE_TYPES,
     SYMBOL_USE_EDGE_TYPES,
@@ -331,7 +332,7 @@ def _full_file_symbols(
 
 
 async def _file_importers_and_community(card: CardState, docs: dict[str, Any]) -> None:
-    """``imported_by`` and the file's community, on the full (non-compact) card."""
+    """``imported_by``, ``also_used_by`` and the file's community, on the full (non-compact) card."""
     # Non-reference edges (e.g. co-change) are excluded, or a file that merely
     # changes alongside this one reads as an importer.
     res = await card.session.execute(
@@ -341,11 +342,20 @@ async def _file_importers_and_community(card: CardState, docs: dict[str, Any]) -
             GraphEdge.edge_type.notin_(NON_DEPENDENCY_EDGE_TYPES),
         )
     )
-    importers = res.scalars().all()
-    docs["imported_by"] = filter_path_list(
-        [framework_asset_path(e.source_node_id) or e.source_node_id for e in importers],
-        card.query.exclude_spec,
-    )
+    # Ordered sets. A file with both kinds of link counts as an importer only.
+    importers: dict[str, None] = {}
+    users: dict[str, None] = {}
+    for e in res.scalars().all():
+        path = framework_asset_path(e.source_node_id) or e.source_node_id
+        if is_written_import(e.edge_type, e.hint_source):
+            importers[path] = None
+        elif e.hint_source not in NON_USE_HINTS:
+            users[path] = None
+    docs["imported_by"] = filter_path_list(list(importers), card.query.exclude_spec)
+    # Uses the source does not write as an import: a type of the same package, a framework link.
+    others = [p for p in users if p not in importers]
+    if others := filter_path_list(others, card.query.exclude_spec):
+        docs["also_used_by"] = others
     # Community info (compact=False only, ~80 bytes)
     res = await card.session.execute(
         select(GraphNode).where(

@@ -22,8 +22,8 @@ from sqlalchemy import select, update
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core import code_origin
+from repowise.core.analysis import health
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
-from repowise.core.analysis.health import engine
 from repowise.core.code_origin import _linguist_rules
 from repowise.core.ingestion import ASTParser
 from repowise.core.persistence.crud import list_http_routes, stored_routes_fingerprint
@@ -532,7 +532,9 @@ def release_calling_api_docs() -> Iterator[Callable[[], None]]:
     with pytest.MonkeyPatch.context() as patch:
 
         def install() -> None:
-            patch.setattr(engine, "HEALTH_ANALYZER_VERSION", engine.HEALTH_ANALYZER_VERSION + 1)
+            bumped = health.HEALTH_ANALYZER_VERSION + 1
+            for module in (health, health.version):
+                patch.setattr(module, "HEALTH_ANALYZER_VERSION", bumped)
             patch.setattr(code_origin, "_is_docs_example", lambda _path, dirs, _root: "api" in dirs)
             _forget_origins()
 

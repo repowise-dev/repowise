@@ -18,7 +18,6 @@ from repowise.cli.helpers import (
 from repowise.cli.ui import make_progress
 
 _PROVIDER_FAILURE_CIRCUIT_SLICES = 2
-_INPUT_TOO_LONG_RETRIES = 4
 
 
 @click.command("reindex")
@@ -229,8 +228,23 @@ async def _embed_reindex_batches(vector_store, pages, decisions, batch_size: int
     # --- Embed and upsert pages in batches ---
     # The recipe is shared with generation and ``doctor --repair`` so a page
     # reindexed here gets the same vector it would have got from any of them.
-    from repowise.core.persistence.vector_store import embed_item
+    from repowise.core.persistence.vector_store import (
+        EmbeddingDebt,
+        EmbedOutcome,
+        debt_of,
+        debt_path,
+        embed_item,
+        embed_with_recovery,
+        read_debt,
+        write_debt,
+    )
     from repowise.core.providers.embedding.ollama import OllamaModelMissingError
+
+    # Owed until this run ends clean, so an update finishes one that is stopped.
+    before = read_debt(debt_path(vector_store)) or EmbeddingDebt()
+    owed = before.failed | before.refused.keys()
+    write_debt(debt_path(vector_store), EmbeddingDebt(failed=owed))
+    total = EmbedOutcome()
 
     indexed = 0
     failed = 0
@@ -248,41 +262,24 @@ async def _embed_reindex_batches(vector_store, pages, decisions, batch_size: int
             warn(message)
 
     async def _embed_slice(items: list[tuple[str, str, dict]]) -> Exception | None:
-        """Embed one slice with bounded recovery for input-specific failures.
-
-        The batched call is the fast path (one embedder request per
-        chunk). The store reports exactly which internal chunks failed and
-        whether embedding or persistence raised. Only an input-shaped HTTP
-        error is isolated per item: retrying timeouts, rate limits, server
-        errors, or failed writes one page at a time multiplies an outage
-        into hours of duplicate work.
-        """
+        """Embed one slice; the error that ends the run after repeats, if any."""
         nonlocal indexed, failed
-        try:
-            await vector_store.embed_batch(items)
-            indexed += len(items)
-            return None
-        except Exception as exc:
-            successful, retry_items, terminal = _batch_recovery_plan(exc, items)
-            indexed += successful
-
-        missing = _missing_model(terminal)
+        outcome = await embed_with_recovery(vector_store, items)
+        total.add(outcome)
+        indexed += outcome.embedded
+        missing = next(
+            (e for _i, _s, e in outcome.failed if isinstance(e, OllamaModelMissingError)), None
+        )
         if missing is not None:
             # Every later request fails the same way: stop on the first one,
             # with no per-page warnings in front of the one line that fixes it.
-            failed += len(terminal) + len(retry_items)
+            failed += len(outcome.lost_ids)
             return missing
-
-        for (page_id, _text, _meta), stage, exc in terminal:
+        for (page_id, _text, _meta), stage, exc in outcome.failed:
             _note_failure(f"  failed to embed {page_id} during {stage}: {exc}")
-
-        for page_id, text, meta in retry_items:
-            try:
-                await _embed_one_with_input_recovery(vector_store, (page_id, text, meta))
-                indexed += 1
-            except Exception as exc:
-                _note_failure(f"  failed to embed {page_id}: {exc}")
-        return next((exc for _item, stage, exc in terminal if stage == "embedding"), None)
+        for (page_id, _text, _meta), exc in outcome.refused:
+            _note_failure(f"  failed to embed {page_id}: {exc}")
+        return outcome.provider_error
 
     def _page_items(batch):
         nonlocal below_floor
@@ -355,6 +352,11 @@ async def _embed_reindex_batches(vector_store, pages, decisions, batch_size: int
         if decisions and provider_error is None:
             progress.update(task, description="Indexing decisions...")
             provider_error = await _index_batches(decisions, _decision_items)
+    debt = debt_of(vector_store, total)
+    if debt is not None and provider_error is not None:
+        # Stopped early: it may not have reached the pages named before.
+        debt = EmbeddingDebt(debt.refused, debt.failed | owed)
+    write_debt(debt_path(vector_store), debt)
     return indexed, failed, below_floor, provider_error
 
 
@@ -429,15 +431,6 @@ def _circuit_error(error: Exception) -> click.ClickException:
         reason="embedder_failed",
         next_step="repowise reindex",
     )
-
-
-def _missing_model(
-    terminal: list[tuple[tuple[str, str, dict], str, Exception]],
-) -> Exception | None:
-    """The first failure that says the local model server lacks the model, if any."""
-    from repowise.core.providers.embedding.ollama import OllamaModelMissingError
-
-    return next((exc for _i, _s, exc in terminal if isinstance(exc, OllamaModelMissingError)), None)
 
 
 def _record_embedder(repo_path, embedder_name: str, *, clean: bool) -> None:
@@ -587,93 +580,3 @@ def _embedder_for(repo_path, embedder_name: str) -> tuple[str, object]:
     else:
         console.print(f"Embedder: [green]{embedder_name}[/green] ({reason}).")
     return embedder_name, embedder_impl
-
-
-def _batch_recovery_plan(
-    exc: Exception,
-    items: list[tuple[str, str, dict]],
-) -> tuple[
-    int,
-    list[tuple[str, str, dict]],
-    list[tuple[tuple[str, str, dict], str, Exception]],
-]:
-    """Return successful, individually retryable, and terminal batch items."""
-
-    from repowise.core.persistence.vector_store import BatchEmbeddingError
-
-    if isinstance(exc, BatchEmbeddingError):
-        retry_items: list[tuple[str, str, dict]] = []
-        terminal: list[tuple[tuple[str, str, dict], str, Exception]] = []
-        for failure in exc.failures:
-            if failure.stage == "embedding" and _is_input_specific_error(failure.cause):
-                retry_items.extend(failure.items)
-            else:
-                terminal.extend((item, failure.stage, failure.cause) for item in failure.items)
-        return exc.successful_count, retry_items, terminal
-
-    if _is_input_specific_error(exc):
-        return 0, items, []
-    return 0, [], [(item, "embedding", exc) for item in items]
-
-
-def _is_input_specific_error(exc: Exception) -> bool:
-    """Whether splitting a failed provider request can plausibly isolate one input."""
-
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if getattr(current, "status_code", None) in {400, 413, 422}:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-async def _embed_one_with_input_recovery(
-    vector_store: object,
-    item: tuple[str, str, dict],
-) -> None:
-    """Retry one confirmed oversized input with bounded adaptive truncation."""
-
-    from repowise.core.persistence.vector_store import cap_embed_text
-
-    page_id, text, metadata = item
-    candidate = cap_embed_text(
-        page_id,
-        text,
-        embedder=getattr(vector_store, "_embedder", None),
-    )
-    for attempt in range(_INPUT_TOO_LONG_RETRIES + 1):
-        try:
-            await vector_store.embed_and_upsert(page_id, candidate, metadata)  # type: ignore[attr-defined]
-            return
-        except Exception as exc:
-            if (
-                attempt >= _INPUT_TOO_LONG_RETRIES
-                or len(candidate) <= 1
-                or not _is_input_too_long_error(exc)
-            ):
-                raise
-            candidate = candidate[: max(1, len(candidate) // 2)]
-
-
-def _is_input_too_long_error(exc: Exception) -> bool:
-    """Whether a provider explicitly rejected one input for token length."""
-
-    markers = (
-        "maximum input length",
-        "maximum context length",
-        "input is too long",
-        "too many tokens",
-        "token limit",
-    )
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        status = getattr(current, "status_code", None)
-        message = str(current).lower()
-        if status in {400, 413, 422} and any(marker in message for marker in markers):
-            return True
-        current = current.__cause__ or current.__context__
-    return False

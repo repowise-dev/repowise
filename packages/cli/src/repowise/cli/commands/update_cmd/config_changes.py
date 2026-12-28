@@ -46,6 +46,41 @@ def retain_stale_buckets(
     }
 
 
+def _names_the_same_writer(repo_path: Path, state: dict, cfg: dict[str, Any]) -> bool:
+    """Whether the generation settings moved only in naming the model that wrote the pages.
+
+    ``generate`` can leave the provider it recorded, and the embedder it
+    switched to from the keyless mock, out of the stamp; removing both lines
+    makes the repo follow the default again. The pages were written with that
+    model and, for the embedder, their vectors are in place, so none is owed.
+    """
+    from repowise.core.repo_config import config_dependency_fingerprints
+
+    writer = {k: state.get(k) for k in ("provider", "model")}
+    named = {k: cfg.get(k) for k in writer}
+    if writer["provider"] is None or (named != writer and any(named.values())):
+        return False
+    unnamed = {k: v for k, v in cfg.items() if k not in writer}
+    candidates = [unnamed, {**unnamed, **writer}]
+    scope = state.get("index_scope") or {}
+    embedder = (scope.get("provider") or {}).get("embedder")
+    vectors = (scope.get("search") or {}).get("semantic")
+    # The state does not say which embedding model made the vectors, so a config
+    # that names one may still owe their rebuild.
+    if (
+        embedder
+        and embedder == cfg.get("embedder")
+        and vectors == "available"
+        and not cfg.get("embedding_model")
+    ):
+        candidates.append({**unnamed, "embedder": "mock"})
+    stored = state["config_dependency_fingerprints"].get("generation")
+    return any(
+        config_dependency_fingerprints(repo_path, config=c)["generation"] == stored
+        for c in candidates
+    )
+
+
 def classify_config_changes(
     repo_path: Path, state: dict, cfg: dict[str, Any], index_ahead: IndexAhead | None = None
 ) -> ConfigChanges:
@@ -73,6 +108,8 @@ def classify_config_changes(
     )
     legacy_config_change = config_changed and changed_dependencies is None
     dependency_changes = changed_dependencies or set()
+    if "generation" in dependency_changes and _names_the_same_writer(repo_path, state, cfg):
+        dependency_changes.discard("generation")
     undone = index_ahead.undone(curr_dependency_fps) if index_ahead is not None else set()
     config_changed = config_changed or bool(undone)
     index_changes = dependency_changes | undone
@@ -91,7 +128,9 @@ def classify_config_changes(
         prev_fingerprint=prev_config_fp,
         curr_fingerprint=curr_config_fp,
         curr_dependency_fps=curr_dependency_fps,
-        changed=config_changed,
+        # The health bucket also holds lines of .gitattributes, which the broad
+        # fingerprint does not read.
+        changed=config_changed or "health" in dependency_changes,
         traversal_changed=traversal_config_changed,
         git_changed=git_config_changed,
         health_changed=health_config_changed,

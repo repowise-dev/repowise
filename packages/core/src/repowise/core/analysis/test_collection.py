@@ -1291,6 +1291,7 @@ async def _graph_candidates(
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     helper_readers: bool = True,
+    cache_dir: Path | None = None,
 ) -> GraphCandidates:
     """``{target: [(test file, via), ...]}`` from the graph, each test file's importers, notes.
 
@@ -1312,7 +1313,7 @@ async def _graph_candidates(
     and every walk runs over them in memory; *hops* is each candidate's distance to the
     *changed* files (every target when not given; :func:`_test_hops`). A caller reading
     only the candidates passes ``helper_readers=False``: the helper scan reads every
-    test file.
+    test file. *cache_dir* is handed to :func:`~.conftest_routes.scoped_candidates`.
     """
     from .conftest_routes import scoped_candidates
     from .plugin_loaders import local_module_check
@@ -1347,6 +1348,7 @@ async def _graph_candidates(
         plugin_loader=plugin_loader(texts.items(), files),
         local_plugin=local_module_check(files),
         read_source=read_source,
+        cache_dir=cache_dir,
     )
     importers = {test: sorted(found_by) for test, found_by in parents.items()}
     sources = targets if changed is None else [t for t in targets if t in changed]
@@ -1621,6 +1623,7 @@ async def narrow_scopes(
     ids (``path::name``); the walk starts at their file.
     """
     from ..persistence.models import Repository
+    from ..repo_config import get_repowise_dir
     from .test_selection import expand_test_scopes, scope_kind
 
     scoped = {t: list(v) for t, v in reached.items() if any(scope_kind(x) for x in v)}
@@ -1629,12 +1632,13 @@ async def narrow_scopes(
         return out
     local = await session.get(Repository, repo_id)
     texts: dict[str, str] = {}
-    read_source = None
+    read_source = cache_dir = None
     if local is not None and local.local_path and Path(local.local_path).is_dir():
         try:
             checkout = await asyncio.to_thread(read_checkout, local.local_path)
             texts = dict(checkout.pytest_texts)
             read_source = checkout.read
+            cache_dir = get_repowise_dir(local.local_path)
         except Exception as exc:  # unread conftests keep every test under them
             log.debug("narrow_scopes_checkout_failed", error=str(exc))
     files = sorted({t.split("::", 1)[0] for t in scoped})
@@ -1647,6 +1651,7 @@ async def narrow_scopes(
                 pytest_texts=texts,
                 read_source=read_source,
                 helper_readers=False,
+                cache_dir=cache_dir,
             )
         ).candidates
     except Exception as exc:  # the walk's own answer stands: every test under each scope

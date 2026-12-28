@@ -39,7 +39,7 @@ symbol contract is untouched.
 Returns a flat dict (not wrapped in `targets`) so the agent can pipe the
 `source` field straight to its scratch buffer.
 
-``tool.py`` holds the registered tool; the sibling modules hold its stages.
+``tool.py`` answers the tool ``_declared`` lists; the siblings hold its stages.
 Every name the single module had is re-exported here, and a stage calls a
 name tests patch through the package (``_pkg.<name>``), never by bare name,
 or the patch stops reaching it.
@@ -63,7 +63,6 @@ from sqlalchemy import select
 
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._budget import register_post_shed
 from repowise.server.mcp_server._budget.contracts import DEFAULT_RESPONSE_CHARS
 from repowise.server.mcp_server._helpers import (

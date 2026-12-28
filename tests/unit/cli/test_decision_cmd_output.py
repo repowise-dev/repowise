@@ -11,9 +11,9 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from tests.unit._cli_runner import split_runner
 
 from .test_decision_cmd import _create_empty_index, _seed_wiki_db
 
@@ -78,12 +78,7 @@ def seeded(repo: Path) -> Path:
 
 
 def _run(*args: str, input: str | None = None):
-    # Keep stderr out of stdout on click 8.1 (8.2 always separates them).
-    import inspect
-
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(mix_stderr=False) if split else CliRunner()
-    return runner.invoke(cli, ["decision", *args], input=input)
+    return split_runner().invoke(cli, ["decision", *args], input=input)
 
 
 def _json(*args: str) -> dict:

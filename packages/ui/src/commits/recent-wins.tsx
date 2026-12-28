@@ -1,5 +1,6 @@
 import * as React from "react";
 import type { WinsResponse } from "@repowise-dev/types/history";
+import { formatScore } from "@repowise-dev/types/health";
 import { ReadsColumn, type ReadItem } from "../overview/reads-column";
 import { CollapsibleSection } from "../shared/collapsible-section";
 import { formatNumber } from "../lib/format";
@@ -39,7 +40,7 @@ const DEFAULT_COPY: RecentWinsCopy = {
   findingsWhy: (subject, resolved) => `Most in one commit: ${subject} (${resolved}).`,
   filesLabel: "Files got healthier",
   filesUnit: "score rose",
-  filesWhy: (path, before, after) => `Biggest gain: ${path}, ${before.toFixed(1)} to ${after.toFixed(1)}.`,
+  filesWhy: (path, before, after) => `Biggest gain: ${path}, ${formatScore(before)} to ${formatScore(after)}.`,
   refactorsLabel: "Refactorings landed",
   refactorsUnit: "planned and done",
   refactorsWhy: (symbol, before, after) =>
@@ -84,7 +85,7 @@ export function winsReads(
       count: wins.files_improved.count,
       label: copy.filesLabel,
       unit: copy.filesUnit,
-      why: file ? copy.filesWhy(file.path, file.before, file.after) : "",
+      why: file ? copy.filesWhy(`\`${file.path}\``, file.before, file.after) : "",
       href: file ? routes.file(file.path) : routes.refactorings,
     },
     {
@@ -100,7 +101,7 @@ export function winsReads(
   ];
   return sections
     .filter((s) => s.count > 0)
-    .map(({ count, ...s }) => ({ ...s, value: formatNumber(count), good: true }));
+    .map(({ count, ...s }) => ({ ...s, value: formatNumber(count) }));
 }
 
 export interface RecentWinsProps {
@@ -111,17 +112,13 @@ export interface RecentWinsProps {
   copy?: Partial<RecentWinsCopy> | undefined;
   LinkComponent?: React.ElementType | undefined;
   className?: string | undefined;
-  /**
-   * A disclosure (open by default) on a faint success ground, with the
-   * one-line summary on its toggle so a closed panel still says what is in it.
-   */
+  /** A closed disclosure whose toggle carries the one-line summary. */
   collapsible?: boolean;
 }
 
 /**
  * What got better in a window: findings resolved, files whose score rose and
- * refactorings that landed. Calm on purpose: a success dot and plain words,
- * no celebration. Reusable wherever a window of wins belongs (Commits,
+ * refactorings that landed, in plain words. Reusable wherever a window of wins belongs (Commits,
  * Overview, a person page with `?author=`); the host fetches `/wins`.
  */
 export function RecentWins({ wins, routes, scope, copy, LinkComponent, className, collapsible = false }: RecentWinsProps) {
@@ -134,25 +131,19 @@ export function RecentWins({ wins, routes, scope, copy, LinkComponent, className
       <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">{c.none}</p>
     );
   if (collapsible) {
-    // Green has a fixed job: success. A faint ground of it marks the panel as
-    // good news without competing with the lede's figure.
     return (
-      <section
-        className={`rounded-lg bg-[color-mix(in_srgb,var(--color-success)_6%,transparent)] px-4 pb-3 ring-1 ring-[color-mix(in_srgb,var(--color-success)_18%,transparent)] ${className ?? ""}`}
-        aria-label={c.title}
-      >
+      <section className={className} aria-label={c.title}>
         <CollapsibleSection
           title={
             <span className="flex flex-col">
               <span>{c.title}</span>
               {c.summary(wins) && (
-                <span className="text-xs font-normal text-[var(--color-success)]">{c.summary(wins)}</span>
+                <span className="text-xs font-normal text-[var(--color-text-tertiary)]">{c.summary(wins)}</span>
               )}
             </span>
           }
           hint={scope}
-          defaultOpen
-          className="border-t-0"
+          className="border-b"
         >
           {body}
         </CollapsibleSection>

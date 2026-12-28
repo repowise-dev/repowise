@@ -26,7 +26,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { parseAsString, useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
-import { ScanSearch } from "lucide-react";
 import { PageFrame, PAGE_SHELL_TITLE } from "@repowise-dev/ui/shared/page-shell";
 import { ZoomCanvas } from "@repowise-dev/ui/zoom";
 import { indexRelationsByNode, summarizeRelations, testLayerIds } from "@repowise-dev/ui/zoom";
@@ -51,6 +50,7 @@ import {
   ZoomSinceSections,
   ZoomSinceToggle,
 } from "@/components/zoom/zoom-since";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 /** A stable identity, so an unselected render does not churn props. */
 const EMPTY_RELATIONS: ZoomRelation[] = [];
@@ -151,7 +151,7 @@ function MapHeader({ repoId, map, loading, failed, nav, sinceMode, showTestLinks
           aria-hidden
           className="inline-flex shrink-0 text-[var(--color-text-tertiary)] [&_svg]:h-5 [&_svg]:w-5"
         >
-          <ScanSearch />
+          <VIEW_ICONS.knowledgeGraph />
         </span>
         {t("title")}
       </h1>
@@ -168,7 +168,7 @@ function MapHeader({ repoId, map, loading, failed, nav, sinceMode, showTestLinks
             type="checkbox"
             checked={showTestLinks}
             onChange={(event) => onShowTestLinks(event.target.checked)}
-            className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+            className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
           />
           {t("showTestLinks")}
         </label>

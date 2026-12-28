@@ -3,7 +3,7 @@
 import * as React from "react";
 import { ExternalLink } from "lucide-react";
 import { AdaptivePanel } from "../shared/adaptive-panel";
-import { HealthBadge } from "../health/health-badge";
+import { healthMark } from "../health/tokens";
 import { formatDate, formatDateTime } from "../lib/format";
 import { PAIR_MICRO as MICRO, PairAgentSection, PairFactGrid, type PairFact } from "./pair-drawer-parts";
 import {
@@ -37,26 +37,19 @@ export interface CouplingPairDrawerProps {
 }
 
 /**
- * The graph's verdict as a dot plus a word, and the reasoning behind it.
- *
- * Only `unexplained` takes a semantic color: it is the exception worth
- * marking. Explained and outside-the-graph are ordinary states, and coloring
- * every verdict would make the mark mean nothing.
+ * The graph's verdict as a word, and the reasoning behind it.
  */
-const VERDICT: Record<CouplingSegment, { word: string; dot: string; body: string }> = {
+const VERDICT: Record<CouplingSegment, { word: string; body: string }> = {
   unexplained: {
     word: "Unexplained",
-    dot: "bg-[var(--color-caution)]",
-    body: "Both files are in the dependency graph, and no import, type use, framework wiring, or read connects them. They move together for a reason the code does not state — a shared concept with no owner, a leaky abstraction, or copy-paste.",
+    body: "Both files are in the dependency graph, and no import, type use, framework wiring, or read connects them. They move together for a reason the code does not state: a shared concept with no owner, a leaky abstraction, or copy-paste.",
   },
   explained: {
     word: "Explained",
-    dot: "bg-[var(--color-text-tertiary)]",
     body: "A dependency already connects these files, so the co-change is accounted for. Worth a look only if the dependency itself is the wrong shape.",
   },
   outside: {
     word: "Outside the graph",
-    dot: "bg-[var(--color-text-tertiary)]",
     body: "At least one side is a manifest, changelog, config, or doc, and no resolver can emit a dependency edge for it, so there was no edge to look for and its absence is not evidence of anything. The coupling is real, but it is release plumbing rather than a code-structure question.",
   },
 };
@@ -137,14 +130,14 @@ export function CouplingPairDrawer({
         {
           label: "Modules",
           value: (
-            <span className="block truncate text-xs text-[var(--color-text-primary)]">
+            <span className="block text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
               {moduleA && moduleA === moduleB ? (
                 <>
                   within <span className="font-mono">{moduleA}</span>
                 </>
               ) : moduleA || moduleB ? (
                 <span className="font-mono">
-                  {moduleA ?? "—"} ↔ {moduleB ?? "—"}
+                  {moduleA ?? "no module"} ↔ {moduleB ?? "no module"}
                 </span>
               ) : (
                 <span className="text-[var(--color-text-tertiary)]">none</span>
@@ -160,7 +153,6 @@ export function CouplingPairDrawer({
       open={edge !== null}
       onOpenChange={(o) => !o && onClose()}
       modal={false}
-      widthClassName="md:max-w-[640px]"
       eyebrow="Change coupling"
       title={
         edge ? (
@@ -179,7 +171,6 @@ export function CouplingPairDrawer({
           <div className="flex flex-col gap-2">
             {verdict && (
               <p className="flex items-center gap-1.5">
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${verdict.dot}`} aria-hidden />
                 <span className={MICRO}>{verdict.word}</span>
                 {/* The kind rides in the verdict line, where the reader is
                     already asking what connects them. */}
@@ -216,7 +207,7 @@ export function CouplingPairDrawer({
                   <div key={path} className="min-w-0">
                     <div className="flex items-baseline justify-between gap-2">
                       <span
-                        className="truncate font-mono text-xs text-[var(--color-text-secondary)]"
+                        className="min-w-0 font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]"
                         title={path}
                       >
                         {basename(path)}
@@ -265,7 +256,16 @@ export function CouplingPairDrawer({
                         {path.slice(0, path.length - basename(path).length)}
                         <span className="text-[var(--color-text-primary)]">{basename(path)}</span>
                       </p>
-                      <HealthBadge score={node?.score ?? null} />
+                      {node?.score != null && (
+                        <span
+                          className="shrink-0 text-xs font-semibold tabular-nums"
+                          style={{ color: healthMark(node.score).color }}
+                          title={`Health ${healthMark(node.score).label}`}
+                        >
+                          {healthMark(node.score).value}
+                          <span className="sr-only"> out of 10 health, {healthMark(node.score).label}</span>
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
                       {node?.module && <span className="font-mono">{node.module}</span>}
@@ -276,7 +276,7 @@ export function CouplingPairDrawer({
                       {linkForPath && (
                         <Anchor
                           href={linkForPath(path)}
-                          className="inline-flex items-center gap-1 font-medium text-[var(--color-accent-primary)] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                         >
                           <ExternalLink className="h-3 w-3" />
                           Open file page
@@ -292,7 +292,7 @@ export function CouplingPairDrawer({
           {onGeneratePrompt && (
             <PairAgentSection
               body="Builds a prompt carrying the evidence above, so your agent can judge whether the coupling is accidental or legitimate and propose the smallest decoupling that holds."
-              label="AI decouple prompt"
+              label="Copy prompt"
               onClick={() => onGeneratePrompt(edge)}
             />
           )}

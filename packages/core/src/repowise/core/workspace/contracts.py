@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.code_origin import NON_SERVING_ORIGINS
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    CONTRACTS_FILENAME,
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
@@ -57,12 +58,13 @@ _log = logging.getLogger("repowise.workspace.contracts")
 # Constants
 # ---------------------------------------------------------------------------
 
-CONTRACTS_FILENAME = "contracts.json"
-
 #: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
 INDEXED_KEY = "indexed"
 #: ``repo_provenance`` key: which services the rows' files were placed in.
 SERVICES_FP_KEY = "services_fp"
+#: ``repo_provenance`` key: "1" when the rows replace those of another format and
+#: the working tree held changes HEAD does not show.
+EDITED_KEY = "edited"
 
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
@@ -180,6 +182,7 @@ ROUTES_UNRESOLVED_STAT = "http_provider_unresolved"
 #: names the pattern syntax.
 TOPIC_PATTERN = "pattern"
 TOPIC_PATTERN_NATS = "nats"
+TOPIC_PATTERN_MQTT = "mqtt"
 TOPIC_PATTERN_GLOB = "glob"
 TOPIC_PATTERN_REGEX = "regex"
 
@@ -1235,7 +1238,8 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    held = extraction.held
+    # Table contracts read files no index holds: larger SQL dumps, and includes of any language.
+    held = None if extraction.contract_config.detect_data else extraction.held
     files = await asyncio.to_thread(
         lambda: list(
             iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
@@ -1368,6 +1372,9 @@ def _merge_repo_results(
     Walks the CURRENT repo set, so a repo that left the workspace or lost its
     index is never visited: that is the deletion, with no prune step to forget.
     """
+    from ..ingestion.change_detector import has_working_tree_changes
+
+    reformatted = prior.version != CONTRACTS_VERSION
     all_contracts: list[Contract] = []
     extraction_stats: dict[str, dict[str, int]] = {}
     provenance: dict[str, dict[str, str]] = {}
@@ -1381,6 +1388,9 @@ def _merge_repo_results(
                 "config_fp": config_fp,
                 SERVICES_FP_KEY: services_fps.get(alias, ""),
                 INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
+                EDITED_KEY: (
+                    "1" if reformatted and has_working_tree_changes(repo_paths[alias]) else ""
+                ),
             }
         else:
             # Rows, counters and stamp move as one unit, so the coverage ratio

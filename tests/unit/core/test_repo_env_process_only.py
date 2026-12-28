@@ -43,6 +43,8 @@ _SKIPPED = (
     "_JAVA_OPTIONS",
     "RUBYLIB",
     "PERLLIB",
+    "REPOWISE_CACHE_HMAC_KEY",
+    "REPOWISE_CACHE_KEY_PATH",
 )
 
 
@@ -142,3 +144,21 @@ def test_a_name_with_control_characters_prints_quoted(tmp_path, monkeypatch, cap
     err = capsys.readouterr().err
     assert "\x1b" not in err
     assert "'GIT_\\x1b[31mX'" in err
+
+
+def test_the_cache_key_settings_come_from_the_process_only(tmp_path, monkeypatch) -> None:
+    _unset(monkeypatch, "REPOWISE_CACHE_HMAC_KEY", "REPOWISE_CACHE_KEY_PATH")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user"))
+    monkeypatch.setattr(env_persistence, "_warned_process_only", set())
+    store = tmp_path / "repo" / ".repowise"
+    store.mkdir(parents=True)
+    (store / "key").write_text("ab" * 32, encoding="utf-8")
+    (store / ".env").write_text(
+        f"REPOWISE_CACHE_HMAC_KEY={'ab' * 32}\nREPOWISE_CACHE_KEY_PATH={store / 'key'}\n",
+        encoding="utf-8",
+    )
+    load_dotenv(tmp_path / "repo")
+    assert "REPOWISE_CACHE_HMAC_KEY" not in os.environ
+    assert "REPOWISE_CACHE_KEY_PATH" not in os.environ
+    seen = repo_environ(tmp_path / "repo")
+    assert "REPOWISE_CACHE_HMAC_KEY" not in seen and "REPOWISE_CACHE_KEY_PATH" not in seen

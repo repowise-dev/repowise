@@ -71,7 +71,7 @@ def _drop_swift_extensions_of_local_types(symbols: list[Symbol]) -> list[Symbol]
     It shares the type's id, so it would replace the type's node and kind; its
     members already name the type as their parent.
     """
-    declared = {s.id for s in symbols if s.kind != "impl"}
+    declared = {s.id for s in symbols if s.kind not in ("impl", "type_alias")}
     return [s for s in symbols if s.kind != "impl" or s.id not in declared]
 
 

@@ -447,6 +447,7 @@ def test_a_trailing_number_stays_with_its_word():
         # Separators still split, and each lowercase word is title-cased.
         ("home-screen-widgets", "Home Screen Widgets"),
         ("dead_code", "Dead Code"),
+        ("k8s-operator", "K8s Operator"),
         ("anki-common", "Anki Common"),
     ],
 )
