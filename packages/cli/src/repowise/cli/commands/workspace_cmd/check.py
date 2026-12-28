@@ -73,13 +73,13 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
 
     # Gate on wire-incompatible changes that endanger another repo. A warning
     # severity is source-compat only and must not fail a build.
-    bc_report = _load_breaking_report(ws_root) if breaking else None
+    bc_report, pending = _load_breaking_report(ws_root, breaking)
     bc_ran = bc_report is not None and bc_report.ran
     breaking_changes = _cross_repo_breaking_changes(bc_report) if bc_ran else []
 
     if fmt == "json":
-        _emit_check_json(report, breaking, bc_report, bc_ran, breaking_changes)
-        if report.has_findings or breaking_changes:
+        _emit_check_json(report, breaking, bc_report, bc_ran, breaking_changes, pending)
+        if pending or report.has_findings or breaking_changes:
             raise IntendedExit(1, "check_failed")
         return
 
@@ -90,6 +90,11 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     print_pattern_changes(ws_root)
     _print_violations(report)
     _print_cycles(report)
+    if pending:
+        console.print(
+            "[red]Contract comparison incomplete. Run `repowise workspace update` again.[/red]"
+        )
+        raise IntendedExit(1, "check_failed")
     _print_breaking_changes(breaking_changes, bc_report)
 
     if not report.has_findings and not breaking_changes:
@@ -106,10 +111,15 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     raise IntendedExit(1, "check_failed")
 
 
-def _load_breaking_report(ws_root: Path) -> BreakingChangeReport | None:
+def _load_breaking_report(ws_root: Path, enabled: bool) -> tuple[BreakingChangeReport | None, bool]:
     from repowise.core.workspace.breaking_change import load_breaking_change_report
+    from repowise.core.workspace.contracts import pending_contract_store_path
 
-    return load_breaking_change_report(ws_root)
+    if not enabled:
+        return None, False
+    if pending_contract_store_path(ws_root).exists():
+        return None, True
+    return load_breaking_change_report(ws_root), False
 
 
 def _cross_repo_breaking_changes(bc_report: BreakingChangeReport) -> list[BreakingChange]:
@@ -130,6 +140,7 @@ def _emit_check_json(
     bc_report: BreakingChangeReport | None,
     bc_ran: bool,
     breaking_changes: list[BreakingChange],
+    pending: bool,
 ) -> None:
     payload = report.to_dict()
     if breaking:
@@ -139,8 +150,9 @@ def _emit_check_json(
         payload["breaking_changes_generated_at"] = (
             bc_report.generated_at if bc_report is not None else None
         )
-        # False = never detected, so the empty list above is not a pass.
         payload["breaking_changes_available"] = bc_ran
+        if pending:
+            payload["breaking_changes_pending"] = True
     emit_json(payload)
 
 

@@ -342,6 +342,11 @@ The CI job needs the repos checked out and the `.repowise-workspace/` data from 
 
 A breaking change counts when a consumer in another repo is linked to it. Rule edits apply at once. Links and breaking changes come from the last `repowise update --workspace`.
 
+If an update stops while saving the contract comparison, `workspace check` exits 1.
+The JSON output includes `"breaking_changes_pending": true` and marks the report
+unavailable. Run `repowise workspace update` again to compare against the last
+published contracts, then rerun the check.
+
 The Conformance page shows the same as a matrix of services, and lists the rules that match no service. For agents, `get_risk` reports violations and cycles for a PR, and the opt-in `get_conformance` tool lists them all.
 
 ## Architecture metrics

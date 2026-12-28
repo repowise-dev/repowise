@@ -1118,8 +1118,8 @@ def run_breaking_change_detection(
     """Diff the previous vs current contract stores and persist the report.
 
     Called from ``run_cross_repo_hooks`` with the contract store as it was on
-    disk *before* this update overwrote it (``previous``) and the freshly
-    extracted store (``current``).
+    disk at the start of the update (``previous``) and the freshly extracted
+    store (``current``).
     """
     skipped = _repos_not_compared(previous, current)
     if skipped:
