@@ -361,6 +361,7 @@ _CPP_MANAGED_RE = re.compile(
 )
 _CPP_ARM_END_RE = re.compile(rb"^[ \t]*#[ \t]*(?:else|elif|endif)\b", re.MULTILINE)
 _CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])[ \t]*\^(?=\s*(?:(\w)|[>,)]))")
+_CPP_NO_CODE_RE = re.compile(rb"//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*", re.DOTALL | re.MULTILINE)
 #: Nothing but types and names, as ahead of the ``(`` of a declared function.
 _CPP_TYPES_RE = re.compile(rb"(?!.*\b(?:return|throw|case|else|new|delete)\b)[\w:<>,*&^\s]+", re.DOTALL)
 # A call-shaped macro at the head of a statement or member with more code
@@ -673,10 +674,11 @@ def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:
 def _handle_spans(source: bytes, start: int, end: int) -> list[tuple[int, int]]:
     """The ``^`` of managed types between the line of *start* and *end*."""
     start = source.find(b"\n", start, end) + 1 or end
+    code = _CPP_NO_CODE_RE.sub(lambda m: b" " * len(m.group()), source[start:end])
     return [
-        m.span()
-        for m in _CPP_HANDLE_RE.finditer(source, start, end)
-        if not m.group(1) or _declares(source[start : m.start()])
+        (start + m.start(), start + m.end())
+        for m in _CPP_HANDLE_RE.finditer(code)
+        if not m.group(1) or _declares(code[: m.start()])
     ]
 
 

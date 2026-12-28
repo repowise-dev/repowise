@@ -518,6 +518,7 @@ UINT static const other = 1;
         ("void f(const String ^name, List<int>^ all) { Object^ o; }", 3),
         ("void f() { try { } catch (Exception^ e) { } }", 1),
         ("Text* f(Map<Key^, Value^>^ all);", 3),
+        ("//! It's a text; (or none\n#pragma once\nText f(T^ e) {}", 1),
     ],
 )
 def test_an_exclusive_or_of_managed_code_stays(code: str, handles: int) -> None:
