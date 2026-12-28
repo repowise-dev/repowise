@@ -14,7 +14,9 @@ matches), not a false one.
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.origins import ContractOrigin
@@ -181,8 +183,11 @@ class SqlAlchemyDjangoDialect:
             return []
         func_name, params, defaults = enclosing
         tables: list[tuple[str, int]] = []
+        name_offsets = self._name_token_offsets(content, func_name)
         call_re = re.compile(rf"(?<![\w.]){re.escape(func_name)}\s*\(")
         for m in call_re.finditer(content):
+            if name_offsets is not None and m.start() not in name_offsets:
+                continue  # an example in a string or comment, not a call
             if content[: m.start()].rstrip().endswith("def"):
                 continue  # the definition itself, not a call
             args = call_arguments(content, m.end() - 1) or []
@@ -295,6 +300,27 @@ class SqlAlchemyDjangoDialect:
             if assigned_re.search(content, signature_end, call_pos):
                 return True
         return False
+
+    @staticmethod
+    def _name_token_offsets(content: str, name: str) -> set[int] | None:
+        """Offsets where ``name`` is a real Python name token.
+
+        ``None`` when the file does not tokenize, so the caller keeps the
+        plain text matches rather than losing the tables.
+        """
+        line_starts = [0]
+        for line in content.splitlines(keepends=True):
+            line_starts.append(line_starts[-1] + len(line))
+        offsets: set[int] = set()
+        try:
+            tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+            for token in tokens:
+                if token.type == tokenize.NAME and token.string == name:
+                    row, column = token.start
+                    offsets.add(line_starts[row - 1] + column)
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            return None
+        return offsets
 
     def _enclosing_function(
         self, content: str, needed: set[str], call_pos: int
