@@ -15,6 +15,7 @@ directory found". That defect shipped once.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -30,7 +31,6 @@ from repowise.core.generation.selection.selector import (
     _chapter_members,
     retitle_chapters,
 )
-from tests.child_env import child_env_with_tests
 from tests.unit.generation.test_selection_contract import (
     FakeFileInfo,
     FakeParsedFile,
@@ -192,7 +192,7 @@ def test_identity_is_stable_across_processes():
     )
     outs = []
     for seed in ("0", "12345"):
-        env = {**child_env_with_tests(), "PYTHONHASHSEED": seed}
+        env = {**os.environ, "PYTHONHASHSEED": seed}
         proc = subprocess.run(
             [sys.executable, "-c", script],
             capture_output=True,

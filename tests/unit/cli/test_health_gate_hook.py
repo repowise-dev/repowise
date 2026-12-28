@@ -188,7 +188,7 @@ def test_only_exit_1_blocks(repo, monkeypatch, returncode) -> None:
     real_run = subprocess.run
 
     def fake(argv, *args, **kwargs):
-        if argv[:3] == [sys.executable, "-m", "repowise.cli.main"]:
+        if argv[:4] == [sys.executable, "-P", "-m", "repowise.cli.main"]:
             return subprocess.CompletedProcess(argv, returncode, '{"gate": {"failing": [{}]}}', "")
         return real_run(argv, *args, **kwargs)
 
@@ -203,7 +203,7 @@ def test_timeout_and_crash_pass(repo, monkeypatch) -> None:
     real_run = subprocess.run
 
     def slow(argv, *args, **kwargs):
-        if argv[:3] == [sys.executable, "-m", "repowise.cli.main"]:
+        if argv[:4] == [sys.executable, "-P", "-m", "repowise.cli.main"]:
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         return real_run(argv, *args, **kwargs)
 

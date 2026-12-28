@@ -25,7 +25,6 @@ from repowise.core.persistence.decision_id_migration import (
 from repowise.core.persistence.models import REKEYED_REASON, DecisionAlias, DecisionRecord
 from repowise.core.persistence.vector_store import NumpyVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
-from tests.child_env import child_env_with_tests
 from tests.unit.persistence.helpers import insert_repo
 from tests.unit.persistence.test_decision_stable_ids import _legacy_record
 
@@ -840,7 +839,6 @@ async def test_vector_rekey_survives_exit_at_outer_commit(
         worker = subprocess.run(
             [sys.executable, "-m", __name__, str(tmp_path), repo_id, keeper_id, exit_at],
             cwd=Path(__file__).resolve().parents[3],
-            env=child_env_with_tests(),
             capture_output=True,
             timeout=30,
         )

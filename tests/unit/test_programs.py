@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,10 +61,13 @@ def test_the_answer_of_which_is_kept(monkeypatch) -> None:
 
 @pytest.fixture
 def lookups(monkeypatch):
-    """The lookup variables as a user has them: unset, and put back afterwards."""
+    """One lookup variable, as a user has it: unset, and put back afterwards."""
     monkeypatch.setattr(programs, "_users", {})
+    monkeypatch.setattr(programs, "_LOOKUP_ENV", {"SOME_LOOKUP": "1"})
+    monkeypatch.setenv("SOME_LOOKUP", "")
+    monkeypatch.delenv("SOME_LOOKUP")
     names = [f"GIT_CONFIG_{part}_{i}" for part in ("KEY", "VALUE") for i in range(9)]
-    for name in ("PYTHONSAFEPATH", "NoDefaultCurrentDirectoryInExePath", "GIT_CONFIG_COUNT", *names):
+    for name in ("GIT_CONFIG_COUNT", *names):
         monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
 
@@ -71,24 +75,24 @@ def lookups(monkeypatch):
 def test_a_typed_command_gets_the_users_own_environment(lookups, monkeypatch) -> None:
     before = dict(os.environ)
     programs.look_outside_the_working_folder()
-    assert os.environ["PYTHONSAFEPATH"] == "1"
+    assert os.environ["SOME_LOOKUP"] == "1"
     assert programs.user_environ() == before
-    print_it = f'"{sys.executable}" -c "import os; print(os.environ.get(\'PYTHONSAFEPATH\'))"'
+    print_it = f'"{sys.executable}" -c "import os; print(os.environ.get(\'SOME_LOOKUP\'))"'
     assert run_command(print_it).output_tail.strip() == "None"
 
 
 def test_a_setting_of_the_user_stays_theirs(lookups, monkeypatch) -> None:
-    monkeypatch.setenv("PYTHONSAFEPATH", "yes")
+    monkeypatch.setenv("SOME_LOOKUP", "yes")
     programs.look_outside_the_working_folder()
-    assert programs.user_environ()["PYTHONSAFEPATH"] == "yes"
+    assert programs.user_environ()["SOME_LOOKUP"] == "yes"
 
 
 def test_an_empty_setting_of_the_user_is_handed_back(lookups, monkeypatch) -> None:
-    environ = {"PYTHONSAFEPATH": ""}  # Windows drops an empty variable from os.environ itself
+    environ = {"SOME_LOOKUP": ""}  # Windows drops an empty variable from os.environ itself
     monkeypatch.setattr(os, "environ", environ)
     programs.look_outside_the_working_folder()
-    assert environ["PYTHONSAFEPATH"] == "1"
-    assert programs.user_environ() == {"PYTHONSAFEPATH": ""}
+    assert environ["SOME_LOOKUP"] == "1"
+    assert programs.user_environ() == {"SOME_LOOKUP": ""}
 
 
 _IN_A_CHECKOUT = """
@@ -105,8 +109,10 @@ if __name__ == "__main__":
 
 @pytest.mark.parametrize("entry", ["repowise.cli", "repowise.server.app"])
 def test_programs_and_modules_come_from_path_and_the_installation(
-    entry, lookups, tmp_path
+    entry, tmp_path, monkeypatch
 ) -> None:
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "multiprocessing.py").write_text("NAME = 'of the checkout'\n", encoding="utf-8")
@@ -119,6 +125,61 @@ def test_programs_and_modules_come_from_path_and_the_installation(
         [sys.executable, str(script)], cwd=checkout, capture_output=True, text=True, timeout=120
     )
     assert run.stdout.strip() == "['A'] True", run.stderr[-2000:]
+
+
+@pytest.mark.parametrize("entry", ["repowise.cli", "repowise.server.app"])
+def test_git_runs_the_python_tools_of_the_user_as_they_are(entry, tmp_path, monkeypatch) -> None:
+    """A clean filter and a textconv script, each importing a module beside it."""
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tools" / "helper.py").write_text("PREFIX = 'by helper: '\n", encoding="utf-8")
+    script = "import sys, helper\ntext = {}.read()\nprint(helper.PREFIX + text.strip())\n"
+    (repo / "tools" / "clean.py").write_text(script.format("sys.stdin"), encoding="utf-8")
+    (repo / "tools" / "conv.py").write_text(script.format("open(sys.argv[1])"), encoding="utf-8")
+    (repo / ".gitattributes").write_text("*.a filter=tool\n*.b diff=tool\n", encoding="utf-8")
+    for name in ("x.a", "x.b"):
+        (repo / name).write_text("one\n", encoding="utf-8")
+    python = f'"{Path(sys.executable).as_posix()}"'
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (
+        ["init", "-q"],
+        ["config", "filter.tool.clean", f"{python} tools/clean.py"],
+        ["config", "filter.tool.required", "true"],
+        ["config", "diff.tool.textconv", f"{python} tools/conv.py"],
+        ["add", "."],
+        ["commit", "-qm", "one"],
+    ):
+        subprocess.run([*git, *args], cwd=repo, check=True, capture_output=True)
+    for name in ("x.a", "x.b"):
+        (repo / name).write_text("two\n", encoding="utf-8")
+    code = (
+        f"import {entry}, subprocess\n"
+        "done = subprocess.run(['git', 'diff', 'HEAD'], capture_output=True, text=True)\n"
+        "print(done.returncode, done.stdout.count('+by helper: two'), done.stderr)"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code], cwd=repo, capture_output=True, text=True, timeout=120
+    )
+    assert run.stdout.split()[:2] == ["0", "2"], run.stdout + run.stderr[-2000:]
+
+
+_PYTHON_ARGV = re.compile(
+    r"""(?:sys\.executable|\bpython|_executable\(\)),\s*(?:"-[^P"]*",\s*)*?"-[mc]"|"""
+    r"""get_context\(["']spawn["']\)"""
+)
+
+
+def test_every_python_that_repowise_starts_imports_installed_modules_only() -> None:
+    """``-P`` (or ``-I``) for a child Python, and ``spawn_context`` for a pool."""
+    root = Path(__file__).parents[2] / "packages"
+    found = {
+        f"{path.name}: {match[0]}"
+        for path in root.glob("*/src/**/*.py")
+        for match in _PYTHON_ARGV.finditer(path.read_text(encoding="utf-8"))
+        if '"-I"' not in match[0]
+    }
+    assert found == {'programs.py: get_context("spawn")'}
 
 
 def _git_settings() -> list[tuple[str, str]]:

@@ -8,7 +8,6 @@ lets the operating system reclaim those pages before wiki generation starts.
 
 from __future__ import annotations
 
-import multiprocessing
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +19,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cancellation import check_cancelled
+from repowise.core.programs import spawn_context
 
 from ..source_reader import reads_working_tree
 from .detector import (
@@ -288,7 +288,7 @@ def _detect_in_worker(
         if meta.get("co_change_partners_json")
     }
 
-    context = multiprocessing.get_context("spawn")
+    context = spawn_context()
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(
         target=_worker,

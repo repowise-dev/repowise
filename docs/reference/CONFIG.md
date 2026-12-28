@@ -1273,7 +1273,7 @@ installed:
 | Installed with | Command run |
 |---|---|
 | `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.101.3,<2"` |
-| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -P -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
 
 A source checkout, a system-managed Python, a read-only environment, `--yes`
 runs, the MCP server and the web UI print the command instead of installing.

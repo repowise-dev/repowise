@@ -28,7 +28,6 @@ from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 from repowise.core.workspace.update import update_single_repo_index
-from tests.child_env import child_env_with_tests
 
 from .update_parity.fixture_repo import STEPS, build, changed_files
 from .update_parity.known_differences import KNOWN, matches
@@ -1069,7 +1068,7 @@ class Replays:
 def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
     out = tmp_path_factory.mktemp("update_parity")
     commits = build(out / "source")
-    env = {**child_env_with_tests(), "DO_NOT_TRACK": "1", WORKSPACE_CEILING_ENV_VAR: str(out)}
+    env = {**os.environ, "DO_NOT_TRACK": "1", WORKSPACE_CEILING_ENV_VAR: str(out)}
     sides = {}
     # Two fixed hash seeds: a result that hangs on the order of a set fails on every run.
     for seed, side in enumerate(("update", "fresh")):
