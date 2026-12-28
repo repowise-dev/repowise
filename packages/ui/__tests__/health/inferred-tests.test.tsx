@@ -153,6 +153,27 @@ describe("InferredTestsView", () => {
     expect(screen.getByText(/misses code a framework invokes/)).toBeInTheDocument();
   });
 
+  it("counts as weak exactly the files the chart marks, by the weak health bands", () => {
+    const data = response({
+      files: [
+        row({ file_path: "src/at-risk.py", health_score: 3 }),
+        row({ file_path: "src/needs-work.py", health_score: 5.4 }),
+        row({ file_path: "src/fair-low.py", health_score: 5.5 }),
+        row({ file_path: "src/fair.py", health_score: 6.7 }),
+        row({ file_path: "src/reached.py", reached: true, health_score: 3 }),
+      ],
+    });
+    const { container } = render(
+      <InferredTestsView data={data} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+
+    const marked = [...container.querySelectorAll("circle[data-file]")]
+      .filter((c) => c.getAttribute("class")?.includes("--color-error"))
+      .map((c) => c.getAttribute("data-file"));
+    expect(marked).toEqual(["src/at-risk.py", "src/needs-work.py"]);
+    expect(screen.getByText("weak files").parentElement?.textContent).toContain("2");
+  });
+
   it("counts the hero from the listed rows, not from the findings", () => {
     // A finding for a reached file, and one for a well-scored unreached file:
     // neither may move the count, which describes the list below it.
@@ -477,7 +498,7 @@ describe("TestsReachingList", () => {
     await waitFor(() =>
       expect(screen.getByText("124 test files")).toBeInTheDocument(),
     );
-    expect(screen.getByText(/listing 2 of 124/)).toBeInTheDocument();
+    expect(screen.getByText("2 of 124 listed")).toBeInTheDocument();
   });
 
   it("renders nothing when the host has not wired the endpoint", () => {

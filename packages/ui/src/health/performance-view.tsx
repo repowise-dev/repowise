@@ -5,7 +5,6 @@ import type { PerformanceOpportunity } from "@repowise-dev/types/health";
 
 import { ActiveFilterChips, type ActiveFilterChip } from "../shared/more-filters";
 import { PaginationControls } from "../shared/pagination-controls";
-import { Button } from "../ui/button";
 import { useAiPromptAction } from "./ai-prompt-action";
 import { ActionabilityBar } from "./performance/actionability-bar";
 import type { PerformanceViewAdapter } from "./performance/adapter";
@@ -25,7 +24,7 @@ import {
   type ExcludedReview,
 } from "./performance/grouping";
 import { LegacyPerformanceFindings } from "./performance/legacy";
-import { RunSplitSentence, RuntimeEvidenceSection, runSplitFooter } from "./performance/measured";
+import { RunSplitSentence, RuntimeEvidenceSection } from "./performance/measured";
 import { ACTIONABILITY_LABEL } from "./performance/presentation";
 import { usePerformancePrompts } from "./performance/prompts";
 import {
@@ -43,7 +42,7 @@ import {
   type PerformanceFilterState,
   type PerformanceScope,
 } from "./performance/query";
-import { QUIET_LINK_CLS, type RowCallbacks } from "./performance/queue";
+import type { RowCallbacks } from "./performance/queue";
 import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
 import {
   asksForEvidence,
@@ -66,6 +65,7 @@ import type { LowSignalPromptBuilder } from "./performance/run-overview";
 import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * The Performance tab: how many changes are worth making now, where they sit,
@@ -349,7 +349,6 @@ export function PerformanceView({
         <PerformanceVerdict
           verdict={verdictOf(filters.scope, data.total, groups)}
           analyzedCommit={summary.analyzed_commit}
-          figureFooter={runSplitFooter(runtime.run)}
         >
           {sentence}
           <RunSplitSentence run={runtime.run} />
@@ -430,7 +429,7 @@ export function PerformanceView({
               <button
                 type="button"
                 onClick={() => apply(withFilter(filters, "area", null))}
-                className={`${QUIET_LINK_CLS} text-xs`}
+                className={`${ACTION_LINK} text-xs`}
               >
                 Back to all areas
               </button>
@@ -456,10 +455,14 @@ export function PerformanceView({
         )}
 
         {filters.scope === "now" && items.length > 0 && otherProduction > 0 ? (
-          <Button variant="outline" size="sm" onClick={() => toScope("production")}>
+          <button
+            type="button"
+            onClick={() => toScope("production")}
+            className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
+          >
             Show the {formatNumber(otherProduction)} other production{" "}
             {otherProduction === 1 ? "cause" : "causes"}
-          </Button>
+          </button>
         ) : null}
 
         {data.total > PAGE_SIZE ? (

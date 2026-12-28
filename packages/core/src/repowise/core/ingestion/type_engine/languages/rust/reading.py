@@ -134,6 +134,8 @@ class RustReader:
         #: What the loops around give, None for one whose ``break`` holds no value.
         self._loops: list[list[Type]] = []
         self._steps = self._depth = 0
+        #: What the part before gave, of a chain read in parts, and its form.
+        self._last: tuple[Type, str | None] = (None, None)
 
     def walk(self, body: Body) -> dict[int, Answer]:
         if body.root is not None:
@@ -217,6 +219,19 @@ class RustReader:
     def _read_number(self, _expr: Any, _env: _Env, wanted: Type) -> Type:
         wanted = self._infer.full(wanted)
         return wanted if wanted is not None and wanted[0] == "x" else None
+
+    def _read_steps(self, expr: Any, env: _Env, wanted: Type) -> Type:
+        around = self._last
+        *before, end = expr[1]
+        for part in before:
+            t = self._read(part, env)
+            self._last = t, self._form(part, env)
+        t = self._read(end, env, wanted)
+        self._last = around
+        return t
+
+    def _read_last(self, _expr: Any, _env: _Env, _wanted: Type) -> Type:
+        return self._last[0]
 
     def _read_seq(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         self._each(expr[1], env)
@@ -886,6 +901,10 @@ class RustReader:
             case "call" | "member":
                 member = self._ran.get(id(expr[1] if expr[0] == "call" else expr))
                 return self._given(member) if member is not None else None
+            case "steps":
+                return self._form(expr[1][-1], env)
+            case "last":
+                return self._last[1]
             case "struct" | "path" | "array" | "tuple" | "range" | "number":
                 return VALUE
         return None

@@ -197,7 +197,7 @@
 ; inbound import and reads as unreachable. Kept in step with typescript.scm.
 (call_expression
   function: (import)
-  arguments: (arguments (string) @import.module)
+  arguments: (arguments [(string) (template_string)] @import.module)
 ) @import.statement
 
 ; Vite glob import: import.meta.glob('./dir/*.ts') or (['./a/*.ts', '!./a/x.ts'], {...}).

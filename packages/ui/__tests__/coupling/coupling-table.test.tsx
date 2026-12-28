@@ -90,7 +90,7 @@ describe("CouplingTable (virtualized)", () => {
   it("keeps per-row actions out of the table", () => {
     // The AI prompt lives in the pair panel, where it can carry a label.
     render(<CouplingTable edges={[edge("a.py", "b.py")]} hasDetails />);
-    expect(inTable().queryByRole("button", { name: /ai decouple prompt/i })).not.toBeInTheDocument();
+    expect(inTable().queryByRole("button", { name: /copy prompt/i })).not.toBeInTheDocument();
   });
 
   it("names each side's module so a cross-boundary pair is visible", () => {

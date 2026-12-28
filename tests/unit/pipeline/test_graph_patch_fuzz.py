@@ -37,12 +37,12 @@ _REBUILT = {
 #: across files. One that starts to must also make the planner see it.
 _UNREAD = {
     "c": {"return_type", "initialiser"},
-    "cpp": {"initialiser"},
 }
 
 #: Languages whose engine reads what a function without a written return gives back
 #: from its body, for every file that calls it.
 _TYPED_FROM_BODIES = {
+    "cpp": {"body"},
     "kotlin": {"body"},
     "php": {"body"},
     "python": {"body"},

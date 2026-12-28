@@ -15,7 +15,6 @@ afterEach(cleanup);
 function mockHost(): { host: WebviewHost; api: Record<string, ReturnType<typeof vi.fn>> } {
   const api = {
     fullGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
-    architectureCommunityGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
     communities: vi.fn().mockResolvedValue([]),
     communitySlice: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
     deadCodeGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
@@ -57,21 +56,9 @@ describe("useArchitectureData", () => {
     await waitFor(() => expect(result.current.fullGraph.isLoading).toBe(false));
     expect(api.fullGraph).toHaveBeenCalledTimes(1);
     expect(api.communities).toHaveBeenCalled();
-    expect(api.architectureCommunityGraph).not.toHaveBeenCalled();
     expect(api.deadCodeGraph).not.toHaveBeenCalled();
     expect(api.hotFilesGraph).not.toHaveBeenCalled();
     expect(api.communitySlice).not.toHaveBeenCalled();
-  });
-
-  it("fetches the constellation with the population on the Communities scope", async () => {
-    const { host, api } = mockHost();
-    const population = { tests: true, examples: false, docs: false };
-    renderHook(() =>
-      useArchitectureData(host, 0, { ...FILES, viewMode: "architecture", population }),
-    );
-
-    await waitFor(() => expect(api.architectureCommunityGraph).toHaveBeenCalledWith(population));
-    expect(api.fullGraph).not.toHaveBeenCalled();
   });
 
   it("fetches an entered community's slice instead of the whole file graph", async () => {

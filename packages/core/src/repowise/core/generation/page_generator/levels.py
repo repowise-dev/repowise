@@ -23,6 +23,7 @@ from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
 from ..api_routes import served_routes
 from ..concept_tree.grouping import package_file_counts
+from ..concept_tree.naming import sibling_dirs
 from ..context_assembler import FilePageContext
 from ..models import compute_page_id
 from ..page_tree import is_module_head, nearest_head
@@ -35,6 +36,7 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
+    from ...cost_estimator.types import ModuleSize
     from ..concept_tree.vocabulary import HouseTerm
     from .orchestrate import _GenerationRun
 
@@ -274,6 +276,9 @@ _MIN_PARTS = 4
 #: names other code imports from the part.
 _PART_SUMMARY_CHARS = 450
 _PART_NAMES = 3
+#: Folders listed for a part gathered from several beside each other: its path
+#: names only one of them.
+_PART_FOLDERS = 8
 
 
 def _part_pages(rollup: Any, groups: list[Any], heads: set[str]) -> list[Any]:
@@ -318,6 +323,11 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
+        folders = [folder or "(repository root)" for folder, _ in sibling_dirs(g.key, files)]
+        if folders:
+            row["folders"] = folders[:_PART_FOLDERS]
+        if len(folders) > _PART_FOLDERS:
+            row["more_folders"] = len(folders) - _PART_FOLDERS
         rows.append(
             {
                 **row,
@@ -356,12 +366,37 @@ def written_module_groups(groups: list[Any], file_has_material: dict[str, bool])
     this, so the plan and the run skip the same groups.
     """
     heads = _heads(groups)
-    written = []
+    return [mg for mg in groups if _is_written(mg, groups, heads, file_has_material)]
+
+
+def _is_written(
+    group: Any, groups: list[Any], heads: set[str], file_has_material: dict[str, bool]
+) -> bool:
+    flags = [file_has_material[fp] for fp in _group_material(group) if fp in file_has_material]
+    return bool(flags) and not _is_empty_module(flags, _has_parts(group, groups, heads))
+
+
+def written_module_sizes(
+    groups: list[Any], file_has_material: dict[str, bool], size_bytes: dict[str, int]
+) -> list[ModuleSize]:
+    from repowise.core.cost_estimator.types import ModuleSize
+
+    heads = _heads(groups)
+    sizes = []
     for mg in groups:
-        flags = [file_has_material[fp] for fp in _group_material(mg) if fp in file_has_material]
-        if flags and not _is_empty_module(flags, _has_parts(mg, groups, heads)):
-            written.append(mg)
-    return written
+        if not _is_written(mg, groups, heads, file_has_material):
+            continue
+        files = [fp for fp in _group_material(mg) if fp in file_has_material]
+        roots = tuple(g.key.rstrip("/") + "/" for g in _part_pages(mg, groups, heads) if g.key)
+        own = [fp for fp in files if not fp.startswith(roots)] if roots else files
+        sizes.append(
+            ModuleSize(
+                files=len(files),
+                own_files=len(own),
+                own_source_bytes=sum(size_bytes.get(fp, 0) for fp in own),
+            )
+        )
+    return sizes
 
 
 def module_waves(groups: list[Any]) -> list[list[Any]]:

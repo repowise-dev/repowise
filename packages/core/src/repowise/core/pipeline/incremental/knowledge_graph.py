@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from ._common import LogFn, _noop_log
+from .loaders import _has_store, as_full_index_git_rows, load_stored_git_rows
 
 
 async def refresh_knowledge_graph(
@@ -20,7 +21,10 @@ async def refresh_knowledge_graph(
     *,
     prior_fingerprint: str | None,
     changed_paths: Iterable[str],
+    git_decay_map: Mapping[str, dict] | None = None,
+    exclude_patterns: list[str] | None = None,
     log: LogFn | None = None,
+    failures: list[str] | None = None,
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
 
@@ -39,9 +43,14 @@ async def refresh_knowledge_graph(
     graph's shape still moves the changed files' own fields: those nodes are
     patched on the prior artifact instead (:func:`_patch_changed_file_nodes`).
 
+    *git_meta_map* holds this run's changed files. A rebuild shows every file's
+    owner and the hotspots, so it adds the stored rows; *git_decay_map* and
+    *exclude_patterns* are :func:`~.loaders.as_full_index_git_rows`'s.
+
     Returns the refreshed or patched result, or ``None`` when nothing moved
     (the persisted artifact is already current) or the rebuild failed (keep
-    the prior artifact rather than export a broken one).
+    the prior artifact rather than export a broken one). *failures* gets the
+    reason of a failed one, which a caller cannot tell from ``None``.
     """
     log = log or _noop_log
     changed_paths = set(changed_paths)
@@ -82,6 +91,20 @@ async def refresh_knowledge_graph(
             pass  # tech stack is contextual metadata, not structural
 
         prior_kg = KnowledgeGraphResult.from_file(kg_json_path)
+        stored = await load_stored_git_rows(repo_path, None)
+        if stored is not None:
+            git_meta_map = as_full_index_git_rows(
+                repo_path,
+                {**stored, **git_meta_map},
+                git_meta_map,
+                git_decay_map or {},
+                exclude_patterns,
+            )
+        elif prior_kg is not None and _has_store(repo_path):
+            log("[yellow]Knowledge graph kept: stored git history unreadable[/yellow]")
+            if failures is not None:
+                failures.append("stored git history unreadable")
+            return None
 
         kg = build_knowledge_graph_skeleton(
             parsed_files=parsed_files,
@@ -130,6 +153,8 @@ async def refresh_knowledge_graph(
         return kg
     except Exception as exc:
         log(f"[yellow]Knowledge-graph refresh skipped: {exc}[/yellow]")
+        if failures is not None:
+            failures.append(str(exc) or type(exc).__name__)
         return None
 
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, and_, delete, exists, func, insert, or_, select
+from sqlalchemy import Connection, and_, case, delete, exists, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.git_sha import is_sha_prefix
@@ -45,6 +45,17 @@ _ATTENTION_LIKE = f"%{json.dumps({'status': 'attention'}, separators=_EVIDENCE_S
 def dump_evidence(evidence: dict[str, Any]) -> str:
     """A change's checklist as stored in ``evidence_json``."""
     return json.dumps(evidence, separators=_EVIDENCE_SEPARATORS)
+
+
+def _checklist_kept() -> Any:
+    """Whether a change keeps a checklist ``collect.cached_evidence`` still reads.
+
+    The version is the first key ``ChangeEvidence.to_dict`` writes.
+    """
+    from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
+
+    start = dump_evidence({"schema_version": EVIDENCE_SCHEMA_VERSION})[:-1]
+    return func.coalesce(Change.evidence_json, "").startswith(start + ",", autoescape=True)
 
 
 async def upsert_changes(session: AsyncSession, repository_id: str, rows: list[dict]) -> None:
@@ -463,7 +474,7 @@ async def count_checklists_built(
     """``(built, changes)``: how many changes matching *where* keep a checklist."""
     built, changes = (
         await session.execute(
-            select(func.count(Change.evidence_json), func.count()).where(
+            select(func.count(case((_checklist_kept(), 1))), func.count()).where(
                 *_filters(repository_id, where or ChangeFilter())
             )
         )
@@ -477,7 +488,7 @@ async def list_change_keys(
     """``(change_id, checklist kept)`` of every change matching *where*, newest
     merged first. Ids only, so a long period is fixed up front for little."""
     rows = await session.execute(
-        select(Change.change_id, Change.evidence_json.is_not(None))
+        select(Change.change_id, _checklist_kept())
         .where(*_filters(repository_id, where or ChangeFilter()))
         .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
     )

@@ -107,6 +107,17 @@ _PARENT_KINDS = frozenset(
 )
 
 
+def is_shared_type(sym: Symbol) -> bool:
+    """Whether another file can name *sym* as a parent: a type no function body holds."""
+    return sym.kind in _PARENT_KINDS and not is_local_definition(sym)
+
+
+def _only_a_child(sym: Symbol) -> bool:
+    """Whether *sym* is a Swift extension of a type its file does not declare. Its name
+    means that type, which may be a library's."""
+    return sym.kind == "impl" and sym.language == "swift"
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedHeritage:
     """A heritage relation resolved to concrete symbol IDs."""
@@ -166,6 +177,9 @@ class HeritageResolver:
         # Per-file class/interface/trait index: {file: {name: symbol_id}}
         self._file_types: dict[str, dict[str, str]] = {}
 
+        # The same without what can only be a child: see ``_only_a_child``.
+        self._file_parents: dict[str, dict[str, str]] = {}
+
         # Type ids each file declares, for files carrying heritage relations.
         # Used only to tell whether a composed child id already names a type.
         self._file_type_ids: dict[str, set[str]] = {}
@@ -214,22 +228,29 @@ class HeritageResolver:
         """Build type-level lookup indices from parsed file data."""
         for path, parsed in parsed_files.items():
             file_types: dict[str, str] = {}
+            parents: dict[str, str] = {}
             ambiguous: set[str] = set()
             local: list[Symbol] = []
 
             for sym in parsed.symbols:
-                if sym.kind in _PARENT_KINDS and is_local_definition(sym):
-                    local.append(sym)
-                elif sym.kind in _PARENT_KINDS:
+                if sym.kind == "type_alias" and sym.language == "swift":
+                    # Often nested, and no parent: what it names is.
+                    continue
+                if is_shared_type(sym):
                     # Distinct ids, not repeat sightings: a type and the `impl`
                     # block on it are two symbols under one name and one id.
                     prior = file_types.get(sym.name)
                     if prior is not None and prior != sym.id:
                         ambiguous.add(sym.name)
                     file_types[sym.name] = sym.id
-                    self._global_types[sym.name].append(sym.id)
+                    if not _only_a_child(sym):
+                        parents[sym.name] = sym.id
+                        self._global_types[sym.name].append(sym.id)
+                elif sym.kind in _PARENT_KINDS:
+                    local.append(sym)
 
             self._file_types[path] = file_types
+            self._file_parents[path] = parents if len(parents) < len(file_types) else file_types
             if local:
                 self._local_types[path] = _LocalTypes.of(
                     local, [sym for sym in parsed.symbols if sym.kind in ("function", "method")]
@@ -249,7 +270,7 @@ class HeritageResolver:
             for imported_file in sorted(self._import_targets.get(file_path, ())):
                 if imported_file.startswith("external:"):
                     continue
-                for name, sym_id in self._file_types.get(imported_file, {}).items():
+                for name, sym_id in self._file_parents.get(imported_file, {}).items():
                     merged.setdefault(name, sym_id)
             self._merged_import_types[file_path] = merged
         return merged
@@ -395,7 +416,7 @@ class HeritageResolver:
         # Tier 2a: specific imported name. One only another function imports
         # binds nothing here, so that import is read as a guess.
         source_file = self._import_maps.source_at(file_path, parent_name, rel.line)
-        imported = self._file_types.get(source_file or "", {}).get(parent_name)
+        imported = self._file_parents.get(source_file or "", {}).get(parent_name)
         if imported is not None:
             return imported, 0.50 if local is not None and local[1] else 0.90
 
@@ -420,7 +441,7 @@ class HeritageResolver:
         A class's members are not in scope in its own heading (JLS 6.3). Read off the
         lines: a nested type's id holds only the type right around it.
         """
-        own_id = self._file_types.get(file_path, {}).get(rel.parent_name)
+        own_id = self._file_parents.get(file_path, {}).get(rel.parent_name)
         if own_id is None or not self._is_java(file_path):
             return own_id
         symbols = self._parsed_files[file_path].symbols

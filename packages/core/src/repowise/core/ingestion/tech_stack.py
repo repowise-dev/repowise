@@ -551,7 +551,9 @@ _LOCKFILE_RUNNERS = (
 def detect_build_commands(repo_path: Path) -> dict[str, str]:
     """Detect common build/test/lint commands from manifest files.
 
-    Returns a dict with keys from: build, test, lint, dev, format, typecheck.
+    Returns a dict with keys from: build, test, lint, dev, format, typecheck
+    (plus ``"<key> (python)"`` when ``pyproject.toml`` adds a distinct Python
+    command alongside ``package.json``).
     Only includes keys where a command was actually detected.
     """
     commands = _package_script_commands(repo_path)
@@ -586,18 +588,43 @@ def _package_script_commands(repo_path: Path) -> dict[str, str]:
         return {}
 
 
+def _add_pyproject_command(commands: dict[str, str], key: str, command: str) -> None:
+    if key not in commands:
+        commands[key] = command
+    elif commands[key] != command:
+        commands.setdefault(f"{key} (python)", command)
+
+
+def _pyproject_declares_tool(text: str, tool: str) -> bool:
+    """Whether *pyproject.toml* names *tool*, as a table or a dependency, outside comments."""
+    return any(tool in line.split("#", 1)[0] for line in text.splitlines())
+
+
+def _package_format_runs_ruff(repo_path: Path) -> bool:
+    pkg = _read_package_json(repo_path)
+    scripts = pkg.get("scripts")
+    if not isinstance(scripts, dict):
+        return False
+    return any(
+        name in scripts and isinstance(scripts[name], str) and "ruff format" in scripts[name]
+        for name in _NPM_SCRIPTS.get("format", ())
+    )
+
+
 def _add_pyproject_commands(repo_path: Path, commands: dict[str, str]) -> None:
     text = _read_manifest_text(repo_path / "pyproject.toml")
     if text is None:
         return
-    if "pytest" in text:
-        commands.setdefault("test", "pytest")
-    if "ruff" in text:
-        commands.setdefault("lint", "ruff check .")
-    if "format" not in commands and declares_ruff_format(repo_path):
-        commands["format"] = "ruff format ."
-    if "mypy" in text:
-        commands.setdefault("typecheck", "mypy .")
+    if _pyproject_declares_tool(text, "pytest"):
+        _add_pyproject_command(commands, "test", "pytest")
+    if _pyproject_declares_tool(text, "ruff"):
+        _add_pyproject_command(commands, "lint", "ruff check .")
+    if declares_ruff_format(repo_path) and not (
+        "format" in commands and _package_format_runs_ruff(repo_path)
+    ):
+        _add_pyproject_command(commands, "format", "ruff format .")
+    if _pyproject_declares_tool(text, "mypy"):
+        _add_pyproject_command(commands, "typecheck", "mypy .")
 
 
 def _make_commands(repo_path: Path) -> dict[str, str]:

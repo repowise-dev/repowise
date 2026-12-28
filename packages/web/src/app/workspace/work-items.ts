@@ -5,6 +5,9 @@ import { changeHref, shortChangeId } from "@/lib/changes";
 
 type Work = NonNullable<WorkspaceBriefingResponse["changed"]>[number];
 
+/** Repositories the Overview lists before the rest go behind "Show all" and the search. */
+export const OVERVIEW_ROWS = 10;
+
 /** Each member's repository id by alias; a member with no index has none. */
 export type RepoIds = Readonly<Record<string, string>>;
 

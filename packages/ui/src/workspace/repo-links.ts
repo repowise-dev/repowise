@@ -62,3 +62,14 @@ export function connectionsOf(repo: string, links: readonly RepoLink[]): RepoCon
   }
   return out;
 }
+
+/** Repositories others depend on, by how many do. A database two may share points neither way. `links` must come from `dependencyLinks`. */
+export function mostDependedOn(links: readonly RepoLink[]): { repo: string; by: number }[] {
+  const users = new Map<string, Set<string>>();
+  for (const l of links) {
+    if (linkWay(l.kind) !== "data") users.set(l.target, (users.get(l.target) ?? new Set()).add(l.source));
+  }
+  return [...users]
+    .map(([repo, by]) => ({ repo, by: by.size }))
+    .sort((a, b) => b.by - a.by || a.repo.localeCompare(b.repo));
+}

@@ -25,7 +25,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .models import DeadCodeFindingData
-from .risk_factors import BROWSER_SCRIPT_SUFFIXES, RISK_CAP_CONFIDENCE
+from .risk_factors import BROWSER_SCRIPT_SUFFIXES, Doubt
 
 #: Server templates that have a language spec, so they arrive as source.
 _INDEXED_TEMPLATE_SUFFIX = ".cshtml"
@@ -57,11 +57,10 @@ def clamp_template_scripts(
         if template is None or _is_bundled(finding.file_path, graph, source_map):
             continue
         finding.reason = f"'{finding.symbol_name}' is not imported, but a page can load its script"
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-        finding.safe_to_delete = False
-        finding.evidence.append(
+        finding.doubt(
+            Doubt.SERVER_TEMPLATE,
             f"A browser script kept with server templates ({template}): a page can load "
-            "it by URL, so no importer is not proof of disuse"
+            "it by URL, so no importer is not proof of disuse",
         )
     return findings
 

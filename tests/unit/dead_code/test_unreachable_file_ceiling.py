@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.passes.unreachable_files import (
-    UNPROVEN_FILE_CONFIDENCE,
-)
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
 from repowise.core.pipeline.incremental import build_repo_graph
 from tests.unit.dead_code._helpers import _old_date
+
+UNPROVEN_FILE_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.WEAK_LANGUAGE]
 
 
 def _confidences(root: Path, files: dict[str, str]) -> dict[str, float]:
@@ -113,7 +113,9 @@ def test_cpp_header_production_code_names_is_capped_and_a_silent_one_is_not(tmp_
             "rwengine/stats/orphan_stats.cpp": "// scaled by orphan_math\nint s() { return 1; }\n",
         },
     )
-    assert found["rwengine/compat/rw_mingw.hpp"] == pytest.approx(UNPROVEN_FILE_CONFIDENCE)
+    assert found["rwengine/compat/rw_mingw.hpp"] == pytest.approx(
+        DOUBT_CONFIDENCE[Doubt.NAMED_IN_PRODUCTION]
+    )
     assert found["rwengine/legacy/orphan_math.hpp"] == pytest.approx(1.0)
 
 

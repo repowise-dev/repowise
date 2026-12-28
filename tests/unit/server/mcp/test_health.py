@@ -2886,7 +2886,8 @@ def test_only_docstring_does_not_overclaim_the_aliases():
     no top-level key, so they land in ``unknown_only_keys`` — a caller typing one
     out of the docstring gets an empty projection and no explanation.
     """
-    from repowise.server.mcp_server.tool_health import _ONLY_ALIASES, get_health
+    from repowise.server.mcp_server._declared.tool_health import get_health
+    from repowise.server.mcp_server.tool_health import _ONLY_ALIASES
 
     doc = get_health.__doc__ or ""
     only_section = doc.split("only:", 1)[1].split("limit:", 1)[0]

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from repowise.core.test_paths import is_test_related_path
@@ -139,6 +139,20 @@ def _largest_group(paths: Iterable[str]) -> tuple[str, int]:
     return ranked[0]
 
 
+def _importers(users: list[str], not_importing: Collection[str]) -> dict[str, Any]:
+    """The sentence's facts from the files that import this one; the list's from every user.
+
+    The page counts the test files under the list with the number the sentence
+    gives, so a test that uses the file without importing it is listed instead.
+    """
+    facts = _neighbours([p for p in users if p not in not_importing])
+    everyone = _neighbours(users)
+    if facts["listed"] or not facts["count"]:  # the sentence gives no test count
+        return {**facts, "tests": everyone["tests"], "code_paths": everyone["code_paths"]}
+    counted = {p for p in users if p not in not_importing and is_test_related_path(p)}
+    return {**facts, "code_paths": [p for p in users if p not in counted]}
+
+
 def _neighbours(paths: list[str]) -> dict[str, Any]:
     """Count, short list and largest directory of an import neighbourhood."""
     tests = {p for p in paths if is_test_related_path(p)}
@@ -179,8 +193,10 @@ def file_facts(ctx: Any) -> dict[str, Any]:
         "purpose": purpose,
         "defines": [code_span(s["name"]) for s in top_level[:named]],
         "defines_more": len(top_level) - len(top_level[:named]),
-        "importers": _neighbours(list(ctx.dependents)),
-        "imports": _neighbours(list(ctx.dependencies)),
+        "importers": _importers(list(ctx.dependents), ctx.dependents_not_importing),
+        "imports": _neighbours(
+            [p for p in ctx.dependencies if p not in ctx.dependencies_not_imported]
+        ),
     }
 
 

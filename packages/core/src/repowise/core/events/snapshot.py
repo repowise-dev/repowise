@@ -78,7 +78,7 @@ def _warn_damaged(component: str) -> None:
 
 def current_stamp() -> str:
     """The analyzer and parser versions facts are computed under, as one string."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
     from repowise.core.ingestion.git_indexer._constants import GIT_HISTORY_VERSION
     from repowise.core.upgrade.version import PARSER_SCHEMA_VERSION
     from repowise.core.workspace.contracts import CONTRACTS_VERSION

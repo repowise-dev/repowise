@@ -12,9 +12,10 @@ import { actionHref, OverviewSection, type NextActionsCopy } from "@repowise-dev
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { getActionPrompt, getActions, setActionState } from "@/lib/api/actions";
 import { setupKey } from "@/components/setup/use-setup";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** The list's own words in the active locale. The actions' text is the server's. */
-function useNextActionsCopy(): NextActionsCopy {
+export function useNextActionsCopy(): NextActionsCopy {
   const t = useTranslations("overview.next");
   const tSeverity = useTranslations("overview.attention.severity");
   return useMemo(
@@ -52,7 +53,6 @@ function useNextActionsCopy(): NextActionsCopy {
       effort: (effort) => t(`effort.${effort}`),
       worthCheck: t("worthCheck"),
       inferred: t("inferred"),
-      openRow: (title) => t("openRow", { title }),
       moreFor: (title) => t("moreFor", { title }),
       // Same words as the attention rows' severity.
       severity: (severity) => tSeverity(severity),
@@ -154,7 +154,7 @@ export function NextActionsUnavailable() {
           type="button"
           disabled={pending}
           onClick={() => startTransition(() => router.refresh())}
-          className="rounded-sm text-xs font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60"
+          className={`rounded-sm text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-60 ${INLINE_LINK}`}
         >
           {t("retry")}
         </button>

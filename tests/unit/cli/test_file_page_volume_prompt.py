@@ -188,6 +188,7 @@ class TestYesNeverAsks:
 
         monkeypatch.setattr(mode_selection, "prompt_file_page_volume", _boom)
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
         # init stops on a folder with no source files, before this question.
         (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
 

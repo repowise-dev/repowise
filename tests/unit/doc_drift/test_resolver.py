@@ -235,6 +235,111 @@ def test_a_path_in_another_repository_is_uncheckable(context: str, raw: str):
     assert res.detail == "other-repository"
 
 
+def test_dotted_repository_name_does_not_end_the_sentence():
+    text = "In the acme/scanner.js repo, `src/x.py` handles it."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/x.py")
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
+def test_previous_wrapped_line_is_considered_for_repository_context():
+    text = "In the acme/scanner repo,\n`src/x.py` handles it."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/x.py")
+    assert ref.previous_context == "In the acme/scanner repo,"
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
+def test_sentence_ending_after_code_span_does_not_leak_reader_context():
+    context = "Clone your repo with `git`. Then see `src/gone.py`."
+    res = resolve(_index(), _sentence_ref(context, "src/gone.py"))
+    assert res.verdict is DriftVerdict.MISSING
+
+
+def test_repeated_path_on_previous_line_does_not_steal_current_context():
+    text = "In the acme/scanner repo, `src/x.py`.\nAlso `src/x.py` is listed."
+    refs = extract(text, "docs/guide.md")
+    ref = next(ref for ref in refs if ref.raw == "src/x.py" and ref.line == 2)
+    assert ref.previous_context == "In the acme/scanner repo, `src/x.py`."
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.MISSING
+
+
+def test_heading_does_not_become_previous_repository_context():
+    text = "## Your project setup\nSee `src/gone.py` for details."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert ref.previous_context == ""
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.MISSING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Your project uses Python\n- `src/gone.py` holds the entry point",
+        "- Your project uses Python\n  - `src/gone.py` holds the entry point",
+        "1. Open your project\n2. `src/gone.py` holds the entry point",
+        "Set up your project\n1) `src/gone.py` holds the entry point",
+        "\u2022 Your project uses Python\n\u2022 `src/gone.py` holds the entry point",
+        "| Config | your project |\n| Loader | `src/gone.py` |",
+        "Config | your project\nLoader | `src/gone.py`",
+        "Add this to your project:\n```py\nx = 1\n```\nThe loader is `src/gone.py`.",
+        "> Add this to your project:\n> ```py\n> x = 1\n> ```\n> The loader is `src/gone.py`.",
+        "Add this to your project:\n\nThe loader is `src/gone.py`.",
+        "Add this to your project\n> The loader is `src/gone.py`.",
+        "> Add this to your project\n\n`src/gone.py` is the loader.",
+        "> Add this to your project\n>\n> `src/gone.py` is the loader.",
+        "> - Your project uses Python\n> - `src/gone.py` holds the entry point",
+        "Your project setup\n---\n`src/gone.py` is the loader.",
+        "<summary>Your project</summary>\nThe loader is `src/gone.py`.",
+        "::: tip Your project\nThe loader is `src/gone.py`.\n:::",
+        "[^1]: Copy it into your project\n[^2]: The loader is `src/gone.py`",
+        "Config: your project  \nLoader: `src/gone.py`",
+        "Config: your project<br>\nLoader: `src/gone.py`",
+        "**Copy it into your project.** The loader is `src/gone.py`.",
+        "_Copy it into your project._ The loader is `src/gone.py`.",
+        "(Run it in your project.) The loader is `src/gone.py`.",
+        "[Run it in your project.] The loader is `src/gone.py`.",
+        '"Run it in your project." The loader is `src/gone.py`.',
+        "**Is it in your project?** The loader is `src/gone.py`.",
+        "(Run it in your project!) The loader is `src/gone.py`.",
+        "Run it in your project.[^1] The loader is `src/gone.py`.",
+        "**Copy it into your project.**\nThe loader is `src/gone.py`.",
+        "Mark your project with a ` key\nfirst. The loader is `src/gone.py`.",
+    ],
+)
+@pytest.mark.parametrize("project", ["your project", "that repository"])
+def test_another_block_or_sentence_does_not_hide_a_missing_path(text: str, project: str):
+    text = text.replace("your project", project).replace("Your project", project.capitalize())
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
+
+
+def test_a_reader_phrase_on_the_line_above_does_not_hide_a_missing_path():
+    text = "Hooks and skills you add to your agent\nare described in `src/gone.py`."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert ref.previous_context
+    assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- In the acme/scanner repo,\n  `src/gone.py` handles it.",
+        "1. In the acme/scanner repo,\n   `src/gone.py` handles it.",
+        "> In the acme/scanner\n> repo, `src/gone.py` handles it.",
+        "See the docs. In the acme/scanner.js\nrepo, `src/gone.py` handles it.",
+    ],
+)
+def test_a_sentence_wrapped_inside_one_block_keeps_its_repository(text: str):
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
 @pytest.mark.parametrize(
     "context",
     [
@@ -333,7 +438,7 @@ def test_same_document_anchor_does_not_decode_literal_percent_in_document_path()
 
     res = resolve(idx, ref)
 
-    assert anchor_host(ref) == doc
+    assert anchor_host(idx, ref) == doc
     assert res.verdict is DriftVerdict.RESOLVED
 
 
@@ -476,7 +581,7 @@ def test_anchor_host_and_the_link_verdict_read_the_same_file(tree):
     refs = extract("[g](guide.md#h)", "docs/a.md")
     anchor, link = (next(r for r in refs if r.kind is k) for k in (DriftKind.ANCHOR, DriftKind.LINK))
     idx = _index(tree=tree)
-    host = anchor_host(anchor)
+    host = anchor_host(idx, anchor)
     assert host == "docs/guide.md"
     assert (host in idx.files) is (resolve(idx, link).verdict is DriftVerdict.RESOLVED)
 
@@ -676,3 +781,143 @@ def test_probe_is_asked_only_about_would_be_misses():
     resolve(idx, _ref("src/app.py"))
     resolve(idx, _ref("CLAUDE.md"))
     assert asked == []
+
+
+# ---------------------------------------------------------------------------
+# Claims the tree cannot answer
+# ---------------------------------------------------------------------------
+
+
+def _verdicts(text: str, doc: str, tree: set[str], manifests: dict[str, str] | None = None):
+    idx = _index(tree=frozenset(tree | {doc}), manifests=manifests or {})
+    return [resolve(idx, ref).verdict for ref in extract(text, doc)]
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict"),
+    [
+        ("Create `src/mine.py`:", DriftVerdict.UNCHECKABLE),
+        ("- Create a new `src/mine.py`", DriftVerdict.UNCHECKABLE),
+        ("Create a workflow file at `src/mine.py` with this.", DriftVerdict.UNCHECKABLE),
+        ("Create a story following `src/mine.py`.", DriftVerdict.MISSING),
+        ("Create one. See `src/mine.py`.", DriftVerdict.MISSING),
+        ("To create a new config, look at `src/mine.py`.", DriftVerdict.MISSING),
+        ("Create a story to check the notes at `src/mine.py`.", DriftVerdict.MISSING),
+        ("This creates `src/mine.py`.", DriftVerdict.MISSING),
+        ("Private rules go in `src/.tool/config.local.json`.", DriftVerdict.UNCHECKABLE),
+        ("Read `src/local.json`.", DriftVerdict.MISSING),
+    ],
+)
+def test_a_file_nobody_commits_is_uncheckable(text, verdict):
+    assert _verdicts(text, "docs/a.md", {"src/app.py", "src/x.json"}) == [verdict]
+
+
+@pytest.mark.parametrize(
+    ("link", "verdict"),
+    [
+        ("images/a.png", DriftVerdict.AMBIGUOUS),
+        ("images/gone.png", DriftVerdict.MISSING),
+        # Half the path is not the whole path, and `../` says exactly where to look.
+        ("shots/a.png", DriftVerdict.MISSING),
+        ("../images/a.png", DriftVerdict.MISSING),
+        # A page is followed from the document: only images are placed by the app.
+        ("pages/b.md", DriftVerdict.MISSING),
+    ],
+)
+def test_an_image_kept_under_another_folder_is_ambiguous(link, verdict):
+    tree = {"app/webapp/images/a.png", "app/webapp/pages/b.md"}
+    assert _verdicts(f"![x]({link})", "app/content/a.md", tree) == [verdict]
+
+
+@pytest.mark.parametrize(
+    ("makefile", "extra", "verdict"),
+    [
+        ("build:\n\techo\n", None, DriftVerdict.MISSING),
+        ("include mk/common.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
+        ("-include local.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
+        ("-include .env\nbuild:\n\techo\n", None, DriftVerdict.MISSING),
+        ("build:\n\techo\n%: Makefile\n\tsphinx-build $@\n", None, DriftVerdict.UNCHECKABLE),
+        ("build:\n\techo\n%.o: %.c\n\tcc $<\n", None, DriftVerdict.MISSING),
+        ("build:\n\techo\n", "CMakeLists.txt", DriftVerdict.UNCHECKABLE),
+        ("build:\n\techo\n", "vendor/z/CMakeLists.txt", DriftVerdict.MISSING),
+    ],
+)
+def test_a_make_target_declared_elsewhere_is_uncheckable(makefile, extra, verdict):
+    tree = {"Makefile"} | ({extra} if extra else set())
+    found = _verdicts("Run `make build`, then `make html`.", "docs/a.md", tree, {"Makefile": makefile})
+    assert found == [DriftVerdict.RESOLVED, verdict]
+
+
+def test_a_command_pattern_is_not_one_target():
+    refs = extract("`make image-*`, `npm run serve:[app]`, `make image`", "docs/a.md")
+    assert [ref.target for ref in refs] == ["make:image"]
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict"),
+    [
+        ("Add yours (e.g. `src/mine.py`).", DriftVerdict.UNCHECKABLE),
+        ("Two files, e.g. `src/app.py` and `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("For example, put it at `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("For example `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("Personal settings go in `.tool/config.local.json`.", DriftVerdict.UNCHECKABLE),
+        ("#### Example Script (`src/mine.py`):", DriftVerdict.UNCHECKABLE),
+        ("- **Example**: `src/mine.py` for rotating", DriftVerdict.UNCHECKABLE),
+        ("A change to `src/foo.py`.", DriftVerdict.UNCHECKABLE),
+        ("Read `src/mine.py` if it exists.", DriftVerdict.UNCHECKABLE),
+        ("There is no `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("They are no longer registered in `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        # Near misses that do claim the file.
+        ("For example, retries live in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Jobs, e.g. nightly ones, start in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Start `src/compose.local.py`.", DriftVerdict.MISSING),
+        ("See the example in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Pick one, e.g. a tool. Then edit `src/mine.py`.", DriftVerdict.MISSING),
+        ("This is no longer slow, see `src/mine.py`.", DriftVerdict.MISSING),
+        ("`src/old.py` is no longer used; edit `src/mine.py`.", DriftVerdict.MISSING),
+        ("Run `src/mine.py` if the build fails.", DriftVerdict.MISSING),
+        ("The food list is `src/food.py`.", DriftVerdict.MISSING),
+    ],
+)
+def test_prose_that_does_not_claim_the_file_exists(text, verdict):
+    assert _verdicts(text, "docs/a.md", {"src/app.py", ".tool/a.json"})[-1] == verdict
+
+
+def test_an_example_link_is_still_followed():
+    assert _verdicts("For example, see [b](gone.md).", "docs/a.md", {"docs/b.md"}) == [
+        DriftVerdict.MISSING
+    ]
+
+
+def test_an_npm_script_in_a_mintlify_site_is_the_readers():
+    manifests = {"package.json": '{"scripts": {"build": "x"}}', "Makefile": "all:\n\techo\n"}
+    tree = {"docs/docs.json", "docs/index.mdx", "README.md", *manifests}
+    text = "`npm run build`, `npm run dev`, `make gone`"
+    resolved, missing, reader = (
+        DriftVerdict.RESOLVED, DriftVerdict.MISSING, DriftVerdict.UNCHECKABLE,
+    )
+    assert _verdicts(text, "docs/index.mdx", tree, manifests) == [resolved, reader, missing]
+    assert _verdicts(text, "README.md", tree, manifests) == [resolved, missing, missing]
+
+
+def test_an_html_heading_declares_an_anchor():
+    text = "[a](#gold-sponsors) [b](#silver)\n\n<h3 align=\"center\">Gold <b>Sponsors</b></h3>\n"
+    idx = _index(tree=frozenset({"README.md"}), docs={"README.md": text})
+    verdicts = [resolve(idx, ref).verdict for ref in extract(text, "README.md")]
+    assert verdicts == [DriftVerdict.RESOLVED, DriftVerdict.MISSING]
+
+
+@pytest.mark.parametrize(
+    ("doc", "text", "verdict"),
+    [
+        ("README.md", "Run `make html`.", DriftVerdict.MISSING),
+        ("README.md", "`cd docs`, then `make html`.", DriftVerdict.UNCHECKABLE),
+        ("README.md", "`make -C docs html` or `make html`", DriftVerdict.UNCHECKABLE),
+        ("README.md", "`cd docs/api`, then `make html`.", DriftVerdict.MISSING),
+        ("docs/README.md", "Run `make html`.", DriftVerdict.UNCHECKABLE),
+    ],
+)
+def test_an_open_makefile_speaks_for_the_documents_that_run_it(doc, text, verdict):
+    manifests = {"Makefile": "build:\n\techo\n", "docs/Makefile": "%: Makefile\n\tsphinx $@\n"}
+    idx = _index(tree=frozenset({doc, *manifests}), docs={doc: text}, manifests=manifests)
+    assert resolve(idx, extract(text, doc)[-1]).verdict == verdict

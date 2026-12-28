@@ -71,14 +71,13 @@ class TestCppBaseClassReceiver:
         targets = _call_targets(_build(tmp_path), "lib/parse.cc::parse_align")
         assert "lib/specs.h::basic_specs::set_align" in targets
 
-    def test_base_class_edge_is_stamped_as_a_global_typed_receiver(self, tmp_path: Path) -> None:
+    def test_base_class_edge_says_that_types_answered(self, tmp_path: Path) -> None:
         _repo(tmp_path)
         graph = _build(tmp_path)
         edge = graph.get_edge_data(
             "lib/parse.cc::parse_align", "lib/specs.h::basic_specs::set_align"
         )
-        assert edge["resolution_origin"] == "receiver_typed_global"
-        assert edge["confidence"] == 0.75
+        assert edge["resolution_origin"] == "type_engine"
 
     def test_reaches_a_grandparent(self, tmp_path: Path) -> None:
         _repo(tmp_path)
@@ -105,11 +104,11 @@ class TestCppBaseClassReceiver:
         targets = _call_targets(_build(tmp_path), "lib/tparse.cc::parse_t")
         assert "lib/specs.h::basic_specs::set_align" not in targets
 
-    def test_two_types_of_that_name_refuse(self, tmp_path: Path) -> None:
+    def test_a_type_of_that_name_the_file_does_not_include_is_no_rival(self, tmp_path: Path) -> None:
         other = "#pragma once\nstruct format_specs {\n  int width;\n};\n"
         _repo(tmp_path, extra={"other.h": other})
         targets = _call_targets(_build(tmp_path), "lib/parse.cc::parse_align")
-        assert "lib/specs.h::basic_specs::set_align" not in targets
+        assert "lib/specs.h::basic_specs::set_align" in targets
 
     def test_two_bases_declaring_the_method_refuse(self, tmp_path: Path) -> None:
         specs_h = _SPECS_H.replace(
@@ -192,13 +191,13 @@ def test_a_preprocessor_alias_keeps_its_fallback_class(tmp_path: Path, target: s
     assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::weekday::c_encoding"}
 
 
-def test_a_cpp_alias_chain_has_a_depth_limit(tmp_path: Path) -> None:
+def test_a_long_cpp_alias_chain_is_followed(tmp_path: Path) -> None:
     aliases = "".join(f"using A{i} = A{i + 1};\n" for i in range(20))
     (tmp_path / "a.cpp").write_text(
         "struct A20 {\n  void run() {}\n};\n" + aliases
         + "void f() {\n  A0 v;\n  v.run();\n}\n"
     )
-    assert _call_targets(_build(tmp_path), "a.cpp::f") == set()
+    assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::A20::run"}
 
 
 def test_two_headers_declaring_the_same_cpp_alias_refuse(tmp_path: Path) -> None:
@@ -213,13 +212,17 @@ def test_two_headers_declaring_the_same_cpp_alias_refuse(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("declared", ["using IV = Missing;\n", ""])
-def test_an_alias_reads_an_unincluded_class_as_its_name_does(
+def test_a_class_that_no_include_leads_to_is_not_meant(
     tmp_path: Path, declared: str
 ) -> None:
-    """The repository's one ``Missing`` is typed alike through ``IV`` and by name."""
+    """``Missing`` comes from elsewhere, by its name and through ``IV``, unless the file
+    declares it ahead."""
     (tmp_path / "other.h").write_text("struct Missing {\n  void run() {}\n};\n")
     written = "IV" if declared else "Missing"
-    (tmp_path / "a.cpp").write_text(f"{declared}void f() {{\n  {written} v;\n  v.run();\n}}\n")
+    body = f"{declared}void f({written}* v) {{\n  v->run();\n}}\n"
+    (tmp_path / "a.cpp").write_text(body)
+    assert _call_targets(_build(tmp_path), "a.cpp::f") == set()
+    (tmp_path / "a.cpp").write_text("struct Missing;\n" + body)
     assert _call_targets(_build(tmp_path), "a.cpp::f") == {"other.h::Missing::run"}
 
 
@@ -305,123 +308,9 @@ def test_a_redeclared_cpp_local_without_a_matching_alias_keeps_its_edge(tmp_path
     assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::Peer::run"}
 
 
-def test_cpp_alias_facts_record_target_and_scope() -> None:
-    from repowise.core.ingestion.call_receiver_typing.cpp import _cpp_facts_of
-
-    text = (
-        "#ifndef A_H\n#define A_H\nusing IV = V<int>;\n#endif\n"
-        "typedef struct {\n  int x;\n} Point;\n"
-        "typedef void (*Callback)(int);\n"
-        "namespace ns {\nusing Local = W;\n}\n"
-        "void f(Peer peer) {\n  using Body = W;\n}\n"
-    )
-    facts = _cpp_facts_of(text)
-    aliases = {alias.name: alias for alias in facts.aliases}
-
-    # A guarded file-scope alias keeps its target; a struct typedef is the
-    # class itself and a function-pointer typedef names no class.
-    assert aliases["IV"].target == "V" and aliases["IV"].scope is None
-    assert "Point" not in aliases and "Callback" not in aliases
-    # Namespace and body aliases bind their name only from their own start.
-    assert aliases["Local"].target is None
-    assert aliases["Body"].target is None
-    assert aliases["Body"].scope[0] == text.index("using Body")
-    assert "peer" in {binding.name for binding in facts.declarations}
-
-
 def test_a_cpp_typedef_struct_keeps_its_class_edges(tmp_path: Path) -> None:
     (tmp_path / "a.cpp").write_text(
         "typedef struct Peer {\n  void run() {}\n} Peer;\n"
         "void f() {\n  Peer peer;\n  peer.run();\n}\n"
     )
     assert _call_targets(_build(tmp_path), "a.cpp::f") == {"a.cpp::Peer::run"}
-
-
-class TestOtherLanguagesSkipTheCppBranch:
-    def test_python_typed_receiver_never_asks_the_cpp_base_class_rule(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
-        from repowise.core.ingestion.call_receiver_typing import ReceiverTypingMixin as M
-
-        def _boom(*_a, **_k):
-            raise AssertionError("C++ base-class rule used for a non-C++ file")
-
-        monkeypatch.setattr(M, "_cpp_base_class_target", _boom, raising=True)
-        (tmp_path / "base.py").write_text("class Base:\n    def set_align(self, a):\n        pass\n")
-        (tmp_path / "derived.py").write_text(
-            "from base import Base\n\nclass Specs(Base):\n    width = 0\n"
-        )
-        (tmp_path / "use.py").write_text(
-            "from derived import Specs\n\n"
-            "def run(specs: Specs):\n    specs.set_align(1)\n"
-        )
-        _build(tmp_path)
-
-    def test_java_typed_receiver_never_asks_the_cpp_base_class_rule(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
-        from repowise.core.ingestion.call_receiver_typing import ReceiverTypingMixin as M
-
-        def _boom(*_a, **_k):
-            raise AssertionError("C++ base-class rule used for a non-C++ file")
-
-        monkeypatch.setattr(M, "_cpp_base_class_target", _boom, raising=True)
-        (tmp_path / "Base.java").write_text("class Base {\n  void setAlign(int a) {}\n}\n")
-        (tmp_path / "Specs.java").write_text("class Specs extends Base {\n  int width;\n}\n")
-        (tmp_path / "Use.java").write_text(
-            "class Use {\n  void run(Specs specs) { specs.setAlign(1); }\n}\n"
-        )
-        _build(tmp_path)
-
-
-class TestCppBaseClassTargetGuards:
-    """Each refusal of ``_cpp_base_class_target`` on its own, with an ancestor always on offer."""
-
-    _HIT = "lib/specs.h::basic_specs::set_align"
-
-    def _resolver(self, **state):
-        from types import SimpleNamespace
-
-        base = {
-            "_global_methods": {},
-            "_global_symbols": {},
-            "_symbols_by_id": {},
-            "_declared_types_named": lambda _name: [
-                ("lib/specs.h", ("lib/specs.h::format_specs", "0"), 0)
-            ],
-            "_ancestor_method": lambda *_a: self._HIT,
-        }
-        return SimpleNamespace(**{**base, **state})
-
-    def _target(self, resolver):
-        from repowise.core.ingestion.call_receiver_typing import ReceiverTypingMixin
-        from repowise.core.ingestion.models import CallSite
-
-        call = CallSite("set_align", "specs", "lib/parse.cc::parse_align", 2, 1)
-        return ReceiverTypingMixin._cpp_base_class_target(
-            resolver, call, "lib/parse.cc::parse_align", "format_specs"
-        )
-
-    def test_answers_with_the_ancestor_when_no_guard_fires(self) -> None:
-        assert self._target(self._resolver()) == (self._HIT, "global")
-
-    def test_a_declared_class_method_pair_refuses(self) -> None:
-        pairs = {("format_specs", "set_align"): [("lib/specs.h", "x")]}
-        assert self._target(self._resolver(_global_methods=pairs)) is None
-
-    def test_a_same_named_class_declaring_the_method_refuses(self) -> None:
-        from types import SimpleNamespace
-
-        sym_id = "lib/specs.cc::format_specs<T>::set_align"
-        resolver = self._resolver(
-            _global_symbols={"set_align": [sym_id]},
-            _symbols_by_id={sym_id: SimpleNamespace(parent_name="format_specs<T>")},
-        )
-        assert self._target(resolver) is None
-
-    def test_an_ambiguous_type_name_refuses(self) -> None:
-        two = [
-            ("lib/specs.h", ("lib/specs.h::format_specs", "0"), 0),
-            ("lib/other.h", ("lib/other.h::format_specs", "0"), 0),
-        ]
-        assert self._target(self._resolver(_declared_types_named=lambda _name: two)) is None

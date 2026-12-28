@@ -46,7 +46,7 @@ SETTINGS: tuple[Setting, ...] = (
         "alone to adjust each client's default; or plain names as the exact list. "
         "Unset: Claude Code gets standard, clients that load every schema up "
         "front get core.",
-        parser="repowise.core.registry.tool_selection:normalize_override",
+        parser="repowise.core.registry.tool_selection:checked_override",
         # The server lists its tools once, when it starts.
         reload="restart",
     ),

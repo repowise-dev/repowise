@@ -37,6 +37,7 @@ from tree_sitter import Parser
 from ...type_engine.facts import Expr, TRef
 from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
+from .chains import ChainReader
 from .rust_syntax import SKIPPED, SyntaxReader, named
 
 Pattern = tuple[Any, ...] | None
@@ -76,11 +77,21 @@ _CHAIN = frozenset(
 )
 #: Macros whose value is made of what they are given.
 _KEEPS_VALUE = frozenset({"vec", "dbg"})
+#: Macros that are given functions by name: ``routes![list, users::show]``.
+_HANDED_FUNCTIONS = frozenset({"routes"})
 
 
-class BodyReader(SyntaxReader):
+class BodyReader(ChainReader, SyntaxReader):
     """Reads the expressions of one member. *declare* takes the block nodes that hold
     items and gives the name of their scope, which is open while the block is read."""
+
+    CALL = "call_expression"
+    LINKS = frozenset(
+        {
+            *("call_expression", "generic_function", "field_expression", "index_expression"),
+            *("try_expression", "await_expression"),
+        }
+    )
 
     def __init__(self, source: bytes, declare: Callable[[BodyReader, list[Any]], Any]) -> None:
         super().__init__(source)
@@ -129,6 +140,8 @@ class BodyReader(SyntaxReader):
             return ("name", self.text(node), (), self._site(node))
         if node.type == "scoped_identifier":
             return ("path", self.path(node), self._site(node.child_by_field_name("name")))
+        if node.type == "generic_function":
+            return self._callee(node)
         return self.read(node)
 
     def _field_expression(
@@ -161,6 +174,9 @@ class BodyReader(SyntaxReader):
         return self.read(node)
 
     def _call_expression(self, node: Any) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         callee = self._callee(node.child_by_field_name("function"))
         inside = named(node.child_by_field_name("arguments"))
         given = tuple(map(self._handed, inside))
@@ -442,20 +458,26 @@ class BodyReader(SyntaxReader):
         called = path[-1][0]
         if called == "matches":
             return ("macro", path, site, self._matches(tree))
+        if called in _HANDED_FUNCTIONS:
+            return ("macro", path, site, self._macro_arguments(tree, True, self._handed))
         return ("macro", path, site, self._macro_arguments(tree, called in _KEEPS_VALUE))
 
-    def _macro_arguments(self, tree: Any, keep: bool) -> tuple[Expr, ...]:
-        """The arguments of a macro that parse as expressions, in order."""
+    def _macro_arguments(
+        self, tree: Any, keep: bool, read_one: Callable[[Any], Expr] | None = None
+    ) -> tuple[Expr, ...]:
+        """The arguments of a macro that parse as expressions, in order, each read by
+        *read_one* (:meth:`read` unless given)."""
+        read_one = read_one or self.read
         read: list[Expr] = []
         for part in _separated(tree.children[1:-1]):
             if len(part) == 1 and part[0].type != "token_tree":
                 if part[0].type != "string_literal":
-                    read.append(self.read(part[0]))
+                    read.append(read_one(part[0]))
             elif keep or any(c.type == "token_tree" for c in part):
-                read += self._argument(part)
+                read += self._argument(part, read_one)
         return tuple(e for e in read if e not in _NOTHING)
 
-    def _argument(self, tokens: list[Any]) -> list[Expr]:
+    def _argument(self, tokens: list[Any], read_one: Callable[[Any], Expr]) -> list[Expr]:
         if is_labelled(tokens) or is_labelled(tokens[0].children[1:3]):
             return self._loose(tokens)
         found: list[Expr] = []
@@ -472,7 +494,7 @@ class BodyReader(SyntaxReader):
                         # ``thread_local!(static NAME: Type = value)``
                         child = child.child_by_field_name("value")
                     if child is not None and child.type not in ITEMS:
-                        found.append(self.read(child))
+                        found.append(read_one(child))
                 return found
         return self._loose(tokens)
 

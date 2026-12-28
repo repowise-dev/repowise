@@ -206,6 +206,12 @@ def test_a_gained_dynamic_load_in_typescript_is_unknown() -> None:
     assert rewiring("m.ts", _TS, after, _resolve_in({"m.ts", "a.ts"})) is None
 
 
+def test_a_glob_turned_into_a_template_path_is_a_changed_import() -> None:
+    before = _TS + b"const mods = import.meta.glob('./langs/*.ts');\n"
+    after = _TS + b"const mods = (x) => import(`./langs/${x}.ts`);\n"
+    assert edges_may_differ("m.ts", before, after)
+
+
 def test_an_unchanged_import_or_string_onto_a_file_added_since_counts() -> None:
     from repowise.core.analysis.import_drift import rewiring
 

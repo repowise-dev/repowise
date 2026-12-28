@@ -216,6 +216,8 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # ``generate_all``: a failed embed leaves semantic search without
         # them, which a run must not report as healthy.
         self.embed_failed_pages: int = 0
+        # Pages the embedder refuses the text of: only full-text search finds them.
+        self.embed_refused_pages: int = 0
         # Pages whose generation raised, so none was returned for them. Read by
         # callers after ``generate_all``: an earlier version of one is out of date.
         self.failed_page_ids: list[str] = []
@@ -343,6 +345,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # vocabulary as its own.
         reset_house_terms()
         self.embed_failed_pages = 0
+        self.embed_refused_pages = 0
         self.failed_page_ids = []
         self.embed_error_type = None
         self.last_job_id = None
@@ -448,8 +451,14 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # produced by the same model, and still matches on its subject, reuse
         # the stored content without an LLM call.
         if self._config.cache_enabled and target_path is not None:
+            prior = self._prior_pages.get(compute_page_id(page_type, target_path))
+            # The overview can name a removed symbol even when its map and
+            # summaries hash the same. Other pages have their own evidence
+            # keys and may still be reusable after a cascade.
+            if page_type == "repo_overview" and prior and prior.freshness_status == "stale":
+                prior = None
             reused = reuse_prior_response(
-                self._prior_pages.get(compute_page_id(page_type, target_path)),
+                prior,
                 model_name=self._provider.model_name,
                 reuse_content_hash=reuse_content_hash,
                 prompt=user_prompt + source_salt,

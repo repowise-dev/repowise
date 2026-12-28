@@ -22,7 +22,6 @@ switch the other adapter commands carry.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -230,7 +229,8 @@ def search_command(
     In workspace mode, defaults to the primary repo; pass --repo <alias>
     for a specific one or --all to search across every indexed repo.
     """
-    from repowise.cli.helpers import ensure_repowise_dir, resolve_command_target
+    from repowise.cli.helpers import resolve_command_target
+    from repowise.core.persistence.database import has_db_store
 
     fmt = _ta.resolve_format_for(fmt, full)
     tool_mode = _tool_mode(mode)
@@ -257,7 +257,7 @@ def search_command(
         assert target.repo_path is not None
         repo_paths = [target.repo_path]
 
-    repo_paths = [p for p in repo_paths if (p / ".repowise").is_dir()]
+    repo_paths = [p for p in repo_paths if (p / ".repowise").is_dir() or has_db_store(p)]
     if not repo_paths:
         notices.print("[yellow]No indexed repos to search. Run 'repowise init' first.[/yellow]")
         # Every early return owes stdout a document: a json caller cannot tell
@@ -271,7 +271,6 @@ def search_command(
 
     if len(repo_paths) == 1:
         repo_path = repo_paths[0]
-        ensure_repowise_dir(repo_path)
         # A repo's saved keys and endpoint belong to every command that embeds
         # a query, not only to the ones that index one. Without this the
         # embedder reads the process environment instead, so a key stored for a
@@ -373,26 +372,18 @@ def _fan_out(
     for symbol mode), so the numbers are only comparable within a repo. This is
     what ``_federated_search`` does with the same constant.
     """
-    merged: list[tuple[int, dict]] = []
     payloads: list[dict] = []
     raw: dict[str, dict] = {}
     failures: list[str] = []
     from repowise.cli.ui import load_dotenv
+    from repowise.core.repo_env import dotenv_scope
 
     for rp in repo_paths:
         label = (labels or {}).get(rp, rp.name)
         # Per repo: a workspace holds several, each with its own .repowise/.env.
-        # load_dotenv never overwrites a variable that is already set, so the
-        # environment is restored after each repo. Without it the first repo's
-        # keys and endpoint would be reused for every repo after it, and for a
-        # repo that ships no .env at all.
-        before = dict(os.environ)
-        try:
+        with dotenv_scope():
             load_dotenv(rp)
             payload = _run_search(rp, query, limit, tool_mode)
-        finally:
-            os.environ.clear()
-            os.environ.update(before)
         raw[label] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others
@@ -412,9 +403,8 @@ def _fan_out(
         payload["_repo"] = label
         payloads.append(payload)
         _warn_if_lexical_only(payload, mode, notices, rp)
-        for rank, item in enumerate(payload.get("results") or []):
+        for item in payload.get("results") or []:
             item["repo"] = label
-            merged.append((rank, item))
 
     if full:
         # Every repo's own payload, unmerged and unprojected. There is no single
@@ -426,14 +416,16 @@ def _fan_out(
         _ta.emit_full(out, reason=_first_reason(raw, failures))
         return
 
+    served = _without_fallback_pages(payloads)
+    lead = next((p for p in served if p.get("results")), payloads[0] if payloads else {})
+    merged = [pair for p in served for pair in enumerate(p.get("results") or [])]
     merged.sort(key=lambda pair: 1.0 / (pair[0] + _WORKSPACE_RRF_K), reverse=True)
     results = [item for _, item in merged[:limit]]
 
     fused: dict = {"results": results}
-    # Reported from the first repo that answered: the mode is resolved from the
-    # query, which every repo saw, so they all resolved the same one.
-    if payloads and payloads[0].get("mode"):
-        fused["mode"] = payloads[0]["mode"]
+    # Mode and note describe the rows, so they come from the first repo with any.
+    if lead.get("mode"):
+        fused["mode"] = lead["mode"]
     # Recomputed over the fused window rather than concatenated: the block
     # promises distinct openable paths, best first, and per-repo lists overlap.
     from repowise.server.mcp_server._page_paths import file_candidates
@@ -444,9 +436,8 @@ def _fan_out(
     # only attached when that repo found nothing — so it is true of the fan-out
     # only when every repo that answered agrees.
     for key in ("grep_hint", "note"):
-        values = [p[key] for p in payloads if p.get(key)]
-        if values and len(values) == len(payloads):
-            fused[key] = values[0]
+        if payloads and all(p.get(key) for p in payloads):
+            fused[key] = lead[key]
     if payloads and all("exact_match" in p for p in payloads):
         fused["exact_match"] = any(p["exact_match"] for p in payloads)
     fused.update(_fuse_lines(payloads, query))
@@ -467,6 +458,14 @@ def _fan_out(
         return
     _render(projected, query, mode, multi=True)
     _ta.print_index_note(fused, fmt)
+
+
+def _without_fallback_pages(payloads: list[dict]) -> list[dict]:
+    """*payloads* without the pages served because a word named no symbol there
+    (``fallback``), once another repo has symbols for it."""
+    if not any(p.get("mode") == "symbol" and p.get("results") for p in payloads):
+        return payloads
+    return [p for p in payloads if not p.get("fallback")]
 
 
 def _line_cap(query: str) -> int:

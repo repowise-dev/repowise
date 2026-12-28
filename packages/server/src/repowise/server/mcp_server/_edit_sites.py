@@ -233,13 +233,27 @@ def _read_lines(root: Path, rel: str) -> list[str] | None:
     return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
 
 
-def first_call_line(lines_json: str | None) -> int | None:
-    """The earliest line in an edge's ``call_lines_json``, or None when it records none."""
+#: What a caller row says of the lines its call stands on.
+CALL_LINE_FIELDS = ("call_line", "call_lines_total")
+
+
+def call_line_fields(lines_json: str | None) -> dict[str, int]:
+    """``call_line``, the earliest line in an edge's ``call_lines_json``, and
+    ``call_lines_total`` where the caller calls on several; empty when it records none."""
     try:
-        lines = [int(n) for n in json.loads(lines_json or "[]")]
+        lines = {n for n in map(int, json.loads(lines_json or "[]")) if n > 0}
     except (TypeError, ValueError):
-        return None
-    return min((n for n in lines if n > 0), default=None)
+        return {}
+    if not lines:
+        return {}
+    several = {"call_lines_total": len(lines)} if len(lines) > 1 else {}
+    return {"call_line": min(lines), **several}
+
+
+def drop_call_line(row: dict[str, Any]) -> None:
+    """Take back what *row* says of its call lines, where the live file was not read or moved."""
+    for key in CALL_LINE_FIELDS:
+        row.pop(key, None)
 
 
 def _word(name: str) -> re.Pattern[str]:
@@ -437,12 +451,12 @@ async def attach_call_text(
         if key in moved:
             rows[i].pop("line", None)
             asks.pop(i, None)
-            rows[i].pop("call_line", None)
+            drop_call_line(rows[i])
     for i, key in asks.items():
         if text := texts.get(key):
             rows[i]["text"] = text
         else:
-            rows[i].pop("call_line", None)
+            drop_call_line(rows[i])
 
 
 #: A runtime load: ``import(...)``, ``importlib.import_module(...)``, ``__import__(...)``.

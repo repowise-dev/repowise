@@ -20,6 +20,7 @@ import {
   getPageTypeIcon,
   getPageTypeLabel,
   isStubPage,
+  isWrittenByModel,
   type OnboardingSlot,
 } from "../lib/page-types";
 import { RAW_GRAPH_ID, displayLabel, treeLabel } from "./page-labels";
@@ -152,6 +153,8 @@ interface DocsTreeProps {
   className?: string;
   /** Overrides for the tree's wording, for a host translating it. */
   copy?: Partial<DocsTreeCopy> | undefined;
+  /** An action on the counted pages, under the count line. */
+  summaryAction?: React.ReactNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -987,8 +990,8 @@ function TreeItem({
   forceExpand?: boolean;
   /** Per-row freshness dots are opt-in — off by default to keep rows quiet. */
   showFreshness?: boolean;
-  /** Tooltip on the hollow dot marking a page with no prose yet. */
-  stubTitle: string;
+  /** Tooltip on the hollow dot marking a page with no prose yet; null draws no dot. */
+  stubTitle: string | null;
 }) {
   const isExpanded = forceExpand || expandedDirs.has(node.path);
   const isSelected = node.page && node.page.id === selectedPageId;
@@ -1017,7 +1020,7 @@ function TreeItem({
         style={{ paddingLeft: `${depth * 16 + 8}px` }}
       >
         <DirChevron hasChildren={hasChildren} isExpanded={isExpanded} />
-        <SectionNumber section={node.section} />
+        <SectionNumber section={node.section} selected={!!isSelected} />
         <DirIcon node={node} isExpanded={isExpanded} />
         <span
           className={cn(
@@ -1084,7 +1087,7 @@ function TreeItem({
       )}
       style={{ paddingLeft: `${depth * 16 + 8 + 16}px` }}
     >
-      <SectionNumber section={node.section} />
+      <SectionNumber section={node.section} selected={!!isSelected} />
       {!hidesTreeIcon(node.page) && (
         <PageIcon
           pageType={node.page?.page_type ?? "file_page"}
@@ -1105,7 +1108,7 @@ function TreeItem({
 function DirChevron({ hasChildren, isExpanded }: { hasChildren: boolean; isExpanded: boolean }) {
   if (!hasChildren) return <span className="w-3 shrink-0" />;
   const Icon = isExpanded ? ChevronDown : ChevronRight;
-  return <Icon className="h-3 w-3 shrink-0 opacity-50" />;
+  return <Icon className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)]" />;
 }
 
 /** The glyph on a row that holds other rows. A layer keeps its section icon as
@@ -1114,20 +1117,20 @@ function DirChevron({ hasChildren, isExpanded }: { hasChildren: boolean; isExpan
  *  The chevron already marks it as expandable. */
 function DirIcon({ node, isExpanded }: { node: TreeNode; isExpanded: boolean }) {
   if (node.path === ONBOARDING_DIR_KEY) {
-    return <Compass className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)]" />;
+    return <Compass className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />;
   }
   if (hidesTreeIcon(node.page)) return null;
   if (node.page) {
     return (
       <PageIcon
         pageType={node.page.page_type}
-        className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)]"
+        className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]"
       />
     );
   }
   if (isOutlineGroupRow(node.path)) return null;
   return isExpanded ? (
-    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)] opacity-70" />
+    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
   ) : (
     <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
   );
@@ -1136,10 +1139,17 @@ function DirIcon({ node, isExpanded }: { node: TreeNode; isExpanded: boolean }) 
 // The stored dotted number. The outline is numbered two levels deep ("4",
 // "4.2"); deeper rows and the reference folder carry none, so a row shows its
 // number whenever it has one.
-function SectionNumber({ section }: { section?: string | undefined }) {
+function SectionNumber({ section, selected }: { section?: string | undefined; selected: boolean }) {
   if (!section) return null;
   return (
-    <span className="shrink-0 font-mono text-[10px] text-[var(--color-text-tertiary)] tabular-nums">
+    <span
+      className={cn(
+        // On the first line of a name that wraps.
+        "shrink-0 self-start font-mono text-[10px] leading-[1.6] tabular-nums",
+        // Tertiary on the selected row's wash falls under AA in dark.
+        selected ? "text-[var(--color-text-secondary)]" : "text-[var(--color-text-tertiary)]",
+      )}
+    >
       {section}
     </span>
   );
@@ -1185,12 +1195,12 @@ function RowMarkers({
 }: {
   page: DocPageSummary | undefined;
   showFreshness: boolean;
-  stubTitle: string;
+  stubTitle: string | null;
 }) {
   if (!page) return null;
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1 pl-1">
-      <StubDot page={page} title={stubTitle} />
+      {stubTitle && <StubDot page={page} title={stubTitle} />}
       {showFreshness && (
         <FreshnessDot status={page.freshness_status as FreshnessStatus} />
       )}
@@ -1227,6 +1237,7 @@ export function DocsTree({
   onSelectPage,
   className,
   copy,
+  summaryAction,
 }: DocsTreeProps) {
   const c = useMemo(() => ({ ...DEFAULT_DOCS_TREE_COPY, ...copy }), [copy]);
   const [search, setSearch] = useState("");
@@ -1355,6 +1366,10 @@ export function DocsTree({
   const activeFilterCount =
     (typeFilter !== "all" ? 1 : 0) + (freshnessFilter !== "all" ? 1 : 0);
 
+  // With no page written yet the dot would sit on every row and mark nothing;
+  // the summary line above the tree already gives the count.
+  const anyWritten = useMemo(() => visiblePages.some(isWrittenByModel), [visiblePages]);
+
   const rows = shown ? shown.nodes : filteredTree;
   const remaining = shown ? shown.total - rowLimit : 0;
 
@@ -1396,6 +1411,7 @@ export function DocsTree({
             setFreshnessFilter((current) => (current === status ? "all" : status))
           }
         />
+        {summaryAction}
       </div>
 
       <TreeRows
@@ -1410,7 +1426,7 @@ export function DocsTree({
           onSelectPage,
           forceExpand: searching,
           showFreshness: showFreshness || freshnessFilter !== "all",
-          stubTitle: c.stubTitle,
+          stubTitle: anyWritten ? c.stubTitle : null,
         }}
       />
     </div>
@@ -1480,7 +1496,7 @@ function TreeFilters({
           type="checkbox"
           checked={showFreshness}
           onChange={(e) => setShowFreshness(e.target.checked)}
-          className="h-3 w-3 accent-[var(--color-accent-primary)]"
+          className="h-3 w-3 accent-[var(--color-text-primary)]"
         />
         {c.showFreshnessDots}
       </label>
@@ -1590,7 +1606,7 @@ function TreeSearchBar({
       >
         <Filter className="h-3.5 w-3.5" />
         {activeFilterCount > 0 && (
-          <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--color-accent-fill)] text-[10px] font-semibold text-[var(--color-text-on-accent)]">
+          <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--color-text-primary)] text-[10px] font-semibold text-[var(--color-text-inverse)]">
             {activeFilterCount}
           </span>
         )}
@@ -1631,7 +1647,7 @@ function TreeRows({
             <button
               type="button"
               onClick={onShowMore}
-              className="w-full rounded-md px-2 py-1.5 text-left text-xs text-[var(--color-accent-primary)] hover:bg-[var(--color-bg-elevated)]"
+              className="w-full rounded-md px-2 py-1.5 text-left text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)]"
             >
               {c.showMore(Math.min(SEARCH_ROW_PAGE, remaining), remaining)}
             </button>

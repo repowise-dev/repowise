@@ -8,6 +8,7 @@ from typing import Any
 
 from ...type_engine.facts import Expr
 from ...type_engine.limits import MAX_NESTING
+from .chains import DefinedChainReader
 from .definitions import State
 from .typescript_scope import Block, Function, TsUnit, Var, literal_text, named, text
 from .typescript_types import TypeReader
@@ -56,8 +57,14 @@ def property_name(node: Any) -> str | None:
 _HANDED_OVER = frozenset({"arguments", "array", "pair", "assignment_expression"})
 
 
-class ExpressionReader(TypeReader):
+class ExpressionReader(DefinedChainReader, TypeReader):
     """Reads the expressions of one unit where they stand, in the state there."""
+
+    CALL = "call_expression"
+    LINKS = frozenset(
+        {"call_expression", "member_expression", "subscript_expression", "non_null_expression"}
+    )
+    unit: TsUnit
 
     def __init__(self, unit: TsUnit, fn: Function, block: Block) -> None:
         self.unit = unit
@@ -230,7 +237,7 @@ class ExpressionReader(TypeReader):
 
     def attribute(self, node: Any) -> Expr:
         name = text(node.child_by_field_name("property"))
-        if text(node) == "module.exports" and self.variable("module") is None:
+        if name == "exports" and text(node) == "module.exports" and self.variable("module") is None:
             return ("global", "exports")
         held = self.read(node.child_by_field_name("object"))
         if self.unit.dotted:
@@ -367,6 +374,9 @@ class ExpressionReader(TypeReader):
         return self.read(node)
 
     def _read_call_expression(self, node: Any, _wanted: Expr) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         function, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
         module = self._loaded(function, args)
         if module is not None:

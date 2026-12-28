@@ -66,6 +66,12 @@ class CMakeTarget:
     private_include_dirs: list[str] = field(default_factory=list)
     compile_defines: list[str] = field(default_factory=list)
     link_deps: list[str] = field(default_factory=list)
+    precompiled_headers: list[str] = field(default_factory=list)
+    """What ``target_precompile_headers`` puts in front of each C++ source of the target."""
+    passed_precompiled_headers: list[str] = field(default_factory=list)
+    """The same for each target that links this one (PUBLIC + INTERFACE)."""
+    precompiled_from: str = ""
+    """The target named by ``REUSE_FROM``, whose precompiled headers this one takes."""
     conditional_sources: list[str] = field(default_factory=list)
     """Sources added inside an ``if(...)`` block — used by dead-code
     analysis to pair mutually-exclusive alternatives (e.g.,
@@ -340,6 +346,8 @@ def _classify_path(rel_posix: str) -> str:
     return "other"
 
 
+# ``$<$<COMPILE_LANGUAGE:CXX>:x.h>``: *x.h*, for the C++ sources.
+_FOR_CXX_RE = re.compile(r"\$<\$<COMPILE_LANGUAGE:CXX>:([^<>]+)>")
 _ABS_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
 
 
@@ -493,6 +501,9 @@ def parse_cmake_lists(
             _apply_target_include_dirs(
                 cmd, cm, cmakelists_dir, repo_root_posix=repo_root_posix,
             )
+
+        elif name == "target_precompile_headers" and cmd.args:
+            _apply_target_precompiled(cmd, cm, cmakelists_dir, repo_root_posix=repo_root_posix)
 
         elif name == "target_compile_definitions" and cmd.args:
             _apply_target_compile_defs(cmd, cm)
@@ -679,6 +690,29 @@ def _apply_target_include_dirs(
                 target.include_dirs.append(rel)
             else:
                 target.private_include_dirs.append(rel)
+
+
+def _apply_target_precompiled(
+    cmd: _Command, cm: CMakeFile, cmakelists_dir: str, *, repo_root_posix: str | None
+) -> None:
+    name = _expand_vars(cmd.args[0], cm.variables)
+    target = _declare_target(cm, name, kind="unknown", cmakelists=cm.path)
+    if len(cmd.args) > 2 and cmd.args[1].upper() == "REUSE_FROM":
+        target.precompiled_from = _expand_vars(cmd.args[2], cm.variables)
+        return
+    scope = "PRIVATE"
+    for tok in cmd.args[1:]:
+        if tok.upper() in _SCOPE_KEYWORDS:
+            scope = tok.upper()
+            continue
+        for part in _FOR_CXX_RE.sub(r"\1", _expand_vars(tok, cm.variables)).split():
+            if part.startswith(("<", "$<")):
+                continue
+            rel = _resolve_repo_rel(cmakelists_dir, part, repo_root_posix=repo_root_posix)
+            if scope != "INTERFACE":
+                target.precompiled_headers.append(rel)
+            if scope != "PRIVATE":
+                target.passed_precompiled_headers.append(rel)
 
 
 def _apply_target_compile_defs(cmd: _Command, cm: CMakeFile) -> None:

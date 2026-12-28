@@ -11,6 +11,7 @@ A ``TRef``, a type as written::
     ("opt", TRef)  ("arr", TRef)  ("tup", TRefs, names)  ("fn", params, ret)  ("union", TRefs)
     ("self",)     the enclosing type
     ("this",)     the type of the receiver
+    ("wild", TRef, "extends" or "super")   a type argument that is a wildcard of Java
     ("unread",)   written, in a form the lowering does not read (nothing written is None)
 
 An ``Expr`` is a tuple too, its first item the form. A language lowers to the forms
@@ -21,6 +22,8 @@ it needs::
     ("this",)  ("base",)                        ("type", TRef)
     ("call", callee, args)                      ("index", expr, args)
     ("new", TRef or None, args, init, site)     ("construct", "this" or "base", args, site)
+    ("chain", call, ((name, targs, site, args), ...)): each called on what the last one gave
+    ("steps", exprs)  ("last",)    a longer chain in parts: each on what the last one gave
     ("await", expr)                             ("choice", test, exprs)
     ("seq", exprs)                              ("typed", exprs, TRef): the value is a TRef
     ("assign", target, value)                   ("binary", op, left, right)
@@ -59,6 +62,14 @@ MAX_BODY_BYTES = 8 * 1024 * 1024
 
 #: The mode of a last parameter that takes the rest of the arguments one by one.
 REST = "rest"
+
+
+def segments(ref: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+    """The names of the ``("n", ..)`` *ref*, the outermost first."""
+    held = [ref]
+    while (before := held[-1][3]) is not None:
+        held.append(before)
+    return held[::-1]
 
 
 class Param(NamedTuple):

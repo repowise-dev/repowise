@@ -17,13 +17,17 @@ from tree_sitter import Parser
 from ...models import CallSite, Symbol
 from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
+from ..enclosing import Enclosing
 from ..grammars import _get_language
+from .cpp import lower_cpp
 from .csharp import lower_csharp
 from .gdscript import lower_gdscript
+from .java import lower_java
 from .kotlin import lower_kotlin
 from .php import lower_php
 from .python import lower_python
 from .rust import lower_rust
+from .swift import lower_swift
 from .symbols import SymbolIds
 from .typescript import lower_typescript
 
@@ -32,12 +36,15 @@ log = structlog.get_logger(__name__)
 _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
+    "cpp": lower_cpp,
     "csharp": lower_csharp,
     "gdscript": lower_gdscript,
+    "java": lower_java,
     "kotlin": lower_kotlin,
     "php": lower_php,
     "python": lower_python,
     "rust": lower_rust,
+    "swift": lower_swift,
     "typescript": lower_typescript,
     "javascript": lower_typescript,
 }
@@ -50,9 +57,11 @@ def flow_facts(
     source: bytes,
     symbols: Iterable[Symbol],
     dropped: Iterable[Symbol],
+    calls: Iterable[CallSite],
+    enclosing: Enclosing,
 ) -> tuple[bytes | None, list[CallSite]]:
     """The packed facts of one file, None where its language has no lowering, and its
-    calls where the lowering reads those too (no query does then).
+    calls where the lowering reads those too: all of them, or those none of *calls* is.
 
     A file that cannot be lowered keeps its parse and loses only its facts: without them
     no call in it is resolved.
@@ -61,7 +70,7 @@ def flow_facts(
     if lower is None:
         return None, []
     make_room()
-    ids = SymbolIds(symbols, dropped)
+    ids = SymbolIds(symbols, dropped, calls, enclosing)
     try:
         return pack(lower(root, source, ids)), ids.calls
     except Exception as exc:

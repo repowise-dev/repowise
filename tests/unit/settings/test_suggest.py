@@ -399,7 +399,7 @@ def _empty_index(repo: Path) -> None:
 def test_status_text_names_the_count(repo, monkeypatch):
     from repowise.cli.commands import status_cmd
 
-    (repo / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+    (repo / ".repowise" / "state.json").write_text('{"total_pages": 1}', encoding="utf-8")
     _empty_index(repo)
     monkeypatch.setattr("repowise.core.setup_state.suggestions_unlocked", lambda *_a: True)
     monkeypatch.setattr(status_cmd, "suggested_for", lambda root: [object(), object()])

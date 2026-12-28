@@ -6,6 +6,8 @@
  * below and their Python twins disagree.
  */
 
+import type { SetupAgentFact } from "./generated/http";
+
 export type ActionRule =
   | "live_secret"
   | "fresh_regressions"
@@ -200,6 +202,11 @@ export interface ActionsSetup {
   dismissed: boolean;
   /** Steps reached zero once; the pass is never offered again for this repo. */
   completed: boolean;
+  /** Setup ladder rungs done now, and those with a step left. Absent from an older server. */
+  rungs_done?: number[];
+  rungs_open?: number[];
+  /** Whether an agent has called this index, is only configured for it, or neither. */
+  agent?: SetupAgentFact | null;
   agent_calls: number | null;
   claude_code_calls: number;
   first_call_at: string | null;

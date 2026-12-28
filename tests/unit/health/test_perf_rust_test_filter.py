@@ -20,12 +20,19 @@ findings retained.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
+from repowise.core.analysis.health import HealthAnalyzer
 from repowise.core.analysis.health.complexity import walk_file
-from repowise.core.analysis.health.perf import PerfRanker, collect_centrality_gated
+from repowise.core.analysis.health.perf import (
+    PerfRanker,
+    build_performance_opportunities,
+    collect_centrality_gated,
+)
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
 class _PF:
@@ -203,3 +210,36 @@ def test_a_build_script_is_never_a_hot_path():
     """``build.rs`` runs once per compile, never under a request."""
     walked = _walked("crates/core/build.rs", "rust", _PRODUCTION_FN)
     assert collect_centrality_gated(walked, _always_hot()) == {}
+
+
+_LOOP_FN = (
+    "pub fn {name}(paths: &[String]) {{\n"
+    "    for path in paths {{\n"
+    "        std::fs::read(path).unwrap();\n"
+    "    }}\n"
+    "}}\n"
+)
+
+
+def test_a_loop_in_inline_test_code_is_a_test_cause(tmp_path: Path) -> None:
+    """The same loop, once shipped and once in ``#[cfg(test)]``: one cause each."""
+    helper = _LOOP_FN.format(name="read_fixtures")
+    source = f"{_LOOP_FN.format(name='read_all')}\n#[cfg(test)]\nmod tests {{\n{helper}}}\n"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "store.rs").write_text(source, encoding="utf-8")
+    builder = GraphBuilder(repo_path=tmp_path)
+    parsed = []
+    for info in FileTraverser(tmp_path).traverse():
+        parsed.append(ASTParser().parse_file(info, Path(info.abs_path).read_bytes()))
+        builder.add_file(parsed[-1])
+
+    report = HealthAnalyzer(builder.build(), parsed_files=parsed, repo_root=tmp_path).analyze()
+
+    loops = [f for f in report.findings if f.biomarker_type == "io_in_loop"]
+    contexts = {
+        o.intervention_symbol: o.execution_context for o in build_performance_opportunities(loops)
+    }
+    assert contexts == {
+        "src/store.rs::read_all": "production",
+        "src/store.rs::read_fixtures": "test",
+    }
