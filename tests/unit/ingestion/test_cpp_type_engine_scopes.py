@@ -679,3 +679,11 @@ struct Panel {
 };
 """)
     assert found == {"method": "5", "function": "6"}
+
+
+def test_a_macro_from_elsewhere_keeps_the_calls_in_code_without_a_name(asked: Asked) -> None:
+    found = asked("""int one(int number);
+TEST_CASE("a", "[b]") { CHECK( /*case*/one(2) ); SECTION("c") { CHECK(/*section*/one(2)); } }
+int kept = ASSERT(/*value*/one(1));
+""")
+    assert found == {"case": "1", "section": "1", "value": "1"}

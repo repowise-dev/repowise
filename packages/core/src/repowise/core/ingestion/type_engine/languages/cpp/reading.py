@@ -953,9 +953,10 @@ class CppReader:
         t = self._names.entity(ref, self._at)
         if t is not None and t[0] != "ns" and not is_unseen(t):
             return self._constructed(ref, t, args, given, site, False, "call")
-        if ref[1].isupper() and self._member is not None:
+        around = self._member.decl.symbol_id if self._member is not None else None
+        if ref[1].isupper() and around is not None:
             # A macro from elsewhere: it may make ``::dup`` of a ``dup`` in ``dup``.
-            self._not_called(given, self._member.decl.symbol_id)
+            self._not_called(given, around)
         self._note(site, _NOT_FOUND)
         if t is not None and self._names.is_ahead(ref[1], self._at):
             return t
