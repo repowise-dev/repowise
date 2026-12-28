@@ -89,7 +89,7 @@ export type BriefingDepth = "plain" | "technical";
  */
 export async function getChangeBriefing(
   repoId: string,
-  opts: { window: BriefingWindowKind; since?: string; depth?: BriefingDepth },
+  opts: { window: BriefingWindowKind; since?: string; after?: string; depth?: BriefingDepth },
 ): Promise<ChangeBriefingResponse> {
   return apiGet<ChangeBriefingResponse>(`/api/repos/${repoId}/changes/briefing`, { ...opts });
 }

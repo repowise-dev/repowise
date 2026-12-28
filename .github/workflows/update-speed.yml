@@ -1,0 +1,52 @@
+name: Update speed
+
+# Compares one `repowise update` on this branch with another ref
+# (scripts/update_speed/README.md). Started by hand: it takes several minutes, and
+# only changes to indexing or the update can move it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Branch, tag or commit to compare with"
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  update-speed:
+    name: Update speed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          path: base
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: head/uv.lock
+          cache-suffix: py3.12
+
+      - name: Install dependencies
+        working-directory: head
+        run: uv sync --all-packages
+
+      - name: Compare the update
+        working-directory: head
+        run: |
+          set -o pipefail
+          uv run python scripts/update_speed/run.py --base ../base | tee -a "$GITHUB_STEP_SUMMARY"

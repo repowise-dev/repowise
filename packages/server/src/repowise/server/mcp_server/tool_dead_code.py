@@ -39,7 +39,7 @@ from repowise.core.persistence.crud.analysis.dead_code import (
 )
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
-from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
@@ -174,13 +174,16 @@ def _resolve_min_confidence(value: float | str, ignored: list[dict[str, Any]]) -
         return RISK_CAP_CONFIDENCE
 
 
-@mcp.tool(surface_order=100, artifact_type="dead_code", presentation="dead_code", evidence_basis="inferred")
+#: Findings per tier when ``limit`` is not passed, or spells no number.
+DEFAULT_LIMIT_PER_TIER = 10
+
+
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
     min_confidence: float | str = RISK_CAP_CONFIDENCE,
     safe_only: bool = False,
-    limit: int = 10,
+    limit: int = DEFAULT_LIMIT_PER_TIER,
     tier: str | None = None,
     directory: str | None = None,
     owner: str | None = None,
@@ -192,38 +195,22 @@ async def get_dead_code(
     finding_id: str | None = None,
     include_unverified: bool = False,
 ) -> dict:
-    """Unused exports, unreachable files, zombie packages — tiered by confidence.
-
-    For a cleanup sweep, not a targeted fix. Production code only; the
-    summary counts the rest by origin. Unbound call sites are not counted;
-    summary.call_resolution_basis names only languages with 10%+ guessed edges.
-
-    Args:
-        kind: unreachable_file | unused_export | unused_internal | zombie_package.
-        min_confidence: default 0.4 (0.7 = cleanup-ready), or a tier name.
-        tier: "high" | "medium" | "low".
-        safe_only: deletion-ready findings only.
-        limit: max findings per tier (up to 25).
-        directory, owner: path-prefix or primary-owner filter.
-        group_by: "directory" | "owner".
-        include_internals: also scan private symbols.
-        include_zombie_packages, no_unreachable, no_unused_exports,
-            include_unverified: switch finding kinds on or off.
-        finding_id: one finding by its ``id``, any status, every field.
-        repo: usually omitted.
-    """
+    """Answer ``get_dead_code``. Agents read the signature and text in ``_declared.tool_dead_code``."""
     # MCP transport rejects payloads above ~25k tokens. A single serialized
     # finding is ~400 chars, so 3 tiers x ~25 findings keeps us under budget
     # with headroom for summary/grouping fields.
     max_per_tier = 25
-    requested_limit = limit
-    limit = min(max(limit, 1), max_per_tier)
-    limit_clamped = requested_limit > max_per_tier
-
     # Validated before anything is fetched: an unrecognised kind or tier is
     # dropped rather than filtered on, so the answer is the unfiltered one plus
     # a note, not "No dead code found matching your filters" over 445 findings.
     ignored: list[dict[str, Any]] = []
+    requested_limit, unread_limit = numeric_argument(limit, DEFAULT_LIMIT_PER_TIER)
+    if unread_limit is not None:
+        ignored.append(
+            {"argument": "limit", "values": [unread_limit], "default": DEFAULT_LIMIT_PER_TIER}
+        )
+    limit = min(max(requested_limit, 1), max_per_tier)
+    limit_clamped = requested_limit > max_per_tier
     kind = resolve_enum_argument(kind, _DEAD_CODE_KINDS, argument="kind", ignored=ignored)
     tier = resolve_enum_argument(tier, TIER_FLOORS, argument="tier", ignored=ignored)
     confidence_floor = _resolve_min_confidence(min_confidence, ignored)

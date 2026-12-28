@@ -281,3 +281,20 @@ def test_a_clean_fix_record_is_stated_rather_than_left_blank(repo: Path) -> None
     result = CliRunner().invoke(risk_command, ["HEAD", "--path", str(repo), "--baseline", "0"])
 
     assert "no bug-fix history in the files it touches" in result.output
+
+
+def test_a_card_without_a_warning_does_not_read_as_a_stable_trend() -> None:
+    from unittest.mock import patch
+
+    from rich.console import Console
+
+    from repowise.cli.commands.risk_cmd import card as risk_card
+
+    card = {"trend": "increasing", "risk_type": "stable", "dependents_count": 2, "owner_pct": 1.0}
+    rec = Console(record=True, width=300)
+    with patch.object(risk_card, "console", rec):
+        risk_card._print_activity(card)
+        risk_card._print_activity(card | {"risk_type": "churn-heavy"})
+    quiet, warned = rec.export_text().splitlines()
+    assert "(increasing) · 2 direct dependents · owned" in quiet
+    assert "2 direct dependents · churn-heavy · owned" in warned

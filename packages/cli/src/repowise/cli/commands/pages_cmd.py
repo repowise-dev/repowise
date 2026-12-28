@@ -20,7 +20,7 @@ async def _read_retired(
 ) -> dict | list[dict]:
     from repowise.core.persistence import crud
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             raise click.ClickException(f"{root} is not indexed. Run 'repowise init' there first.")
         session, repo_id = opened

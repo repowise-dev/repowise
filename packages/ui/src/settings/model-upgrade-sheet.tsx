@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
+import { FIELD_CLASS } from "../ui/input";
 import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
 import { cn } from "../lib/cn";
@@ -342,7 +343,7 @@ function PasteKey({
         id={selectId}
         value={providerId}
         onChange={(e) => setProviderId(e.target.value)}
-        className="h-8 w-full rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-2 text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-model)]"
+        className={cn(FIELD_CLASS, "h-8 w-full px-2 text-xs")}
       >
         {providers.map((p) => (
           <option key={p.id} value={p.id}>

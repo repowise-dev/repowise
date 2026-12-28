@@ -32,6 +32,7 @@ from repowise.server.mcp_server._error_groups import (
     runs_of,
     tests_of,
 )
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server.tool_answer.measured import _ROUTE_ASKED, _route_key
 
 _log = logging.getLogger(__name__)
@@ -471,7 +472,8 @@ def errors_block(
     note = release_note(shown)
     if note:
         block["note"] = note
-    block["more"] = ERRORS_MORE
+    if tool_listed("get_health"):
+        block["more"] = ERRORS_MORE
     return block
 
 

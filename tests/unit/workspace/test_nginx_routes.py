@@ -15,7 +15,7 @@ from repowise.core.workspace.service_names import (
     dockerfile,
     nginx,
 )
-from repowise.core.workspace.service_names.base import Route, SourceFile
+from repowise.core.workspace.service_names.base import Image, Route, SourceFile
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "service_names"
 ROBOTSHOP = ("cart", "catalogue", "user", "shipping", "payment", "ratings", "web")
@@ -152,7 +152,8 @@ def test_dockerfile_env_forms() -> None:
         "ENV USER_ENDPOINT user:8080\n"
         "ENV MYSQL_USER=root DB_HOST=${DB}\n"
     )
-    claims = list(dockerfile.read(SourceFile(Path("Dockerfile"), text)))
+    image, *claims = dockerfile.read(SourceFile(Path("Dockerfile"), text))
+    assert image == Image(base="nginx")
     assert {(c.name, c.ref) for c in claims} == {
         ("catalogue_host", "catalogue"),
         ("cart_url", "cart"),
@@ -164,7 +165,7 @@ def test_dockerfile_env_forms() -> None:
 def test_a_key_compose_sets_to_another_host_is_dropped(tmp_path: Path) -> None:
     for name in ("web", "catalogue", "catalogue-v2"):
         (tmp_path / name).mkdir()
-    (tmp_path / "web" / "Dockerfile").write_text("ENV CATALOGUE_HOST=catalogue\n")
+    (tmp_path / "web" / "Dockerfile").write_text("FROM nginx\nENV CATALOGUE_HOST=catalogue\n")
     (tmp_path / "web" / "default.conf.template").write_text(
         "server { location /api/catalogue/ { proxy_pass http://${CATALOGUE_HOST}:8080/; } }"
     )

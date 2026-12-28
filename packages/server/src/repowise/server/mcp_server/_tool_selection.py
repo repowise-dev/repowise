@@ -23,7 +23,8 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from repowise.core.registry import ToolEntry, mcp_tool_registry
@@ -185,6 +186,7 @@ def apply_tool_selection(
     *,
     repo_path: str | None,
     override: str | Sequence[str] | None = None,
+    defer: bool = False,
 ) -> set[str]:
     """Trim *mcp*'s registered tools to the resolved surface.
 
@@ -192,6 +194,7 @@ def apply_tool_selection(
     ``repo_path``, and ``override`` (which falls back to the ``mcp.tools`` config
     block when not given on the CLI), then removes every registered tool that is
     not enabled. Returns the enabled set. Safe to call once per server boot.
+    *defer* is ``ensure_surface``'s.
     """
     if override is None:
         override = _read_config_override(repo_path)
@@ -201,7 +204,7 @@ def apply_tool_selection(
     # something later asks for the whole catalog.
     from repowise.server.mcp_server import ensure_surface
 
-    ensure_surface(candidate_tools(override, is_workspace=is_workspace))
+    ensure_surface(candidate_tools(override, is_workspace=is_workspace), defer=defer)
     facts = _availability_facts(repo_path)
     enabled = resolve_enabled_tools(
         mcp_tool_registry.entries(),
@@ -258,6 +261,25 @@ def session_tool_names(client: str) -> frozenset[str] | None:
         client=client,
     )
     return frozenset(names) & _selected_surface[1]
+
+
+#: Whether the session the running tool call serves lists a tool, the same
+#: test its ``tools/list`` applied (``call_tool`` sets it); None outside an
+#: MCP session: the CLI, a host serving the tools itself, tests.
+call_listing: ContextVar[Callable[[str], bool] | None] = ContextVar(
+    "repowise_mcp_call_listing", default=None
+)
+
+
+def tool_listed(name: str) -> bool:
+    """Whether the session of the running call lists the tool *name*.
+
+    A response names another tool only where the agent can call it: a hint to
+    a tool its profile or credential leaves out (get_risk on the core profile)
+    sends it to a call it cannot make. True outside a session.
+    """
+    listing = call_listing.get()
+    return listing is None or listing(name)
 
 
 def client_tool_names(
@@ -500,7 +522,6 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
     override = _read_config_override(repo_path)
     tokens = normalize_override(override)
     named, rest = split_profile(tokens)
-    exact = bool(rest) and named is None and not is_delta(rest)
     names = resolve_enabled_tools(
         mcp_tool_registry.entries(),
         is_workspace=_is_workspace(repo_path),
@@ -508,6 +529,8 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
         facts=_availability_facts(repo_path),
         client=client,
     )
+    # A list of unknown names is not in force: the client's default is.
+    exact = named is None and not is_delta(rest) and set(names) <= set(rest)
     return {
         "profile": None if exact else named or default_profile(client),
         "tools": sorted(names),

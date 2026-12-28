@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.decisions.lifecycle import HISTORY_CURRENCIES, is_governing
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud.repository import get_repository_by_path
+from repowise.core.persistence.crud.repository import get_repository_by_path, own_store_repository
 from repowise.core.persistence.models import (
     Repository,
 )
@@ -29,7 +29,7 @@ from repowise.core.persistence.sql import (  # noqa: F401
     escape_like,
     is_missing_table,
 )
-from repowise.server.mcp_server import _checkout, _state
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._query_shape import _is_path  # noqa: F401
 from repowise.server.mcp_server._why_relevance import floor_ranked, question_terms
 
@@ -188,6 +188,10 @@ async def _default_repo(session: AsyncSession) -> Repository:
     scoped = await _scoped_repo(session)
     if scoped is not None:
         return scoped
+    if not _reads_served_store(session):
+        own = await own_store_repository(session)
+        if own is not None:
+            return own
     served = _state.served_path()
     if served:
         for key in dict.fromkeys((served, str(Path(served).resolve()))):
@@ -326,6 +330,9 @@ async def _open_repo_context(repo: str | None) -> Any:
 
 async def _workspace_repo_context(registry: Any, repo: str | None) -> Any:
     """The context of the workspace member *repo* names, the default without one."""
+    if repo is None:
+        _checkout.note_default()
+        repo = _caller_repo.repo_less_repo()
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(

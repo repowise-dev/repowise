@@ -365,6 +365,15 @@ class TestScanWorktreesAndDuplicates:
             "app"
         ]
 
+    def test_a_pointer_in_another_encoding_does_not_stop_the_scan(self, tmp_path: Path) -> None:
+        _make_repo(tmp_path, "app")
+        for name, pointer in (("sub", "/src/caf\xe9/.git/modules/sub"), ("wt", "/\xe9/worktrees/wt")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / ".git").write_bytes(f"gitdir: {pointer}".encode("latin-1"))
+
+        found = scan_for_repos(tmp_path, include_submodules=True).repos
+        assert sorted(r.name for r in found) == ["app", "sub"]
+
     def test_worktree_contents_are_not_scanned(self, tmp_path: Path) -> None:
         """A worktree is a repo boundary: clones inside it are not discovered."""
         _make_repo(tmp_path, "app")

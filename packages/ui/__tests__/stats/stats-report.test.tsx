@@ -123,6 +123,15 @@ describe("RecordsList", () => {
     expect(screen.getByText("2 static import cycles in total")).toBeInTheDocument();
   });
 
+  it("says how many cycles run between folders", () => {
+    render(
+      <RecordsList records={{ largest_cycle: { files: 4, cycle_count: 9, between_folders: 3 } }} />,
+    );
+    expect(
+      screen.getByText("9 static import cycles in total, 3 between folders"),
+    ).toBeInTheDocument();
+  });
+
   it("links records to their file and commit", () => {
     const path = "packages/a/very/deep/directory/structure/that/used/to/be/cut/module.py";
     render(

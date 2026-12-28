@@ -134,6 +134,18 @@ class Checkout:
     common_dir: Path
 
 
+def _resolved(path: str | Path) -> Path:
+    """*path* resolved, raising ``OSError`` for a symlink loop on every Python.
+
+    Since 3.13 a non-strict resolve leaves a loop in the path instead of
+    raising. A resolved path holds no symlink, so one left over is a loop.
+    """
+    resolved = Path(path).resolve()
+    if any(part.is_symlink() for part in (resolved, *resolved.parents)):
+        raise OSError(f"symlink loop: {path}")
+    return resolved
+
+
 def find_checkout(path: str | Path) -> Checkout | None:
     """The git checkout that holds *path*, or ``None``.
 
@@ -144,23 +156,20 @@ def find_checkout(path: str | Path) -> Checkout | None:
     so case and separators compare equal under :func:`os.path.normcase`.
     """
     try:
-        start = Path(path).resolve()
-    except (OSError, ValueError):
-        return None
-    for candidate in (start, *start.parents):
-        if not (candidate / ".git").exists():
-            continue
-        git_dir = resolve_git_dir(candidate)
-        if git_dir is None or not git_dir.is_dir():
-            return None
-        common = _common_dir(git_dir)
-        linked = (candidate / ".git").is_file() or common != git_dir
-        if linked and not _registered_worktree(git_dir, common, candidate):
-            return None
-        try:
+        start = _resolved(path)
+        for candidate in (start, *start.parents):
+            if not (candidate / ".git").exists():
+                continue
+            git_dir = resolve_git_dir(candidate)
+            if git_dir is None or not git_dir.is_dir():
+                return None
+            common = _common_dir(git_dir)
+            linked = (candidate / ".git").is_file() or common != git_dir
+            if linked and not _registered_worktree(git_dir, common, candidate):
+                return None
             return Checkout(candidate, common.resolve())
-        except OSError:
-            return None
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before 3.13
+        return None
     return None
 
 
@@ -200,7 +209,7 @@ def _registered_worktree(git_dir: Path, common: Path, root: Path) -> bool:
     """
     try:
         registered = same_path(git_dir.parent, common / "worktrees")
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
     return registered and _points_back(git_dir, root)
 
@@ -211,7 +220,7 @@ def _points_back(git_dir: Path, root: Path) -> bool:
         raw = (git_dir / "gitdir").read_text(encoding="utf-8").strip()
         named = Path(raw) if Path(raw).is_absolute() else git_dir / raw
         return same_path(named.resolve(), (root / ".git").resolve())
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -243,9 +252,9 @@ def match_checkout(requested: str | Path, indexed: str | Path) -> CheckoutMatch 
     of it. Outside git, only a path inside *indexed* matches.
     """
     try:
-        wanted = Path(requested).resolve()
-        base = Path(indexed).resolve()
-    except (OSError, ValueError):
+        wanted = _resolved(requested)
+        base = _resolved(indexed)
+    except (OSError, RuntimeError, ValueError):
         return None
     wanted_co, base_co = find_checkout(wanted), find_checkout(base)
     if wanted_co is None or base_co is None:

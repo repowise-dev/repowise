@@ -4,6 +4,7 @@ import { ArrowLeftRight } from "lucide-react";
 import { PERF_BOUNDARY_LABEL } from "@repowise-dev/types/health";
 import type { C4IoKind } from "@repowise-dev/types/external-systems";
 import { formatTopPercentile } from "../lib/format";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export type BiomarkerDetailsRecord = Record<string, unknown>;
 
@@ -77,7 +78,7 @@ function PartnerLink({
             onPartnerSelect(path);
           }
         }}
-        className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-2 hover:decoration-current"
+        className={INLINE_LINK}
       >
         {inner}
       </a>
@@ -91,7 +92,7 @@ function PartnerLink({
           e.stopPropagation();
           onPartnerSelect(path);
         }}
-        className="text-left text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-2 hover:decoration-current"
+        className={`text-left ${INLINE_LINK}`}
       >
         {inner}
       </button>
@@ -210,6 +211,7 @@ export function BiomarkerDetails({
     const kind = str(details.boundary_kind);
     const label = kind ? (PERF_BOUNDARY_LABEL[kind as C4IoKind] ?? kind) : null;
     const crossFn = details.cross_function === true;
+    const batched = details.chunked_iteration === true;
     // The resolved caller -> ... -> sink chain (cross-function N+1 only). Each
     // segment is "file.py::Name"; render the bare function names.
     const path = Array.isArray(details.path)
@@ -224,10 +226,14 @@ export function BiomarkerDetails({
             <span className="font-medium text-[var(--color-text-secondary)]">{label}</span>
             {" boundary"}
             {crossFn
-              ? kind === "db"
-                ? " · cross-function N+1"
-                : " · cross-function, in loop"
-              : " · in loop body"}
+              ? batched
+                ? " · cross-function, once per batch"
+                : kind === "db"
+                  ? " · cross-function N+1"
+                  : " · cross-function, in loop"
+              : batched
+                ? " · once per batch"
+                : " · in loop body"}
           </div>
         ) : null}
         {path.length > 1 ? (
@@ -261,13 +267,14 @@ export function BiomarkerDetails({
       break;
     }
     case "function_hotspot": {
+      // Blame counts commits that still own a line: a lower bound.
       const mod = num(details.modification_count) ?? num(details.mod_count);
       const p80 = num(details.repo_p80) ?? num(details.p80);
       line =
         mod == null
           ? null
           : joinStats(
-              `mod ${mod}${p80 != null ? ` / p80 ${p80}` : ""}`,
+              `mod ≥${mod}${p80 != null ? ` / p80 ${p80}` : ""}`,
               num(details.ccn) != null ? `CCN ${num(details.ccn)}` : null,
               num(details.max_nesting) != null
                 ? `nest ${num(details.max_nesting)}`
@@ -280,7 +287,7 @@ export function BiomarkerDetails({
       const recent = num(details.recent_mod_count);
       line = joinStats(
         age != null ? `~${age}d old` : null,
-        recent != null ? `${recent} edits/30d` : null,
+        recent != null ? `≥${recent} edits/30d` : null,
       );
       break;
     }

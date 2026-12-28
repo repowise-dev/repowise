@@ -143,10 +143,10 @@ def _start_frontend(
     Pass ``None`` to skip the local build (e.g. when it's stale or refresh was
     forced) and use only the cached tarball at ``~/.repowise/web``.
 
-    ``host`` is the API's bind address, and the UI takes the same one. The UI
-    rewrites ``/api/*`` to the API on loopback (packages/web/src/middleware.ts),
-    so a UI on the wildcard while the API is loopback-only handed the whole API
-    to the network through the proxy, with every request looking local.
+    ``host`` is the API's bind address, or loopback when that bind is wide and
+    keyless (``command._ui_host``). The UI rewrites ``/api/*`` to the API on
+    loopback (packages/web/src/middleware.ts), so a UI wider than the API's
+    keyless reach hands the whole API to the network, every request looking local.
     """
     env = {
         **os.environ,

@@ -5,9 +5,9 @@ teams, and companies using it internally; a **commercial license** adds the
 enterprise security, compliance, governance, and operations layer, and removes the
 AGPL obligations for anyone embedding Repowise in their own product.
 
-This document covers what the open-source distribution includes, what the commercial
-license adds on top, the status of each commercial capability, the on-premise deployment model, and the available pricing
-models. Specific pricing figures are provided in a separate proposal.
+This page covers what the open-source distribution includes, what the commercial
+license adds, the status of each commercial capability, on-premise deployment and
+the pricing models. Specific prices come in a separate proposal.
 
 > **Looking for the open-source feature set?** The [README](../../README.md) and
 > [docs/](..) cover everything in the AGPL distribution. This document is about what
@@ -41,133 +41,55 @@ scale, in a regulated or security-sensitive environment**:
 
 All of the following ship in `pip install repowise` today, free for internal use.
 
-- **[Five intelligence layers](../layers/INTELLIGENCE_LAYERS.md)**: Graph
-  (tree-sitter AST across 31 languages, two-tier dependency graph, call
-  resolution, heritage extraction, Leiden communities, PageRank / betweenness /
-  SCC), Git (hotspots, ownership, co-change pairs, bus factor, significant
-  commits, contributor profiles, module health), Documentation (a wiki page per
-  module and file, freshness scoring, hybrid search), Decision (architectural
-  decision records linked to graph nodes, staleness tracking), and Code Health
-  (59 deterministic detectors, 1–10 score per file, coverage ingestion, trend
-  alerts). Full detail on each, and what every layer costs to build:
-  **[INTELLIGENCE_LAYERS.md](../layers/INTELLIGENCE_LAYERS.md)**.
-- **Zero LLM calls in every analysis layer.** Graph, git, code health, change
-  risk, dead code and the PR bot's checks make no model calls at all (AI review
-  on pull requests is opt-in), and the whole wiki
-  renders from code structure with no API key (`repowise init --no-prose`).
-  Model-written prose is opt-in, priced before you confirm it, and runs on your
-  own key or fully offline through Ollama. Six of the seven decision sources are
-  deterministic as well; only comment archaeology, which reads rationale prose on
-  high-centrality code, needs a provider.
-- **Ten task-shaped MCP tools**: `get_overview`, `get_answer`, `get_context`,
-  `get_symbol`, `search_codebase`, `get_risk`, `get_change_risk`, `get_why`,
-  `get_dead_code`, `get_health`, plus `list_repos` for workspace routing.
-  Across five models the agent opens **up to 99% fewer files**, writes **up to
-  51% less** and answers **up to 47% faster** (Sonnet 4.6, 71 of 72 answers
-  right), and every model opens fewer files. Side by side with four other context
-  tools, repowise cuts the agent's output by **31.6%** (43 questions,
-  p < 0.0001), the most of the five, in 3.8 tool calls where the bare agent
-  needed 7.2. See [docs/BENCHMARKS.md](../BENCHMARKS.md) for the sample sizes and
-  the method.
-- **Multi-repo workspace intelligence**: cross-repo co-changes, API contract
-  extraction (HTTP / gRPC / topics) with provider↔consumer matching, package
-  dependency mapping, federated MCP queries (`repo="all"`), workspace dashboard and
-  `CLAUDE.md`.
-- **Proactive agent hooks**: SessionStart freshness/trust context, plus
-  PostToolUse enrichment after agent tool use (Bash / Grep / Glob / Read /
-  Edit / Write / Repowise MCP). No LLM calls, pure local SQLite.
-- **Auto-sync**: post-commit hook, file watcher, GitHub webhook, GitLab webhook,
-  polling fallback. Typical incremental update touches 3–10 pages in under 30 s.
-- **Local dashboard**: Chat, Docs, Graph, C4, Search, Symbols, Coverage, Risk,
-  Contributors, Module Health, Hotspots, Dead Code, Decisions, Costs, Blast Radius,
-  Security (local pattern scan), Knowledge Map, and the workspace views.
-- **Dead-code detection**: pure graph traversal, confidence-tiered, framework-aware
-  (ASP.NET, Django, FastAPI, Flask, Rails, Laravel), dynamic-import aware.
-- **Test intelligence, from a coverage report and from the call graph.** Ingests
-  LCOV / Cobertura / Clover / JaCoCo / Go coverprofile like a coverage service,
-  then does the half a coverage service structurally cannot: answers *which
-  tests reach this file* and *which tests does this diff exercise* **with no
-  report at all**, at **97.7% precision** on the files tests call into (against the
-  unit suite's coverage) and **97.5%** on the tests to run (against per-test coverage). Measured and inferred rows are labelled and
-  never averaged. Zero LLM calls, no CI integration needed.
-  ([TEST_INTELLIGENCE.md](../layers/TEST_INTELLIGENCE.md))
-- **Change evidence and governance**: Change Records with an evidence checklist
-  and outcomes, `repowise suspects`, Backstage-shaped components with declared
-  owners compared against recent activity, local change policy (`repowise check`,
-  SARIF and JUnit), assessment, change and inventory reports, and package usage
-  with a CycloneDX 1.6 export. ([CHANGES.md](../layers/CHANGES.md),
-  [components](../layers/REPORTS.md#components-and-ownership), [policy](../layers/REPORTS.md#change-policy),
-  [REPORTS.md](../layers/REPORTS.md))
-- **Scoped access and plugin seams**: REST, MCP over HTTP and webhooks resolve
-  each caller to a principal scoped to repositories and tools, with hashed,
-  expiring tokens. Authentication, team directory, change metadata, event
-  delivery and report sections are named seams a plugin can fill.
-- **Privacy** (self-hosted): source never leaves your infrastructure, BYOK or fully
-  offline via Ollama. Anonymous, opt-out usage telemetry (command, MCP tool and
-  client names, status, duration and coarse environment, never code, paths or
-  repo names; raw events deleted after 90 days) can be turned off with
-  `repowise telemetry disable`, `REPOWISE_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`
-  or `REPOWISE_OFFLINE=1`. Stored:
-  graph, non-reversible embeddings, wiki pages, git metadata, decision records. Raw
-  source is processed transiently and never persisted. Full detail:
-  [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) and
-  [TELEMETRY.md](../reference/TELEMETRY.md).
+- **[Intelligence layers](../layers/INTELLIGENCE_LAYERS.md)**: graph, git,
+  documentation, decisions and [code health](../layers/CODE_HEALTH.md)
+  (59 deterministic detectors, a 1 to 10 score per file).
+- **No model needed**: every analysis layer and the whole wiki build without an
+  LLM or an API key. Model-written prose is opt-in, on your own key or on
+  [Ollama](../start/OFFLINE.md). AI review on pull requests is opt-in too.
+- **Ten task-shaped MCP tools** for coding agents, plus `list_repos` for
+  workspaces ([tools](../agent/MCP_TOOLS.md), [benchmarks](../BENCHMARKS.md)).
+- **[Multi-repo workspaces](../scale/WORKSPACES.md)**: API contracts, co-changes
+  and package dependencies across repositories.
+- **[Agent hooks](../agent/HOOKS.md)**: context that reaches the agent without it
+  asking, from the local index.
+- **[Auto-sync](../scale/AUTO_SYNC.md)**: git hooks, a file watcher, GitHub and
+  GitLab webhooks, and polling.
+- **[Local dashboard](../start/DASHBOARD.md)**: the index in your browser, served
+  from your machine.
+- **[Dead-code detection](../layers/DEAD_CODE.md)**: framework-aware, with a
+  confidence on every finding.
+- **[Test intelligence](../layers/TEST_INTELLIGENCE.md)**: which tests reach a file
+  or a diff, from a coverage report or from the call graph when there is none.
+- **[Change evidence](../layers/CHANGES.md) and
+  [governance](../layers/REPORTS.md)**: Change Records, components and owners, local
+  change policy, reports, and package usage with a CycloneDX 1.6 export.
+- **[Scoped tokens](../reference/API_REFERENCE.md#2-authentication) and
+  [plugin seams](../reference/PLUGINS.md)**: callers limited to repositories and
+  tools, and named places where a plugin can fill in authentication, team
+  directory, change metadata, event delivery and report sections.
+- **[Privacy](SECURITY_COMPLIANCE.md)**: source stays on your infrastructure and
+  raw source is never persisted. [Telemetry](../reference/TELEMETRY.md) is
+  anonymous and can be turned off.
 
 ---
 
 ## 3. First-class language coverage
 
 Repowise parses **31 languages to a full AST** and places **45 on a five-rung
-ladder**, so "do you support X" gets the rung as its answer rather than a yes or a
-no. Both numbers matter and neither is worth quoting alone.
+ladder**: 16 at Full tier, 13 at Good, 2 at Partial, 6 at Lightweight and 8 at
+Structural. [Language support](../layers/LANGUAGE_SUPPORT.md) says what each rung
+gives you and where each language sits.
 
-The 31 are the top three rungs. At **Full tier sit 16** (Python, TypeScript,
-JavaScript, Svelte, Vue, Astro, ArkTS, Java, Kotlin, Go, Rust, C++, **C#**, Scala, Ruby and
-Salesforce Apex) with
-AST parsing, import resolution, named bindings, call resolution, heritage
-extraction, multi-project workspace resolvers, framework-aware edges, per-language
-dynamic-hint extractors, and code-health markers. A further **13 at Good tier** (C,
-Swift, PHP, Dart, Object Pascal/Delphi, COBOL, GDScript, VB.NET, Elixir, F#,
-Objective-C, Perl, Tcl) get most of that without the full health suite. COBOL resolves
-literal `CALL` and local `PERFORM` targets, and `COPY` and
-`EXEC SQL INCLUDE` members resolve to copybooks and DB2 DCLGEN members, but a
-`CALL` through a data item does not;
-GDScript and F# also lack framework edges and named bindings. **2 sit at Partial
-tier** (Luau and Razor/Blazor). SQL/dbt, shell, HTML, and the config formats are
-handled by dedicated extractors on top of that.
+**Languages are never gated.** Every one ships in the AGPL distribution, and
+planned work is on the public [roadmap](../../ROADMAP.md#languages). If you need a
+language or framework that is not there, we can build and maintain it for you
+(§5.4), and the result still ships to everyone under AGPL.
 
-Below the AST line the ladder continues rather than stopping: **6 at Lightweight**
-(Clojure, Haskell, Lean 4, Erlang, HTML, QML) get a real file-to-file import
-graph with no symbol-level claims, and **8 at Structural** (R, Zig,
-Julia, Elm, OCaml, Crystal, Nim, D) get the git intelligence layer only: blame,
-hotspots, co-change, ownership and bug history, with no parsing. Stating the rung
-per language is deliberate, because a support claim that averages these together
-would not survive a technical evaluation. Full ladder:
-[LANGUAGE_SUPPORT.md](../layers/LANGUAGE_SUPPORT.md).
-
-**Languages are never gated.** Every one of them ships in the AGPL distribution,
-including the ones still climbing. COBOL sits at the Good tier; remaining
-work is on the public [roadmap](../../ROADMAP.md#languages). Where you need a language
-or framework that is not there, §5.4 covers having it built and maintained by us
-as a commercial line item, and the result still ships to everyone under AGPL.
-
-For estates built on a particular stack, the relevant Full-tier capabilities are
-worth calling out. For **.NET**, as one example:
-
-| Capability | Detail |
-|------------|--------|
-| Project graph | `.csproj`, `.sln`, `Directory.Build.props` parsed for `<ProjectReference>` / `<PackageReference>` |
-| Multi-project workspace | Namespace → file mapping propagated across projects in a solution |
-| Framework-aware edges | ASP.NET MVC / Minimal API, EF Core `DbContext`, gRPC-dotnet services |
-| Dynamic-hint extraction | .NET DI registrations, `Activator.CreateInstance`, reflection, `InternalsVisibleTo` |
-| Documentation | XML doc comments (`/// <summary>`) extracted into the wiki |
-| Contract extraction | ASP.NET HTTP routes and gRPC-dotnet service defs surfaced as workspace contracts |
-| Dead code | Confidence-tiered, respecting ASP.NET / EF Core decorators and DI registrations |
-
-The same depth exists for the other Full-tier languages. The language pipeline is
-modular by design; adding or deepening a language touches per-language subpackages,
-not the parser core, which is what makes the **custom language / framework
-extensions** in §5.4 a tractable commercial offering.
+As an example of Full-tier depth, a **.NET** estate gets project and package
+references from `.csproj`, `.sln` and `Directory.Build.props`, ASP.NET, EF Core and
+gRPC-dotnet edges, dependency-injection and reflection hints (`InternalsVisibleTo`
+included), XML doc comments in the wiki, and HTTP and gRPC contracts.
 
 ---
 
@@ -232,73 +154,41 @@ Teams plan. Current prices are on
 
 ### 5.1 Security & Compliance
 
-- **Security scanning layer** *(GA: local pattern scan; GA on hosted:
-  graph-aware enrichment)*: pattern-based detection for dangerous APIs
-  (`eval`/`exec`, `pickle.loads`, `shell=True`, `os.system`, hardcoded secrets,
-  concat / f-string SQL, `verify=False`, weak hashes) runs locally today in the
-  dashboard's Security view. On the hosted platform, findings are graph-aware:
-  every vulnerable import site carries hotspot and centrality context from the
-  code graph (feeding a bounded priority bump), and AI agents see security
-  state before modifying a file through the hosted `get_security` MCP tool and
-  the security section `get_risk` attaches.
-- **Language-specific security rulesets** *(set up per deployment)*: rulesets built
-  on top of the per-language dynamic-hint extractors and framework edges. For .NET,
-  the checks include `[Authorize]` coverage on controllers and Minimal API endpoints,
-  `IConfiguration` secret leakage, EF Core raw-SQL risk, `HttpClient` lifetime
-  issues, and `AllowAnonymous` on sensitive routes. Each language's ruleset ships as
-  a focused subset, then expands on customer feedback.
-- **CVE-aware dependency analysis** *(available on the hosted platform, Pro and
-  Teams)*:
-  full dependency inventory from manifests and lock files (all major ecosystems,
-  transitive deps included) matched against the OSV.dev database (which aggregates
-  GitHub Advisory and NVD-derived data), enriched with CISA KEV listing, EPSS
-  exploitation probability, and fix availability, then ranked by a composed
-  priority score. A nightly refresh re-matches stored inventories so new
-  advisories surface without re-indexing, with in-product notifications.
-- **Usage-aware CVE triage** *(available on the hosted platform, Pro and Teams)*: every
-  CVE is labeled by whether your code actually imports the vulnerable package,
-  imports it only from dead code, or doesn't import it at all (with the import
-  sites as clickable evidence), cross-referencing the existing parse and
-  dead-code layers. Unmappable packages are labeled `unknown`, never guessed.
-- **Function-level reachability triage** *(available on the hosted platform,
-  Pro and Teams)*: classifies CVEs by whether the advisory's affected packages or
-  symbols are actually imported, crossing OSV symbol data with the per-import
-  names the indexer captures. Coverage is per-ecosystem and reported
-  in-product: Go is import-path-reliable (the Go vulndb lists affected
-  packages per advisory), PyPI / npm / cargo are assessed only when both the
-  advisory and the code name symbols, and other ecosystems stay at
-  package-level triage. Provably-unreachable findings are discounted, never
-  hidden; nothing is ever claimed without evidence on both sides.
-- **SBOM generation + VEX export** *(available on the hosted platform, Pro and
-  Teams)*:
-  CycloneDX 1.6 SBOM per snapshot with per-dependency license detection and
-  license-risk classification, downloadable in-product, plus dependency diffs
-  between any two snapshots, and a CycloneDX 1.6 **VEX** document that maps
-  the platform's triage, reachability, and human status decisions onto the
-  standard impact-analysis states, generated fresh at download so it always
-  reflects current triage. SPDX and cross-format conversion on the extended
-  roadmap.
-- **Compliance reporting** *(available on the hosted platform, Teams)*:
-  **PCI-DSS 4.0** and **SOC 2** control-coverage reports derived from the live
-  security findings, with per-control evidence drill-ins and JSON / Markdown
-  export. Framed in-product and in every export as coverage signals,
-  not an audit or certification: controls automated findings cannot evidence
-  are marked for manual attestation, never silently passed. ISO 27001
-  Annex A and GDPR / data-residency mappings are on the extended roadmap.
-- **Audit trail** *(available on the hosted platform for the security surface,
-  Teams)*: security reads and actions (scans triggered, vulnerability and
-  secret views, SBOM / VEX exports, compliance views, finding-status changes,
-  and MCP reads by AI agents) logged insert-only with user, IP, and timestamp,
-  queryable in-product and exportable to JSON / CSV, plus an opt-in
-  SIEM-lite stream that forwards audit events to any HTTPS endpoint as signed
-  webhooks. Native Splunk / Datadog / Elastic connectors are on the roadmap.
-- **Secret-in-code detection**: **OSS / self-hosted:** `repowise security scan
-  --history` walks full git history with the same local pattern registry used
-  during `init` / `update` (working-tree scanning), and persists findings
-  locally. **Hosted platform (Pro and Teams):** fingerprint + redacted-preview storage,
-  live-at-`HEAD` flagging, and incremental re-scans, never the secret value.
-  Graph integration (which services / modules referenced a leaked secret) is on
+- **Security scanning layer** *(local pattern scan: GA in open source;
+  graph-aware enrichment: GA on hosted)*: on hosted, each finding carries hotspot
+  and centrality context, and agents see security state before they edit a file
+  through the `get_security` MCP tool and `get_risk`.
+- **Language-specific security rulesets** *(set up per deployment)*: checks built on
+  each language's framework edges. For .NET they include `[Authorize]` coverage,
+  `IConfiguration` secret leakage, EF Core raw SQL, `HttpClient` lifetime and
+  `AllowAnonymous` on sensitive routes. Rulesets start focused and grow on
+  customer feedback.
+- **CVE-aware dependency analysis** *(GA on hosted, Pro and Teams)*: every direct and
+  transitive dependency matched against OSV.dev, ranked by CISA KEV, EPSS and fix
+  availability, and matched again nightly with in-product notifications.
+- **Usage-aware CVE triage** *(GA on hosted, Pro and Teams)*: shows whether your code
+  imports the vulnerable package, imports it only from dead code, or never imports
+  it, with the import sites. Packages that cannot be mapped are labeled `unknown`.
+- **Function-level reachability triage** *(GA on hosted, Pro and Teams)*: checks
+  whether the packages or symbols an advisory names are imported. Go works from
+  import paths. PyPI, npm and cargo need the advisory and the code to name symbols.
+  Other ecosystems stay at package level. Unreachable findings are discounted,
+  never hidden.
+- **SBOM and VEX export** *(GA on hosted, Pro and Teams)*: a CycloneDX 1.6 SBOM per
+  snapshot with license risk, diffs between snapshots, and a VEX document built from
+  current triage. SPDX and format conversion are on the extended roadmap.
+- **Compliance reporting** *(GA on hosted, Teams)*: **PCI-DSS 4.0** and **SOC 2**
+  control-coverage reports with evidence per control and JSON / Markdown export.
+  They are coverage signals, not an audit or certification
+  ([details](SECURITY_COMPLIANCE.md#6-compliance-posture)).
+- **Audit trail** *(GA on hosted for the security surface, Teams)*: an insert-only log
+  of security reads and actions by people and agents, with JSON / CSV export and an
+  opt-in signed webhook stream. Native Splunk, Datadog and Elastic connectors are on
   the roadmap.
+- **Secret detection** *(GA on hosted, Pro and Teams)*: fingerprints and redacted
+  previews only, a flag for secrets live at `HEAD`, and incremental re-scans. In open
+  source, `repowise security scan --history` walks full git history locally. Showing
+  which services reference a leaked secret is on the roadmap.
 
 ### 5.2 Workflow Integrations
 
@@ -306,31 +196,23 @@ Connectors not yet on the hosted platform are scoped and set up for your
 deployment, sequenced by customer demand; integrations beyond this list are
 available on request.
 
-- **Jira** *(available on the hosted platform, Teams)*: architectural decisions
-  linked to the Jira issues that motivated them: links are mined from decision
-  evidence commits (validated against the site's real project keys) or added
-  manually by key, with live-ish status on the decision pages and in `get_why`,
-  so AI agents see the originating ticket next to the rationale. Risk-finding
-  links and PR-impact auto-comments on linked issues are on the roadmap.
-- **Confluence** *(available on the hosted platform, Teams)*: scheduled (weekly
-  or on-demand) publication of the Repowise wiki to a nominated space and parent
-  page, updated in place and never duplicated; every page carries a link-back and
-  a freshness banner stating the exact source commit, with an explicit stale
-  warning when the snapshot trails the repository head.
-- **GitLab.com** *(available on the hosted platform)*: connect a GitLab account,
+- **Jira** *(GA on hosted, Teams)*: architectural decisions linked to the issues that
+  motivated them, mined from commits or added by key, and shown to agents in
+  `get_why`. Risk-finding links and auto-comments on issues are on the roadmap.
+- **Confluence** *(GA on hosted, Teams)*: publishes the wiki to a space and parent page,
+  weekly or on demand. Pages update in place and state the source commit, with a
+  warning when they trail the repository head.
+- **GitLab.com** *(GA on hosted)*: connect a GitLab account,
   add projects, and keep them current on every push or through polling.
 - **GitHub Enterprise / Azure DevOps / GitLab self-managed / Bitbucket** *(set up
   per deployment)*: managed webhooks, a
   PR-comment bot that posts blast-radius and reviewer suggestions, and a
   branch-protection check that blocks merges touching hotspots without a reviewer
   from the ownership list.
-- **Slack & Microsoft Teams**: security alerting is available today on the
-  hosted platform (Teams) as HMAC-signed webhooks with a Slack-compatible
-  format (works with Slack, Microsoft Teams, and Mattermost inbound
-  webhooks): new critical CVEs, live secrets, failed scans, and
-  rotation-overdue reminders, plus the opt-in audit-event stream. Alerts on
-  hotspot drift, bus-factor warnings, and decision staleness run on the same
-  plumbing, routed by ownership, and are set up per deployment.
+- **Slack and Microsoft Teams** *(security alerting GA on hosted, Teams)*: signed
+  webhooks, also accepted by Mattermost, for new critical CVEs, live secrets, failed
+  scans and overdue rotations. Alerts on hotspot drift, bus factor and stale
+  decisions, routed by ownership, are set up per deployment.
 - **SAML / OIDC SSO** *(scoped and set up for your deployment)*: Okta, Entra ID,
   Auth0, Google Workspace, generic SAML 2.0.
 - **SCIM provisioning** *(scoped and set up for your deployment)*: automatic
@@ -338,28 +220,21 @@ available on request.
 
 ### 5.3 Engineering Leadership & Governance
 
-The underlying signals (ownership, bus factor, hotspot trends, decision staleness)
-are already computed and queryable today via the OSS dashboard; the leadership-facing
-presentation and policy layer is the commercial part, set up per deployment.
+The open-source dashboard already shows the underlying signals: ownership, bus
+factor, hotspot trends and decision staleness. Everything below is set up per
+deployment.
 
-- **Engineering leader dashboard** *(set up per deployment)*: bus-factor trends, hotspot
-  evolution over time, cross-repo dead code, ownership drift, decision-staleness
-  curves, scheduled email digests (weekly / sprint / monthly / executive).
-- **Session intelligence harvesting** *(set up per deployment)*: architectural decisions surfaced
-  from AI coding sessions and proposed to the team knowledge base, so tribal
-  knowledge generated *during* AI-assisted work doesn't evaporate when the session
-  ends.
-- **Shared team context layer** *(set up per deployment)*: one `CLAUDE.md` backed by the full graph
-  and decision layer, auto-injected into every team member's IDE / agent session via
-  MCP. Every engineer's agent starts from the same institutional context.
-- **Cross-repo intelligence at scale** *(set up per deployment)*: hotspots, dead code, and ownership
-  across the entire estate with centralized dashboards (beyond the local-workspace
-  scope already shipping in OSS).
-- **Organisation-wide change policy** *(set up per deployment)*: policy authoring and local or
-  CI evaluation ship in open source today (`.repowise/policies.yaml` and
-  `repowise check`). The commercial layer adds central policy management,
-  organisation-wide enforcement across repositories, approval workflows and a
-  policy audit trail.
+- **Engineering leader dashboard**: trends in bus factor, hotspots, ownership and
+  decision staleness, dead code across repositories, and scheduled email digests.
+- **Session intelligence harvesting**: decisions made in AI coding sessions, proposed
+  to the team knowledge base.
+- **Shared team context**: one `CLAUDE.md` backed by the graph and decision layers,
+  delivered to every engineer's agent over MCP.
+- **Cross-repo intelligence at scale**: hotspots, dead code and ownership across the
+  whole estate in central dashboards.
+- **Organisation-wide change policy**: central policy management, enforcement across
+  repositories, approvals and a policy audit trail. Writing policies and running
+  `repowise check` locally or in CI is open source.
 
 <a id="55-enterprise-operations"></a>
 
@@ -413,12 +288,10 @@ an in-memory NetworkX graph. The LLM provider and the git server sit alongside
 Repowise in the same network boundary; no outbound connectivity is required in
 air-gapped mode.
 
-**Indexing:** the graph, git, dead-code, and code-health layers build with zero LLM
-calls (`repowise init --no-prose`), about 20 minutes for a 1.5M-line repository and
-two hours for a 15M-line one on a single laptop
-([scale](../BENCHMARKS.md#scale)); the documentation layer's one-time
-wiki generation scales with repo size and can run in the background. Incremental
-updates after each commit complete in under 30 seconds.
+**Indexing:** the graph, git, dead-code and code-health layers build with no LLM
+calls (`repowise init --no-prose`). See [scale](../BENCHMARKS.md#scale) for
+measured repository sizes. Model-written documentation runs once, scales with
+repository size and can run in the background. Later updates are incremental.
 
 ---
 

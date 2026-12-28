@@ -72,7 +72,7 @@ export function SettingsRow({
           <SaveIndicator state={saveState} error={saveError ?? null} />
         </div>
         {hint && (
-          <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+          <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
             {hint}
           </p>
         )}

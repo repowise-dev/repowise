@@ -103,7 +103,7 @@ def test_text_quotes_the_stored_numbers() -> None:
     # The size is a fact; the why says why it matters here.
     assert core.why == (
         "run has many paths; easier to read and change once split; "
-        "its file is imported by 9 files, changed 12 times in 90 days."
+        "its file is used by 9 files, changed 12 times in 90 days."
     )
     assert ("size", "CCN 44, 50 lines, nests 4 deep") in [(f.label, f.value) for f in core.facts]
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
@@ -377,7 +377,7 @@ def test_an_unnamed_helper_is_left_out_of_titles() -> None:
 
 
 def test_an_item_no_test_reaches_says_to_pin_its_behaviour_first() -> None:
-    first = "No test reaches this; add a characterization test for `run` before the edit."
+    first = "Check whether a test runs `run`; if none does, add a characterization test before the edit."
     row = copy.deepcopy(REFACTORING[0])
     row["details"]["validation_profiles"] = [
         {"id": "validation_1", "basis": "unknown", "total": 0, "tests": [], "commands": [],
@@ -474,6 +474,48 @@ def test_an_unstaged_plan_reads_as_before() -> None:
         "Start breaking up run (CCN 44, 50 lines): first lift lines 20-35"
     )
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
+
+
+def _second_run() -> tuple[list, list]:
+    """``src/core.py`` with a second ``run`` at lines 70-95: the item's second
+    step lifts lines 75-80 out of that one, not the ``run`` at line 10."""
+    row = copy.deepcopy(REFACTORING[0])
+    row["details"]["steps"][1].update(line_start=70, line_end=95)
+    plans = copy.deepcopy(PLANS)
+    plans[1]["plan"]["span"] = {"start": 75, "end": 80}
+    return [row], plans
+
+
+def _refactor_item(refactoring: list, plans: list):
+    return next(i for i in _build(refactoring=refactoring, plans=plans).items
+                if i.kind == "refactor")
+
+
+def test_steps_on_same_named_methods_name_each_by_its_line() -> None:
+    # A file may hold several methods of one name (``apply`` in seven classes);
+    # the bare name made lines 75-80 read as part of the run at line 10.
+    core = _refactor_item(*_second_run())
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run (line 10) into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of run (line 70) into <name>(); name it for what the lines do",
+    ]
+
+
+def test_steps_whose_name_is_unique_read_as_before() -> None:
+    # Two lifts from the one run at line 10 share its name and its line.
+    core = next(i for i in _build().items if i.kind == "refactor")
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 40-41 of run into <name>(); name it for what the lines do",
+    ]
+    # Methods of different names need no line to tell them apart.
+    refactoring, plans = _second_run()
+    refactoring[0]["details"]["steps"][1]["target_symbol"] = "walk"
+    core = _refactor_item(refactoring, plans)
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of walk into <name>(); name it for what the lines do",
+    ]
 
 
 def _anchored_plans(anchors: dict, staged: bool = False) -> list:
@@ -702,7 +744,7 @@ def test_a_function_item_shows_its_own_history_never_another_functions() -> None
     findings = [*FINDINGS, _hotspot("Client.__init__", 7), _hotspot("Engine.run", 9)]
     core = next(i for i in _build(findings=findings).items if i.kind == "refactor")
     values = [c.value for c in core.context]
-    assert "Engine.run changed in 9 commits" in values
+    assert "Engine.run changed in at least 9 commits" in values
     assert not any("__init__" in v for v in values)
     # File-level history still rides along.
     assert ("recent changes", "changed 12 times in 90 days") in [
@@ -712,9 +754,9 @@ def test_a_function_item_shows_its_own_history_never_another_functions() -> None
 
 def test_a_function_item_says_its_file_is_imported_not_that_it_is() -> None:
     core = next(i for i in _build().items if i.kind == "refactor")
-    assert core.why.endswith("its file is imported by 9 files, changed 12 times in 90 days.")
-    assert core.risk.text == "Touches 1 file; its file is imported by 9 files."
-    assert ("files that import its file", "9") in [(f.label, f.value) for f in core.facts]
+    assert core.why.endswith("its file is used by 9 files, changed 12 times in 90 days.")
+    assert core.risk.text == "Touches 1 file; its file is used by 9 files."
+    assert ("files that use its file", "9") in [(f.label, f.value) for f in core.facts]
 
 
 def test_history_matches_the_items_qualified_symbol() -> None:

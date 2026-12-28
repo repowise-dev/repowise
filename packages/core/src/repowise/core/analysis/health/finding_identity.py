@@ -29,6 +29,7 @@ from typing import Any
 from repowise.core.references import path_identity
 
 from .biomarker_names import identity_biomarker
+from .marks import NOT_DETECTED_KEY
 from .rows import detail_map, field
 
 FINDING_ID_VERSION = 2
@@ -156,7 +157,10 @@ def legacy_finding_public_id(row: Any) -> str:
     details = {
         key: value
         for key, value in detail_map(row).items()
-        if key not in _DERIVED_DETAIL_KEYS and key not in _STAMP_KEYS and key not in absent
+        if key not in _DERIVED_DETAIL_KEYS
+        and key not in _STAMP_KEYS
+        and key not in absent
+        and key != NOT_DETECTED_KEY
     }
     return _digest(
         {

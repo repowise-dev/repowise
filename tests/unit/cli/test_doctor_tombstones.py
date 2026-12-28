@@ -69,7 +69,7 @@ async def _build_repo(tmp_path: Path) -> Path:
             )
         await session.commit()
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     for page_id in (LIVE, LEFT):

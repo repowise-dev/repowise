@@ -45,11 +45,16 @@ LANGUAGE_SUFFIXES: dict[str, tuple[str, ...]] = {
     "dotnet": (".cs",),
 }
 
+#: C and C++ headers: code, but a runner builds the source file that includes one,
+#: so a header is never a test itself, whatever its name (``test_macros.h``).
+HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx")
+
 #: Every extension a test runner loads, test or not.
 TEST_CODE_SUFFIXES = frozenset(
     {".py", ".go", ".java", ".kt", ".kts", ".scala", ".groovy", ".rb", ".cs", ".fs"}
     | set(JS_SUFFIXES)
-    | {".rs", ".php", ".swift", ".ex", ".exs", ".dart", ".c", ".cc", ".cpp", ".cls"}
+    | {".rs", ".php", ".swift", ".ex", ".exs", ".dart", ".cls"}
+    | {".c", ".cc", ".cpp", ".cxx", *HEADER_SUFFIXES}
     | {".t", ".pl", ".pm", ".test", ".tcl"}
 )
 
@@ -182,6 +187,7 @@ def format_args(args: Iterable[str]) -> str:
 
 
 __all__ = [
+    "HEADER_SUFFIXES",
     "JS_SUFFIXES",
     "LANGUAGE_SUFFIXES",
     "PYTHON_SUFFIXES",

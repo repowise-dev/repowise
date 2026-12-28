@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from repowise.cli.commands.generate_cmd.engine import _page_stats
+from repowise.core.generation.scope import has_model_written_page
 from repowise.core.persistence.crud import upsert_page, upsert_repository
 from repowise.core.persistence.database import init_db
 from repowise.core.persistence.models import Page
@@ -123,3 +124,17 @@ async def test_a_stale_model_free_page_is_not_pointed_at_generate_stale(session_
     _, _, stale_ids = await _page_stats(session_factory, repo_id)
 
     assert stale_ids == {"module_page:pkg"}
+
+
+async def test_a_wiki_of_template_pages_has_no_model_written_page(session_factory, tmp_path):
+    repo_id = await _seed(
+        session_factory,
+        tmp_path,
+        ("module_page:pkg", "module_page", "template", {"stub_fallback_error": "401"}),
+    )
+    async with session_factory() as session:
+        assert not await has_model_written_page(session, repo_id)
+
+    await _seed(session_factory, tmp_path, ("module_page:lib", "module_page", "mock", None))
+    async with session_factory() as session:
+        assert await has_model_written_page(session, repo_id)

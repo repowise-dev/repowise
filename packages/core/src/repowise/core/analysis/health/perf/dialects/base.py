@@ -299,6 +299,11 @@ class BasePerfDialect:
         around it (``await limit(() => call())``), rather than being stored for later."""
         return False
 
+    def runs_on_event(self, closure: Node) -> bool:
+        """*closure* is a handler of a user event (``b.onclick = () => save(p)``):
+        it runs when the user acts, not when the function that binds it is called."""
+        return False
+
     # -- loop / string / async predicates -------------------------------------
 
     def is_constant_loop(self, node: Node) -> bool:
@@ -886,6 +891,13 @@ class BasePerfDialect:
         """True if the blocking ``node`` (a ``blocking_sync_api`` call or an
         ``async_blocking_member`` read) targets a task that is provably complete
         because it was awaited earlier in the same method. Default ``False``.
+        """
+        return False
+
+    def zero_timeout_wait(self, node: Node) -> bool:
+        """True if the blocking ``node`` passes a zero timeout, so it cannot
+        actually stall the caller. Used for the C# ``Wait(0)`` /
+        ``Wait(TimeSpan.Zero)`` poll. Default ``False``.
         """
         return False
 

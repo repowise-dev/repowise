@@ -23,3 +23,17 @@ export function asCaller(init: RequestInit | undefined, bearer: string): Request
   const { next: _next, ...rest } = init ?? {};
   return { ...rest, headers, cache: "no-store" };
 }
+
+/**
+ * *init* naming the reader's `Host` in `X-Forwarded-Host`, as the `/api/*`
+ * rewrite does for the browser's own calls. A keyless API refuses a name that
+ * could be DNS-rebound, so a page rendered for such a name reads nothing. The
+ * header is part of the fetch cache key, so one name's answer never serves
+ * another's.
+ */
+export function asReaderHost(init: RequestInit | undefined, host: string | null): RequestInit {
+  if (!host) return init ?? {};
+  const headers = new Headers(init?.headers);
+  headers.set("X-Forwarded-Host", host);
+  return { ...init, headers };
+}

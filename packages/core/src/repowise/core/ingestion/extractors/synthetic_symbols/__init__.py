@@ -33,6 +33,7 @@ from .java_records import java_record_synthetic_symbols
 from .jvm_codegen import jvm_codegen_synthetic_symbols
 from .kotlin_jvm import kotlin_synthetic_symbols
 from .lombok import lombok_synthetic_symbols
+from .rust_macro_items import rust_macro_item_symbols
 from .sfc_component import sfc_component_symbols
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ _SYNTHETIC_PROVIDERS: dict[str, list[_Provider]] = {
     "kotlin": [kotlin_synthetic_symbols],
     "cpp": [cpp_macro_synthetic_symbols],
     "c": [cpp_macro_synthetic_symbols],
+    "rust": [rust_macro_item_symbols],
     "svelte": [sfc_component_symbols],
     "vue": [sfc_component_symbols],
     "astro": [sfc_component_symbols],

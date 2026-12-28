@@ -3,10 +3,10 @@
 Every language dialect was the same loop over a provider regex and a consumer
 regex, differing only in the pattern, the display wording and the origin.
 The real per-language facts are declared instead of coded: C# has two
-provider shapes, TypeScript has no consumer shape and one shape that names a
-method, and a shape other libraries share (a bare ``new XxxClient(...)``, an
-``addService(...)``) declares a ``gate``: a marker the file must carry before
-that shape means anything.
+provider shapes, TypeScript has one shape that names a method, and a shape
+other libraries share (a bare ``new XxxClient(...)``, an ``addService(...)``,
+a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the file must carry
+before that shape means anything.
 
 ``.proto`` is not here — it is an IDL with a real grammar, not a stub shape.
 """
@@ -41,9 +41,30 @@ _CSHARP_GRPC_GATE = re.compile(
     r"\bGrpcChannel\b|\bGrpc\.(?:Net|Core)\b|\bCallInvoker\b|\bChannelBase\b"
     r"|\bAddGrpcClient\b|\busing\s+(?:\w+\s*=\s*)?(?:[\w.]+\.)?Grpc\b"
 )
+#: A Go file that talks gRPC or Connect: it imports the runtime, or a generated
+#: package. The second alone is common, where another file dials the connection
+#: (`pb "shop/genproto"`), and is told by a `...pb` alias or a path segment
+#: generated code is kept under. The protobuf runtime sits under such a segment
+#: without being one, and `return "proto"` is shaped like an aliased import.
+_GO_GRPC_GATE = re.compile(
+    r'"(?:google\.golang\.org/grpc|connectrpc\.com/connect|github\.com/bufbuild/connect-go)[/"]'
+    r'|^[ \t]*(?!return\b|(?:import[ \t]+)?(?:\w+[ \t]+)?'
+    r'"(?:google\.golang\.org|github\.com/(?:golang|gogo))/protobuf[/"])'
+    r'(?:import[ \t]+)?(?:\w*pb[ \t]+"[^"\s]+"'
+    r'|(?:\w+[ \t]+)?"(?:[^"\s]{0,200}/)?(?:[\w-]{0,80}(?:pb|grpc|connect)|genproto|protogen|protos?|protobuf|gen)'
+    r'(?:/[^"\s]{0,200})?")[ \t]*(?://.*)?$',
+    re.MULTILINE,
+)
 #: The client class gRPC-dotnet generates, nested in its service's class:
 #: `Basket.BasketClient`, namespace-qualified or not. Group 1 is the service.
 _CSHARP_CLIENT_TYPE = r"(?:global::)?(?:[\w.]+\.)?(\w+)\.\1Client"
+#: A JS or TS file that names grpc-js or the legacy `grpc` package in a string.
+_JS_GRPC_GATE = re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")
+#: The same package in an import or require, for a shape weaker than `addService`.
+_JS_GRPC_IMPORT_GATE = re.compile(
+    r"""(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*['"](?:@grpc/grpc-js|grpc)['"]"""
+)
+
 
 @dataclass(frozen=True)
 class _Rule:
@@ -79,9 +100,15 @@ LANGUAGES: tuple[_Language, ...] = (
             # pb.RegisterAuthServiceServer(grpcServer, &impl{})
             _Rule("provider", re.compile(r"\.Register(\w+)Server\s*\("),
                   "go:Register{service}Server", "go_register", _ROUTE_REGISTRATION),
-            # pb.NewAuthServiceClient(conn)
-            _Rule("consumer", re.compile(r"\.New(\w+)Client\s*\("),
+            # pb.NewAuthServiceClient(conn): the usual name of a proto service, read
+            # anywhere, as a generated package can live under any path.
+            _Rule("consumer", re.compile(r"\.New(\w+Service)Client\s*\("),
                   "go:New{service}Client", "go_client", _CLIENT_CALL),
+            # pb.NewGreeterClient(conn): any library may name a constructor so
+            # (`resty.NewWithClient(hc)`), hence the gate.
+            _Rule("consumer", re.compile(r"\.New(\w+)(?<!Service)Client\s*\("),
+                  "go:New{service}Client", "go_client", _CLIENT_CALL,
+                  gate=_GO_GRPC_GATE),
         ),
         requires=("Register", "Client"),
     ),
@@ -120,15 +147,33 @@ LANGUAGES: tuple[_Language, ...] = (
             _Rule("provider", re.compile(r"@GrpcMethod\s*\(\s*'(\w+)'\s*,\s*'(\w+)'\s*\)"),
                   "ts:@GrpcMethod('{service}', '{method}')", "ts_decorator", _ROUTE_REGISTRATION,
                   method_group=2),
+            _Rule("consumer",
+                  re.compile(r"(?<![\w$.])createClient\s*\(\s*(?:[\w$]+\.)*?"
+                             r"(?!(?i:mock|test|fake))([A-Z]\w*)\s*,"),
+                  "js:createClient({service})", "js_connect_client", _CLIENT_CALL,
+                  gate=re.compile(
+                      r"""\{[^{}]{0,1000}?\bcreateClient\b(?!\s*(?:as\b|:))[^{}]{0,1000}\}\s*"""
+                      r"""(?:from\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)"""
+                      r"""['"]@connectrpc/connect['"]"""
+                  )),
             # server.addService(pkg.PaymentService.service, {charge}): grpc-js or the
             # legacy `grpc` package, the proto often loaded at runtime. A proto service
             # name is PascalCase, so `this.service` names nothing.
             _Rule("provider",
                   re.compile(r"\.addService\s*\(\s*(?:[\w$]+\.)*?([A-Z]\w*)\.service\b"),
                   "js:addService({service}.service)", "js_add_service", _ROUTE_REGISTRATION,
-                  gate=re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")),
+                  gate=_JS_GRPC_GATE),
+            # new UserServiceClient(addr, creds), new pb.UserServiceClient(...): a
+            # grpc-js stub. Any class may be named so, hence the import gate; mocks
+            # (`MockXClient`, `FakeXClient`) and `HttpClient` are named out, not by a
+            # prefix that would also drop `TestRunnerService` or `HttpGatewayService`.
+            _Rule("consumer",
+                  re.compile(r"\bnew\s+(?:[\w$]+\.)*(?!(?:Mock|Fake)[A-Z]|Https?Client\b)"
+                             r"(\w+)Client\s*\("),
+                  "js:new {service}Client", "js_client", _NAME_HEURISTIC,
+                  gate=_JS_GRPC_IMPORT_GATE),
         ),
-        requires=("@GrpcMethod", "addService"),
+        requires=("@GrpcMethod", "addService", "Client"),
     ),
     _Language(
         name="csharp",

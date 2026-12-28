@@ -60,6 +60,29 @@ def _resolve_db_url() -> None:
     console.print(f"[dim]Using local database: {local_db}[/dim]")
 
 
+def _credential_configured() -> bool:
+    """The API's own test (``LocalAuthenticator.configured``), read before it
+    starts: a shared key in the environment or a scoped-tokens file."""
+    from repowise.server.auth import _tokens_file_present, tokens_file_path
+
+    return os.environ.get("REPOWISE_API_KEY") is not None or _tokens_file_present(
+        tokens_file_path()
+    )
+
+
+def _ui_host(host: str) -> str:
+    """Where the web UI binds: the API's host, or loopback on a keyless wide bind.
+
+    The UI passes ``/api/*`` to the API over loopback and its server-rendered
+    pages read the API from loopback, so to the API every request the UI
+    relays is local. On a keyless server a UI reachable from the network would
+    therefore hand the network the whole API, so it stays on this machine.
+    """
+    if host in _LOOPBACK_HOSTS or _credential_configured():
+        return host
+    return "127.0.0.1"
+
+
 def _configure_host_env(host: str) -> None:
     """Publish the bind as ``REPOWISE_HOST`` and warn on a keyless wide bind.
 
@@ -67,11 +90,11 @@ def _configure_host_env(host: str) -> None:
     set before uvicorn imports the app factory (workers inherit it).
     """
     os.environ["REPOWISE_HOST"] = host
-    if os.environ.get("REPOWISE_API_KEY") or host in _LOOPBACK_HOSTS:
+    if host in _LOOPBACK_HOSTS or _credential_configured():
         return
     console.print(
         f"[yellow]Binding to {host} without REPOWISE_API_KEY: non-local requests "
-        f"will be refused.[/yellow]\n"
+        f"will be refused, and the web UI listens on 127.0.0.1 only.[/yellow]\n"
         "[dim]Set REPOWISE_API_KEY to allow them, or bind to 127.0.0.1.[/dim]"
     )
 
@@ -155,6 +178,11 @@ def _run_api(
             port=port,
             workers=workers,
             log_level="info",
+            # Keyless access is decided from the socket peer (deps.client_is_local).
+            # uvicorn's default rewrites that peer from X-Forwarded-For whenever
+            # the connection comes from loopback, which every request relayed
+            # by the web UI does, so any client could name itself local.
+            proxy_headers=False,
         )
     except SystemExit as exc:
         if exc.code in (0, None):
@@ -240,9 +268,9 @@ def serve_command(
 
     frontend_proc: subprocess.Popen | None = None
     if not no_ui:
-        # The UI takes the same bind as the API, so probe there.
-        ui_port = _ports._find_free_port(host, ui_port, "web UI")
-        frontend_proc = _frontend._launch_web_ui(host, port, ui_port, refresh_ui=refresh_ui)
+        ui_host = _ui_host(host)
+        ui_port = _ports._find_free_port(ui_host, ui_port, "web UI")
+        frontend_proc = _frontend._launch_web_ui(ui_host, port, ui_port, refresh_ui=refresh_ui)
     _maybe_open_browser(frontend_proc, ui_port, no_open=no_open)
 
     console.print(f"[green]API server starting on http://{host}:{port}[/green]")

@@ -37,6 +37,19 @@ export function useSetupData(repoId: string | null) {
   return useSWR<SetupResponse>(repoId ? setupKey(repoId) : null, () => getRepoSetup(repoId!), QUIET);
 }
 
+/**
+ * Whether a model can answer questions in this repository: a key or a local
+ * model, or a signed-in agent CLI on a paid plan (the server's
+ * `configured_providers`, the same sources the Setup steps read). True until
+ * the answer arrives and when it cannot be read, so an invitation to ask is
+ * never withdrawn on a guess; Chat says what is missing if anything is.
+ */
+export function useCanAsk(repoId: string): boolean {
+  const { data } = useSetupData(repoId);
+  const ready = data?.model?.configured_providers;
+  return ready === undefined || ready.length > 0;
+}
+
 export function useOnboardingState(enabled = true) {
   return useSWR(enabled ? ONBOARDING_KEY : null, getOnboardingState, QUIET);
 }

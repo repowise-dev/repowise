@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._cli_runner import split_runner
+
 
 @pytest.fixture(autouse=True)
 def _pinned_home(_isolated_home, monkeypatch):
@@ -38,7 +40,6 @@ def instrumented(monkeypatch):
     Returns ``run(group, args) -> (result, fields)``: the ``CliRunner`` result
     and the keyword arguments of the one ``command_run`` event recorded.
     """
-    from click.testing import CliRunner
 
     from repowise.cli._instrumented_group import InstrumentedGroup
     from repowise.cli.platform import telemetry
@@ -53,7 +54,7 @@ def instrumented(monkeypatch):
         telemetry.drain_command_outcome()
         root = InstrumentedGroup("repowise")
         root.add_command(group)
-        result = CliRunner(mix_stderr=False).invoke(root, [group.name, *args])
+        result = split_runner().invoke(root, [group.name, *args])
         assert len(recorded) == 1, result.output
         return result, recorded.pop()
 

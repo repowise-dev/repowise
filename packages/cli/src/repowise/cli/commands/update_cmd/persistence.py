@@ -13,6 +13,7 @@ import math
 import os
 import time
 from collections.abc import Collection, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from repowise.cli.helpers import (
     err_console,
     head_commit_ts,
     load_config,
+    load_state,
     run_async,
     save_state,
 )
@@ -35,12 +37,12 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
-from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
@@ -383,6 +385,7 @@ def save_prune_hold(repo_path: Path, state: dict, exc: PruneHoldError) -> None:
     """Record the repair after SQL rollback, without changing either pointer."""
     record_prune_refusal(state, exc.failed_steps)
     save_state(repo_path, state)
+    save_hold_evidence(repo_path, exc.held)
     console.print(f"[yellow]{exc}[/yellow]")
 
 
@@ -393,10 +396,12 @@ def _rescore_stale_findings(
     *,
     head_ts: float | None,
     parsed_files: list | None,
+    source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
     git_persisted: bool,
     timings: PhaseTimings | None,
+    write_began: datetime,
 ) -> tuple[Any, Any, Any]:
     """Re-score health and rescan security repo-wide when they are stale.
 
@@ -420,6 +425,7 @@ def _rescore_stale_findings(
                 parsed_files or [],
                 exclude_patterns or [],
                 timings=timings,
+                rewrite_since=write_began,
             )
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
@@ -446,7 +452,13 @@ def _rescore_stale_findings(
         from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
         with timed(timings, "security_rescan"):
-            if run_full_security_rescan(repo_path, exclude_patterns or []):
+            if run_full_security_rescan(
+                repo_path,
+                exclude_patterns or [],
+                state,
+                parsed_files=parsed_files,
+                source_map=source_map,
+            ):
                 security_scanner_version = SECURITY_SCANNER_VERSION
     return last_full_rescore_at, health_analyzer_version, security_scanner_version
 
@@ -529,7 +541,8 @@ async def _has_full_text_rows(repo_path: Any) -> bool | None:
         if engine.dialect.name == "sqlite" and await page_fts_state(engine) != PageFtsState.PRESENT:
             return None
         sql = (
-            "SELECT 1 FROM page_fts f JOIN wiki_pages p ON p.id = f.page_id "
+            "SELECT 1 FROM page_fts f "
+            "JOIN wiki_pages p ON p.id = f.page_id AND p.repository_id = f.repository_id "
             "WHERE p.repository_id = :repo_id AND p.freshness_status != 'tombstone' LIMIT 1"
             if engine.dialect.name == "sqlite"
             else "SELECT 1 FROM wiki_pages "
@@ -605,11 +618,34 @@ def _backfill_legacy_scope(
     return updates
 
 
+async def no_model_page(repo_path: Any) -> bool:
+    """Whether no model wrote any page; False when the store cannot say."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli._helpers.db import repo_index_session
+    from repowise.core.generation.scope import has_model_written_page
+
+    try:
+        async with repo_index_session(repo_path) as opened:
+            return opened is not None and not await has_model_written_page(*opened)
+    except SQLAlchemyError as exc:
+        log.debug("model_page_check_failed", error=str(exc))
+        return False
+
+
 def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> None:
     """Stamp the index scope, counting this run's failed steps as unavailable."""
-    from repowise.core.index_scope import resolve_index_scope, stamp_index_scope
+    from repowise.core.index_scope import (
+        resolve_index_scope,
+        stamp_index_scope,
+        withdraw_model_claim,
+    )
 
     config = load_config(repo_path)
+    # ``generate`` alone records "mixed", and once did so after every page failed.
+    provenance = resolve_index_scope(new_state, config)["content_provenance"]
+    if provenance == "mixed" and run_async(no_model_page(repo_path)):
+        withdraw_model_claim(new_state, config)
     scope = resolve_index_scope(new_state, config)
     coverage = new_state.get("git_history_coverage")
     updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
@@ -845,6 +881,7 @@ def _persist_index_only_update(
     ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
+    from repowise.core.pipeline.index_ahead import settle_index_ahead
 
     degraded = degraded if degraded is not None else []
     # Failures whose input was this commit range, kept apart from ``degraded``
@@ -858,6 +895,7 @@ def _persist_index_only_update(
     # no longer agrees with the commit about to be recorded (#5410).
     prune_refusals: list[str] = []
     degraded_before_persist = len(degraded)
+    write_began = datetime.now(UTC)
     run_async(
         persist_incremental_index(
             repo_path,
@@ -890,8 +928,8 @@ def _persist_index_only_update(
     )
     if require_config_rebuild_success and len(degraded) > degraded_before_persist:
         raise RuntimeError(
-            "Configuration rebuild did not update every dependent store; "
-            "the previous fingerprint was retained so the next update retries."
+            "The rebuild did not update every dependent store; "
+            "the previous state was retained so the next update retries."
         )
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import config_dependency_fingerprints
@@ -906,10 +944,12 @@ def _persist_index_only_update(
             state,
             head_ts=head_ts,
             parsed_files=parsed_files,
+            source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
             git_persisted="Git persist" not in failed_steps,
             timings=timings,
+            write_began=write_began,
         )
     )
     stored_dependency_fps = state.get("config_dependency_fingerprints")
@@ -956,7 +996,7 @@ def _persist_index_only_update(
         new_state["pending_repair"] = unchecked_repair
     # A hold recorded by an earlier run survives anything short of a run that
     # actually cleared the stale rows; only a clean persist may drop it.
-    clear_prune_refusal(new_state)
+    clear_prune_refusal(new_state, repo_path)
     if failed_steps:
         prior = {**new_state, "last_sync_commit": state.get("last_sync_commit")}
         record_repair_marker(new_state, prior, failed_steps)
@@ -986,6 +1026,7 @@ def _persist_index_only_update(
     content_clean = not (failed_steps or prune_refusals or content_docs_pending)
     _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     if not (failed_steps or prune_refusals):
+        settle_index_ahead(new_state)
         # Files an extractor change added or dropped are in this persist; a run
         # that left work behind keeps the old stamp so the next one re-covers them.
         from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
@@ -1129,167 +1170,38 @@ class PageCheckpointer:
             await self._engine.dispose()
 
 
-def _persist_full_update(
-    *,
-    repo_path: Any,
-    repo_name: str,
-    generated_pages: list,
-    file_diffs: list,
-    git_meta_map: dict,
-    new_decision_markers: list,
-    decision_vector_store: Any | None,
-    provider: Any,
-    partial_health_report: Any,
-    dead_code_report: Any,
-    graph_builder: Any,
-    knowledge_graph_result: Any | None,
-    degraded: list[str],
-    dead_code_failed: bool = False,
-    doc_drift_report: Any | None = None,
-    decay_paths: list[str] | None = None,
-    parsed_files: list | None = None,
-    source_map: dict | None = None,
-    git_decay_map: dict | None = None,
-    full_git_summary: Any | None = None,
-    reconcile_full_scope: bool = False,
-    reconcile_full_generation: bool = False,
-    require_config_rebuild_success: bool = False,
-    require_decision_persist_success: bool = False,
-    history_window_changed: bool = False,
-    failed_steps: list[str] | None = None,
-    retry_prune: bool = False,
-    prune_refusals: list[str] | None = None,
-    timings: PhaseTimings | None = None,
-) -> int:
-    """Persist a full (LLM-regenerating) update in one transaction.
+#: What the index write settles; every other stamp of the run waits for the docs write.
+_INDEX_STAMPS = (
+    "graph_update",
+    "last_full_rescore_at",
+    "health_analyzer_version",
+    "security_scanner_version",
+    "working_tree_paths",
+)
 
-    Mirrors :func:`repowise.core.pipeline.incremental.persist_incremental_index`:
-    one engine, one session, so a crash rolls the whole batch back instead of
-    leaving pages committed but health/git/graph rows from the previous
-    commit (the old shape here was eight separate auto-committing sessions).
-    Page upserts fail loudly — pages are the point of docs mode; every other
-    step degrades into ``degraded`` with a logged warning. FTS indexing stays
-    outside the transaction: it is rebuildable and non-transactional anyway.
 
-    Returns the repository's total page count after the write, so the caller
-    can stamp ``state["total_pages"]`` with the real DB total (regeneration
-    upserts existing pages, so accumulating ``len(generated_pages)`` inflates
-    the count forever).
+def save_index_state(run: Any, failed_steps: list[str]) -> None:
+    """Record a docs-mode update's index write, before its pages are written.
 
-    ``failed_steps`` (when supplied) collects the range-scoped failed steps,
-    as :func:`~repowise.core.pipeline.incremental.persist_incremental_index` does.
+    Built on the stored state, not the run's: the page plan, config, renderer,
+    extractor and history stamps say the documentation followed too, and a run
+    stopped from here on must still find that work owed. ``last_docs_commit``
+    stays, so the next docs update covers the same range again.
     """
-    return run_async(
-        _persist_full_update_async(
-            repo_path=repo_path,
-            repo_name=repo_name,
-            generated_pages=generated_pages,
-            file_diffs=file_diffs,
-            git_meta_map=git_meta_map,
-            new_decision_markers=new_decision_markers,
-            decision_vector_store=decision_vector_store,
-            provider=provider,
-            partial_health_report=partial_health_report,
-            dead_code_report=dead_code_report,
-            dead_code_failed=dead_code_failed,
-            graph_builder=graph_builder,
-            knowledge_graph_result=knowledge_graph_result,
-            degraded=degraded,
-            doc_drift_report=doc_drift_report,
-            decay_paths=decay_paths,
-            parsed_files=parsed_files,
-            source_map=source_map,
-            git_decay_map=git_decay_map,
-            full_git_summary=full_git_summary,
-            reconcile_full_scope=reconcile_full_scope,
-            reconcile_full_generation=reconcile_full_generation,
-            require_config_rebuild_success=require_config_rebuild_success,
-            require_decision_persist_success=require_decision_persist_success,
-            history_window_changed=history_window_changed,
-            failed_steps=failed_steps,
-            retry_prune=retry_prune,
-            prune_refusals=prune_refusals if prune_refusals is not None else [],
-            timings=timings,
-        )
-    )
-
-
-async def _persist_full_update_async(
-    *,
-    repo_path: Any,
-    repo_name: str,
-    generated_pages: list,
-    file_diffs: list,
-    git_meta_map: dict,
-    new_decision_markers: list,
-    decision_vector_store: Any | None,
-    provider: Any,
-    partial_health_report: Any,
-    dead_code_report: Any,
-    graph_builder: Any,
-    knowledge_graph_result: Any | None,
-    degraded: list[str],
-    dead_code_failed: bool = False,
-    doc_drift_report: Any | None = None,
-    decay_paths: list[str] | None = None,
-    parsed_files: list | None = None,
-    source_map: dict | None = None,
-    git_decay_map: dict | None = None,
-    full_git_summary: Any | None = None,
-    reconcile_full_scope: bool = False,
-    reconcile_full_generation: bool = False,
-    require_config_rebuild_success: bool = False,
-    require_decision_persist_success: bool = False,
-    history_window_changed: bool = False,
-    failed_steps: list[str] | None = None,
-    retry_prune: bool = False,
-    prune_refusals: list[str] | None = None,
-    timings: PhaseTimings | None = None,
-) -> int:
-    from .full_persist import FullUpdatePersist, write_full_update
-
-    ctx = FullUpdatePersist(
-        repo_path=repo_path,
-        repo_name=repo_name,
-        generated_pages=generated_pages,
-        file_diffs=file_diffs,
-        git_meta_map=git_meta_map,
-        new_decision_markers=new_decision_markers,
-        decision_vector_store=decision_vector_store,
-        provider=provider,
-        partial_health_report=partial_health_report,
-        dead_code_report=dead_code_report,
-        dead_code_failed=dead_code_failed,
-        graph_builder=graph_builder,
-        knowledge_graph_result=knowledge_graph_result,
-        doc_drift_report=doc_drift_report,
-        decay_paths=decay_paths,
-        parsed_files=parsed_files,
-        source_map=source_map,
-        git_decay_map=git_decay_map,
-        full_git_summary=full_git_summary,
-        reconcile_full_scope=reconcile_full_scope,
-        reconcile_full_generation=reconcile_full_generation,
-        full_generation_page_ids=(
-            {page.page_id for page in generated_pages} if reconcile_full_generation else None
-        ),
-        require_config_rebuild_success=require_config_rebuild_success,
-        require_decision_persist_success=require_decision_persist_success,
-        history_window_changed=history_window_changed,
-        # A config scope change re-covers every parsed file, not just the diff.
-        changed_paths=(
-            [parsed.file_info.path for parsed in parsed_files or []]
-            if reconcile_full_scope
-            else persisted_paths(file_diffs, graph_builder)
-        ),
-        log=console.print,
-        degraded=degraded,
-        failed_steps=failed_steps,
-        retry_prune=retry_prune,
-        prune_refusals=prune_refusals if prune_refusals is not None else [],
-        timings=timings,
-    )
-    return await write_full_update(ctx)
+    stored = load_state(run.repo_path)
+    state = {**stored, **{key: run.state[key] for key in _INDEX_STAMPS if key in run.state}}
+    backfill_docs_pointer(state, stored)
+    # An index synced by file content has no range to come back to: a commit
+    # here beside a null docs pointer would read as documented.
+    if run.head and run.content_snapshot is None:
+        state["last_sync_commit"] = run.head
+    if failed_steps:
+        record_repair_marker(state, stored, failed_steps)
+    save_state(run.repo_path, state)
+    # A later save of the run's own state must not take the store back a commit.
+    for pointer in ("last_sync_commit", "last_docs_commit"):
+        if pointer in state:
+            run.state[pointer] = state[pointer]
 
 
 async def _rescore_health_from_db(
@@ -1299,11 +1211,14 @@ async def _rescore_health_from_db(
     exclude_patterns: list[str],
     *,
     timings: PhaseTimings | None = None,
+    rewrite_since: datetime | None = None,
 ) -> None:
     """Full-replace health re-score reading git metadata from the DB.
 
     Shared by the config-changed rebuild path and the periodic decay re-score
     (#728); the work lives in core so the workspace update can run it too.
+    The health history gets one point of the re-scored store, in place of the
+    one this update took at or after *rewrite_since*.
     Stages record ``rescore.*`` rows in *timings*.
     """
     await rescore_health_from_store(
@@ -1313,6 +1228,8 @@ async def _rescore_health_from_db(
         exclude_patterns,
         log=console.print,
         timings=timings,
+        snapshot=True,
+        rewrite_since=rewrite_since,
     )
 
 
@@ -1442,57 +1359,10 @@ def _full_rescore_interval_days() -> float:
 
 
 def parser_changed(repo_path: Path) -> bool:
-    """Whether the stored graph edges were written by a different parser.
+    """Whether the stored graph was built by other code (:func:`graph_outdated`)."""
+    from repowise.core.pipeline.persist import graph_outdated
 
-    Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
-    row with the running ``parser_fingerprint()``. An unstamped row **is** a
-    change: ``init`` stamps a fresh store, so an unstamped one was written
-    before the stamp or re-indexed over older edges, and the re-parse this
-    triggers is the widen that reconciles and stamps it. Reading absence as
-    current let a parser-only release report "already up to date" on a quiet
-    checkout. A store that cannot be read, has no repository row, or has no
-    edges to reconcile, is not.
-
-    Also true when a test file was never checked for reaching code outside its
-    imports (an index built before that check): selection would run everything until
-    the re-parse stamps it, so a quiet repo must not take the shortcut.
-    """
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.analysis.test_reachability import unscanned_test_files
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_repository_by_path,
-        get_session,
-    )
-    from repowise.core.pipeline.persist import has_graph_edges
-
-    async def _stored() -> bool:
-        engine = create_engine(get_db_url_for_repo(repo_path))
-        try:
-            sf = create_session_factory(engine)
-            async with get_session(sf) as session:
-                repo = await get_repository_by_path(session, str(repo_path))
-                if repo is None:
-                    return False
-                stored = repo.graph_edges_parser_fingerprint
-                if stored is None:
-                    # Unstamped with no edges is a store nothing ever indexed
-                    # into: there is nothing a re-parse could reconcile.
-                    if await has_graph_edges(session, repo.id):
-                        return True
-                elif stored != parser_fingerprint():
-                    return True
-                return bool(await unscanned_test_files(session, repo.id))
-        finally:
-            await engine.dispose()
-
-    try:
-        return run_async(_stored())
-    except Exception as exc:
-        log.debug("parser_change_check_failed", error=str(exc))
-        return False
+    return graph_outdated(repo_path)
 
 
 def renderer_changed(
@@ -1512,15 +1382,25 @@ def renderer_changed(
     )
 
 
-def rescan_security_if_changed(repo_path: Any, state: dict, exclude_patterns: list[str]) -> bool:
+def rescan_security_if_changed(
+    repo_path: Any,
+    state: dict,
+    exclude_patterns: list[str],
+    *,
+    parsed_files: list | None = None,
+    source_map: dict | None = None,
+) -> bool:
     """Full security rescan when the scanner changed, stamping ``state`` on success.
 
+    *parsed_files* and *source_map* are the run's own, when it built the index.
     Returns True only when it rescanned and stamped, so the caller knows
     ``state`` needs saving. A failed rescan leaves the stamp for a retry.
     """
     if not security_scanner_changed(state):
         return False
-    if not run_full_security_rescan(repo_path, exclude_patterns):
+    if not run_full_security_rescan(
+        repo_path, exclude_patterns, state, parsed_files=parsed_files, source_map=source_map
+    ):
         return False
     from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
@@ -1567,6 +1447,7 @@ def run_decay_health_rescore(
     exclude_patterns: list[str],
     *,
     timings: PhaseTimings | None = None,
+    rewrite_since: datetime | None = None,
 ) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
@@ -1579,7 +1460,12 @@ def run_decay_health_rescore(
     try:
         run_async(
             _rescore_health_from_db(
-                repo_path, graph_builder, parsed_files, exclude_patterns, timings=timings
+                repo_path,
+                graph_builder,
+                parsed_files,
+                exclude_patterns,
+                timings=timings,
+                rewrite_since=rewrite_since,
             )
         )
         return True
@@ -1588,37 +1474,62 @@ def run_decay_health_rescore(
         return False
 
 
-def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> bool:
+def run_full_security_rescan(
+    repo_path: Any,
+    exclude_patterns: list[str],
+    state: dict,
+    *,
+    parsed_files: list | None = None,
+    source_map: dict | None = None,
+) -> bool:
     """Rescan every tracked working-tree file against the current scanner (#3072).
 
     Unlike the health decay rescore, there is no stored structural fact to
-    replay from the DB: a security finding comes from the raw source text, so
-    this does its own full parse (``collect_sources=True``) rather than reusing
-    the update's changed-files-only ``parsed_files``. Best-effort: returns True
+    replay from the DB: a security finding comes from the raw source text. An
+    update that built the index hands over its *parsed_files* and *source_map*,
+    which cover the whole repo; without them this parses the repo itself, in
+    the scope *state* records. Best-effort: returns True
     on success so the caller can stamp ``security_scanner_version``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. Files the scan
+    itself failed on do not count as one: the same text fails the same way, and
+    each later update would parse the whole repo again for them.
     """
     try:
-        run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        not_checked = run_async(
+            _rescan_whole_repo(repo_path, exclude_patterns, state, parsed_files, source_map)
+        )
+        if not_checked:
+            console.print(not_checked, style="yellow", markup=False)
         return True
     except Exception as exc:
         console.print(f"[yellow]Full security rescan skipped: {exc}[/yellow]")
         return False
 
 
-async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: list[str]) -> None:
+async def _rescan_whole_repo(
+    repo_path: Any,
+    exclude_patterns: list[str],
+    state: dict,
+    parsed_files: list | None,
+    source_map: dict | None,
+) -> str | None:
     """Full-replace security rescan over every tracked working-tree file.
 
-    Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, so
-    this does its own full repo parse with ``collect_sources=True`` rather
-    than the changed-files-only ``parsed_files`` the rest of ``update`` works
-    from, the same way ``init`` has the full source available for its first
-    scan. ``replace_findings`` only ever deletes/replaces working-tree rows
+    Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, and
+    the rest need each file's text. A parsed file without its text would be
+    scanned as empty and lose its findings, so any gap means a parse of our
+    own. ``replace_findings`` only ever deletes/replaces working-tree rows
     (``commit_sha`` empty); history rows from ``scan --history`` are untouched.
     """
     from repowise.core.pipeline.persist import rescan_repo_security
 
-    parsed_files, source_map, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
-        repo_path, exclude_patterns, collect_sources=True
-    )
-    await rescan_repo_security(repo_path, parsed_files, source_map)
+    sources = source_map or {}
+    if not parsed_files or any(p.file_info.path not in sources for p in parsed_files):
+        parsed_files, sources, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
+            repo_path,
+            exclude_patterns,
+            collect_sources=True,
+            include_submodules=bool(state.get("include_submodules", False)),
+            include_nested_repos=bool(state.get("include_nested_repos", False)),
+        )
+    return await rescan_repo_security(repo_path, parsed_files, sources)

@@ -24,7 +24,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #:
 #: 6: Fix first's head is read from its due items alone, so a backlog item
 #: (``later``) that ranked into the first places no longer hides a due one.
-ACTIONS_MODEL_VERSION = 6
+#:
+#: 7 (0.66): the file bug fixes land in hardest leads its tier, ahead of the
+#: Fix first lead. A list stored before holds no strengths to rank it by.
+ACTIONS_MODEL_VERSION = 7
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3
@@ -49,9 +52,6 @@ ActionRule = Literal[
     # them) and their sources, and the generic "profile a real run" last.
     # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
-    "docs_model_ready",
-    "provider_missing",
-    "provider_none",
     "coverage_found",
     "coverage_missing",
     "coverage_stale",
@@ -64,6 +64,9 @@ ActionRule = Literal[
     "always_load_suggested",
     "distill_suggested",
     "decisions_unchecked",
+    "docs_model_ready",
+    "provider_missing",
+    "provider_none",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
 
@@ -96,9 +99,15 @@ RUNG_LABELS: dict[str, str] = {
 #: yet offers the finish-setup pass again.
 RULE_RUNG: dict[str, int] = {
     "sync_hook_missing": RUNGS["map"],
-    "docs_model_ready": RUNGS["answers"],
-    "provider_missing": RUNGS["answers"],
-    "provider_none": RUNGS["answers"],
+    # Keyless is a complete setup: written answers from a model are an
+    # optional upgrade on the tuning rung, never a step the ladder waits on.
+    # The three model rows (a model found but not writing the docs, a
+    # signed-in agent CLI found but not set as the provider, nothing found)
+    # never show together. The answers rung keeps its onboarding stage: an
+    # index with no pages yet builds them from code, with no key.
+    "docs_model_ready": RUNGS["depth"],
+    "provider_missing": RUNGS["depth"],
+    "provider_none": RUNGS["depth"],
     "coverage_found": RUNGS["coverage"],
     "coverage_missing": RUNGS["coverage"],
     "coverage_stale": RUNGS["coverage"],
@@ -282,6 +291,12 @@ class ActionDetail:
 DETAILS_CAP = 40
 
 
+def action_id(rule: str, identity: str) -> str:
+    """The id of *rule*'s action on *identity* (:attr:`Action.identity`)."""
+    key = f"{rule}:{identity}"
+    return "act_" + hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+
 @dataclass(frozen=True, slots=True)
 class Action:
     rule: ActionRule
@@ -309,6 +324,10 @@ class Action:
     #: The number Do next orders the tier on; ``None`` reads :func:`shared_priority`.
     #: Set by a rule whose own queue already orders its actions (Fix first).
     priority: float | None = None
+    #: How strongly bug fixes keep landing in the file the action works on
+    #: (``rules.code.fix_pressure``); ``None`` when it is no such file. The
+    #: strongest leads its tier. The engine's input, not part of the wire shape.
+    hotspot: float | None = None
     target_symbol: str | None = None
     #: What makes this action the same action next time, when the target alone
     #: does not: two performance opportunities can share a symbol, and a
@@ -345,9 +364,9 @@ class Action:
 
     @property
     def action_id(self) -> str:
-        identity = self.identity or f"{self.target_path}:{self.target_symbol or ''}"
-        key = f"{self.rule}:{identity}"
-        return "act_" + hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+        return action_id(
+            self.rule, self.identity or f"{self.target_path}:{self.target_symbol or ''}"
+        )
 
     def as_dict(self) -> dict[str, Any]:
         return {

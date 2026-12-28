@@ -70,6 +70,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
     for d in ctx.facts.dead:
         if ctx.is_production(d.file_path) and not _standalone(d.file_path):
             by_file[d.file_path].append(d)
+    batch = next((a.action_id for a in dead_code_batch(ctx.facts, ctx.rules).actions), "")
     kinds = await _kinds(ctx, [d.finding_id for found in by_file.values() for d in found])
     items = []
     for path, found in sorted(by_file.items()):
@@ -95,6 +96,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
                 origin=ctx.origin(path),
                 priority=_priority(),
                 weight=float(lines),
+                place=ctx.places.get(batch),
                 members=tuple(
                     Member("dead_code", dead_code_ref(kinds.get(d.finding_id, ""), d.symbol, path))
                     for d in found
@@ -104,7 +106,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
     return items
 
 
-async def _unreachable(ctx: FirstLookContext) -> list[Item]:
+async def _unreachable(ctx: FirstLookContext) -> tuple[list[Item], int]:
     from repowise.core.analysis.dead_code.serving import serve_findings
     from repowise.core.analysis.finding_registry import excluded_types, is_served
     from repowise.core.persistence.models import DeadCodeFinding
@@ -121,6 +123,7 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
     ).all()
     excluded = excluded_types()
     items = []
+    empty = 0
     for f in serve_findings(list(rows), None, None):
         path = f.file_path
         if (
@@ -128,6 +131,13 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
             or not is_served("dead_code", f.kind, path, excluded)
             or not ctx.is_production(path)
         ):
+            continue
+        # A finding with no lines names nothing to delete; unknown lines
+        # (``None``) stay listed. ``repowise dead-code`` still shows both.
+        # Count the ones dropped here: they are high-confidence, so counting
+        # them as not-listed would render them as lower-confidence.
+        if f.lines == 0:
+            empty += 1
             continue
         items.append(
             Item(
@@ -151,7 +161,7 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
                 members=(Member("dead_code", dead_code_ref(f.kind, None, path)),),
             )
         )
-    return sorted(items, key=lambda i: i.locations[0].path)
+    return sorted(items, key=lambda i: i.locations[0].path), empty
 
 
 async def collect(ctx: FirstLookContext) -> Collected:
@@ -163,7 +173,8 @@ async def collect(ctx: FirstLookContext) -> Collected:
     # Below the batch floor ``next`` makes no deletion action; the deletions
     # are still listed here, so the list holds what the count says.
     batch = outcome.actions[0] if outcome.actions else None
-    items = await _exports(ctx) + await _unreachable(ctx)
+    unreachable, empty = await _unreachable(ctx)
+    items = await _exports(ctx) + unreachable
     summary = await get_dead_code_summary(ctx.session, ctx.repository_id)
     listed = sum(i.locations_total for i in items)
     return Collected(
@@ -176,7 +187,9 @@ async def collect(ctx: FirstLookContext) -> Collected:
             "safe_exports": sum(i.locations_total for i in items if i.rule == "safe_to_delete"),
             "unreachable_files": sum(1 for i in items if i.rule == "unreachable_file"),
             "open_findings": summary["total_findings"],
-            "not_listed": max(summary["total_findings"] - listed, 0),
+            # Empty high-confidence findings are dropped above for having no
+            # lines, not for low confidence; do not call them lower-confidence.
+            "not_listed": max(summary["total_findings"] - empty - listed, 0),
             # ``render_action`` on this id is the whole-batch "delete them all" prompt.
             "batch_action_id": batch.action_id if batch else None,
         },

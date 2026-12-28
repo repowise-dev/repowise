@@ -60,21 +60,24 @@ const DARK_BRAND = 0.05;
  * One plugin's mark in a quiet square: one ink at rest, a step below full
  * ink, its brand colour (or full ink, for a near-black brand) on hover of the
  * mark or its `.group`. An unknown or missing id draws the lucide Plug glyph.
+ * `plain` drops the square: the glyph alone, `size` px, for a row in a list.
  */
 export function PluginMark({
   mark,
   title,
   size = 36,
+  plain = false,
   className,
 }: {
   mark: string | null | undefined;
   /** The plugin's name, as the accessible name of the mark. */
   title: string;
-  /** The square's side in px; the glyph is half of it. */
+  /** The square's side in px; the glyph is half of it, or all of it when `plain`. */
   size?: number;
+  plain?: boolean;
   className?: string | undefined;
 }) {
-  const glyph = Math.round(size / 2);
+  const glyph = plain ? size : Math.round(size / 2);
   const known = isPluginMarkId(mark) ? PLUGIN_MARKS[mark] : null;
   const hover =
     known && luminance(known.hex) >= DARK_BRAND
@@ -86,7 +89,8 @@ export function PluginMark({
       aria-label={title}
       data-mark={known ? mark : "fallback"}
       className={cn(
-        "grid shrink-0 place-items-center rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-inset)] text-[var(--color-text-secondary)]",
+        "grid shrink-0 place-items-center text-[var(--color-text-secondary)]",
+        !plain && "rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-inset)]",
         className,
       )}
       style={{ width: size, height: size }}
