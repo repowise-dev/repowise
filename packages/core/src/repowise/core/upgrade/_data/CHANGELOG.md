@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- `graph-extra` now depends directly on `graspologic-native>=1.2.5,<2` instead of the full `graspologic` package, with no Python `<3.13` marker, so Leiden community detection runs on Python 3.13+ too (#6875). The `python_version < '3.13'` marker is also removed from `local-embed`.
+
 ## [0.65.0] - 2026-12-22
 
 repowise 0.65 tells you what changed since you last looked. The Overview opens on your current change and Do next, then a short briefing: the components a change touched, what might break with how sure that is and how much was checked, and a plain-words summary of each change, with the full read in a side sheet. The knowledge graph lights the same components. Fix first is one queue of what is due now on every surface, and `repowise decision discover` hands your agent one prompt to record the rules your busiest code already follows.
