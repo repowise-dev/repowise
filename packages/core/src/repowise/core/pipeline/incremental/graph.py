@@ -503,6 +503,8 @@ def _refined_plan(
 
     A failure here is a planner bug: it costs a full build, not the update.
     """
+    from dataclasses import replace
+
     from .affected import expand_scope, with_root_changes
     from .surface import PatchPlan
 
@@ -516,6 +518,7 @@ def _refined_plan(
                 resolutions=resolutions,
                 engine_reads=engine_reads,
             )
+        patch_plan = replace(patch_plan, engine_reads=engine_reads)
         return with_root_changes(graph_builder, patch_plan, resolutions, engine_reads)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
@@ -645,7 +648,7 @@ def _opened_verdict(graph_builder: Any, presence_changed: Collection[str] | None
     return None
 
 
-def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> Any:
+def _include_reach_verdict(graph_builder: Any, seed_edges: Any, plan: Any) -> Any:
     """What a patched graph needs to equal a full build (:mod:`.include_reach`).
 
     A checker failure is a refusal: it costs a full build, not a wrong graph.
@@ -653,9 +656,11 @@ def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> A
     from .affected import _scope_refusal
     from .include_reach import ReachVerdict, include_reach_verdict
 
-    parsed_files = graph_builder._parsed_files
+    parsed_files, scope = graph_builder._parsed_files, plan.scope
     try:
-        verdict = include_reach_verdict(graph_builder._graph, seed_edges, parsed_files, scope)
+        verdict = include_reach_verdict(
+            graph_builder._graph, seed_edges, parsed_files, scope, plan.engine_reads
+        )
         too_wide = verdict.widen and _scope_refusal({*scope, *verdict.widen}, parsed_files)
         return ReachVerdict(too_wide) if too_wide else verdict
     except Exception as exc:
@@ -884,7 +889,7 @@ def _build_update_graph(
         )
         verdict = (
             _opened_verdict(graph_builder, presence_changed)
-            or _include_reach_verdict(graph_builder, seed_edges, patch_plan.scope)
+            or _include_reach_verdict(graph_builder, seed_edges, patch_plan)
             if patch_plan.eligible
             else None
         )

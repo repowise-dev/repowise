@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from functools import cache
 
@@ -18,7 +18,7 @@ from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .resolvers.cpp import _HEADER_EXTS
-from .return_types import signature_parameter_range, signature_parameters
+from .return_types import signature_parameter_range
 from .symbol_identity import (
     build_variant_set,
     erased_parameter_types,
@@ -182,58 +182,6 @@ def _could_recurse(symbol: Symbol | None, argument_count: int | None) -> bool:
     if symbol is None or argument_count is None:
         return True
     return symbol.language != "cpp" or _takes(symbol, argument_count)
-
-
-# ``va_list ap, aq`` up to the end of its declaration or parameter list.
-_VA_LIST_DECLARATION = re.compile(r"\b(?:__builtin_)?va_list\b([^;(){}]*)")
-# The last word of a parameter, before any array brackets: its name.
-_PARAMETER_NAME = re.compile(r"\b(\w+)\s*(?:\[[^\]]*\]\s*)*$")
-_VA_LIST_DECLARATOR = re.compile(r"\s*[&*]*\s*(\w+)\s*(?:=.*)?$", re.S)
-
-
-def _declarator_names(declarators: str) -> Iterator[str]:
-    """The names a declarator list (``ap, aq = x``) declares, up to a second word.
-
-    ``va_list ap, int n)``: a second word starts the next parameter.
-    """
-    for declarator in declarators.split(","):
-        named = _VA_LIST_DECLARATOR.match(declarator)
-        if named is None:
-            return
-        yield named.group(1)
-
-
-def _parameter_names(symbol: Symbol | None) -> frozenset[str]:
-    """The names a C-family callable's parameters declare (``const char* msg`` gives ``msg``)."""
-    parameters = signature_parameters(symbol.signature or "") if symbol else None
-    return frozenset(
-        named.group(1)
-        for parameter in parameters or ()
-        if (named := _PARAMETER_NAME.search(parameter.split("=", 1)[0]))
-    )
-
-
-def _refuses_without_va_list(
-    symbol: Symbol, argument_count: int, argument_types: _ArgumentTypes
-) -> bool:
-    """Does C++ *symbol* take a ``va_list`` at an argument that cannot be one?
-
-    Only a ``va_list`` variable passes as one, so ``Error("%s", s)`` calls
-    ``Error(const char*, ...)``, never its ``Error(const char*, va_list)`` twin.
-    An argument of unknown type (a field, ``*p``, a global) may be one.
-    """
-    if symbol.language != "cpp" or "va_list" not in (symbol.signature or ""):
-        return False
-    passed = argument_types or ()
-    return any(
-        parameter == "va_list" and i < len(passed) and _cpp_not_va_list(passed[i])
-        for i, parameter in enumerate(erased_parameter_types(symbol)[:argument_count])
-    )
-
-
-def _cpp_not_va_list(argument: str | None) -> bool:
-    """Is a C++ argument of type or mark *argument* (``_cpp_arguments``) proven no ``va_list``?"""
-    return argument is not None and argument.rstrip("&") != "va_list"
 
 
 def _takes(symbol: Symbol, argument_count: int) -> bool:
@@ -614,13 +562,6 @@ class OverloadSelectionMixin:
         members = list(members)
         if argument_count is None or any(admitted is None for _, admitted in members):
             return []
-        members = [
-            (member, admitted)
-            for member, admitted in members
-            if not _refuses_without_va_list(
-                self._symbols_by_id[member], argument_count, argument_types
-            )
-        ]
         phases: dict[int, list[str]] = defaultdict(list)
         for member, admitted in members:
             phase = _overload_phase(admitted, argument_count)
@@ -636,11 +577,7 @@ class OverloadSelectionMixin:
         """*found* narrowed to the one member its typed arguments fit closest, if one does."""
         if len(found) < 2 or not argument_types:
             return found
-        language = self._symbols_by_id[found[0]].language
-        if language == "cpp":
-            # Past the declared parameters a varargs call is not ranked.
-            return found if expanded else self._cpp_typed_takers(found, argument_types)
-        if language != "apex":
+        if self._symbols_by_id[found[0]].language != "apex":
             # A caller in another language: its types are not spelled as the callee's.
             return found
         typed = [(m, erased_parameter_types(self._symbols_by_id[m])) for m in found]
@@ -663,15 +600,6 @@ class OverloadSelectionMixin:
         So ``f(start, n)`` is judged as ``f(1L, 2)`` is, in Apex and C++. Asked
         only of a call to a name an overload set carries.
         """
-        language = self._language_of(file_path)
-        if language == "cpp":
-            # A class with one constructor or none: an implicit copy may still be what runs.
-            names_type = call.target_name in self._cpp_repo_type_names()
-            if names_type and call.argument_types == ():
-                return call  # ``T<int>(x)`` names the class, whatever it is given.
-            if names_type or call.target_name in self._overloaded_names:
-                return replace(call, argument_types=self._cpp_arguments(file_path, call))
-            return call
         if call.target_name not in self._overloaded_names:
             return call
         names = call.argument_names
@@ -686,23 +614,6 @@ class OverloadSelectionMixin:
         )
         return replace(call, argument_types=types if any(types) else None)
 
-    def _cpp_va_list_names(self, file_path: str, caller_id: str) -> frozenset[str]:
-        """The names *caller_id* declares ``va_list``, parameters included (``va_list ap, aq;``).
-
-        Ceiling: a field or a ``typedef`` of ``va_list`` is not read.
-        """
-        key = (file_path, caller_id)
-        found = self._cpp_va_lists.get(key)
-        if found is None:
-            start, end = self._spans_for(file_path).get(caller_id, (1, 0))
-            body = "\n".join(self._text_of(file_path).splitlines()[start - 1 : end])
-            found = frozenset(
-                name
-                for declarators in _VA_LIST_DECLARATION.findall(body)
-                for name in _declarator_names(declarators)
-            )
-            self._cpp_va_lists[key] = found
-        return found
 
     def _argument_type(self, file_path: str, caller_id: str, name: str) -> str | None:
         """Argument *name*'s declared type, spelled as an overload id spells a parameter.

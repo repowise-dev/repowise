@@ -49,7 +49,7 @@ startup_timeout_sec = 60
 hooks = true
 ```
 
-`required = true` makes Codex wait for the server before the first turn, so the Repowise tools are in the catalog from the start. It also means Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH, and otherwise the absolute path of the install that wrote the entry. `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start.
+`required = true` makes Codex wait for the server before the first turn, so the Repowise tools are in the catalog from the start. It also means Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH, and otherwise the absolute path of the install that wrote the entry. A refresh keeps an existing bare `repowise` or a live absolute path to a `repowise`/`repowise.exe` file, and replaces anything else, such as a missing path, a wrapper (`uv.exe`), or a directory. `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start.
 
 `repowise agents add --target=codex` writes the entry in this shape and keeps any keys you added to the table.
 

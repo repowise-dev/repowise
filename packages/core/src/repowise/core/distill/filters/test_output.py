@@ -45,7 +45,10 @@ _GO_RUN_PARSE_RE = re.compile(r"^===\s+(?P<verb>RUN|PAUSE|CONT|NAME)(?:\s+(?P<na
 _GO_STATUS_PARSE_RE = re.compile(r"^\s*--- (?:FAIL|PASS|SKIP):\s+(?P<name>\S+)")
 _GO_PASS_RE = re.compile(r"^\s*--- PASS:|^PASS$|^ok\s+\S+")
 _GO_FAIL_RE = re.compile(r"^\s*--- FAIL:|^FAIL\b")
+# "# ex.com/a [ex.com/a.test]": a package that does not build, its errors follow.
+_GO_PACKAGE_RE = re.compile(r"^# \S+(?: \[\S+\])?$")
 _GO_MAX_BUFFERED_TEST_LINES = 20
+_GO_MAX_BUILD_ERROR_LINES = 20
 
 # cargo test ----------------------------------------------------------------
 _CARGO_OK_RE = re.compile(r"^test \S+ \.\.\. ok$")
@@ -275,6 +278,7 @@ class _GoDistiller:
         self.passes = 0
         self.runs = 0
         self.in_fail_block = False
+        self.build_error_lines = 0  # still to keep after a package line
         self.current_test: str | None = None
         self.buffers: dict[str, _TestBuffer] = {}
 
@@ -351,9 +355,15 @@ class _GoDistiller:
         if line.startswith("exit status "):
             self._handle_exit_status(line)
         elif self._handle_run(line) or self._handle_fail(line) or self._handle_pass_or_skip(line):
-            return
+            self.build_error_lines = 0
         elif self.current_test is not None:
             self.buffers[self.current_test].append(line)
+        elif _GO_PACKAGE_RE.match(line):
+            self.build_error_lines = _GO_MAX_BUILD_ERROR_LINES
+            self.out.append(line)
+        elif self.build_error_lines:
+            self.build_error_lines -= 1
+            self.out.append(line)
         elif self.in_fail_block or is_error_line(line):
             self.out.append(line)
 

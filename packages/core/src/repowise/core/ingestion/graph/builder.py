@@ -384,14 +384,18 @@ class GraphBuilder(
         )
 
     def _collect_implicit_imports(self, ctx: ResolverContext) -> None:
-        """Set :attr:`_implicit_imports` for every file (Nuxt auto-imports)."""
+        """Set :attr:`_implicit_imports` for every file (Nuxt auto-imports, the precompiled
+        headers of C++)."""
+        from ..resolvers.cpp_workspace import precompiled_imports
         from ..resolvers.nuxt import nuxt_auto_imports
 
-        try:
-            self._implicit_imports = nuxt_auto_imports(self._parsed_files, ctx)
-        except Exception as exc:  # a reader bug must not fail the index
-            log.warning("nuxt_auto_imports_failed", error=str(exc))
-            self._implicit_imports = {}
+        self._implicit_imports = {}
+        for read in (nuxt_auto_imports, precompiled_imports):
+            try:
+                # No file is both a script and a C++ source.
+                self._implicit_imports.update(read(self._parsed_files, ctx))
+            except Exception as exc:  # a reader bug must not fail the index
+                log.warning("implicit_imports_failed", reader=read.__name__, error=str(exc))
 
     def _collect_build_units(self, ctx: ResolverContext) -> None:
         """Set :attr:`build_units` from the indexes the warmups left on *ctx*."""

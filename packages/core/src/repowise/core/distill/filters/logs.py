@@ -22,6 +22,9 @@ _COMMAND_RE = re.compile(
 
 _LEVEL_RE = re.compile(r"\b(CRITICAL|FATAL|ERROR|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b")
 _SEVERE_RE = re.compile(r"\b(CRITICAL|FATAL|ERROR|ERR)\b")
+# The level as a field: logfmt `level=error`, JSON `"level":"error"`, pino `"level":50`.
+_LEVEL_FIELD_RE = re.compile(r'(?i)(?:\b|_)(?:level|lvl|severity)"?\s*[=:]\s*"?(\w+)')
+_SEVERE_LEVELS = frozenset({"critical", "fatal", "panic", "error", "err", "50", "60"})
 _TS_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?"
@@ -59,7 +62,7 @@ class LogsFilter(OutputFilter):
         for i, line in enumerate(lines):
             if not line.strip():
                 continue
-            if _SEVERE_RE.search(line):
+            if _is_severe(line):
                 severe += 1
                 kept.append((i, line))
                 continue
@@ -84,7 +87,7 @@ class LogsFilter(OutputFilter):
             # Keep head/tail plus every line about a failure in between.
             head, tail = 30, 40
             middle = rendered[head:-tail]
-            severe_middle = [ln for ln in middle if _SEVERE_RE.search(ln) or is_failure_line(ln)]
+            severe_middle = [ln for ln in middle if _is_severe(ln) or is_failure_line(ln)]
             elided = len(middle) - len(severe_middle)
             rendered = (
                 rendered[:head]
@@ -93,6 +96,15 @@ class LogsFilter(OutputFilter):
                 + rendered[-tail:]
             )
         return "\n".join(rendered)
+
+
+def _level_fields(line: str) -> list[str]:
+    """Every level named in *line*: its message can quote one too."""
+    return [level.lower() for level in _LEVEL_FIELD_RE.findall(line)]
+
+
+def _is_severe(line: str) -> bool:
+    return bool(_SEVERE_RE.search(line)) or not _SEVERE_LEVELS.isdisjoint(_level_fields(line))
 
 
 _KV_RE = re.compile(r"(?<==)[^\s,;\]]+")
@@ -104,11 +116,12 @@ def _template(line: str) -> str:
 
     Timestamps, numbers, hex ids, quoted strings, and ``key=value`` values all
     become placeholders — "parsed file path=a.py took_ms=3" and
-    "parsed file path=b.py took_ms=9" collapse into one event template.
+    "parsed file path=b.py took_ms=9" collapse into one event template. The level
+    stays: a warning is not a repeat of an info line with the same fields.
     """
     t = _TS_RE.sub("<ts>", line)
     t = _QUOTED_RE.sub("<q>", t)
     t = _KV_RE.sub("<v>", t)
     t = _HEX_RE.sub("<hex>", t)
     t = _NUM_RE.sub("<n>", t)
-    return t
+    return f"{' '.join(_level_fields(line))} {t}"
