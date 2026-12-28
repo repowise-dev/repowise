@@ -117,7 +117,7 @@ def test_the_input_fingerprint_ignores_the_order_history_was_read_in(tmp_path: P
             "significant_commits_json": [
                 {
                     "sha": f"{i:040x}",
-                    "message": "refactor: we decided to use ints instead of floats",
+                    "message": "migrate from floats to ints because sums drift",
                     "author": "t",
                     "date": "2026-01-01",
                 }
