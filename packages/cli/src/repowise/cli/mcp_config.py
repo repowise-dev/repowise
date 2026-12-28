@@ -302,12 +302,13 @@ def save_mcp_config(repo_path: Path) -> Path:
     return config_path
 
 
-def merge_mcp_entry(config_path: Path, new_entry: dict) -> bool:
+def merge_mcp_entry(config_path: Path, new_entry: dict, *, keep_command: bool = True) -> bool:
     """Merge *new_entry* into the mcpServers block of *config_path*.
 
     Creates the file if it doesn't exist. Returns True on success.
 
-    The per-server merge is deep: generated fields overwrite stored ones, but
+    The per-server merge is deep: generated fields overwrite stored ones
+    (except a working repo-shared command when *keep_command* is true), while
     user-added keys such as an ``env`` block are preserved across
     re-registration (see ``formats.json_merge.merge_server_entries``).
     """
@@ -324,7 +325,7 @@ def merge_mcp_entry(config_path: Path, new_entry: dict) -> bool:
             existing = {}
 
         servers = dict(existing.get("mcpServers", {}))
-        merge_server_entries(servers, new_entry)
+        merge_server_entries(servers, new_entry, keep_command=keep_command)
         existing["mcpServers"] = servers
         write_json_config(config_path, existing)
         return True

@@ -522,8 +522,8 @@ def test_an_unread_prisma_schema_leaves_the_models_of_the_others(
         "model Post {\n  id Int @id\n  userId Int\n"
         "  user User @relation(fields: [userId], references: [id])\n}\n"
     )
-    create = "prisma.post.create({ data: { id: 1, userId: 2 } })"
-    query = _TS + f"export async function g(prisma) {{\n  return {create};\n}}\n"
+    update = "prisma.post.update({ where: { id: 1 }, data: { userId: 2 } })"
+    query = _TS + f"export async function g(prisma) {{\n  return {update};\n}}\n"
     texts = {"bad.prisma": bad, "good.prisma": good, "query.ts": query}
     whole = [s for s in read_sites(texts) if s.file_path == "query.ts"]
     assert ("user", "select", 5) in {(s.name, s.verb, s.line) for s in whole}

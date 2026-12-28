@@ -1,7 +1,7 @@
 """Rails (Ruby) HTTP provider dialect — ``config/routes.rb``.
 
-Reads routes declared via ``resources``/``resource`` (with ``only`` and
-``except`` options), ``namespace``, ``scope``, ``member``, ``collection``,
+Reads routes declared via ``resources``/``resource`` (with ``only``,
+``except`` and ``path`` options), ``namespace``, ``scope``, ``member``, ``collection``,
 direct verb helpers (``get``, ``post``, etc.), and ``match ... via:``.
 """
 
@@ -46,6 +46,10 @@ _SCOPE_RE = re.compile(
     r"\bscope\s+(?:path:\s*[\"']([^\"']+)[\"']|(?::(\w+)|\"([^\"]+)\"|'([^']+)'))"
 )
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
+# ``resources :photos, path: "images"``: the URL segment, where the name only
+# picks the controller. ``path_names:`` renames actions and is not this.
+_BLOCK_START_RE = re.compile(r"\bdo\b")
+_RESOURCE_PATH_RE = re.compile(r"""\bpath:\s*(?:["']([^"']*)["']|:(\w+))""")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
 _MEMBER_BLOCK_RE = re.compile(r"\s*member\s*(?:do\b|\{)")
@@ -287,6 +291,11 @@ def _handle_resources(
     first_arg = rest.split(",")[0]
     names = re.findall(r":(\w+)|[\"']([^\"']+)[\"']", first_arg)
     res_names = [g[0] or g[1] for g in names]
+    # The resource's own options only, not a `path:` inside an inline block.
+    path_m = _RESOURCE_PATH_RE.search(_BLOCK_START_RE.split(rest, maxsplit=1)[0])
+    segment = (path_m.group(1) or path_m.group(2) or "").strip("/") if path_m else ""
+    if segment and len(res_names) == 1:
+        res_names = [segment]
     filter_opts = _parse_options(rest)
     is_singular = kind == "resource"
     actions = _SINGULAR_ACTIONS if is_singular else _PLURAL_ACTIONS
@@ -338,13 +347,18 @@ def _direct_verb_path(line: str, p: str, stack: list[_Scope]) -> str:
     if p.startswith("/"):
         return f"{prefixes}{p}"
 
-    res = next((s for s in reversed(stack) if s.resource), None)
-    if res is None:
+    at = next((i for i in range(len(stack) - 1, -1, -1) if stack[i].resource), None)
+    if at is None:
         return f"{_current_base(stack)}/{p}"
 
+    res = stack[at]
     in_coll = any(s.kind == "collection" for s in stack) or bool(_ON_COLLECTION_RE.search(line))
     id_part = "" if in_coll or res.singular else "/:id"
-    return f"{prefixes}/{res.resource}{id_part}/{p}"
+    # Everything above the resource, parent resources and their ids included:
+    # a member route of `comments` nested in `posts` is /posts/:id/comments/:id/x.
+    outer = _current_base(stack[:at])
+    inner = "".join(s.prefix for s in stack[at + 1 :] if s.prefix)
+    return f"{outer}/{res.resource}{id_part}{inner}/{p}"
 
 
 def _handle_direct_verb(

@@ -126,7 +126,8 @@ def _value_members(parsed: Any | None) -> set[tuple[str, str]]:
     whose typed reads are kept is reached through its reads. The names (``default``,
     ``get``) stand in most files.
     """
-    if parsed is None or parsed.file_info.language not in READS_KEPT:
+    # The class of a C++ function defined outside it is in another file, and no such object.
+    if parsed is None or parsed.file_info.language not in READS_KEPT - _INCLUDE_LANGUAGES:
         return set()
     kinds: dict[str, set[str]] = defaultdict(set)
     for sym in parsed.symbols:

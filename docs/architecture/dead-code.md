@@ -191,7 +191,10 @@ only at `>= 0.7` with no risk factor.
   ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
   `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
   classes are live. A type finder that creates only classes with a
-  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
+  parameterless constructor still counts every class reaching its type. A type
+  carrying an attribute that a loop over types reads
+  (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
+  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -489,8 +492,14 @@ The code decides. Read the named modules when a list here disagrees.
   where its `kit.files` puts them, Astro `src/pages/`, Expo Router `app/`,
   `vite-plugin-pages` and `unplugin-vue-router` `src/pages/`. Nuxt's
   auto-imported directories block deletion but are not exempt.
+- **Unknown marks** (the `safe_to_delete` blocker). The declaration, a member of
+  it or another fragment of its partial .NET class carries an attribute,
+  annotation or decorator that is not in `_INERT_MARKS` (`decorator_rules.py`,
+  one short list per language). Marks come from the symbol nodes, and from the
+  source where the parser does not keep them all (`written_marks`). A file whose
+  marks cannot be read blocks too.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
-  to the graph, its import support is not full, none of its call edges has a
+  to the graph or in `_WEAK_RESOLVER_LANGUAGES`, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
 - **Open calls** (the `safe_to_delete` blocker). A call the graph could not
   settle writes the symbol's name, or was refused between it and others. The

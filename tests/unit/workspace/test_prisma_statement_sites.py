@@ -377,6 +377,44 @@ export async function postsOf(authorId: number) {
     assert _named(code, POSTS_OF, schema=schema) == "src/q.ts::postsOf"
 
 
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("create({ data: { title: 't', authorId: 1 } })", {("insert", "posts")}),
+        ("createMany({ data: [{ title: 't', authorId: 1 }] })", {("insert", "posts")}),
+        (
+            "create({ data: { title: 't', author: { connect: { id: 1 } } } })",
+            {("insert", "posts"), ("select", "users")},
+        ),
+        (
+            "update({ where: { id: 1 }, data: { title: 't' } })",
+            {("update", "posts"), ("select", "posts"), ("select", "users"), ("select", "tag")},
+        ),
+        (
+            "upsert({ where: { id: 1 }, create: { title: 't', authorId: 1 }, update: {} })",
+            {
+                ("insert", "posts"),
+                ("update", "posts"),
+                ("select", "posts"),
+                ("select", "users"),
+                ("select", "tag"),
+            },
+        ),
+    ],
+    ids=["create", "createMany", "create-connect", "update", "upsert"],
+)
+def test_relation_mode_prisma_creates_read_no_related_rows(
+    call: str, expected: set[tuple[str, str]]
+) -> None:
+    schema = SCHEMA.replace(
+        'url      = env("DATABASE_URL")',
+        'url      = env("DATABASE_URL")\n  relationMode = "prisma"',
+    )
+    code = f"export async function write(prisma) {{\n  await prisma.post.{call};\n}}\n"
+    sites = read_sites({"schema.prisma": schema, "src/q.ts": code})
+    assert {(s.verb, s.name) for s in sites} == expected
+
+
 def test_raw_queries_are_literal_sql_sites() -> None:
     code = """
 export async function raw(id: number) {

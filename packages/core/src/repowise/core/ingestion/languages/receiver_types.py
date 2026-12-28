@@ -32,7 +32,6 @@ from ..type_names import (
     is_resolvable_type_name,
     strip_type_arguments,
     type_qualifier,
-    unwrap_pointer_like,
     written_type_key,
 )
 
@@ -241,64 +240,9 @@ _DART_CONSTRUCTED = re.compile(
     r"\((?![^()]*\)\s*\.(?!\.))"
 )
 
-# C++ writes ``T name`` with differences ``_TYPE`` cannot read: ``::`` qualifies,
-# ``*``/``&`` bind between type and name, and lowercase heads (the STL) are
-# ordinary. A keyword head is refused, or ``struct foo {`` would declare ``foo``
-# and ``auto`` would read as a type.
-_CPP_KEYWORDS = (
-    r"(?:const|constexpr|consteval|constinit|static|mutable|volatile|extern|"
-    r"inline|virtual|explicit|friend|typedef|using|namespace|template|typename|"
-    r"class|struct|union|enum|public|private|protected|return|delete|new|throw|"
-    r"case|else|do|if|for|while|switch|goto|break|continue|auto|register|"
-    r"operator|sizeof|decltype|noexcept|co_await|co_return|co_yield)"
-)
-
-# Two levels of nesting: the same ceiling as ``_TYPE``.
+# C++ writes ``T name`` with differences ``_TYPE`` cannot read: ``::`` qualifies and
+# lowercase heads (the STL) are ordinary. Two levels of nesting, the ceiling of ``_TYPE``.
 _CPP_TYPE = r"(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*(?:\s*<(?:[^<>]|<[^<>]*>)*>)?"
-
-# ``T name``, ``T* name``, ``T& name``, ``T* const name``, ``ns::T name``,
-# ``W<T> name``, closed by the same punctuation the C family requires plus
-# ``{`` for brace init.
-#
-# ``(`` is NOT a closer: ``Status doIt(int x);`` is a method declaration, the
-# commonest line in a header. ``Foo bar(args);`` is read by
-# ``_CPP_DIRECT_INIT`` instead. ``>`` and ``:`` in the lookbehind stop a
-# restart inside a type already read (``std::shared_ptr<Foo>& p``).
-_CPP_DECLARATION = re.compile(
-    rf"(?<![\w.>:])(?!{_CPP_KEYWORDS}\b)(?P<type>{_CPP_TYPE})"
-    rf"(?:\s*[*&]{{1,2}}\s*(?:const\s+)?|\s+)(?P<name>[a-z_]\w*)\s*(?=(?P<closer>[=;,){{]))"
-)
-
-# A later declarator of ``T a, *b = x;``, read from the ``,`` or ``=`` that
-# closed the one before it.
-_CPP_LATER_DECLARATOR = re.compile(r",\s*(?:[*&]{1,2}\s*(?:const\s+)?)?(?P<name>[a-z_]\w*)\s*")
-
-# ``Foo bar(args);``, a local constructed in place. The same spelling declares
-# a function (``Status doIt(int x);``, ``Foo bar(Baz);``), so
-# ``_cpp_constructs_in_place`` keeps it only when the list holds a value and
-# the statement ends right after it. No closer: it is never a field. No ``*``
-# or ``&``: ``a * b(c)`` is an expression.
-_CPP_DIRECT_INIT = re.compile(
-    rf"(?<![\w.>:])(?!{_CPP_KEYWORDS}\b)(?P<type>{_CPP_TYPE})\s+(?P<name>[a-z_]\w*)\s*\("
-)
-
-# ``for (const Node* n : nodes)``, which no closer above ends. An ``auto``
-# element spells no type and is not read.
-_CPP_RANGE_FOR = re.compile(
-    rf"\bfor\s*\(\s*(?:const\s+)?(?!{_CPP_KEYWORDS}\b)(?P<type>{_CPP_TYPE})"
-    r"(?:\s*[*&]{1,2}\s*|\s+)(?P<name>[a-z_]\w*)\s*:(?!:)"
-)
-
-# ``auto x = T{..}``, ``auto x = new T(..)``, ``auto x = W<T>(..)``: the
-# right-hand side names a type. ``T(..)`` with no template arguments, an empty
-# list included, may be a function call, so ``_cpp_construction_ends`` leaves
-# it to the call-typed scan, which can tell the two apart. A
-# member/factory call or a chained result carries no evidence of the type.
-_CPP_CONSTRUCTED = re.compile(
-    rf"\bauto\s*[*&]{{0,2}}\s*(?P<name>[a-z_]\w*)\s*=\s*(?P<new>new\s+)?"
-    rf"(?!{_CPP_KEYWORDS}\b)(?P<type>{_CPP_TYPE})\s*(?=[({{;])"
-)
-
 
 _C_FAMILY = (_TYPED_DECLARATION, _INFERRED_FROM_NEW)
 
@@ -342,7 +286,6 @@ _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     # Apex declares Java's way (``Foo foo``) and has no ``var``.
     "apex": (_TYPED_DECLARATION,),
-    "cpp": (_CPP_DECLARATION, _CPP_DIRECT_INIT, _CPP_RANGE_FOR, _CPP_CONSTRUCTED),
     "csharp": (*_C_FAMILY, _CS_MEMBER, _CS_FOREACH_TYPED),
     "dart": _DART_FAMILY,
     "go": _GO_FAMILY,
@@ -363,7 +306,7 @@ RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
 # class-scope declaration may answer for a bare receiver. Membership rests
 # on the scan actually finding typed fields in the language's idiom.
 IMPLICIT_FIELD_LANGUAGES = frozenset(
-    {"apex", "cpp", "csharp", "dart", "java", "kotlin", "pascal"}
+    {"apex", "csharp", "dart", "java", "kotlin", "pascal"}
 )
 
 # Languages whose scan keeps a declaration of a builtin type, marked external,
@@ -457,12 +400,6 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
         ),
         # A function literal's list follows punctuation, never a name or `if`.
         (re.compile(r"(?m)(?:(?<=[(,=:>])|^)\s*\((?P<lhs>[\w\s,]*)\)\s*(?:async\s*)?(?:=>|\{)"),),
-    ),
-    # An `auto` local and a structured binding spell no type the scan reads,
-    # but still hide a field of their name.
-    "cpp": (
-        (re.compile(r"(?<![\w.])auto\s*[*&]{0,2}\s*(?P<name>[a-z_]\w*)\b"),),
-        (re.compile(r"(?<![\w.])auto\s*&{0,2}\s*\[(?P<lhs>[\w\s,]*)\]"),),
     ),
     "java": _JAVA_LAMBDA,
     "kotlin": (
@@ -682,9 +619,6 @@ def names_in_span(
 
 
 _LANGUAGE_BLOCK_COMMENTS: dict[str, re.Pattern[str]] = {
-    # C++ needs the block strip for the reason Kotlin does: doxygen writes
-    # `@param Type name`, which is exactly the shape the scan reads.
-    "cpp": _BLOCK_COMMENT,
     "dart": _BLOCK_COMMENT,
     "kotlin": _BLOCK_COMMENT,
     # `{ ... }` and `(* ... *)`, compiler directives included: prose in either
@@ -694,7 +628,6 @@ _LANGUAGE_BLOCK_COMMENTS: dict[str, re.Pattern[str]] = {
 
 _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "apex": _LINE_COMMENT,
-    "cpp": _LINE_COMMENT,
     "csharp": _LINE_COMMENT,
     "dart": _LINE_COMMENT,
     "go": _LINE_COMMENT,
@@ -728,10 +661,6 @@ class Declaration(NamedTuple):
     ``closer`` is the punctuation that ended the declaration, or empty where
     the shape has none. Only class scope reads it.
 
-    ``unwrapped`` marks a type taken from inside a pointer-like wrapper, which
-    answers differently by call operator; a caller that cannot see the
-    operator refuses these names.
-
     ``member`` marks a field of the enclosing class declared from inside a
     method (a constructor parameter property) or, in Go, a
     struct field, which no closer tells from a local. It belongs
@@ -742,7 +671,6 @@ class Declaration(NamedTuple):
     name: str
     type_name: str
     closer: str = ""
-    unwrapped: bool = False
     member: bool = False
 
 
@@ -782,11 +710,10 @@ def _is_csharp_array(raw: str, language: str) -> bool:
     return language == "csharp" and raw.endswith("]") and _TYPE_SPELLING.fullmatch(raw) is not None
 
 
-def _usable_type_name(raw: str, language: str) -> tuple[str | None, bool]:
-    """``(bare name, unwrapped)`` for *raw*, or ``(None, False)``.
+def _usable_type_name(raw: str, language: str) -> str | None:
+    """The bare name of *raw*, None where no call can be resolved on it.
 
-    Only C++ looks inside the spelling: ``shared_ptr<Foo>`` is a ``Foo`` behind
-    the arrow. Elsewhere the generic head is the value's real type. A C# head
+    A generic head is the value's real type. A C# head
     keeps its arity, ``IFoo`1``, since a same-file ``IFoo`` may be another type;
     the lookup falls back to the bare name. A Java ``Token.Tag`` keeps its
     outer type, which picks the member type the lookup means.
@@ -796,12 +723,11 @@ def _usable_type_name(raw: str, language: str) -> tuple[str | None, bool]:
         or _is_java_array(raw, language)
         or _is_csharp_array(raw, language)
     ):
-        return None, False
-    inner = unwrap_pointer_like(raw) if language == "cpp" else None
-    name = inner or (raw if raw.isidentifier() else bare_type_name(raw))
+        return None
+    name = raw if raw.isidentifier() else bare_type_name(raw)
     if not is_resolvable_type_name(name, language) and not _apex_member_of_repo_type(raw, language):
-        return None, False
-    return written_type_key(name, raw, language), inner is not None
+        return None
+    return written_type_key(name, raw, language)
 
 
 def _apex_member_of_repo_type(raw: str, language: str) -> bool:
@@ -960,11 +886,11 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 continue
             if pattern is _GO_FIELD and "." in raw:
                 # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
-                type_name, unwrapped = raw, False
+                type_name = raw
             else:
                 if raw not in resolved:
                     resolved[raw] = _declared_type_name(raw, language)
-                type_name, unwrapped = resolved[raw]
+                type_name = resolved[raw]
             if type_name is None:
                 continue
             groups = match.groupdict()
@@ -977,20 +903,15 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 closer = ""
             if in_type_body is not None and not in_type_body(match.start()):
                 closer = ""
-            first = Declaration(
+            found.append(Declaration(
                 bisect_right(starts, match.start()),
                 # Pascal is case-insensitive: its variable receivers arrive
                 # folded too (languages/pascal_names.py).
                 match.group("name").lower() if language == "pascal" else match.group("name"),
                 type_name,
                 closer,
-                unwrapped,
                 bool(groups.get("member")),
-            )
-            if pattern is _CPP_DECLARATION:
-                found.extend(_cpp_declarator_list(cleaned, match, first, starts))
-            else:
-                found.append(first)
+            ))
 
     found.sort()
     return tuple(found)
@@ -1008,33 +929,14 @@ def _reads_type(match: re.Match[str], cleaned: str) -> bool:
     )
 
 
-def _declared_type_name(raw: str, language: str) -> tuple[str | None, bool]:
+def _declared_type_name(raw: str, language: str) -> str | None:
     """``_usable_type_name``, else the marked builtin a builtin-keeping language reads."""
     usable = _usable_type_name(raw, language)
-    if usable[0] is None and (
+    if usable is None and (
         language in _MARKED_BUILTIN_LANGUAGES or _is_csharp_array(raw, language)
     ):
-        return _builtin_type_name(raw, language), False
+        return _builtin_type_name(raw, language)
     return usable
-
-
-def _cpp_declarator_list(
-    cleaned: str, match: re.Match[str], first: Declaration, starts: list[int]
-) -> list[Declaration]:
-    """*first*, and each later declarator of its ``T a, *b;`` list, all closed by ``;``."""
-    later = _cpp_later_declarators(cleaned, match)
-    if not later:
-        return [first]
-    closer = ";" if first.closer == "," else first.closer
-    return [
-        first._replace(closer=closer),
-        *(
-            Declaration(
-                bisect_right(starts, at), name, first.type_name, closer and ";", first.unwrapped
-            )
-            for at, name in later
-        ),
-    ]
 
 
 def _builtin_type_name(raw: str, language: str) -> str | None:
@@ -1089,17 +991,8 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-# ``auto x = f(..);``, ``const auto& x = ns::f(..);``, ``auto x = y->f(..);``.
-# A namespace or class qualifier is the call site's scope, not its receiver.
-# A template argument list (``f<T>(..)``) is no call site at all: such a
-# right-hand side is read by ``_CPP_CONSTRUCTED``.
-_CPP_CALL_ASSIGNMENT = re.compile(
-    r"(?<![\w.])auto\s*[*&]{0,2}\s*(?P<name>[a-z_]\w*)\s*=\s*(?:(?P<receiver>[A-Za-z_]\w*)"
-    r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
-)
 
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
-    "cpp": _CPP_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
 }
@@ -1109,12 +1002,11 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
-# Dart and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart ends a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
-    "cpp": frozenset(";"),
     "dart": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"dart"})
 # Kotlin may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -1177,167 +1069,8 @@ def _ends_statement(cleaned: str, end: int, language: str) -> bool:
     return continues is None or not continues.match(rest.lstrip())
 
 
-# An argument that can only be a parameter: ``int x``, ``const Foo& f``.
-_CPP_NAMED_PARAMETER = re.compile(
-    rf"(?:const\s+)?(?!{_CPP_KEYWORDS}\b){_CPP_TYPE}(?:\s*[*&]{{1,2}}\s*|\s+)[A-Za-z_]\w*"
-    r"(?:\s*=.*)?",
-    re.DOTALL,
-)
-_CPP_UNNAMED_PARAMETER = re.compile(
-    rf"(?P<const>const\s+)?(?P<type>{_CPP_TYPE})\s*(?P<pointer>[*&]*)", re.DOTALL
-)
-
-
-def _cpp_names_a_type(argument: str) -> bool:
-    """Could *argument* be an unnamed parameter (``Baz``, ``int``, ``const Foo&``)?"""
-    match = _CPP_UNNAMED_PARAMETER.fullmatch(argument)
-    if match is None:
-        return False
-    if match.group("const") or match.group("pointer") or "<" in match.group("type"):
-        return True
-    name = bare_type_name(match.group("type"))
-    return name[:1].isupper() or builtin_type_spelling(name, "cpp") is not None
-
-
-def _top_level_arguments(text: str) -> list[str]:
-    """*text*, an argument list's inside, split at its top-level commas."""
-    pieces, depth, start = [], 0, 0
-    for index, char in enumerate(text):
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == "," and not depth:
-            pieces.append(text[start:index].strip())
-            start = index + 1
-    pieces.append(text[start:].strip())
-    return pieces
-
-
-# How far an initializer is read for its end. A longer one (a lambda body)
-# drops the declarators after it, never the first one.
-_INITIALIZER_WINDOW = 400
-
-
-def _initializer_end(cleaned: str, index: int) -> int:
-    """Where the initializer starting at *index* ends: its top-level ``,`` or ``;``, else -1."""
-    depth = 0
-    for at in range(index, min(len(cleaned), index + _INITIALIZER_WINDOW)):
-        char = cleaned[at]
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-            if depth < 0:
-                return -1
-        elif char in ",;" and not depth:
-            return at
-        elif char in "\"'<":
-            # Strings are not blanked and template arguments not matched here,
-            # so a comma in either would split the list.
-            return -1
-    return -1
-
-
-# What may stand before the type of a declaration list: specifiers, or a
-# label. Anything else (``x = a * b, c;``, ``typedef``, ``friend``, a ``for``
-# head), or a statement head further back than the window, leaves the list
-# unread.
-_STATEMENT_HEAD_WINDOW = 200
-_CPP_LIST_PREFIX = re.compile(
-    r"\s*(?:(?:const|static|mutable|volatile|constexpr|inline|thread_local|extern|"
-    r"class|struct)\s+)*"
-)
-
-
-def _cpp_starts_statement(cleaned: str, start: int) -> bool:
-    """Is the type at *start* the head of its statement, past specifiers alone?"""
-    low = max(0, start - _STATEMENT_HEAD_WINDOW)
-    opened = max(cleaned.rfind(stop, low, start) for stop in ";{}:") + 1
-    if not opened and low:
-        return False
-    return _CPP_LIST_PREFIX.fullmatch(cleaned, opened, start) is not None
-
-
-_CPP_SPACED_STAR = re.compile(r"\s[*&]{1,2}\s")
-
-
-def _cpp_later_declarators(cleaned: str, match: re.Match[str]) -> list[tuple[int, str]]:
-    """``(offset, name)`` of each declarator after the first of ``T a, *b = x, c;``.
-
-    Kept only when the list ends its statement at ``;``: anything else (a
-    parameter list, a template argument) gives none.
-    """
-    if not _cpp_opens_list(cleaned, match):
-        return []
-    at, later = match.end(), []
-    while True:
-        if cleaned.startswith("=", at):
-            at = _initializer_end(cleaned, at + 1)
-            if at < 0:
-                return []
-        if cleaned.startswith(";", at):
-            return later
-        declarator = _CPP_LATER_DECLARATOR.match(cleaned, at)
-        if declarator is None or not _closes_declarator(cleaned, declarator.end()):
-            return []
-        later.append((declarator.start("name"), declarator.group("name")))
-        at = declarator.end()
-
-
-def _closes_declarator(cleaned: str, at: int) -> bool:
-    """Does a ``,``, ``;`` or ``=`` (not ``==``) end a declarator at *at*?"""
-    return cleaned.startswith((",", ";", "="), at) and not cleaned.startswith("==", at)
-
-
-def _cpp_opens_list(cleaned: str, match: re.Match[str]) -> bool:
-    """Can the declaration *match* be the first of a list, at its statement's head?"""
-    at = match.end()
-    if not cleaned.startswith((",", "="), at) or cleaned.startswith("==", at):
-        return False
-    # ``a * b, c;`` multiplies: a declarator's star binds to one side.
-    if _CPP_SPACED_STAR.search(cleaned, match.end("type"), match.start("name")):
-        return False
-    return _cpp_starts_statement(cleaned, match.start())
-
-
-def _cpp_constructs_in_place(cleaned: str, match: re.Match[str]) -> bool:
-    """Is ``T name(args)`` a local built in place rather than a function declared?
-
-    Every argument must be a value: an empty list, a named parameter, or a
-    list of type names alone (the vexing parse) declares a function. The
-    statement must end at the ``)``, which keeps a definition's header out.
-    """
-    end = _call_end(cleaned, match.end())
-    if end < 0 or not cleaned[end:].lstrip().startswith(";"):
-        return False
-    arguments = _top_level_arguments(cleaned[match.end() : end - 1])
-    if not all(arguments) or any(_CPP_NAMED_PARAMETER.fullmatch(a) for a in arguments):
-        return False
-    return not all(_cpp_names_a_type(a) for a in arguments)
-
-
-def _cpp_construction_ends(cleaned: str, match: re.Match[str]) -> bool:
-    """Does ``auto x = [new] T..`` build a ``T`` and end its statement there?
-
-    ``T(args)`` with no template arguments is left to the call-typed scan.
-    """
-    opener = match.end()
-    if cleaned[opener] == ";":
-        return bool(match.group("new"))
-    if cleaned[opener] == "{":
-        return _ends_statement(cleaned, _lambda_end(cleaned, opener), "cpp")
-    if not (match.group("new") or "<" in match.group("type")):
-        return False
-    return _ends_statement(cleaned, _call_end(cleaned, opener + 1), "cpp")
-
-
-
-
 # Declaration shapes a regex cannot close by itself, checked past the match.
 _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
-    _CPP_CONSTRUCTED: _cpp_construction_ends,
-    _CPP_DIRECT_INIT: _cpp_constructs_in_place,
     _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(
         cleaned, _lambda_end(cleaned, match.end()), "kotlin"
     ),
@@ -1436,24 +1169,6 @@ def bound_types(
         if spot[1] in types:
             types[spot[1]] = None
     return types
-
-
-def unwrapped_names_in_span(
-    declarations: tuple[Declaration, ...],
-    start_line: int,
-    end_line: int,
-) -> frozenset[str]:
-    """The names in one body whose type was taken from inside a wrapper.
-
-    Separate from ``types_in_span`` rather than folded into its return: only
-    C++ can produce one of these, and only one caller asks.
-    """
-    first = bisect_left(declarations, start_line, key=lambda d: d.line)
-    return frozenset(
-        declaration.name
-        for declaration in declarations[first:]
-        if declaration.line <= end_line and declaration.unwrapped
-    )
 
 
 def merge_spans(spans: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
@@ -1708,7 +1423,7 @@ def range_element_types(
     def element(raw: str | None) -> str | None:
         if not raw or type_qualifier(raw) in external:
             return None
-        return _usable_type_name(raw, language)[0]
+        return _usable_type_name(raw, language)
 
     for shape in _ELEMENT_SHAPES[language]:
         match = shape.fullmatch(spelling)

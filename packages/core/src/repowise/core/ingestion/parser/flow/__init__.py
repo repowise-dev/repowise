@@ -18,6 +18,7 @@ from ...models import CallSite, Symbol
 from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
 from ..grammars import _get_language
+from .cpp import lower_cpp
 from .csharp import lower_csharp
 from .gdscript import lower_gdscript
 from .java import lower_java
@@ -34,6 +35,7 @@ log = structlog.get_logger(__name__)
 _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
+    "cpp": lower_cpp,
     "csharp": lower_csharp,
     "gdscript": lower_gdscript,
     "java": lower_java,

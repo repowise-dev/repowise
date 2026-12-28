@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -54,7 +56,7 @@ class TestThisMethodCall:
         _, graph = _parse_and_build(tmp_path)
         data = graph.get_edge_data("lib/s.cc::S::step", "lib/s.cc::S::other")
         assert data is not None
-        assert data["resolution_origin"] == "self_scope"
+        assert data["resolution_origin"] == "type_engine"
 
 
 class TestThisFieldCall:
@@ -77,17 +79,15 @@ class TestThisFieldCall:
         assert with_this == without
 
 
-class TestOtherNestedReceiversUnchanged:
-    def test_a_field_of_another_object_is_not_captured(self, tmp_path: Path) -> None:
-        """``b`` in ``a->b->Run()`` belongs to ``a``'s type, not the caller's class."""
-        _write(tmp_path, "a->b->Run(2); return 0;")
-        calls, _ = _parse_and_build(tmp_path)
-        assert not any(c.target_name == "Run" for c in calls)
-
-    def test_a_field_of_a_this_field_is_not_captured(self, tmp_path: Path) -> None:
-        _write(tmp_path, "this->a->b->Run(2); return 0;")
-        calls, _ = _parse_and_build(tmp_path)
-        assert not any(c.target_name == "Run" for c in calls)
+class TestOtherNestedReceivers:
+    @pytest.mark.parametrize("receiver", ["a->s_", "this->a->s_"])
+    def test_a_field_of_an_object_nobody_declares_draws_no_edge(
+        self, tmp_path: Path, receiver: str
+    ) -> None:
+        """``s_`` in ``a->s_->Run()`` belongs to ``a``'s type, not the caller's class."""
+        _write(tmp_path, f"{receiver}->Run(2); return 0;")
+        _, graph = _parse_and_build(tmp_path)
+        assert not graph.has_edge("lib/s.cc::S::step", "lib/s.cc::Peer::Run")
 
     def test_a_this_call_to_the_caller_itself_draws_a_self_edge(self, tmp_path: Path) -> None:
         _write(tmp_path, "return this->step(n - 1);")

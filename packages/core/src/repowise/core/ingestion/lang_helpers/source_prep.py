@@ -346,6 +346,24 @@ _CPP_MACRO_LINE_RE = re.compile(
     rb"(?!" + _CPP_TYPELESS_HEAD + rb")",
     re.MULTILINE,
 )
+# A macro ahead of ``extern`` or ``static``: ``APP_API extern Handler handler;``. Alone it
+# would read as the type. ``UINT static x;`` keeps its own.
+_CPP_STORAGE_MACRO_RE = re.compile(
+    rb"^[ \t]*([A-Z][A-Z0-9_]+)(?=[ \t]+(?:extern|static|inline|virtual)[ \t]+"
+    rb"(?:(?:const|volatile|constexpr|inline)[ \t]+)*(?!const\b|volatile\b|constexpr\b)"
+    rb"[A-Za-z_][\w:]*[ \t*&]+[A-Za-z_])",
+    re.MULTILINE,
+)
+# What only a compiler of managed C++ reads: the grammar takes ``T^ e`` for no parameter.
+_CPP_MANAGED_RE = re.compile(
+    rb"^[ \t]*#[ \t]*if(?!ndef)[^\n]*(?<!!)(?<!!defined\()(?<!!defined )\b(?:_MANAGED|__cplusplus_cli)\b",
+    re.MULTILINE,
+)
+_CPP_ARM_END_RE = re.compile(rb"^[ \t]*#[ \t]*(?:else|elif|endif)\b", re.MULTILINE)
+_CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])[ \t]*\^(?=\s*(?:(\w)|[>,)]))")
+_CPP_NO_CODE_RE = re.compile(rb"//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*", re.DOTALL | re.MULTILINE)
+#: Nothing but types and names, as ahead of the ``(`` of a declared function.
+_CPP_TYPES_RE = re.compile(rb"(?!.*\b(?:return|throw|case|else|new|delete)\b)[\w:<>,*&^\s]+", re.DOTALL)
 # A call-shaped macro at the head of a statement or member with more code
 # after it on the line (``IF_ASSERTS(bool ok =) Insert(k);``, ``ALIGN(16) float
 # v;``). No call is followed by a name, so the macro is a prefix whose argument
@@ -382,6 +400,23 @@ _CPP_FUNCTION_MACRO_DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)\("
 _CPP_TEMPLATE_PREFIX_MACRO_RE = re.compile(
     rb"^[ \t]*((?:[A-Z][A-Z0-9_]+[ \t]+)+)(?=template\b)", re.MULTILINE
 )
+
+# ``extern template T f<int>(int);`` declares nothing new, and the grammar reads it and what
+# follows as one broken declaration. That of a class it reads.
+_CPP_EXTERN_TEMPLATE_RE = re.compile(
+    rb"^[ \t]*(extern\s+template\s+(?!class\b|struct\b|union\b)[^;{}#<(][^;{}#(]*\([^;{}#]*;)",
+    re.MULTILINE,
+)
+
+# A macro called as a statement with a type of the language as its first argument.
+_CPP_TYPE_ARGUMENT_RE = re.compile(
+    rb"^[ \t]*([A-Z][A-Z0-9_]+)\([ \t]*(int|bool|char|float|double|void|auto|unsigned|signed)[ \t]*,"
+    rb"(?=[^;{}]*\)[ \t]*;)",
+    re.MULTILINE,
+)
+
+# A macro with its continued lines.
+_DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define\b(?=[^\r\n]*(?:\\\r?\n|/\*))(?:\\\r?\n|[^\r\n])*", re.MULTILINE)
 
 # Words that put a following ``RELEASE(p)`` in statement position, where it
 # is a real call and must stay.
@@ -564,6 +599,42 @@ def _opens_definition(source: bytes, paren: int) -> bool:
     return False
 
 
+def _name_type_arguments(source: bytes) -> bytes:
+    """Make a name of the ``int`` in ``CHECK_EQ(int, a, b);``. The grammar has no type as an
+    argument, and may read nothing right behind one. ``RGB(int, int)`` of a class ``RGB``
+    stays, and so does a head whose type stands on the line above."""
+    out = types = None
+    for m in _CPP_TYPE_ARGUMENT_RE.finditer(source):
+        above = _skip_space_back(source, m.start(1))
+        line = source[source.rfind(b"\n", 0, above) + 1 : above].partition(b"//")[0].strip()
+        if line and not line.startswith(b"#") and not line.endswith((b";", b"{", b"}", b":", b"*/")):
+            continue
+        types = set(_CPP_TYPE_NAME_RE.findall(source)) if types is None else types
+        if m[1] in types:
+            continue
+        out = out or bytearray(source)
+        out[m.start(2)] = ord("_")
+    return source if out is None else bytes(out)
+
+
+def _blank_define_comments(source: bytes) -> bytes:
+    """Blank each ``/* .. */`` inside the text of a macro. The grammar ends the macro at the
+    first one, and reads what is behind it as code."""
+    spans = []
+    for define in _DEFINE_RE.finditer(source):
+        at = define.start()
+        for line in define[0].splitlines(keepends=True):
+            start = line.find(b"/*")
+            while start >= 0 and (end := line.find(b"*/", start + 2) + 2) > 1:
+                before, behind = line[:start], line[end:].lstrip()
+                is_code = b"//" not in before and not (before.count(b'"') - before.count(b'\\"')) % 2
+                if is_code and behind and not behind.startswith(b"/"):
+                    spans.append((at + start, at + end))
+                start = line.find(b"/*", end)
+            at += len(line)
+    return _blank_spans(source, spans)
+
+
 def prepare_c_source(source: bytes) -> bytes:
     """Blank what C's grammar cannot read past without the preprocessor: the
     losing arms of ``#if`` groups that do not balance their braces or that
@@ -572,7 +643,7 @@ def prepare_c_source(source: bytes) -> bytes:
     :func:`_function_head_macro_spans`)
     and restrict macros in its parameters. Spans are blanked in place, so
     offsets and line numbers are unchanged."""
-    source = blank_unbalanced_preproc_arms(source, split_constructs=True)
+    source = blank_unbalanced_preproc_arms(_blank_define_comments(source), split_constructs=True)
     spans = _c_head_macro_spans(source) + _function_head_macro_spans(source)
     return _blank_spans(source, spans + _restrict_macro_spans(source))
 
@@ -598,6 +669,34 @@ def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:
         return []
     local = set(_CPP_FUNCTION_MACRO_DEFINE_RE.findall(source))
     return [m.span(1) if m.group(1) else m.span(2) for m in matches if m.group(3) not in local]
+
+
+def _handle_spans(source: bytes, start: int, end: int) -> list[tuple[int, int]]:
+    """The ``^`` of managed types between the line of *start* and *end*."""
+    start = source.find(b"\n", start, end) + 1 or end
+    code = _CPP_NO_CODE_RE.sub(lambda m: b" " * len(m.group()), source[start:end])
+    return [
+        (start + m.start(), start + m.end())
+        for m in _CPP_HANDLE_RE.finditer(code)
+        if not m.group(1) or _declares(code[: m.start()])
+    ]
+
+
+def _declares(head: bytes) -> bool:
+    """Whether a name that follows *head* is declared: ``T ^x`` alone or as a parameter, where
+    ``go(a ^b)`` and ``x = a ^b`` calculate."""
+    head = re.split(rb"[;{}]", head)[-1]
+    depth, at = 0, len(head) - 1
+    while at >= 0 and depth >= 0:
+        depth += (head[at] == ord(")")) - (head[at] == ord("("))
+        at -= 1
+    if depth >= 0:
+        return _CPP_TYPES_RE.fullmatch(head) is not None
+    function, written = head[: at + 1].strip(), head[at + 2 :].rpartition(b",")[2]
+    if _CPP_TYPES_RE.fullmatch(written) is None:
+        return False
+    is_typed = re.search(rb"[\w>*&^]\s+[\w:~]+\Z|[*&^][\w:~]+\Z", function) is not None
+    return function == b"catch" or (is_typed and _CPP_TYPES_RE.fullmatch(function) is not None)
 
 
 def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
@@ -719,9 +818,10 @@ def cpp_class_head_macros(source: bytes) -> frozenset[str]:
 
 def prepare_cpp_source(source: bytes) -> bytes:
     """Blank class-head specifier runs, constructor attribute macros,
-    macro-only and prefix macros and trailing thread-safety annotations.
+    macro-only and prefix macros, trailing thread-safety annotations and
+    ``extern template`` lines of functions.
 
-    All are macros the grammar cannot see expanded, and all make it build the
+    All but the last are macros the grammar cannot see expanded, and all make it build the
     wrong tree: a missing class and a lost first method, a class left open
     over the rest of the file, a declaration read as typed by the macro before
     it, or a hidden field and a method named after the annotation. Spans are
@@ -732,7 +832,8 @@ def prepare_cpp_source(source: bytes) -> bytes:
     :mod:`.preproc_arms`), so the macro scans below read the one arm the
     parser will.
     """
-    source = blank_unbalanced_preproc_arms(source, split_constructs=True)
+    source = _name_type_arguments(source)
+    source = blank_unbalanced_preproc_arms(_blank_define_comments(source), split_constructs=True)
     spans = _class_head_spans(source)
     # Read with the head runs gone, so a head's ``alignas(..)`` is no paren.
     headless = _blank_spans(source, spans)
@@ -743,6 +844,12 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += _macro_line_spans(source)
     spans += _prefix_macro_spans(source)
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_EXTERN_TEMPLATE_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_STORAGE_MACRO_RE.finditer(source)]
+    for managed in _CPP_MANAGED_RE.finditer(source):
+        end = _CPP_ARM_END_RE.search(source, managed.end())
+        stop = end.start() if end is not None else managed.end()
+        spans += _handle_spans(source, managed.end(), stop)
     spans += [
         m.span()
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)
