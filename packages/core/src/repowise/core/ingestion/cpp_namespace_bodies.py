@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from .models import Symbol
-from .type_engine.facts import unpack_header
+from .type_engine.facts import TypeDecl, unpack_header
 
 #: ``(file, id it is indexed under, symbol)`` of a definition.
 Row = tuple[str, str, Symbol]
@@ -27,6 +27,28 @@ def declared_keys(symbol: Symbol) -> tuple[tuple[str | None, str], ...]:
     return key, (None, symbol.name)
 
 
+class _Scope(NamedTuple):
+    """Where a function is written."""
+
+    #: The full name of the namespace around it, empty for the global one.
+    space: str = ""
+    #: What stands in front of its name: ``a::b`` for ``int a::b::f() { }``.
+    written: str = ""
+
+    def defines_in(self, space: str) -> bool:
+        """Whether a body here may be of a function of the namespace *space*. C++ allows it
+        only in one that encloses *space*."""
+        if not self.written or (self.space and not f"{space}::".startswith(f"{self.space}::")):
+            return False
+        around = self.space.split("::") if self.space else []
+        return any(
+            "::".join((*around[:count], self.written)) == space for count in range(len(around) + 1)
+        )
+
+
+_GLOBAL = _Scope()
+
+
 class NamespaceBodies:
     """Finds the bodies written outside for the functions that a namespace declares."""
 
@@ -34,39 +56,58 @@ class NamespaceBodies:
         self,
         definitions: Mapping[tuple[str | None, str], Iterable[Row]],
         parsed_files: Mapping[str, Any],
-        is_type: Callable[[str], bool],
+        includes: Callable[[str, str], bool],
     ) -> None:
         self._written: dict[str, list[Row]] = defaultdict(list)
         for (parent, name), rows in definitions.items():
             if parent is not None:
                 self._written[name] += [r for r in rows if len(declared_keys(r[2])) > 1]
         self._parsed_files = parsed_files
-        self._is_type = is_type
-        self._spaces: dict[str, dict[str, str]] = {}
+        self._includes = includes
+        self._scopes: dict[str, dict[str, _Scope]] = {}
 
     def of(self, path: str, declared: Symbol) -> list[Row]:
-        """The bodies that ``declared``, a prototype in *path*, may have outside its namespace."""
+        """The bodies that ``declared``, a prototype in *path*, may have outside its namespace.
+
+        The file of a body has to see the prototype: a name alone is no proof, however few
+        others have it."""
         if declared.parent_name is not None or declared.language != "cpp":
             return []
         rows = self._written.get(declared.name)
-        if not rows:
+        space = self._scope_of(path, declared.id).space if rows else ""
+        if not rows or not space:
             return []
-        space = self._space_of(path, declared)
-        if not space or self._is_type(space):
-            return []
-        return [row for row in rows if row[2].parent_name == space]
+        return [
+            (file, index_id, body)
+            for file, index_id, body in rows
+            if self._scope_of(file, body.id).defines_in(space)
+            and (file == path or self._includes(file, path))
+        ]
 
-    def _space_of(self, path: str, declared: Symbol) -> str:
-        """The innermost namespace around *declared*, empty for the global one."""
-        spaces = self._spaces.get(path)
-        if spaces is None:
+    def _scope_of(self, path: str, symbol_id: str) -> _Scope:
+        scopes = self._scopes.get(path)
+        if scopes is None:
             flow = self._parsed_files[path].flow
-            types = unpack_header(flow).types if flow is not None else ()
-            spaces = self._spaces[path] = {
-                m.symbol_id: t.name.rpartition("::")[2]
-                for t in types
-                if t.kind == "namespace"
+            scopes = self._scopes[path] = {
+                m.symbol_id: scope
+                for t in (unpack_header(flow).types if flow is not None else ())
+                if (scope := _scope(t)) is not None
                 for m in t.members
                 if m.symbol_id is not None
             }
-        return spaces.get(declared.id, "")
+        return scopes.get(symbol_id, _GLOBAL)
+
+
+def _scope(t: TypeDecl) -> _Scope | None:
+    if t.kind == "namespace":
+        return _Scope("" if t.name == "::" else t.name)
+    if t.kind != "impl":
+        return None
+    names: list[str] = []
+    ref = t.target
+    while ref is not None and ref[0] == "n" and ref[2] is None:
+        names.append(ref[1])
+        ref = ref[3]
+    # What is left is a template, which is a class, or the ``::`` in front.
+    written = "::".join(reversed(names)) if ref is None or ref[0] == "root" else ""
+    return _Scope("" if t.space == "::" else t.space, written)

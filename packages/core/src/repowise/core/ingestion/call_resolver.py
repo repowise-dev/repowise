@@ -868,9 +868,7 @@ class CallResolver(
         """
         redirects: dict[str, str] = {}
         wrappers = self._self_wrapping_macros(definitions)
-        outside = NamespaceBodies(
-            definitions, self._parsed_files, lambda name: bool(self._declared_types_named(name))
-        )
+        outside = NamespaceBodies(definitions, self._parsed_files, self._includes)
         for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:

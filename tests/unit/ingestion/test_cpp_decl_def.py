@@ -619,3 +619,30 @@ class TestBodyOutsideItsNamespace:
         nodes = _build(tmp_path).nodes
         assert "defined_by" not in nodes["geo.h::Area"]
         assert "defined_by" not in nodes["geo.h::Area2"]
+
+    def test_the_whole_namespace_counts(self, tmp_path: Path) -> None:
+        (tmp_path / "left.h").write_text("namespace left::api { int run(); }\n")
+        (tmp_path / "right.h").write_text("namespace right::api { int run(); int stop(); }\n")
+        (tmp_path / "right.cpp").write_text(
+            '#include "left.h"\n#include "right.h"\nint right::api::run() { return 1; }\n'
+            "namespace right { int api::stop() { return 2; } }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["left.h::run"]
+        assert nodes["right.h::run"]["defined_by"] == "right.cpp::api::run"
+        assert nodes["right.h::stop"]["defined_by"] == "right.cpp::api::stop"
+
+    def test_the_body_has_to_see_the_header(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(); int Side(); }\n")
+        (tmp_path / "all.h").write_text('#include "geo.h"\n')
+        (tmp_path / "far.cpp").write_text("int geo::Area() { return 1; }\n")
+        (tmp_path / "near.cpp").write_text('#include "all.h"\nint geo::Side() { return 1; }\n')
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["geo.h::Area"]
+        assert nodes["geo.h::Side"]["defined_by"] == "near.cpp::geo::Side"
+
+    def test_a_type_elsewhere_with_the_name_of_the_namespace_does_not_matter(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(); }\n")
+        (tmp_path / "geo.cpp").write_text('#include "geo.h"\nint geo::Area() { return 1; }\n')
+        (tmp_path / "vendor.cpp").write_text("namespace vendor { struct geo {}; }\n")
+        assert _build(tmp_path).nodes["geo.h::Area"]["defined_by"] == "geo.cpp::geo::Area"

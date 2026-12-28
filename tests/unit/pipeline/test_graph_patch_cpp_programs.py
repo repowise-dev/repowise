@@ -85,3 +85,24 @@ def test_a_file_starts_to_include_the_header_it_uses_a_type_of(repo: PatchedRepo
     for include in ("", '#include "iterator.h"\n', ""):
         _, wrong, _ = repo.update({**files, "path.cpp": include + "Iterator* first;\n"})
         assert not wrong, "\n".join(wrong)
+
+
+def test_a_function_defined_outside_its_namespace_is_paired_again(repo: PatchedRepo) -> None:
+    files = {
+        **_FILES,
+        "geo.h": "#pragma once\nnamespace a::geo { int area(); }\n",
+        "all.h": '#pragma once\n#include "geo.h"\n',
+        "geo.cpp": '#include "all.h"\nint a::geo::area() { return 1; }\n',
+        "uses.cpp": '#include "geo.h"\nint uses() { return a::geo::area(); }\n',
+    }
+    renamed = {"geo.h": files["geo.h"].replace("a::geo", "b::geo")}
+    paired = []
+    for changed in (
+        {}, renamed, {}, {"all.h": "#pragma once\n"}, {},
+        {"geo.cpp": files["geo.cpp"].replace("all.h", "api.h")}, {},
+        {"geo.cpp": "int nothing;\n"}, {},
+    ):  # fmt: skip
+        _, wrong, _ = repo.update({**files, **changed})
+        assert not wrong, "\n".join(wrong)
+        paired.append("defined_by" in dict(repo.full[0]["geo.h::area"]))
+    assert paired == [True, False, True, False, True, False, True, False, True]
