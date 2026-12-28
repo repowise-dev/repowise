@@ -33,7 +33,6 @@ Both indexes are built once per resolver run and cached on the context.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -41,16 +40,14 @@ import structlog
 
 from repowise.core.config_text import load_json
 
+from ..tsconfig_resolver import _strip_jsonc_comments
+
 if TYPE_CHECKING:
     from .context import ResolverContext
 
 log = structlog.get_logger(__name__)
 
 _LUAU_SUFFIXES: tuple[str, ...] = (".luau", ".lua")
-
-# // and /* */ comments are legal in .luaurc (and common in the wild).
-_LINE_COMMENT_RE = re.compile(r"^\s*//.*$", re.MULTILINE)
-_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +152,9 @@ def _read_luaurc(path: Path) -> dict[str, str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return {}
-    text = _BLOCK_COMMENT_RE.sub("", _LINE_COMMENT_RE.sub("", text))
+    # // and /* */ comments are legal in .luaurc (and common in the wild).
     try:
-        data = load_json(text, path)
+        data = load_json(_strip_jsonc_comments(text), path)
     except json.JSONDecodeError:
         return {}
     aliases = data.get("aliases") if isinstance(data, dict) else None
