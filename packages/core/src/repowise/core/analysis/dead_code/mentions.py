@@ -94,7 +94,7 @@ _PATH_TOKEN_RE = re.compile(
 )
 
 #: Names joined by dashes (``user-avatar``), which the identifier shape splits.
-_DASHED_RE = re.compile(rb"[A-Za-z0-9_$]+(?:-[A-Za-z0-9_$]+)+")
+_DASHED_RE = re.compile(rb"(?<![A-Za-z0-9_$])[A-Za-z0-9_$]++(?:-[A-Za-z0-9_$]++)+")
 
 #: Every byte a name or a path can hold; the rest separates words. Widening it
 #: is safe: the patterns above decide what a word holds.
@@ -131,14 +131,15 @@ def split_words(blob: bytes, is_js: bool) -> Words:
     """:func:`words` of a text that is not kept between runs."""
     # Splitting in C and matching each distinct word once is about twice as
     # fast as matching the text itself.
-    text = b"\n".join(_distinct_words(blob))
+    distinct = _distinct_words(blob)
+    text = b"\n".join(distinct)
     names = frozenset((JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE).findall(text))
     parts = IDENTIFIER_RE.findall(b"\n".join(n for n in names if b"$" in n)) if is_js else ()
     return Words(
         names,
         frozenset(parts) - names,
         frozenset(_PATH_TOKEN_RE.findall(text)),
-        frozenset(_DASHED_RE.findall(text)),
+        frozenset(_DASHED_RE.findall(b"\n".join(w for w in distinct if b"-" in w))),
     )
 
 
