@@ -377,18 +377,21 @@ export function CodeHealthView() {
       }
     >
       {/* Replaced each release that moves health scores, and keyed with that
-          release's version so a reader who dismissed an earlier one sees it. */}
-      <ReleaseNotice
-        id="health-scoring"
-        version="0.65.0"
-        title={t("coChangeNoticeTitle")}
-        detail={t("coChangeNoticeBody")}
-        detailLabel={t("coChangeNoticeMore")}
-        hideLabel={t("coChangeNoticeLess")}
-        dismissLabel={tc("dismiss")}
-      >
-        {t("coChangeNoticeLine")}
-      </ReleaseNotice>
+          release's version so a reader who dismissed an earlier one sees it.
+          Dead code has a notice of its own. */}
+      {activeTab !== "dead-code" && (
+        <ReleaseNotice
+          id="health-scoring"
+          version="0.66.0"
+          title={t("coChangeNoticeTitle")}
+          detail={t("coChangeNoticeBody")}
+          detailLabel={t("coChangeNoticeMore")}
+          hideLabel={t("coChangeNoticeLess")}
+          dismissLabel={tc("dismiss")}
+        >
+          {t("coChangeNoticeLine")}
+        </ReleaseNotice>
+      )}
 
       {meta ? (
         <p className="-mt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
