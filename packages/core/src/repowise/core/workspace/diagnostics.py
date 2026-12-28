@@ -670,13 +670,13 @@ def build_diagnostics(
     for p in providers:
         providers_by_norm_id[normalize_contract_id(p.contract_id)].append(p)
 
-    unmatched, in_service = _unmatched_consumers(
+    unmatched, in_service, keys_for_in_service_data_consumers = _unmatched_consumers(
         consumers, matched_consumers, providers_by_norm_id
     )
     by_reason: dict[str, int] = defaultdict(int)
     for u in unmatched:
         by_reason[u.reason] += 1
-    orphans = _orphan_providers(providers, matched_providers)
+    orphans = _orphan_providers(providers, matched_providers, keys_for_in_service_data_consumers)
 
     identity = {
         role: SymbolIdentity(
@@ -801,9 +801,12 @@ def _unmatched_consumers(
     consumers: list[Contract],
     matched_consumers: set[tuple[str, str, str]],
     providers_by_norm_id: dict[str, list[Contract]],
-) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
+) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer], set[tuple[str, str | None, str]]]:
     """Consumers that formed no link: (unmatched, served in their own service)."""
     unmatched: list[UnmatchedConsumer] = []
+
+    in_service_data_consumers_keys: set[tuple[str, str | None, str]] = set()
+
     in_service: list[UnmatchedConsumer] = []
     for c in consumers:
         key = _contract_key(c.repo, c.file_path, c.contract_id)
@@ -818,12 +821,18 @@ def _unmatched_consumers(
             contract_type=c.contract_type,
             reason=reason,
         )
-        (in_service if reason == UnmatchedReason.INTERNAL_ONLY else unmatched).append(row)
-    return unmatched, in_service
+        if reason == UnmatchedReason.INTERNAL_ONLY:
+            in_service.append(row)
+            if c.contract_type == "data":
+                in_service_data_consumers_keys.add((c.repo, c.service, normalize_contract_id(c.contract_id)))
+        else:
+            unmatched.append(row)
+
+    return unmatched, in_service, in_service_data_consumers_keys
 
 
 def _orphan_providers(
-    providers: list[Contract], matched_providers: set[tuple[str, str, str]]
+    providers: list[Contract], matched_providers: set[tuple[str, str, str]], keys_for_in_service_data_consumers
 ) -> list[OrphanProvider]:
     """Providers no consumer reaches, one row per repo, service and id.
 
@@ -838,7 +847,7 @@ def _orphan_providers(
     orphans: list[OrphanProvider] = []
     for members in groups.values():
         if any(
-            _contract_key(p.repo, p.file_path, p.contract_id) in matched_providers
+                (_contract_key(p.repo, p.file_path, p.contract_id) in matched_providers) or (p.contract_type == "data" and ((p.repo, p.service, normalize_contract_id(p.contract_id)) in keys_for_in_service_data_consumers))
             for p in members
         ):
             continue
