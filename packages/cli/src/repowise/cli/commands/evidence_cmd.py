@@ -605,7 +605,14 @@ async def _store(
             out=notices,
         )
     elif payload["reason"] != "max_workloads":
-        notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
+        if payload.get("entries", 0) == 0 and payload.get("skipped"):
+            reasons = _format_reason_counts(payload["skipped"])
+            notices.print(
+                f"[red]Every entry was refused before matching ({escape(reasons)}), "
+                "so nothing was stored.[/red]"
+            )
+        else:
+            notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
     if not payload["stored"] and payload.get("remedy"):
         notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")
     return payload
@@ -797,6 +804,11 @@ def _warn_short_run(
     )
 
 
+def _format_reason_counts(counts: dict[str, int]) -> str:
+    """Format ``reason count`` pairs for CLI notices."""
+    return ", ".join(f"{reason} {count}" for reason, count in counts.items())
+
+
 def _report_stored(
     notices: Any,
     summary: dict[str, Any],
@@ -815,7 +827,7 @@ def _report_stored(
     labels = (("Skipped", summary["skipped"]), ("Kept without a function", summary["unlinked"]))
     for label, counts in labels:
         if counts:
-            reasons = ", ".join(f"{reason} {count}" for reason, count in counts.items())
+            reasons = _format_reason_counts(counts)
             notices.print(f"[yellow]{label}, by reason: {escape(reasons)}.[/yellow]")
     if truncated:
         notices.print(f"[yellow]{truncated} entries left out at the per-run cap.[/yellow]")
