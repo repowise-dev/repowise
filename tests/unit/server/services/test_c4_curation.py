@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.entries.model import PROGRAM, Entry, EntryList
+from repowise.core.entries.store import save_entries
 from repowise.core.persistence import (
     batch_upsert_graph_nodes,
     upsert_repository,
@@ -146,7 +148,6 @@ _CURATED_KG = {
     "project": {
         "name": "demo",
         "entry_points": ["src/main.py"],
-        "entry_candidates": ["src/main.py", "src/api/routes.py", "missing/file.py"],
     },
     "nodes": [
         {
@@ -241,6 +242,10 @@ async def _seed_curated_repo(session, tmp_path):
             for f in files
         ],
     )
+    listed = ["src/main.py", "src/api/routes.py", "missing/file.py"]
+    entries = EntryList(tuple(Entry(f, PROGRAM, f, file=f) for f in listed))
+    await save_entries(session, repo.id, entries)
+    await session.commit()
     return repo
 
 

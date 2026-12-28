@@ -107,11 +107,18 @@ async def unit_counts(
     layer, kind = _GATE_LAYERS[unit]
     kind_col = getattr(model, kind)
     served = ungated(layer, model.file_path, kind_col, include_unverified=include_unverified)
-    rows = await session.execute(
-        select(model.queue_eligible, model.queue_reason, model.queue_tier, func.count())
-        .where(population, scoped, served)
-        .group_by(model.queue_eligible, model.queue_reason, model.queue_tier)
-    )
+    if unit == "plans" and await any_unjudged(session, repo_id, "plans"):
+        groups = await _live_plan_groups(session, repo_id, population, scoped, served)
+    else:
+        rows = await session.execute(
+            select(model.queue_eligible, model.queue_reason, model.queue_tier, func.count())
+            .where(population, scoped, served)
+            .group_by(model.queue_eligible, model.queue_reason, model.queue_tier)
+        )
+        groups = [
+            (NOT_JUDGED if eligible is None else None if eligible else reason, tier, n)
+            for eligible, reason, tier, n in rows.all()
+        ]
     gated = await gated_counts(
         session,
         layer,
@@ -121,14 +128,31 @@ async def unit_counts(
         kind_col=kind_col,
         include_unverified=include_unverified,
     )
-    return queue_counts(
-        (
-            (NOT_JUDGED if eligible is None else None if eligible else reason, tier, n)
-            for eligible, reason, tier, n in rows.all()
-        ),
-        shown,
-        gated=sum(cell["count"] for cell in gated.values()),
-    )
+    return queue_counts(groups, shown, gated=sum(cell["count"] for cell in gated.values()))
+
+
+async def _live_plan_groups(
+    session: AsyncSession, repo_id: str, population: Any, scoped: Any, served: Any
+) -> list[tuple[str | None, str | None, int]]:
+    """The plans' ``(reason, tier, n)`` groups on a store whose plans are not
+    all judged: eligible are the ones the live Fix first queue takes, at its
+    tier, as the refactoring list's ``fix_first`` scope reads them; the rest
+    are not judged.
+
+    Ceiling: builds the queue once per store write (it is cached); the next
+    index stores every plan's judgement and the grouped read replaces this.
+    """
+    queue = await load_fix_first(session, repo_id, limit=None, verify=False)
+    tiers = {i.source.opportunity_id: i.tier for i in queue.items if i.kind == "refactor"}
+    o = RefactoringOpportunity
+    ids = (
+        await session.execute(select(o.opportunity_id).where(population, scoped, served))
+    ).scalars()
+    groups: dict[tuple[str | None, str | None], int] = {}
+    for opportunity_id in ids:
+        key = (None, tiers[opportunity_id]) if opportunity_id in tiers else (NOT_JUDGED, None)
+        groups[key] = groups.get(key, 0) + 1
+    return [(reason, tier, n) for (reason, tier), n in groups.items()]
 
 
 async def all_unit_counts(

@@ -1,14 +1,12 @@
 # Security signals
 
-Use this page to find places in your code worth a security read, to scan git
-history for leaked credentials, and to gate pull requests on what a change adds.
-Repowise records security signals while it indexes: matches from a registry of
-26 kinds of risky code and credentials, plus a scan for security-relevant symbol names.
+Repowise marks places in your code worth a security read, finds credentials left
+in git history, and can fail a pull request that adds a risky line. It matches
+26 kinds of risky code and credentials, plus security-relevant symbol names,
+while it indexes. It needs no LLM key and no network.
 
-It works as a pattern registry. It marks places to read, without taint analysis,
-framework models or dependency lookup, so run a SAST tool and a dedicated secret
-scanner alongside it. It needs no LLM key and no network. Working-tree signals
-cost a regex pass during indexing, and the CI check needs only git.
+It matches patterns. It does no taint analysis and no dependency lookup, so run
+a SAST tool and a dedicated secret scanner alongside it.
 
 ## Quick start
 
@@ -43,19 +41,11 @@ at `GET /api/repos/{repo_id}/security`.
 severities. Nothing is scored or ranked. `security_sensitive_symbol` is
 informational: it marks where security code lives, not a problem.
 
-Severity is fixed per kind, with a few exceptions. A finding in test, docs or
-sample material (decided by the file's code origin, or a test-like directory
-such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
-heuristic secret kinds and every code kind. A provider key format
-(`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
-keeps its severity wherever it sits. A non-secret finding in a script, tool,
-build file, benchmark or migration is `low` too, and so is an `exec_call` whose
-command is written out in full. A `google_api_key` in an app's client
-config or client code (a Firebase config, mobile or page source, a Maps
-JavaScript URL) is `low`, because such a key ships to every user of the app by
-design. Restrict it by app or referrer rather than rotating it. The full list
-of exceptions is in
-[architecture/security.md](../architecture/security.md#severity-exceptions).
+Each kind has one severity, and context can lower it. Findings in tests, docs,
+samples, scripts and generated or vendored code are usually `low`, and so are
+keys meant to ship in client code. A real provider key format in a test or docs
+page is `med`
+([every exception](../architecture/security.md#severity-exceptions)).
 
 | Kind | Severity | Matches |
 |------|----------|---------|
@@ -64,13 +54,13 @@ of exceptions is in
 | `pickle_loads` | high | `pickle.loads` |
 | `subprocess_shell_true` | high | `subprocess.*` with `shell=True` |
 | `os_system` | high | `os.system` |
-| `hardcoded_password` | high | a quoted literal assigned to a name containing `password`, any case |
+| `hardcoded_password` | high | a quoted literal assigned to a name ending in `password`, any case, with or without a string type between them (`password: str = "..."`) |
 | `hardcoded_secret` | high | the same for `api_key`, `apikey`, `secret`, `token`, `access_key` |
 | `aws_access_key` | high | `AKIA`/`ASIA` + 16 chars, any variable name |
 | `github_token` | high | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` tokens |
 | `slack_token` | high | `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-` tokens |
 | `google_api_key` | high | `AIza` + 35 chars |
-| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. Publishable `pk_` keys do not fire |
+| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. A test-mode `sk_test_`/`rk_test_` key is `low`. Publishable `pk_` keys do not fire |
 | `gitlab_token` | high | `glpat-` and the other GitLab token prefixes, and runner registration tokens |
 | `azure_devops_pat` | high | the 84-char Azure DevOps PAT |
 | `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`) |
@@ -96,15 +86,10 @@ report only these by default.
 
 ### What fires and what does not
 
-Python `eval` and `exec` are found from the AST. Most other kinds match over
-source with comments and strings masked out, so text describing a call does not
-fire. Vendor key shapes match anywhere, comments included, because a real key in
-a comment is still a leak. Prose, generated and vendored files are scanned for the secret
-kinds only, and placeholder values (`<your key>`, `changeme`, `${}`) are skipped.
-So are values that name a setting, a message or a format
-(`"invalidPasswordMessage"`, `"db.password"`, a URN).
-The full rules per kind are in
-[architecture/security.md](../architecture/security.md#matching-rules).
+Text that only describes a call does not fire, but a real key in a comment does.
+Placeholders (`<your key>`, `changeme`) and names of settings or messages are
+skipped. Docs, generated and vendored files are scanned for secrets only
+([full rules](../architecture/security.md#matching-rules)).
 
 ### Working tree versus history
 
@@ -125,21 +110,9 @@ commit, so re-running is idempotent.
 
 ### Line verification
 
-A stored line number goes stale as the file moves on, so each served finding is
-re-checked against the live file using its stored snippet:
-
-| `line_verified` | `line_number` | Meaning |
-|---|---|---|
-| `true` | a line | The snippet is on that line (possibly after correction) |
-| `false` | a line | The snippet occurs more than once; the line is a guess |
-| `false` | `null` | The snippet is gone; the finding is stale |
-
-When the file cannot be read, the stored line is returned unverified.
-
-Snippets are stored trimmed to 120 characters with every credential value
-masked to its first four characters and `****`. The raw value is never stored.
-No surface shows a credential's snippet. The REST route, `get_risk` and every
-`check` format give its kind and location only.
+Each finding is re-checked against the live file, and `line_verified` says whether
+the line still holds ([values](../architecture/security.md#line-verification)).
+Credentials are masked before they are stored, and no surface shows one.
 
 ### A suggested reading order
 
@@ -182,7 +155,7 @@ so every dismissal shows up in the pull request diff and in git history.
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
 repowise security dismiss 3f9c0b1e --reason revoked --note "Rotated at the provider on 2026-12-10."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring \
+repowise security dismiss --paths "examples/**" --kinds fstring_sql \
   --reason accepted_risk --note "Sample apps, not shipped." --expires 180d
 ```
 
@@ -283,8 +256,8 @@ It judges what the change adds:
   with the commit that added it.
 
 `--fail-on` sets the lowest failing severity (`high` by default, then `med`,
-`low`). Findings in test paths are `low`, so under the default they warn
-without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
+`low`). Findings in test paths are `low`, and a provider key format in a
+test is `med`, so under the default they warn without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
 (not a git repo, unknown revision, missing merge-base or commits in a shallow
 clone, unreadable baseline). A git error is never read as a clean change.
 

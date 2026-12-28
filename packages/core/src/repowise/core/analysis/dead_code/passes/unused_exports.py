@@ -23,7 +23,12 @@ from ..decorator_rules import (
     _is_symbol_deprecated,
 )
 from ..finding_helpers import _is_synthetic_node, _symbol_span
-from ..jvm_reachability import annotation_names, defines_main, is_framework_handler
+from ..jvm_reachability import (
+    annotation_names,
+    defines_main,
+    is_framework_handler,
+    is_named_bean,
+)
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
@@ -35,11 +40,13 @@ from ..risk_factors import (
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
     _nested_class_used,
     _non_importable_kinds,
 )
+from ..type_members import TypeMembers
 from ..vbnet_modules import vbnet_module_names
 
 if TYPE_CHECKING:
@@ -84,6 +91,7 @@ class UnusedExportPass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._members = TypeMembers(ctx)
 
     def run(
         self,
@@ -134,7 +142,7 @@ class UnusedExportPass:
     def _member_is_used(self, sym_id: str, language: str | None) -> bool:
         """True when this container declares a method something else uses.
 
-        Only a ``calls`` edge from outside the container counts: the class's own
+        Only a call from outside the container counts: the class's own
         methods calling each other prove nothing, and an ``implements`` edge
         says the member fits a contract, not that anyone reaches the class.
         """
@@ -146,13 +154,15 @@ class UnusedExportPass:
             if data.get("edge_type") == "has_method"
         }
         within = members | {sym_id}
-        for method_id in members:
-            if any(
-                pred not in within and self.graph[pred][method_id].get("edge_type") == "calls"
-                for pred in self.graph.predecessors(method_id)
-            ):
-                return True
-        return False
+        return any(self.ctx._callers_of(method_id) - within for method_id in members)
+
+    def _type_is_used(self, sym_id: str, sym: Any, path: str) -> bool:
+        """Whether a call reaches a constructor or a static member of a nested type."""
+        return (
+            sym.get("language") in _CONTAINER_USE_LANGUAGES
+            and sym.get("kind") in _TYPE_DECLARATION_KINDS
+            and self._members.used(sym_id, path, sym.get("name", ""))
+        )
 
     def _export_file_context(self, node: Any, whitelist: set[str]) -> _ExportFile | None:
         """The file-level facts the unused-export pass needs, or None to skip the file."""
@@ -219,7 +229,10 @@ class UnusedExportPass:
         handler), which the importer check rescues one name at a time.
         """
         return any(
-            (edge.get("edge_type") in ("dynamic_uses", "framework") and not edge.get("imported_names"))
+            (
+                edge.get("edge_type") in ("dynamic_uses", "framework")
+                and not edge.get("imported_names")
+            )
             or edge.get("dynamic_hint")
             for edge in (
                 self.graph.get_edge_data(pred, node, {}) for pred in self.graph.predecessors(node)
@@ -256,11 +269,7 @@ class UnusedExportPass:
         where every import names a package and package calls resolve precisely.
         """
         file_stem = Path(str(node)).stem
-        if (
-            not file_stem
-            or file_stem in ("__init__", "index")
-            or node_data.get("language") == "go"
-        ):
+        if not file_stem or file_stem in ("__init__", "index") or node_data.get("language") == "go":
             return []
         importers = []
         for pred in self.graph.predecessors(node):
@@ -338,7 +347,7 @@ class UnusedExportPass:
         decorators = sym.get("decorators", [])
 
         meta = self.ctx._framework_meta_annotations(sym.get("file_path", ""))
-        if _is_framework_registered(decorators, meta):
+        if _is_framework_registered(decorators, meta) or is_named_bean(sym):
             return True
         # A ``global`` nested Apex class is reached by subscribers and
         # ``Type.forName``, an Apex interface method through its interface.
@@ -435,7 +444,9 @@ class UnusedExportPass:
         if unsatisfied_guard is None and self._used_beyond_own_reads(sym_id, sym):
             return True, None
 
-        if self._member_is_used(sym_id, sym.get("language")):
+        if self._member_is_used(sym_id, sym.get("language")) or self._type_is_used(
+            sym_id, sym, str(file_ctx.node)
+        ):
             return True, None
         return False, unsatisfied_guard
 
@@ -465,7 +476,7 @@ class UnusedExportPass:
             risk_line = risk_evidence(risk_factors)
             if risk_line:
                 evidence.append(risk_line)
-            if self.ctx._dynamic_import_files and confidence <= RISK_CAP_CONFIDENCE:
+            if self.ctx._in_dynamic_package(str(node)):
                 evidence.append(
                     "Package uses dynamic imports or runtime-resolved edges, "
                     "so the absence of a static reference does not establish disuse"
@@ -536,7 +547,7 @@ class UnusedExportPass:
         if risk_factors:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        if self.ctx._in_dynamic_package(str(node)):
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
         return confidence
 

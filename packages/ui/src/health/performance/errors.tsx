@@ -14,6 +14,7 @@ import type { PerformanceViewAdapter } from "./adapter";
 import { humanizeToken, symbolSubject } from "./presentation";
 import { QUIET_LINK_CLS } from "./queue";
 import { ROW_TESTS_CAP } from "./measured-format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * Production errors on the Performance tab: each error workload's newest run,
@@ -121,7 +122,7 @@ export const ERRORS_COPY: ErrorsCopy = {
   connect: (tracker) =>
     `The code reports errors to ${tracker}, and no production error is stored. Connected, ` +
     "each error group names the function it was raised in.",
-  connectButton: "Copy prompt for your agent",
+  connectButton: "Copy prompt",
 };
 
 const sha7 = (sha: string) => sha.slice(0, 7);
@@ -329,7 +330,7 @@ function RunLines({ runs, copy }: { runs: ErrorRun[]; copy: ErrorsCopy }) {
         </p>
       ))}
       {runs.length > shown.length ? (
-        <button type="button" onClick={() => setAll(true)} className={`text-xs ${QUIET_LINK_CLS}`}>
+        <button type="button" onClick={() => setAll(true)} className={`text-xs ${ACTION_LINK}`}>
           {copy.moreRuns(runs.length - shown.length)}
         </button>
       ) : null}
@@ -352,7 +353,7 @@ function ErrorsFooter({
     <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">
       {caption}{" "}
       {showAll ? (
-        <button type="button" onClick={showAll.onClick} className={QUIET_LINK_CLS}>
+        <button type="button" onClick={showAll.onClick} className={ACTION_LINK}>
           {showAll.label}
         </button>
       ) : null}

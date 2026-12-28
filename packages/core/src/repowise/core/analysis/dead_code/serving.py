@@ -36,6 +36,7 @@ from repowise.core.analysis.finding_registry import (
 )
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
@@ -239,7 +240,21 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("methods", frozenset({"method"})),
     ("fields", frozenset({"field", "property"})),
     ("constants", frozenset({"constant", "variable"})),
+    ("interfaces", frozenset({"interface"})),
 )
+
+#: Languages whose parser reads ``type X = ...``, an alias no pass judges. Pascal
+#: tells one from its other type declarations in code, not in the node table.
+_TYPE_ALIAS_LANGUAGES: frozenset[str] = frozenset(
+    lang for lang, cfg in LANGUAGE_CONFIGS.items() if "type_alias" in cfg.symbol_node_types.values()
+) | {"pascal"}
+
+#: What the export pass skips in one language because a loader stands for a use
+#: of the whole file. Rust stores ``mod x;`` as an import of every name in it.
+_UNJUDGED_FILES: dict[str, str] = {"rust": "items in files declared with `mod`"}
+
+#: What the coverage line says of a language whose methods the method pass judges.
+_JUDGED_METHODS: dict[str, str] = {"csharp": "C# methods (private ones too, no Unity code)"}
 
 #: The languages a coverage line names: code that is imported, not run (a shell
 #: script is entered by whatever runs it) nor entered by a runtime the graph
@@ -302,20 +317,42 @@ def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
     return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
 
 
+def _unjudged_members(judged: list[str]) -> list[str]:
+    """What no pass judges, each with its languages when only some skip it."""
+    groups = []
+    for word, kinds in _MEMBER_GROUPS:
+        methods_pass = _JUDGED_METHODS if word == "methods" else ()
+        langs = [
+            lang
+            for lang in judged
+            if kinds & _non_importable_kinds(lang) and lang not in methods_pass
+        ]
+        groups += _group(word, langs, judged)
+    groups += _group("type aliases", [x for x in judged if x in _TYPE_ALIAS_LANGUAGES], judged)
+    for lang, what in _UNJUDGED_FILES.items():
+        groups += _group(what, [x for x in judged if x == lang], judged)
+    # The export pass skips a file the graph reads as an entry point.
+    return [*groups, "exports of entry-point files"]
+
+
+def _group(word: str, langs: list[str], judged: list[str]) -> list[str]:
+    """*word*, with its *langs* when they are only some of the *judged* ones; nothing for none."""
+    if not langs:
+        return []
+    labels = ", ".join(language_label(lang) for lang in langs)
+    return [word if len(langs) == len(judged) else f"{word} ({labels})"]
+
+
 def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
     named = ", ".join(language_label(lang) for lang in judged[:_COVERAGE_LANGUAGES_SHOWN])
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
-    groups = []
-    for word, kinds in _MEMBER_GROUPS:
-        langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
-        if langs:
-            labels = ", ".join(language_label(lang) for lang in langs)
-            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
-    members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
+    groups = _unjudged_members(judged)
+    members = ", ".join(groups[:-1]) + " and " + groups[-1]
     private = _private_clause(judged, private_listed, private_opt_in)
+    methods = "".join(f", {_JUDGED_METHODS[lang]}" for lang in judged if lang in _JUDGED_METHODS)
     return (
-        f"Judged for {named}: unreachable files, unused exports, zombie packages. "
+        f"Judged for {named}: unreachable files, unused exports, zombie packages{methods}. "
         f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
 
@@ -394,6 +431,24 @@ def is_safe(f: Any) -> bool:
 
 
 PRODUCTION_ORIGIN = "production"
+
+
+def production_language_counts(
+    rows: Iterable[tuple[str, str | None]], origins: Mapping[str, str | None]
+) -> dict[str, int]:
+    """``{language: production files}``, most files first, from ``(path, language)`` file rows.
+
+    A file's origin is its stored ``code_origin`` in *origins*, else its
+    path's (:func:`~repowise.core.code_origin.path_origin`). The fold behind
+    :func:`~repowise.core.persistence.crud.analysis.dead_code.production_languages`,
+    over plain values for a caller without a database session.
+    """
+    counts = Counter(
+        language
+        for path, language in rows
+        if language and (origins.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return dict(counts.most_common())
 
 
 def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
@@ -588,6 +643,51 @@ def tier_of(confidence: float) -> str:
     return "low"
 
 
+def top_files(findings: Iterable[Any], limit: int) -> list[dict[str, Any]]:
+    """The *limit* files holding the strongest candidates, best first.
+
+    Each is ``{"file_path", "confidence", "tier", "whole", "findings",
+    "lines"}``. ``whole`` is ``"file"`` for an unreachable file, ``"package"``
+    for a zombie package (its path is a folder) and ``None`` for unused
+    symbols. A whole file or package takes that finding's own confidence and
+    lines, so a finding inside it (in the file, or in a file under the
+    package's folder) adds only to its ``findings``; otherwise the confidence
+    is the strongest symbol's and the lines the symbols' known counts summed.
+    Files rank by confidence, then lines, then path.
+    """
+    by_file: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        path = str(field(f, "file_path"))
+        row = by_file.setdefault(
+            path,
+            {"file_path": path, "confidence": 0.0, "whole": None, "findings": 0, "lines": 0},
+        )
+        row["findings"] += 1
+        whole = _WHOLE_KINDS.get(field(f, "kind"))
+        if whole:
+            row.update(whole=whole, confidence=float(field(f, "confidence") or 0.0))
+            row["lines"] = field(f, "lines") or 0
+        elif row["whole"] is None:
+            row["confidence"] = max(row["confidence"], float(field(f, "confidence") or 0.0))
+            row["lines"] += field(f, "lines") or 0
+    _fold_into_packages(by_file)
+    ranked = sorted(by_file.values(), key=lambda r: (-r["confidence"], -r["lines"], r["file_path"]))
+    return [{**r, "tier": tier_of(r["confidence"])} for r in ranked[:limit]]
+
+
+def _fold_into_packages(by_file: dict[str, dict[str, Any]]) -> None:
+    """Drop each row under a zombie package's folder, counting its findings on the package."""
+    folders = {p.rstrip("/") + "/": p for p, r in by_file.items() if r["whole"] == "package"}
+    for path in [p for p in by_file if p not in folders.values()]:
+        holder = next((pkg for f, pkg in folders.items() if path.startswith(f)), None)
+        if holder is not None:
+            by_file[holder]["findings"] += by_file.pop(path)["findings"]
+
+
+#: Finding kinds that cover a whole file or folder, by the word a list shows.
+_WHOLE_KINDS = {"unreachable_file": "file", "zombie_package": "package"}
+
+
 def build_tiers(
     findings: list[dict],
     limit: int,
@@ -728,7 +828,7 @@ def cross_repo_cut(
     if lookup is None or not alias:
         return None
     if contract_repos := _contract_consumers(lookup, alias, file_path):
-        noun = "export" if kind == "unused_export" else "file"
+        noun = {"unused_export": "export", "unused_method": "method"}.get(kind, "file")
         return CrossRepoCut(
             _CONTRACT_FACTOR,
             f"This {noun} may be consumed by: {', '.join(sorted(contract_repos))}. "

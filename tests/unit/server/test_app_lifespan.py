@@ -726,7 +726,9 @@ async def test_create_app_maps_lookup_and_value_errors(monkeypatch):
     async def _raise(kind: str):
         raise (LookupError if kind == "lookup" else ValueError)(f"{kind} failed")
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    # A local tool names loopback: a keyless server refuses other names.
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1:7337") as client:
         missing = await client.get("/_raise/lookup")
         invalid = await client.get("/_raise/value")
 

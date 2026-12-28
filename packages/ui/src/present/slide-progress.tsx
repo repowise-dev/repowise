@@ -4,8 +4,8 @@ import { cn } from "../lib/cn";
 
 /**
  * Bottom-of-deck progress: one clickable dot per slide (a deck is at most a
- * dozen slides) and an "n / total" counter. Accent marks the current slide;
- * everything else stays neutral.
+ * dozen slides) and an "n / total" counter. The current slide is a wide ink
+ * mark, the others quiet dots.
  */
 export function SlideProgress({
   index,
@@ -33,7 +33,7 @@ export function SlideProgress({
               "h-1.5 rounded-full transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
               i === index
                 ? "w-5 bg-[var(--color-control-selected)]"
-                : "w-1.5 bg-[var(--color-border-active)] hover:bg-[var(--color-text-tertiary)]",
+                : "w-1.5 bg-[var(--color-border-hover)] hover:bg-[var(--color-text-tertiary)]",
             )}
           />
         ))}

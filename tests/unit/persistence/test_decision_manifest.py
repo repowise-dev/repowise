@@ -370,3 +370,85 @@ async def test_a_withdrawn_decision_exports_as_withdrawn(async_session, tmp_path
 
     entries, _ = load_manifest(tmp_path)
     assert [e.currency for e in entries] == ["dismissed"]
+
+
+async def test_a_misspelled_currency_is_skipped_not_read_as_active(async_session, tmp_path):
+    """A typo of ``dismissed`` must not put a withdrawn rule back in force."""
+    repo = await insert_repo(async_session)
+    await bulk_upsert_decisions(async_session, repo.id, [_dict("Retired")])
+    rec = (
+        (
+            await async_session.execute(
+                select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    await accept_decision(async_session, rec, accepter="tester")
+    await dismiss_candidate(async_session, rec, accepter="tester")
+    await export_manifest(async_session, repo.id, tmp_path)
+    entries, _ = load_manifest(tmp_path)
+    write_manifest(tmp_path, [replace(entries[0], currency="dissmissed")])
+
+    outcome = await import_manifest(async_session, repo.id, tmp_path)
+
+    assert [i for i, _ in outcome.skipped] == [rec.id]
+    assert "unknown currency 'dissmissed'" in outcome.skipped[0][1]
+    assert (await latest_acceptance(async_session, rec.id)).currency == "dismissed"
+
+
+async def test_importing_over_a_candidate_accepts_the_files_wording(async_session, tmp_path):
+    """The file's decision and scope are what is accepted, not the candidate's."""
+    repo = await insert_repo(async_session)
+    await bulk_upsert_decisions(async_session, repo.id, [_dict("Found here too")])
+    rec = (
+        (
+            await async_session.execute(
+                select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    write_manifest(
+        tmp_path,
+        [
+            _entry(
+                rec.id,
+                title=rec.title,
+                decision="the wording the team accepted",
+                scope=["src/accepted.py"],
+            )
+        ],
+    )
+
+    outcome = await import_manifest(async_session, repo.id, tmp_path)
+
+    assert outcome.accepted == [rec.id]
+    await async_session.refresh(rec)
+    assert rec.decision == "the wording the team accepted"
+    assert rec.affected_files_json == '["src/accepted.py"]'
+    assert (await latest_acceptance(async_session, rec.id)).scope_json == '["src/accepted.py"]'
+
+
+async def test_importing_over_a_candidate_never_blanks_its_decision(async_session, tmp_path):
+    repo = await insert_repo(async_session)
+    await bulk_upsert_decisions(async_session, repo.id, [_dict("Wording kept")])
+    rec = (
+        (
+            await async_session.execute(
+                select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    before = rec.decision
+    write_manifest(tmp_path, [_entry(rec.id, title=rec.title, decision="")])
+
+    outcome = await import_manifest(async_session, repo.id, tmp_path)
+
+    assert outcome.accepted == [rec.id]
+    await async_session.refresh(rec)
+    assert rec.decision == before

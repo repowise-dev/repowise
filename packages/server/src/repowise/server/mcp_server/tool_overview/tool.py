@@ -14,11 +14,10 @@ from repowise.core.persistence.crud import code_file_rows
 from repowise.core.persistence.crud.analysis.plain_rows import plain_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._call_tasks import cancel_and_wait
-from repowise.server.mcp_server._changes import overview_changes
+from repowise.server.mcp_server._changes import overview_briefing, overview_changes
 from repowise.server.mcp_server._components import component_list
 from repowise.server.mcp_server._failure_shield import _NOT_INDEXED_MARKER, _shape_not_indexed
 from repowise.server.mcp_server._helpers import (
@@ -89,19 +88,8 @@ _INCLUDE_BLOCKS = frozenset(
 )
 
 
-@mcp.tool(surface_order=80, artifact_type="overview", presentation="overview")
 async def get_overview(repo: str | None = None, include: list[str] | None = None) -> dict:
-    """Orientation for an unfamiliar repo: packages, entry points, riskiest files, top actions.
-
-    Once per session; then use ``get_context`` or ``get_answer``. Compact by
-    default; other blocks ship on request, named in ``more``.
-
-    Args:
-        repo: alias, path or ID; ``"all"`` for cross-repo links.
-        include: ``content`` (full essay), ``outline``, ``tour``,
-            ``decisions``, ``graph``, ``ownership``, ``components``,
-            ``changes``, ``tools``, ``actions``, ``scope``.
-    """
+    """Answer ``get_overview``. Agents read the signature and text in ``_declared.tool_overview``."""
     ignored: list[dict[str, Any]] = []
     want = {
         k
@@ -140,12 +128,13 @@ async def get_overview(repo: str | None = None, include: list[str] | None = None
                 session,
                 repository,
                 repo_root=ctx.path,
-                alias=ctx.alias,
                 exclude_spec=exclude_spec,
                 collector=collector,
             )
         if "changes" in want:
             result["changes"] = await overview_changes(session, repository)
+            if briefing := await overview_briefing(ctx.session_factory, repository):
+                result["changes"]["briefing"] = briefing
 
         # The whole scope that every compact projection points at ships on
         # request; by default the overview carries the same digest as the rest.
@@ -345,7 +334,7 @@ _OUTLINE_HINT = (
 
 _READING_ORDER_HINT = (
     "Canonical onboarding sequence — read these page_ids in order "
-    "via get_context/get_symbol to understand the repo the way a "
+    "via get_context to understand the repo the way a "
     "new contributor would."
 )
 

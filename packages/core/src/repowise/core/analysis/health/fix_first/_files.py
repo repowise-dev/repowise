@@ -247,10 +247,11 @@ class _Files:
         best = self.extraction(finding)
         if best is None:
             return None
-        tail = _tail(field(finding, "function_name")) or ""
         start, end = _span(best)
         body = _plan_body(best)
-        step = _above_bar_note(_extract_text(tail, body, start, end), best)
+        tail = _tail(field(finding, "function_name"))
+        sym = text.subject(tail, path, field(finding, "line_start"))
+        step = _above_bar_note(_extract_text(sym, body, start, end), best)
         return FixStep(1, step, path, start, **_helper_code(body))
 
     def _plans(self, finding: Any) -> list[Any]:
@@ -293,7 +294,7 @@ class _Files:
         function changed, who imports the file, how often it changes, how much
         of it tests run)."""
         deps = dependents if dependents is not None else self.dependents(path)
-        head = measured or fallback.rstrip(". ")
+        head = text.sentence(measured or fallback.rstrip(". "))
         if cloned:
             head += f", {text.CLONED}"
         if changes is not None and changes >= MIN_CHURN_COMMITS:
@@ -330,7 +331,7 @@ class _Files:
         out = []
         deps = dependents if dependents is not None else self.dependents(path)
         if deps:
-            label = "files that import its file" if function else "files that import it"
+            label = "files that use its file" if function else "files that use it"
             out.append(FixFact(label, str(deps)))
         commits = self.commits(path)
         if commits:
@@ -496,7 +497,7 @@ def _reach_facts(deps: int | None, central: bool, credited: int | None) -> list[
     share = f", {credited} counted for its share of the file" if credited != deps else ""
     return [
         FixRankFact(
-            "files that import it", f"{deps or 0}{' (top fifth)' if central else ''}{share}"
+            "files that use it", f"{deps or 0}{' (top fifth)' if central else ''}{share}"
         ),
     ]
 
@@ -506,7 +507,7 @@ def _history_fact(changes: int | None, churning: bool) -> FixRankFact:
     own changes, or, with no function history, whether its file changes often."""
     if changes is None:
         return FixRankFact("changes often", "yes" if churning else "no")
-    return FixRankFact("function changed in", text.plural(changes, "commit"))
+    return FixRankFact("function changed in", text.blamed_commits(changes))
 
 
 def _size_facts(shape: Mapping[str, int]) -> list[FixFact]:

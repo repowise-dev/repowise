@@ -29,6 +29,9 @@ INIT_LOCK_FILENAME = ".init.lock"
 #: Held by whichever process is scanning commit health, so one scanner runs per repo.
 COMMIT_HEALTH_LOCK_FILENAME = ".commit_health.lock"
 
+#: Held by the one process writing change summaries, so one runs per repo.
+CHANGE_SUMMARY_LOCK_FILENAME = ".change_summaries.lock"
+
 #: Held by the one commit-health drain waiting for its turn, so a burst of
 #: updates queues one drain behind the running one instead of one per update.
 DRAIN_QUEUE_LOCK_FILENAME = ".commit_health_queue.lock"
@@ -119,8 +122,13 @@ def workspace_update_lock_path(workspace_root: Path) -> Path:
 def _try_acquire_lock_at(
     lock_path: Path,
     target_commit: str | None,
+    *,
+    make_folder: bool = True,
 ) -> dict[str, Any] | None:
     """Core exclusive-create acquire against an explicit lock path.
+
+    A background job passes ``make_folder=False``: its index may have been
+    deleted, and a lock must not bring the folder back.
 
     Shared by the per-repo (:func:`try_acquire_update_lock`) and workspace
     (:func:`update_workspace_lock`) single-flight guards — one
@@ -146,7 +154,8 @@ def _try_acquire_lock_at(
 
     for _ in range(2):
         try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            if make_folder:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path.write_text(data, encoding="utf-8")
             # Atomic create-with-content: the lock either doesn't exist or
             # holds a complete payload — contenders can never read a
@@ -174,7 +183,8 @@ def _try_acquire_lock_at(
     # Winner: return ``None`` (owned). Loser: report the fresh winner.
     # Still-unreadable degrades to acquired, as everywhere.
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        if make_folder:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path.write_text(data, encoding="utf-8")
         os.link(tmp_path, lock_path)
         _keep_alive(lock_path, data)
@@ -425,6 +435,11 @@ def read_update_lock(repo_path: Path) -> dict[str, Any] | None:
     return _read_lock_at(update_lock_path(repo_path))
 
 
+def read_workspace_update_lock(workspace_root: Path) -> dict[str, Any] | None:
+    """:func:`read_update_lock` for the lock a workspace update holds."""
+    return _read_lock_at(workspace_update_lock_path(workspace_root))
+
+
 def lock_age_seconds(payload: dict[str, Any] | None) -> float | None:
     """Wall-clock age of a lock payload, or ``None`` when it cannot be told.
 
@@ -536,7 +551,7 @@ def _commit_health_lock_path(repo_path: Path) -> Path:
 
 def try_acquire_commit_health_lock(repo_path: Path) -> dict[str, Any] | None:
     """Take the commit-health scan lock. ``None`` means acquired; see :func:`try_acquire_update_lock`."""
-    return _try_acquire_lock_at(_commit_health_lock_path(repo_path), None)
+    return _try_acquire_lock_at(_commit_health_lock_path(repo_path), None, make_folder=False)
 
 
 def release_commit_health_lock(repo_path: Path) -> None:
@@ -549,7 +564,7 @@ def _drain_queue_lock_path(repo_path: Path) -> Path:
 
 def try_acquire_drain_queue(repo_path: Path) -> dict[str, Any] | None:
     """Take the one waiting-drain slot. ``None`` means taken; see :func:`try_acquire_update_lock`."""
-    return _try_acquire_lock_at(_drain_queue_lock_path(repo_path), None)
+    return _try_acquire_lock_at(_drain_queue_lock_path(repo_path), None, make_folder=False)
 
 
 def read_drain_queue(repo_path: Path) -> dict[str, Any] | None:
@@ -561,3 +576,35 @@ def release_drain_queue(repo_path: Path) -> None:
     """Free the slot, only when this process holds it: the next waiter may already."""
     if _is_own(read_drain_queue(repo_path)):
         _release_lock_at(_drain_queue_lock_path(repo_path))
+
+
+def _change_summary_lock_path(repo_path: Path) -> Path:
+    return Path(repo_path) / ".repowise" / CHANGE_SUMMARY_LOCK_FILENAME
+
+
+def try_acquire_change_summary_lock(repo_path: Path) -> dict[str, Any] | None:
+    """Take the change-summary lock. ``None`` means acquired; see :func:`try_acquire_update_lock`."""
+    return _try_acquire_lock_at(_change_summary_lock_path(repo_path), None, make_folder=False)
+
+
+def read_change_summary_lock(repo_path: Path) -> dict[str, Any] | None:
+    """The running summariser's lock payload, or ``None`` when none runs."""
+    return _read_lock_at(_change_summary_lock_path(repo_path))
+
+
+def release_change_summary_lock(repo_path: Path) -> None:
+    """Free the lock, only when this process holds it."""
+    if _is_own(read_change_summary_lock(repo_path)):
+        _release_lock_at(_change_summary_lock_path(repo_path))
+
+
+def background_job_running(repo_path: Path) -> bool:
+    """Whether a live process scans commits or writes change summaries for this repo."""
+    return any(
+        _read_lock_at(path) is not None
+        for path in (
+            _drain_queue_lock_path(repo_path),
+            _commit_health_lock_path(repo_path),
+            _change_summary_lock_path(repo_path),
+        )
+    )

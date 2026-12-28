@@ -673,6 +673,79 @@ A source with `settings = ()` runs on every sync and every update. A source
 with no `settings` attribute is never run by repowise, only by a host that
 calls `run_fetch` with its own credentials.
 
+#### Example: Pyroscope
+
+This source stores every window of a Pyroscope service as `production`, with
+its window and deployed commit on each row. `production` comes from a source
+you install, never from `--class`. To add one window by hand instead, see
+[Continuous profilers](../layers/RUNTIME_EVIDENCE.md#continuous-profilers).
+Save this as `pyroscope_source.py`:
+
+```python
+"""Pyroscope as an evidence source: each sync stores the merged CPU profile since the last one."""
+
+import os
+import subprocess
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from repowise.core.evidence.sources import SourceBatch, SourceNotDue, SourceRefused, evidence_sources
+
+SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
+PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+
+
+class PyroscopeSource:
+    name = f"pyroscope-{SERVICE}"  # one source, and one cursor, per service
+    kinds = ("profile",)
+    settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
+
+    def fetch(self, request):
+        if not os.environ.get("DEPLOYED_SHA"):
+            raise SourceRefused("set DEPLOYED_SHA to the full commit SHA deployed")
+        until = datetime.now(UTC).replace(microsecond=0)
+        since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
+        if until - since < timedelta(minutes=15):
+            raise SourceNotDue("windows are 15 minutes or more", due_at=since + timedelta(minutes=15))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "window.pprof")
+            subprocess.run(
+                ["profilecli", "query", "profile", f"--profile-type={PROFILE_TYPE}",
+                 f'--query={{service_name="{SERVICE}"}}',
+                 f"--from={since.isoformat()}", f"--to={until.isoformat()}",
+                 f"--output=pprof={out}"],
+                check=True,
+            )
+            data = out.read_bytes()
+        yield SourceBatch(
+            kind="profile", workload=f"pyroscope:{SERVICE}", workload_class="production",
+            commit=os.environ["DEPLOYED_SHA"], measured_at=until, window=(since, until),
+            data=data, format="pprof", runtime_root=os.environ.get("RUNTIME_ROOT"),
+            next_cursor=until.isoformat(),
+        )
+
+
+def register():
+    evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
+```
+
+Then load it as a plugin and sync, by hand or from cron:
+
+```bash
+export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
+export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
+repowise sources sync --source pyroscope-api
+```
+
+Each sync stores the window since the last one, and `repowise update` syncs it
+too while the variables are set. A window is stored against `DEPLOYED_SHA`, so
+keep it to one deploy. Add Pyroscope's `service_git_ref` label to the query
+when the service sets it, or sync right before each deploy and then set the
+new `DEPLOYED_SHA`. Run it once per service, each with its own
+`PYROSCOPE_SERVICE`. For wall time, use the service's wall-clock profile type.
+The pprof reader takes CPU and wall time samples, not allocations.
+
 ### Issues from GitHub and GitLab
 
 repowise ships one issue source, `forge`. It reads the issues of the
@@ -902,6 +975,17 @@ HTTP method (GET, HEAD and OPTIONS read, anything else writes), except POST
 routes that only read, such as chat, which declare `@read_route`. Webhook
 deliveries are writes.
 
+A route that takes an object's own id and no repo (a page, job, symbol or
+dead-code finding) asks twice: first with an empty tuple, then, once the object
+is loaded, with the repo that owns it. A `False` to the second is a 404.
+A route whose JSON body names the repo asks the same way, and a `False` to the
+second is a 403. The job list and search, called without `repo_id`, ask about
+each repo and return only what the allowed ones hold.
+Four routes ask about every repo the server holds, and one `False` is a 403:
+`POST /api/workspace/sync`, `DELETE /api/workspace/repos/{alias}`,
+`DELETE /api/providers/{provider_id}/key`, and `POST /api/repos` for a path
+that is already registered.
+
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that
 name no repo. One that does not is called without `action`, and asked about
@@ -949,6 +1033,10 @@ not `.drawio.xml`), a non-empty string `version`, and a callable `extract`.
 Supported language extensions and files whose bytes identify a supported
 language (including shebang scripts) cannot be claimed.
 
+For PDF and Word files, install the first-party
+[repowise-documents](PLUGINS.md#pdf-and-word-documents) extractor
+(`repowise plugins add documents`).
+
 Repowise keeps the original path and owns discovery, exclusions, size checks,
 change detection and deletion. Working-tree files and historical Git blobs are
 both converted with the extractor installed now. Extracted Markdown is cached
@@ -957,10 +1045,15 @@ and version, with no automatic eviction (deleting the directory only causes
 reconversion). The Markdown also yields `documents` edges to the repository
 files it links to or names ([edge types](../layers/GRAPH.md#edge-types)).
 
-Bump `version` when extraction behaviour changes, then run
-`repowise init --force` to rebuild the index. A version change alone does not
-rescan a clean repository. `repowise plugins` shows which extractor owns a
-claimed extension.
+Bump `version` when extraction behaviour changes. Each index records which
+extractor name and version handled each claimed extension, and
+`repowise update` compares that record with the installed set. When an
+extractor is installed, its extensions' tracked files are indexed. When one
+is removed, their rows and document sections are dropped as if the files had
+been deleted. When the owner or `version` of an extension changes, its files
+are extracted again. No commit is needed, and an unchanged set costs the
+update nothing. Untracked files follow `--working-tree`, as for any other
+change. `repowise plugins` shows which extractor owns a claimed extension.
 
 Size limits for claimed documents:
 
@@ -968,12 +1061,12 @@ Size limits for claimed documents:
 |-------|---------|-------|
 | Source file | 500 KB, the limit for any file with no parser | Set `max_source_bytes` (a positive `int`) on the extractor to change it for the extensions it claims. Registration rejects any other value |
 | Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
-| Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
+| Extracted Markdown | 8 MB, the limit for parseable source files | Fixed |
 
 The source limit is checked before the extractor runs. A document whose
-Markdown is over 2 MB is not indexed, and the run reports it with the other
+Markdown is over 8 MB is not indexed, and the run reports it with the other
 skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`.
+`Not indexed: <path> (<size> KB, extracted Markdown over the 8,192 KB limit)`.
 An indexed document that crosses either limit is removed on the next update.
 
 Extraction runs in the spawned parse-worker pool with the

@@ -16,17 +16,17 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.lang_helpers.kotlin_lambdas import in_lambda
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.type_names import kotlin_extension_receiver
+from tests.unit.ingestion.test_cohesion_cycles import _builder
 
 SOURCE = """\
 package app
 
 fun Config.digest(name: String) = name
 
-class Config {
+open class Config {
     fun member() {
         digest("a")
     }
@@ -60,7 +60,7 @@ fun Base.based(name: String) = name
 fun Cfg.viaAlias(name: String) = name
 fun List<String>.firstTwo(name: String) = name
 
-class UsesAlias : Base() {
+class UsesAlias : Config() {
     fun k() {
         viaAlias("f")
     }
@@ -137,22 +137,6 @@ class TestReceiverShape:
         assert kotlin_extension_receiver(header, name) == receiver
 
 
-class TestLambdaScan:
-    @pytest.mark.parametrize(
-        ("source", "has_body", "inside"),
-        [
-            ("fun a() {\n  routing {\n    ", True, True),
-            ("fun a() {\n  if (x) {\n    ", True, False),
-            ('fun a() {\n  val s = "{"\n  ', True, False),
-            ("fun a() = rule.collect(name) {\n  ", True, True),
-            ("fun a(x: Int = 1): Int {\n  list.forEach { it }\n  ", True, False),
-            ("plugins {\n  ", False, True),
-        ],
-    )
-    def test_in_lambda(self, source: str, has_body: bool, inside: bool) -> None:
-        assert in_lambda(source, has_body) is inside
-
-
 TYPED = """\
 package app
 
@@ -227,8 +211,8 @@ def test_a_typed_receiver_reaches_the_extension_on_its_type_or_ancestor(tmp_path
     }
 
 
-def test_a_member_wins_and_a_generic_receiver_is_not_indexed(tmp_path: Path) -> None:
-    assert _typed_callees(tmp_path, "refused") == {"Typed.kt::Owner::own"}
+def test_a_member_wins_and_a_generic_extension_takes_any_receiver(tmp_path: Path) -> None:
+    assert _typed_callees(tmp_path, "refused") == {"Typed.kt::Owner::own", "Typed.kt::also2"}
 
 
 def _resolve_files(tmp_path: Path, files: dict[str, str], caller_file: str) -> set[str]:
@@ -307,17 +291,18 @@ def test_a_same_named_type_in_another_package_is_not_extended(tmp_path: Path) ->
 
 
 def test_a_member_the_repo_cannot_see_wins(tmp_path: Path) -> None:
-    """`Any` members and a builtin's own members beat any extension of their name."""
+    """`Any` members and a builtin's own members beat an extension that takes the same."""
     source = (
         "package a\n\nclass Foo\n\n"
-        "fun Foo.toString(x: Int) = 1\n"
-        "fun List<String>.get(x: Long) = 1\n"
+        "fun Foo.toString() = 1\n"
+        "fun Foo.hashCode(x: Int) = 1\n"
+        "fun List<String>.get(x: Int) = 1\n"
         "fun String.trimFoo() = 1\n\n"
         "fun use(foo: Foo, names: List<String>, name: String) {\n"
-        "    foo.toString(1)\n    names.get(1L)\n    name.trimFoo()\n}\n"
+        "    foo.toString()\n    foo.hashCode(1)\n    names.get(1)\n    name.trimFoo()\n}\n"
     )
     found = _resolve_files(tmp_path, {"src/a/Use.kt": source}, "src/a/Use.kt")
-    assert found == {"src/a/Use.kt::trimFoo"}
+    assert found == {"src/a/Use.kt::trimFoo", "src/a/Use.kt::hashCode"}
 
 
 def test_a_builtin_typed_local_binds_no_class_method(tmp_path: Path) -> None:
@@ -365,7 +350,8 @@ def test_with_no_package_only_the_extensions_directory_sees_it(
     [
         ("import lib.one.Request", "src/a/Ext.kt::ext"),
         ("import lib.two.Request", None),  # another library's `Request`
-        ("", None),  # the package's own `Request`, not the caller's library one
+        # Unwritten, it may come from generated code or a default import, so nothing says no.
+        ("", "src/a/Ext.kt::ext"),
     ],
 )
 def test_a_library_receiver_must_be_the_same_import(
@@ -431,3 +417,67 @@ def test_an_override_never_takes_more_arguments_than_it_lists(tmp_path: Path) ->
         _EXT: "package a\n\nfun Src.go(n: Long): Int {\n    buffer.line(n)\n    return buffer.size()\n}\n",
     }
     assert _resolve_files(tmp_path, files, _EXT) == {"src/a/Buf.kt::Buf::size"}
+
+
+_OKIO = {
+    "src/Buffer.kt": "package okio\n\nclass Buffer\n",
+    "src/internal/ByteString.kt": (
+        "package okio.internal\n\nimport okio.ByteString\n\n"
+        "internal inline fun ByteString.commonIndexOf(other: ByteString): Int = 0\n"
+    ),
+    "src/internal/Buffer.kt": (
+        "package okio.internal\n\nimport okio.Buffer\n\n"
+        "internal inline fun Buffer.commonIndexOf(other: Buffer): Int = 0\n"
+    ),
+}
+
+
+def _byte_string(extra: str = "") -> str:
+    return (
+        "package okio\n\nimport okio.internal.commonIndexOf\n\n"
+        "class ByteString {\n"
+        "    fun indexOf(other: ByteString): Int {\n        return commonIndexOf(other)\n    }\n"
+        f"{extra}}}\n"
+    )
+
+
+def _call_edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]]:
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    graph = _builder(tmp_path).graph()
+    return {
+        (caller, callee, data["resolution_origin"])
+        for caller, callee, data in graph.edges(data=True)
+        if data.get("edge_type") == "calls"
+    }
+
+
+@pytest.mark.parametrize("buffer_file", [True, False])
+def test_an_imported_name_declared_in_several_files_binds_by_receiver(
+    tmp_path: Path, buffer_file: bool
+) -> None:
+    """`this` is a `ByteString`, whether or not `Buffer.commonIndexOf` is declared too."""
+    files = {**_OKIO, "src/ByteString.kt": _byte_string()}
+    if not buffer_file:
+        del files["src/internal/Buffer.kt"]
+    assert _call_edges(tmp_path, files) == {
+        (
+            "src/ByteString.kt::ByteString::indexOf",
+            "src/internal/ByteString.kt::commonIndexOf",
+            "type_engine",
+        )
+    }
+
+
+def test_of_two_receivers_the_nearer_is_picked(tmp_path: Path) -> None:
+    """In `fun Buffer.scan()` inside `ByteString` both are `this`, `Buffer` first."""
+    extra = (
+        "    fun Buffer.scan(other: Buffer): Int {\n        return commonIndexOf(other)\n    }\n"
+    )
+    files = {**_OKIO, "src/ByteString.kt": _byte_string(extra)}
+    assert {(caller, callee) for caller, callee, _ in _call_edges(tmp_path, files)} == {
+        ("src/ByteString.kt::ByteString::indexOf", "src/internal/ByteString.kt::commonIndexOf"),
+        ("src/ByteString.kt::ByteString::scan", "src/internal/Buffer.kt::commonIndexOf"),
+    }

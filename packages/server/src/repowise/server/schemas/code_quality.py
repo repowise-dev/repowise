@@ -118,6 +118,8 @@ class DeadCodeSummaryResponse(BaseModel):
     judged_languages: list[str] = []
     #: Production files in languages no pass judges, ``{language: files}``.
     not_judged: dict[str, int] = {}
+    #: Which kinds were judged and what no pass judges, in words.
+    coverage: str | None = None
 
 
 class SecurityFindingResponse(BaseModel):

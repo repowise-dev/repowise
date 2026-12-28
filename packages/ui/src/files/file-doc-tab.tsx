@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import type { ElementType, ReactNode } from "react";
 import { BookOpen } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { formatDateTime } from "../lib/format";
-import type { FileWikiPageRef } from "@repowise-dev/types/files";
+import type { DocumentSymbolRef, FileWikiPageRef } from "@repowise-dev/types/files";
 import { RelativeTime } from "../shared/relative-time";
 
 interface FileDocTabProps {
@@ -11,9 +11,21 @@ interface FileDocTabProps {
   docSlot?: ReactNode | undefined;
   /** The repository's own documents naming this file, rendered below the page. */
   referencesPanel?: ReactNode | undefined;
+  documentSymbols?: DocumentSymbolRef[] | undefined;
+  documentSymbolCount?: number | undefined;
+  symbolHref?: ((id: string) => string) | undefined;
+  LinkComponent?: ElementType | undefined;
 }
 
-export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabProps) {
+export function FileDocTab({
+  wikiPage,
+  docSlot,
+  referencesPanel,
+  documentSymbols = [],
+  documentSymbolCount = documentSymbols.length,
+  symbolHref,
+  LinkComponent: Link = "a",
+}: FileDocTabProps) {
   if (!wikiPage && docSlot == null) {
     return (
       <div className="space-y-6">
@@ -68,6 +80,32 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
       <article data-chat-selection="" className="max-w-none overflow-hidden">
         {docSlot}
       </article>
+
+      {symbolHref && documentSymbols.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">Code this document refers to</h2>
+          <ul className="space-y-2 text-sm">
+            {documentSymbols.map((symbol) => (
+              <li key={symbol.symbol_id} className="flex flex-wrap items-baseline gap-x-2">
+                <Link
+                  href={symbolHref(symbol.symbol_id)}
+                  className="font-mono text-[var(--color-text-primary)] underline"
+                >
+                  {symbol.name}
+                </Link>
+                <span className="break-all font-mono text-xs text-[var(--color-text-secondary)]">
+                  {symbol.file_path}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {documentSymbolCount > documentSymbols.length && (
+            <p className="text-xs text-[var(--color-text-secondary)]">
+              Showing {documentSymbols.length} of {documentSymbolCount} symbols.
+            </p>
+          )}
+        </section>
+      )}
 
       {referencesPanel}
     </div>

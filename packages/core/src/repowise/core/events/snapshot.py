@@ -20,8 +20,9 @@ import json
 import logging
 import secrets
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -53,9 +54,31 @@ SECURITY_SEVERITIES = frozenset({"high", "critical"})
 HEALTH_SEVERITIES = frozenset({"high", "critical"})
 
 
+def read_facts(component: str, facts_json: str) -> dict[str, Any] | None:
+    """The facts a snapshot row stored, or None for a row that is damaged.
+
+    Every reader skips such a row: a run is kept for the whole retention, so one that
+    raised would stop each later snapshot.
+    """
+    try:
+        facts = json.loads(facts_json)
+    except ValueError:
+        facts = None
+    if isinstance(facts, dict):
+        return facts
+    _warn_damaged(component)
+    return None
+
+
+@cache
+def _warn_damaged(component: str) -> None:
+    """Once per process: one update reads the same rows several times."""
+    logger.warning("skipped a stored snapshot of %r that could not be read", component)
+
+
 def current_stamp() -> str:
     """The analyzer and parser versions facts are computed under, as one string."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
     from repowise.core.ingestion.git_indexer._constants import GIT_HISTORY_VERSION
     from repowise.core.upgrade.version import PARSER_SCHEMA_VERSION
     from repowise.core.workspace.contracts import CONTRACTS_VERSION
@@ -146,7 +169,7 @@ async def collect_facts(
             "bus_factor": rolled.get("bus_factor"),
             "test_reach": rolled.get("test_reach"),
             "dead_code": rolled.get("dead_code"),
-            "hotspots": sorted(p for p in paths if git_rows.get(p, {}).get("is_hotspot")),
+            "hotspots": sorted(p for p in paths if _shown_hotspot(p, git_rows)),
             "ownership": _ownership(paths, git_rows, commits.values(), resolve, key, capped),
             "decisions": _component_decisions(paths, governing, stale),
             "contracts": _component_contracts(paths, contracts),
@@ -172,30 +195,52 @@ async def contract_facts(
 
 
 async def _components(session: Any, repository_id: str, repo_root: Path) -> tuple[Any, dict]:
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
 
-    found = await load_repo_components(
-        session, repository_id, repo_root, services=workspace_services(repo_root)
-    )
+    found = await load_repo_components(session, repository_id, repo_root)
     return found, {name: paths for name, paths in found.resolved.files.items() if paths}
 
 
+def component_definition(paths: Iterable[str], root: str | None, source: str) -> str:
+    """What a component is, as every snapshot has stored it."""
+    return _digest(json.dumps([sorted(paths), root, source]))
+
+
 def _definition(comp: Any) -> str:
-    return _digest(json.dumps([sorted(comp.paths), comp.root, comp.source]))
+    return component_definition(comp.paths, comp.root, comp.source)
+
+
+def _shown_hotspot(path: str, git_rows: dict[str, dict[str, Any]]) -> bool:
+    """A hotspot the hotspot list shows: flagged, and its stored origin not held."""
+    from repowise.core.analysis.held_origins import counts_as_hotspot
+
+    row = git_rows.get(path, {})
+    return counts_as_hotspot(
+        row.get("is_hotspot"),
+        row.get("code_origin"),
+        row.get("is_test"),
+        unscored_path=path if row.get("health_row_id") is None else None,
+    )
 
 
 async def _git_rows(session: Any, repository_id: str) -> dict[str, dict[str, Any]]:
     from repowise.core.persistence.crud import code_file_rows
-    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.persistence.models import GitMetadata, HealthFileMetric
 
+    g, h = GitMetadata, HealthFileMetric
     rows = await session.execute(
         select(
-            GitMetadata.file_path,
-            GitMetadata.is_hotspot,
-            GitMetadata.primary_owner_name,
-            GitMetadata.primary_owner_email,
-            GitMetadata.top_authors_json,
-        ).where(code_file_rows(repository_id))
+            g.file_path,
+            g.is_hotspot,
+            g.primary_owner_name,
+            g.primary_owner_email,
+            g.top_authors_json,
+            h.code_origin,
+            h.is_test,
+            h.id.label("health_row_id"),
+        )
+        .outerjoin(h, (h.repository_id == g.repository_id) & (h.file_path == g.file_path))
+        .where(code_file_rows(repository_id))
     )
     return {r.file_path: dict(r._mapping) for r in rows}
 

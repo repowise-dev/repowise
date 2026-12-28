@@ -6,9 +6,10 @@ import asyncio
 import json as _json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
@@ -16,8 +17,12 @@ from ...pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
     PRUNE_REFUSED_AT,
     PruneHoldError,
+    standing_hold,
 )
-from .state import commit_exists, get_head_commit, read_repo_state
+from .state import commit_exists, get_head_commit, member_error, read_repo_state
+
+if TYPE_CHECKING:
+    from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
 
@@ -54,7 +59,7 @@ def _local_settings_json(repo_path: Path) -> str | None:
     if not db_path.is_file():
         return None
     try:
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             row = conn.execute("SELECT settings_json FROM repositories LIMIT 1").fetchone()
         if row and row[0]:
             return row[0]
@@ -130,8 +135,8 @@ class RepoUpdateResult:
     # Repo-relative paths this run indexed from the working tree rather than
     # from a commit. Persisted as state.json "working_tree_paths" so the next
     # run can tell which of them have since been reverted or deleted — working
-    # tree state has no ``last_sync_commit`` to diff against. None on the
-    # commit-anchored path, which leaves the stored list alone.
+    # tree state has no ``last_sync_commit`` to diff against. A commit-anchored
+    # run only drops the paths it settled; None leaves the stored list alone.
     working_tree_paths: list[str] | None = None
     # Seconds per phase of the incremental path (``PhaseTimings.totals``):
     # ``run`` for the whole update and the CLI update's phase names below it.
@@ -157,6 +162,8 @@ class RepoUpdateResult:
     graph_update: dict[str, Any] | None = None
     prune_refused: bool = False
     failed_steps: list[str] = field(default_factory=list)
+    # What a new refusal was judged on, recorded with the hold.
+    prune_held: HeldPrune | None = None
     # The state.json "pending_repair" marker this run leaves: the range a
     # range-scoped persist step failed on, so the next update re-covers it.
     # None clears the marker.
@@ -221,7 +228,7 @@ async def _incremental_repo_update(
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
     from ...pipeline.phase_timing import PhaseTimings, timed
-    from ...pipeline.phases.git import drop_transient_git_signals
+    from ...pipeline.phases.git import drop_transient_git_signals, transient_git_signals
     from ...repo_config import load_repo_config
 
     alias = repo_path.name
@@ -229,9 +236,18 @@ async def _incremental_repo_update(
     timings.start("run")
     cfg = load_repo_config(repo_path)
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
+    from ...ingestion.extractor_claims import resolve_claim_changes
+
     with timed(timings, "diff"):
+        claim_changes = await resolve_claim_changes(repo_path, state)
         file_diffs, working_tree_paths = await asyncio.to_thread(
-            _changed_file_diffs, repo_path, state, base_ref, include_working_tree, merged_excludes
+            _changed_file_diffs,
+            repo_path,
+            state,
+            base_ref,
+            include_working_tree,
+            merged_excludes,
+            claim_changes,
         )
     if (
         not file_diffs
@@ -290,10 +306,12 @@ async def _incremental_repo_update(
         source_map,
         graph_builder,
         git_meta_map,
+        git_decay_map=git_decay_map,
         health=not rescore_health,
         timings=timings,
     )
 
+    blame = transient_git_signals(git_meta_map)
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 
@@ -310,6 +328,8 @@ async def _incremental_repo_update(
             dead_code_report,
             prior_fingerprint=(state.get("knowledge_graph") or {}).get("fingerprint"),
             changed_paths=[fd.path for fd in file_diffs],
+            git_decay_map=git_decay_map,
+            exclude_patterns=merged_excludes,
             log=_log.info,
         )
 
@@ -347,7 +367,7 @@ async def _incremental_repo_update(
     if rescore_health:
         with timed(timings, "rescore"):
             rescored_report = await _rescore_repo_health(
-                repo_path, graph_builder, parsed_files, merged_excludes, timings
+                repo_path, graph_builder, parsed_files, merged_excludes, blame, timings
             )
     security_rescanned = False
     if rescan_security:
@@ -400,6 +420,7 @@ async def _rescore_repo_health(
     graph_builder: Any,
     parsed_files: list,
     exclude_patterns: list[str],
+    blame: dict[str, dict[str, Any]] | None = None,
     timings: Any = None,
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
@@ -418,6 +439,7 @@ async def _rescore_repo_health(
             log=_log.info,
             # The changed-files health write that snapshots was skipped.
             snapshot=True,
+            blame=blame,
             timings=timings,
         )
     except Exception:
@@ -434,7 +456,9 @@ async def _rescan_repo_security(repo_path: Path, parsed_files: Any, source_map: 
     from ...pipeline.persist import rescan_repo_security
 
     try:
-        await rescan_repo_security(repo_path, parsed_files, source_map)
+        not_checked = await rescan_repo_security(repo_path, parsed_files, source_map)
+        if not_checked:
+            _log.warning("%s", not_checked)
     except Exception:
         _log.warning("Full security rescan failed for %s", repo_path, exc_info=True)
         return False
@@ -472,11 +496,16 @@ def _changed_file_diffs(
     base_ref: str,
     include_working_tree: bool,
     exclude_patterns: list[str] | None = None,
+    claim_changes: Any = None,
 ) -> tuple[list, list[str] | None]:
     """The ``base_ref..HEAD`` diffs, plus working-tree ones when asked.
 
-    Returns ``(file_diffs, working_tree_paths)``; the paths are ``None`` on the
-    commit-anchored path.
+    *claim_changes* (a :class:`~repowise.core.ingestion.extractor_claims.ClaimChanges`)
+    adds the files whose document extractor moved since the last index.
+
+    Returns ``(file_diffs, working_tree_paths)``. On the commit-anchored path the
+    paths are the recorded ones this run leaves unsettled, or ``None`` when none
+    were recorded.
     """
     from ...ingestion.change_detector import ChangeDetector, merge_file_diffs
 
@@ -504,6 +533,11 @@ def _changed_file_diffs(
         detector.get_changed_files(base_ref, head),
         working_tree_diffs,
     )
+    file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
+    if not include_working_tree and state.get("working_tree_paths"):
+        working_tree_paths = detector.unsettled_working_tree_paths(
+            state["working_tree_paths"], file_diffs
+        )
     return file_diffs, working_tree_paths
 
 
@@ -516,6 +550,7 @@ async def _partial_analysis(
     graph_builder: Any,
     git_meta_map: dict,
     *,
+    git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
 ) -> tuple[Any, Any, Any]:
@@ -527,6 +562,7 @@ async def _partial_analysis(
     from ...pipeline.incremental import (
         DocDriftUpdate,
         load_stored_coverage_map,
+        load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
         load_stored_performance_callers,
@@ -541,6 +577,7 @@ async def _partial_analysis(
         stored_git_meta = await load_stored_git_meta(repo_path, log=_log.info)
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
+        stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -559,8 +596,10 @@ async def _partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=stored_coverage_map,
         log=_log.info,
         health=health,
@@ -657,10 +696,18 @@ async def update_single_repo_index(
     - ``rescan_security=True`` rescans every file's security findings, not
       only the changed ones: the rescan a ``SECURITY_SCANNER_VERSION`` bump owes.
     """
-    from ...repo_config import load_repo_config
+    from ...repo_config import health_scores_outdated, load_repo_config
 
     alias = repo_path.name
     state = read_repo_state(repo_path)
+    if standing_hold(repo_path, state):
+        # Rebuilding would end at the same refusal and be thrown away.
+        return RepoUpdateResult(
+            alias=alias,
+            updated=False,
+            error=PRUNE_HOLD_MESSAGE,
+            prune_refused=True,
+        )
     base_ref = state.get("last_sync_commit")
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
     repo_config = load_repo_config(repo_path)
@@ -671,6 +718,7 @@ async def update_single_repo_index(
     repo_follow_renames = flag(repo_config.get("follow_renames"), False)
 
     drift = _drift_requirements(*_config_changes(repo_path, state, repo_config))
+    rescore_health = rescore_health or health_scores_outdated(repo_path, state)
     has_persisted_index = await _has_persisted_repo_index(repo_path)
     if drift.requires_full_reindex and has_persisted_index:
         _log.info(
@@ -835,7 +883,7 @@ async def _try_incremental_update(
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),
-            prune_refused=True, failed_steps=list(exc.failed_steps),
+            prune_refused=True, failed_steps=list(exc.failed_steps), prune_held=exc.held,
         ), None
     except DocumentExtractionError:
         raise
@@ -896,5 +944,5 @@ async def _full_index_update(
         return RepoUpdateResult(
             alias=alias,
             updated=False,
-            error=str(exc),
+            error=member_error(exc),
         )

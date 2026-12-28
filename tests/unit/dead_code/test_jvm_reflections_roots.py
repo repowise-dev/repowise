@@ -21,8 +21,9 @@ def test_reflections_annotation_marks_only_matching_listener_reachable(tmp_path:
             @AutoListener
             public class JoinListener {}
         """,
-        "other/UnusedListener.java": """
-            package other;
+        "unused/UnusedListener.java": """
+            package unused;
+            import other.AutoListener;
 
             @AutoListener
             public class UnusedListener {}
@@ -71,5 +72,5 @@ def test_reflections_annotation_marks_only_matching_listener_reachable(tmp_path:
                     yield from unreachable_paths(item)
 
     unreachable = set(unreachable_paths(report))
-    assert "src/main/java/other/UnusedListener.java" in unreachable, unreachable
+    assert "src/main/java/unused/UnusedListener.java" in unreachable, unreachable
     assert "src/main/java/demo/listeners/JoinListener.java" not in unreachable, unreachable

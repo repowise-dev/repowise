@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import select
 
 from repowise.core.ingestion.document_sections import (
+    is_document_file,
     slugify,
     split_document_into_sections,
     sync_document_sections_sql,
 )
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence.database import create_engine, create_session_factory, get_session
 from repowise.core.persistence.models import Base, Page, Repository
 from repowise.core.persistence.search import FullTextSearch
+
+
+def test_is_document_file_covers_every_markdown_extension():
+    for ext in REGISTRY.get("markdown").extensions:
+        assert is_document_file(f"docs/guide{ext}") is True
 
 
 def test_slugify():
@@ -152,7 +161,7 @@ async def test_sync_document_sections_lifecycle(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sf = create_session_factory(engine)
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id="repo-1")
     await fts.ensure_index()
 
     async with get_session(sf) as session:
@@ -281,7 +290,10 @@ async def test_sync_document_sections_backfill_missing_and_extractor_bump(tmp_pa
 
     doc1 = tmp_path / "docs" / "doc1.md"
     doc1.parent.mkdir(parents=True, exist_ok=True)
-    doc1.write_text("# Doc 1\n\nContent for doc 1 with substantial description.\n\n## Section A\n\nSection A details and explanations for developers.\n", encoding="utf-8")
+    doc1.write_text(
+        "# Doc 1\n\nContent for doc 1 with substantial description.\n\n## Section A\n\nSection A details and explanations for developers.\n",
+        encoding="utf-8",
+    )
 
     class FakeFileInfo:
         path = "docs/doc1.md"
@@ -364,7 +376,7 @@ async def test_persist_document_sections_and_fts_pipeline(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sf = create_session_factory(engine)
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id="repo-pipeline")
     await fts.ensure_index()
 
     async with get_session(sf) as session:
@@ -536,6 +548,16 @@ def test_longer_fence_is_not_closed_by_a_shorter_one():
     assert slugs == ["usage", "after"]
 
 
+def test_fence_opened_in_a_list_item_does_not_swallow_later_headings():
+    doc = (
+        "# Usage\n\nScroll offsets work like this in the preview window.\n\n"
+        "- Offsets\n    - ```\n      # not a heading\n      ```\n\n"
+        "## After\n\nThis heading follows the list fence and must still split here.\n"
+    )
+    slugs = [s.slug for s in split_document_into_sections("README.md", doc)]
+    assert slugs == ["usage", "after"]
+
+
 async def _section_db(tmp_path):
     engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/sections.db")
     async with engine.begin() as conn:
@@ -587,10 +609,14 @@ async def test_empty_parse_does_not_tombstone_documents_still_on_disk(tmp_path):
         _, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, {})
         await session.commit()
         statuses = (
-            await session.execute(
-                select(Page.freshness_status).where(Page.page_type == "document_section")
+            (
+                await session.execute(
+                    select(Page.freshness_status).where(Page.page_type == "document_section")
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert obsolete == []
     assert set(statuses) == {"fresh"}
     await engine.dispose()
@@ -628,7 +654,7 @@ async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
         assert loaded
         written, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, parsed)
         await session.commit()
-        install = await session.get(Page, "document_section:docs/guide.md#install")
+        install = await session.get(Page, ("repo-1", "document_section:docs/guide.md#install"))
     assert obsolete == []
     assert {row.id for row in written} == {
         "document_section:docs/guide.md#guide",
@@ -639,23 +665,106 @@ async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_path):
+    """Each repository keeps every section, and a resync of one never touches the other's."""
+    engine, sf = await _section_db(tmp_path)
+    second = tmp_path / "second"
+    async with get_session(sf) as session:
+        session.add(Repository(id="repo-2", name="s", local_path=str(second)))
+        await session.commit()
+    parsed = _parsed("README.md")
+    own = "\n## Rollback\n\nRollback restores the previous release within a few minutes.\n"
+
+    async def sync(repo_id, root, text):
+        _write(root, "README.md", text)
+        async with get_session(sf) as session:
+            written, obsolete = await sync_document_sections_sql(session, repo_id, root, parsed)
+            await session.commit()
+        return {row.id for row in written}, obsolete
+
+    first_ids, _ = await sync("repo-1", tmp_path, _DOC)
+    assert first_ids == {"document_section:README.md#guide", "document_section:README.md#install"}
+    # The same ids, then one of its own, then that one edited.
+    npm = _DOC.replace("pip", "npm")
+    all_ids = first_ids | {"document_section:README.md#rollback"}
+    assert await sync("repo-2", second, npm) == (first_ids, [])
+    assert await sync("repo-2", second, npm + own) == (all_ids, [])
+    assert await sync("repo-2", second, npm + own.replace("few", "couple of")) == (all_ids, [])
+
+    async with get_session(sf) as session:
+        rows = (await session.execute(select(Page))).scalars().all()
+    text = {
+        repo_id: {r.id: r.content for r in rows if r.repository_id == repo_id}
+        for repo_id in ("repo-1", "repo-2")
+    }
+    assert (set(text["repo-1"]), set(text["repo-2"])) == (first_ids, all_ids)
+    install = "document_section:README.md#install"
+    assert "pip" in text["repo-1"][install] and "npm" not in text["repo-1"][install]
+    assert "npm" in text["repo-2"][install] and "pip" not in text["repo-2"][install]
+    assert "couple of" in text["repo-2"]["document_section:README.md#rollback"]
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_persist_pipeline_helper_hands_sections_to_the_caller(tmp_path):
     from types import SimpleNamespace
 
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import upsert_page
     from repowise.core.pipeline.persist import persist_document_sections
 
     engine, sf = await _section_db(tmp_path)
     _write(tmp_path, "docs/guide.md", _DOC)
+    builder = GraphBuilder(tmp_path)
+    builder.graph().add_edge("docs/guide.md", "src/a.py", edge_type="imports")
     result = SimpleNamespace(
         parsed_files=list(_parsed("docs/guide.md").values()),
         source_map={},
         repo_path=str(tmp_path),
+        graph_builder=builder,
     )
     async with get_session(sf) as session:
+        await upsert_page(
+            session,
+            page_id="file_page:src/a.py",
+            repository_id="repo-1",
+            page_type="file_page",
+            title="src/a.py",
+            content="",
+            target_path="src/a.py",
+            source_hash="h",
+            model_name="",
+            provider_name="template",
+        )
         obsolete = await persist_document_sections(result, session, "repo-1")
         await session.commit()
     assert obsolete == []
     assert {row.target_path for row in result.document_section_pages} == {"docs/guide.md"}
+    # The sections come last, and are related pages like the others.
+    async with get_session(sf) as session:
+        rows = (await session.execute(select(Page))).scalars().all()
+        related = {r.id: json.loads(r.metadata_json).get("related_pages") for r in rows}
+    code = related.pop("file_page:src/a.py")
+    assert [r["reason"] for r in code] == ["imported-by"]
+    assert code[0]["target_page_id"] in related
+    assert all(r["target_page_id"] == "file_page:src/a.py" for rs in related.values() for r in rs)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_first_index_stores_a_section_as_an_update_leaves_it(tmp_path):
+    """An update links every page anew: a section must not change for that alone."""
+    from repowise.core.persistence.crud import backfill_related_pages
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    async with get_session(sf) as session:
+        await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
+        stored = select(Page.id, Page.metadata_json).order_by(Page.id)
+        first = (await session.execute(stored)).all()
+        assert first
+        assert await backfill_related_pages(session, "repo-1") == 0
+        assert (await session.execute(stored)).all() == first
     await engine.dispose()
 
 
@@ -672,7 +781,8 @@ async def test_sections_stay_out_of_page_listings_and_counts(tmp_path):
         await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
         await session.commit()
         assert await list_pages(session, "repo-1") == []
-        assert len(await list_pages(session, "repo-1", page_type="document_section")) == 2
+        sections = await list_pages(session, "repo-1", page_type="document_section")
+        assert [page.model_name for page in sections] == ["", ""]
         live = await session.scalar(select(func.count(Page.id)).where(live_page()))
     assert live == 0
     await engine.dispose()
@@ -686,8 +796,61 @@ def test_section_embedding_skips_the_delete_only_vector_store():
     from types import SimpleNamespace
 
     ctx = SimpleNamespace(
-        new_doc_pages=[object()], vector_store=object(), vector_store_delete_only=True
+        new_doc_pages=[object()],
+        vector_store=object(),
+        vector_store_delete_only=True,
+        reconcile_full_scope=False,
     )
     assert not step.when(ctx)
     ctx.vector_store_delete_only = False
     assert step.when(ctx)
+
+
+def test_the_docs_mode_update_writes_sections_as_the_index_only_one_does():
+    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.core.pipeline.incremental import persist_index
+
+    names = [s.name for s in persist_index.INCREMENTAL_STEPS]
+    assert names.index("Deleted-file prune") < names.index("Document sections persist")
+    # The docs update prunes in its index write, before this list runs.
+    assert "Deleted-file prune" in [s.name for s in full_persist.INDEX_SAVE_STEPS]
+    assert persist_index.DOCUMENT_SECTIONS_STEP in full_persist.DOCS_STEPS
+    cleanup = [s.name for s in full_persist.DOCS_CLEANUP]
+    # A rewritten section keeps its id: its old rows go before the new ones land.
+    assert cleanup.index("Full-text search indexing") < cleanup.index(
+        "Document sections full-text index"
+    )
+    assert cleanup.index("Deferred vector cleanup") < cleanup.index(
+        "Document sections vector embedding"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import full_persist, owed_vectors
+    from repowise.core.ingestion import document_sections
+
+    seen = []
+
+    async def embed(store, pages):
+        seen.append((store, list(pages)))
+
+    monkeypatch.setattr(document_sections, "embed_section_pages", embed)
+    step = next(
+        s for s in full_persist.DOCS_CLEANUP if s.name == "Document sections vector embedding"
+    )
+    owed = []
+    monkeypatch.setattr(owed_vectors, "owe_ids", lambda repo, ids: owed.append((repo, ids)))
+    store, page = object(), SimpleNamespace(id="document_section:guide")
+    ctx = SimpleNamespace(
+        repo_path=tmp_path, new_doc_pages=[page], decision_vector_store=None, timings=None
+    )
+    # Without a store the sections are owed, not embedded.
+    await step.run(ctx)
+    assert (owed, seen) == ([(tmp_path, [page.id])], [])
+    ctx.decision_vector_store = store
+    assert step.when(ctx)
+    await step.run(ctx)
+    assert seen == [(store, [page])]

@@ -14,7 +14,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id: repoId, decisionId } = await params;
   try {
     const decision = await getDecision(repoId, decisionId);
-    return { title: `${stripMarkdown(decision.title)} — Decision` };
+    return { title: `${stripMarkdown(decision.title)} · Decision` };
   } catch {
     return { title: "Decision" };
   }

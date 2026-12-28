@@ -114,13 +114,13 @@ async def test_loader_empty_rollup_returns_none(tmp_path):
 
 async def _seed_p80(repo_path, value: int) -> None:
     """Record what a full index measured, the way ``persist`` does."""
-    from repowise.core.persistence.crud import set_repo_function_mod_p80
+    from repowise.core.persistence.crud import set_repo_function_churn
 
     engine = create_engine(resolve_db_url(repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
-            await set_repo_function_mod_p80(session, repo.id, value)
+            await set_repo_function_churn(session, repo.id, None, value)
             await session.commit()
     finally:
         await engine.dispose()

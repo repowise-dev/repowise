@@ -13,7 +13,8 @@ import pytest
 from httpx import AsyncClient
 
 from repowise.core.analysis.patch_coverage import file_on_disk_freshness
-from repowise.core.persistence.crud import save_coverage_files, save_health_metrics
+from repowise.core.persistence.crud import save_health_metrics
+from tests.unit.persistence.helpers import save_indexed_coverage
 from tests.unit.server.conftest import create_test_repo
 
 _PATH = "src/a.py"
@@ -52,7 +53,7 @@ async def _detail(client: AsyncClient, session, tmp_path: Path, commit: str | No
             "branch_coverage_pct": None,
         }
     ]
-    await save_coverage_files(
+    await save_indexed_coverage(
         session, repo["id"], files, source_format="lcov", ingested_commit_sha=commit
     )
     await save_health_metrics(

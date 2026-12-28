@@ -156,6 +156,14 @@ def test_a_gained_import_resolves_to_its_file_and_a_kept_one_does_not() -> None:
     assert found.names == set() and found.dirs == set()
 
 
+def test_a_rust_path_is_read_from_the_crate_root_of_any_folder() -> None:
+    from repowise.core.ingestion.models import Import
+
+    resolve = _resolve_in({"src/main.rs", "src/api/mod.rs", "src/api/users.rs"})
+    named = Import("", "crate::api::users::list", [], False, None)
+    assert resolve(named, "src/api/mod.rs", "rust") == ("src/api/users.rs",)
+
+
 def test_a_gained_string_gives_its_words_and_a_path_its_directories() -> None:
     from repowise.core.analysis.import_drift import rewiring
 
@@ -196,6 +204,12 @@ def test_a_gained_dynamic_load_in_typescript_is_unknown() -> None:
 
     after = _TS + b'const mods = import.meta.glob("./mods/*.ts");\n'
     assert rewiring("m.ts", _TS, after, _resolve_in({"m.ts", "a.ts"})) is None
+
+
+def test_a_glob_turned_into_a_template_path_is_a_changed_import() -> None:
+    before = _TS + b"const mods = import.meta.glob('./langs/*.ts');\n"
+    after = _TS + b"const mods = (x) => import(`./langs/${x}.ts`);\n"
+    assert edges_may_differ("m.ts", before, after)
 
 
 def test_an_unchanged_import_or_string_onto_a_file_added_since_counts() -> None:

@@ -68,7 +68,7 @@ export const SCOPES: readonly PerformanceScope[] = ["now", "production", "all"];
 /** The states the default queue holds. */
 const NOW_STATES: readonly PerformanceActionabilityState[] = ["plan_ready", "advisory"];
 
-/** The filters behind "More filters", each offered only where it can narrow. */
+/** The filters behind "Filter", each offered only where it can narrow. */
 export const NARROWING_KEYS = [
   "context",
   "boundary",

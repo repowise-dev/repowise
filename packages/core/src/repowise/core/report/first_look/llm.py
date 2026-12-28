@@ -249,6 +249,13 @@ def _item_input(item: Item) -> dict[str, Any]:
     return data
 
 
+def text_facts(item: Item) -> str:
+    """What *item*'s text was written from, to compare two reports by: the model's
+    input, with the facts in full (two paths may share the basename it was sent)."""
+    facts = {k: v for k, v in item.title_facts.items() if v is not None and k not in _DROP_FACTS}
+    return json.dumps({**_item_input(item), "facts": facts}, sort_keys=True, default=str)
+
+
 def _section_input(block: SectionBlock) -> dict[str, Any]:
     shown = block.items[: section_cap(block.key)]
     data: dict[str, Any] = {"key": block.key, "counts": {"items": len(block.items)}}
@@ -440,15 +447,6 @@ def _cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
     return (input_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000
 
 
-def _reasoning(provider: Any) -> str:
-    """Low effort where the model offers it: the job is short prose, not thinking."""
-    try:
-        modes = provider.supported_reasoning_modes()
-    except Exception:
-        return "auto"
-    return "low" if "low" in modes else "auto"
-
-
 # ---------------------------------------------------------------------------
 # The call
 # ---------------------------------------------------------------------------
@@ -456,6 +454,8 @@ def _reasoning(provider: Any) -> str:
 
 async def _call(provider: Any, model: str | None, repo_root: Any, sent: dict[str, Any]) -> Any:
     """The one ``generate`` call, its spend recorded under :data:`OPERATION`."""
+    from repowise.core.providers.llm.base import light_reasoning
+
     runner = _provider_for(provider, model, repo_root)
     tracker = getattr(runner, "_cost_tracker", None)
     scope = (
@@ -469,7 +469,7 @@ async def _call(provider: Any, model: str | None, repo_root: Any, sent: dict[str
             json.dumps(sent, ensure_ascii=False),
             max_tokens=MAX_TOKENS,
             temperature=0.2,
-            reasoning=_reasoning(runner),
+            reasoning=light_reasoning(runner),
         )
 
 
@@ -590,4 +590,5 @@ __all__ = [
     "describes_section",
     "first_look_model",
     "rewrite_prose",
+    "text_facts",
 ]

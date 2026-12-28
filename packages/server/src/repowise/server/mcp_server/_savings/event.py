@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 #: Token scale floor(chars / 4), same as v1. The version names the counterfactual
 #: table in force (docs/architecture/savings-accounting.md, "MCP counterfactuals").
-ESTIMATOR = "chars_per_token_floor_v3"
+ESTIMATOR = "chars_per_token_floor_v4"
 TOKEN_UNIT = "estimated_tokens"
 _ESTIMATOR = ESTIMATOR
 _TOKEN_UNIT = TOKEN_UNIT

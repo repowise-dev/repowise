@@ -12,6 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import asdict, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from repowise.server.chat_context import (
     bound_tool_messages,
     compose_request,
 )
+from repowise.server.chat_figures import check_figures
 from repowise.server.chat_seams import (
     ConversationStore,
     NoTurnHooks,
@@ -38,7 +40,7 @@ from repowise.server.chat_seams import (
     ToolBackend,
     TurnUsage,
 )
-from repowise.server.chat_session import ChatSession, SessionNotFoundError
+from repowise.server.chat_session import ChatSession, SessionNotFoundError, _view_sources
 from repowise.server.chat_store import SqlConversationStore
 from repowise.server.chat_tools import ChatToolContract
 from repowise.server.chat_views import SHOW_VIEW_TOOL
@@ -562,6 +564,25 @@ async def test_an_overflow_is_retried_once_with_the_emergency_request(store):
     assert emergency[0]["content"] == "big question"
 
 
+async def test_a_reply_to_the_emergency_request_is_not_replayed_with_its_blocks(store):
+    """Its thinking blocks belong to the shortened history, not to the next full one."""
+    blocks = ChatStreamEvent(type="assistant_content", content_blocks=[{"type": "thinking"}])
+    provider = ScriptedProvider(
+        [
+            [_tool("t1", "get_risk"), blocks],
+            ProviderError("test", "prompt is too long: 300000 tokens > 200000 maximum"),
+            [_tool("t2", "get_risk"), blocks],
+            [_text("done")],
+        ]
+    )
+    session = await _open(store, provider)
+
+    await session.send("q")
+
+    replies = [m for m in provider.calls[3]["messages"] if m["role"] == "assistant"]
+    assert ["provider_content" in m for m in replies] == [True, False]
+
+
 async def test_a_second_overflow_fails_with_a_plain_message(store):
     overflow = ProviderError("test", "context_length_exceeded")
     session = await _open(store, ScriptedProvider([overflow, overflow]))
@@ -639,6 +660,27 @@ def test_a_request_over_budget_sheds_its_oldest_whole_rounds(monkeypatch):
     assert messages[0] == base[0]
     ids = [m["tool_call_id"] for m in messages if m["role"] == "tool"]
     assert ids == ["t2", "t3"]
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_shedding_a_round_drops_provider_blocks_tied_to_it(monkeypatch, emergency):
+    """Claude's thinking blocks are refused once an earlier message is gone."""
+    base = [{"role": "user", "content": "q"}]
+    rounds = [
+        [
+            {"role": "assistant", "tool_calls": [{"id": f"t{i}"}], "provider_content": [{"i": i}]},
+            {"role": "tool", "tool_call_id": f"t{i}", "content": "r" * 900},
+        ]
+        for i in range(4)
+    ]
+    whole = compose_request(base, rounds)
+    assert sum("provider_content" in m for m in whole) == 4
+
+    monkeypatch.setattr("repowise.server.chat_context.REQUEST_CHAR_BUDGET", 2_500)
+    messages = compose_request(base, rounds, emergency=emergency)
+
+    assert len(messages) < len(whole)
+    assert not any("provider_content" in m for m in messages)
 
 
 # ---------------------------------------------------------------------------
@@ -762,6 +804,39 @@ async def test_a_figure_from_an_earlier_turns_tool_result_is_verified(store):
     later = await session.send("and now?")
 
     assert later.diagnostics == {"figures_checked": 1, "figures_unverified": 0}
+
+
+def test_a_views_id_never_verifies_a_figure():
+    part = {
+        "schema_version": 1,
+        "id": "v42",
+        "kind": "chart",
+        "summary": "3 open findings",
+        "source": {"artifact_id": "e14a42b94230c4a90bcee8980730d963"},
+        "as_of": "abc42def",
+    }
+    figures = check_figures("3 fixes, 42 callers.", _view_sources([part])).figures
+    assert [(f.text, f.verified) for f in figures] == [("3", True), ("42", False)]
+
+
+@pytest.mark.parametrize("reference", ["latest:get_risk", "placeholder"])
+async def test_an_id_in_a_view_tools_result_never_verifies_a_figure(store, monkeypatch, reference):
+    """The receipt names the result ``latest:`` picked; a refusal lists every id."""
+    artifact_id = "eeeeeeeeeeee42aaaaaaaaaaaaaaaaaa"
+    monkeypatch.setattr(
+        "repowise.server.chat_views.uuid4", lambda: SimpleNamespace(hex=artifact_id)
+    )
+    provider = ScriptedProvider(
+        [
+            [_tool("t1", "get_risk"), _tool("t2", SHOW_VIEW_TOOL, _table(reference))],
+            [_text("3 fixes, 42 callers.")],
+        ]
+    )
+    result = await (await _open(store, provider)).send("table of risk")
+
+    # The model still reads the id.
+    assert artifact_id in provider.calls[1]["messages"][-1]["content"]
+    assert [(f["text"], f["verified"]) for f in result.figures] == [("3", True), ("42", False)]
 
 
 async def test_an_answer_without_figures_stores_no_check(store):

@@ -44,7 +44,7 @@ export interface PluginsPanelLabels {
   secretNote: string;
   /** Leads the verify command. */
   verifyWith: string;
-  /** The toggle over a command with a placeholder such as `<value>`. */
+  /** The toggle over a row's commands and setup guide. */
   showCommand: string;
   hideCommand: string;
   /** Over a command with a placeholder: the person fills it in. */
@@ -96,16 +96,16 @@ export const DEFAULT_PLUGINS_PANEL_LABELS: PluginsPanelLabels = {
       synced: "Connected",
     })[state] ?? state,
   reason: (evidence) => `Found ${evidence}`,
-  copyPrompt: "Copy prompt for your agent",
-  copyPromptFor: (title) => `Copy prompt for your agent to connect ${title}`,
+  copyPrompt: "Copy prompt",
+  copyPromptFor: (title) => `Copy prompt to connect ${title}`,
   copied: "Copied",
   copyFailed: "Couldn't copy",
   setupGuide: "Setup guide",
   secretNote:
     "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
   verifyWith: "Then check it worked",
-  showCommand: "Show command",
-  hideCommand: "Hide command",
+  showCommand: "Show commands",
+  hideCommand: "Hide commands",
   fillNote: "Replace <value> with your own. Your agent asks you for it.",
   buildTitle: "Build your own plugin",
   buildBody:

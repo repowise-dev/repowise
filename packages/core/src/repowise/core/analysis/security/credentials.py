@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable
 from itertools import pairwise
 
-from .patterns import _KEYWORD_KINDS, _PATTERNS, SECRET_KINDS
+from .patterns import _DECLARED_TYPE, _KEYWORD_KINDS, _PATTERNS, SECRET_KINDS
 from .value_names import names_something
 
 _CREDENTIAL_EXACT_PLACEHOLDERS: frozenset[str] = frozenset({"password", "changeit"})
@@ -214,9 +214,17 @@ def _is_own_name_value(value: str, name: str) -> bool:
     return bool(normalized_name) and normalized_name.endswith(normalized_value)
 
 
+_ASSIGNED_NAME = re.compile(
+    rf"([A-Za-z_$][A-Za-z0-9_$-]*)(?:{_DECLARED_TYPE})?\s*=\s*['\"]?$"
+)
+# The search is quadratic in the length of a run of name characters, which a
+# minified line can hold thousands of.
+_ASSIGNMENT_MAX = 256
+
+
 def _assignment_name(prefix: str) -> str:
     """Name assigned to the literal immediately following *prefix*."""
-    assignment = re.search(r"([A-Za-z_$][A-Za-z0-9_$-]*)\s*=\s*['\"]?$", prefix)
+    assignment = _ASSIGNED_NAME.search(prefix[-_ASSIGNMENT_MAX:])
     return assignment.group(1) if assignment else ""
 
 
@@ -307,11 +315,13 @@ def _redaction(val: str) -> str:
 # After the name: the name's own closing quote or bracket, then an operator
 # (``=``, ``:``, ``=>``, ``??``, ``||``) or plain whitespace (a Dockerfile
 # ``ENV NAME value``), then the value, quoted or not.
-_PUBLIC_VALUE = re.compile(r"""\A['"\]]*(?:\s*[:=>?|]+\s*|\s+)(['"`]?)(?=[^\s;,)])""")
+_PUBLIC_VALUE = re.compile(
+    rf"""\A['"\]]*(?:{_DECLARED_TYPE}\s*=\s*|\s*[:=>?|]+\s*|\s+)(['"`]?)(?=[^\s;,)])"""
+)
 # Blank template lines (``VITE_API_TOKEN=``, ``NEXT_PUBLIC_KEY=""``, or with
 # trailing comment) in .env or config files carry no secret.
 _PUBLIC_EMPTY_ASSIGNMENT = re.compile(
-    r"""\A['"\]]*\s*(?:=(?!=)|:=|:|=>)\s*(?:""|'')?\s*(?:[,;])?\s*(?:#.*)?\Z"""
+    rf"""\A['"\]]*(?:{_DECLARED_TYPE})?\s*(?:=(?!=)|:=|:|=>)\s*(?:""|'')?\s*(?:[,;])?\s*(?:#.*)?\Z"""
 )
 
 _SECRET_PATTERNS = [(p, kind) for p, kind, _ in _PATTERNS if kind in SECRET_KINDS]

@@ -185,9 +185,7 @@ def procedure_division(code: str) -> tuple[int, str | None]:
         return division.end(), None
     data = _DATA_DIVISION.search(code)
     for m in _COPY.finditer(code, data.end() if data else len(code)):
-        if _STATEMENT_TEXT.match(code, m.end()) and not _NOT_PROCEDURE_HEADER.search(
-            code, m.end()
-        ):
+        if _STATEMENT_TEXT.match(code, m.end()) and not _NOT_PROCEDURE_HEADER.search(code, m.end()):
             return m.end(), _member_name(m.group("q1") or m.group("q2") or m.group("word"))
     return len(code), None
 
@@ -203,7 +201,9 @@ def _mask_xml_statements(chars: list[str], code: str, procedure_from: int) -> No
             chars[start : start + len(_FILLER)] = _FILLER
 
 
-def mask_statements(code: str, procedure_from: int | None = None) -> str:
+def mask_statements(
+    code: str, procedure_from: int | None = None, *, preserve_offsets: bool = False
+) -> str:
     """Blank COPY statements and EXEC blocks, keeping every line and offset.
 
     An EXEC block inside the procedure division becomes ``CONTINUE`` so the
@@ -228,6 +228,10 @@ def mask_statements(code: str, procedure_from: int | None = None) -> str:
             chars[block.start : block.start + len(_FILLER)] = _FILLER
     _mask_xml_statements(chars, code, procedure_from)
     masked = "".join(chars)
+    if preserve_offsets:
+        for statement in _COPY.finditer(masked):
+            _blank(chars, statement.start(), statement.end())
+        return "".join(chars)
     # Right to left, so a replacement of another length leaves earlier offsets alone.
     for m in reversed(list(_COPY.finditer(masked))):
         newlines = "".join(c for c in m.group(0) if c in "\r\n")

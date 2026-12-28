@@ -174,6 +174,20 @@ async def _read(
     session: AsyncSession, repository_id: str, ecosystems: Collection[str] | None = None
 ) -> BuildUnitIndex:
     """The stored units of *repository_id*, only those of *ecosystems* when given."""
+    units = await _read_units(session, repository_id, ecosystems)
+    owners: dict[str, list[str]] = {}
+    file_rows = select(BuildUnitFile.path, BuildUnitFile.unit_id).where(
+        BuildUnitFile.repository_id == repository_id
+    )
+    for path, unit_id in await session.execute(_kept(file_rows, BuildUnitFile, ecosystems)):
+        owners.setdefault(path, []).append(unit_id)
+    return BuildUnitIndex(units=units, file_owners={p: tuple(ids) for p, ids in owners.items()})
+
+
+async def _read_units(
+    session: AsyncSession, repository_id: str, ecosystems: Collection[str] | None = None
+) -> dict[str, BuildUnit]:
+    """The stored units by id with their deps, without the files they own."""
     unit_filter = BuildUnitRow.repository_id == repository_id
     if ecosystems is not None:
         unit_filter = and_(unit_filter, BuildUnitRow.ecosystem.in_(sorted(ecosystems)))
@@ -183,7 +197,7 @@ async def _read(
     )
     for unit_id, dep in await session.execute(_kept(dep_rows, BuildUnitDep, ecosystems)):
         deps.setdefault(unit_id, []).append(dep)
-    units = {
+    return {
         row.unit_id: BuildUnit(
             id=row.unit_id,
             ecosystem=row.ecosystem,
@@ -206,13 +220,25 @@ async def _read(
             ).where(unit_filter)
         )
     }
-    owners: dict[str, list[str]] = {}
-    file_rows = select(BuildUnitFile.path, BuildUnitFile.unit_id).where(
-        BuildUnitFile.repository_id == repository_id
+
+
+async def load_build_unit_rows(session: AsyncSession, repository_id: str) -> list[BuildUnit]:
+    """The repository's stored units alone, for a reader that needs no file owners."""
+    units = await _read_units(session, repository_id)
+    return [units[uid] for uid in sorted(units)]
+
+
+async def load_owned_files(
+    session: AsyncSession, repository_id: str, unit_ids: Collection[str]
+) -> dict[str, list[str]]:
+    """The stored files of each of *unit_ids*, by unit id."""
+    out: dict[str, list[str]] = {}
+    rows = select(BuildUnitFile.unit_id, BuildUnitFile.path).where(
+        BuildUnitFile.repository_id == repository_id, BuildUnitFile.unit_id.in_(sorted(unit_ids))
     )
-    for path, unit_id in await session.execute(_kept(file_rows, BuildUnitFile, ecosystems)):
-        owners.setdefault(path, []).append(unit_id)
-    return BuildUnitIndex(units=units, file_owners={p: tuple(ids) for p, ids in owners.items()})
+    for unit_id, path in await session.execute(rows):
+        out.setdefault(unit_id, []).append(path)
+    return out
 
 
 def _kept(stmt: Select, model: type, ecosystems: Collection[str] | None) -> Select:
@@ -228,4 +254,9 @@ def _kept(stmt: Select, model: type, ecosystems: Collection[str] | None) -> Sele
     ).where(BuildUnitRow.ecosystem.in_(sorted(ecosystems)))
 
 
-__all__ = ["load_build_units", "replace_build_units"]
+__all__ = [
+    "load_build_unit_rows",
+    "load_build_units",
+    "load_owned_files",
+    "replace_build_units",
+]

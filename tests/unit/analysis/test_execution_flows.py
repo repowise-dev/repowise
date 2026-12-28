@@ -235,6 +235,14 @@ class TestWhatCountsAsAnExcludedNode:
         assert is_excluded_node(self._graph("tests/test_a.py"), "tests/test_a.py")
         assert not is_excluded_node(self._graph("src/main.py"), "src/main.py")
 
+    def test_the_file_nodes_stored_test_flag_decides(self) -> None:
+        from repowise.core.analysis.execution_flows import is_excluded_node
+
+        g = self._graph("src/checks.py::run", file_path="src/checks.py")
+        assert not is_excluded_node(g, "src/checks.py::run")
+        g.add_node("src/checks.py", is_test=True)
+        assert is_excluded_node(g, "src/checks.py::run")
+
     def test_an_unresolved_call_target_is_judged_on_its_bare_name(self) -> None:
         """A mis-resolved edge into a test fake is what this filter is for."""
         from repowise.core.analysis.execution_flows import is_excluded_node

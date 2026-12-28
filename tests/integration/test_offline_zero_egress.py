@@ -186,7 +186,10 @@ def _serve(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def run(app: str, **_: object) -> None:
         from repowise.server.app import create_app
 
-        with TestClient(create_app(), client=("127.0.0.1", 50000)) as client:
+        # A local tool names loopback: a keyless server refuses other names.
+        with TestClient(
+            create_app(), base_url="http://127.0.0.1:7337", client=("127.0.0.1", 50000)
+        ) as client:
             assert client.get("/health").status_code == 200
             assert client.get("/api/meta/version").status_code == 200
             feedback = client.post("/api/feedback", json={"category": "bug", "message": "hi"})

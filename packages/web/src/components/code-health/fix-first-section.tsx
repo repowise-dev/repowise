@@ -3,7 +3,8 @@
 /**
  * Fix first on the Code Health page: binds the shared {@link FixFirstList} to
  * web's `/api` client and `/repos/:id` routes. The queue arrives as core built
- * it; nothing here reorders, groups or recounts it.
+ * it; nothing here reorders, groups or recounts it. The list is the due
+ * `queue`; the backlog (later items) is read only when it is opened.
  */
 
 import { useCallback, useState } from "react";
@@ -38,7 +39,13 @@ export function FixFirstSection({ repoId }: { repoId: string }) {
   const key = `code-health-fix-first:${repoId}:${scope}`;
   const { data, error, isLoading, mutate } = useSWR<FixFirstQueue>(
     key,
-    () => getFixFirst(repoId, { limit: LIMIT, scope }),
+    () => getFixFirst(repoId, { limit: LIMIT, scope, part: "queue" }),
+    { revalidateOnFocus: false, keepPreviousData: true },
+  );
+  const [backlogOpen, setBacklogOpen] = useState(false);
+  const { data: backlog } = useSWR<FixFirstQueue>(
+    backlogOpen ? `${key}:backlog` : null,
+    () => getFixFirst(repoId, { limit: LIMIT, scope, part: "backlog" }),
     { revalidateOnFocus: false, keepPreviousData: true },
   );
   const { mutate: mutateAll } = useSWRConfig();
@@ -86,6 +93,9 @@ export function FixFirstSection({ repoId }: { repoId: string }) {
       loadPrompt={loadPrompt}
       LinkComponent={Link}
       title={t("fixFirstTitle")}
+      part="queue"
+      backlog={backlog}
+      onBacklogOpen={() => setBacklogOpen(true)}
     />
   );
 }

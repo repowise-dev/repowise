@@ -30,7 +30,12 @@ def perf_detail(row: Any) -> dict[str, Any]:
     """What ``render_perf_opportunity`` reads, from a stored opportunity row."""
     from repowise.core.analysis.health.biomarker_labels import biomarker_label
     from repowise.core.analysis.health.rows import detail_map
-    from repowise.core.analysis.health.worth import execution_role, measured, perf_facets
+    from repowise.core.analysis.health.worth import (
+        execution_role,
+        first_call_site,
+        measured,
+        perf_facets,
+    )
 
     from .sections._common import confidence, effort, short_symbol
 
@@ -47,11 +52,14 @@ def perf_detail(row: Any) -> dict[str, Any]:
         if s.get("action")
     ]
     facets = perf_facets(row)
+    # A call site's line belongs to its own file: the heading names the cause's
+    # file, so it carries a line only when the first call site is there too.
+    site = first_call_site(row)
     return {
         "opportunity_id": row.opportunity_id,
         "file_path": row.file_path,
         "symbol": short_symbol(row.intervention_symbol),
-        "line": next((s["line"] for s in steps if s.get("line")), None),
+        "line": site["line"] if site and site["file_path"] == row.file_path else None,
         "marker_label": biomarker_label(row.biomarker_type),
         "rationale": details.get("fix_rationale") or "",
         "steps": steps,

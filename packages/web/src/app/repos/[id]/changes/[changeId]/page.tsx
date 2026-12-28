@@ -16,6 +16,7 @@ import { ChangeHealthLede, ChangeGotWorse } from "@/components/changes/change-he
 import { ChangeChecks } from "@/components/changes/change-checks";
 import { ChangeOutcomes } from "@/components/changes/change-outcomes";
 import { ChangeStructure } from "@/components/changes/change-structure";
+import { ChangeSummary } from "@/components/changes/change-summary";
 import { ChangePromptAction } from "@/components/changes/change-prompt-action";
 
 interface Props {
@@ -29,7 +30,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, changeId } = await params;
   try {
     const change = await getChange(id, decodeURIComponent(changeId));
-    return { title: `${changeLabel(change)} — Change` };
+    return { title: `${changeLabel(change)} · Change` };
   } catch {
     return { title: "Change" };
   }
@@ -107,7 +108,10 @@ async function ChangeEvidence({ repoId, change }: { repoId: string; change: Chan
   );
 }
 
-/** One Change Record: what it did to code health, then its evidence, files and commits. */
+/**
+ * One Change Record: what it did in plain words (with a model), what it did
+ * to code health, then its shape, evidence, files and commits.
+ */
 export default async function ChangeDetailPage({ params }: Props) {
   const { id, changeId } = await params;
   const t = await getTranslations("views.changes");
@@ -121,10 +125,12 @@ export default async function ChangeDetailPage({ params }: Props) {
   const prompt = changePromptInput(t, change);
 
   return (
-    <PageShell icon={<GitPullRequest />} title={change.title}>
+    <PageShell icon={<GitPullRequest />} title={change.title.replaceAll("`", "")}>
       <div className="-mt-2">
         <MetaLine change={change} />
       </div>
+
+      <ChangeSummary summary={change.summary} />
 
       {/* Health leads from the change's own rollup, so it paints with the page. */}
       <ChangeHealthLede
@@ -162,7 +168,7 @@ export default async function ChangeDetailPage({ params }: Props) {
             <li key={sha}>
               <Link
                 href={`/repos/${id}/commits?commit=${sha}`}
-                className="rounded-sm text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                className="rounded-sm text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
               >
                 {sha}
               </Link>

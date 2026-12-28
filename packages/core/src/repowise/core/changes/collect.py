@@ -1020,14 +1020,64 @@ def _change_commits(repo_root: str, revspec: str | None, row: Any) -> list[str]:
     return _read(repo_root, ["rev-list", span]).split()
 
 
-async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -> list[str]:
-    """*paths* whose ``code_origin`` is production: stored, else read from the path."""
+async def file_origins(session: Any | None, repo_id: str, paths: Sequence[str]) -> dict[str, str]:
+    """Each of *paths*' ``code_origin``: stored, else read from the path."""
     from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.code_origin import origins_of
 
     stored = await stored_origins(session, repo_id, list(paths)) if session is not None else {}
-    origins = origins_of(paths, stored)
+    return origins_of(paths, stored)
+
+
+async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -> list[str]:
+    """*paths* whose ``code_origin`` is production."""
+    origins = await file_origins(session, repo_id, paths)
     return [p for p in paths if origins[p] == "production"]
+
+
+def _own_paths(pair: Any, row: Any) -> Any:
+    """*pair* narrowed to the paths *row* stores, for an unnamed merge.
+
+    Such a merge may have had changes it carried split out as their own
+    (:mod:`.reconstruct`); it keeps only the files of the commits left to it,
+    while its diff against the first parent still holds theirs. Reading the
+    whole diff would count their structure twice. A capped file list is left
+    whole (a floor, not the change's files). Ceiling: a path both a split-out
+    change and the merge's own commits touched still reads its whole diff;
+    the upgrade is a diff over the merge's own commits only.
+    """
+    from dataclasses import replace
+
+    from repowise.core.changes.reconstruct import KIND_MERGE
+    from repowise.core.changes.store import stored_files
+
+    if getattr(row, "identity_kind", None) != KIND_MERGE:
+        return pair
+    own = {p for p, _, _ in stored_files(row.files_json)}
+    if len(own) < (row.files_changed or 0):
+        return pair
+    kept = [c for c in pair.changes if c.head_path in own or c.base_path in own]
+    return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
+
+
+async def change_structure(
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, api: bool = True
+) -> Any:
+    """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
+    rest of its checklist: what a summary is told, so it never contradicts them.
+    Without *api*, its interface is not compared, which is most of the cost: a
+    window compares its own two ends instead (:mod:`.interface`)."""
+    from repowise.core.analysis.change_review import ChangeManifestEntry
+
+    root = str(repo_root)
+    pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
+    compared: Any = Unavailable("not compared")
+    if api:
+        compared = await _guard(
+            _api_inputs(session, repo_id, root, pair, _statuses(pair, (), ()))
+        )
+    manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
+    return await _structure(session, repo_id, root, pair, manifest, compared)
 
 
 async def _production_links(
@@ -1096,13 +1146,16 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
         rows = await asyncio.to_thread(
             dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
         )
+    except ValueError as exc:  # the reader's own why: too many, unread or unparsed manifests
+        return None, str(exc)
     except Exception as exc:  # a manifest the parsers cannot read costs this fact only
         return None, f"could not be read: {type(exc).__name__}"
     return rows, None
 
 
 def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """The public API rows from the parsed sides, or ``None`` and why they were not compared."""
+    """The public API rows from the parsed sides, or ``None`` and why they were
+    not compared."""
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
@@ -1114,7 +1167,8 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             if api.unparsed
             else None
         )
-        return st.api_rows(st.api_impact(api), api), missed
+        impact = st.api_impact(api)
+        return st.api_rows(impact, api), missed
     return None, api.reason if isinstance(api, Unavailable) else "not compared"
 
 
@@ -1124,8 +1178,10 @@ __all__ = [
     "build_stored_evidence",
     "cached_evidence",
     "change_evidence",
+    "change_structure",
     "components_stale",
     "evidence_for_revspec",
+    "file_origins",
     "gather_inputs",
     "keep_outcomes",
     "outcomes_item",

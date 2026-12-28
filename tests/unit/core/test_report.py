@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
 from repowise.core.report.model import ReportContext, Section, check, report_sections
 
 _NOW = datetime(2026, 10, 1, tzinfo=UTC)
@@ -243,6 +244,55 @@ async def test_dead_code_tiers_and_gated_findings(ctx, monkeypatch):
     assert "safe" not in json.dumps(items).lower()
 
 
+async def test_dead_code_headline_says_candidates_and_names_the_top_files(ctx):
+    items = await _section("dead-code", ctx)
+    head = items["dead-code"]
+    assert "candidate(s) to confirm before removal" in head["reason"]
+    assert "finding(s)" not in head["reason"]
+    top = head["data"]["top_files"]
+    assert top and {"file_path", "confidence", "tier", "whole", "findings", "lines"} <= set(top[0])
+    assert head["details"][0].startswith(f"strongest candidates, {len(top)} file(s)")
+    assert head["details"][1].startswith(f"{top[0]['file_path']}: {top[0]['tier']} confidence (")
+
+
+def test_top_files_take_a_whole_file_finding_over_the_symbols_inside_it():
+    from types import SimpleNamespace as F
+
+    from repowise.core.analysis.dead_code.serving import top_files
+
+    findings = [
+        F(file_path="a.py", kind="unused_export", confidence=0.6, lines=10),
+        F(file_path="a.py", kind="unused_export", confidence=0.5, lines=5),
+        F(file_path="b.py", kind="unused_export", confidence=0.95, lines=12),
+        F(file_path="b.py", kind="unreachable_file", confidence=0.9, lines=40),
+        F(file_path="pkg/", kind="zombie_package", confidence=0.5, lines=None),
+        F(file_path="c.py", kind="unused_export", confidence=0.6, lines=30),
+    ]
+    top = top_files(findings, 2)
+    assert [t["file_path"] for t in top] == ["b.py", "c.py"]
+    assert top[0] == {
+        "file_path": "b.py",
+        "confidence": 0.9,
+        "tier": "high",
+        "whole": "file",
+        "findings": 2,
+        "lines": 40,
+    }
+    assert top_files(findings, 5)[2] == {
+        "file_path": "a.py",
+        "confidence": 0.6,
+        "tier": "medium",
+        "whole": None,
+        "findings": 2,
+        "lines": 15,
+    }
+    assert top_files(findings, 5)[3]["whole"] == "package"
+    # A finding in a file under a zombie package's folder is the package's.
+    inside = [*findings, F(file_path="pkg/src/x.py", kind="unused_export", confidence=0.9, lines=8)]
+    rows = {t["file_path"]: t for t in top_files(inside, 9)}
+    assert "pkg/src/x.py" not in rows and rows["pkg/"]["findings"] == 2
+
+
 async def test_dead_code_not_run_is_inconclusive(ctx):
     from sqlalchemy import delete
 
@@ -433,7 +483,7 @@ async def test_outcomes_are_left_out_until_a_checklist_kept_them(ctx):
             # A kept checklist as the store writes it; the section reads it as every reader does.
             "evidence_json": json.dumps(
                 {
-                    "schema_version": 1,
+                    "schema_version": EVIDENCE_SCHEMA_VERSION,
                     "generated_at": "2026-10-14T00:00:00+00:00",
                     "items": [
                         {"label": "Outcomes since merge", "basis": "declared", "source": "git history", **i}
@@ -806,6 +856,31 @@ async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ct
     rows = items["hotspots:api"]["data"]["count"] + items["hotspots:web"]["data"]["count"]
     assert items["hotspots"]["data"]["count"] == rows == 3
     assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
+
+
+async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, monkeypatch):
+    from repowise.core.components import store
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric
+
+    # A file in no component counts for the whole repository alone.
+    here = {"repository_id": ctx.repository_id}
+    ctx.session.add(GraphNode(**here, node_id="main.py", node_type="file"))
+    ctx.session.add(HealthFileMetric(**here, file_path="main.py", score=2.0, nloc=100))
+    await ctx.session.flush()
+    fold, batches = store.component_rollups, []
+
+    async def counted(session, repo_id, files, tests):
+        batches.append(files)
+        return await fold(session, repo_id, files, tests)
+
+    monkeypatch.setattr(store, "component_rollups", counted)
+    rolled = await ctx.rollups()
+    [batch] = batches
+    tests = (await ctx.components()).test_files
+    for name, paths in batch.items():
+        alone = await fold(ctx.session, ctx.repository_id, {"one": paths}, tests)
+        assert rolled[name] == alone["one"]
+    assert [name for name, paths in batch.items() if "main.py" in paths] == [None]
 
 
 async def test_hotspot_headline_says_how_many_sit_in_components(ctx):

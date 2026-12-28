@@ -13,20 +13,28 @@ Internal layout:
     prompts.py     — SYSTEM_PROMPTS constants + language names
     validation.py  — hallucination detection for LLM output
     helpers.py     — pure helpers (summaries, significance, clone dedupe)
+
+The names load on first use: every update fingerprints ``structural.py``, and
+most have no page to write.
 """
 
 from __future__ import annotations
 
-from .core import PageGenerator, PriorPage
-from .helpers import (
-    _extract_summary,
-    _is_infra_file,
-    _is_significant_file,
-    _now_iso,
-    _select_clone_representatives,
-)
-from .prompts import SUPPORTED_LANGUAGES, SYSTEM_PROMPTS
-from .validation import _validate_symbol_references
+from typing import TYPE_CHECKING
+
+from repowise.core.lazy_exports import lazy_exports
+
+if TYPE_CHECKING:
+    from .core import PageGenerator, PriorPage
+    from .helpers import (
+        _extract_summary,
+        _is_infra_file,
+        _is_significant_file,
+        _now_iso,
+        _select_clone_representatives,
+    )
+    from .prompts import SUPPORTED_LANGUAGES, SYSTEM_PROMPTS
+    from .validation import _validate_symbol_references
 
 __all__ = [
     "SUPPORTED_LANGUAGES",
@@ -40,3 +48,20 @@ __all__ = [
     "_select_clone_representatives",
     "_validate_symbol_references",
 ]
+
+__getattr__, __dir__ = lazy_exports(
+    __name__,
+    {
+        "SUPPORTED_LANGUAGES": ".prompts",
+        "SYSTEM_PROMPTS": ".prompts",
+        "PageGenerator": ".core",
+        "PriorPage": ".core",
+        "_extract_summary": ".helpers",
+        "_is_infra_file": ".helpers",
+        "_is_significant_file": ".helpers",
+        "_now_iso": ".helpers",
+        "_select_clone_representatives": ".helpers",
+        "_validate_symbol_references": ".validation",
+    },
+    globals(),
+)

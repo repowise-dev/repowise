@@ -107,7 +107,7 @@ def test_expired_cache_refetches(monkeypatch, tmp_path):
 
 
 def test_check_latest_version_cached_does_not_poison_on_failure(monkeypatch, tmp_path):
-    """A transient fetch failure must not pin the cache to None for the TTL."""
+    """A failed fetch is kept for the short empty TTL, then retried."""
     _redirect_cache(monkeypatch, tmp_path)
     calls = {"n": 0}
 
@@ -122,12 +122,112 @@ def test_check_latest_version_cached_does_not_poison_on_failure(monkeypatch, tmp
     first = check_latest_version_cached("0.21.0", ttl_hours=1)
     assert first.latest_version is None
     assert first.update_available is None
+    assert first.error == "offline"
 
-    # Second call within TTL must retry (not serve cached None).
+    # Second call inside the short TTL serves the cached failure, no refetch.
     second = check_latest_version_cached("0.21.0", ttl_hours=1)
+    assert calls["n"] == 1
+    assert second.latest_version is None
+    assert second.error == "offline"
+
+    # Once the short TTL passes, the next call refetches.
+    cache = json.loads((tmp_path / "update-check.json").read_text(encoding="utf-8"))
+    cache["checked_at"] = rel.time.time() - 16 * 60
+    (tmp_path / "update-check.json").write_text(json.dumps(cache), encoding="utf-8")
+
+    third = check_latest_version_cached("0.21.0", ttl_hours=1)
     assert calls["n"] == 2
-    assert second.latest_version == "9.9.9"
-    assert second.update_available is True
+    assert third.latest_version == "9.9.9"
+    assert third.update_available is True
+
+
+def test_check_latest_version_cached_serves_failure_inside_short_ttl(monkeypatch, tmp_path):
+    """A failure row younger than 15 minutes is served without refetching."""
+    _redirect_cache(monkeypatch, tmp_path)
+    (tmp_path / "update-check.json").write_text(
+        json.dumps(
+            {
+                "checked_at": rel.time.time() - 5 * 60,
+                "latest_version": None,
+                "error": "timed out",
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = {"n": 0}
+
+    def _fetch(timeout=2.0):
+        calls["n"] += 1
+        return "9.9.9", None
+
+    monkeypatch.setattr(rel, "fetch_latest_version", _fetch)
+
+    result = check_latest_version_cached("0.21.0", ttl_hours=24)
+    assert calls["n"] == 0
+    assert result.latest_version is None
+    assert result.update_available is None
+    assert result.error == "timed out"
+
+
+def test_check_latest_version_cached_refetches_failure_after_short_ttl(monkeypatch, tmp_path):
+    """A failure row older than 15 minutes is refetched, even within the full TTL."""
+    _redirect_cache(monkeypatch, tmp_path)
+    (tmp_path / "update-check.json").write_text(
+        json.dumps(
+            {
+                "checked_at": rel.time.time() - 16 * 60,
+                "latest_version": None,
+                "error": "timed out",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rel, "fetch_latest_version", lambda timeout=2.0: ("9.9.9", None))
+
+    result = check_latest_version_cached("0.21.0", ttl_hours=24)
+    assert result.latest_version == "9.9.9"
+    assert result.update_available is True
+
+
+def test_check_latest_version_cached_success_keeps_full_ttl(monkeypatch, tmp_path):
+    """A success row is still served for the full TTL, past the short TTL."""
+    _redirect_cache(monkeypatch, tmp_path)
+    (tmp_path / "update-check.json").write_text(
+        json.dumps(
+            {
+                "checked_at": rel.time.time() - 2 * 3600,
+                "latest_version": "9.9.9",
+                "error": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = {"n": 0}
+
+    def _fetch(timeout=2.0):
+        calls["n"] += 1
+        return "9.9.9", None
+
+    monkeypatch.setattr(rel, "fetch_latest_version", _fetch)
+
+    result = check_latest_version_cached("0.21.0", ttl_hours=24)
+    assert calls["n"] == 0
+    assert result.latest_version == "9.9.9"
+    assert result.update_available is True
+
+
+def test_check_latest_version_cached_off_switch_writes_nothing(monkeypatch, tmp_path):
+    """With the network off, a miss returns the error and writes no cache row."""
+    _redirect_cache(monkeypatch, tmp_path)
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    monkeypatch.setattr(
+        rel, "fetch_latest_version", lambda timeout=2.0: (None, "network checks are off")
+    )
+
+    result = check_latest_version_cached("0.21.0")
+    assert result.latest_version is None
+    assert result.error == "network checks are off"
+    assert not (tmp_path / "update-check.json").exists()
 
 
 # --- offline / opt-out switches -------------------------------------------

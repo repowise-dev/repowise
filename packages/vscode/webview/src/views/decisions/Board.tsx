@@ -15,14 +15,10 @@ import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { CheckoutFactsDisclosure, reviewEach } from "@repowise-dev/ui/decisions";
 import { DecisionDigest } from "@repowise-dev/ui/decisions/decision-digest";
 import { DecisionCreateForm } from "@repowise-dev/ui/decisions/decision-create-form";
-import {
-  DecisionAgentHero,
-  DecisionAgentPrompts,
-} from "@repowise-dev/ui/decisions/decision-agent-prompts";
+import { DecisionAgentHero } from "@repowise-dev/ui/decisions/decision-agent-prompts";
 import {
   DecisionRecordActions,
   DecisionReviewLanes,
-  recordPromptKinds,
   type DecisionRecordPromptKind,
   type DecisionSection,
 } from "@repowise-dev/ui/decisions/decision-review-lanes";
@@ -242,36 +238,6 @@ function DecisionAgentPanel({ ctx }: { ctx: BoardContext }) {
   );
 }
 
-/** One record's agent prompts, each its own read, for the record's drawer. */
-export function DecisionRecordPrompts({
-  ctx,
-  decision: d,
-}: {
-  ctx: BoardContext;
-  decision: Pick<DecisionRecord, "id" | "currency" | "pinned" | "status">;
-}) {
-  return (
-    <>
-      {recordPromptKinds(d).map((kind) => (
-        <RecordPrompt key={kind} ctx={ctx} decisionId={d.id} kind={kind} />
-      ))}
-    </>
-  );
-}
-
-function RecordPrompt({
-  ctx,
-  decisionId,
-  kind,
-}: {
-  ctx: BoardContext;
-  decisionId: string;
-  kind: DecisionRecordPromptKind;
-}) {
-  const prompt = usePrompt(ctx, kind, decisionId).data;
-  return <DecisionAgentPrompts prompts={[prompt ? { text: prompt.text, label: AGENT[kind] } : null]} />;
-}
-
 /** Section badges from the lane counts. A count the server did not send stays unknown. */
 function sectionCounts(counts: DecisionLaneCounts): Partial<Record<DecisionSection, number>> {
   const out: Partial<Record<DecisionSection, number>> = {
@@ -469,7 +435,6 @@ function DecisionReviewWrapper({
         onDismiss={(d) => void review(d, "dismiss")}
         onReaffirm={(d) => void review(d, "reaffirm")}
         onPin={(d, pinned) => void review(d, pinned ? "pin" : "unpin")}
-        recordPrompts={(d) => <DecisionRecordPrompts ctx={ctx} decision={d} />}
         loadRecordPrompt={loadRecordPrompt}
         onDismissMany={dismissMany}
         {...(movedOnly

@@ -36,6 +36,7 @@ def _outcome(**kw: object) -> GenerateOutcome:
         marked_stale=0,
         remaining_template_pages=1,
         plan=SimpleNamespace(generate_ids=planned),
+        has_model_page=True,
         swept_page_ids=["module_page:m4", "module_page:m5", "module_page:m6", "module_page:gone"],
         cost_usd=0.4321,
         tokens=12345,
@@ -147,7 +148,8 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     monkeypatch.setattr(command, "has_documentation", lambda p: None)
     monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: None)
     monkeypatch.setattr(command, "_generation_config", lambda *a: None)
-    monkeypatch.setattr(command, "_announce_embedder", lambda *a: (None, False))
+    monkeypatch.setattr(command, "_announce_embedder", lambda *a: ("openai", True))
+    monkeypatch.setattr(command, "_reembed_after_upgrade", lambda *a: pytest.fail("re-embedded"))
     monkeypatch.setattr(command, "_write_state", lambda *a, **k: None)
     monkeypatch.setattr(command, "run_scoped_generation", lambda *a, **k: None)
     results = iter([True, all_failed])
@@ -160,3 +162,116 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     assert exc.value.exit_code == 1
     assert exc.value.reason == "all_pages_failed"
     assert "No page was written: every planned page failed." in rec.export_text()
+
+
+def test_the_kind_most_failed_pages_share_is_reported() -> None:
+    """all_pages_failed alone cannot say whether a key, a limit or the network failed it."""
+    from repowise.cli.platform import telemetry
+    from repowise.core.generation.models import STUB_FALLBACK_HINT
+
+    def failed(kind: str | None) -> SimpleNamespace:
+        hint = {STUB_FALLBACK_HINT: {"kind": kind, "message": "m"}} if kind else {}
+        return _page("module_page:m", **{STUB_FALLBACK_ERROR: "boom"}, **hint)
+
+    telemetry.drain_command_outcome()
+    command._record_page_failure_kind(
+        [failed("rate_limit"), failed("rate_limit"), failed("auth"), _page("module_page:ok")]
+    )
+    assert telemetry.drain_command_outcome() == {"page_failure_kind": "rate_limit"}
+
+    command._record_page_failure_kind([failed(None), failed("made_up")])
+    assert telemetry.drain_command_outcome() == {"page_failure_kind": "other"}
+
+    command._record_page_failure_kind([_page("module_page:ok")])
+    assert telemetry.drain_command_outcome() == {}
+
+
+def test_a_windows_nul_stdin_is_not_asked_the_cascade_question(monkeypatch) -> None:
+    """``< NUL`` passes isatty() on Windows, and the empty read failed the run."""
+    import io
+    import sys
+
+    from repowise.cli import _stdio
+
+    class _Nul(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", _Nul())
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+
+    _, interactive, _ = command._selection(
+        all_pages=False,
+        unwritten=False,
+        stale=False,
+        path_globs=(),
+        page_ids=(),
+        cascade=None,
+        yes=False,
+    )
+
+    assert interactive is False
+
+
+async def test_a_refused_key_stops_the_run_before_any_page(monkeypatch, tmp_path) -> None:
+    import click
+    import pytest
+
+    from repowise.cli.commands.generate_cmd import engine
+    from repowise.core.pipeline import scoped_generation
+    from repowise.core.providers.llm.base import ProviderError
+
+    calls: list[str] = []
+
+    class _Refused:
+        provider_name = "openai"
+        model_name = "m"
+
+        async def generate(self, *args, **kwargs):
+            calls.append("check")
+            raise ProviderError("openai", "401", status_code=401)
+
+    async def rehydrate(*a, **k):
+        return SimpleNamespace(parsed_files=[], records=[], deps={})
+
+    async def generation(*a, **k):
+        pytest.fail("generation started")
+
+    planned = {"module_page:a"}
+    plan = SimpleNamespace(
+        generate_ids=planned, unknown_page_ids=(), cost_plans=[], stale_ids=set()
+    )
+    monkeypatch.setattr(scoped_generation, "rehydrate_repo", rehydrate)
+    monkeypatch.setattr(scoped_generation, "execute_scoped_generation", generation)
+    monkeypatch.setattr(engine, "resolve_scope", lambda **k: plan)
+    monkeypatch.setattr(engine, "narrow_to_model_written", lambda p, records: p)
+    monkeypatch.setattr("repowise.core.decision_lanes.plan_decision_lanes", lambda *a: None)
+    (tmp_path / ".repowise").mkdir()
+
+    async def run(*, accepted: bool):
+        return await engine.run_scoped_generation(
+            tmp_path,
+            _Refused(),
+            None,
+            intent=None,
+            cascade_mode="none",
+            exclude_patterns=[],
+            embedder_name="mock",
+            yes=True,
+            dry_run=False,
+            gate_cost=lambda *a, **k: accepted,
+            check_provider=command._provider_check(_Refused(), "auto", tmp_path),
+        )
+
+    # A declined cost, and a selection with no pages, spend no call.
+    assert await run(accepted=False) is None
+    plan.generate_ids = set()
+    assert await run(accepted=True) is None
+    assert calls == []
+
+    plan.generate_ids = planned
+    with pytest.raises(click.ClickException) as exc:
+        await run(accepted=True)
+    assert exc.value.reason == "provider_validation_failed"
+    assert not (tmp_path / ".repowise" / "state.json").exists()

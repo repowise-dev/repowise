@@ -14,6 +14,7 @@ from repowise.core.persistence.crud import (
     save_health_metrics,
     upsert_repository,
 )
+from tests.unit.persistence.helpers import add_file_nodes
 
 from .conftest import create_test_repo
 
@@ -58,6 +59,7 @@ async def _repo(client, session, tmp_path, metrics, findings):
     await upsert_repository(session, name="r", local_path=repo["local_path"])
     await save_health_metrics(session, repo["id"], metrics)
     await save_health_findings(session, repo["id"], findings)
+    await add_file_nodes(session, repo["id"], *(m.file_path for m in metrics))
     await session.commit()
     return repo["id"]
 

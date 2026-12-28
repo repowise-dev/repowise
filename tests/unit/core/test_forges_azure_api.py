@@ -10,13 +10,11 @@ deleted threads, another directory's comment).
 from __future__ import annotations
 
 import base64
-import inspect
 import json
 from pathlib import Path
 
 import httpx
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands.ci_summary_cmd import ci_summary_command, post_azure_thread
 from repowise.core.ci.summary import (
@@ -29,6 +27,7 @@ from repowise.core.ci.summary import (
 )
 from repowise.core.forges import rest
 from repowise.core.forges.azure_api import AzureDevOpsClient, summary_comments, threads_path
+from tests.unit._cli_runner import split_runner
 from tests.unit.core._forge_server import serve
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -241,8 +240,7 @@ def test_reference_markers_round_trip_and_keep_fingerprints() -> None:
 
 def test_the_command_posts_with_the_flag(tmp_path) -> None:
     azure = FakeAzure()
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(mix_stderr=False) if split else CliRunner()
+    runner = split_runner()
     with serve(azure.handle) as (origin, _):
         result = runner.invoke(
             ci_summary_command,

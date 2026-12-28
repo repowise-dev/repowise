@@ -530,3 +530,81 @@ def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
     # invocation, and other names keep the scope.
     assert "Lib/SidebarViewComponent.cs" not in named
     assert "Lib/Widget.cs" not in named
+
+
+def _polyfill_findings(tmp_path: Path) -> set[tuple[str, str]]:
+    """Dead-code findings of C# 14 polyfill files, as (kind, file)."""
+    from repowise.core.pipeline.incremental import build_repo_graph
+
+    files = {
+        "Lib/Lib.csproj": _csproj(),
+        "Lib/Parser.cs": (
+            "namespace Lib;\n\npublic class Parser\n{\n"
+            "    public bool Parse(string? text)\n    {\n"
+            "        ArgumentNullException.ThrowIfNull(text);\n"
+            "        return !text.IsBlank();\n    }\n}\n"
+        ),
+        "Lib/Polyfills/Guards.cs": (
+            "namespace Lib;\n\ninternal static class PolyfillStaticExtensions\n{\n"
+            "    extension(ArgumentNullException)\n    {\n"
+            "        public static void ThrowIfNull(object? argument, string? paramName = null)\n"
+            "        {\n            if (argument is null)\n            {\n"
+            "                throw new ArgumentNullException(paramName);\n            }\n"
+            "        }\n    }\n}\n"
+        ),
+        "Lib/Polyfills/Strings.cs": (
+            "namespace Lib;\n\ninternal static class PolyfillStringExtensions\n{\n"
+            "    extension(string text)\n    {\n"
+            "        public bool IsBlank() => string.IsNullOrWhiteSpace(text);\n"
+            "    }\n}\n"
+        ),
+        "Lib/Polyfills/Unused.cs": (
+            "namespace Lib;\n\ninternal static class UnusedExtensions\n{\n"
+            "    extension(int value)\n    {\n"
+            "        public int NobodyCallsThis() => value + 1;\n"
+            "    }\n}\n"
+        ),
+    }
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _, sources, builder, _, _ = build_repo_graph(
+        tmp_path, [], collect_sources=True, log=lambda *a, **k: None, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(),
+        {},
+        parsed_files=builder._parsed_files,
+        source_map=sources,
+        repo_root=tmp_path,
+    ).analyze({"min_confidence": 0.0})
+    return {
+        (f.kind.value, f.file_path)
+        for f in report.findings
+        if f.file_path.startswith("Lib/Polyfills/")
+    }
+
+
+def test_called_static_and_instance_extension_blocks_keep_their_files(tmp_path: Path) -> None:
+    # Holds on tree-sitter-c-sharp 0.23 and 0.24 alike (#7660).
+    findings = _polyfill_findings(tmp_path)
+    assert ("unreachable_file", "Lib/Polyfills/Guards.cs") not in findings
+    assert ("unreachable_file", "Lib/Polyfills/Strings.cs") not in findings
+
+
+def test_an_extension_block_file_nobody_calls_is_still_unreachable(tmp_path: Path) -> None:
+    assert ("unreachable_file", "Lib/Polyfills/Unused.cs") in _polyfill_findings(tmp_path)
+
+
+def test_a_static_extension_member_is_an_extension_method_by_its_receiver() -> None:
+    from repowise.core.analysis.dead_code.csharp_reachability import _is_extension_method
+
+    static_member = {
+        "kind": "method",
+        "signature": "ThrowIfNull(object? argument) -> void",
+        "extension_receiver": "ArgumentNullException",
+    }
+    plain_static = {"kind": "method", "signature": "ThrowIfNull(object? argument) -> void"}
+    assert _is_extension_method(static_member)
+    assert not _is_extension_method(plain_static)
