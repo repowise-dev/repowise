@@ -19,7 +19,6 @@ import type {
 } from "@repowise-dev/types/health";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 import type {
-  ArchitectureGraphResponse,
   CommunityDetailResponse,
   CommunitySliceResponse,
   CommunitySummaryItem,
@@ -161,7 +160,6 @@ export interface HostApi {
   // Architecture map (the web Architecture page's dependency graph). The
   // population-taking calls mirror the web hooks: absent = production only.
   fullGraph(limit?: number): Promise<GraphExportResponse>;
-  architectureCommunityGraph(population?: GraphPopulation): Promise<ArchitectureGraphResponse>;
   communities(population?: GraphPopulation): Promise<CommunitySummaryItem[]>;
   communitySlice(communityId: number, population?: GraphPopulation): Promise<CommunitySliceResponse>;
   communityDetail(communityId: number, population?: GraphPopulation): Promise<CommunityDetailResponse>;
@@ -225,6 +223,9 @@ export interface HostApi {
   changeHealthCheck(changeId: string): Promise<ChangeHealthCheckResponse>;
   // Sidebar home
   homeSummary(): Promise<HomeSummary>;
+  /** This editor cannot register the MCP server itself, and no agent is set up to
+   *  read the index. Its own call: the server's first setup read takes seconds. */
+  agentMissing(): Promise<boolean>;
   // Settings panel
   /** Current value of every allowlisted setting. */
   getSettings(): Promise<SettingsValues>;

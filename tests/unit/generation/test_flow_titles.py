@@ -6,8 +6,9 @@ import networkx as nx
 import pytest
 
 from repowise.core.entries.model import CLI, FUNCTION, ROUTE, Entry
-from repowise.core.generation.flow_pages import FlowStep
-from repowise.core.generation.flow_titles import flow_titles, in_markdown
+from repowise.core.generation.flow_pages import FlowPlan, FlowStep
+from repowise.core.generation.flow_titles import flow_titles, in_markdown, joined_route
+from repowise.core.generation.page_generator.flow_material import _phrases
 
 
 def _titles(*flows: tuple[str, str, str, str, str]) -> list[str]:
@@ -50,6 +51,20 @@ def _title(name: str, doc: str = "") -> str:
 )
 def test_a_title_says_what_is_done_or_where(name: str, doc: str, title: str) -> None:
     assert _title(name, doc) == title
+
+
+@pytest.mark.parametrize(
+    ("names", "joined"),
+    [
+        (["GET /orders"], "GET /orders"),
+        (["GET /orders", "POST /orders"], "GET or POST /orders"),
+        (["GET /orders", "POST /orders", "PUT /orders"], "GET, POST or PUT /orders"),
+        # Registered for every method as well.
+        (["/orders", "POST /orders"], "/orders"),
+    ],
+)
+def test_a_route_is_named_with_every_method_it_serves(names: list[str], joined: str) -> None:
+    assert joined_route(names) == joined
 
 
 def test_a_declared_entry_keeps_the_name_a_person_types() -> None:
@@ -150,3 +165,12 @@ def test_the_message_of_a_tag_is_no_title(doc: str) -> None:
     from repowise.core.generation.flow_titles import doc_line
 
     assert doc_line({"name": "save", "docstring": doc}) == ""
+
+
+def test_docs_are_searched_for_each_method_of_a_route():
+    step = FlowStep("a.py::spec", "spec", "a.py", 1, 2, 0, -1, None)
+    names = ("GET /openapi.json", "POST /openapi.json")
+    plan = FlowPlan(
+        "a.py::spec", "", (step,), 1, 1.0, kind=ROUTE, public="GET or POST /openapi.json", names=names
+    )
+    assert _phrases(plan)[0] == list(names)

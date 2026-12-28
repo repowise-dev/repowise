@@ -1,28 +1,21 @@
 "use client";
 
-import { BookOpen, BarChart3, FileWarning } from "lucide-react";
 import { cn } from "../lib/cn";
+import { VIEW_TAB_COUNT_CLASS, viewTabClass } from "../shared/view-tabs";
 import type { ReaderLinkComponent } from "./docs-reader";
 
 export interface DocsHeaderTab {
   label: string;
   href: string;
   isActive: boolean;
-  icon: "explorer" | "freshness" | "drift";
-  /** A cheap count shown beside the label, e.g. open drift findings. */
+  /** A cheap count shown beside the label when above zero, e.g. open drift findings. */
   badge?: number | undefined;
 }
 
-const ICONS = {
-  explorer: BookOpen,
-  freshness: BarChart3,
-  drift: FileWarning,
-} as const;
-
 /**
  * Single compact chrome row for the documentation surface: the Explorer /
- * Doc freshness / Doc drift view switch as a segmented control, and a right-aligned slot
- * for page-specific actions. Pure presentation — the host resolves tab
+ * Doc freshness / Doc drift view switch as underline tabs, and a right-aligned slot
+ * for page-specific actions, which are borderless. Pure presentation — the host resolves tab
  * hrefs/active state and injects a router-aware ``LinkComponent``.
  *
  * The row sits beside the pages tree rather than above it, so the tree keeps
@@ -54,47 +47,31 @@ export function DocsHeader({
     // line, so the view switch keeps its labels and no action is cut off.
     <section
       aria-label="Documentation"
-      className="shrink-0 flex min-h-12 flex-wrap items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6"
+      className="shrink-0 flex min-h-12 flex-wrap items-center gap-x-3 border-b border-[var(--color-border-default)] px-3 sm:gap-x-4 sm:px-6"
     >
       {!pageTitled && <h1 className="sr-only">Documentation</h1>}
 
       {leading}
 
-      <nav
-        // h-7 to match the bar's right-hand controls (Search, More).
-        className="flex h-7 shrink-0 items-center rounded-lg bg-[var(--color-bg-elevated)] p-0.5"
-        aria-label="Docs views"
-      >
-        {tabs.map((tab) => {
-          const Icon = ICONS[tab.icon];
-          return (
-            <Link
-              key={tab.href}
-              href={tab.href}
-              aria-current={tab.isActive ? "page" : undefined}
-              title={tab.label}
-              className={cn(
-                "flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5",
-                tab.isActive
-                  ? "bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] shadow-sm"
-                  : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && (
-                <span className="font-mono text-[10px] font-normal tabular-nums text-[var(--color-text-tertiary)]">
-                  {tab.badge}
-                </span>
-              )}
-            </Link>
-          );
-        })}
+      {/* As tall as the bar, so the active underline lies on its hairline. */}
+      <nav className="flex min-h-12 shrink-0 items-stretch gap-3 sm:gap-4" aria-label="Docs views">
+        {tabs.map((tab) => (
+          <Link
+            key={tab.href}
+            href={tab.href}
+            aria-current={tab.isActive ? "page" : undefined}
+            // The app's focus outline, drawn inside: the tab is as tall as the bar, which would clip it.
+            className={cn(viewTabClass(tab.isActive), "focus-visible:-outline-offset-2! focus-visible:ring-0 focus-visible:ring-offset-0")}
+          >
+            <span>{tab.label}</span>
+            {tab.badge ? <span className={VIEW_TAB_COUNT_CLASS}>{tab.badge}</span> : null}
+          </Link>
+        ))}
       </nav>
 
       {/* Wraps to its own line before it squeezes the switch; scrolls only
           when even a full line is too narrow. */}
-      <div className="ml-auto flex min-w-0 items-center gap-2 overflow-x-auto">
+      <div className="ml-auto flex min-w-0 items-center gap-1 overflow-x-auto">
         {children}
       </div>
     </section>

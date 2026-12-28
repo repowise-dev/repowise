@@ -128,7 +128,15 @@ def test_add_ends_with_the_restart_and_the_first_question(repo: Path) -> None:
     payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
     # Already wired and unchanged: no restart, still the question.
     assert payload["restart_hosts"] == []
-    assert payload["first_prompt"].startswith("Use Repowise to")
+    assert payload["first_prompt"].startswith("Call Repowise's get_overview")
+
+
+def test_add_asks_about_the_hotspot_init_asks_about(repo: Path, monkeypatch) -> None:
+    from repowise.cli.commands import agents_cmd
+
+    monkeypatch.setattr(agents_cmd, "_hotspot", lambda _repo: "src/core.py")
+    payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
+    assert payload["first_prompt"].startswith("Before I change src/core.py")
 
 
 def test_add_json_names_the_hosts_it_wrote(repo: Path) -> None:
@@ -337,6 +345,15 @@ def test_add_tools_saves_the_same_setting_config_set_writes(repo: Path) -> None:
     )
     assert load_repo_config(str(repo))["mcp"]["tools"] == ["core", "+get_health"]
     assert payload["agents"][0]["tools"] == "lists 6 MCP tools (core profile +get_health)"
+
+
+def test_add_refuses_an_unknown_tool_and_wires_nothing(repo: Path) -> None:
+    result = CliRunner().invoke(
+        cli, ["agents", "add", str(repo), "--target", "vscode", "--tools", "standrad", "-y"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "Did you mean standard?" in " ".join(result.output.split())
+    assert not (repo / ".vscode").exists()
 
 
 def test_add_rejects_an_unknown_target_by_name(repo: Path) -> None:

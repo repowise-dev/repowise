@@ -132,7 +132,7 @@ opens offline.
 | `report changes` | Every change merged in a period: components and owning teams, review record, reaching tests, policy verdict, provenance and later outcome, with a period summary | Auditor reviewing change management (SOC 2 CC8.1, ISO 27001 A.8.32, PCI DSS 6.5) |
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
-| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
+| `report estate` | The Workspace report: a workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`

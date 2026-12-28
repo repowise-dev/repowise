@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import posixpath
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ from ..source_fingerprint import grammar_failed
 from ..source_reader import reads_working_tree
 from .budget_cut import collection_order
 from .limits import DuplicationDiagnostics, DuplicationLimits, looks_minified
-from .rabin_karp import WindowHash, index_by_hash
+from .rabin_karp import WindowRow
 from .token_entry import tokenize_entry
 from .tokenizer import decision_lines
 
@@ -62,6 +63,12 @@ _Stream = tuple[list[str], list[str]]
 # Hash buckets are scoped to a grammar tag so Python and TypeScript windows
 # with the same normalized token shape never verify together.
 _BucketKey = tuple[str, int]
+
+# One window and the file it is in.
+_Window = tuple[str, WindowRow]
+
+# One file's path and its windows.
+_FileWindows = tuple[str, list[WindowRow]]
 
 
 @dataclass(slots=True)
@@ -187,29 +194,31 @@ def _spliced_gated_fields(
     return {"nonsurvivors": nonsurvivors, "nonsurvivor_keys": keys}
 
 
-def _partner_support(meta: dict[str, Any], partner_path: str) -> int:
-    """Commits *meta*'s file shares with *partner_path*.
+class _CoChange:
+    """How often two files changed together, each file's partners parsed once.
 
     The plain count, not the decayed weight: consumers render it as "co-changed
     N times" and compare it to a whole number.
     """
-    for p in parse_partners(meta.get("co_change_partners_json")):
-        if p.file_path == partner_path:
-            return p.support
-    return 0
 
+    def __init__(self, git_meta_map: dict[str, dict[str, Any]]) -> None:
+        self._meta = git_meta_map
+        self._support: dict[str, dict[str, int]] = {}
 
-def _co_change_score(
-    file_a: str,
-    file_b: str,
-    git_meta_map: dict[str, dict[str, Any]],
-) -> int:
-    """Bidirectional max — co-change matrices are stored per file, but
-    the same pair shows up from both sides, and a per-file cap can drop it from
-    one of them. Take the max."""
-    a_meta = git_meta_map.get(file_a, {}) or {}
-    b_meta = git_meta_map.get(file_b, {}) or {}
-    return max(_partner_support(a_meta, file_b), _partner_support(b_meta, file_a))
+    def _partners(self, path: str) -> dict[str, int]:
+        found = self._support.get(path)
+        if found is None:
+            found = self._support[path] = {}
+            raw = (self._meta.get(path) or {}).get("co_change_partners_json")
+            for p in parse_partners(raw):
+                found.setdefault(p.file_path, p.support)
+        return found
+
+    def score(self, file_a: str, file_b: str) -> int:
+        """Bidirectional max — co-change matrices are stored per file, but
+        the same pair shows up from both sides, and a per-file cap can drop it from
+        one of them. Take the max."""
+        return max(self._partners(file_a).get(file_b, 0), self._partners(file_b).get(file_a, 0))
 
 
 def _merge_adjacent_pairs(raw: list[ClonePair]) -> list[ClonePair]:
@@ -229,27 +238,23 @@ def _merge_adjacent_pairs(raw: list[ClonePair]) -> list[ClonePair]:
 
     raw = sorted(raw, key=_key)
     merged: list[ClonePair] = []
+    last: ClonePair | None = None
     for p in raw:
-        if not merged:
-            merged.append(p)
-            continue
-        last = merged[-1]
-        same_pair = last.file_a == p.file_a and last.file_b == p.file_b
-        a_touch = p.a_start_line <= last.a_end_line + 1
-        b_touch = p.b_start_line <= last.b_end_line + 1
-        if same_pair and a_touch and b_touch:
-            merged[-1] = ClonePair(
-                file_a=last.file_a,
-                file_b=last.file_b,
-                a_start_line=last.a_start_line,
-                a_end_line=max(last.a_end_line, p.a_end_line),
-                b_start_line=last.b_start_line,
-                b_end_line=max(last.b_end_line, p.b_end_line),
-                token_count=last.token_count + p.token_count,
-                co_change_count=max(last.co_change_count, p.co_change_count),
-            )
+        if (
+            last is not None
+            and p.a_start_line <= last.a_end_line + 1
+            and p.b_start_line <= last.b_end_line + 1
+            and p.file_a == last.file_a
+            and p.file_b == last.file_b
+        ):
+            last.a_end_line = max(last.a_end_line, p.a_end_line)
+            last.b_end_line = max(last.b_end_line, p.b_end_line)
+            last.token_count += p.token_count
+            last.co_change_count = max(last.co_change_count, p.co_change_count)
         else:
-            merged.append(p)
+            # A copy: the caller still reads its raw pairs.
+            last = replace(p)
+            merged.append(last)
     return merged
 
 
@@ -271,7 +276,7 @@ def detect_clones(
 
     1. :func:`_collect_windows` — read + tokenize each file, skipping
        minified/generated content and over-budget files.
-    2. ``index_by_hash`` — group candidate windows by rolling hash.
+    2. :func:`_shared_windows` — group the windows whose rolling hash repeats.
     3. :func:`_pairs_from_buckets` — verify collisions into clone pairs,
        capping degenerate buckets and honouring a wall-clock deadline.
     4. :func:`_finalize_pairs` / :func:`_aggregate` — merge, filter by
@@ -334,15 +339,13 @@ def detect_clones(
 
     raw_pairs: list[ClonePair] = []
     for grammar_windows in windows_by_grammar.values():
-        if len(grammar_windows) < 2:
-            continue
-        bucket = index_by_hash(grammar_windows)
         raw_pairs.extend(
-            _pairs_from_buckets(bucket, per_file_streams, window_tokens, lim, diag)
+            _pairs_from_buckets(
+                _shared_windows(grammar_windows), per_file_streams, window_tokens, lim, diag
+            )
         )
-    # Every WindowHash is now owned by a bucket. Drop the per-grammar lists before
-    # merge/finalize so freed arenas can be reused.
-    del windows_by_grammar
+    # Drop the window rows before merge/finalize so freed arenas can be reused.
+    del windows_by_grammar, grammar_windows
 
     # The streams take no part in merge/finalize/aggregation. Drop them
     # before those stages allocate their output lists so freed arenas can be
@@ -535,7 +538,7 @@ def _collect_windows(
     cache: Any | None = None,
     read_source: Any | None = None,
     content_keys: dict[str, str] | None = None,
-) -> tuple[dict[str, _Stream], dict[str, int], dict[str, list[WindowHash]], dict[str, str]]:
+) -> tuple[dict[str, _Stream], dict[str, int], dict[str, list[_FileWindows]], dict[str, str]]:
     """Tokenize each file once and emit its informative rolling-hash windows.
 
     Files are dropped (and counted in *diag*) when they are unreadable,
@@ -556,7 +559,7 @@ def _collect_windows(
 
     per_file_streams: dict[str, _Stream] = {}
     per_file_nloc: dict[str, int] = {}
-    windows_by_grammar: dict[str, list[WindowHash]] = defaultdict(list)
+    windows_by_grammar: dict[str, list[_FileWindows]] = defaultdict(list)
     per_file_hash: dict[str, str] = {}
 
     for pf in parsed_files:
@@ -605,10 +608,6 @@ def _collect_windows(
             # An unloadable grammar tokenizes to nothing; that is not the file's entry.
             if cache is not None and not grammar_failed(grammar):
                 cache.put(content_hash, kinds, names, nloc, window_tuples)
-        windows = [
-            WindowHash(file_path=path, hash_value=h, start_index=si, start_line=sl, end_line=el)
-            for h, si, sl, el in window_tuples
-        ]
 
         if len(kinds) < window_tokens:
             continue
@@ -616,19 +615,18 @@ def _collect_windows(
             diag.skipped_token_cap += 1
             continue
 
-        n_windows_so_far = sum(len(ws) for ws in windows_by_grammar.values())
-        if n_windows_so_far + len(windows) > limits.max_total_windows:
+        if diag.total_windows + len(window_tuples) > limits.max_total_windows:
             diag.window_budget_hit = True
             break
 
         per_file_streams[path] = (kinds, names)
         per_file_nloc[path] = nloc
-        windows_by_grammar[grammar].extend(windows)
+        windows_by_grammar[grammar].append((path, window_tuples))
+        diag.total_windows += len(window_tuples)
         if content_hash and cache is not None:
             per_file_hash[path] = content_hash
         diag.files_tokenized += 1
 
-    diag.total_windows = sum(len(ws) for ws in windows_by_grammar.values())
     return per_file_streams, per_file_nloc, dict(windows_by_grammar), per_file_hash
 
 
@@ -637,8 +635,30 @@ def _collect_windows(
 # ---------------------------------------------------------------------------
 
 
+def _shared_windows(files: list[_FileWindows]) -> list[tuple[int, list[_Window]]]:
+    """The windows whose hash occurs more than once, one bucket per hash.
+
+    Most windows of a repository are unique and can pair with nothing, so they
+    are counted out before anything is built per window. Each bucket comes with
+    its hash's position among all distinct hashes, which paces the deadline.
+    """
+    counts: Counter[int] = Counter()
+    for _path, rows in files:
+        counts.update(map(itemgetter(0), rows))
+    buckets: dict[int, tuple[int, list[_Window]]] = {
+        h: (i, []) for i, (h, count) in enumerate(counts.items()) if count > 1
+    }
+    del counts  # one entry per distinct window, no longer needed beside the buckets
+    for path, rows in files:
+        for row in rows:
+            bucket = buckets.get(row[0])
+            if bucket is not None:
+                bucket[1].append((path, row))
+    return list(buckets.values())
+
+
 def _pairs_from_buckets(
-    bucket: dict[int, list[WindowHash]],
+    buckets: list[tuple[int, list[_Window]]],
     per_file_streams: dict[str, _Stream],
     window_tokens: int,
     limits: DuplicationLimits,
@@ -655,9 +675,7 @@ def _pairs_from_buckets(
     raw_pairs: list[ClonePair] = []
     deadline = (time.monotonic() + limits.time_budget_secs) if limits.time_budget_secs else None
 
-    for i, windows in enumerate(bucket.values()):
-        if len(windows) < 2:
-            continue
+    for i, windows in buckets:
         if len(windows) > limits.max_bucket_windows:
             diag.degenerate_buckets += 1
             continue
@@ -673,7 +691,7 @@ def _pairs_from_buckets(
 
 
 def _verify_bucket(
-    windows: list[WindowHash],
+    windows: list[_Window],
     per_file_streams: dict[str, _Stream],
     window_tokens: int,
     out: list[ClonePair],
@@ -689,10 +707,10 @@ def _verify_bucket(
     """
     kind_slices: list[list[str] | None] = []
     name_sets: list[set[str] | None] = []
-    for w in windows:
-        kinds = per_file_streams[w.file_path][0]
-        end = w.start_index + window_tokens
-        kind_slices.append(kinds[w.start_index : end] if end <= len(kinds) else None)
+    for path, (_hash, start, _sl, _el) in windows:
+        kinds = per_file_streams[path][0]
+        end = start + window_tokens
+        kind_slices.append(kinds[start:end] if end <= len(kinds) else None)
         name_sets.append(None)
 
     for i in range(len(windows)):
@@ -708,29 +726,23 @@ def _verify_bucket(
             b_names = name_sets[j]
             if b_names is None:
                 b_names = name_sets[j] = _window_names(windows[j], per_file_streams, window_tokens)
-            union = len(a_names | b_names)
-            if not (union > 0 and len(a_names & b_names) >= _MIN_NAME_JACCARD * union):
+            common = len(a_names & b_names)
+            union = len(a_names) + len(b_names) - common
+            if not (union > 0 and common >= _MIN_NAME_JACCARD * union):
                 continue
+            # One bucket, one hash, so tuple order is (path, start index) order:
+            # (file_a, file_b) ordering is stable.
             a, b = windows[i], windows[j]
-            # Canonicalize so (file_a, file_b) ordering is stable.
-            if (a.file_path, a.start_index) > (b.file_path, b.start_index):
+            if a > b:
                 a, b = b, a
-            out.append(
-                ClonePair(
-                    file_a=a.file_path,
-                    file_b=b.file_path,
-                    a_start_line=a.start_line,
-                    a_end_line=a.end_line,
-                    b_start_line=b.start_line,
-                    b_end_line=b.end_line,
-                    token_count=window_tokens,
-                )
-            )
+            (path_a, (_, _, a_start, a_end)), (path_b, (_, _, b_start, b_end)) = a, b
+            out.append(ClonePair(path_a, path_b, a_start, a_end, b_start, b_end, window_tokens))
 
 
-def _window_names(w: WindowHash, per_file_streams: dict[str, _Stream], window_tokens: int) -> set[str]:
+def _window_names(w: _Window, per_file_streams: dict[str, _Stream], window_tokens: int) -> set[str]:
     """The raw identifier names inside one window."""
-    names = set(per_file_streams[w.file_path][1][w.start_index : w.start_index + window_tokens])
+    path, (_hash, start, _sl, _el) = w
+    names = set(per_file_streams[path][1][start : start + window_tokens])
     names.discard("")
     return names
 
@@ -789,8 +801,6 @@ def _detect_clones_incremental(
     *parsed_files* are the only files read, every other file the index holds
     is taken as unchanged rather than deleted, and nothing is written back.
     """
-    from collections import Counter
-
     from .budget_cut import index_coverage, persisted_cut, splice_scope
 
     if not index.spliceable:
@@ -822,7 +832,12 @@ def _detect_clones_incremental(
     new_streams, new_nloc, new_windows_by_grammar, new_hash = _collect_windows(
         changed_pfs, window_tokens, lim, diag, cache, read_source, live_keys
     )
-    new_windows = [w for ws in new_windows_by_grammar.values() for w in ws]
+    new_windows = [
+        (path, row)
+        for files in new_windows_by_grammar.values()
+        for path, rows in files
+        for row in rows
+    ]
     if diag.window_budget_hit:
         return None
 
@@ -850,8 +865,8 @@ def _detect_clones_incremental(
         p: _grammar_tag_for_path(p, current) for p in set(current) | set(old_files)
     }
     touched: set[_BucketKey] = set()
-    for w in new_windows:
-        touched.add((path_grammar[w.file_path], w.hash_value))
+    for p, row in new_windows:
+        touched.add((path_grammar[p], row[0]))
     for p, (_stream, window_tuples) in old_aff.items():
         g = path_grammar[p]
         touched.update((g, row[0]) for row in window_tuples)
@@ -861,8 +876,8 @@ def _detect_clones_incremental(
     #    both the old and the new bucket composition. Stream maps are
     #    split because a modified file verifies with its old stream on
     #    the old side and its new stream on the new side.
-    old_rows: dict[_BucketKey, list[WindowHash]] = defaultdict(list)
-    new_rows: dict[_BucketKey, list[WindowHash]] = defaultdict(list)
+    old_rows: dict[_BucketKey, list[_Window]] = defaultdict(list)
+    new_rows: dict[_BucketKey, list[_Window]] = defaultdict(list)
     old_streams_map: dict[str, _Stream] = {}
     new_streams_map: dict[str, _Stream] = dict(new_streams)
     per_file_nloc: dict[str, int] = dict(new_nloc)
@@ -879,15 +894,8 @@ def _detect_clones_incremental(
         for row in window_tuples:
             key = (g, row[0])
             if key in touched:
-                w = WindowHash(
-                    file_path=p,
-                    hash_value=row[0],
-                    start_index=row[1],
-                    start_line=row[2],
-                    end_line=row[3],
-                )
-                old_rows[key].append(w)
-                new_rows[key].append(w)
+                old_rows[key].append((p, row))
+                new_rows[key].append((p, row))
                 hit = True
         if hit:
             old_streams_map[p] = (kinds, names)
@@ -905,18 +913,10 @@ def _detect_clones_incremental(
         for row in window_tuples:
             key = (g, row[0])
             if key in touched:
-                old_rows[key].append(
-                    WindowHash(
-                        file_path=p,
-                        hash_value=row[0],
-                        start_index=row[1],
-                        start_line=row[2],
-                        end_line=row[3],
-                    )
-                )
+                old_rows[key].append((p, row))
         old_streams_map[p] = stream
-    for w in new_windows:
-        new_rows[(path_grammar[w.file_path], w.hash_value)].append(w)
+    for p, row in new_windows:
+        new_rows[(path_grammar[p], row[0])].append((p, row))
 
     # 6. Per-bucket contributions, old and new.
     old_contrib = _bucket_contributions(old_rows, old_streams_map, window_tokens, lim, None)
@@ -1075,7 +1075,7 @@ def _budget_allows(
     _s, _n, stop_windows, _h = _collect_windows(
         [cut.stop], window_tokens, lim, stop_diag, cache, read_source
     )
-    n_stop = sum(len(ws) for ws in stop_windows.values())
+    n_stop = sum(len(rows) for files in stop_windows.values() for _path, rows in files)
     return cut_holds(new_total, n_stop, stop_diag.window_budget_hit, lim.max_total_windows)
 
 
@@ -1111,8 +1111,6 @@ def _grouped_merged(
 
 def _contrib_by_file_pair(contrib: list[ClonePair]) -> dict[tuple[str, str], Any]:
     """Bucket contributions as raw pair counts per file pair."""
-    from collections import Counter
-
     groups: dict[tuple[str, str], Counter] = defaultdict(Counter)
     for p in contrib:
         groups[(p.file_a, p.file_b)][
@@ -1132,7 +1130,7 @@ def _grammar_tag_for_path(path: str, current: dict[str, Any]) -> str:
 
 
 def _bucket_contributions(
-    rows_by_hash: dict[_BucketKey, list[WindowHash]],
+    rows_by_hash: dict[_BucketKey, list[_Window]],
     streams_map: dict[str, _Stream],
     window_tokens: int,
     lim: DuplicationLimits,
@@ -1176,8 +1174,6 @@ def _persist_pair_index(
     the run was given, in collection order; *content_keys* the content key of
     every file it read.
     """
-    from collections import Counter
-
     from .budget_cut import cut_of_run
     from .pair_index import DuplicationPairIndex, limits_fingerprint, save_pair_index
 
@@ -1279,11 +1275,12 @@ def _finalize_pairs(
     in it is kept as found.
     """
     skeleton = _SiblingSkeleton(files or {}, read_source)
+    co_change = _CoChange(meta_map)
     final: list[ClonePair] = []
     for p in merged:
         if min(p.a_line_count, p.b_line_count) < min_lines or skeleton.matches(p):
             continue
-        score = _co_change_score(p.file_a, p.file_b, meta_map)
+        score = co_change.score(p.file_a, p.file_b)
         if score:
             p = ClonePair(
                 file_a=p.file_a,

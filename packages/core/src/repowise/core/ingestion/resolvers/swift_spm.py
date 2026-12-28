@@ -170,6 +170,33 @@ def get_or_build_swift_targets(ctx: ResolverContext) -> dict[str, str]:
     return mapping
 
 
+class _TargetFiles(NamedTuple):
+    """The ``.swift`` files under one target directory."""
+
+    first: str
+    by_stem: dict[str, str]  # lower-cased stem -> its first file
+
+
+def _files_by_target_dir(ctx: ResolverContext, targets: dict[str, str]) -> dict[str, _TargetFiles]:
+    """Target directory -> its files, built once per context in one pass over the repo."""
+    index: dict[str, _TargetFiles] | None = getattr(ctx, "_swift_target_files", None)
+    if index is None:
+        index = {}
+        target_dirs = {d.rstrip("/") for d in targets.values()}
+        for p in ctx.sorted_paths:
+            if not p.endswith(".swift"):
+                continue
+            folder, _, name = p.rpartition("/")
+            stem = name.rsplit(".", 1)[0].lower()
+            # Every enclosing folder: a target may sit inside another's directory.
+            while folder:
+                if folder in target_dirs:
+                    index.setdefault(folder, _TargetFiles(p, {})).by_stem.setdefault(stem, p)
+                folder = folder.rpartition("/")[0]
+        ctx._swift_target_files = index  # type: ignore[attr-defined]
+    return index
+
+
 def resolve_via_swift_targets(module_path: str, ctx: ResolverContext) -> str | None:
     """Pick a ``.swift`` file under the SPM target's source dir matching the
     last identifier of *module_path*. Returns repo-relative path or None.
@@ -182,17 +209,12 @@ def resolve_via_swift_targets(module_path: str, ctx: ResolverContext) -> str | N
     if not target_dir:
         return None
     # Pick any .swift file under that dir; prefer one whose stem matches.
-    target_prefix = target_dir.rstrip("/") + "/"
-    matches = [p for p in ctx.sorted_paths if p.endswith(".swift") and p.startswith(target_prefix)]
-    if not matches:
+    files = _files_by_target_dir(ctx, mapping).get(target_dir.rstrip("/"))
+    if files is None:
         # Module imported by name but no source files indexed yet (target may
         # be excluded). Treat as unresolved; caller falls back further.
         return None
     last_id = module_path.split(".")[-1]
-    for p in matches:
-        stem = p.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        if stem.lower() == last_id.lower():
-            return p
     # No stem hit — return the first file in the target so call/heritage
     # resolution at least lands inside the right module.
-    return matches[0]
+    return files.by_stem.get(last_id.lower(), files.first)

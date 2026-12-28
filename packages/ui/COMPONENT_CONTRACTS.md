@@ -841,6 +841,24 @@ deps, contract links, and contract count.
 
 ---
 
+## `overview/written-briefing` — `ChangeBriefing`
+
+The body of the "What changed" card. A written briefing leads when there is
+one; otherwise up to three stories (or the largest changes), what might break per
+component, and the rest behind one disclosure. The host keeps the window
+controls, notes, polling and routes.
+
+| Prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `briefing` | `Briefing` | yes | `ChangeBriefingResponse`, with `stories` and `might_break_groups` when the server sends them. |
+| `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
+| `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
+| `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
+| `LinkComponent` | `ElementType` | no | Defaults to `a`. |
+
+---
+
 ## `dashboard/*` — Repo overview tiles
 
 Presentational tiles that consume canonical engine artifacts. The
@@ -1119,88 +1137,6 @@ slugged heading anchors, copy-on-hover code blocks, and inline
 | `content` | `string` | yes |
 
 ---
-
-## `blast-radius/*` — PR impact analysis shells
-
-Pure presentational shells for the blast-radius view. Data fetching,
-input form, and SWR hotspot suggestions stay in the consumer page;
-these components only render `BlastRadiusResponse` (from
-`@repowise-dev/types/blast-radius`).
-
-### `blast-radius/table-section` — `TableSection`
-
-Card wrapper with title and "empty" placeholder.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `title` | `string` | yes |
-| `empty` | `boolean` | yes |
-| `emptyLabel` | `string` (defaults to "None") | no |
-| `children` | `ReactNode` | yes |
-
-### `blast-radius/direct-risks-table` — `DirectRisksTable`
-
-Renders `DirectRiskEntry[]`. `structural_score` is the raw, unbounded
-pagerank-weighted-hotspot heuristic and is displayed in those units. Bars use
-within-change relative share only; they do not invent a 0–10 scale.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `DirectRiskEntry[]` | yes |
-
-### `blast-radius/transitive-table` — `TransitiveTable`
-
-Two-column path + dependency depth.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `TransitiveEntry[]` | yes |
-
-### `blast-radius/cochange-table` — `CochangeTable`
-
-Three-column changed file / missing partner / score.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `CochangeWarning[]` | yes |
-
-### `blast-radius/reviewers-table` — `ReviewersTable`
-
-Email + files-owned + percent ownership. `ownership_pct` is 0–1.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `ReviewerEntry[]` | yes |
-
-### `blast-radius/test-gaps-list` — `TestGapsList`
-
-Compatibility list of file-level test gaps. It is not a measured-coverage
-claim; consumers use `result.test_impact` for typed recommendations, evidence
-basis, and coverage availability.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `gaps` | `string[]` | yes |
-
-### `blast-radius/blast-radius-summary` — `BlastRadiusSummary`
-
-Four-stat card (Direct Risks / Transitive Files / Co-change Warnings /
-Test Gaps).
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
-
-### `blast-radius/blast-radius-results` — `BlastRadiusResults`
-
-Composes the full results stack: gauge, summary, impact map, typed test
-recommendations with measured/inferred basis, explicit unavailable-analysis
-copy, and the compatibility tables. `test_impact` is optional in the shared
-TypeScript contract so the component remains compatible with older servers.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
 
 ## Phase 2C — dashboard wrappers + settings shells
 

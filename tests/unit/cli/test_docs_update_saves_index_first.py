@@ -289,6 +289,38 @@ def test_a_config_edit_undone_after_a_stopped_run_is_undone_in_the_index(repo, m
     assert _freshness(root) == pages
 
 
+def test_rewriting_a_file_does_not_certify_the_old_summaries(repo, monkeypatch) -> None:
+    root, _ = repo
+    with closing(sqlite3.connect(root / ".repowise" / "wiki.db")) as conn:
+        conn.execute(
+            "UPDATE wiki_pages SET content = 'Call beta()' "
+            "WHERE page_type IN ('module_page', 'repo_overview')"
+        )
+        conn.commit()
+    old_text = "SELECT id FROM wiki_pages WHERE content = 'Call beta()'"
+    summaries = {page for (page,) in _rows(root, old_text)}
+    assert summaries == {"module_page:root", "repo_overview:repo"}
+    source = root / "b.py"
+    source.write_text(source.read_text(encoding="utf-8").replace("beta", "delta"), encoding="utf-8")
+    _commit(root, "Rename beta to delta")
+
+    seen: dict[str, str] = {}
+    with monkeypatch.context() as patch:
+        _when_pages_start(patch, lambda: seen.update(_freshness(root)))
+        _finished_update(root)
+    assert all(seen[page] == "stale" for page in summaries)
+    symbols = _symbols(root)
+    assert "delta" in symbols and "beta" not in symbols
+    states = _freshness(root)
+    assert states["file_page:b.py"] == "fresh"
+    assert all(states[page] == "stale" for page in summaries), states
+
+    _finished_update(root, "--full", "--yes")
+    assert not _rows(root, old_text)
+    states = _freshness(root)
+    assert all(states[page] == "fresh" for page in summaries)
+
+
 def test_a_page_the_run_only_marks_stale_is_stale_after_a_stop(repo, monkeypatch) -> None:
     root, _first = repo
     real = command._plan_pages
@@ -675,3 +707,36 @@ async def test_a_planned_page_nobody_wrote_is_fresh_again(tmp_path) -> None:
     )
 
     assert _freshness(tmp_path) == {"file_page:a.py": "fresh", "file_page:b.py": "fresh"}
+
+
+@pytest.mark.parametrize("mode", [["--provider", "mock"], ["--index-only"]])
+def test_update_sees_checkout_change_during_init(tmp_path, monkeypatch, mode):
+    from repowise.cli.commands.init_cmd import command as init_command
+
+    root = tmp_path / "repo"
+    _write_sources(root)
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "T")
+    before = _commit(root, "before")
+    (root / "b.py").write_text("def replacement():\n    return 2\n", encoding="utf-8")
+    after = _commit(root, "after")
+    _git(root, "checkout", "-q", "--detach", before)
+    index = init_command.index_repository
+
+    def switch_after_indexing(run):
+        index(run)
+        _git(root, "checkout", "-q", "--detach", after)
+
+    monkeypatch.setattr(init_command, "index_repository", switch_after_indexing)
+    result = CliRunner().invoke(
+        cli, ["init", str(root), "--yes", "--no-editor-setup", "--no-workspace", *mode]
+    )
+    assert result.exit_code == 0, result.output
+    assert "beta" in _symbols(root)
+    assert _state(root)["last_sync_commit"] == before
+    update = _update(root, "--provider", "mock")
+    assert update.exit_code == 0, update.output
+    assert _state(root)["last_sync_commit"] == after
+    assert "replacement" in _symbols(root)
+    assert "beta" not in _symbols(root)

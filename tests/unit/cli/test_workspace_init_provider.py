@@ -94,7 +94,7 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "save_state",
         lambda _path, state, **_k: seen.update(saved_state=state),
     )
-    monkeypatch.setattr(ws_mod, "write_editor_project_files", lambda *_a, **_k: None)
+    monkeypatch.setattr(ws_mod, "write_editor_project_files", lambda *_a, **_k: [])
     monkeypatch.setattr(
         ws_mod, "refresh_read_snapshots", lambda path: seen.setdefault("snapshots", []).append(path)
     )

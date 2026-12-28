@@ -330,6 +330,7 @@ class PRBlastRadiusAnalyzer:
         exclude_spec: Any = None,
         *,
         with_graph: bool = False,
+        deleted: Collection[str] = (),
     ) -> dict:
         """Return full blast-radius analysis for the given changed files.
 
@@ -344,6 +345,9 @@ class PRBlastRadiusAnalyzer:
             through (``via``), and add ``affected_signals``: per affected
             file, its hotspot verdict, health score and module. Off by
             default, so the MCP reply that reuses this analysis keeps its size.
+            A screen's ``test_impact`` holds only tests that can still run.
+        deleted:
+            The paths the change removes: a test among them is not one to run.
         """
         if exclude_spec is None:
             repo_path = (
@@ -391,7 +395,14 @@ class PRBlastRadiusAnalyzer:
         structural_impact_score = self._compute_overall_risk(direct_risks, transitive_affected)
         from repowise.core.code_origin import path_origin
 
-        result = {
+        extras: dict[str, Any] = {}
+        if with_graph:
+            from repowise.core.analysis.test_impact import without_missing_tests
+
+            test_impact = without_missing_tests(test_impact, deleted)
+            extras = await self._screen_extras(all_affected_paths, changed_files, test_impact)
+        is_test = {s["path"]: s["is_test"] for s in extras.get("affected_signals", [])}
+        return {
             "direct_risks": direct_risks,
             "transitive_affected": transitive_affected,
             "cochange_warnings": cochange_warnings,
@@ -401,12 +412,13 @@ class PRBlastRadiusAnalyzer:
             # Non-test dependents floor the band, as MCP's ``may_break`` total does.
             **structural_impact_contract(
                 structural_impact_score,
-                dependents=sum(path_origin(e["path"]) != "test" for e in transitive_affected),
+                dependents=sum(
+                    not is_test.get(e["path"], path_origin(e["path"]) == "test")
+                    for e in transitive_affected
+                ),
             ),
+            **extras,
         }
-        if with_graph:
-            result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))
-        return result
 
     async def _screen_extras(
         self, affected: list[str], changed_files: list[str], test_impact: dict
@@ -598,11 +610,14 @@ class PRBlastRadiusAnalyzer:
         has none of them, and a screen says so rather than calling it untested
         or unowned. A doc or config file the graph skips still has history.
         """
+        from repowise.core.code_origin import origins_of
+
         if not paths:
             return []
         hotspot: dict[str, bool] = {}
         indexed: set[str] = set()
         health: dict[str, tuple[float | None, str | None]] = {}
+        stored: dict[str, str | None] = {}
         # Chunked: a branch can reach thousands of files and SQLite caps bound
         # parameters per statement.
         for i in range(0, len(paths), 500):
@@ -614,15 +629,19 @@ class PRBlastRadiusAnalyzer:
                 )
             ):
                 hotspot[path] = bool(is_hot)
-            for path, score, module in await self._session.execute(
+            for path, score, module, origin in await self._session.execute(
                 select(
-                    HealthFileMetric.file_path, HealthFileMetric.score, HealthFileMetric.module
+                    HealthFileMetric.file_path,
+                    HealthFileMetric.score,
+                    HealthFileMetric.module,
+                    HealthFileMetric.code_origin,
                 ).where(
                     HealthFileMetric.repository_id == self._repo_id,
                     HealthFileMetric.file_path.in_(chunk),
                 )
             ):
                 health[path] = (score, module)
+                stored[path] = origin
             indexed.update(
                 (
                     await self._session.execute(
@@ -633,13 +652,14 @@ class PRBlastRadiusAnalyzer:
                     )
                 ).scalars()
             )
+        origins = origins_of(paths, stored)
         return [
             {
                 "path": p,
                 "is_hotspot": hotspot.get(p),
                 "health_score": health.get(p, (None, None))[0],
                 "module": health.get(p, (None, None))[1],
-                "is_test": p in test_files,
+                "is_test": p in test_files or origins[p] == "test",
                 "indexed": p in indexed or p in hotspot or p in health,
             }
             for p in paths

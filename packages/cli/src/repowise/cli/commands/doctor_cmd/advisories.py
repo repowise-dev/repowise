@@ -38,7 +38,7 @@ def _claude_md_stamp_status(repo_path, state: dict) -> tuple[bool, str] | None:
         return (True, f"in sync at {stamp}")
     return (
         False,
-        f"stamp {stamp} != index {synced[:8]} — run `repowise update` "
+        f"stamp {stamp} != index {synced[:8]}: run `repowise update` "
         "or `repowise claude-md` to refresh",
     )
 

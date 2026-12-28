@@ -122,6 +122,7 @@ class _File:
         self.module = module_key(ctx.rel_path)
         self.rel_path = ctx.rel_path
         self.content = ctx.content
+        self.uncommented = ctx.uncommented
         self.bindings = js_router_bindings(ctx.content)
         self.routes = [
             r
@@ -149,7 +150,7 @@ class _File:
     @property
     def imports(self) -> dict[str, tuple[str, str]]:
         if self._imports is None:
-            self._imports = js_bindings(self.content)
+            self._imports = js_bindings(self.uncommented)
         return self._imports
 
     def _read_mounts(self, ctx: ScanContext) -> None:

@@ -7,7 +7,7 @@ import { cn } from "../lib/cn";
  * reflow waiting to happen; sharing the string makes drift impossible.
  */
 export const PAGE_SHELL_CONTAINER =
-  "mx-auto w-full p-[var(--page-pad)] space-y-[var(--section-gap)]";
+  "mx-auto w-full p-[var(--page-pad)] pb-20 space-y-[var(--section-gap)]";
 export const PAGE_SHELL_MAX_WIDTH = {
   narrow: "max-w-3xl",
   default: "max-w-[1280px]",

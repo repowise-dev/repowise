@@ -57,6 +57,24 @@ def normalize_target_path(target: str, repo_root: str | None = None) -> str:
     return "/".join(parts)
 
 
+def stored_target(target: str, repo_root: str | None) -> str:
+    """*target*, a path or ``path::Name``, with its path in the form the stores key on.
+
+    A path outside *repo_root* and every target already in that form come back as given,
+    so a name, a directory's trailing slash and a miss read as the caller wrote them.
+    """
+    path, sep, name = target.partition("::")
+    posix = path.replace("\\", "/")
+    if posix.startswith("/") or Path(path).is_absolute():
+        stored = repo_relative_path(posix, repo_root) if repo_root else None
+    elif posix != path or path.startswith("./"):
+        stored = normalize_target_path(path, repo_root)
+    else:
+        return target
+    # The root itself has no stored path.
+    return target if stored in (None, "", ".") else f"{stored}{sep}{name}"
+
+
 def missing_path_hint(repo_root: str | None, path: str) -> dict[str, Any]:
     """Why a ``no_such_path`` target is absent from *repo_root*, when git can say.
 
@@ -71,6 +89,8 @@ def missing_path_hint(repo_root: str | None, path: str) -> dict[str, Any]:
     if not repo_root:
         return {}
     try:
+        if (Path(repo_root) / path).exists():
+            return {}  # there, only not indexed: git would name a file once deleted under it
         removal = find_path_removal(repo_root, path)
         if removal is not None:
             return {"removed_by_commit": removal.commit, "moved_to": removal.moved_to}

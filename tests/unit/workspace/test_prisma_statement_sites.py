@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from repowise.core.evidence.statement_join import match_statement, statement_shape
+from repowise.core.workspace import prisma_queries
 from repowise.core.workspace.statement_sites import attach_functions, read_sites
 
 SCHEMA = """
@@ -581,6 +584,59 @@ export async function other(id: number) {
     assert _named(code, RAW) == "ambiguous"
 
 
+def _sites_with(header: str) -> list[tuple[str, str]]:
+    """The sites when a file with *header* on top reads the constant ``Q`` and sends a query."""
+    files = {
+        "prisma/schema.prisma": SCHEMA,
+        "src/sql.ts": "export const Q = 'SELECT id, title FROM posts WHERE author_id = $1';\n",
+        "src/run.ts": header
+        + "export async function go(id: number) {\n  return run(Q, id);\n}\n"
+        + BY_EMAIL,
+    }
+    return [(s.file_path, s.via) for s in read_sites(files)]
+
+
+def test_a_name_destructured_from_itself_costs_its_file_no_site() -> None:
+    assert _sites_with("const { Q } = Q;\n") == [("src/run.ts", "model")]
+
+
+def test_names_destructured_from_each_other_cost_their_file_no_site() -> None:
+    assert _sites_with("const { Q } = a;\nconst { a } = Q;\n") == [("src/run.ts", "model")]
+    # The loop may start after a step: Q, a, b, a again.
+    late = "const { Q } = a;\nconst { a } = b;\nconst { b } = a;\n"
+    assert _sites_with(late) == [("src/run.ts", "model")]
+
+
+def test_a_name_destructured_from_itself_leaves_a_helper_its_known_callers() -> None:
+    files = {
+        "src/db.ts": """
+export async function listed(criteria: any) {
+  return prisma.user.findMany(criteria);
+}
+""",
+        "src/q.ts": """
+import { listed } from './db';
+export async function byEmail(email: string) {
+  return listed({ where: { email } });
+}
+""",
+        "src/run.ts": """
+const { store } = store;
+export async function all() {
+  return store.listed({});
+}
+""",
+    }
+    assert _named(files, FIND_BY_EMAIL) == "src/db.ts::listed"
+
+
+def test_a_constant_destructured_from_an_import_is_a_site_where_it_is_read() -> None:
+    both = [("src/run.ts", "constant"), ("src/run.ts", "model")]
+    assert _sites_with("import sql from './sql';\nconst { Q } = sql;\n") == both
+    two_steps = "import lib from './sql';\nconst { sql } = lib;\nconst { Q } = sql;\n"
+    assert _sites_with(two_steps) == both
+
+
 def test_an_exported_helper_only_tests_call_sends_nothing() -> None:
     files = {
         "src/queries/user.ts": """
@@ -666,3 +722,39 @@ export async function raw(id: number) {{
         ]
     assert sites(plain, escaped) == []
     assert sites(escaped, plain) == []
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'SELECT id FROM posts'",
+        "`\n  ( insert into posts (id) values (1)`",
+        "`UPDATE\tposts SET views = ${n}`",
+        "`\u017felect id from posts`",
+        '"\u0131n\u017fert into posts (id) values (1)"',
+    ],
+)
+def test_a_sql_text_is_found_from_the_word_it_starts_with(
+    monkeypatch: pytest.MonkeyPatch, literal: str
+) -> None:
+    files = {
+        "prisma/schema.prisma": SCHEMA,
+        "src/raw.ts": f"import {{ PrismaClient }} from '@prisma/client';\n"
+        f"export function f(db, n) {{ return db.query({literal}); }}\n",
+    }
+    found = read_sites(files)
+    assert [s.name for s in found] == ["posts"]
+    monkeypatch.setattr(prisma_queries._File, "sql_literals", prisma_queries._File.walk)
+    assert read_sites(files) == found
+
+
+def test_the_children_that_hold_a_place_are_those_a_look_at_each_finds() -> None:
+    items = ", ".join(f"/* c{i} */ x{i % 7}" for i in range(60))
+    file = prisma_queries._File("a.ts", f"f([{items}]); const é = [{items}, x1x];")
+    for name in ("x1", "x6", "c3", "f"):
+        starts = file.starts((name,), file.root)
+        assert starts
+        for node in file.walk():
+            assert prisma_queries._children_holding(node, starts) == [
+                c for c in node.named_children if any(c.start_byte <= s < c.end_byte for s in starts)
+            ]

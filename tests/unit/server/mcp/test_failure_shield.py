@@ -9,6 +9,7 @@ on EVERY tool's first call — into a success-shaped dict with a remedy.
 from __future__ import annotations
 
 import inspect
+import sqlite3
 
 import pytest
 
@@ -217,6 +218,23 @@ async def test_a_missing_dependency_keeps_the_internal_error_shape():
 
     assert "ModuleNotFoundError" in result["error"]
     assert "Retry this call once" in result["guidance"]
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_index_gives_the_way_out_and_leaves_the_other_tools_open():
+    from repowise.core.damaged_index import mark_damage
+
+    async def reading_tool() -> dict:
+        exc = sqlite3.DatabaseError("file is not a database")
+        exc.sqlite_errorcode = sqlite3.SQLITE_NOTADB
+        mark_damage(exc, "wiki.db")
+        raise exc
+
+    result = await shield(reading_tool)()
+
+    assert "is damaged and cannot be read" in result["error"]
+    assert "Move wiki.db" in result["remedy"]
+    assert "every repowise tool" not in result["guidance"]
 
 
 @pytest.mark.asyncio

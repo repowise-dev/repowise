@@ -59,14 +59,14 @@ const REPO = { id: "r", name: "repowise", headCommit: null, defaultBranch: "main
 const MAP = { root_id: "root", nodes: [ROOT, FILE], relations: [], total_files: 1 };
 
 describe("Knowledge Graph panel", () => {
-  it("draws the zoom map with its breadcrumb and opens a selected file", async () => {
+  it("draws the zoom map, with no breadcrumb at the root, and opens a selected file", async () => {
     const host = mockHost(Promise.resolve(MAP));
     render(<App host={host} repo={REPO} params={{}} refreshToken={0} />);
 
     expect(await screen.findByText("canvas")).toBeTruthy();
     expect(host.api.zoomMap).toHaveBeenCalledTimes(1);
-    expect(await screen.findByRole("navigation", { name: "Zoom location" })).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Map controls" })).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Map controls" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Zoom location" })).toBeNull();
 
     screen.getByText("canvas").click();
     expect(host.openFile).toHaveBeenCalledWith("src/app.py");

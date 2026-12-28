@@ -1,10 +1,11 @@
 import type { ComponentType, ReactNode } from "react";
 
 import { cn } from "../lib/cn";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** A text link in a page's own ink. */
 export const INK_LINK =
-  "rounded-sm text-[var(--color-text-primary)] underline decoration-[var(--color-text-tertiary)] underline-offset-[3px] hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 
 /** A name that is also a link: no line until it is pointed at. */
 export const NAME_LINK =

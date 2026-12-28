@@ -24,11 +24,21 @@ Everything Repowise knows about your repository, created at the repo root by
 └── .env                 # API keys (gitignored automatically)
 ```
 
-`.repowise/` is a local cache that `init` can rebuild. Add it to your
-`.gitignore` if you like (Repowise does not edit that file). Only
-[`decisions.yaml`](#repowisedecisionsyaml) is meant to be committed. The secrets
-`.env` and `events.key` are ignored by `.repowise/.gitignore`, so they stay out
-of git even where `.repowise/` is committed.
+The index is a local cache that `init` can rebuild, and Repowise keeps it out of
+git: `init` writes `.repowise/.gitignore`, which ignores everything in the
+folder, the secrets `.env` and `events.key` included, except the files a team
+shares:
+
+- `config.yaml`, `components.yaml`, `teams.yaml`, `policies.yaml`,
+  `health-rules.json`
+- [`decisions.yaml`](#repowisedecisionsyaml) and `security-dismissals.yaml`
+- your own wiki styles under `styles/`
+
+Commit the ones you want to share, or add `.repowise/` to the root `.gitignore`
+to share none. A repository whose own rules already ignore the index gets no
+`.repowise/.gitignore`. An index made by an earlier version gets it on its next
+`init` or `update`. One you edited is left as it is, and a file git already
+tracks stays tracked.
 
 ## `config.yaml`
 
@@ -142,7 +152,7 @@ Applies to documentation generation on reasoning-capable chat models.
   vLLM or SGLang servers and send `reasoning.effort=none` to OpenRouter.
 - `minimal` to `max` request that effort where the model supports it.
 - A provider or model that cannot honour an explicit mode fails before any
-  API call.
+  API call. The Claude Code and OpenCode CLIs warn and ignore it instead.
 
 ### `max_tokens`
 
@@ -1262,8 +1272,8 @@ installed:
 
 | Installed with | Command run |
 |---|---|
-| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.90.7,<2"` |
-| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.90.7,<2"`, with repowise's own interpreter |
+| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.101.3,<2"` |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
 
 A source checkout, a system-managed Python, a read-only environment, `--yes`
 runs, the MCP server and the web UI print the command instead of installing.
@@ -1319,6 +1329,11 @@ model and base URL the same way; first match wins:
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
 5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
 
+- `init` uses a provider from step 5 only with `--prose`. `update --full` does
+  the same with `--yes` or no terminal, where `--provider` turns the model on.
+  An ordinary `update` of pages a model wrote uses such a key too.
+  Change summaries, briefing texts and the server's sync jobs use such a key
+  only when that provider already wrote the repo's documentation.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1329,15 +1344,26 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there is used
-  only after you confirm it on this machine, with or without a key, since the
-  requests carry the repo's code. Confirm it by running
+- Because `config.yaml` and `.repowise/.env` may be committed, a non-local base
+  URL in either is used only after you confirm it on this machine, with or
+  without a key, since the requests carry the repo's code. The provider's own
+  API over https needs no confirmation. Confirm any other by running
   `repowise config set <provider>.base_url <url>` in a terminal, or by saving
   it in Settings. Run from a script or an agent with no console, that command
   writes the value without confirming it.
   A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one. A base URL from your shell or the web UI's
+  file links to another one, so a gateway and its key both saved there work.
+  A base URL from your shell or the web UI's
   global default is yours already and needs none.
+- An exported variable wins over the repo's `.repowise/.env`. In a workspace
+  command the primary repo's file comes last: a member with no address of its
+  own uses the primary's gateway, with the key saved beside it, and once you
+  confirmed that address a stored key may go there too.
+- LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
+  their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
+  From `.repowise/.env` only a local or confirmed one reaches them, and repowise
+  prints a line naming the ones it skips. Export them in your shell. A gateway
+  saved there as `OPENAI_BASE_URL` serves the `openai` provider, not an agent CLI.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1396,7 +1422,7 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
-  a non-local URL there is used only after you confirm it, keyless embedders
+  a non-local URL there or in `.repowise/.env` is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 
@@ -1431,7 +1457,8 @@ repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+`VERTEXAI_LOCATION`. `LITELLM_BASE_URL` is another name for `LITELLM_API_BASE`
+and wins when both are set in the same place. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
 a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
 Cohere models get `search_query` or `search_document` as their input type.
 
@@ -1528,7 +1555,7 @@ and carries on.
   override exceeds the model's native width.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 10 seconds, and for `ollama` 30 seconds
   plus 2 ms per input character. Raise it for a slow local endpoint, where a
-  timed-out batch shows as `N/N items failed to embed`.
+  timed-out batch shows as `Embedding failed for N page(s)` with a timeout error.
 - The first vector query after a start can take much longer than later ones.
   Raise `REPOWISE_VECTOR_SEARCH_TIMEOUT_S` on a slow disk or large wiki. A
   timeout drops semantic results with a warning and keeps full-text hits.
@@ -1568,7 +1595,8 @@ and carries on.
 <!-- END GENERATED settings:env-indexing -->
 
 `REPOWISE_PARSE_WORKERS` defaults to the CPU count, at most 8. Each worker
-holds about 50 MB, and more than 8 is not measurably faster.
+holds about 50 MB, and more than 8 is not measurably faster. A run with little
+to parse, such as most updates, starts with fewer.
 
 #### Grammars offline
 
@@ -1758,7 +1786,8 @@ OPENBLAS_NUM_THREADS=4 repowise init   # 4 BLAS threads instead of 1
 
 ### Cache integrity key
 
-repowise integrity-checks its on-disk caches with a machine-local key.
+repowise integrity-checks its on-disk caches with a machine-local key. Both
+variables are read from the process environment only, never from a `.env` file.
 
 | Variable | Description |
 |----------|-------------|

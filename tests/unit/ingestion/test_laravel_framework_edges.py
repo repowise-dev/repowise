@@ -579,6 +579,37 @@ class TestLaravelViews:
         assert graph.has_edge(invitation, "resources/views/components/alert.blade.php")
         assert not any(graph.predecessors("resources/views/emails/unused.blade.php"))
 
+    def test_a_component_tag_links_to_its_class(self, tmp_path: Path) -> None:
+        graph = _laravel_app(
+            tmp_path,
+            {
+                "resources/views/home.blade.php": (
+                    '<x-form.date-input name="due" />\n<x-user />\n<x-mail::button />\n<x-card />\n'
+                    "<livewire:menu.profile />\n<livewire:old-tab />\n"
+                ),
+                "resources/views/components/user.blade.php": "<div></div>\n",
+                "app/View/Components/Form/DateInput.php": _class(
+                    "App\\View\\Components\\Form\\DateInput"
+                ),
+                "app/View/Components/Card/Card.php": _class(
+                    "App\\View\\Components\\Card\\Card"
+                ),
+                "app/View/Components/Mail.php": _class("App\\View\\Components\\Mail"),
+                "app/View/Components/Unused.php": _class("App\\View\\Components\\Unused"),
+                "app/Livewire/Menu/Profile.php": _class("App\\Livewire\\Menu\\Profile"),
+                "app/Http/Livewire/OldTab.php": _class("App\\Http\\Livewire\\OldTab"),
+                "app/Models/User.php": _class("App\\Models\\User"),
+            },
+        )
+        # `<x-user>` has a view and no class, and `x-mail::` is a vendor's namespace.
+        assert set(graph.successors("resources/views/home.blade.php")) == {
+            "resources/views/components/user.blade.php",
+            "app/View/Components/Form/DateInput.php",
+            "app/View/Components/Card/Card.php",
+            "app/Livewire/Menu/Profile.php",
+            "app/Http/Livewire/OldTab.php",
+        }
+
     def test_a_quoted_word_outside_a_view_call_links_no_view(self, tmp_path: Path) -> None:
         graph = _laravel_app(
             tmp_path,

@@ -282,8 +282,9 @@ export interface OverviewExploreCounts {
   decisions: { total: number; accepted: number; candidates: number; needs_review: number } | null;
   /** The Refactoring page lede: open opportunities, one per file. */
   refactoring: { opportunities_total: number; files_total: number } | null;
-  /** The Contributors page: files with one author and no second reader. */
-  ownership: { sole_owned_files: number } | null;
+  /** The Contributors page: files with one author and no second reader, of the
+   *  code files with git history. An older server omits `tracked_files`. */
+  ownership: { sole_owned_files: number; tracked_files?: number } | null;
   /** The Security page lede: matches in shipped source versus tests and docs. */
   security: { total: number; source: number; source_high: number; elsewhere: number } | null;
   /** The Tests page lede; `null` until a coverage report is ingested. */
