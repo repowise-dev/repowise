@@ -89,7 +89,7 @@ _ALIAS_RE = re.compile(r"\s+as\s+\w+$", re.IGNORECASE)
 def _queries(names: tuple[str, ...]) -> tuple[Call, ...]:
     """``x('t')``, ``x.from('t')`` and ``x.select(...)`` (read on to its ``from``) on *names*."""
     alts = "|".join(re.escape(n) for n in names)
-    methods = "|".join((*_TABLE_METHODS, "select", "distinct", "count", "max", "min", "sum", "avg"))
+    methods = "|".join((*_TABLE_METHODS, "select", "distinct", "count", "max", "min", "sum", "avg", "withSchema"))
     return (Call(re.compile(rf"(?:{alts})\s*(?:\.\s*(?P<method>{methods})\s*)?\("), JS_TS),)
 
 
@@ -163,7 +163,16 @@ class KnexDialect:
             tables, refused = strings.resolve(table_args[:1], _FIRST)
             if refused or not tables:
                 continue
+            schema_args = next(
+                (link.args for link in links if link.name == "withSchema"),
+                args if method == "withSchema" else [],
+            )
+            schemas, refused = strings.resolve(schema_args[:1], _FIRST)
+            if refused:
+                continue
+            prefix = f"{schemas[0]}." if schemas else ""
             verb = _verb([link.name for link in links])
-            found.append((_ALIAS_RE.sub("", tables[0]), verb, line_at(content, m.start())))
-            found += _joined(content, links, strings)
+            table = _ALIAS_RE.sub("", tables[0])
+            found.append((prefix + table, verb, line_at(content, m.start())))
+            found += [(prefix + t, v, line) for t, v, line in _joined(content, links, strings)]
         return dedup_consumers(ctx, self.name, found)

@@ -270,6 +270,19 @@ class TestKnex:
             ("consumer", "users", "update"),
         ]
 
+    def test_with_schema_qualifies_a_query(self, tmp_path: Path) -> None:
+        text = (
+            "import knex from 'knex';\n"
+            "await knex.withSchema('crm').from('users').join('teams', 'a', 'b');\n"
+            "await knex('orders').withSchema('crm').insert(row);\n"
+            "await knex.withSchema(name).table('hidden').del();\n"
+        )
+        assert _rows(_write(tmp_path, {"repo.ts": text}), "knex") == [
+            ("consumer", "crm.orders", "insert"),
+            ("consumer", "crm.teams", "join"),
+            ("consumer", "crm.users", "select"),
+        ]
+
     def test_joined_tables_are_read_as_join(self, tmp_path: Path) -> None:
         text = (
             "import knex from 'knex';\n"
