@@ -49,9 +49,9 @@ _SCOPE_RE = re.compile(
 )
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
 _DO_KEYWORD = r"(?<!:)\bdo\b(?!:)"  # A Ruby symbol like :do does not open a block.
-_BLOCK_START_RE = re.compile(_DO_KEYWORD)
+_PATH_OR_BLOCK_RE = re.compile(rf"\bpath:|{_DO_KEYWORD}")
 # ``path:`` names the URL segment. ``path_names:`` renames actions.
-_RESOURCE_PATH_RE = re.compile(r"""\bpath:\s*(?:["']([^"']*)["']|:(\w+))""")
+_RESOURCE_PATH_VALUE_RE = re.compile(r"""\s*(?:["']([^"']*)["']|:(\w+))""")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
 _MEMBER_BLOCK_RE = re.compile(r"\s*member\s*(?:do\b|\{)")
@@ -278,13 +278,15 @@ def _apply_resource_concerns(
 
 def _resource_path(rest: str) -> str:
     """Read the resource's own path before any inline block."""
-    path = _RESOURCE_PATH_RE.search(rest)
-    if path is None:
+    if "path:" not in rest:
         return ""
-    # Ignore `do` inside an earlier string, e.g. controller: "admin/do".
-    if _BLOCK_START_RE.search(mask_comments_and_strings(rest[: path.start()])):
+    # Find syntax outside strings. The mask keeps offsets, so the literal
+    # value can be read from the original declaration.
+    first = _PATH_OR_BLOCK_RE.search(mask_comments_and_strings(rest))
+    if first is None or first.group() == "do":
         return ""
-    return (path.group(1) or path.group(2) or "").strip("/")
+    value = _RESOURCE_PATH_VALUE_RE.match(rest, first.end())
+    return (value.group(1) or value.group(2) or "").strip("/") if value else ""
 
 
 def _handle_resources(

@@ -209,6 +209,18 @@ end
             }
             assert providers == expected
 
+    def test_path_text_in_a_string_is_not_a_resource_option(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :tasks, defaults: { hint: "to-do path: :old" }, only: :index
+  resources :items, defaults: { hint: "to-do path: :old" }, path: "to-do", only: :index
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {"http::GET::/tasks", "http::GET::/to-do"}
+
     def test_symbol_do_does_not_nest_the_next_resource(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
