@@ -309,16 +309,15 @@ class TestScopeAndSafety:
 
         assert finding.confidence <= 0.5
 
-    def test_a_finding_already_at_the_cap_is_left_alone(self):
-        # Otherwise every low-confidence finding collects a second evidence
-        # line saying something its confidence already said.
+    def test_a_finding_already_at_the_cap_still_says_where_the_name_is_written(self):
         source = _src(
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         finding = _finding("Registry", confidence=RISK_CAP_CONFIDENCE)
         clamp_unverified_absence([finding], Mentions(source))
 
-        assert finding.evidence == []
+        assert finding.confidence == RISK_CAP_CONFIDENCE
+        assert "src/b.kt" in finding.evidence[0]
 
     def test_no_finding_is_ever_removed(self):
         source = _src(

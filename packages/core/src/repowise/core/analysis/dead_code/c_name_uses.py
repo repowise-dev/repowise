@@ -22,6 +22,10 @@ name (the header prototype of a ``.cpp`` function, an overload's header line),
 comments and prose strings in C-family code (a ``// FunctionName`` banner is
 not a call) and documentation files. Everything else counts, so an unrelated symbol sharing the name costs a
 true finding. That is the direction precision asks for.
+
+A macro can also build a name that no file writes whole
+(``&api_##name``). Which names it builds is not known, so a symbol such a
+macro may name is in doubt (:func:`doubt_macro_built_names`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from ...ingestion.languages.registry import REGISTRY
 from .constants import _NON_CODE_LANGUAGES, _PREPROCESSED_LANGUAGES
 from .mentions import IDENTIFIER_RE, Mentions, searchable_token
 from .models import DeadCodeFindingData, drop_used
+from .risk_factors import Doubt
 from .token_cache import scanned
 
 #: Kinds a C/C++ type declaration's finding can carry.
@@ -59,6 +64,17 @@ _NOT_NEWLINE = re.compile(rb"[^\n]")
 _WHITESPACE = re.compile(rb"\s")
 _TAG = re.compile(r"\b(?:struct|union|enum|class)\s+([A-Za-z_]\w*)")
 _ENUMERATOR = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:=|$)")
+
+#: A ``#define`` with its continuation lines: the name, the parameters, the body.
+_DEFINE = re.compile(
+    rb"^[ \t]*#[ \t]*define[ \t]+(\w+)(?:\(([^)]*)\))?((?:\\\r?\n|[^\n])*)", re.MULTILINE
+)
+_PASTED = re.compile(rb"\w+(?:(?:\s|\\)*##(?:\s|\\)*\w+)+")
+_WORD = re.compile(rb"\w+")
+#: A macro invoked at the start of a line, up to its first nested parenthesis.
+_FILE_SCOPE_MACRO = re.compile(rb"^([A-Z][A-Z0-9_]{2,})[ \t]*\(([^()]*)", re.MULTILINE)
+#: Shortest fixed part that tells the names a macro builds from any other name.
+_MIN_PASTED_LEN = 3
 
 #: ``{name: [(path, first line, last line), ...]}``: where a symbol of that name
 #: is declared, so an occurrence there is not a use.
@@ -230,3 +246,64 @@ def drop_preprocessed_named_elsewhere(
         return any(uses.written_outside_declarations(finding, n) for n in own)
 
     return drop_used(findings, candidates, is_used)
+
+
+def _pasted_affixes(blob: bytes) -> dict[tuple[bytes, bytes], bytes]:
+    """``{(prefix, suffix): macro}`` for each name the macros of *blob* paste together."""
+    found: dict[tuple[bytes, bytes], bytes] = {}
+    for macro, params, body in _DEFINE.findall(blob):
+        if b"##" not in body:
+            continue
+        varying = {*_WORD.findall(params), b"__VA_ARGS__"}
+        for pasted in _PASTED.findall(body):
+            first, *_, last = _WORD.findall(pasted)
+            affixes = (b"" if first in varying else first, b"" if last in varying else last)
+            if max(map(len, affixes)) >= _MIN_PASTED_LEN:
+                found.setdefault(affixes, macro)
+    return found
+
+
+def doubt_macro_built_names(
+    findings: list[DeadCodeFindingData], source_map: Mapping[str, bytes]
+) -> None:
+    """Doubt each C/C++ symbol whose name a macro may build out of parts.
+
+    Two shapes: a ``#define`` in any file pastes a fixed part to an argument
+    (``prefix_##name``), or a macro at file scope is given the start of the name
+    (``G_DEFINE_TYPE (Foo, foo, ...)`` calls ``foo_init``), whose own body the
+    index has often not read.
+    """
+    candidates = [f for f in findings if f.is_spanned_symbol and is_preprocessed(f.file_path)]
+    if not candidates:
+        return
+    pasted: dict[bytes, dict[bytes, str]] = {}
+    for path, blob in sorted(source_map.items()):
+        if b"##" in blob and is_preprocessed(path):
+            for (prefix, suffix), macro in _pasted_affixes(blob).items():
+                line = f"The macro {macro.decode()} in {path}"
+                pasted.setdefault(prefix, {}).setdefault(suffix, line)
+    given: dict[str, dict[bytes, bytes]] = {}
+    for finding in candidates:
+        path, name = finding.file_path, (finding.symbol_name or "").encode()
+        if path not in given:
+            given[path] = {
+                word: macro
+                for macro, arguments in _FILE_SCOPE_MACRO.findall(source_map.get(path, b""))
+                for word in _WORD.findall(arguments)
+                if len(word) >= _MIN_PASTED_LEN
+            }
+        if builder := _macro_building(name, pasted, given[path]):
+            finding.doubt(Doubt.NAMED_ELSEWHERE, f"{builder} may build its name out of parts")
+
+
+def _macro_building(
+    name: bytes, pasted: Mapping[bytes, Mapping[bytes, str]], given: Mapping[bytes, bytes]
+) -> str | None:
+    """The macro that may build *name*, from ``{prefix: {suffix: macro}}`` or ``{prefix: macro}``."""
+    for cut in range(len(name)):
+        for suffix, macro in pasted.get(name[:cut], {}).items():
+            if name.endswith(suffix) and len(name) > cut + len(suffix):
+                return macro
+        if name[cut : cut + 1] == b"_" and name[:cut] in given:
+            return f"The macro {given[name[:cut]].decode()} in its file"
+    return None

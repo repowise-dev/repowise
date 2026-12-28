@@ -37,6 +37,7 @@ from .c_name_uses import (
     DEFINITION_HEADER_LINES,
     DeclarationSites,
     declared_names,
+    doubt_macro_built_names,
     drop_preprocessed_named_elsewhere,
     is_preprocessed,
 )
@@ -98,13 +99,14 @@ from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (
     clamp_named_types,
-    clamp_path_mentions,
     clamp_unverified_absence,
     demote_exports_used_in_own_code,
     demote_used_in_own_file,
     drop_bare_name_uses,
     drop_internals_used_in_own_file,
+    drop_path_loaded,
     drop_reference_assembly_api,
+    named_by_path,
 )
 from .pascal_name_uses import drop_pascal_name_uses
 from .passes.unreachable_files import UnreachableFilePass, unreached_folders
@@ -453,6 +455,7 @@ class DeadCodeAnalyzer:
             self._preprocessed_declaration_sites(),
             self._unindexed_identifier_tokens().keys(),
         )
+        doubt_macro_built_names(findings, self._source_map)
         # Same for Go, scoped to the package and to importers naming it.
         findings = drop_go_package_uses(findings, self.mentions, self.graph)
         # And Pascal, scoped to the unit and the units that ``uses`` it.
@@ -480,7 +483,7 @@ class DeadCodeAnalyzer:
         findings = demote_exports_used_in_own_code(findings, self._source_map)
         findings = clamp_unverified_absence(findings, self.mentions)
         findings = drop_internals_used_in_own_file(findings, self._source_map)
-        findings = clamp_path_mentions(findings, self.mentions)
+        findings = drop_path_loaded(findings, self.mentions)
         findings = drop_program_entries(
             findings, self._source_map, self._public_top_level_names(findings), self._repo_root
         )
@@ -493,6 +496,7 @@ class DeadCodeAnalyzer:
         )
 
         # After the last drop: a file proven used vouches for its folder and is in no doubt.
+        doubt_files(findings, Doubt.NAMED_BY_PATH, named_by_path(findings, self.mentions))
         doubt_files(findings, Doubt.FOLDER_UNREACHED, unreached_folders(findings, self.graph))
         findings = doubt_marked(
             findings,

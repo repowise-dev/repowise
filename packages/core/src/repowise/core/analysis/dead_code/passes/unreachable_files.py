@@ -7,20 +7,17 @@ from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from ....code_origin import code_origin
-from ....ingestion.languages.families import calling_family
 from ....ingestion.languages.registry import REGISTRY
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
-    _NON_CODE_LANGUAGES,
     _WEAK_RESOLVER_LANGUAGES,
     _is_fixture_path,
 )
 from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import is_file_reachable
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
-from ..mentions import searchable_token
+from ..mentions import any_casing, searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import (
     WEAK_DOUBT_CONFIDENCE,
@@ -43,13 +40,19 @@ _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
 _FOLDER_IS_UNIT: frozenset[str] = frozenset({"go"})
 
 
+_PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".adoc", ".asciidoc", ".txt")
+
+
+def _is_prose(path: str) -> bool:
+    return path.lower().endswith(_PROSE_SUFFIXES)
+
+
 class UnreachableFilePass:
     """Scores each file the shared reachability predicate cannot reach."""
 
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
-        self._origins: dict[str, str] = {}
 
     def candidates(self, whitelist: set[str]) -> list[tuple[str, dict]]:
         """The files nothing can reach that are not tests, fixtures, or config."""
@@ -83,19 +86,20 @@ class UnreachableFilePass:
                 continue
             candidates.append((str(node), node_data))
         for path, _ in candidates:
-            self.ctx.mentions.expect(self._names_of(path) | self._types_of(path), [path])
+            self.ctx.mentions.expect(self._types_of(path), [path], self._names_of(path))
         return candidates
 
     def findings(self, candidates: list[tuple[str, dict]]) -> list[DeadCodeFindingData]:
         """One scored finding for each of *candidates*."""
-        mentions = self._production_mentions(candidates)
+        writers = self._name_writers(candidates)
         return [
-            self._make_unreachable_finding(path, node_data, mentions.get(path))
+            self._make_unreachable_finding(path, node_data, writers.get(path))
             for path, node_data in candidates
         ]
 
-    def _names_of(self, path: str) -> set[bytes]:
-        """What another file writes to use *path*: its stem and its declared names.
+    def _names_of(self, path: str) -> dict[bytes, str]:
+        """What another file writes to use *path*, by :func:`any_casing`: its stem
+        and its declared names.
 
         A dotted module name (``AppWeb.HealthController``) is searched by its
         last segment, the part every spelling of it shares.
@@ -106,7 +110,7 @@ class UnreachableFilePass:
             for _, sym in self.ctx._defined_symbols(path)
             if _is_public_top_level(sym, _NAMED_DECLARATION_KINDS)
         ]
-        return {searchable_token(name) for name in names} - {b""}
+        return {folded: name for name in names if (folded := any_casing(name))}
 
     def _types_of(self, path: str) -> set[bytes]:
         """The names ``clamp_named_types`` asks about once the file has a finding."""
@@ -116,55 +120,26 @@ class UnreachableFilePass:
             if _is_public_top_level(sym, _TYPE_DECLARATION_KINDS)
         }
 
-    def _production_mentions(
-        self, candidates: list[tuple[str, dict]]
-    ) -> dict[str, tuple[str, str]]:
-        """``path -> (writer, name)`` for each candidate production code names.
+    def _name_writers(self, candidates: list[tuple[str, dict]]) -> dict[str, tuple[str, str]]:
+        """``path -> (writer, name)`` for each candidate whose name another file writes.
 
-        A writer counts only when
-        it is a code file of the candidate's language whose origin is production
-        and that is not itself a candidate: a test naming its subject, a doc
-        listing it, a file in another language or another unreachable file
-        says nothing about runtime use. A name is not proof
-        of use, so this caps a finding and never drops it. Ceiling: a common
-        stem (``utils``) matches by coincidence, which can only cap a dead file
-        too low, the safe direction.
+        A plugin list, a template or a loader in another language uses a file by
+        its name, in the casing of its own conventions. Prose does not: a doc
+        writes a name without using it. A name is no proof of use either, so
+        this is a doubt; a common stem (``utils``) is in doubt by coincidence.
         """
-        if not candidates or not self.ctx._source_map:
-            return {}
         wanted = {path: self._names_of(path) for path, _ in candidates}
-        languages = {path: calling_family(data.get("language") or "") for path, data in candidates}
-        writers = self.ctx.mentions.writers(set().union(*wanted.values()), parts=True)
-        mentions: dict[str, tuple[str, str]] = {}
-        for path, names in wanted.items():
-            found = sorted(
-                (writer, name.decode())
-                for name in names
-                for writer in writers.get(name, ())
-                if writer not in wanted
-                and self._is_code(writer)
-                and calling_family(self.graph.nodes[writer].get("language") or "") == languages[path]
-                and self._is_production(writer)
-            )
-            if found:
-                mentions[path] = found[0]
-        return mentions
-
-    def _is_code(self, path: str) -> bool:
-        """Whether the graph reads *path* as code, not docs, data or config."""
-        language = self.graph.nodes[path].get("language") if path in self.graph else None
-        return language is not None and language not in _NON_CODE_LANGUAGES
-
-    def _is_production(self, path: str) -> bool:
-        """Whether ``code_origin`` reads *path* as production code."""
-        if path not in self._origins:
-            self._origins[path] = code_origin(
-                path,
-                self.ctx._source_map.get(path),
-                is_test=self.graph.nodes[path].get("is_test"),
-                repo_root=self.ctx._repo_root,
-            )
-        return self._origins[path] == "production"
+        spellers = self.ctx.mentions.spellers({name for names in wanted.values() for name in names})
+        found = {
+            path: [
+                (writer, name)
+                for spelling, name in names.items()
+                for writer in spellers.get(spelling, ())
+                if writer != path and not _is_prose(writer)
+            ]
+            for path, names in wanted.items()
+        }
+        return {path: min(writers) for path, writers in found.items() if writers}
 
     def _make_unreachable_finding(
         self,
@@ -174,8 +149,8 @@ class UnreachableFilePass:
     ) -> DeadCodeFindingData:
         """The finding for one file nothing reaches, with every doubt the graph shows.
 
-        *mention* is ``(writer, name)`` when production code writes the file's
-        name (see :meth:`_production_mentions`).
+        *mention* is ``(writer, name)`` when another file writes the file's name
+        (see :meth:`_name_writers`).
         """
         # A compilation unit reaching here is one no build file claims (a
         # claimed one is rescued as build_listed).
@@ -245,7 +220,7 @@ class UnreachableFilePass:
             )
         if mention:
             finding.doubt(
-                Doubt.NAMED_IN_PRODUCTION,
+                Doubt.FILE_NAMED,
                 f"Its name '{mention[1]}' is written in {mention[0]}, "
                 "which may use it without an import",
             )

@@ -93,6 +93,7 @@ def test_docs_site_snippet_tree_is_never_deletion_ready(tmp_path):
     site.mkdir(parents=True)
     (site / "writerside.cfg").write_text("<ihp/>")
     path = "documentation-website/Writerside/snippets/src/Examples.kt"
+    _write(tmp_path, path, "fun lonely() {}\n")
     finding = _gate(_finding(path), _graph(path, "kotlin"), repo_root=tmp_path)
     assert not finding.safe_to_delete
     assert _says(finding, "Documentation or example code")
@@ -120,6 +121,7 @@ def _framework_repo(tmp_path, deps: dict[str, str]):
 )
 def test_export_a_framework_loads_by_convention_is_never_deletion_ready(tmp_path, deps, path):
     repo = _framework_repo(tmp_path, deps)
+    _write(repo, path, "export const lonely = 1;\n")
     finding = _gate(_finding(path), _graph(path, "typescript"), repo_root=repo)
     assert not finding.safe_to_delete
     assert finding.confidence == 1.0
@@ -326,7 +328,7 @@ def _gate_source(tmp_path, files: dict[str, str], path: str, name: str) -> DeadC
     finding = _finding(
         path, symbol_name=name, start_line=node["start_line"], end_line=node["end_line"]
     )
-    apply_deletion_gate([finding], graph, tmp_path, None, source_map)
+    apply_deletion_gate(doubt_marked([finding], graph, tmp_path, source_map), graph, tmp_path)
     return finding
 
 

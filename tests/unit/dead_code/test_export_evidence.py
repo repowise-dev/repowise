@@ -93,7 +93,7 @@ def test_preprocessed_languages_are_never_deletion_ready(language):
         {"edge_type": "type_use", "imported_names": ["used_one"]},
         kind="struct",
     )
-    assert finding.confidence == pytest.approx(UNPROVEN_EXPORT_CONFIDENCE)
+    assert finding.confidence <= UNPROVEN_EXPORT_CONFIDENCE
     assert not finding.safe_to_delete
 
 

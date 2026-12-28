@@ -71,7 +71,7 @@ class Doubt(Enum):
     FILE_IN_DOUBT = auto()  # its file is unreachable and carries a doubt of its own
     # Unreachable files
     NAMESPACE_IMPORT = auto()
-    NAMED_IN_PRODUCTION = auto()
+    FILE_NAMED = auto()  # another file writes its name, in any casing
     TYPE_NAMED = auto()
     NAMED_BY_PATH = auto()
     ENTRY_SHAPE = auto()
@@ -105,7 +105,7 @@ DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.UNKNOWN_MARK: RISK_CAP_CONFIDENCE,
     Doubt.FOLDER_UNREACHED: RISK_CAP_CONFIDENCE,
     Doubt.FILE_IN_DOUBT: RISK_CAP_CONFIDENCE,
-    Doubt.NAMED_IN_PRODUCTION: RISK_CAP_CONFIDENCE,
+    Doubt.FILE_NAMED: RISK_CAP_CONFIDENCE,
     Doubt.NO_IMPLEMENTOR: RISK_CAP_CONFIDENCE,
     Doubt.CONTRACT_METHOD: RISK_CAP_CONFIDENCE,
     Doubt.PROP_GUARD: RISK_CAP_CONFIDENCE,

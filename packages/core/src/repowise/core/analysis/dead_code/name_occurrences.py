@@ -366,7 +366,7 @@ def clamp_unverified_absence(
     Unused internals are settled by :func:`drop_internals_used_in_own_file`,
     which can drop rather than cap because a private name has only its own file
     to be used in. A whole-file finding is matched by path, never by its stem,
-    in :func:`clamp_path_mentions`.
+    in :func:`named_by_path`.
 
     With no source access there is no knowledge to add, so the pass declines
     rather than guessing in either direction.
@@ -510,17 +510,17 @@ def drop_internals_used_in_own_file(
 _PATH_LOADED_KINDS = frozenset({DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT})
 
 
-def clamp_path_mentions(
+def drop_path_loaded(
     findings: list[DeadCodeFindingData], mentions: Mentions
 ) -> list[DeadCodeFindingData]:
-    """Cap unreachable files another file names by path; drop those a runner names.
+    """Drop the files a runner names by path.
 
     "Nothing imports this" is not "nothing uses this". A build script reads a
     template by path, a JSON manifest lists example files, a doc links a
     script, ``package.json`` names a bin: each loads the file without an import
     edge, and such a file reported as deletion-ready breaks whatever reads it.
-    A mention in a doc is not proof of use, so that finding is capped to the
-    review tier. A CI workflow, build file, manifest or shell script runs or
+    A mention in a doc is not proof of use, so it is a doubt only
+    (:func:`named_by_path`). A CI workflow, build file, manifest or shell script runs or
     ships what it names (``python scripts/emit_sample_dsl.py`` in a workflow),
     so a file one of those names is dropped. A tool config that loads a module
     reads what the module exports by default (a changesets changelog module,
@@ -534,8 +534,7 @@ def clamp_path_mentions(
     ``_registry_listed``).
 
     The indexed source already holds JSON, YAML, Markdown, shell and
-    ``package.json``: each has a language spec, so ingestion reads it. A file's mention of itself is not a use. Returns a new list; never
-    raises a confidence.
+    ``package.json``: each has a language spec, so ingestion reads it. A file's mention of itself is not a use. Returns a new list.
     """
     in_scope = [f for f in findings if f.kind in _PATH_LOADED_KINDS]
     if not mentions.source_map or not in_scope:
@@ -543,15 +542,16 @@ def clamp_path_mentions(
 
     named_in = mentions.namers({f.file_path for f in in_scope})
     run = _loaded_findings(in_scope, named_in, mentions.source_map)
-    kept = [f for f in findings if id(f) not in run]
-    for finding in kept:
-        namers = named_in.get(finding.file_path)
-        if namers and finding.kind is DeadCodeKind.UNREACHABLE_FILE:
-            finding.doubt(
-                Doubt.NAMED_BY_PATH,
-                f"Named by path in {namers[0]}, which may load it without an import",
-            )
-    return kept
+    return [f for f in findings if id(f) not in run]
+
+
+def named_by_path(findings: list[DeadCodeFindingData], mentions: Mentions) -> dict[str, str]:
+    """``{path: line}`` for each unreachable file that another file, prose too, names by path."""
+    files = {f.file_path for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE}
+    return {
+        path: f"Its path is written in {namers[0]}, which may load it without an import"
+        for path, namers in mentions.namers(files, loose=True).items()
+    }
 
 
 def _loaded_findings(

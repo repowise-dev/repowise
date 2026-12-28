@@ -4,12 +4,16 @@ Every step that asks "is this written somewhere" asks :class:`Mentions`; what
 an answer means for a finding is decided by the caller. A text is split once
 into its distinct words (:func:`words`), and every kind of token is read from
 those words, so another kind needs no second scan.
+
+A name is asked for as it is written (:meth:`Mentions.writers`) or in any
+casing (:meth:`Mentions.spellers`); a file by its path (:meth:`Mentions.namers`).
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import NamedTuple
@@ -89,6 +93,9 @@ _PATH_TOKEN_RE = re.compile(
     rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*"
 )
 
+#: Names joined by dashes (``user-avatar``), which the identifier shape splits.
+_DASHED_RE = re.compile(rb"[A-Za-z0-9_$]+(?:-[A-Za-z0-9_$]+)+")
+
 #: Every byte a name or a path can hold; the rest separates words. Widening it
 #: is safe: the patterns above decide what a word holds.
 _WORD_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$@~+-./")
@@ -105,6 +112,8 @@ class Words(NamedTuple):
     parts: frozenset[bytes]
     #: Its path-shaped tokens.
     paths: frozenset[bytes]
+    #: Its names joined by dashes, those inside a path too.
+    dashed: frozenset[bytes]
 
 
 def words(blob: bytes, path: str = "") -> Words:
@@ -122,7 +131,21 @@ def split_words(blob: bytes, is_js: bool) -> Words:
     text = b"\n".join(set(blob.translate(_SEPARATORS_BLANKED).split()))
     names = frozenset((JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE).findall(text))
     parts = IDENTIFIER_RE.findall(b"\n".join(n for n in names if b"$" in n)) if is_js else ()
-    return Words(names, frozenset(parts) - names, frozenset(_PATH_TOKEN_RE.findall(text)))
+    return Words(
+        names,
+        frozenset(parts) - names,
+        frozenset(_PATH_TOKEN_RE.findall(text)),
+        frozenset(_DASHED_RE.findall(text)),
+    )
+
+
+def any_casing(name: str) -> bytes:
+    """What every spelling of *name* shares: ``UserAvatar``, ``user_avatar`` and
+    ``user-avatar`` are one. Empty for a name :func:`words` cannot find."""
+    encoded = name.encode("ascii", "ignore")
+    if len(encoded) != len(name) or len(encoded) < MIN_ANSWERABLE_NAME_LEN:
+        return b""
+    return encoded.lower().translate(None, b"_-.")
 
 
 def _path_keys(path: str) -> list[str]:
@@ -195,9 +218,20 @@ def _targets_named_by(
 
 
 class _Targets:
-    """The *targets* a path-shaped token can name."""
+    """The *targets* a path-shaped token can name.
 
-    def __init__(self, targets: Iterable[str]) -> None:
+    *files* counts how many files have each file name; with it, a file name no
+    other file has names its target alone (:meth:`named_alone_by`).
+    """
+
+    def __init__(self, targets: Iterable[str], files: Mapping[str, int] | None = None) -> None:
+        targets = list(targets)
+        bases = {target.rpartition("/")[2]: target for target in targets}
+        self._alone = {
+            base: target
+            for base, target in bases.items()
+            if files and files[base] == 1 and "." in base.strip(".")
+        }
         self._wanted: dict[str, set[str]] = {}
         for target in targets:
             for key in _path_keys(target):
@@ -223,10 +257,49 @@ class _Targets:
                 self._unnamed.add(token)
         return found
 
+    def named_alone_by(self, tokens: frozenset[bytes]) -> set[str]:
+        """The targets whose own file name ends one of *tokens*, whatever folder it gives.
+
+        A relative path (``./setup.ts``) says which file it means, so it is none
+        of these. Call after :meth:`named_by`, which rules most tokens out.
+        """
+        if not self._alone:
+            return set()
+        names = {
+            token.decode("ascii").rstrip(".").rpartition("/")[2]
+            for token in tokens - self._unnamed
+            if not token.startswith((b"./", b"../"))
+        }
+        return {self._alone[name] for name in names & self._alone.keys()}
+
 
 def names_path(text: bytes, writer: str, target: str) -> bool:
     """Whether *text*, a part of the file *writer*, names *target* by path."""
     return target in _Targets([target]).named_by(words(text).paths, writer)
+
+
+class _Spellings:
+    """The *wanted* names (:func:`any_casing`) a text writes, in whatever casing."""
+
+    def __init__(self, wanted: set[bytes]) -> None:
+        self._wanted = wanted
+        # A word recurs across a repository, so it is folded the first time only.
+        self._seen: set[bytes] = set()
+        self._spelled: dict[bytes, bytes] = {}
+
+    def written_in(self, text: Words) -> set[bytes]:
+        if not self._wanted:
+            return set()
+        tokens = text.names | text.parts | text.dashed
+        if new := list(tokens - self._seen):
+            self._seen.update(new)
+            folded = b"\n".join(new).lower().translate(None, b"_-").split(b"\n")
+            self._spelled.update(
+                (token, name)
+                for token, name in zip(new, folded, strict=True)
+                if name in self._wanted
+            )
+        return {self._spelled[token] for token in self._spelled.keys() & tokens}
 
 
 class Mentions:
@@ -241,14 +314,22 @@ class Mentions:
         self.source_map = source_map
         self._writers: dict[bytes, set[str]] = {}
         self._part_writers: dict[bytes, set[str]] = {}
+        self._spellers: dict[bytes, list[str]] = {}
         self._namers: dict[str, list[str]] = {}
-        self._asked: set[bytes | str] = set()
-        self._expected: tuple[set[bytes], set[str]] = (set(), set())
+        self._loose_namers: dict[str, list[str]] = {}
+        # Names, paths and names in any casing: noted, and already answered.
+        self._expected: tuple[set[bytes], set[str], set[bytes]] = (set(), set(), set())
+        self._asked: tuple[set[bytes], set[str], set[bytes]] = (set(), set(), set())
 
-    def expect(self, names: Iterable[bytes] = (), paths: Iterable[str] = ()) -> None:
-        """Note the *names* and *paths* later questions are about. Costs no scan."""
-        self._expected[0].update(names)
-        self._expected[1].update(paths)
+    def expect(
+        self,
+        names: Iterable[bytes] = (),
+        paths: Iterable[str] = (),
+        spellings: Iterable[bytes] = (),
+    ) -> None:
+        """Note what later questions are about. Costs no scan."""
+        for noted, new in zip(self._expected, (names, paths, spellings), strict=True):
+            noted.update(new)
 
     def writers(self, names: set[bytes], *, parts: bool = False) -> dict[bytes, set[str]]:
         """The files whose text writes each of *names*, for those any file writes.
@@ -256,29 +337,52 @@ class Mentions:
         *names* come from :func:`searchable_token`. With *parts*, a plain name
         that a JS file writes only inside a name with ``$`` counts too.
         """
-        self._answer(names, ())
+        self._answer(names=names)
         found = {name: files for name in names if (files := self._writers.get(name))}
         if parts:
             for name in names & self._part_writers.keys():
                 found[name] = found.get(name, set()) | self._part_writers[name]
         return found
 
-    def namers(self, targets: set[str]) -> dict[str, list[str]]:
-        """The other files that name each of *targets* by path, in path order."""
-        self._answer((), targets)
-        return {target: files for target in targets if (files := self._namers.get(target))}
+    def spellers(self, spellings: set[bytes]) -> dict[bytes, list[str]]:
+        """The files that write each of *spellings* (:func:`any_casing`), in path order."""
+        self._answer(spellings=spellings)
+        return {name: files for name in spellings if (files := self._spellers.get(name))}
 
-    def _answer(self, names: Iterable[bytes], paths: Iterable[str]) -> None:
-        """Walk the texts, unless every one of *names* and *paths* was asked before."""
-        if self._asked.issuperset(names) and self._asked.issuperset(paths):
+    def namers(self, targets: set[str], *, loose: bool = False) -> dict[str, list[str]]:
+        """The other files that name each of *targets* by path, in path order.
+
+        With *loose*, those come last that write only its file name, or that name
+        in another folder, when no other file has that name.
+        """
+        self._answer(paths=targets)
+        found = {target: files for target in targets if (files := self._namers.get(target))}
+        if loose:
+            for target in targets & self._loose_namers.keys():
+                found[target] = found.get(target, []) + self._loose_namers[target]
+        return found
+
+    def _answer(
+        self,
+        names: Iterable[bytes] = (),
+        paths: Iterable[str] = (),
+        spellings: Iterable[bytes] = (),
+    ) -> None:
+        """Walk the texts, unless everything in the question was asked before."""
+        question = (names, paths, spellings)
+        if all(asked.issuperset(q) for asked, q in zip(self._asked, question, strict=True)):
             return
-        self.expect(names, paths)
-        wanted, targets = (new - self._asked for new in self._expected)
-        self._expected = (set(), set())
-        self._asked |= wanted | targets
-        self._walk(wanted, _Targets(targets))
+        self.expect(*question)
+        wanted, targets, spelled = (
+            new - asked for new, asked in zip(self._expected, self._asked, strict=True)
+        )
+        self._expected = (set(), set(), set())
+        for asked, new in zip(self._asked, (wanted, targets, spelled), strict=True):
+            asked |= new
+        files = Counter(path.rpartition("/")[2] for path in self.source_map) if targets else None
+        self._walk(wanted, _Targets(targets, files), _Spellings(spelled))
 
-    def _walk(self, wanted: set[bytes], targets: _Targets) -> None:
+    def _walk(self, wanted: set[bytes], targets: _Targets, spellings: _Spellings) -> None:
         for path, blob in sorted(self.source_map.items()):
             text = words(blob, path)
             # The intersection runs in C over the smaller of the two sets.
@@ -286,5 +390,10 @@ class Mentions:
                 self._writers.setdefault(name, set()).add(path)
             for name in wanted & text.parts:
                 self._part_writers.setdefault(name, set()).add(path)
-            for target in targets.named_by(text.paths, path) - {path}:
+            for name in spellings.written_in(text):
+                self._spellers.setdefault(name, []).append(path)
+            named = targets.named_by(text.paths, path)
+            for target in named - {path}:
                 self._namers.setdefault(target, []).append(path)
+            for target in targets.named_alone_by(text.paths) - named - {path}:
+                self._loose_namers.setdefault(target, []).append(path)
