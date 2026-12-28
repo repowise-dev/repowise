@@ -669,6 +669,21 @@ def llm_provider_kwargs(
     return kwargs
 
 
+def unconfirmed_address(
+    selection: LLMSelection, repo_path: Path | str | None = None
+) -> UntrustedBaseUrlError | None:
+    """The refusal a run with *selection* would stop on, else ``None``. No network."""
+    if not selection.provider or not selection.base_url:
+        return None
+    try:
+        llm_provider_kwargs(selection, repo_path)
+    except UntrustedBaseUrlError as refusal:
+        return refusal
+    except ValueError:
+        return None
+    return None
+
+
 def checkout_file(base_url_source: str | None, repo_path: Path | str | None) -> Path | None:
     """The checkout file that chose a base URL, ``None`` when the user did.
 
@@ -1092,6 +1107,7 @@ __all__ = [
     "server_base_url",
     "stored_key",
     "trust_base_url",
+    "unconfirmed_address",
     "update_global_config",
     "validate_base_url",
     "without_credentials",

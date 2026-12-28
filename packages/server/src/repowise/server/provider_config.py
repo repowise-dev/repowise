@@ -406,17 +406,9 @@ def list_provider_status(
 def _base_url_unconfirmed(selection: LLMSelection, repo_path: str | Path | None) -> bool:
     """Whether chat refuses the base URL the repo's own settings chose until the
     user confirms it (re-saving it from Settings does). No network."""
-    if not selection.base_url:
-        return False
-    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, llm_provider_kwargs
+    from repowise.core.providers.llm.resolve import unconfirmed_address
 
-    try:
-        llm_provider_kwargs(selection, repo_path)
-    except UntrustedBaseUrlError:
-        return True
-    except ValueError:
-        return False
-    return False
+    return unconfirmed_address(selection, repo_path) is not None
 
 
 def get_active_provider(
