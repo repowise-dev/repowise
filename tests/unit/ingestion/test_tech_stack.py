@@ -565,6 +565,26 @@ def test_detects_python_commands_alongside_package_json(tmp_path):
     assert cmds["typecheck (python)"] == "mypy ."
 
 
+def test_pyproject_comments_and_duplicate_ruff_format_not_recorded(tmp_path):
+    pkg = {
+        "name": "fullstack",
+        "scripts": {
+            "format": "ruff format .",
+            "typecheck": "tsc --noEmit",
+        },
+    }
+    (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'app'\n# mypy is not used here\n[tool.ruff.format]\n",
+        encoding="utf-8",
+    )
+    cmds = detect_build_commands(tmp_path)
+    assert cmds["format"] == "npm run format"
+    assert "format (python)" not in cmds
+    assert cmds["typecheck"] == "npm run typecheck"
+    assert "typecheck (python)" not in cmds
+
+
 def test_detects_pnpm_when_lockfile_present(tmp_path):
     pkg = {"name": "app", "scripts": {"test": "vitest"}}
     (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
