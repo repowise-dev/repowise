@@ -128,17 +128,21 @@ class KnexDialect:
     def _migrations(self, ctx: ScanContext) -> list[Contract]:
         found: dict[str, list[tuple[str, float, int]]] = {"create": [], "alter": []}
         for _call, args, m, strings in call_sites(ctx, (_SCHEMA_CALL,)):
-            names, refused = strings.resolve(args[:1], _FIRST)
-            if refused or not names:
-                continue
-            table = names[0]
+            prefix = ""
             if m.group("schema") is not None:
                 schemas, refused = strings.resolve([m.group("schema")], _FIRST)
                 if refused or not schemas:
                     continue
-                table = f"{schemas[0]}.{table}"
-            kind = _SCHEMA_OPS[m.group("op")]
-            found[kind].append((table, ContractOrigin.DDL, line_at(ctx.content, m.start())))
+                prefix = f"{schemas[0]}."
+            close = match_paren(ctx.content, m.end() - 1)
+            links = call_chain(ctx.content, close) if close >= 0 else ()
+            for link in (ChainLink(m.group("op"), args, m.start()), *links):
+                names, refused = strings.resolve(link.args[:1], _FIRST)
+                if link.name not in _SCHEMA_OPS or refused or not names:
+                    continue
+                found[_SCHEMA_OPS[link.name]].append(
+                    (prefix + names[0], ContractOrigin.DDL, line_at(ctx.content, link.offset))
+                )
         return dedup_emit(ctx, self.name, found["create"], schema="create") + dedup_emit(
             ctx, self.name, found["alter"], schema="alter"
         )

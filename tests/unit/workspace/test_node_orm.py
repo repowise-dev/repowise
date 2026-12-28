@@ -222,6 +222,23 @@ class TestDrizzle:
 
 
 class TestKnex:
+    def test_every_table_of_a_schema_chain(self, tmp_path: Path) -> None:
+        text = (
+            "exports.up = (knex) =>\n"
+            "  knex.schema\n"
+            "    .createTable('orders', (t) => { t.increments(); })\n"
+            "    .createTable('items', (t) => {})\n"
+            "    .alterTable('users', (t) => {});\n"
+            "exports.down = (knex) => knex.schema.withSchema('audit').createTable('a').createTable('b');\n"
+        )
+        assert _rows(_write(tmp_path, {"migrations/1.js": text}), "knex") == [
+            ("provider", "audit.a", "create"),
+            ("provider", "audit.b", "create"),
+            ("provider", "items", "create"),
+            ("provider", "orders", "create"),
+            ("provider", "users", "alter"),
+        ]
+
     def test_migrations_create_and_alter(self, tmp_path: Path) -> None:
         text = (
             "exports.up = async function (knex) {\n"
