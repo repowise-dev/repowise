@@ -87,15 +87,22 @@ const props = {
   contractsHref: "/workspace/contracts",
 };
 
+/** The lines of the list, and one of them opened. */
+const linesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("li > button[aria-expanded]")];
+function openLines(el: HTMLElement, text: string) {
+  linesIn(el).filter((b) => b.textContent!.startsWith(text)).forEach((b) => fireEvent.click(b));
+}
+
 describe("WorkspaceNextActions", () => {
   it("opens on three steps: cross-repo work, then each repository's lead, most urgent first", () => {
     const { container } = render(
       <WorkspaceNextActions data={data} {...props} hrefFor={(id, a) => `/repos/${id}/files/${a.id}`} />,
     );
-    const steps = [...container.querySelectorAll("ul")[0]!.querySelectorAll("h3")].map((h) => h.textContent);
+    const steps = linesIn(container).map((b) => b.textContent);
     expect(steps).toEqual(["Resolve 2 breaking contract changes", "Clean up app.tsx", "Add tests around poll.py"]);
     // Each links to its evidence, and names its repository, which links to its own list.
-    expect(screen.getByRole("link", { name: "Clean up app.tsx" })).toHaveAttribute("href", "/repos/f1/files/y");
+    openLines(container, "Clean up");
+    expect(screen.getByRole("link", { name: "Open details: Clean up app.tsx" })).toHaveAttribute("href", "/repos/f1/files/y");
     expect(screen.getByRole("link", { name: "backend" })).toHaveAttribute("href", "/repos/b1/overview?horizon=week");
   });
 
@@ -106,15 +113,18 @@ describe("WorkspaceNextActions", () => {
     expect(keys([data.repos[2]!])).toEqual(["one", "two", "three"]);
   });
 
-  it("gives a step its first reason only", () => {
+  it("gives a step every reason, and where it is", () => {
     const long = { ...action("z", "Split it"), impact: "It has many paths; easier to read; changed in 14 commits." };
     const repo = { ...data.repos[0]!, horizons: { week: horizon([long]), quarter: horizon([]) } };
-    render(<WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} />);
-    expect(screen.getByText("It has many paths.")).toBeInTheDocument();
+    const { container } = render(<WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} />);
+    expect(screen.queryByText(/It has many paths/)).toBeNull();
+    openLines(container, "Split it");
+    expect(screen.getByText("It has many paths; easier to read; changed in 14 commits.")).toBeInTheDocument();
+    expect(screen.getByText("src/a.py")).toBeInTheDocument();
   });
 
   it("keeps the rest behind one disclosure, linking each repository's list on the same time frame", () => {
-    render(<WorkspaceNextActions data={data} {...props} />);
+    const { container } = render(<WorkspaceNextActions data={data} {...props} />);
     const toggle = screen.getByRole("button", { name: "All next steps" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("link", { name: "All 3 in backend" })).toBeNull();
@@ -125,8 +135,9 @@ describe("WorkspaceNextActions", () => {
       "href",
       "/repos/b1/overview?horizon=week",
     );
-    // A row in the list says which file; its repository is the heading.
-    expect(screen.getAllByText("src/a.py")).toHaveLength(2);
+    // Every row says which file, in the first steps and in the list.
+    linesIn(container).forEach((b) => fireEvent.click(b));
+    expect(screen.getAllByText("src/a.py")).toHaveLength(4);
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
   });
 
@@ -144,6 +155,15 @@ describe("WorkspaceNextActions", () => {
     expect(screen.queryByRole("button", { name: "All next steps" })).toBeNull();
   });
 
+  it("lists ten repositories of a large workspace, then the rest on request", () => {
+    const repos = Array.from({ length: 12 }, (_, i) => ({ ...data.repos[0]!, alias: `svc-${i}`, repo_id: `s${i}` }));
+    render(<WorkspaceNextActions data={{ repos, cross_repo: [] }} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
+    expect(screen.getAllByRole("link", { name: /^All 3 in svc-/ })).toHaveLength(10);
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more repositories" }));
+    expect(screen.getAllByRole("link", { name: /^All 3 in svc-/ })).toHaveLength(12);
+  });
+
   it("changes the full list's time frame without moving the first steps", () => {
     const { container } = render(<WorkspaceNextActions data={data} {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
@@ -153,9 +173,10 @@ describe("WorkspaceNextActions", () => {
     expect(container.querySelectorAll("ul")[0]!.querySelectorAll(":scope > li")).toHaveLength(3);
   });
 
-  it("gives each opening row the agent prompt, loaded from that repository", async () => {
+  it("gives an opened line the agent prompt, loaded from that repository", async () => {
     const loadPrompt = vi.fn().mockResolvedValue("Row prompt");
-    render(<WorkspaceNextActions data={data} {...props} loadPrompt={loadPrompt} />);
+    const { container } = render(<WorkspaceNextActions data={data} {...props} loadPrompt={loadPrompt} />);
+    openLines(container, "Clean up");
     fireEvent.click(screen.getByRole("button", { name: /Copy prompt: Clean up/ }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Row prompt")).toBeInTheDocument();
@@ -165,11 +186,12 @@ describe("WorkspaceNextActions", () => {
   it("gives the full list's rows the same prompt and every reason, and calls no contract change 90 days of commits", () => {
     const long = { ...action("z", "Split it"), impact: "It has many paths; easier to read." };
     const repo = { ...data.repos[0]!, horizons: { week: horizon([long], 2), quarter: horizon([]) } };
-    const { rerender } = render(
+    const { container, rerender } = render(
       <WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} loadPrompt={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
-    expect(screen.getByText("It has many paths; easier to read.")).toBeInTheDocument();
+    openLines(container, "Split it");
+    expect(screen.getAllByText("It has many paths; easier to read.")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: /Copy prompt: Split it/ })).toHaveLength(2);
     rerender(<WorkspaceNextActions data={{ repos: [quiet("backend", "b1")], cross_repo: data.cross_repo }} {...props} />);
     expect(screen.queryByText("From the last 90 days of commits.")).toBeNull();

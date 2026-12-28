@@ -57,6 +57,7 @@ from repowise.core.evidence.statement_join import (
     SiteRelationship,
     StatementSite,
 )
+from repowise.core.pyparse import child_nodes
 
 if TYPE_CHECKING:
     from repowise.core.analysis.health.perf.orm_models import (
@@ -682,20 +683,21 @@ def _accessors(models: DjangoModels, rel: DjangoRelation) -> Iterator[tuple[str,
 # ---------------------------------------------------------------------------
 
 
-#: Nodes :func:`_own` does not look inside: another scope, or one with no
-#: child but its ``ctx``.
-_NOT_ENTERED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Name, ast.Constant)
+#: Nodes :func:`_own` does not look inside: another scope, or one with no child.
+_NOT_ENTERED = frozenset(
+    {ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Name, ast.Constant}
+)
 
 
 def _own(node: ast.AST) -> list[ast.AST]:
     """Nodes of a scope (a function body, a module), not those of functions or classes in it."""
     out: list[ast.AST] = []
-    stack = list(ast.iter_child_nodes(node))
+    stack = child_nodes(node)
     while stack:
         cur = stack.pop()
         out.append(cur)
-        if not isinstance(cur, _NOT_ENTERED):
-            stack.extend(ast.iter_child_nodes(cur))
+        if type(cur) not in _NOT_ENTERED:
+            stack.extend(child_nodes(cur))
     return out
 
 
@@ -945,6 +947,13 @@ def _names_in(target: ast.AST | None) -> list[str]:
     return [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
 
 
+#: The nodes :meth:`_Scope._bind_node` finds a name in.
+_BINDING = frozenset(
+    {ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.For, ast.AsyncFor, ast.comprehension}
+    | {ast.AugAssign, ast.withitem, ast.ExceptHandler, ast.Global, ast.Nonlocal, ast.Import}
+)
+
+
 def _unfollowed_names(node: ast.AST) -> list[str]:
     """Names a statement binds to something not followed: an augmented
     assignment, ``with ... as``, ``except ... as``, ``global``, ``import``."""
@@ -1003,7 +1012,8 @@ class _Scope:
             if a is not None:
                 self.unknown.add(a.arg)
         for node in self.nodes:
-            self._bind_node(node)
+            if type(node) in _BINDING:
+                self._bind_node(node)
         for nodes in self.binds.values():
             nodes.sort(key=_position)
 

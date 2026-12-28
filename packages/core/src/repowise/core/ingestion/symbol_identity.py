@@ -24,6 +24,8 @@ gains a discriminator:
   Swift spells each parameter's argument label before its type, which keeps its
   type arguments: ``index#2(of:TokenType,after:Int)``. Functions equal even there
   (another result or constraint, a requirement and its default) take ``~<n>``.
+  Initializers that differ only in the functions they take write those in full,
+  ``init#1(_:<Int>->Bool)`` beside ``init#1(_:<String>->Bool)``.
   C++ template definitions those types still join (SFINAE overloads that
   differ only in their constraints) append their template parameters,
   compacted: ``write#2(OutputIt,T)<Char,T,FMT_ENABLE_IF(is_integral<T>)>``.
@@ -52,6 +54,9 @@ gains a discriminator:
   value of the same scope, ``commands.ts::Theme#type`` beside the
   ``const Theme``. The value keeps the plain id; interfaces that merge keep
   sharing one. Like ``#setter``, it is no payload to split off.
+- ``#alias`` on a Swift ``typealias`` beside the extension of what it names,
+  ``Font.swift::Font#alias``. A second alias of one id, in another ``#if`` arm,
+  is ``#alias~2``. It is no payload to split off either.
 
 Members of two same-named classes nested in different classes take no suffix
 but a longer path, settled before any of these: see ``nested_identity``.
@@ -187,11 +192,17 @@ def file_of_symbol(symbol_id: str) -> str:
 
 
 def constructed_class(symbol_id: str) -> str | None:
-    """``path::Foo`` for a Python constructor ``path::Foo::__init__``, else None."""
-    owner, sep, name = symbol_id.rpartition("::")
-    if not sep or name != "__init__" or "::" not in owner:
+    """``path::Foo`` for a Python constructor ``path::Foo::__init__`` or a Swift one
+    ``path::Foo::init``, else None."""
+    owner, sep, name = base_symbol_id(symbol_id).rpartition("::")
+    written_in = _CONSTRUCTED_IN.get(name)
+    if not sep or written_in is None or "::" not in owner:
         return None
-    return owner if file_of_symbol(symbol_id).endswith((".py", ".pyi")) else None
+    return owner if file_of_symbol(symbol_id).endswith(written_in) else None
+
+
+#: The constructors whose calls lead to the class, and the files that hold them.
+_CONSTRUCTED_IN = {"__init__": (".py", ".pyi"), "init": (".swift",)}
 
 
 def constructs_label(class_id: str) -> str:
@@ -223,6 +234,11 @@ def _parameter_count(symbol: Symbol) -> str | None:
     """A callable's declared parameter count, the overload discriminator."""
     if symbol.kind not in ("function", "method"):
         return None
+    if symbol.language == "swift":
+        if symbol.name == "deinit":  # has no list, and one of its own per ``#if`` arm
+            return "0"
+        listed = swift.parameters(symbol.signature or "")
+        return None if listed is None else str(len(listed))
     count = signature_parameter_count(symbol.signature or "")
     return None if count is None else str(count)
 
@@ -678,7 +694,7 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
         if language == "swift":
-            keyed = _number_equal_keys(keyed)
+            keyed = _number_equal_keys(_spell_equal_keys(keyed))
         if language == "cpp":
             # Whether the set splits is decided blind to constness, so a
             # non-const twin keeps its id.
@@ -702,6 +718,19 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
         role = property_mutator_role(symbol.decorators)
         if role is not None and taken[symbol.id] > 1:
             symbol.id = f"{symbol.id}#{role}"
+
+
+def split_swift_aliases(symbols: list[Symbol]) -> None:
+    """Give a Swift alias an id beside the extension of what it names, and beside the
+    alias another ``#if`` arm declares, in place."""
+    groups: dict[str, list[Symbol]] = defaultdict(list)
+    for symbol in symbols:
+        groups[symbol.id].append(symbol)
+    for base, members in groups.items():
+        aliases = [symbol for symbol in members if symbol.kind == "type_alias"]
+        first = 1 if len(aliases) == len(members) else 0
+        for count, symbol in enumerate(aliases[first:], start=first + 1):
+            symbol.id = f"{base}#alias{f'~{count}' if count > 1 else ''}"
 
 
 _TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
@@ -734,6 +763,22 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
             by_index = _split_by_generic_arity(keyed, count, by_index)
         elif language == "java":
             by_index = _split_by_written_package(keyed, count, by_index)
+        if len(set(by_index.values())) > 1:
+            for index, key in by_index.items():
+                out[index] = (keyed[index][0], key)
+    return out
+
+
+def _spell_equal_keys(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
+    """Write the functions that the Swift initializers of one key take in full, when they
+    differ: a number would depend on the order of the file."""
+    whole: dict[str, dict[int, str]] = defaultdict(dict)
+    for index, (symbol, key) in enumerate(keyed):
+        if key is not None and symbol.name == "init":
+            listed = swift.spelled_parameters(symbol.signature or "", whole=True)
+            whole[key][index] = f"{key.partition('(')[0]}({','.join(listed)})"
+    out = list(keyed)
+    for by_index in whole.values():
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)

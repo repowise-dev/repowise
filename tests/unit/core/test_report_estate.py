@@ -321,7 +321,7 @@ def test_cli_estate_reads_the_stored_artifacts(tmp_path: Path, monkeypatch) -> N
     assert all(s["repo"] is None for s in doc["sections"])
     assert [r.get("indexed", True) for r in doc["repos"]] == [False] * 4  # no member is indexed
     md = CliRunner().invoke(cli, ["report", "estate", str(ws), "--sections", "estate-map"])
-    assert md.exit_code == 0 and "# Estate: ws" in md.output and "## Estate summary" not in md.output
+    assert md.exit_code == 0 and "# Workspace report: ws" in md.output and "## Workspace summary" not in md.output
 
 
 async def test_topic_calls_name_what_the_messaging_probe_missed(tmp_path):

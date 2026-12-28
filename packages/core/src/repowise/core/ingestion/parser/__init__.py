@@ -313,7 +313,9 @@ class ASTParser:
         )
         if lang == "swift":
             local_refs = swift.local_refs(symbols, src)
-        flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        flow, lowered_calls = flow_facts(
+            lang, file_info.path, root, source, symbols, dropped, calls
+        )
         # The lowering finds a declaration at the line it has without them.
         _restore_kotlin_annotations(symbols, recovered_annotations)
         calls.extend(lowered_calls)

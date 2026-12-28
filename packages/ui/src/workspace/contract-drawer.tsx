@@ -132,7 +132,6 @@ export function ContractDrawer({
         // so a path wraps at its slashes.
         id ? <ContractIdentity contractId={id} size="title" /> : "Contract"
       }
-      widthClassName="md:max-w-[600px]"
     >
       {contract ? (
         <Body

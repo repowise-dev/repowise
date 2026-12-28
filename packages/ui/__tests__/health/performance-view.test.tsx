@@ -88,12 +88,12 @@ describe("PerformanceView queue", () => {
     );
   });
 
-  it("keeps the narrowing filters behind More filters and shows each active one as a chip", async () => {
+  it("keeps the narrowing filters behind Filter and shows each active one as a chip", async () => {
     const load = vi.fn(async () => page());
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
     await rows();
     expect(screen.queryByLabelText("Boundary")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     const boundary = screen.getByLabelText("Boundary");
     expect(within(boundary).getByRole("option", { name: "Database (4)" })).toBeTruthy();
     // Actionability has one control, the bar, not a second select here.
@@ -113,7 +113,7 @@ describe("PerformanceView queue", () => {
   it("states a facet with one value instead of offering a control that cannot narrow", async () => {
     render(<PerformanceView adapter={adapter()} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     expect(screen.queryByLabelText("Evidence confidence")).toBeNull();
     // Label and value only; counts belong to a select's options.
     expect(screen.getByText(/Evidence confidence:/)).toBeTruthy();
@@ -353,7 +353,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByText(".benchmarks/run.json")).toBeTruthy();
     expect(screen.queryByText(/No performance changes/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
     expect(screen.getByText("repowise evidence setup")).toBeTruthy();
@@ -381,7 +381,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Read the setup guide" })).toBeTruthy();
     expect(screen.queryByText("repowise evidence setup")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
@@ -397,7 +397,7 @@ describe("PerformanceView states", () => {
       />,
     );
     expect(await screen.findByText("Ranked by code shape.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
@@ -492,7 +492,7 @@ describe("PerformanceView states", () => {
     );
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     fireEvent.change(screen.getByLabelText("Boundary"), { target: { value: "db" } });
     expect(await screen.findByText("No opportunities match these filters")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -1368,7 +1368,7 @@ describe("PerformanceView accessibility", () => {
   it("names every filter control and the row overflow", async () => {
     render(<PerformanceView adapter={adapter()} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     expect(screen.getByLabelText("Boundary")).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Actionability" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /More actions for/ }).length).toBeGreaterThan(0);

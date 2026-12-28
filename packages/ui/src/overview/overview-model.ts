@@ -220,9 +220,10 @@ export const INVENTORY_COPY: InventoryCopy = {
 };
 
 /** Whether "Do next" holds something in its "Now" tier, such as a live credential.
- *  Read from the week, the frame the list opens on: the engine puts every "Now" item there. */
-export function hasActNow(data: ActionsResponse | null | undefined): boolean {
-  return (data?.horizons.week.by_tier.act_now ?? 0) > 0;
+ *  Read from the week, the frame the list opens on: the engine puts every "Now" item there.
+ *  Takes one repository's view, or its entry in a workspace's. */
+export function hasActNow(data: { horizons: Partial<ActionsResponse["horizons"]> } | null | undefined): boolean {
+  return (data?.horizons.week?.by_tier.act_now ?? 0) > 0;
 }
 
 /**
@@ -336,6 +337,15 @@ export function previousSnapshotAt(summary: OverviewSummaryResponse): string | n
 /** Generated page count, however this payload spells it. */
 export function docPageCount(summary: OverviewSummaryResponse): number {
   return summary.stats.doc_page_count ?? summary.sync.page_count ?? 0;
+}
+
+/**
+ * The files the single-author count is taken from. The graph's file count
+ * holds docs and config files that count never reads, so it stands in only
+ * for a server that sends no total.
+ */
+export function ownedFilesTotal(summary: OverviewSummaryResponse): number {
+  return summary.explore?.ownership?.tracked_files || summary.stats.file_count;
 }
 
 /**
@@ -515,7 +525,7 @@ export function buildExploreCards(
       key: "contributors",
       label: c.cardOwnership,
       href: `${base}/owners`,
-      ...ownershipFigure(explore, stats.file_count, c),
+      ...ownershipFigure(explore, ownedFilesTotal(summary), c),
     },
     {
       key: "architecture",

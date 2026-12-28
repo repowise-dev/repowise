@@ -11,7 +11,7 @@ import useSWR from "swr";
 import type { AreaDetail } from "@repowise-dev/types/areas";
 
 import { ApiError } from "../../shared/api-error";
-import { toFriendlyMessage } from "../../lib/errors";
+import { isNotFound, toFriendlyMessage } from "../../lib/errors";
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
 import { useAiPromptAction } from "../ai-prompt-action";
 import type { AreaIndex } from "../map/areas";
@@ -35,7 +35,7 @@ export interface AreaRailProps {
   onNavigate?: ((href: string) => void) | undefined;
   /** What the figures cover ("Production code"), when the map holds files out. */
   scope?: string | undefined;
-  /** Said under a load error: the folder may hold only files the map leaves out. */
+  /** Said when the area is not found: the folder may hold only files the map leaves out. */
   errorHint?: string | undefined;
   /** Part of the cache key: a card read under one hold is not another's. */
   holdKey?: string | undefined;
@@ -81,7 +81,7 @@ export function AreaRail(props: AreaRailProps) {
       <ApiError
         size="compact"
         title={labels.loadError}
-        message={props.errorHint ?? toFriendlyMessage(error)}
+        message={(isNotFound(error) && props.errorHint) || toFriendlyMessage(error)}
         onRetry={() => void mutate()}
       />
     );

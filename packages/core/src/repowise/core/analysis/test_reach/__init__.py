@@ -176,38 +176,10 @@ checkout) or over the stored graph (:mod:`.db`). :func:`reach_states` is the
 typed answer, the one that may say "no test reaches this".
 """
 
+from typing import TYPE_CHECKING
+
+from ...lazy_exports import lazy_exports
 from ..test_selection import is_runnable_test
-from .db import (
-    always_run_test_files,
-    any_reached,
-    any_tests_reaching,
-    cached_file_paths,
-    cached_files_reached_by_tests,
-    cached_hub_files,
-    cached_import_graphs,
-    cached_placement,
-    cached_test_files,
-    cached_test_masks,
-    call_graph_from_db,
-    clear_test_map_cache,
-    dependency_path,
-    direct_dependents,
-    direct_importers,
-    imported_names_by_test,
-    load_import_graph,
-    load_test_files,
-    placed_test_files,
-    reach_into_symbols,
-    reach_states_from_db,
-    stored_origins,
-    stored_reach_states,
-    tests_reaching,
-    tests_reaching_by_tier,
-    tests_reaching_through_helpers,
-    unscanned_test_files,
-    warm_test_reach,
-    write_test_masks_snapshot,
-)
 from .forward import (
     CallGraphView,
     call_graph_from_graph,
@@ -236,6 +208,39 @@ from .model import (
 )
 from .type_only import is_type_only, read_under, type_only_files
 from .walk import CLOSURE_SEED_CAP, reach_states, reaching_by_tier
+
+if TYPE_CHECKING:
+    from .db import (
+        always_run_test_files,
+        any_reached,
+        any_tests_reaching,
+        cached_file_paths,
+        cached_files_reached_by_tests,
+        cached_hub_files,
+        cached_import_graphs,
+        cached_placement,
+        cached_test_files,
+        cached_test_masks,
+        call_graph_from_db,
+        clear_test_map_cache,
+        dependency_path,
+        direct_dependents,
+        direct_importers,
+        imported_names_by_test,
+        load_import_graph,
+        load_test_files,
+        placed_test_files,
+        reach_into_symbols,
+        reach_states_from_db,
+        stored_origins,
+        stored_reach_states,
+        tests_reaching,
+        tests_reaching_by_tier,
+        tests_reaching_through_helpers,
+        unscanned_test_files,
+        warm_test_reach,
+        write_test_masks_snapshot,
+    )
 
 __all__ = [
     "CLOSURE_SEED_CAP",
@@ -303,3 +308,44 @@ __all__ = [
     "warm_test_reach",
     "write_test_masks_snapshot",
 ]
+
+# The stored-graph walks load the database layer. Health's pool workers import
+# this package and never run one.
+__getattr__, __dir__ = lazy_exports(
+    __name__,
+    dict.fromkeys(
+        (
+            "always_run_test_files",
+            "any_reached",
+            "any_tests_reaching",
+            "cached_file_paths",
+            "cached_files_reached_by_tests",
+            "cached_hub_files",
+            "cached_import_graphs",
+            "cached_placement",
+            "cached_test_files",
+            "cached_test_masks",
+            "call_graph_from_db",
+            "clear_test_map_cache",
+            "dependency_path",
+            "direct_dependents",
+            "direct_importers",
+            "imported_names_by_test",
+            "load_import_graph",
+            "load_test_files",
+            "placed_test_files",
+            "reach_into_symbols",
+            "reach_states_from_db",
+            "stored_origins",
+            "stored_reach_states",
+            "tests_reaching",
+            "tests_reaching_by_tier",
+            "tests_reaching_through_helpers",
+            "unscanned_test_files",
+            "warm_test_reach",
+            "write_test_masks_snapshot",
+        ),
+        ".db",
+    ),
+    globals(),
+)

@@ -36,31 +36,17 @@ export interface DecisionStatusMarkProps {
 }
 
 /**
- * A decision's status as a dot plus the word.
- *
- * Replaces the filled `Badge`. A tinted ground, a border *and* coloured text on
- * a token that repeats once per row tiles into stripes down a table and
- * outweighs the decision titles it belongs to — the same argument that replaced
- * `SEVERITY_CHIP` with `SeverityMark`.
- *
- * The word stays. `proposed` and `active` are the pair a reader must separate
- * to use this page at all, and colour alone does not separate them for everyone.
+ * A decision's status as a grey word. No status is an alarm, so none takes a
+ * colour or a dot.
  */
 export function DecisionStatusMark({ status, className }: DecisionStatusMarkProps) {
-  const color = decisionStatusColor(status);
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap text-xs",
+        "whitespace-nowrap text-xs text-[var(--color-text-secondary)]",
         className,
       )}
-      style={{ color }}
     >
-      <span
-        aria-hidden
-        className="h-1.5 w-1.5 shrink-0 rounded-full"
-        style={{ backgroundColor: color }}
-      />
       {status}
     </span>
   );

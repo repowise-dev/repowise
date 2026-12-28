@@ -142,6 +142,11 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What that percentile is taken from: each file's function changes
+    # (``analysis.health.function_churn``), zlib-packed JSON, so an update can
+    # put its files' counts in and move the bar. NULL until a full index
+    # counts them. Deferred: only the health writers read it.
+    function_churn: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file
@@ -2282,8 +2287,9 @@ class RefactoringSuggestion(Base):
     # triage vocabulary, one system across Code Health.
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
     # Why the row reached its current status: "no_longer_detected" when the
-    # writer resolved it, "user" when a person did. Distinguishing them is what
-    # lets a re-detected plan reopen without overriding a human decision.
+    # writer resolved it (with ":acknowledged" when a person had acknowledged
+    # it), "user" when a person did. Distinguishing them is what lets a
+    # re-detected plan reopen without overriding a human decision.
     status_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Why a person gave the current status (an ack or false positive needs
     # one); ``None`` when no person gave a reason.
@@ -3726,7 +3732,7 @@ class HttpRoutesStamp(Base):
 class StatementSiteRow(Base):
     """One place that issues a database statement (``evidence.statement_join.StatementSite``).
 
-    Replaced whole by every read (``crud.statement_sites``). ``ordinal`` is
+    The rows are those of the last read (``crud.statement_sites``). ``ordinal`` is
     the row's place in that read. ``name`` is the table or database function,
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``

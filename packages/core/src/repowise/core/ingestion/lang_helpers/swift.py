@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -29,10 +29,11 @@ _TYPES = frozenset({"class_declaration", "protocol_declaration"})
 _NAMED_BODIES = frozenset({"function_declaration", "property_declaration", *_UNNAMED_BODIES})
 
 
-def parameter_list(declaration: Node) -> str:
-    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed."""
-    text = declaration.text
+def parameter_list(declaration: Node, written: bytes = b"") -> str:
+    """``(_ a: Int, of b: [String])`` on one line, or ``""`` when the list is not closed.
+    *written* is the file before words the grammar has no rule for were blanked."""
     start = declaration.start_byte
+    text = written[start : declaration.end_byte] or declaration.text
     kept: list[bytes] = []
     end: int | None = None
     for child in declaration.children:
@@ -47,6 +48,17 @@ def parameter_list(declaration: Node) -> str:
             return re.sub(r"(?<=\() | (?=\)$)", "", listed)
         end = child.end_byte
     return ""
+
+
+def returned_type(declaration: Node, written: bytes = b"") -> str:
+    """The type behind the ``->`` of *declaration* with its blanked words, see above."""
+    gives = declaration.child_by_field_name("return_type")
+    if gives is None:
+        return ""
+    arrow = next((c for c in declaration.children if c.type == "->"), gives)
+    start = arrow.end_byte if arrow is not gives else gives.start_byte
+    text = written[start : gives.end_byte] or gives.text or b""
+    return " ".join(text.decode("utf-8", errors="replace").split())
 
 
 def lexical_owner(node: Node) -> str | None:
@@ -143,10 +155,117 @@ def _closes_angle(text: str, index: int) -> bool:
     return text[index] == ">" and text[index - 1 : index] != "-"
 
 
+_STRING_START = re.compile(r'(?<!#)(#*)("""|")')
+#: What the type arguments of a call are written with: ``Dictionary<String, Int>()``.
+_IN_TYPE_ARGUMENTS = re.compile(r"[\w\s.,:?!&@()\[\]<>-]")
+
+
+def _blank_strings(text: str) -> str:
+    """*text* with each string literal emptied.
+
+    One in a default value may hold the commas and brackets that delimit parameters.
+    Behind one that does not end nothing can be told apart.
+    """
+    kept = []
+    at = 0
+    while start := _STRING_START.search(text, at):
+        end = _string_end(text, start)
+        if end is None:
+            break
+        kept.append(text[at : start.start()] + '""')
+        at = end
+    return "".join(kept) + text[at:]
+
+
+@lru_cache(maxsize=4096)
+def _without_defaults(signature: str) -> str:
+    """*signature* with ``0`` for each default value: in ``1 < 2`` no bracket opens."""
+    text = _blank_strings(signature)
+    at = text.find("(")
+    if at < 0 or "=" not in text:
+        return text
+    kept: list[str] = []
+    begun = depth = 0
+    while at < len(text):
+        char = text[at]
+        if char == "=" and depth == 1:
+            kept.append(f"{text[begun:at]}= 0")
+            begun = at = _default_end(text, at + 1)
+            continue
+        depth += (char in "([{") - (char in ")]}")
+        at += 1
+        if depth == 0:
+            break
+    return "".join(kept) + text[begun:]
+
+
+def _default_end(text: str, at: int) -> int:
+    """Where the default value from *at* on ends: at its comma, or at the end of the list."""
+    depth = 0
+    while at < len(text):
+        char = text[at]
+        if depth == 0 and char in ",)":
+            return at
+        depth += (char in "([{") - (char in ")]}")
+        at = _type_arguments_end(text, at) if char == "<" else at + 1
+    return at
+
+
+def _type_arguments_end(text: str, at: int) -> int:
+    """Behind the type arguments that the ``<`` at *at* opens, or behind it where it compares."""
+    if not text[at - 1].isalnum():
+        return at + 1
+    depth = 0
+    for index in range(at, min(at + 300, len(text))):
+        if not _IN_TYPE_ARGUMENTS.match(text[index]):
+            break
+        depth += (text[index] == "<") - _closes_angle(text, index)
+        if depth == 0:
+            return index + 1
+    return at + 1
+
+
+def _string_end(text: str, start: re.Match[str]) -> int | None:
+    """Where the literal opened by *start* ends, None when it does not.
+
+    An interpolation, ``\\(..)``, may hold literals of its own.
+    """
+    # The literals and interpolations open at this point, the latter as a bracket depth.
+    inside: list[re.Match[str] | int] = [start]
+    at = start.end()
+    while at < len(text):
+        innermost = inside[-1]
+        if isinstance(innermost, int):
+            if nested := _STRING_START.match(text, at):
+                inside.append(nested)
+                at = nested.end()
+                continue
+            inside[-1] = innermost + {"(": 1, ")": -1}.get(text[at], 0)
+            at += 1
+            if inside[-1] == 0:
+                inside.pop()
+            continue
+        hashes, quotes = innermost.groups()
+        if text.startswith(quotes + hashes, at):
+            at += len(quotes + hashes)
+            inside.pop()
+            if not inside:
+                return at
+        elif text.startswith("\\" + hashes, at):
+            at += 1 + len(hashes)
+            if text.startswith("(", at):
+                inside.append(0)
+            else:
+                at += 1
+        else:
+            at += 1
+    return None
+
+
 @lru_cache(maxsize=4096)
 def parameters(signature: str) -> tuple[Parameter, ...] | None:
     """The parameters of a stored signature, None when it holds no closed list."""
-    pieces = signature_parameters(signature)
+    pieces = signature_parameters(_without_defaults(signature))
     if pieces is None:
         return None
     found = []
@@ -195,6 +314,14 @@ def erased_type(written: str) -> str:
     )
 
 
+def _whole_type(written: str) -> str:
+    """:func:`erased_type` with functions and tuples in full: ``(Int) -> Bool`` is
+    ``<Int>->Bool``."""
+    text = _OWNERSHIP.sub("", _ATTRIBUTE.sub("", written)).strip()
+    text = re.sub(r"\s*([^\w\s])\s*", r"\1", text).replace(" ", "_")
+    return re.sub(r"[./#]", "_", text.replace("(", "<").replace(")", ">"))
+
+
 def _closing(text: str, opened: int) -> int:
     depth = 0
     for index in range(opened, len(text)):
@@ -231,122 +358,19 @@ def seen_by_callers(signature: str) -> str:
     listed = parameters(signature)
     if listed is None:
         return signature
+    signature = _without_defaults(signature)
     opened = signature.index("(")
     return f"{signature[:opened]}{[tuple(p) for p in listed]}{signature[_closing(signature, opened) + 1 :]}"
 
 
-def spelled_parameters(signature: str) -> list[str]:
-    """``["_:Int", "of:[String]"]``: what an id holds of each parameter, its label first."""
+def spelled_parameters(signature: str, *, whole: bool = False) -> list[str]:
+    """``["_:Int", "of:[String]"]``: what an id holds of each parameter, its label first.
+    *whole*: with what a function in it takes and gives."""
+    spelled = _whole_type if whole else erased_type
     return [
-        f"{p.label or '_'}:{erased_type(p.type)}{'[]' if p.variadic else ''}"
+        f"{p.label or '_'}:{spelled(p.type)}{'[]' if p.variadic else ''}"
         for p in parameters(signature) or ()
     ]
-
-
-def is_implicit_member(call: Node) -> bool:
-    """Is this ``.f(x)``, a static member of whatever type the context expects?"""
-    callee = call.children[0]
-    return callee.type == "prefix_expression" and callee.children[0].type == "."
-
-
-def runs_optional_closure(call: Node) -> bool:
-    """Is this ``f?(x)`` or ``self.f?(x)``? What may be missing is a value, never a function."""
-    callee = call.children[0]
-    own = callee.type == "simple_identifier" or (
-        callee.type == "navigation_expression" and callee.children[0].type == "self_expression"
-    )
-    return own and any(child.type == "?" for child in call.children)
-
-
-class Labels(NamedTuple):
-    """The argument labels of one call: those in parentheses, then its trailing closures'."""
-
-    listed: tuple[str | None, ...]
-    trailing: tuple[str | None, ...] = ()
-
-
-def call_labels(suffix: Node | None) -> Labels | None:
-    """The labels a ``call_suffix`` or ``constructor_suffix`` writes."""
-    if suffix is None:
-        return None
-    listed: list[str | None] = []
-    trailing: list[str | None] = []
-    label: str | None = None
-    for child in suffix.children:
-        if child.type == "value_arguments":
-            for argument in child.named_children:
-                if argument.type == "value_argument":
-                    name = argument.child_by_field_name("name")
-                    listed.append(_label_text(name) if name is not None else None)
-        elif child.type == "simple_identifier":
-            label = _label_text(child)
-        elif child.type == "lambda_literal":
-            trailing.append(label)
-            label = None
-    return Labels(tuple(listed), tuple(trailing))
-
-
-def _label_text(node: Node) -> str | None:
-    text = node.text.decode("utf-8", errors="replace").strip().strip("`")
-    return None if text == "_" else text
-
-
-def admits(declared: Sequence[Parameter], call: Labels) -> bool:
-    """Whether a function of these parameters can take a call written with these labels."""
-    at = _listed_end(declared, call.listed)
-    return at is not None and _trailing_fit(declared[at:], call.trailing)
-
-
-def _listed_end(declared: Sequence[Parameter], labels: Iterable[str | None]) -> int | None:
-    """The first parameter the listed arguments leave open; None when one fits nowhere."""
-    at = 0
-    in_variadic = False
-    for label in labels:
-        if in_variadic and label is None:
-            continue
-        in_variadic = False
-        while at < len(declared) and declared[at].label != label:
-            if not _may_be_left_out(declared[at]):
-                return None
-            at += 1
-        if at == len(declared):
-            return None
-        in_variadic = declared[at].variadic
-        at += 1
-    return at
-
-
-def _may_be_left_out(parameter: Parameter) -> bool:
-    return parameter.optional or parameter.variadic
-
-
-def _trailing_fit(left: Sequence[Parameter], closures: tuple[str | None, ...]) -> bool:
-    if not closures:
-        return all(map(_may_be_left_out, left))
-    first, *others = closures
-    for at, parameter in enumerate(left):
-        # The first closure drops its parameter's label; the ones after it keep theirs.
-        takes = not parameter.autoclosure and may_be_closure(parameter.type)
-        if (first is None or parameter.label == first) and takes:
-            end = _listed_end(left[at + 1 :], others)
-            if end is not None and all(map(_may_be_left_out, left[at + 1 + end :])):
-                return True
-        if not _may_be_left_out(parameter):
-            return False
-    return False
-
-
-# Types no closure literal converts to.
-_NO_CLOSURE = re.compile(
-    r"(?:Swift\.)?(?:U?Int(?:8|16|32|64)?|Double|Float|Bool|String|Substring|Character|Data|URL)\??"
-    r"|\[.*\]\??",
-    re.S,
-)
-
-
-def may_be_closure(written: str) -> bool:
-    """Whether a parameter of this type may take a closure: a named type may be an alias of one."""
-    return _NO_CLOSURE.fullmatch(_OWNERSHIP.sub("", written).strip()) is None
 
 
 def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
@@ -366,3 +390,64 @@ def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
         if word.search(src, 0, starts[symbol.start_line - 1]) or word.search(src, end):
             found.add(local_ref_key(symbol.parent_name, symbol.name))
     return frozenset(found)
+
+
+_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b([^\r\n]*)", re.MULTILINE)
+# What a build with a current compiler, for a full system of 64 bits, answers.
+_SETTLED = (
+    (re.compile(r"(?:compiler|swift)\(>=[\d.]+\)|_pointerBitWidth\(_64\)"), "true"),
+    (re.compile(r"(?:compiler|swift)\(<[\d.]+\)|_pointerBitWidth\(_32\)"), "false"),
+    (re.compile(r"\$Embedded|hasFeature\(Embedded\)"), "false"),
+)
+
+
+def _condition(written: str) -> bool | None:
+    """Whether an ``#if`` condition holds, None where the build decides."""
+    text = written.partition("//")[0]
+    for pattern, value in _SETTLED:
+        text = pattern.sub(value, text)
+    if "(" in text:
+        return None
+    either: bool | None = False
+    for part in text.split("||"):
+        values = [_atom(atom.strip()) for atom in part.split("&&")]
+        both = False if False in values else None if None in values else True
+        if both:
+            return True
+        either = None if both is None else either
+    return either
+
+
+def _atom(text: str) -> bool | None:
+    if text.startswith("!"):
+        inner = _atom(text[1:].strip())
+        return None if inner is None else not inner
+    return {"true": True, "false": False}.get(text)
+
+
+def arms_left_out(source: bytes) -> list[range]:
+    """The lines of the ``#if`` arms that no usual build compiles."""
+    left: list[range] = []
+    # Per open ``#if``: whether an arm before was taken, whether this one is out, its line.
+    around: list[tuple[bool | None, bool, int]] = []
+    line, at = 1, 0
+    for found in _DIRECTIVE_RE.finditer(source):
+        line += source.count(b"\n", at, found.start())
+        at = found.start()
+        word = found[1]
+        if word == b"if":
+            taken: bool | None = False
+        elif not around:
+            continue
+        else:
+            taken, is_out, start = around.pop()
+            if is_out:
+                left.append(range(start, line))
+            if word == b"endif":
+                continue
+        holds = True if word == b"else" else _condition(found[2].decode("utf-8", "replace"))
+        is_out = taken is True or holds is False
+        if holds is not False and taken is not True:
+            taken = True if holds else None
+        around.append((taken, is_out, line))
+    return left

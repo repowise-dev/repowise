@@ -1,6 +1,6 @@
 import { linkWay, type LinkWay, type RepoLink } from "./repo-links";
 
-/** Repositories drawn before the rest are left to the system map. */
+/** The most repositories a picture draws. With more connected ones, a page lists them instead. */
 export const PICTURE_CAP = 8;
 
 export const NODE_R = 21;
@@ -90,11 +90,6 @@ function drawnPairs(links: readonly RepoLink[]): { ids: string[]; drawn: Pair[] 
     if (both.size <= PICTURE_CAP) both.forEach((id) => kept.add(id));
   }
   return { ids: [...kept].sort(), drawn: all.filter((l) => kept.has(l.from) && kept.has(l.to)) };
-}
-
-/** Linked repositories the picture leaves out. */
-export function leftOut(links: readonly RepoLink[]): number {
-  return new Set(links.flatMap((l) => [l.source, l.target])).size - drawnPairs(links).ids.length;
 }
 
 /** How far each repository sits from one nothing depends on: 0, 1 or 2. A cycle is cut where it is met. */

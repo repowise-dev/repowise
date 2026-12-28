@@ -1,17 +1,18 @@
 "use client";
 
 import * as React from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
 import {
   DECISION_KIND_LABELS,
   decisionAcceptanceBlockers,
   decisionSourceLabel,
   type DecisionRecord,
 } from "@repowise-dev/types/decisions";
-import { cn } from "../lib/cn";
+import { DocsMoreMenu } from "../docs/docs-more-menu";
 import { formatDate, parseDateOrNull, stripMarkdown } from "../lib/format";
 import { Button } from "../ui/button";
+import { AdaptivePanel } from "../shared/adaptive-panel";
+import { SlashBreaks } from "../shared/file-path";
+import { DetailSection, SHEET_HEADING_CLASS, SheetHeading } from "../shared/sheet-parts";
 import { describeRecordStaleness } from "./decision-staleness";
 import { VerificationBadge } from "./verification-badge";
 import {
@@ -21,6 +22,15 @@ import {
   type DecisionAcceptOptions,
 } from "./decision-confirm";
 import { DecisionAppliedLine, DecisionOrigin } from "./decision-origin";
+import {
+  CopyPromptVerb,
+  PUT_IN_FORCE_LABEL,
+  RECORD_PROMPT_MENU_LABEL,
+  inForceManualItems,
+  promptMenuItems,
+  recordPromptKinds,
+  type RecordPromptCopy,
+} from "./decision-record-verbs";
 import { ACTION_LINK } from "../shared/link-styles";
 
 /**
@@ -47,9 +57,11 @@ export interface DecisionReviewDrawerProps {
   /** Pins or unpins a decision in force. Given only where it applies. */
   onPin?: ((decision: DecisionRecord, pinned: boolean) => void) | undefined;
   /**
-   * The record's agent prompts (pin, veto, change it), rendered first in the
-   * verb row: handing a change to an agent is the primary action.
+   * Copies the record's agent prompts: the first one is the drawer's main
+   * button, the rest sit under More.
    */
+  copies?: RecordPromptCopy | undefined;
+  /** The host's own prompt buttons, for a host that gives no `copies`. */
   prompts?: React.ReactNode;
   readOnlyReason?: string | undefined;
   pending?: boolean | undefined;
@@ -64,14 +76,8 @@ export interface DecisionReviewDrawerProps {
   marks?: React.ReactNode;
 }
 
-/** The verb that turns a background record into a decision in force. */
-export const PUT_IN_FORCE_LABEL = "Put in force";
-
 /** Quote provenance as quiet row meta, matching the queue table. */
 const EVIDENCE_META = "text-2xs text-[var(--color-text-tertiary)]";
-
-const MICRO_LABEL =
-  "font-mono text-caption uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
 
 export function DecisionReviewDrawer({
   decision: d,
@@ -81,6 +87,7 @@ export function DecisionReviewDrawer({
   onDismiss,
   onReaffirm,
   onPin,
+  copies,
   prompts,
   readOnlyReason,
   pending,
@@ -89,40 +96,41 @@ export function DecisionReviewDrawer({
   marks,
 }: DecisionReviewDrawerProps) {
   return (
-    <DialogPrimitive.Root open={d !== null} onOpenChange={(o) => (!o ? onClose() : undefined)}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
-        <DialogPrimitive.Content
-          className={cn(
-            "panel-overlay fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
-            "border-l border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-2xl",
-            "data-[state=open]:animate-in data-[state=closed]:animate-out",
-            "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
-          )}
-          aria-describedby={undefined}
-        >
-          {d && (
-            <DrawerBody
-              // Keyed so a reason typed for one record never carries to the next.
-              key={d.id}
-              d={d}
-              reviewable={reviewable}
-              onAccept={onAccept}
-              onDismiss={onDismiss}
-              onReaffirm={onReaffirm}
-              onPin={onPin}
-              prompts={prompts}
-              readOnlyReason={readOnlyReason}
-              pending={pending}
-              href={href}
-              Link={Link}
-              marks={marks}
-            />
-          )}
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    <AdaptivePanel
+      open={d !== null}
+      onOpenChange={(o) => (!o ? onClose() : undefined)}
+      title={d ? <SheetHeading name={stripMarkdown(d.title)} /> : null}
+      titleClassName={SHEET_HEADING_CLASS}
+      eyebrow={d ? recordedLine(d) : undefined}
+      closeLabel="Close"
+    >
+      {d && (
+        <DrawerBody
+          // Keyed so a reason typed for one record never carries to the next.
+          key={d.id}
+          d={d}
+          reviewable={reviewable}
+          onAccept={onAccept}
+          onDismiss={onDismiss}
+          onReaffirm={onReaffirm}
+          onPin={onPin}
+          copies={copies}
+          prompts={prompts}
+          readOnlyReason={readOnlyReason}
+          pending={pending}
+          href={href}
+          Link={Link}
+          marks={marks}
+        />
+      )}
+    </AdaptivePanel>
   );
+}
+
+/** Where the record came from and when it was recorded. */
+function recordedLine(d: DecisionRecord): string {
+  const source = decisionSourceLabel(d.source);
+  return parseDateOrNull(d.created_at) ? `${source} · recorded ${formatDate(d.created_at)}` : source;
 }
 
 type BodyProps = Omit<DecisionReviewDrawerProps, "decision" | "onClose"> & {
@@ -139,15 +147,15 @@ function DrawerBody(props: BodyProps) {
   const askReason = reviewable && !!onAccept && needsReason && otherGaps.length === 0;
   return (
     <>
-      <DrawerHeader {...props} blockers={blockers} typedReason={askReason ? typed : ""} />
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4 text-sm">
-        <Field label="Decision">
+      <DrawerActions {...props} blockers={blockers} typedReason={askReason ? typed : ""} />
+      <div className="space-y-6 px-4 pb-6 pt-5 text-sm">
+        <DetailSection title="Decision">
           <p className="text-[var(--color-text-primary)]">{stripMarkdown(d.decision || d.title)}</p>
-        </Field>
+        </DetailSection>
         {reason && (
-          <Field label="Why">
+          <DetailSection title="Why">
             <p className="text-[var(--color-text-secondary)]">{reason}</p>
-          </Field>
+          </DetailSection>
         )}
         <DecisionOrigin decision={d} />
         <DecisionAppliedLine decision={d} />
@@ -169,52 +177,28 @@ function DrawerBody(props: BodyProps) {
   );
 }
 
-function DrawerHeader({
+/** The record's marks and its verbs, above everything it says. */
+function DrawerActions({
   d,
   marks,
   href,
   Link,
-  prompts,
   ...verbs
 }: BodyProps & { blockers: string[]; typedReason: string }) {
   const flagged = d.verification && d.verification !== "exact" ? d.verification : null;
   return (
-    <header className="flex items-start justify-between gap-3 border-b border-[var(--color-border-default)] px-5 py-4">
-      <div className="min-w-0 space-y-1.5">
-        <p className={MICRO_LABEL}>
-          {decisionSourceLabel(d.source)}
-          {parseDateOrNull(d.created_at) ? ` · recorded ${formatDate(d.created_at)}` : ""}
-        </p>
-        <DialogPrimitive.Title className="break-words text-base font-medium leading-snug text-[var(--color-text-primary)]">
-          {stripMarkdown(d.title)}
-        </DialogPrimitive.Title>
-        {(marks || flagged) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {marks}
-            {flagged && <VerificationBadge verification={flagged} />}
-          </div>
-        )}
-        {/* In the header, not a footer: the chat dock floats over the
-            bottom-right corner of every overlay, which is where a footer's
-            primary verb would sit. */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
-          {prompts}
-          <DrawerVerbs d={d} {...verbs} />
-          <Link
-            href={href}
-            className={`text-xs ${ACTION_LINK}`}
-          >
-            Open and edit the full record
-          </Link>
-        </div>
+    <div className="sticky top-0 z-10 space-y-3 border-b border-[var(--color-border-default)] bg-[var(--color-bg-root)] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
+        {marks}
+        {flagged && <VerificationBadge verification={flagged} />}
       </div>
-      <DialogPrimitive.Close
-        aria-label="Close"
-        className="shrink-0 rounded-md p-1.5 text-[var(--color-text-tertiary)] transition hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-      >
-        <X className="h-4 w-4" />
-      </DialogPrimitive.Close>
-    </header>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <DrawerVerbs d={d} {...verbs} />
+        <Link href={href} className={`text-xs ${ACTION_LINK}`}>
+          Open and edit the full record
+        </Link>
+      </div>
+    </div>
   );
 }
 
@@ -226,75 +210,46 @@ type VerbProps = Pick<
   | "onDismiss"
   | "onReaffirm"
   | "onPin"
+  | "copies"
+  | "prompts"
   | "readOnlyReason"
   | "pending"
 > & { blockers: string[]; typedReason: string };
 
+/** Copy prompt first, then a candidate's review verbs, then everything else under More. */
 function DrawerVerbs(props: VerbProps) {
-  const { d, reviewable, onReaffirm, onPin, readOnlyReason, pending } = props;
-  if (!reviewable && !onReaffirm && !onPin) return null;
-  if (readOnlyReason) {
-    return <span className="text-xs text-[var(--color-text-tertiary)]">{readOnlyReason}</span>;
-  }
-  if (reviewable) return <ReviewVerbs {...props} />;
+  const { d, reviewable, onReaffirm, onPin, copies, prompts, readOnlyReason, pending } = props;
+  const [primary, ...others] = copies ? recordPromptKinds(d) : [];
+  const manual = readOnlyReason ? [] : inForceManualItems(d, { onPin, onReaffirm }, pending ?? false);
   return (
-    <div className="flex items-center gap-2">
-      {onPin && <PinVerb d={d} pending={pending ?? false} onPin={onPin} />}
-      {onReaffirm && <ReaffirmVerb {...props} onReaffirm={onReaffirm} />}
-    </div>
-  );
-}
-
-/** Pin or unpin, the same words and titles wherever the verb is drawn. */
-export const PIN_LABEL = "Pin";
-export const UNPIN_LABEL = "Unpin";
-export const PIN_TITLE = "Hold it as law: an agent asks a person before replacing it";
-export const UNPIN_TITLE = "It stays in force; agents may replace it again";
-
-/** A pinned decision's mark: the word, with the sentence on hover. */
-export function PinnedMark() {
-  return (
-    <span
-      className="inline-flex items-center whitespace-nowrap rounded-sm border border-[var(--color-border-default)] px-1.5 text-2xs font-medium text-[var(--color-text-secondary)]"
-      title="Pinned: a person holds it as law, and an agent asks before replacing it."
-    >
-      Pinned
-    </span>
-  );
-}
-
-export function PinVerb({
-  d,
-  pending,
-  onPin,
-}: {
-  d: DecisionRecord;
-  pending: boolean;
-  onPin: (decision: DecisionRecord, pinned: boolean) => void;
-}) {
-  const pinned = d.pinned === true;
-  return (
-    <Button
-      variant="secondary"
-      size="sm"
-      disabled={pending}
-      title={pinned ? UNPIN_TITLE : PIN_TITLE}
-      onClick={() => onPin(d, !pinned)}
-    >
-      {pinned ? UNPIN_LABEL : PIN_LABEL}
-    </Button>
-  );
-}
-
-function ReaffirmVerb({
-  d,
-  pending,
-  onReaffirm,
-}: VerbProps & { onReaffirm: (decision: DecisionRecord) => void }) {
-  return (
-    <Button size="sm" disabled={pending} onClick={() => onReaffirm(d)}>
-      {pending ? "Reaffirming..." : "Reaffirm"}
-    </Button>
+    <>
+      {copies && primary && (
+        <CopyPromptVerb
+          copied={copies.copied === d.id}
+          onCopy={() => copies.copy(d, primary)}
+          title={RECORD_PROMPT_MENU_LABEL[primary]}
+        />
+      )}
+      {prompts}
+      {readOnlyReason ? (
+        <span className="text-xs text-[var(--color-text-tertiary)]">{readOnlyReason}</span>
+      ) : (
+        reviewable && <ReviewVerbs {...props} />
+      )}
+      <DocsMoreMenu
+        groups={[
+          {
+            key: "agent",
+            label: "Hand to your agent",
+            items: copies ? promptMenuItems(others, (kind) => copies.copy(d, kind)) : [],
+          },
+          { key: "manual", label: "Do it yourself", items: manual },
+        ]}
+      />
+      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
+        {copies?.note}
+      </span>
+    </>
   );
 }
 
@@ -306,6 +261,7 @@ function ReviewVerbs({ d, onAccept, onDismiss, pending, blockers, typedReason }:
     <div className="flex items-center gap-2">
       {onAccept && (
         <Button
+          variant="outline"
           size="sm"
           disabled={pending || open.length > 0}
           onClick={() => (reason ? onAccept(d, { reason }) : onAccept(d))}
@@ -330,8 +286,8 @@ function EvidenceField({ d }: { d: DecisionRecord }) {
     ? ` · ${evidence.evidence_file}${evidence.evidence_line != null ? `:${evidence.evidence_line}` : ""}`
     : "";
   return (
-    <Field label="Evidence">
-      <figure className="space-y-1 border-l-2 border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2">
+    <DetailSection title="Evidence">
+      <figure className="space-y-1 border-l border-[var(--color-border-default)] pl-3">
         <blockquote className="whitespace-pre-wrap text-xs italic text-[var(--color-text-secondary)]">
           &ldquo;{stripMarkdown(evidence.source_quote)}&rdquo;
         </blockquote>
@@ -341,7 +297,7 @@ function EvidenceField({ d }: { d: DecisionRecord }) {
           {more > 0 ? ` · ${more} more` : ""}
         </figcaption>
       </figure>
-    </Field>
+    </DetailSection>
   );
 }
 
@@ -358,7 +314,7 @@ function ScopeField({ d }: { d: DecisionRecord }) {
       ? "Scope"
       : `Scope · ${plural(scope.length, "path", "paths")}${hot.size ? ` · ${plural(hot.size, "hotspot", "hotspots")}` : ""}`;
   return (
-    <Field label={label}>
+    <DetailSection title={label}>
       {scope.length === 0 ? (
         <p className="text-[var(--color-text-secondary)]">
           {d.kind === "agreement"
@@ -369,7 +325,9 @@ function ScopeField({ d }: { d: DecisionRecord }) {
         <ul className="space-y-0.5">
           {scope.map((p) => (
             <li key={p} className="flex items-baseline gap-2 font-mono text-xs">
-              <span className="min-w-0 break-all text-[var(--color-text-secondary)]">{p}</span>
+              <span className="min-w-0 text-[var(--color-text-secondary)] [overflow-wrap:break-word]">
+                <SlashBreaks text={p} />
+              </span>
               {hot.has(p) && <span className="shrink-0 text-[var(--color-text-tertiary)]">hotspot</span>}
             </li>
           ))}
@@ -378,15 +336,6 @@ function ScopeField({ d }: { d: DecisionRecord }) {
       {staleness.kind === "moved" && (
         <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">{staleness.sentence}</p>
       )}
-    </Field>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-1.5">
-      <h3 className={MICRO_LABEL}>{label}</h3>
-      {children}
-    </section>
+    </DetailSection>
   );
 }

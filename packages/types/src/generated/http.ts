@@ -1907,6 +1907,7 @@ export interface DeadCodeSummaryResponse {
   outside_production?: Record<string, unknown>;
   judged_languages?: string[];
   not_judged?: Record<string, number>;
+  coverage?: string | null;
 }
 
 /**

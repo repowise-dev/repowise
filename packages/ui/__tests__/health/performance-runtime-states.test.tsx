@@ -273,7 +273,7 @@ describe("Runtime evidence notices", () => {
     expect(screen.queryByText("Measured in tests only.")).toBeNull();
     expect(screen.getByText("Profiled in tests only.")).toBeTruthy();
     expect(screen.getByText(/production statement windows do not rank functions/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Measured in tests/ })).toBeTruthy();
   });
 
@@ -291,7 +291,7 @@ describe("Runtime evidence notices", () => {
       />,
     );
     expect(await screen.findByText("Measured in tests only.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });

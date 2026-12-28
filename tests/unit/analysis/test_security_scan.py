@@ -2806,9 +2806,13 @@ class TestValueNamesSomething:
             'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
             "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
             'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
+            'const TOKEN = "Acme\\\\QueryPlan\\\\Tokenizer\\\\AccessToken";\n',
             # A message and a slot a tool fills in.
             'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
             'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
+            # One grammar word is enough after an opener that says what went wrong.
+            'BAD_TOKEN = "unknown color variable or text style"\n',
+            'BAD_PASSWORD = "missing closing quote in string literal"\n',
             '<replacefilter token="#version#" value="1"/>\n',
             '<replacefilter token="&lt;!-- Insert resources here --&gt;" value="1"/>\n',
         ],
@@ -2835,8 +2839,13 @@ class TestValueNamesSomething:
             'PASSWORD = "p9!{salt}!q5"\n',
             'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
             'PASSWORD = "correct horse and battery staple pony"\n',
+            'PASSWORD = "unknown horse battery staple river pony"\n',
+            'PASSWORD = "unknown horse and battery staple"\n',
+            'PASSWORD = "correct horse and missing staple pony"\n',
             'API_TOKEN = "yirvkqzarvwtqkmwncxz+gqtmvrxzypqkdjcxmnpw"\n',
             'WEBHOOK_SECRET = "https://hooks.acme.dev/services/93570482/41862753"\n',
+            'PASSWORD = "Juniper\\\\Cobalt\\\\Otter"\n',
+            'API_TOKEN = "Kq7m\\\\Zx9v\\\\Lp4r"\n',
             'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
     )
@@ -2887,6 +2896,203 @@ class TestValueNamesSomething:
     def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
         # A nested repeat over letters made this take seconds.
         assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
+
+
+class TestDeclaredType:
+    """A type between a name and its value changes nothing about the value."""
+
+    # Built here, so the file holds no literal a push-protection scanner would stop.
+    _KEY = "Kq7mZ2xV9pL4" + "rT8wN3bY6cH1jF5d"
+
+    @staticmethod
+    def _found(path: str, source: str) -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source + "\n")]
+
+    @pytest.mark.parametrize(
+        ("path", "declaration"),
+        [
+            ("src/app.py", "API_TOKEN: str"),
+            ("src/app.py", "API_TOKEN: Final"),
+            ("src/app.py", "API_TOKEN: typing.Final[str]"),
+            ("src/app.py", "    api_token: ClassVar[Optional[str]]"),
+            ("src/app.py", "    api_token: str | None"),
+            ("src/app.py", "    api_token: None | str"),
+            ("src/app.ts", "const API_TOKEN: string"),
+            ("src/app.ts", "  private apiToken: string | undefined"),
+            ("src/app.rs", "const API_TOKEN: &str"),
+            ("src/app.rs", "static API_TOKEN: &'static str"),
+            ("src/app.go", "var apiToken string"),
+            ("src/App.kt", "val apiToken: String?"),
+            ("src/App.swift", "static let apiToken: String"),
+            ("src/App.scala", "val apiToken: java.lang.String"),
+            ("src/App.vb", "Const ApiToken As String"),
+            ("src/App.vb", "dim ApiToken as string"),
+            ("src/app.pas", "const ApiToken: STRING"),
+        ],
+    )
+    def test_a_typed_secret_is_reported_as_an_untyped_one(self, path: str, declaration: str) -> None:
+        assert self._found(path, f'{declaration} = "{self._KEY}"') == [("hardcoded_secret", "high")]
+        password = declaration.replace("API_TOKEN", "DB_PASSWORD")
+        password = password.replace("api_token", "db_password")
+        password = password.replace("apiToken", "dbPassword").replace("ApiToken", "DbPassword")
+        assert self._found(path, f'{password} = "{self._KEY}"') == [("hardcoded_password", "high")]
+
+    def test_a_typed_secret_is_masked(self) -> None:
+        (finding,) = scan_source("src/app.py", f'API_TOKEN: str = "{self._KEY}"\n')
+        _assert_no_raw(finding["snippet"], self._KEY)
+
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            # What excludes an untyped value excludes a typed one.
+            ("src/app.py", 'API_TOKEN: str = "your-key-here"'),
+            ("src/app.py", 'API_TOKEN: str = "short"'),
+            ("src/app.py", 'API_TOKEN: str = os.environ["API_TOKEN"]'),
+            ("src/app.py", 'ATTR_ACCESS_TOKEN: Final = "access_token"'),
+            ("src/app.py", 'S3_ACCESS_KEY: Final = "s3AccessKey"'),
+            ("src/app.py", 'BAD_TOKEN: str = "The access token has expired, sign in again"'),
+            ("src/app.py", '# API_TOKEN: str = "KEY"'),
+            ("src/app.ts", "const INVALID_PASSWORD: string = 'invalidPasswordMessage';"),
+            ("src/app.ts", 'const apiToken: string = "Bearer ${token}";'),
+            ("src/App.kt", 'const val DISCOVERY_TOKEN: String = "discoveryToken"'),
+            ("deploy/app.go", 'var apiToken string = "${API_TOKEN}"'),
+            # An object entry, a renamed key and a ternary declare no type.
+            ("src/app.ts", 'const o = { apiToken: "KEY" };'),
+            ("src/app.py", 'o = {"apiToken": "KEY"}'),
+            ("src/app.ts", 'const { apiToken: key = "KEY" } = options;'),
+            ("src/app.ts", 'ok ? token : (label = "KEY");'),
+        ],
+    )
+    def test_no_secret_is_read_from_a_type(self, path: str, source: str) -> None:
+        assert self._found(path, source.replace('"KEY"', f'"{self._KEY}"')) == []
+
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("src/app.py", 'def f(token: str = "", secret="KEY"): pass'),
+            ("src/app.py", 'def f(token="", secret="KEY"): pass'),
+            ("src/app.ts", 'const token: string = "your-key-here"; const secret = "KEY";'),
+        ],
+    )
+    def test_a_rejected_value_hides_no_later_one(self, path: str, source: str) -> None:
+        found = self._found(path, source.replace('"KEY"', f'"{self._KEY}"'))
+        assert found == [("hardcoded_secret", "high")]
+
+    def test_a_typed_public_env_secret_is_one_finding(self) -> None:
+        source = f'const NEXT_PUBLIC_API_KEY: string = "{self._KEY}";'
+        assert self._found("src/app.ts", source) == [("hardcoded_secret", "high")]
+        assert self._found("src/app.ts", 'const NEXT_PUBLIC_API_KEY: string = "";') == []
+
+    def test_a_typed_secret_in_a_test_file_is_low(self) -> None:
+        source = f'API_TOKEN: str = "{self._KEY}"'
+        assert self._found("tests/test_app.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
+        ("unit", "end"),
+        [
+            ("token: ", ""),
+            ("token: str | ", ""),
+            ("token:a[a[a|a|&'a ", ""),
+            ("token string ", ""),
+            ('token="",', ""),
+            ('token: str = "short", ', ""),
+            ("A", " token="),
+            ("A", " token: string = "),
+        ],
+    )
+    def test_a_long_line_is_read_in_linear_time(self, unit: str, end: str) -> None:
+        def line(units: int) -> str:
+            return unit * units + (f'{end}"{self._KEY}"' if end else "")
+
+        assert_linear_growth(lambda text: self._found("dist/app.js", text), line(2_500), line(10_000))
+
+
+class TestSqlValue:
+    """A constant named for a password often holds the statement that writes one."""
+
+    @staticmethod
+    def _found(source: str, path: str = "src/db.rs") -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source + "\n")]
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "UPDATE users SET password = $1 WHERE id = $2",
+            "update users set password = ? where id = ?",
+            "SELECT id, password FROM users WHERE id = $1",
+            "INSERT INTO users (name, password) VALUES (?, ?)",
+            "DELETE FROM password_resets WHERE user_id = $1",
+            "WITH u AS (SELECT 1) SELECT password FROM u WHERE id = ?",
+        ],
+    )
+    def test_a_statement_is_no_secret(self, statement: str) -> None:
+        assert self._found(f'const UPDATE_USER_PASSWORD: &str = "{statement}";') == []
+        assert self._found(f'USER_TOKEN = "{statement}"', "src/db.py") == []
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "hunter2-prod-9f8a7",
+            "update-Kq7mZ2xV9",
+            "Select8 from-Kq7mZ2",
+            "delete from-Kq7mZ2xV9",
+            "Update-Set-Secret9",
+            "select horse from battery 9",
+            "call me on 555 0199",
+            "UPDATE users SET password = 'hunter2-prod-9f8a7'",
+            'UPDATE users SET password = \\"hunter2-prod-9f8a7\\"',
+        ],
+    )
+    def test_a_password_is_still_one(self, value: str) -> None:
+        source = f'pub static DB_PASSWORD: &str = "{value}";'
+        assert self._found(source) == [("hardcoded_password", "high")]
+
+
+class TestRustInlineTests:
+    """Test code inside a Rust source file is rated as a test file is."""
+
+    _TOKEN = "gh" + "p_" + "Ab3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zA2"
+
+    @staticmethod
+    def _found(source: str, path: str = "src/vault.rs") -> list[tuple[str, str, int]]:
+        return [(f["kind"], f["severity"], f["line"]) for f in scan_source(path, source)]
+
+    def _source(self, gate: str) -> str:
+        return (
+            'const DB_PASSWORD: &str = "hunter2-prod-9f8a7";\n'
+            f"{gate}\n"
+            "mod samples {\n"
+            '    const DB_PASSWORD: &str = "hunter2-prod-9f8a7";\n'
+            f'    const LINE: &str = "{self._TOKEN}";\n'
+            "}\n"
+            f'const LINE: &str = "{self._TOKEN}";\n'
+        )
+
+    def test_a_value_in_a_test_module_is_rated_as_in_a_test_file(self) -> None:
+        assert self._found(self._source("#[cfg(test)]")) == [
+            ("hardcoded_password", "high", 1),
+            ("hardcoded_password", "low", 4),
+            ("github_token", "med", 5),
+            ("github_token", "high", 7),
+        ]
+
+    def test_a_test_only_field_is_rated_as_in_a_test_file(self) -> None:
+        source = (
+            "const RULE: Rule = Rule {\n"
+            "    #[cfg(test)]\n"
+            f'    samples: &["{self._TOKEN}"],\n'
+            f'    live: "{self._TOKEN}",\n'
+            "};\n"
+        )
+        assert self._found(source) == [("github_token", "med", 3), ("github_token", "high", 4)]
+
+    @pytest.mark.parametrize(
+        ("gate", "path"),
+        [("#[cfg(not(test))]", "src/vault.rs"), ("#[cfg(test)]", "src/vault.py")],
+    )
+    def test_code_that_ships_keeps_its_severity(self, gate: str, path: str) -> None:
+        severities = {severity for _, severity, _ in self._found(self._source(gate), path)}
+        assert severities == {"high"}
 
 
 class TestConstantCommands:

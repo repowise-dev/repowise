@@ -9,14 +9,12 @@ counting the finding as resolved.
 
 from __future__ import annotations
 
-import inspect
 import json
 import ssl
 from pathlib import Path
 
 import httpx
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands.ci_summary_cmd import ci_summary_command, post_gitlab_note
 from repowise.core.ci.summary import GateSummary, with_exit_code
@@ -29,6 +27,7 @@ from repowise.core.forges.gitlab_api import (
     reconcile_created_note,
     upsert_note,
 )
+from tests.unit._cli_runner import split_runner
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "gitlab_api" / "notes.json"
 RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -410,9 +409,7 @@ def test_a_self_managed_api_root_and_a_project_path_both_work() -> None:
 
 def test_outside_a_merge_request_the_command_still_prints_the_verdict(tmp_path) -> None:
     env = {k: "" for k in ENV} | {"GITHUB_STEP_SUMMARY": ""}
-    # Click 8.2 always keeps stderr apart and dropped the argument.
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(mix_stderr=False) if split else CliRunner()
+    runner = split_runner()
     result = runner.invoke(
         ci_summary_command, [str(tmp_path), "--gate", "security=0", "--gitlab-note"], env=env
     )

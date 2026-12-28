@@ -125,7 +125,8 @@ describe("SinceYouLooked", () => {
     const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} week={week} />);
     expect(await screen.findByText(/^Health 8\.0 \(\+0\.3 this week\) · 12 changes/)).toBeTruthy();
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, health: { now: 8.04, delta: null }, scoringChanged: true }} />);
-    expect(await screen.findByText(/^Health 8\.0 \(scoring changed this week\) · 12 changes/)).toBeTruthy();
+    expect(await screen.findByText(/^Health 8\.0 · 12 changes/)).toBeTruthy();
+    expect(screen.getByText(/^Health scoring changed this week/)).toBeTruthy();
     // A health week that ends days after the briefing's (a quiet repository) shows the score alone.
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, until: new Date(Date.parse(UNTIL) + 5 * 86_400_000) }} />);
     expect(await screen.findByText(/^Health 8\.0 · 12 changes/)).toBeTruthy();
@@ -353,6 +354,15 @@ describe("SinceYouLooked", () => {
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     const ask = await screen.findByRole("link", { name: "What changed in Core in the last 7 days?" });
     expect(ask.getAttribute("href")).toBe(`/repos/r1/chat?q=${encodeURIComponent("What changed in Core in the last 7 days?")}`);
+  });
+
+  it("asks about the largest component, never about the code outside them all", async () => {
+    const b = briefing();
+    const outside = { ...b.themes[0]!, component: "(outside components)", title: null };
+    seen({ briefing: { ...b, themes: [outside, ...b.themes] } });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByRole("link", { name: "What changed in Core in the last 7 days?" });
+    expect(screen.queryByText(/What changed in \(outside/)).toBeNull();
   });
 
   it("offers no questions when no model can answer them", async () => {

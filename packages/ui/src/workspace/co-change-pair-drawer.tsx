@@ -145,7 +145,6 @@ export function CoChangePairDrawer({
       open={pair !== null}
       onOpenChange={(o) => !o && onClose()}
       modal={false}
-      widthClassName="md:max-w-[640px]"
       eyebrow="Cross-repo co-change"
       title={
         pair ? (

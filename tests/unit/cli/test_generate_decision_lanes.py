@@ -70,10 +70,10 @@ def test_generate_state_write_clears_the_lanes_that_ran(monkeypatch, tmp_path: P
     outcome = SimpleNamespace(
         total_pages=1,
         remaining_template_pages=0,
+        has_model_page=True,
         generated_pages=[],
         decision_lanes=DecisionLaneOutcome(found=2, still_pending=("comment",)),
     )
-    monkeypatch.setattr(generate_command, "get_head_commit", lambda _p: None)
     generate_command._write_state(tmp_path, state, MOCK, outcome)
     assert load_state(tmp_path)[PENDING_DECISION_LANES_KEY] == ["comment"]
 
@@ -90,6 +90,7 @@ def test_update_full_settles_the_lanes_its_run_reports(monkeypatch, tmp_path: Pa
     save_state(repo, {"run_mode": "standard", "docs_mode": "deterministic",
                       PENDING_DECISION_LANES_KEY: list(LANES)})
     monkeypatch.setattr(upgrade_flow, "resolve_provider", lambda *a, **k: MOCK)
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
     monkeypatch.setattr(upgrade_flow, "try_acquire_update_lock", lambda *a, **k: None)
     monkeypatch.setattr(upgrade_flow, "release_update_lock", lambda *a, **k: None)
 

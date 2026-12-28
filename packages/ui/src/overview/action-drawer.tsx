@@ -102,7 +102,6 @@ export function ActionDrawer({
       }}
       eyebrow={action ? ACTION_TIER_LABELS[action.tier] : "Next action"}
       title={action ? renderTitle(action.title) : "Next action"}
-      widthClassName="md:max-w-[680px]"
     >
       {action ? (
         <div className="flex min-h-0 flex-1 flex-col">

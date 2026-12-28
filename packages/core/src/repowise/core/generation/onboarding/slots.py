@@ -37,7 +37,7 @@ import re
 # rendered prompt is byte-identical. Bump when a builder or template change
 # should reach already-cached pages. (File pages have an equivalent in
 # ``_generation_fingerprint``; onboarding pages had none until this.)
-ONBOARDING_GENERATION_VERSION = "6"
+ONBOARDING_GENERATION_VERSION = "7"
 
 # ---- Slot identifiers ----
 

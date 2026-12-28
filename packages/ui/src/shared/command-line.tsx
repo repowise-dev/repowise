@@ -1,11 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import { cn } from "../lib/cn";
 import { ACTION_LINK } from "./link-styles";
 
-/** A shell command with a copy button; when the clipboard is blocked it stays selectable. */
-export function CommandLine({ command }: { command: string }) {
+/**
+ * A shell command with a copy button; when the clipboard is blocked it stays
+ * selectable. `plain` drops the ground, for a command inside a list row.
+ */
+export function CommandLine({ command, plain = false }: { command: string; plain?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -17,8 +21,13 @@ export function CommandLine({ command }: { command: string }) {
     }
   };
   return (
-    <div className="mt-2 flex min-w-0 items-start gap-2 rounded bg-[var(--color-bg-inset)] px-2.5 py-1.5">
-      <code className="min-w-0 flex-1 font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+    <div
+      className={cn(
+        "flex min-w-0 items-start",
+        plain ? "mt-1 gap-3" : "mt-2 gap-2 rounded bg-[var(--color-bg-inset)] px-2.5 py-1.5",
+      )}
+    >
+      <code className={cn("min-w-0 font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]", !plain && "flex-1")}>
         {command}
       </code>
       <button
@@ -49,13 +58,15 @@ export interface FillCommandLabels {
   note?: string | undefined;
 }
 
-/**
- * Commands with a placeholder, behind "Show command": a step never leads with
- * a command that runs wrong as printed, and the note says who fills it in.
- */
-export function FillCommand({ commands, labels }: { commands: readonly string[]; labels: FillCommandLabels }) {
+/** Commands folded under one quiet link, for a row whose main action is its prompt. */
+export function CommandFold({
+  labels,
+  children,
+}: {
+  labels: Pick<FillCommandLabels, "show" | "hide">;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
-  if (commands.length === 0) return null;
   return (
     <div className="mt-2">
       <button
@@ -66,18 +77,27 @@ export function FillCommand({ commands, labels }: { commands: readonly string[];
       >
         {open ? labels.hide : labels.show}
       </button>
-      {open && (
-        <div>
-          {labels.note && (
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
-              {labels.note}
-            </p>
-          )}
-          {commands.map((command) => (
-            <CommandLine key={command} command={command} />
-          ))}
-        </div>
-      )}
+      {open && <div>{children}</div>}
     </div>
+  );
+}
+
+/**
+ * Commands with a placeholder, behind "Show command": a step never leads with
+ * a command that runs wrong as printed, and the note says who fills it in.
+ */
+export function FillCommand({ commands, labels }: { commands: readonly string[]; labels: FillCommandLabels }) {
+  if (commands.length === 0) return null;
+  return (
+    <CommandFold labels={labels}>
+      {labels.note && (
+        <p className="mt-1.5 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+          {labels.note}
+        </p>
+      )}
+      {commands.map((command) => (
+        <CommandLine key={command} command={command} />
+      ))}
+    </CommandFold>
   );
 }

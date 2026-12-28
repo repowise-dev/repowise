@@ -5,7 +5,7 @@ import { cn } from "../lib/cn";
 import { layoutPicture, NODE_R, type PictureLine } from "./repo-picture-layout";
 import type { RepoLink } from "./repo-links";
 
-export { PICTURE_CAP, leftOut } from "./repo-picture-layout";
+export { PICTURE_CAP } from "./repo-picture-layout";
 
 export interface RepoPictureCopy {
   /** Read out in place of the drawing. */

@@ -61,7 +61,7 @@ export function OverviewSection({
   const body = (
     <>
       {description && (
-        <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+        <p className="max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
           {description}
         </p>
       )}

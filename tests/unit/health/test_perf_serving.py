@@ -110,6 +110,20 @@ def test_summary_view_keeps_what_a_row_is_acted_on_by() -> None:
     assert detail["fix"] == summary["fix"]
 
 
+def test_a_batched_loop_offers_no_gain_per_iteration() -> None:
+    row = {
+        "opportunity_id": "perf1",
+        "biomarker_type": "io_in_loop",
+        "boundary_kind": "db",
+        "details": {
+            "facets": {"amplification": "per_iteration", "loop_magnitude": "grows_with_data"},
+            "actionability_reason": "loop_already_chunked",
+        },
+    }
+    detail = serialize(row, plan_link({"plan_state": "no_safe_plan"}, None))
+    assert detail["gain_text"] == "none: the loop already makes one call per batch"
+
+
 def test_intervention_file_prefers_the_symbol() -> None:
     def opp(symbol: str | None, evidence: list[dict[str, Any]]) -> Any:
         return SimpleNamespace(intervention_symbol=symbol, evidence=evidence)

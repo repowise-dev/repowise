@@ -63,7 +63,7 @@ describe("PageStepBand", () => {
     expect(await screen.findByRole("region", { name: "Add a test coverage report" })).toBeTruthy();
     expect(screen.getByText("Add a coverage report to see what is tested, not guessed.")).toBeTruthy();
     expect(screen.queryByText(coverage.impact)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     const prompt = writeText.mock.calls[0]![0] as string;
     expect(prompt).toContain("repowise reports for acme: Add a test coverage report.");
     expect(prompt).toContain("`repowise coverage setup`");
@@ -101,7 +101,7 @@ describe("PageStepBand", () => {
     mocks.identity = { signed_in: false, hints_enabled: true };
     withSetup(<OwnAsk />, []);
     expect(await screen.findByText("own ask")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Or use repowise.dev, model included" });
+    const link = await screen.findByRole("link", { name: "Or use repowise.dev, model included" });
     expect(link.getAttribute("href")).toContain("src=local_web_docs");
     // One tip per page: no banner beside the page's ask.
     expect(screen.queryByText(/Want AI-written docs/)).toBeNull();
@@ -142,7 +142,7 @@ describe("PageStepBand", () => {
       ],
     } as never);
     withSetup(<PageStepBand repoId="r1" view="repo.production" />, [postgres]);
-    fireEvent.click(await screen.findByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy prompt" }));
     const prompt = writeText.mock.calls[0]![0] as string;
     expect(prompt).toContain("repowise sources sync --source postgres");
     expect(prompt).toContain("I set REPOWISE_PLUGIN_POSTGRES_URL myself");

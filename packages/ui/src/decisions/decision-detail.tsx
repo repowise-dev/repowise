@@ -18,7 +18,6 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  FileSearch,
   Flame,
   GitCommitHorizontal,
 } from "lucide-react";
@@ -31,6 +30,7 @@ import {
 } from "@repowise-dev/types/decisions";
 
 import { Markdown } from "../shared/markdown";
+import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { formatDate, stripMarkdown } from "../lib/format";
 import { AiPromptButton } from "../health/ai-prompt-button";
@@ -55,13 +55,18 @@ import { toFriendlyMessage } from "../lib/errors";
 import { GapList, ReasonField, isKnownGap, isReasonGap, refusedGaps } from "./decision-confirm";
 import { DecisionAcceptedLine, DecisionAppliedLine, DecisionOrigin } from "./decision-origin";
 import {
-  PIN_LABEL,
-  PIN_TITLE,
+  CopyPromptVerb,
   PUT_IN_FORCE_LABEL,
   PinnedMark,
-  UNPIN_LABEL,
-  UNPIN_TITLE,
-} from "./decision-review-drawer";
+  RECORD_PROMPT_MENU_LABEL,
+  pinMenuItem,
+  promptMenuItems,
+  recordPromptKinds,
+  useRecordPromptCopy,
+  type DecisionRecordPromptKind,
+} from "./decision-record-verbs";
+import { DocsMoreMenu, type DocsMenuItem } from "../docs/docs-more-menu";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const MICRO_LABEL =
   "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
@@ -133,29 +138,121 @@ function ActivePinnedMark({ pinned, active }: { pinned: boolean; active: boolean
   return pinned && active ? <PinnedMark /> : null;
 }
 
-/** The host's agent prompts for a decision in force (change it, veto it, pin it). */
-function RecordPromptsSlot({ active, adapter }: { active: boolean; adapter: DecisionDetailAdapter }) {
-  return active ? <>{adapter.renderRecordPrompts?.()}</> : null;
+/** The prompts this record gets, by the status shown here rather than the one it loaded with. */
+function detailPromptKinds(
+  decision: DecisionRecord,
+  status: DecisionStatus,
+  pinned: boolean,
+): DecisionRecordPromptKind[] {
+  const inForce = status === "active";
+  if (!inForce && status !== "proposed") return [];
+  return recordPromptKinds({
+    status,
+    pinned,
+    currency: inForce ? (decision.currency ?? "active") : null,
+  });
 }
 
-/** Pin or Unpin, where the host can pin and the decision is in force. */
-function PinButton({ active, pin, loading }: { active: boolean; pin: PinState; loading: boolean }) {
-  if (!active || !pin.canPin) return null;
+interface RecordVerbsProps {
+  decision: DecisionRecord;
+  status: DecisionStatus;
+  adapter: DecisionDetailAdapter;
+  pin: PinState;
+  loading: boolean;
+  /** The check-this-decision prompt, copied where the server has none for the record. */
+  verifyPrompt: () => string;
+  onOpenPrompt: (mode: "verify" | "enforce") => void;
+  onUndo: () => void;
+  onDeprecate: () => void;
+}
+
+/**
+ * The record's one main button, Copy prompt, and everything else under More:
+ * its other prompts, then what a person does by hand.
+ */
+function RecordVerbs({
+  decision,
+  status,
+  adapter,
+  pin,
+  loading,
+  verifyPrompt,
+  onOpenPrompt,
+  onUndo,
+  onDeprecate,
+}: RecordVerbsProps) {
+  const load = adapter.loadRecordPrompt;
+  const copies = useRecordPromptCopy(load && ((_d, kind) => load(kind)));
+  const [primary, ...others] = load ? detailPromptKinds(decision, status, pin.pinned) : [];
+  const review = status === "proposed" ? adapter.reviewPrompt : undefined;
+  const active = status === "active";
+
+  const agentItems: DocsMenuItem[] = promptMenuItems(others, (kind) => copies.copy(decision, kind));
+  // A candidate's own prompt already asks for the check.
+  if (status !== "proposed") {
+    agentItems.push({
+      key: "verify",
+      label: "Check it against the code",
+      onSelect: () => onOpenPrompt("verify"),
+    });
+  }
+  if (active) {
+    agentItems.push({
+      key: "enforce",
+      label: "Enforce it in the code",
+      onSelect: () => onOpenPrompt("enforce"),
+    });
+  }
+  const manualItems: DocsMenuItem[] = [];
+  if (active) {
+    if (pin.canPin) manualItems.push(pinMenuItem(pin.pinned, loading, pin.toggle));
+    // Undo reverses the review where the host can, the same undo an agent
+    // gets. Otherwise it is a dismissal: a decision accepted by mistake was
+    // never right, which is what dismiss records. Deprecate is for one that
+    // was right and is retired.
+    manualItems.push(
+      {
+        key: "undo",
+        label: "Undo",
+        description: adapter.undoReview
+          ? "Puts a decision you accepted back where it was"
+          : "Dismisses a decision accepted by mistake",
+        disabled: loading,
+        // Without a host undo it asks in a dialog, which takes focus itself.
+        restoresFocus: adapter.undoReview !== undefined,
+        onSelect: onUndo,
+      },
+      {
+        key: "deprecate",
+        label: "Deprecate",
+        description: "Retires one that no longer holds; it stays for history",
+        disabled: loading,
+        onSelect: onDeprecate,
+      },
+    );
+  }
   return (
-    <button
-      onClick={pin.toggle}
-      disabled={loading}
-      title={pin.pinned ? UNPIN_TITLE : PIN_TITLE}
-      className="rounded-md border border-[var(--color-border-default)] px-3 py-1.5 text-sm text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)] disabled:opacity-50"
-    >
-      {pin.pinned ? UNPIN_LABEL : PIN_LABEL}
-    </button>
+    <>
+      {primary ? (
+        <CopyPromptVerb
+          copied={copies.copied === decision.id}
+          onCopy={() => copies.copy(decision, primary)}
+          title={RECORD_PROMPT_MENU_LABEL[primary]}
+        />
+      ) : (
+        <AiPromptButton copyText={review ? () => review(decision) : verifyPrompt} />
+      )}
+      <DocsMoreMenu
+        groups={[
+          { key: "agent", label: "Hand to your agent", items: agentItems },
+          { key: "manual", label: "Do it yourself", items: manualItems },
+        ]}
+      />
+      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
+        {copies.note}
+      </span>
+    </>
   );
-}
-
-/** The sentence under the verbs that says what Pin does, where the host offers it. */
-function PinSentence({ show }: { show: boolean }) {
-  return show ? <> Pin holds it as law: an agent asks before replacing it.</> : null;
 }
 
 export interface DecisionDetailProps {
@@ -384,6 +481,19 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
 
   const confirmConfig = pendingStatus ? CONFIRM_COPY[pendingStatus] : null;
   const linkedIssues = adapter.renderLinkedIssues?.();
+  const promptRecord = {
+    title: decision.title,
+    status,
+    context: decision.context,
+    decision: decision.decision,
+    rationale: decision.rationale,
+    alternatives: decision.alternatives,
+    consequences: decision.consequences,
+    affected_modules: linkedModules,
+    affected_files: linkedFiles,
+    staleness_score: decision.staleness_score,
+    confidence: decision.confidence,
+  };
 
   return (
     <div className="space-y-6">
@@ -395,7 +505,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           <ChevronLeft className="h-3.5 w-3.5" />
           All decisions
         </Link>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <PrevNextLink
             Link={Link}
             href={prevId ? adapter.decisionHref(prevId) : null}
@@ -417,13 +527,13 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           rather than crowding the heading line. */}
       <div className="space-y-4">
         <div className="space-y-2.5">
-          <h1 className="text-[26px] font-semibold leading-tight text-[var(--color-text-primary)]">
+          <h1 className="text-[22px] font-semibold leading-tight text-[var(--color-text-primary)]">
             {stripMarkdown(decision.title)}
           </h1>
           <div className="flex flex-wrap items-center gap-2">
             <DecisionStatusMark status={status} />
             <ActivePinnedMark pinned={pin.pinned} active={status === "active"} />
-            {/* Who accepted it is said beside Undo, below. */}
+            {/* Who accepted it has its own line, below. */}
             <DecisionOrigin decision={{ ...decision, status }} accepter={false} />
             {decision.verification && (
               <VerificationBadge verification={decision.verification} />
@@ -446,39 +556,29 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           <MetaItem label="Source" value={decisionSourceLabel(decision.source)} />
           <MetaItem label="Recorded" value={formatDate(decision.created_at)} />
         </dl>
+        {status === "active" && <DecisionAcceptedLine decision={{ ...decision, status }} />}
         <DecisionAppliedLine decision={decision} />
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* One agent action per page: a candidate the host can write a
-              review prompt for gets that, copied in one click; otherwise the
-              shared verification prompt. */}
-          {status === "proposed" && adapter.reviewPrompt ? (
-            // The button's own label for a copy: "Copy prompt".
-            <AiPromptButton copyText={() => adapter.reviewPrompt!(decision)} />
-          ) : (
-            <AiPromptButton
-              label={status === "proposed" ? "Verify & confirm with AI" : "Verify with AI"}
-              onClick={() => setPromptMode("verify")}
-            />
-          )}
-          <RecordPromptsSlot active={status === "active"} adapter={adapter} />
-          {status === "active" && (
-            <AiPromptButton
-              label="Enforce this decision"
-              onClick={() => setPromptMode("enforce")}
-            />
-          )}
+          <RecordVerbs
+            decision={decision}
+            status={status}
+            adapter={adapter}
+            pin={pin}
+            loading={loading}
+            verifyPrompt={() => buildDecisionAiPrompt({ decision: promptRecord, flavor: "generic" })}
+            onOpenPrompt={setPromptMode}
+            onUndo={() => (undoReview ? void runUndoReview() : handleStatusChange("dismissed"))}
+            onDeprecate={() => handleStatusChange("deprecated")}
+          />
           <button
             type="button"
             onClick={() => setEvidenceOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-border-default)] px-2.5 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
+            className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
-            <FileSearch className="h-3.5 w-3.5" />
             Evidence
             {(decision.evidence_count ?? 0) > 0 && (
-              <span className="tabular-nums text-[var(--color-text-tertiary)]">
-                {decision.evidence_count}
-              </span>
+              <span className="tabular-nums"> {decision.evidence_count}</span>
             )}
           </button>
         </div>
@@ -617,97 +717,51 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
         </div>
       )}
 
-      {/* Actions */}
-      <div className="space-y-3 border-t border-[var(--color-border-default)] pt-4">
-        {status === "proposed" && needsReason && otherGaps.length === 0 && (
-          <ReasonField
-            id={`decision-reason-${decision.id}`}
-            value={reason}
-            onChange={(v) => {
-              setReason(v);
-              setRefused(null);
-            }}
-            disabled={loading}
-          />
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          {status === "proposed" && (
-            <>
-              <button
-                onClick={() => handleStatusChange("active")}
-                disabled={loading || !confirmable}
-                // Ink, not a filled green: green/amber/red are reserved for
-                // health readouts where they carry a band. This is the page's
-                // one primary action, and primary actions are ink.
-                className="rounded-md bg-[var(--color-action-primary)] px-3 py-1.5 text-sm font-medium text-[var(--color-text-on-action)] hover:bg-[var(--color-action-primary-hover)] disabled:opacity-50"
-              >
-                {PUT_IN_FORCE_LABEL}
-              </button>
-              {/* Dismissing a proposal and deprecating a decision are not the
-                  same act, and this button used to send `deprecated` for both.
-                  A dismissal says the proposal was never right, so the engine
-                  never raises it again; deprecation says a real decision has
-                  been retired, and the record keeps being re-derived and keeps
-                  its row. Sending the wrong one meant a dismissed proposal came
-                  back on the next index. */}
-              <button
-                onClick={() => handleStatusChange("dismissed")}
-                disabled={loading}
-                className="rounded-md border border-[var(--color-border-default)] px-3 py-1.5 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] disabled:opacity-50"
-              >
-                Dismiss
-              </button>
-            </>
+      {/* The review of a candidate, which a person settles here. */}
+      {status === "proposed" && (
+        <div className="space-y-3 border-t border-[var(--color-border-default)] pt-4">
+          {needsReason && otherGaps.length === 0 && (
+            <ReasonField
+              id={`decision-reason-${decision.id}`}
+              value={reason}
+              onChange={(v) => {
+                setReason(v);
+                setRefused(null);
+              }}
+              disabled={loading}
+            />
           )}
-          <PinButton active={status === "active"} pin={pin} loading={loading} />
-          {status === "active" && (
-            <>
-              {/* Undo reverses the review where the host can, the same undo an
-                  agent gets. Otherwise it is a dismissal: a decision accepted
-                  by mistake was never right, which is what dismiss records.
-                  Deprecate is for one that was right and is retired. */}
-              <button
-                onClick={() =>
-                  undoReview ? void runUndoReview() : handleStatusChange("dismissed")
-                }
-                disabled={loading}
-                className="rounded-md border border-[var(--color-border-default)] px-3 py-1.5 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] disabled:opacity-50"
-              >
-                Undo
-              </button>
-              <button
-                onClick={() => handleStatusChange("deprecated")}
-                disabled={loading}
-                className="rounded-md border border-[var(--color-error)]/40 px-3 py-1.5 text-sm text-[var(--color-error)] hover:bg-[var(--color-error)]/10 disabled:opacity-50"
-              >
-                Deprecate
-              </button>
-              <DecisionAcceptedLine decision={{ ...decision, status }} className="ml-1" />
-            </>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleStatusChange("active")}
+              disabled={loading || !confirmable}
+            >
+              {PUT_IN_FORCE_LABEL}
+            </Button>
+            {/* `dismissed`, not `deprecated`: a dismissed proposal is never
+                raised again, while a deprecated record keeps being re-derived
+                and would come back on the next index. */}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleStatusChange("dismissed")}
+              disabled={loading}
+            >
+              Dismiss
+            </Button>
+          </div>
+          <GapList gaps={otherGaps} id={decision.id} />
+          {needsReason && otherGaps.length === 0 && !reason.trim() && (
+            <p className="text-xs text-[var(--color-text-secondary)]">Add a reason above to confirm.</p>
           )}
-        </div>
-        {status === "proposed" && <GapList gaps={otherGaps} id={decision.id} />}
-        {status === "proposed" && needsReason && otherGaps.length === 0 && !reason.trim() && (
-          <p className="text-xs text-[var(--color-text-secondary)]">Add a reason above to confirm.</p>
-        )}
-        {status === "proposed" && (
           <p className="text-xs text-[var(--color-text-tertiary)]">
             Put in force saves this as a decision your team follows. Dismiss hides
             it and it won&apos;t be suggested again. Neither changes any code.
           </p>
-        )}
-        {status === "active" && (
-          <p className="text-xs text-[var(--color-text-tertiary)]">
-            {undoReview
-              ? "Undo puts a decision you accepted back where it was."
-              : "Undo dismisses a decision accepted by mistake."}{" "}
-            Deprecate retires one
-            that no longer holds: it stays for history but stops guiding work.
-            <PinSentence show={pin.canPin} />{" "}
-            None of these changes any code.
-          </p>
-        )}
-      </div>
+        </div>
+      )}
       {confirmConfig && (
         <ConfirmDialog
           open={pendingStatus !== null}
@@ -738,19 +792,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           (promptMode === "enforce"
             ? buildDecisionEnforcementAiPrompt
             : buildDecisionAiPrompt)({
-            decision: {
-              title: decision.title,
-              status,
-              context: decision.context,
-              decision: decision.decision,
-              rationale: decision.rationale,
-              alternatives: decision.alternatives,
-              consequences: decision.consequences,
-              affected_modules: linkedModules,
-              affected_files: linkedFiles,
-              staleness_score: decision.staleness_score,
-              confidence: decision.confidence,
-            },
+            decision: promptRecord,
             flavor,
           })
         }
@@ -798,7 +840,7 @@ function PrevNextLink({
 }) {
   if (!href) {
     return (
-      <span className="inline-flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] px-2 py-1 text-xs text-[var(--color-text-tertiary)] opacity-50">
+      <span className="inline-flex items-center gap-0.5 px-1 py-1 text-xs text-[var(--color-text-tertiary)] opacity-50">
         {children}
       </span>
     );
@@ -807,7 +849,7 @@ function PrevNextLink({
     <Link
       href={href}
       aria-label={label}
-      className="inline-flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+      className="inline-flex items-center gap-0.5 rounded px-1 py-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
     >
       {children}
     </Link>

@@ -8,9 +8,11 @@ repowise doctor --repair   # fix what it safely can
 repowise status            # what is indexed, and how far behind HEAD
 ```
 
-`doctor --repair` reconciles drift between the database and the search stores,
-re-registers a stuck Claude Code MCP entry, and refreshes the config of every
-wired agent. It does not rewrite stale pages: `repowise update` does that.
+`doctor --repair` updates an index that is behind HEAD (the code index only, no
+model or paid embedding calls), reconciles drift between the database and the
+search stores, re-registers a stuck Claude Code MCP entry, and refreshes the
+config of every wired agent. Pages a model wrote, or a paid embedder reads, wait
+for the next `repowise update`, which needs no repair first.
 
 ## Install
 
@@ -99,7 +101,9 @@ rebuild. Which edits are patched, per language:
 **"The index at ... is damaged and cannot be read."** SQLite cannot read
 `.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
 that exist) to another folder, then run `repowise init` again. Wiki pages and
-decisions stored only in that file are not carried over.
+decisions stored only in that file are not carried over. With `--format json` a
+command prints this as `error` and `remedy`. `risk` and the gates, which also
+answer without an index, name the damage on stderr and go on.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
@@ -140,6 +144,11 @@ embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`
 `repowise reindex`. `reindex` makes embedding calls only, no LLM calls, and
 also repairs a corrupted vector store.
 
+**`update` says "Search vectors left unchanged".** The index was refreshed, but
+this run could not set up the embedder that built the vectors. Set its API key,
+or install its package. The next `repowise update` embeds the pages that
+changed. Until then, full-text search covers them.
+
 ## FAQ
 
 **Do I need an API key?** No. Without one, repowise builds the graph, git
@@ -153,8 +162,9 @@ mining, `repowise ask` and dashboard chat.
 `generate`, `update` and the MCP server load it. `repowise init` saves the key
 it ran with there unless you pass `--no-save-key`.
 
-**Will `--yes` spend money?** Only if a key is available and you did not pass
-`--no-prose`. `repowise init --yes --no-prose` never calls a model.
+**Will `--yes` spend money?** Only if you chose a model: `--provider`,
+`--model`, `--prose` or a configured provider. A key that is only set in the
+environment is named, not used. `repowise init --yes --no-prose` never calls a model.
 
 **The dashboard shows no repositories.** The API and the dashboard must use
 the same database. Check `REPOWISE_DB_URL` on the API and `REPOWISE_API_URL`

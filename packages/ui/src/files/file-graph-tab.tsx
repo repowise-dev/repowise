@@ -113,8 +113,7 @@ function shown(drawn: number, total: number) {
   if (drawn >= total) return null;
   return (
     <>
-      {" "}
-      — <Fig>{drawn}</Fig> of them below, the strongest edges first
+      , with the strongest <Fig>{drawn}</Fig> below
     </>
   );
 }
@@ -153,8 +152,8 @@ export function FileGraphTab({
         title="Depended on by"
         description={
           <>
-            <Fig>{graph.in_degree}</Fig> {graph.in_degree === 1 ? "file imports" : "files import"}{" "}
-            this one
+            <Fig>{graph.in_degree}</Fig> {graph.in_degree === 1 ? "file depends" : "files depend"}{" "}
+            on this one
             {shown(graph.dependents.length, graph.in_degree)}. Its PageRank puts it in the{" "}
             <Fig>{pct}th</Fig> percentile of the repository, inside {community}.
           </>
@@ -182,7 +181,7 @@ export function FileGraphTab({
           <>
             <Fig>{graph.out_degree}</Fig> {graph.out_degree === 1 ? "edge" : "edges"} out
             {shown(graph.dependencies.length, graph.out_degree)}. Nodes outside the repository
-            are listed but not linked — there is no page behind them.
+            are listed but not linked: there is no page behind them.
           </>
         }
         action={
