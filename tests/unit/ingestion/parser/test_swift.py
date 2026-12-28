@@ -6,8 +6,11 @@ Covers Python, TypeScript, Go, Rust, Java, C++ — one test class per language.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from repowise.core.ingestion.lang_helpers.swift import parameters, seen_by_callers
 from repowise.core.ingestion.parser import ASTParser
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
@@ -217,3 +220,61 @@ class TestSwiftParser:
         init = next(s for s in result.symbols if s.name == "init" and s.start_line == 3)
         assert init.signature == "init?(x: Int)"
         assert init.id == "swift_pkg/U.swift::S::init#1"
+
+    @staticmethod
+    def _ids(parser: ASTParser, src: str) -> list[str]:
+        result = parser.parse_file(_make_file_info("a.swift", "swift"), src.encode())
+        return [s.id.removeprefix("a.swift::") for s in result.symbols]
+
+    @pytest.mark.parametrize(
+        "default",
+        ["1 < 2", "a > b", "x<y", "Dictionary<String, Int>().isEmpty", "{ $0 < 1 }(2)", "a << 2 != 0"],
+    )
+    def test_a_default_that_compares_does_not_change_the_count(
+        self, parser: ASTParser, default: str
+    ) -> None:
+        src = f"struct S {{\n init(flag: Bool = {default}, n: Int = 1) {{}}\n init(value: Int) {{}}\n}}\n"
+        assert self._ids(parser, src) == ["S", "S::init#2", "S::init#1"]
+        same = f"struct S {{\n init(flag: Bool = {default}) {{}}\n init(value: Int) {{}}\n}}\n"
+        assert self._ids(parser, same) == ["S", "S::init#1(flag:Bool)", "S::init#1(value:Int)"]
+
+    def test_ids_of_closure_overloads_do_not_depend_on_their_order(self, parser: ASTParser) -> None:
+        one, two = "init(_ f: (Int) -> Bool) {}", "init(_ f: (String, A.B) throws -> Bool) {}"
+        three = "init(_ f: (Int) async -> Bool) {}"
+        ids = [
+            self._ids(parser, "struct S {\n" + "\n".join(order) + "\n}\n")
+            for order in ((one, two, three), (three, two, one))
+        ]
+        assert ids[0][1:] == [
+            "S::init#1(_:<Int>->Bool)",
+            "S::init#1(_:Function2)",
+            "S::init#1(_:<Int>async->Bool)",
+        ]
+        assert ids[0][1:] == ids[1][:0:-1]
+
+    def test_what_each_arm_declares_has_an_id(self, parser: ASTParser) -> None:
+        src = (
+            "class A {\n#if DEBUG\n deinit { a() }\n#else\n deinit { b() }\n#endif\n}\n"
+            "#if os(iOS)\ntypealias Color = UIColor\n#else\ntypealias Color = NSColor\n#endif\n"
+        )
+        assert self._ids(parser, src) == ["A", "A::deinit#0", "A::deinit#0~2", "Color", "Color#alias~2"]
+
+    def test_an_alias_leaves_the_extension_of_what_it_names(self, parser: ASTParser) -> None:
+        src = b"typealias Color = UIColor\nextension Color { convenience init(hex: Int) {} }\n"
+        result = parser.parse_file(_make_file_info("a.swift", "swift"), src)
+        assert [(s.id, s.kind) for s in result.symbols] == [
+            ("a.swift::Color#alias", "type_alias"),
+            ("a.swift::Color", "impl"),
+            ("a.swift::Color::init", "method"),
+        ]
+        assert result.symbols[0].signature == "typealias Color = UIColor"
+
+    def test_strings_that_do_not_end_are_read_once(self) -> None:
+        for text in ('"\\(' * 40_000, "(" + '"\\(' + "#" * 100_000, '"""' * 40_001, "#" * 100_000):
+            started = time.perf_counter()
+            assert parameters(text) is None
+            assert time.perf_counter() - started < 5
+
+    def test_a_default_is_no_part_of_what_callers_see(self) -> None:
+        seen = {seen_by_callers(f'init(s: String = ")", n: Int = {n} < 3)') for n in range(3)}
+        assert len(seen) == 1
