@@ -1,0 +1,279 @@
+"""What speaks against a finding: each doubt that takes one off the default list.
+
+Every case is a small repository read by the real pipeline, beside the same
+repository without the one thing that raises the doubt.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.mentions import Mentions, any_casing
+from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeReport
+from repowise.core.analysis.dead_code.risk_factors import (
+    LIST_FLOOR,
+    RISK_CAP_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
+)
+from repowise.core.pipeline.incremental import build_repo_graph
+
+Found = dict[tuple[str, str | None], DeadCodeFindingData]
+
+
+def _analyze(root: Path, files: dict[str, str]) -> Found:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _parsed, source_map, builder, _s, _c = build_repo_graph(
+        root, [], collect_sources=True, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(), parsed_files=builder._parsed_files, source_map=source_map, repo_root=root
+    ).analyze({"min_confidence": 0.0})
+    return {(f.file_path, f.symbol_name): f for f in report.findings}
+
+
+def _says(finding: DeadCodeFindingData, text: str) -> bool:
+    return any(text in line for line in finding.evidence)
+
+
+_APP = {"app/main.py": "from app.core import run\nrun()\n", "app/core.py": "def run(): ...\n"}
+_LONE = {**_APP, "app/lonely.py": "def solitary():\n    return 1\n"}
+
+
+def test_a_file_nothing_speaks_for_is_listed(tmp_path):
+    found = _analyze(tmp_path, _LONE)
+    assert found["app/lonely.py", None].confidence == WEAK_DOUBT_CONFIDENCE > LIST_FLOOR
+    assert found["app/lonely.py", "solitary"].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+# -- folder ----------------------------------------------------------------------
+
+_FOLDER_LINE = "No file in its folder is reached"
+
+
+def test_a_folder_where_nothing_is_reached_is_in_doubt_with_its_exports(tmp_path):
+    found = _analyze(
+        tmp_path,
+        {**_APP, "jobs/first.py": "def one(): ...\n", "jobs/second.py": "def two(): ...\n"},
+    )
+    for path, name in (("jobs/first.py", "one"), ("jobs/second.py", "two")):
+        assert found[path, None].confidence == RISK_CAP_CONFIDENCE
+        assert _says(found[path, None], _FOLDER_LINE)
+        assert found[path, name].confidence == RISK_CAP_CONFIDENCE
+        assert _says(found[path, name], f"Its file may be in use. {_FOLDER_LINE}")
+
+
+def test_a_used_file_vouches_for_its_folder(tmp_path):
+    found = _analyze(tmp_path, {**_LONE, "app/forgotten.py": "def other(): ...\n"})
+    for path in ("app/lonely.py", "app/forgotten.py"):
+        assert found[path, None].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+def test_a_go_folder_is_one_package(tmp_path):
+    found = _analyze(
+        tmp_path,
+        {
+            "go.mod": "module example.com/a\n",
+            "main.go": "package main\n\nfunc main() {}\n",
+            "old/first.go": "package old\n\nfunc One() {}\n",
+            "old/second.go": "package old\n\nfunc Two() {}\n",
+        },
+    )
+    files = [f for (path, name), f in found.items() if path.startswith("old/") and name is None]
+    assert len(files) == 2
+    assert not any(_says(f, _FOLDER_LINE) for f in files)
+
+
+# -- name and path ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("writer", "text"),
+    [
+        ("plugins.json", '{"load": ["user_avatar"]}'),
+        ("web/page.html", "<user-avatar></user-avatar>"),
+        ("web/list.js", 'load("./widgets/user-avatar");'),
+        ("lib/kinds.rb", "KINDS = [UserAvatar]"),
+        ("tests/test_it.py", "NAMES = {'USER_AVATAR'}"),
+    ],
+)
+def test_a_name_written_in_any_casing_is_a_doubt(tmp_path, writer, text):
+    found = _analyze(tmp_path, {**_APP, "app/user_avatar.py": "def solitary(): ...\n", writer: text})
+    file = found["app/user_avatar.py", None]
+    assert file.confidence == RISK_CAP_CONFIDENCE
+    assert _says(file, f"Its name 'user_avatar' is written in {writer}")
+    # The name of a file says nothing about each thing it exports.
+    assert found["app/user_avatar.py", "solitary"].confidence == WEAK_DOUBT_CONFIDENCE
+
+
+def test_prose_uses_no_name_but_names_a_path(tmp_path):
+    prose = _analyze(tmp_path / "a", {**_LONE, "README.md": "The lonely module is old.\n"})
+    assert prose["app/lonely.py", None].confidence == WEAK_DOUBT_CONFIDENCE
+    path = _analyze(tmp_path / "b", {**_LONE, "README.md": "Run app/lonely.py by hand.\n"})
+    assert path["app/lonely.py", None].confidence == RISK_CAP_CONFIDENCE
+    assert _says(path["app/lonely.py", None], "Its path is written in README.md")
+    assert _says(path["app/lonely.py", "solitary"], "Its file may be in use. Its path is written")
+
+
+def test_every_spelling_of_a_name_is_one():
+    spelled = {any_casing(s) for s in ("UserAvatar", "userAvatar", "user_avatar", "user-avatar")}
+    assert spelled == {b"useravatar"}
+    assert any_casing("café") == any_casing("ab") == b""
+
+
+def test_names_paths_and_spellings_share_one_walk(monkeypatch):
+    walks = []
+    monkeypatch.setattr(
+        Mentions, "_walk", lambda self, *a, _walk=Mentions._walk: walks.append(1) or _walk(self, *a)
+    )
+    mentions = Mentions({"a.py": b"import user_avatar  # lib/b.py", "lib/b.py": b""})
+    mentions.expect([b"import"], ["lib/b.py"], [b"useravatar"])
+    assert mentions.writers({b"import"}) == {b"import": {"a.py"}}
+    assert mentions.namers({"lib/b.py"}) == {"lib/b.py": ["a.py"]}
+    assert mentions.spellers({b"useravatar"}) == {b"useravatar": ["a.py"]}
+    assert len(walks) == 1
+
+
+# -- marks -----------------------------------------------------------------------
+
+
+def test_a_mark_is_a_doubt_about_the_file_and_what_carries_it(tmp_path):
+    source = "from app import hooks\n\n@hooks\ndef solitary(): ...\n\ndef plain_one(): ...\n"
+    found = _analyze(tmp_path, {**_LONE, "app/lonely.py": source})
+    assert _says(found["app/lonely.py", None], "Carries @hooks, which something may look for")
+    for name in (None, "solitary", "plain_one"):
+        assert found["app/lonely.py", name].confidence == RISK_CAP_CONFIDENCE
+
+
+def test_a_mark_stands_when_the_parser_loses_its_class(tmp_path):
+    # Not valid C#, so the class has no node to carry the mark.
+    lost = '[GameRequest("/x")]\npublic class Lost {\n  void Run() { a?.B = ; }\n  int = \n}\n'
+    found = _analyze(tmp_path, {"A.cs": lost, "B.cs": "class Program { static void Main() {} }\n"})
+    assert _says(found["A.cs", None], "Carries [GameRequest]")
+
+
+def test_a_template_event_is_no_mark(tmp_path):
+    vue = '<template><b @click="go">x</b></template>\n<script>\nexport default {}\n</script>\n'
+    marked = vue.replace("export default", "@Component\nexport default")
+    found = _analyze(
+        tmp_path,
+        {
+            "src/main.ts": "export const a = 1;\n",
+            "src/One.vue": vue,
+            "src/Two.vue": marked,
+        },
+    )
+    assert not _says(found["src/One.vue", None], "Carries")
+    assert _says(found["src/Two.vue", None], "Carries @Component")
+
+
+# -- languages -------------------------------------------------------------------
+
+
+def test_an_export_in_a_weak_language_needs_a_look(tmp_path):
+    found = _analyze(tmp_path, {"lib/a.rb": "class SolitaryThing\nend\n"})
+    assert found["lib/a.rb", "SolitaryThing"].confidence == RISK_CAP_CONFIDENCE
+    assert _says(found["lib/a.rb", "SolitaryThing"], "Some ruby references resolve to no")
+
+
+def test_a_swift_member_that_objective_c_can_call_is_in_doubt(tmp_path):
+    # Objective-C writes ``addRowWithLabel:``, so a search for the Swift name misses it.
+    found = _analyze(
+        tmp_path,
+        {
+            "App/TableHelpers.swift": (
+                "import AppKit\nextension NSTableView {\n"
+                "  @objc func addRow(label: String) {}\n}\n"
+            ),
+            "App/main.m": 'int main() { [t addRowWithLabel:@"x"]; }\n',
+        },
+    )
+    file = found["App/TableHelpers.swift", None]
+    assert file.confidence == RISK_CAP_CONFIDENCE
+    assert _says(file, "Carries [@objc]")
+
+
+def test_swift_init_deinit_and_typealias_are_never_judged_alone(tmp_path):
+    source = (
+        "public class Holder {\n  public typealias Key = Int\n  public init(a: Key) {}\n  deinit {}\n}\n"
+        "public typealias Alias = String\npublic func freeOne() {}\n"
+    )
+    names = {name for _, name in _analyze(tmp_path, {"Sources/A.swift": source})}
+    assert "freeOne" in names
+    assert not names & {"init", "deinit", "Key", "Alias"}
+
+
+# -- programs and macros -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("main", "is_program"),
+    [
+        ("public static void Main(string[] args)", True),
+        ("static async Task<int> Main()", True),
+        ("public void Main()", False),
+        ("static void MainLoop()", False),
+    ],
+)
+def test_a_csharp_file_with_a_static_main_is_a_program(tmp_path, main, is_program):
+    app = f"namespace Tray {{ public static class TrayApp {{ {main} {{ }} }} }}\n"
+    found = _analyze(tmp_path, {"src/TrayApp.cs": app, "src/Other.cs": "namespace O;\n"})
+    assert (("src/TrayApp.cs", None) not in found) is is_program
+
+
+def test_a_name_a_c_macro_builds_is_in_doubt(tmp_path):
+    source = (
+        "#define ADD(name) \\\n    reg(#name, &demo_api_##name)\n"
+        "#define LEVEL(l) Create##l##Logger(1)\n"
+        "static int demo_api_print(void) { return 1; }\n"
+        "int CreateErrorLogger(int x) { return x; }\n"
+        "int unrelated_call(void) { return 2; }\n"
+    )
+    found = _analyze(tmp_path, {"api.c": source})
+    assert _says(found["api.c", "demo_api_print"], "The macro ADD in api.c may build its name")
+    assert _says(found["api.c", "CreateErrorLogger"], "The macro LEVEL in api.c")
+    assert not _says(found["api.c", "unrelated_call"], "macro")
+
+
+def test_a_function_a_file_scope_macro_calls_by_its_prefix_is_in_doubt(tmp_path):
+    source = (
+        "G_DEFINE_TYPE (DemoThing, demo_thing, G_TYPE_OBJECT)\n"
+        "static void demo_thing_init(void *t) {}\n"
+        "static void demo_other(void *t) {}\n"
+    )
+    found = _analyze(tmp_path, {"g.c": source})
+    assert _says(found["g.c", "demo_thing_init"], "The macro G_DEFINE_TYPE in its file")
+    assert not _says(found["g.c", "demo_other"], "macro")
+
+
+def test_a_helper_only_a_macro_body_calls_is_used(tmp_path):
+    source = (
+        "static void helper_log(int x) {}\n#define LOG(x) helper_log(x)\n"
+        "int run(void) { LOG(1); return 0; }\n"
+    )
+    assert ("g.c", "helper_log") not in _analyze(tmp_path, {"g.c": source})
+
+
+def test_source_that_another_language_reads_as_data_is_in_doubt(tmp_path):
+    found = _analyze(
+        tmp_path,
+        {
+            "app/main.py": 'print(open("app/stubs/library.cs").read())\n',
+            "app/stubs/library.cs": "namespace System { public class Console { } }\n",
+        },
+    )
+    assert found["app/stubs/library.cs", None].confidence == RISK_CAP_CONFIDENCE
+    assert found["app/stubs/library.cs", "Console"].confidence == RISK_CAP_CONFIDENCE
+
+
+def test_the_summary_counts_from_the_floor_of_the_list(tmp_path):
+    listed = _analyze(tmp_path, _LONE)["app/lonely.py", None]
+    report = DeadCodeReport.from_findings([listed])
+    assert report.confidence_summary == {"high": 0, "medium": 1, "low": 0}
+    listed.confidence = RISK_CAP_CONFIDENCE
+    report = DeadCodeReport.from_findings([listed])
+    assert report.confidence_summary == {"high": 0, "medium": 0, "low": 1}
