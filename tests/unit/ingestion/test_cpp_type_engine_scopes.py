@@ -687,3 +687,19 @@ TEST_CASE("a", "[b]") { CHECK( /*case*/one(2) ); SECTION("c") { CHECK(/*section*
 int kept = ASSERT(/*value*/one(1));
 """)
     assert found == {"case": "1", "section": "1", "value": "1"}
+
+
+def test_a_reference_to_a_name_goes_before_one_to_any_value(asked: Asked) -> None:
+    found = asked("""template <class T> const T& fixed(T& t) { return t; }
+template <class T> const T fixed(T&& t) { return t; }
+template <class T> void fixed(const T&&) = delete;
+template <class T> void none() { }
+template <class T, class U> void none() { }
+struct Rows { Unseen rows; int count; void see(); };
+void Rows::see() {
+  int own = 1;
+  /*field*/fixed(count); /*own*/fixed(own); /*library*/fixed(rows); /*value*/fixed(3);
+  /*unknown*/fixed(unknown()); /*nothing*/none();
+}
+""")
+    assert found == {"field": "1", "own": "1", "library": "1", "value": "2", "unknown": "?overload", "nothing": "?overload"}

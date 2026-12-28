@@ -814,7 +814,23 @@ def _is_more_special(a: Fit, b: Fit) -> bool:
         return not x.decl.tparams
     if not x.decl.tparams or _is_constrained(x):
         return False
-    return sum(map(_detail, a.params)) > sum(map(_detail, b.params))
+    mine, theirs = sum(map(_detail, a.params)), sum(map(_detail, b.params))
+    return mine > theirs if mine != theirs else _takes_the_name(a, b)
+
+
+def _takes_the_name(a: Fit, b: Fit) -> bool:
+    """Whether *a* has a ``T&`` for a name that *b* takes as a ``T&&``, and never the reverse."""
+    count = len(a.params)
+    if not count or count != len(b.params):
+        return False
+    ranks = zip(a.ranks[-count:], b.ranks[-count:], strict=True)
+    pairs = zip(a.params, b.params, ranks, strict=True)
+    apart = {
+        (p[2], q[2]) if not any(rank in _OPENS for rank in both) else None
+        for p, q, both in pairs
+        if p is not None and q is not None and p[0] == q[0] == "&" and p[2] != q[2]
+    }
+    return apart == {("&", "&&")}
 
 
 def _detail(t: Type) -> int:
