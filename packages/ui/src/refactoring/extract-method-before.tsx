@@ -23,7 +23,7 @@ export function ExtractMethodBefore({ plan }: { plan: RefactoringPlan }) {
   const lines = stagedLineCount(plan);
   const name = plan.target_symbol || (plan.file_path.split("/").pop() ?? plan.file_path);
   return (
-    <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+    <div>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <code className="min-w-0 break-all text-xs font-semibold text-[var(--color-text-primary)]">
           {name}

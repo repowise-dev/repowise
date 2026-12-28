@@ -1,3 +1,16 @@
+import type { Severity } from "../../health/tokens";
+
+/** One finding on the file: the one that opened the card. */
+export interface FileCardFinding {
+  label: string;
+  severity: Severity;
+  /** The line as shown, `~12` when it could not be confirmed. */
+  line?: number | string | null;
+  /** A quiet qualifier beside the line, such as "unconfirmed". */
+  note?: string | null;
+  snippet?: string | null;
+}
+
 /**
  * Universal file overview shape — render whatever sections have data.
  * Hosts pass undefined to hide a section. Designed to be assembled from
@@ -8,6 +21,9 @@ export interface FileCardData {
   file_path: string;
   language?: string;
   summary?: string;
+
+  /** Shown first, above everything else about the file. */
+  finding?: FileCardFinding;
 
   /** Git / churn / ownership signals. */
   git?: {
@@ -26,7 +42,7 @@ export interface FileCardData {
     last_fix_at?: string | null;
   };
 
-  /** Documentation status. When `has_doc` is false the section becomes a CTA. */
+  /** Documentation status. When `has_doc` is false the card says so. */
   docs?: {
     has_doc: boolean;
     doc_url?: string;
@@ -98,7 +114,7 @@ export function hotspotToFileCard(h: HotspotLike): FileCardData {
 }
 
 export interface FileCardLinks {
-  /** The file's own page — the card is a preview of it, so it leads the row. */
+  /** The file's own page: the card is a preview of it. */
   file?: string;
   graph?: string;
   docs?: string;

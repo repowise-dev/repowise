@@ -110,7 +110,7 @@ export function OwnerTable({
                     <button
                       type="button"
                       onClick={() => onSortChange(c.key as OwnerSortKey)}
-                      className="tracking-[0.12em] hover:text-[var(--color-text-primary)]"
+                      className="rounded uppercase tracking-[inherit] hover:text-[var(--color-text-primary)]"
                     >
                       {head}
                       {active && <span aria-hidden> ↓</span>}
@@ -148,7 +148,7 @@ export function OwnerTable({
                       {href ? (
                         <A
                           href={href}
-                          className="block font-medium text-[var(--color-text-primary)] no-underline hover:text-[var(--color-accent-primary)] [text-wrap:pretty]"
+                          className="block font-medium text-[var(--color-text-primary)] no-underline hover:underline underline-offset-2 [text-wrap:pretty]"
                         >
                           {displayName}
                         </A>

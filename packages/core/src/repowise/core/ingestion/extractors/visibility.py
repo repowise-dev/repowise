@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.pyparse import parse_python
 
+from ..commonjs_exports import EXPORTS_WRITE_RE
 from .helpers import node_text
 
 if TYPE_CHECKING:
@@ -373,20 +374,6 @@ def php_visibility(_name: str, modifier_texts: list[str]) -> str:
 _TS_EXPORT_LIST_RE = re.compile(r"\bexport\s*\{([^}]*)\}")
 _TS_EXPORT_DEFAULT_RE = re.compile(r"\bexport\s+default\s+([A-Za-z_$][\w$]*)")
 _TS_EXPORT_ASSIGN_RE = re.compile(r"\bexport\s*=\s*([A-Za-z_$][\w$]*)")
-# CommonJS is a write to ``exports``, never a read: ``ext.exports``,
-# ``const prev = module.exports`` or a local ``exports.enabled`` is ordinary
-# code, and treating it as CommonJS kept every non-exported declaration in the
-# file public. A write assigns ``module.exports`` (or a member of it) or a
-# member of bare ``exports``, or ``Object.assign``/``defineProperty`` onto one.
-_CJS_MODULE_EXPORTS = r"""\bmodule\s*(?:\.\s*exports\b|\[\s*["']exports["']\s*\])"""
-_CJS_MEMBER = r"(?:\.\s*[A-Za-z_$][\w$]*|\[[^\]\n]*\])"
-_CJS_ASSIGN = r"\s*=(?![=>])"
-_TS_CJS_EXPORTS_RE = re.compile(
-    rf"{_CJS_MODULE_EXPORTS}(?:\s*{_CJS_MEMBER})?{_CJS_ASSIGN}"
-    rf"|(?<![.\w$])exports\s*{_CJS_MEMBER}{_CJS_ASSIGN}"
-    rf"|\b(?:defineProperty|assign)\(\s*(?:{_CJS_MODULE_EXPORTS}|exports\b)"
-)
-
 # The same list form, plus whatever follows the closing brace, so a clause with
 # a ``from`` source can be told from one without. Only the source-less form
 # publishes a name for a symbol the file declares itself; the other is a
@@ -456,7 +443,7 @@ def ts_deferred_export_names(src: str) -> frozenset[str] | None:
     dynamically, so per-name tracking is unreliable — return ``None`` and the
     caller keeps everything public (the safe direction).
     """
-    if _TS_CJS_EXPORTS_RE.search(src):
+    if EXPORTS_WRITE_RE.search(src):
         return None
     names: set[str] = set()
     for m in _TS_EXPORT_LIST_RE.finditer(src):
@@ -541,7 +528,8 @@ def refine_ts_visibility(
         return current_visibility
     if deferred_exports is None:
         return current_visibility
-    node = def_node.parent
+    # ``export default () => {}`` is itself the definition.
+    node = def_node if def_node.type == "export_statement" else def_node.parent
     while node is not None:
         if node.type == "export_statement":
             if _ts_in_module_augmentation(node):

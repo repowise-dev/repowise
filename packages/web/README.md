@@ -30,7 +30,9 @@ npm run dev                   # web UI with hot reload on :3000
 ```
 
 The server-side API address defaults to `http://localhost:7337`; set
-`REPOWISE_API_URL` to point elsewhere. See
+`REPOWISE_API_URL` to point elsewhere. Start the API with `REPOWISE_UI_PORT=3000`
+in its environment: without an API key it refuses requests that come from a web
+UI on a port it was not told about, so pages that send data fail. See
 [CONTRIBUTING.md](../../.github/CONTRIBUTING.md).
 
 ## Documentation

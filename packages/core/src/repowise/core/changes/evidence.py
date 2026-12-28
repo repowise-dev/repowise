@@ -59,7 +59,8 @@ if TYPE_CHECKING:
 #: Bumped when a field is renamed or removed or changes meaning; adding one does
 #: not. A checklist kept before ``structure`` was added has no such item until a
 #: refresh; every reader takes a missing kind as not gathered.
-EVIDENCE_SCHEMA_VERSION = 1
+#: 2 (0.66): a respaced type is no signature change, so kept verdicts are read again.
+EVIDENCE_SCHEMA_VERSION = 2
 
 Status = Literal["ok", "attention", "unknown"]
 Basis = Literal["measured", "inferred", "declared", "unresolved"]
@@ -313,17 +314,14 @@ def _structure_value(facts: StructureFacts) -> dict[str, Any]:
 
 def _structure_notes(facts: StructureFacts) -> list[dict[str, Any]]:
     """Why a fact was not read, and where a list was cut short."""
-    from repowise.core.changes.structure import MAX_MANIFESTS, MAX_ROWS
+    from repowise.core.changes.structure import MAX_ROWS
 
+    # Past the manifest cap the dependencies are unread, and their reason says so.
     notes = [
         ("dependencies", facts.dependencies_reason),
         ("links", facts.links_reason),
         ("api", facts.api_reason),
     ]
-    if len(facts.manifests) > MAX_MANIFESTS:
-        notes.append(
-            ("dependencies", f"read the first {MAX_MANIFESTS} of {len(facts.manifests)} manifests")
-        )
     for fact, rows in (
         ("files", facts.files),
         ("dependencies", facts.dependencies),

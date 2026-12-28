@@ -189,7 +189,7 @@ describe("HealthFileDrawer verdict", () => {
     // Ink, not accent: the accent is the primary action's alone (focus rings aside).
     expect(plan.className).toContain("text-[var(--color-text-secondary)]");
     expect(plan.className).not.toMatch(/(^|\s)text-\[var\(--color-accent/);
-    expect(screen.getAllByRole("button", { name: "Agent prompt" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Copy prompt" })).toHaveLength(1);
   });
 });
 
@@ -340,7 +340,24 @@ describe("HealthFileDrawer vital signs", () => {
     expect(read("Test file")).toBe("found");
     expect(read("Coverage")).toBe("12%");
     expect(read("Changes often")).toBe("yes");
-    expect(read("Bug fixes")).toBe("a few");
+    expect(read("Bug fixes")).toBe("2");
+  });
+
+  it("counts a single bug fix as one", () => {
+    render(<HealthFileDrawer open onClose={() => {}} metric={metric()} signals={signals({ prior_defect_count: 1 })} />);
+    const vitals = within(screen.getByRole("list", { name: "Vital signs" }));
+    expect(vitals.getByText("Bug fixes").nextElementSibling?.textContent).toBe("1");
+  });
+
+  it.each([
+    { is_hotspot: true, commit_count_90d: 5, says: "yes" },
+    { is_hotspot: false, commit_count_90d: 14, says: "no" },
+    // An older server sends no verdict: the commit count answers.
+    { is_hotspot: null, commit_count_90d: 14, says: "yes" },
+  ])("follows the Hotspots list on how often a file changes: $is_hotspot, $commit_count_90d", ({ says, ...s }) => {
+    render(<HealthFileDrawer open onClose={() => {}} metric={metric()} signals={signals(s)} />);
+    const vitals = within(screen.getByRole("list", { name: "Vital signs" }));
+    expect(vitals.getByText("Changes often").nextElementSibling?.textContent).toBe(says);
   });
 
   it("drops code facts for a file health does not analyse", () => {
@@ -476,7 +493,7 @@ describe("HealthFileDrawer honest states", () => {
   it("keeps the prompt and makes no all-clear for a low score with nothing loaded", () => {
     render(<HealthFileDrawer open onClose={() => {}} metric={metric({ score: 3.2 })} />);
     expect(screen.queryByText(/Nothing needs fixing/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Agent prompt" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
   });
 
   it("does not call the file clean after its last issue is resolved here", async () => {

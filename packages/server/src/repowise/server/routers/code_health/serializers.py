@@ -165,6 +165,7 @@ def _file_signals_to_dict(s: FileSignals) -> dict:
         "lines_added_90d": s.lines_added_90d,
         "lines_deleted_90d": s.lines_deleted_90d,
         "commit_count_90d": s.commit_count_90d,
+        "is_hotspot": s.is_hotspot,
         "age_days": s.age_days,
         "history": s.history,
         "primary_owner_name": s.primary_owner_name,

@@ -16,7 +16,7 @@ from sqlalchemy.exc import OperationalError
 from repowise.cli.commands import doc_drift_cmd
 from repowise.core.analysis.doc_drift.constants import DETECTION_BASIS
 from repowise.core.persistence.crud import serialize_doc_drift_row
-from tests.unit.cli.test_format_json_rollout import _split_runner
+from tests.unit._cli_runner import split_runner
 
 
 class _Row:
@@ -123,7 +123,7 @@ def test_a_refusal_under_a_machine_format_keeps_stdout_empty(monkeypatch, tmp_pa
         return doc_drift_cmd._NO_INDEX
 
     monkeypatch.setattr(doc_drift_cmd, "run_async", _run)
-    result = _split_runner().invoke(doc_drift_cmd.doc_drift_command, ["--format", fmt])
+    result = split_runner().invoke(doc_drift_cmd.doc_drift_command, ["--format", fmt])
     assert result.exit_code == 1
     assert result.stdout.strip() == stdout
     assert "No readable Repowise index" in result.stderr
@@ -146,7 +146,7 @@ def test_a_missing_drift_table_becomes_the_stale_sentinel(monkeypatch, tmp_path)
     class _Session:
         pass
 
-    def _fake_session(_root):
+    def _fake_session(_root, **_kw):
         import contextlib
 
         @contextlib.asynccontextmanager
@@ -198,7 +198,7 @@ def test_kind_and_confidence_filters_reach_the_query_and_the_rows(monkeypatch, t
     monkeypatch.setattr(crud, "get_doc_drift_findings", _fake)
 
     @contextlib.asynccontextmanager
-    async def _cm(_root):
+    async def _cm(_root, **_kw):
         yield (object(), "repo-id")
 
     monkeypatch.setattr(doc_drift_cmd, "repo_index_session", _cm)

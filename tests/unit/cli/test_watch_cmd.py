@@ -172,7 +172,6 @@ class TestSingleRepoTrigger:
             done.set()
 
         monkeypatch.setattr("repowise.cli.commands.update_cmd.command.run_update", fake_run_update)
-        monkeypatch.setattr(watch_cmd, "ensure_repowise_dir", lambda _p: None)
 
         started = threading.Event()
 
@@ -222,6 +221,15 @@ class TestSingleRepoTrigger:
         assert calls[0]["include_working_tree"] is True
         assert calls[0]["path"] == str(tmp_path)
         assert calls[0]["index_only"] is False
+
+    def test_a_folder_without_an_index_is_left_to_the_update(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """A fresh git worktree has none: its first update copies the main checkout's."""
+        calls = self._fire(monkeypatch, tmp_path)
+
+        assert len(calls) == 1
+        assert not (tmp_path / ".repowise").exists()
 
     def test_index_only_is_passed_through(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
         calls = self._fire(monkeypatch, tmp_path, index_only=True)

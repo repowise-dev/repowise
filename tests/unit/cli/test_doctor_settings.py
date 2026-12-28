@@ -233,3 +233,22 @@ def test_json_carries_the_settings_rows_in_the_doctor_shape(repo, monkeypatch) -
     assert "settings" not in by_id
     assert "hunter2" not in result.output
     assert "ftp://***@x" in by_id["setting-openai-base-url"]["detail"]
+
+
+def test_a_wrong_name_beside_a_right_one_keeps_the_right_one(repo) -> None:
+    _write(repo, "mcp:\n  tools: [core, +get_helth]\n")
+    ctx, rows = _rows(repo)
+    row = rows["setting-mcp-tools"]
+    assert (row.level, row.fix) == ("fail", "repowise config set mcp.tools core")
+    assert "unknown tool +get_helth. Did you mean get_health?" in row.detail
+    # The server lists the core profile from it, so --repair must not drop it.
+    assert ctx.invalid_settings == []
+
+
+def test_a_tool_list_with_nothing_right_in_it_is_reset(repo) -> None:
+    _write(repo, "mcp:\n  tools: standrad\n")
+    ctx, rows = _rows(repo)
+    row = rows["setting-mcp-tools"]
+    assert (row.level, row.fix) == ("fail", "repowise config reset mcp.tools")
+    assert "unknown tool standrad. Did you mean standard?" in row.detail
+    assert ctx.invalid_settings == ["mcp.tools"]

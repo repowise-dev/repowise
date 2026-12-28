@@ -218,6 +218,28 @@ def ground_span_citations(
     return _SPAN_CITE_RE.sub(ground, content), cited
 
 
+def ground_flow_citations(content: str, spans_by_file: Mapping[str, list[Span]]) -> str:
+    """Keep a citation that sits inside a step or doc span as written; ground the rest.
+
+    The excerpts number the lines a step calls from, so a narrow citation
+    (``command.py:532-564``) points at the lines that carry a paragraph's
+    claim. Snapping it out to the whole function, as the shared grounding
+    does for spans it cannot place, would make every paragraph on a long
+    step cite the same range.
+    """
+
+    def ground(match: re.Match[str]) -> str:
+        path = _unique_file(match.group(1).removeprefix("./"), spans_by_file)
+        start = int(match.group(2))
+        end = int(match.group(3) or start)
+        spans = spans_by_file.get(path or "", ())
+        if any(a <= start <= end <= b for a, b, _ in spans):
+            return f"`{path}:{start}-{end}`"
+        return ground_span_citations(match.group(0), spans_by_file)[0]
+
+    return _SPAN_CITE_RE.sub(ground, content)
+
+
 def _unique_file(cited: str, files: Collection[str]) -> str | None:
     """The evidence file *cited* names, written in full or as a unique suffix."""
     if cited in files:

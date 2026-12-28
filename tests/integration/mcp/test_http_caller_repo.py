@@ -28,13 +28,15 @@ from tests.unit.workspace.test_registry import _make_workspace
 @pytest.fixture
 def daemon(tmp_path, monkeypatch):
     """One server for every client: FastMCP builds its session manager once."""
-    from repowise.server.mcp_server import ensure_full_surface, mcp
+    from repowise.server.mcp_server import _tool_selection, ensure_full_surface, mcp
 
     @asynccontextmanager
     async def no_lifespan(_server):
         yield {}
 
     ensure_full_surface()
+    # A server booted earlier in this process may have trimmed the shared tool list.
+    monkeypatch.setattr(mcp._tool_manager, "_tools", dict(_tool_selection._full_surface))
     monkeypatch.setattr(mcp._mcp_server, "lifespan", no_lifespan)
     workspace = _make_workspace(tmp_path, ["backend", "frontend"], "backend")
     monkeypatch.setattr(_state, "_registry", RepoRegistry(tmp_path, workspace))

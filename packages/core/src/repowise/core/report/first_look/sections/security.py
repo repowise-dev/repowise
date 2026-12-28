@@ -91,6 +91,7 @@ async def collect(ctx: FirstLookContext) -> Collected:
                 ),
                 origin=ctx.origin(path),
                 priority=action.effective_priority,
+                place=ctx.places.get(action.action_id),
                 members=(Member("action", action.action_id, action.fingerprint),),
             )
         )

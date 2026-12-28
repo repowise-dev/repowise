@@ -29,6 +29,7 @@ import {
   fixFirstScopeSentence,
   fixLocation,
 } from "./scope";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 export interface FixFirstListProps {
   queue: FixFirstQueue | undefined;
@@ -100,7 +101,7 @@ export function FixFirstList({
         type="checkbox"
         checked={scope === "all"}
         onChange={(e) => onScopeChange(e.target.checked ? "all" : "production")}
-        className="h-3.5 w-3.5 accent-[var(--color-accent-primary)]"
+        className="h-3.5 w-3.5 accent-[var(--color-control-selected)]"
       />
       Include tests
     </label>
@@ -130,7 +131,7 @@ export function FixFirstList({
   const excludedControl =
     excludedTotal > 0 ? (
       <Popover>
-        <PopoverTrigger className="rounded text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+        <PopoverTrigger className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}>
           <span className="tabular-nums">{formatNumber(excludedTotal)}</span> excluded
         </PopoverTrigger>
         <PopoverContent align="start">
@@ -146,6 +147,8 @@ export function FixFirstList({
 
   return (
     <OverviewSection
+      // The Overview's findings inventory links here ("View ranked health fixes").
+      id="fix-first"
       title={title}
       flush={flush}
       collapsible

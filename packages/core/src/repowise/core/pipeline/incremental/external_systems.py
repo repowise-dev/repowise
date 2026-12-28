@@ -15,6 +15,7 @@ async def refresh_external_systems(
     repo_path: Any,
     file_diffs: list,
     *,
+    full_scope: bool = False,
     log: LogFn | None = None,
 ) -> bool:
     """Re-extract + reconcile external systems (C4 L1) when a package file changed.
@@ -28,7 +29,8 @@ async def refresh_external_systems(
 
     When one did change, the *whole* repo is re-extracted: it's cheap,
     and only a complete set supports a clean reconcile that also drops deps
-    removed from a manifest. The table is then replaced (removed deps pruned)
+    removed from a manifest. *full_scope* is a run over every file, whose diff names only
+    indexed ones, and a manifest often is not. The table is then replaced (removed deps pruned)
     and ``external:{name}`` graph nodes re-linked so a brand-new dependency's
     node isn't left with a NULL FK.
 
@@ -41,26 +43,12 @@ async def refresh_external_systems(
     from repowise.core.ingestion.external_systems import affects_packages
 
     paths = [p for fd in file_diffs or [] for p in (fd.path, getattr(fd, "old_path", None)) if p]
-    if not any(affects_packages(p) for p in paths):
+    if not (full_scope or any(affects_packages(p) for p in paths)):
         return False
 
-    from repowise.core.ingestion.external_systems import extract_external_systems
+    from repowise.core.ingestion.external_systems import external_system_rows
 
-    records = await asyncio.to_thread(extract_external_systems, Path(repo_path))
-    systems = [
-        {
-            "name": r.name,
-            "display_name": r.display_name,
-            "ecosystem": r.ecosystem,
-            "category": r.category,
-            "io_kind": r.io_kind,
-            "version": r.version,
-            "declared_in": r.declared_in,
-            "is_dev_dep": r.is_dev_dep,
-            "package": r.package,
-        }
-        for r in records
-    ]
+    systems = await asyncio.to_thread(external_system_rows, Path(repo_path))
 
     from repowise.core.persistence.crud import (
         build_external_system_link_map,

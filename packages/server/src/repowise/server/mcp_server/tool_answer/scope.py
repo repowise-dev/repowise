@@ -1,4 +1,4 @@
-"""A get_answer ``scope``: one or several path prefixes, read against the index.
+"""A get_answer or search_codebase ``scope``: one or several path prefixes, read against the index.
 
 Agents pass several directories in one scope ("pkg/maps pkg/datapath",
 "a/, b/") and directories the index does not hold. Read as one literal prefix,
@@ -19,12 +19,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from sqlalchemy import func, or_, select, union
+from sqlalchemy import select, union
 
 from repowise.core.persistence.crud import indexed_file
 from repowise.core.persistence.models import GraphNode, Page
 from repowise.server.mcp_server._line_hits import _git_paths
-from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR
+from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR, scope_label
+from repowise.server.mcp_server._search_scope import path_under
 from repowise.server.mcp_server.tool_answer.documents import _is_document
 from repowise.server.mcp_server.tool_answer.synthesis import _normalize_scope
 
@@ -43,9 +44,31 @@ class ScopeResolution(NamedTuple):
     nearest: list[str]
 
 
-def scope_label(scope: str) -> str:
-    """A canonical scope as a reply names it: ``pkg/a/, pkg/b/``."""
-    return ", ".join(f"{p}/" for p in scope.split(SCOPE_SEPARATOR))
+def _missing_label(scoped: ScopeResolution) -> str:
+    return ", ".join(f"{p}/" for p in scoped.missing)
+
+
+def scope_miss_note(scoped: ScopeResolution) -> str:
+    """What a call says when no prefix of its scope holds an indexed file."""
+    retry = (
+        f"Nearest indexed directories: {', '.join(scoped.nearest)}. "
+        "Retry with one of them, or omit scope."
+        if scoped.nearest
+        else "Omit scope to search the whole repository."
+    )
+    return (
+        f"Scope {_missing_label(scoped)} holds no indexed file, so nothing was searched. {retry}"
+    )
+
+
+def scope_gap_note(scoped: ScopeResolution) -> str | None:
+    """The prefixes the index lacks, when the call searched the others."""
+    if not (scoped.missing and scoped.scope):
+        return None
+    return (
+        f"{_missing_label(scoped)} holds no indexed file; "
+        f"searched {scope_label(scoped.scope)} only."
+    )
 
 
 def _outermost(prefixes: list[str]) -> list[str]:
@@ -55,12 +78,6 @@ def _outermost(prefixes: list[str]) -> list[str]:
         if not any(f"{p}/".startswith(f"{k}/") for k in kept):
             kept.append(p)
     return kept
-
-
-def _under(column: Any, prefix: str) -> Any:
-    """*column* is *prefix* or a path under it as a directory, exact case."""
-    under = f"{prefix}/"
-    return or_(column == prefix, func.substr(column, 1, len(under)) == under)
 
 
 def _indexed_paths(repo_id: Any) -> tuple[Any, Any]:
@@ -89,7 +106,7 @@ def _documents_under(root: Path | None, prefix: str) -> bool:
 async def _holds_files(session: Any, repo_id: Any, prefix: str, root: Path | None) -> bool:
     graph, pages = _indexed_paths(repo_id)
     for query, column in ((graph, GraphNode.node_id), (pages, Page.target_path)):
-        if await session.scalar(query.where(_under(column, prefix)).limit(1)) is not None:
+        if await session.scalar(query.where(path_under(column, prefix)).limit(1)) is not None:
             return True
     return await asyncio.to_thread(_documents_under, root, prefix)
 
@@ -159,8 +176,8 @@ async def _directories(session: Any, repo_id: Any, ancestor: str) -> Counter:
     under the deepest indexed parent, so a deep miss reads a subtree."""
     graph, pages = _indexed_paths(repo_id)
     if ancestor:
-        graph = graph.where(_under(GraphNode.node_id, ancestor))
-        pages = pages.where(_under(Page.target_path, ancestor))
+        graph = graph.where(path_under(GraphNode.node_id, ancestor))
+        pages = pages.where(path_under(Page.target_path, ancestor))
     counts: Counter = Counter()
     for (path,) in await session.execute(union(graph, pages)):
         parts = path.split("/")[:-1]
@@ -216,7 +233,7 @@ async def resolve_scope(
 
 
 def _holds_over(listed: list[str], prefix: str) -> bool:
-    """Whether *listed* holds *prefix* or a path under it as a directory (``_under``)."""
+    """Whether *listed* holds *prefix* or a path under it as a directory (``path_under``)."""
     under = f"{prefix}/"
     return any(p == prefix or p.startswith(under) for p in listed)
 

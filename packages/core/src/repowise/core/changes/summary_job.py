@@ -73,9 +73,25 @@ def start(repo_path: Path, repo_id: str, *, reader: bool = False) -> bool:
     module = __spec__.name if __spec__ is not None else __name__
     # -P: the cwd is the user's repo, and a top-level module there must not shadow ours.
     with contextlib.suppress(OSError):
-        spawn_detached([sys.executable, "-P", "-m", module, str(repo_path), repo_id], str(repo_path))
+        spawn_detached(
+            [sys.executable, "-P", "-m", module, str(repo_path), repo_id], str(repo_path)
+        )
+        _STARTED[str(Path(repo_path).resolve())] = time.monotonic()
         return True
     return False
+
+
+#: Runs this process spawned, by repo path, and when: a run takes its lock a
+#: moment after the spawn, and a reader must not take the gap for "none runs".
+_STARTED: dict[str, float] = {}
+#: How long a spawned run counts as starting before its lock must show.
+STARTING_SECONDS = 30.0
+
+
+def just_started(repo_path: Path | str) -> bool:
+    """Whether this process spawned a run for *repo_path* in the last :data:`STARTING_SECONDS`."""
+    at = _STARTED.get(str(Path(repo_path).resolve()))
+    return at is not None and time.monotonic() - at < STARTING_SECONDS
 
 
 def _index_running(repo_path: Path) -> bool:
@@ -96,14 +112,14 @@ def _wait_for_index(repo_path: Path) -> bool:
 async def _run(repo_path: Path, repo_id: str) -> int:
     from repowise.core.generation.cost_tracker import CostTracker
     from repowise.core.persistence import create_engine, create_session_factory
-    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.database import existing_db_url
 
     from .summary import build_provider, summaries_wanted, summarize_pending
 
     # Read again after the wait: the switch, offline mode or the model may have changed.
     if not summaries_wanted(repo_path):
         return 0
-    engine = create_engine(resolve_db_url(repo_path))
+    engine = create_engine(existing_db_url(repo_path))
     try:
         factory = create_session_factory(engine)
         # Unbuffered: each call's cost row lands with it, so a run cut off at its
@@ -142,12 +158,21 @@ def _arm_deadline(repo_path: Path) -> threading.Timer:
 
 
 def main(argv: list[str]) -> int:
+    from repowise.core.background_jobs import ending_with_index, may_run
+
+    repo_path, repo_id = Path(argv[0]), argv[1]
+    if not may_run(repo_path):
+        return 0
+    with ending_with_index(repo_path):
+        return _summarize(repo_path, repo_id)
+
+
+def _summarize(repo_path: Path, repo_id: str) -> int:
     from repowise.core.update_lock import (
         release_change_summary_lock,
         try_acquire_change_summary_lock,
     )
 
-    repo_path, repo_id = Path(argv[0]), argv[1]
     if try_acquire_change_summary_lock(repo_path) is not None:
         return 0
     deadline = None

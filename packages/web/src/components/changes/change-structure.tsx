@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { MICRO } from "@repowise-dev/ui/health/tokens";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
-import { evidenceValueText } from "@/lib/changes";
+import { apiAnchor, evidenceValueText } from "@/lib/changes";
+import { HashTargetScroll } from "./hash-target-scroll";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type Row = Record<string, unknown>;
 
 const LINK =
-  "rounded-sm text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
-const HEAD = "text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]";
+  `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 const MONO = "font-mono [overflow-wrap:anywhere]";
 
 /** The knowledge graph opened on one file; file ids are stable (`zm:F:<path>`). */
@@ -35,10 +37,20 @@ export function mapTargets(
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1">
-      <h3 className={HEAD}>{title}</h3>
+      <h3 className={MICRO}>{title}</h3>
       <ul className="space-y-0.5 text-xs text-[var(--color-text-secondary)]">{children}</ul>
     </div>
   );
+}
+
+/**
+ * The row's certainty: the server's, else the rule for rows stored before it
+ * was written (a removal or a breaking signature is measured; any other
+ * signature change is not confirmed).
+ */
+export function rowCertainty(r: Row): "measured" | "uncertain" {
+  if (r.certainty === "measured" || r.certainty === "uncertain") return r.certainty;
+  return r.change === "removed" || r.effect === "breaking" ? "measured" : "uncertain";
 }
 
 /** Public symbols the change removed or changed in a way not known to be safe. */
@@ -48,12 +60,26 @@ async function MayBreak({ rows }: { rows: Row[] }) {
   return (
     <Group title={t("structureMayBreak")}>
       {rows.map((r, i) => (
-        <li key={`${i}-${String(r.symbol_id)}`}>
+        <li
+          key={`${i}-${String(r.symbol_id)}`}
+          // The briefing's might-break rows link here at this row.
+          id={typeof r.symbol_id === "string" ? apiAnchor(r.symbol_id) : undefined}
+          tabIndex={-1}
+          className="scroll-mt-24 rounded focus:outline-none target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
+        >
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
-          {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}
+          {r.change === "removed"
+            ? t("structureRemoved")
+            : rowCertainty(r) === "uncertain"
+              ? t("structureSignatureUncertain")
+              : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
           {typeof r.callers === "number" && (
-            <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: r.callers })}</span>
+            <span className="text-[var(--color-text-tertiary)]">
+              {" · "}
+              {t("structureCallers", { count: r.callers })}
+              {typeof r.guessed_callers === "number" && ` (${t("structureCallersGuessed", { count: r.guessed_callers })})`}
+            </span>
           )}
         </li>
       ))}
@@ -145,7 +171,7 @@ async function OnTheMap({ repoId, targets }: { repoId: string; targets: { name: 
   const t = await getTranslations("views.changes");
   return (
     <div className="space-y-1">
-      <h3 className={HEAD}>{t("structureOnMap")}</h3>
+      <h3 className={MICRO}>{t("structureOnMap")}</h3>
       <p className="text-xs text-[var(--color-text-tertiary)]">{t("structureOnMapHint")}</p>
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         {targets.map((c) => (
@@ -193,6 +219,7 @@ export async function ChangeStructure({
       <div className="space-y-3">
         {empty && <p className="text-xs text-[var(--color-text-secondary)]">{t("structureNothing")}</p>}
         <MayBreak rows={api} />
+        {api.length > 0 && <HashTargetScroll />}
         <Files rows={files} />
         <Dependencies rows={deps} />
         <Links rows={links} />

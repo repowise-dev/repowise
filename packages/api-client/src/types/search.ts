@@ -16,4 +16,6 @@ export interface SearchResultResponse {
   score: number;
   snippet: string;
   search_type: string;
+  /** The repository holding the page; null when the store searched cannot tell. */
+  repository_id?: string | null;
 }

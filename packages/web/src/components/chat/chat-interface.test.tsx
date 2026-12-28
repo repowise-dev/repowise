@@ -64,6 +64,14 @@ describe("chat route conversation lifecycle", () => {
     expect(mocks.loadConversation).not.toHaveBeenCalled();
   });
 
+  it("leads the empty chat with the questions about this repository's own files", async () => {
+    render(<ChatInterface repoId="r1" starters={["Who knows src/app.py best?"]} />);
+    await waitFor(() => expect(mocks.shellProps).not.toBeNull());
+    const [first, second] = mocks.shellProps!.suggestions as { text: string; source: string }[];
+    expect(first).toEqual({ text: "Who knows src/app.py best?", source: "page" });
+    expect(second!.source).toBe("static");
+  });
+
   it("restores only the conversation named by the URL", async () => {
     mocks.conversation = "c42";
     render(<ChatInterface repoId="r1" />);

@@ -240,3 +240,94 @@ async def test_targeted_findings_unchanged_when_nothing_is_held(setup_mcp, sessi
     result = await get_health(targets=[_APP])
     assert "findings_hidden" not in result
     assert "gated" not in result["_meta"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_lost_no_points_has_no_lead_and_counts_what_is_left_out(
+    setup_mcp, session, health_data
+):
+    """A performance finding costs nothing, so it is not the reason for the
+    score, and the empty list says it is there and how to read it."""
+    from repowise.core.persistence.crud import upsert_health_findings
+    from repowise.server.mcp_server import get_health
+
+    async def seed(*kinds: tuple[str, str, float]) -> None:
+        rows = [
+            {
+                "file_path": _APP,
+                "biomarker_type": kind,
+                "dimension": dimension,
+                "severity": "high",
+                "function_name": "run",
+                "line_start": 1,
+                "line_end": 90,
+                "details": {},
+                "health_impact": impact,
+                "reason": f"{kind} here",
+            }
+            for kind, dimension, impact in kinds
+        ]
+        await upsert_health_findings(session, health_data, rows, file_paths=[_APP])
+        await session.commit()
+
+    await _seed(session, health_data)
+    await seed(("io_in_loop", "performance", 0.0), ("assertion_free_test", "advisory", 0.0))
+    result = await get_health(targets=[_APP])
+    row = result["metrics"][0]
+    assert (row["primary_biomarker"], row["primary_reason"]) == (None, None)
+    assert row["total_deduction"] == 0.0
+    assert result["findings"] == [] and result["findings_total"] == 0
+    assert result["findings_hidden"] == (
+        "Not listed, as they cost no points: advisory 1, performance 1; "
+        'include=["advisory", "performance"] lists them.'
+    )
+    # The named call lists them, and has nothing left to say.
+    named = await get_health(targets=[_APP], include=["advisory", "performance"])
+    assert {f["biomarker_type"] for f in named["findings"]} == {"io_in_loop", "assertion_free_test"}
+    assert "findings_hidden" not in named
+
+    # A git marker that did cost points leads, and both parts are counted.
+    await seed(("io_in_loop", "performance", 0.0), ("change_entropy", "defect", 1.0))
+    both = await get_health(targets=[_APP])
+    assert both["metrics"][0]["primary_biomarker"] == "change_entropy"
+    assert both["findings_hidden"] == (
+        "1 held-back findings (history 1) carry 1.00 points of total_deduction not listed here; "
+        'include=["unverified"] lists them. '
+        'Not listed, as they cost no points: performance 1; include=["performance"] lists them.'
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include", [None, ["unverified"], ["performance"]])
+async def test_the_call_findings_hidden_names_lists_the_rows(
+    setup_mcp, session, health_data, include
+):
+    """A performance row on a vendored file needs both words, whichever of
+    them the caller already passed."""
+    import re
+
+    from repowise.core.persistence.crud import upsert_health_findings, upsert_health_metrics
+    from repowise.server.mcp_server import get_health
+
+    path = "vendor/lib.py"
+    await upsert_health_metrics(
+        session,
+        health_data,
+        [{"file_path": path, "score": 10.0, "max_ccn": 1, "max_nesting": 1, "nloc": 30,
+          "has_test_file": False, "module": "vendor", "code_origin": "vendored"}],
+    )
+    await upsert_health_findings(
+        session,
+        health_data,
+        [{"file_path": path, "biomarker_type": "io_in_loop", "dimension": "performance",
+          "severity": "high", "function_name": "run", "line_start": 1, "line_end": 9,
+          "details": {}, "health_impact": 0.0, "reason": "a query in a loop"}],
+        file_paths=[path],
+    )
+    await session.commit()
+    result = await get_health(targets=[path], include=include)
+    assert result["findings"] == []
+    (call,) = re.findall(r"include=(\[.*?\])", result["findings_hidden"])
+    assert call == '["performance", "unverified"]'
+    listed = await get_health(targets=[path], include=["performance", "unverified"])
+    assert [f["biomarker_type"] for f in listed["findings"]] == ["io_in_loop"]

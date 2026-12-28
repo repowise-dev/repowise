@@ -127,7 +127,6 @@ def _finish_upgrade_state(
     state: dict[str, Any],
     cfg: dict[str, Any],
     *,
-    head: str | None,
     config: Any,
     commit_limit: Any,
     total_pages: int,
@@ -138,10 +137,10 @@ def _finish_upgrade_state(
 
     A model run records ``llm`` so later updates take the model path. A keyless
     run records documentation built from code and no provider, as a keyless
-    ``init`` does.
+    ``init`` does. ``last_sync_commit`` stays: the graph is the stored one, so a
+    commit made during the run is still the next update's to bring in.
     """
     written = bool(provider_block.get("name"))
-    state["last_sync_commit"] = head
     state.update(docs_mode_state_fields("llm" if written else "deterministic"))
     state["git_tier"] = "full"
     state["run_mode"] = "standard"
@@ -188,7 +187,7 @@ def _finish_upgrade_state(
     )
 
 
-def _stamp_upgrade_inputs(repo_path: Path, state: dict[str, Any], *, head: str | None) -> None:
+def _stamp_upgrade_inputs(repo_path: Path, state: dict[str, Any]) -> None:
     """Record completed generation after the upgrade's final config write."""
     from repowise.cli.commands.update_cmd.command import _current_renderer_fingerprint
     from repowise.cli.commands.update_cmd.config_changes import classify_config_changes
@@ -200,5 +199,5 @@ def _stamp_upgrade_inputs(repo_path: Path, state: dict[str, Any], *, head: str |
         state["config_fingerprint"] = changes.curr_fingerprint
         state["config_dependency_fingerprints"] = changes.curr_dependency_fps
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
-    if head is not None:
-        state["last_docs_commit"] = head
+    if state.get("last_sync_commit"):
+        state["last_docs_commit"] = state["last_sync_commit"]

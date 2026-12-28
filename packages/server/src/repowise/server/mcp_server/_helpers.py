@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.decisions.lifecycle import HISTORY_CURRENCIES, is_governing
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud.repository import get_repository_by_path
+from repowise.core.persistence.crud.repository import get_repository_by_path, own_store_repository
 from repowise.core.persistence.models import (
     Repository,
 )
@@ -188,6 +188,10 @@ async def _default_repo(session: AsyncSession) -> Repository:
     scoped = await _scoped_repo(session)
     if scoped is not None:
         return scoped
+    if not _reads_served_store(session):
+        own = await own_store_repository(session)
+        if own is not None:
+            return own
     served = _state.served_path()
     if served:
         for key in dict.fromkeys((served, str(Path(served).resolve()))):

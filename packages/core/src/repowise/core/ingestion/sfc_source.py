@@ -1101,6 +1101,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .lang_helpers.source_prep import prepare_kotlin_source
 
         return prepare_kotlin_source(source)
+    if language == "swift" and source:
+        from .lang_helpers.source_prep import prepare_swift_source
+
+        return prepare_swift_source(source)
     if language == "cobol" and source:
         from .cobol import prepare_cobol_source
 
@@ -1117,4 +1121,8 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .lang_helpers.preproc_arms import blank_csharp_preproc_arms
 
         return blank_csharp_preproc_arms(source)
+    if language == "gdscript" and source:
+        from .lang_helpers.source_prep import prepare_gdscript_source
+
+        return prepare_gdscript_source(source)
     return source

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import zipfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
@@ -16,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
@@ -26,7 +28,13 @@ from repowise.core.persistence.models import (
     Repository,
 )
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
-from repowise.server.deps import get_db_session, get_fts, request_principal, verify_api_key
+from repowise.server.deps import (
+    enforce_every_repo_scope,
+    get_db_session,
+    get_fts,
+    request_principal,
+    verify_api_key,
+)
 from repowise.server.job_executor import execute_job
 from repowise.server.routers._repo_generate import (
     GenerateRequestBody,
@@ -95,6 +103,22 @@ def _sent_metadata(body: RepoCreate) -> tuple[str | None, str | None]:
     )
 
 
+async def _is_registered(request: Request, session: AsyncSession, local_path: str) -> bool:
+    """Whether the checkout at *local_path*, however it is spelled, belongs to a
+    repository of this server or to a workspace member, indexed or not."""
+
+    def spelled(path: str | Path) -> str:
+        return os.path.normcase(Path(path).resolve())
+
+    state = request.app.state
+    known = [path for path in await session.scalars(select(Repository.local_path)) if path]
+    ws_config = getattr(state, "workspace_config", None)
+    ws_root = getattr(state, "workspace_root", None)
+    if ws_config is not None and ws_root is not None:
+        known += [Path(ws_root) / entry.path for entry in ws_config.repos]
+    return spelled(local_path) in {spelled(path) for path in known}
+
+
 async def _new_row_metadata(
     session: AsyncSession, body: RepoCreate
 ) -> tuple[str | None, str | None]:
@@ -142,6 +166,8 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
+    if await _is_registered(request, session, body.local_path):
+        await enforce_every_repo_scope(request)
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
         settings = await _settings_to_store(
@@ -465,7 +491,7 @@ async def delete_repo(
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
         try:
-            await repo_fts.delete_many(page_ids)
+            await repo_fts.for_repository(repo_id).delete_many(page_ids)
         except SQLAlchemyError:
             logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 
@@ -795,6 +821,9 @@ async def preflight_index(
 
     try:
         file_count = await asyncio.to_thread(count_files, repo_path, exclude_patterns)
+    except UnlistableDirectoryError as exc:
+        # The index job would stop on the same folder.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception:
         logger.exception("preflight_file_count_failed", extra={"repo_id": repo_id})
         file_count = 0

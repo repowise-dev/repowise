@@ -251,6 +251,7 @@ def coverage_rows(
 
 
 async def _coverage_rows(session: Any, repo_id: str) -> list[Any]:
+    from repowise.core.persistence.crud.analysis.index_presence import on_indexed_file
     from repowise.core.persistence.crud.analysis.plain_rows import plain_rows
     from repowise.core.persistence.models import CoverageFile
 
@@ -259,7 +260,7 @@ async def _coverage_rows(session: Any, repo_id: str) -> list[Any]:
         CoverageFile.line_coverage_pct,
         CoverageFile.total_coverable_lines,
         CoverageFile.covered_line_count,
-    ).where(CoverageFile.repository_id == repo_id)
+    ).where(CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile))
     return plain_rows(await session.execute(q))
 
 

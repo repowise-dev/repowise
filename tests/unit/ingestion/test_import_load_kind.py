@@ -17,6 +17,7 @@ from repowise.core.analysis.health.refactoring import (
     build_file_scc_index,
     detect_refactorings,
 )
+from repowise.core.ingestion.cycles import cycle_graph
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, Import, combine_load_kinds
 from repowise.core.ingestion.parser import ASTParser
@@ -238,7 +239,7 @@ def test_type_checking_and_lazy_import_pair_is_no_cycle() -> None:
     # The edges stay for reachability, marked.
     assert graph["pkg/context.py"]["pkg/rails.py"]["deferred"] is True
     assert graph["pkg/rails.py"]["pkg/context.py"]["type_only"] is True
-    cycle_view = builder.cycle_subgraph()
+    cycle_view = cycle_graph(builder.graph())
     assert not cycle_view.has_edge("pkg/context.py", "pkg/rails.py")
     assert not cycle_view.has_edge("pkg/rails.py", "pkg/context.py")
     assert build_file_scc_index(graph) == {}
@@ -384,7 +385,7 @@ def test_an_import_guarded_by_except_import_error_closes_no_cycle(handler: str) 
     )
     graph = builder.graph()
     assert graph["pkg/a.py"]["pkg/b.py"]["guarded"] is True  # kept for reachability
-    assert not builder.cycle_subgraph().has_edge("pkg/a.py", "pkg/b.py")
+    assert not cycle_graph(builder.graph()).has_edge("pkg/a.py", "pkg/b.py")
     assert build_file_scc_index(graph) == {}
     assert _cycles(builder) == []
 

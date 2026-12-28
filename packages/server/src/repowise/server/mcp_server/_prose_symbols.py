@@ -50,7 +50,7 @@ from sqlalchemy import select
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
-from repowise.core.test_paths import is_test_path, is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._graph_files import graph_file_paths, per_index
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
@@ -62,6 +62,7 @@ from repowise.server.mcp_server._query_terms import _MAX_TERMS, STOPWORDS
 from repowise.server.mcp_server._query_terms import content_terms as content_terms
 from repowise.server.mcp_server.tool_search_symbols import (
     _stem,
+    _symbol_graph,
     _symbol_kind_for_request_kind,
     _symbol_result,
     _tokens,
@@ -248,6 +249,7 @@ def _score(
     row: WikiSymbol,
     gnode: GraphNode | None,
     covered: dict[str, float],
+    flags: FileTestFlags,
 ) -> float:
     """Rank one candidate by how much of the question its name accounts for.
 
@@ -264,7 +266,7 @@ def _score(
         score += min(gnode.betweenness or 0.0, 0.1) * 20.0
         if gnode.is_entry_point:
             score += 3.0
-    if (gnode is not None and gnode.is_test) or is_test_path(row.file_path or "", row.language):
+    if flags.is_test(row.file_path or "", row.language):
         score -= 5.0
     return score
 
@@ -308,6 +310,7 @@ async def search_symbols_by_terms(
     kind: str | None = None,
     max_terms: int | None = None,
     scope: str | None = None,
+    include_test_flag: bool = False,
 ) -> list[dict]:
     """Rank indexed symbols against the content words of a question.
 
@@ -347,13 +350,7 @@ async def search_symbols_by_terms(
         )
         by_id = {row.symbol_id: row for row in res.scalars().all()}
 
-        gres = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_id.in_(list(by_id)),
-            )
-        )
-        gmap = {g.node_id: g for g in gres.scalars().all()}
+        gmap, flags = await _symbol_graph(session, repository.id, by_id.values())
         deleted = await deleted_file_paths(
             session, repository.id, {r.file_path for r in by_id.values()}
         )
@@ -364,9 +361,7 @@ async def search_symbols_by_terms(
         if is_excluded(row.file_path, spec) or row.file_path in deleted:
             continue
         gnode = gmap.get(symbol_id)
-        is_test = (gnode is not None and gnode.is_test) or is_test_related_path(
-            row.file_path or "", row.language
-        )
+        is_test = flags.is_test_material(row.file_path or "", row.language)
         if not _symbol_kind_for_request_kind(kind, is_test):
             continue
         # A term counts as covered when it survives tokenisation of the symbol
@@ -386,10 +381,14 @@ async def search_symbols_by_terms(
             covered.update({t: 1.0 for t in terms if _stem(t) in words})
         if not _corroborated(row, covered, saturated):
             continue
-        scored.append((_score(row, gnode, covered), row))
+        scored.append((_score(row, gnode, covered, flags), row))
 
     scored.sort(key=lambda pair: (-pair[0], pair[1].symbol_id or ""))
-    return [_symbol_result(row, score) for score, row in scored[:limit]]
+    results = [_symbol_result(row, score) for score, row in scored[:limit]]
+    if include_test_flag:
+        for result in results:
+            result["_is_test"] = flags.get(result["file"])
+    return results
 
 
 async def symbol_backed_pages(
@@ -414,30 +413,29 @@ async def symbol_backed_pages(
     only place those names are searchable, and until now it was consulted only
     when the caller happened to type one.
 
-    Never raises: a missing or slow symbol index leaves the page retrievers to
-    answer on their own, which is the behaviour that shipped before this.
+    Raises when the index cannot be read, so the caller can name the leg that
+    broke while the other retrievers answer on their own.
     """
     terms = content_terms(question, max_terms=_TERM_POOL)
     if not terms or max_files <= 0:
         return []
-    try:
-        symbols = await search_symbols_by_terms(
-            ctx, terms, symbol_limit, max_terms=_MAX_TERMS, scope=scope
-        )
-    except Exception:
-        return []
+    symbols = await search_symbols_by_terms(
+        ctx, terms, symbol_limit, max_terms=_MAX_TERMS, scope=scope, include_test_flag=True
+    )
     if not symbols:
         return []
 
     paths: list[str] = []
     names: dict[str, list[str]] = {}
     signatures: dict[str, str] = {}
+    flags: dict[str, bool | None] = {}
     for hit in symbols:
         path = hit.get("file")
         if not path:
             continue
         if path not in names:
             paths.append(path)
+            flags[path] = hit.get("_is_test")
             signatures[path] = hit.get("signature") or ""
         names.setdefault(path, []).append(hit.get("name") or "")
     paths = paths[:max_files]
@@ -445,7 +443,8 @@ async def symbol_backed_pages(
         return []
 
     async with get_session(ctx.session_factory) as session:
-        by_path = await _file_pages(session, paths)
+        repository = await _get_repo(session)
+        by_path = await _file_pages(session, repository.id, paths)
     # Without ``pageless`` a file with no page is dropped: the caller only
     # ranks pages.
     out = [
@@ -455,13 +454,15 @@ async def symbol_backed_pages(
         # The names that earned the page its place, for a ranker that would
         # otherwise judge it on prose that never mentions them.
         row["symbol_names"] = names[row["target_path"]]
+        row["_is_test"] = flags[row["target_path"]]
     return out
 
 
-async def _file_pages(session, paths: list[str]) -> dict[str, dict]:
+async def _file_pages(session, repo_id: str, paths: list[str]) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
     res = await session.execute(
         select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
             # The primary key (``file_page:<path>``) finds the rows without a
             # scan of every page, which ``target_path`` alone would cost.
             Page.id.in_([f"file_page:{p}" for p in paths]),
@@ -565,7 +566,7 @@ async def filename_backed_pages(
             return []
         ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[:max_files]
         ranked_paths = [index.paths[i] for i in ranked]
-        by_path = await _file_pages(session, ranked_paths)
+        by_path = await _file_pages(session, repository.id, ranked_paths)
         deleted = await deleted_file_paths(session, repository.id, ranked_paths)
     rows = []
     for i in ranked:
