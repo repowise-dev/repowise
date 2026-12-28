@@ -519,6 +519,16 @@ class TestMqtt:
         assert sub.meta["broker"] == "mqtt"
         assert sub.meta["pattern"] == "mqtt"
 
+    def test_paho_topic_passed_by_keyword(self, tmp_path: Path) -> None:
+        src = (
+            "import paho.mqtt.client as mqtt\n"
+            "client.publish(topic='home/temp', payload=v, qos=1)\n"
+            "client.subscribe(topic='home/#', qos=1)\n"
+        )
+        rows = _extract(tmp_path, "paho.py", src)
+        assert _one(rows, "provider").contract_id == "topic::home/temp"
+        assert _one(rows, "consumer").contract_id == "topic::home/#"
+
     def test_nothing_without_an_mqtt_client(self, tmp_path: Path) -> None:
         src = "client.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"
         assert _extract(tmp_path, "plain.js", src) == []
