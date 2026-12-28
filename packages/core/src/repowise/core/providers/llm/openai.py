@@ -5,8 +5,8 @@ Also works as a base for any OpenAI-compatible API endpoint via the
 `base_url` parameter.
 
 Recommended models (as of 2026):
-    - gpt-5.6-luna   — fast, cheap ($0.20/$1.20 per MTok) [default]
-    - gpt-6-luna     — cheapest ($0.10/$0.50 per MTok)
+    - gpt-6-luna     — fast, cheapest ($0.10/$0.50 per MTok) [default]
+    - gpt-5.6-luna   — the previous default ($0.20/$1.20 per MTok)
     - gpt-6.1-terra  — better quality ($1/$5 per MTok)
     - gpt-6-sol      — highest quality ($2/$10 per MTok)
 """

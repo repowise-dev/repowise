@@ -159,7 +159,7 @@ def test_a_stub_for_a_library_another_arm_includes_stays_open(tmp_path: Path, be
     ("source", "callees"),
     [
         ("struct P {\n  void free(void *p) {}\n  void go(void *p) { free(p); }\n};\n", {"run.cpp::P::free"}),
-        ("struct B {\n  void free(void *p);\n};\nstruct P : B {\n  void go(void *p) { free(p); }\n};\n", set()),
+        ("struct B {\n  void free(void *p);\n};\nstruct P : B {\n  void go(void *p) { free(p); }\n};\n", {"run.cpp::B::free"}),
         ("struct P {\n  void go(void *p) { free(p); }\n};\n", {"mem.h::free"}),
     ],
 )

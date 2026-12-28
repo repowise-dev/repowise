@@ -9,6 +9,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { OUTSIDE, filterOptions, type MapFilter } from "./connections";
 import { drawSystem, type Drawing } from "./draw-map";
+import { drawRows } from "./draw-rows";
 import { MapFilters } from "./map-filters";
 import { MapKey, MapZoom } from "./map-key";
 import { NOTE } from "./map-styles";
@@ -38,6 +39,8 @@ export interface ShownTrace {
 
 export interface SystemCanvasProps {
   view: SystemView;
+  /** Too many parts for boxes: each is a dot with its name. */
+  dots: boolean;
   selected: string | null;
   filter: MapFilter;
   onFilter: (filter: MapFilter) => void;
@@ -63,7 +66,7 @@ function toggled(set: ReadonlySet<string>, key: string): Set<string> {
 }
 
 /** The drawing for what is chosen, traced and folded open. */
-function useDrawing({ view, selected, filter, tracing, onClear, width, wide, measure, copy }: SystemCanvasProps): { drawing: Drawing; fold: (band: string) => void } {
+function useDrawing({ view, dots, selected, filter, tracing, onClear, width, wide, measure, copy }: SystemCanvasProps): { drawing: Drawing; fold: (band: string) => void } {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const keep = useMemo(() => new Set([...(selected ? [selected] : []), ...(tracing?.trace.steps.flat() ?? [])]), [selected, tracing?.trace]);
   // An outside system that is chosen needs its box.
@@ -75,16 +78,17 @@ function useDrawing({ view, selected, filter, tracing, onClear, width, wide, mea
     if (outside && band === OUTSIDE) onClear();
   };
   // The panel's room is always left free, so that choosing a part moves no box.
+  // Among dots, a folded band grows by the parts the chosen one touches.
   const room = Math.max(240, width - 2 * STAGE_PAD - 2 - (wide ? PANEL + SCROLL_BAR : 0));
-  const drawing = useMemo(() => drawSystem(view, { filter, room, measure, copy, opened: unfolded, keep, first }), [view, filter, room, measure, copy, unfolded, keep, first]);
+  const drawing = useMemo(() => (dots ? drawRows : drawSystem)(view, { filter, room, measure, copy, opened: unfolded, keep, first }), [dots, view, filter, room, measure, copy, unfolded, keep, first]);
   return { drawing, fold };
 }
 
 export function SystemCanvas(props: SystemCanvasProps) {
-  const { view, selected, filter, onFilter, tracing, onStep, onDone, onSelect, onClear, wide, panel, search, copy } = props;
+  const { view, dots, selected, filter, onFilter, tracing, onStep, onDone, onSelect, onClear, wide, panel, search, copy } = props;
   const { drawing, fold } = useDrawing(props);
   const stage = useMapStage(drawing.layout, selected);
-  const options = useMemo(() => filterOptions(view, copy), [view, copy]);
+  const options = useMemo(() => filterOptions(view, copy, dots), [view, copy, dots]);
   const trace = useMemo<DrawnTrace | null>(() => tracing && { mode: tracing.mode, start: tracing.start, reached: stepsUpTo(tracing.trace, tracing.at) }, [tracing]);
   const tall = Math.ceil(drawing.layout.height * 1.1) + 2 * STAGE_PAD;
   const height = wide ? `clamp(420px, ${tall}px, max(520px, calc(100dvh - 19rem)))` : `clamp(260px, ${tall}px, 60dvh)`;

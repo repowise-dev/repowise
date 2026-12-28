@@ -21,7 +21,7 @@ from .prune import delete_pages
 logger = structlog.get_logger("repowise.core.pipeline.persist")
 
 
-# Generated page types keyed on run-scoped structure: module/scc pages on
+# Generated page types keyed on run-scoped structure: module pages on
 # clustering ordinals, layer pages on display names. Those keys shift between
 # runs, so re-runs mint fresh page ids and the previous rows linger as
 # duplicates unless swept against the current run's output.
@@ -190,60 +190,6 @@ async def _sweep_stale_generated_pages(
     return swept
 
 
-async def sweep_absent_cycle_pages(session: Any, repo_id: str, graph_builder: Any) -> list[str]:
-    """Delete ``scc_page`` rows whose cycle no longer exists in the graph.
-
-    The other sweeps ask "did this run *produce* this page?", which a scoped run
-    cannot answer: ``repowise update`` runs with ``file_pages_only`` and renders
-    only the cycles whose page is stale or missing, so most prior rows look
-    stale to that question. ``_sweep_stale_generated_pages`` therefore
-    gates on the run declaring itself authoritative, and only a keyless
-    (``deterministic``) run does.
-
-    Between them those two rules leave a cycle page immortal on the paths that
-    matter: an update never regenerates a live one, and a keyed full re-index of a repo
-    whose cycles all disappeared never claims authority to retire it. A user
-    upgrading into a build that fixes a cycle-detection bug keeps being served
-    the cycles it fixed.
-
-    This asks a different question — "does the graph still contain this cycle?"
-    — which the rebuilt graph answers directly and identically on every path,
-    with no dependence on what generation chose to emit or what budget it had.
-    A cycle's page id is a hash of its sorted members
-    (:func:`~repowise.core.generation.models.scc_page_slug`), so the current
-    cycle set names exactly the ids that may survive.
-
-    Returns the deleted page ids so the caller can drop them from FTS and the
-    vector store after the session closes.
-    """
-    from sqlalchemy import select
-
-    from repowise.core.generation.selection.selector import (
-        graph_cycles,
-        selected_cycle_page_ids,
-    )
-    from repowise.core.persistence.models import Page
-
-    sccs = graph_cycles(graph_builder)
-    if sccs is None:
-        return []
-    valid = selected_cycle_page_ids(sccs)
-    existing = (
-        (
-            await session.execute(
-                select(Page.id).where(Page.repository_id == repo_id, Page.page_type == "scc_page")
-            )
-        )
-        .scalars()
-        .all()
-    )
-    stale = [pid for pid in existing if pid not in valid]
-    await delete_pages(session, repo_id, stale, "cycle_absent")
-    if stale:
-        logger.info("absent_cycle_pages_swept", repo_id=repo_id, count=len(stale))
-    return stale
-
-
 def _symbol_names_by_file(graph_builder: Any) -> dict[str, set[str]]:
     """``file path -> names of the symbols it defines`` in the rebuilt graph.
 
@@ -277,8 +223,7 @@ async def sweep_absent_symbol_spotlights(
     the parser no longer emits, so it kept serving the old body and the old
     importer list.
 
-    Same question as :func:`sweep_absent_cycle_pages`, asked of the rebuilt
-    graph: does this file still define a symbol of that name? Only files the
+    Asked of the rebuilt graph: does this file still define a symbol of that name? Only files the
     graph holds with at least one named symbol are judged, so a file outside
     the traversal or one that failed to parse keeps its pages.
 
@@ -404,7 +349,6 @@ async def sweep_deselected_pages(
                 betweenness={},
                 community={},
                 community_info=None,
-                sccs=[],
                 git_meta_map={},
                 config=config,
                 symbol_uses=graph_builder.symbol_uses(),
@@ -432,8 +376,7 @@ async def sweep_deselected_flow_pages(
     by the selection, never by what a run produced: a selected page whose
     render failed stays.
 
-    Unlike :func:`sweep_absent_cycle_pages`, which retires by id whatever wrote
-    the page, this leaves a model-written page alone: its prose was paid for.
+    A model-written page is left alone: its prose was paid for.
     A model wiki can therefore hold more flow pages than the budget, until a
     full generation leaves the dropped ones out or ``update --full`` finds them
     stale and no longer produced.
@@ -578,7 +521,7 @@ async def sweep_superseded_generated_pages(
     directory names it when its membership changes. ``repowise update`` goes
     through ``scoped_generation`` and never swept, so the regenerated page was
     written under its new id and the old row stayed behind as a duplicate until
-    somebody ran a full index. Harmless while module and cycle pages were never
+    somebody ran a full index. Harmless while module pages were never
     regenerated incrementally, and not harmless once concept pages are.
 
     The rule here is narrower and does not need to know what the caller asked

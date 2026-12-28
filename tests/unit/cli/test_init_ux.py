@@ -214,6 +214,29 @@ def test_an_unusable_ollama_url_is_rejected_rather_than_probing_localhost(
     assert provider_selection._detect_ollama_status() is False
 
 
+def test_provider_import_failure_names_the_broken_import(monkeypatch: Any, tmp_path: Any) -> None:
+    import importlib
+
+    import click
+
+    from repowise.cli.helpers import resolve_provider
+
+    original = importlib.import_module
+
+    def load(name: str, package: str | None = None) -> Any:
+        if name == "repowise.core.providers.llm.openai":
+            raise ImportError("cannot import name 'AsyncOpenAI' from 'openai'")
+        return original(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", load)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    with pytest.raises(click.ClickException) as caught:
+        resolve_provider("openai", None, tmp_path)
+
+    assert "AsyncOpenAI" in str(caught.value)
+    assert "pip install" not in str(caught.value)
+
+
 def test_a_broken_provider_config_is_a_click_error_not_a_traceback(
     monkeypatch: Any, tmp_path: Any
 ) -> None:

@@ -36,7 +36,7 @@ async def _job_messages(session_factory, repo: Path, mode: str, pages: list) -> 
     )
     with (
         patch("repowise.server.job_executor.JobProgressCallback.on_message") as on_message,
-        patch("repowise.server.job_state._read_head_sha", return_value="head"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="head"),
         patch("repowise.server.job_executor._incremental_page_regen", AsyncMock(return_value=[])),
     ):
         job, _ = await _run(

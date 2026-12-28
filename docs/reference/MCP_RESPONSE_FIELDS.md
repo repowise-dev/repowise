@@ -128,7 +128,7 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ## Guessed calls
 
-Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so.
 
 | Mark | Where |
 |------|-------|
@@ -178,6 +178,8 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `note`, `next_action_hint` | How the answer was built. On weak retrieval, which `best_guesses` row to start from |
 | `next_actions` | Up to 3 `read <path>:<start>-<end> (<name>)` steps for functions the answer names without serving their bodies, the range checked against the live file. A function the live file cannot place gets `get_symbol('<id>')` instead. With a `flow_path`, the function the question names comes first. A function already in `anchors` is not repeated |
 | `anchors` | Code names the reply writes (in `answer`, `code_rationale` or `best_guesses`) without a line: up to 12 as `{name: "path:start-end"}`, each checked against the live file. A name gets one only when it has exactly one definition in the reply's files, or, written as a call, qualified or capitalised, exactly one production definition in the repo |
+| `identifiers_elsewhere` | With `identifiers`: names that stand in none of the files the reply names, as `{name: "path:line"}`, a definition before a use. At most 2 files, never generated or vendored ones. Production files are counted first and tests only when none of them writes the name (the other way round for a test's name), and a name in more than 3 files of that kind is left out. It does not change the order of the listed files |
+| `identifiers_not_found` | With `identifiers`: code-shaped names that stand in no file of the live checkout (tracked or untracked, ignored files aside), unless the reply already says so. A name the lookup could not settle (no git, out of time, only outside `scope`) is in neither field |
 | `call_path`, `call_path_from` | Keyless, when the question asks how a call travels and names a symbol: up to 12 hops as `caller file:call line -> callee file:definition line`, shipped code only. Naming both ends ("how does X reach Y") gives the shortest route, and `call_path_from` says whether one was found |
 
 Notes:
@@ -227,7 +229,7 @@ Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `
 | `full_doc` | `content_md`, plus `digest_md` (questions answered, concept index, public API, git signals). Dropped first over budget |
 | `ownership` | Primary owner, bus factor, contributor count. On a directory, `owners_by_files` (top 3) and `basis` |
 | `last_change`, `community` | Newest change: `date` (the day it landed), `days_ago`, `author`. On a symbol, the newest commit that edited its lines, with `ref` when a stored change landed it and `authored` when the commit is older. `scope: "file"` when git cannot walk the lines |
-| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. See [guessed calls](#guessed-calls) |
+| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. A caller's `call_line` is its first call; `call_lines_total` counts the lines where it calls on several, and `include=["references"]` lists them. See [guessed calls](#guessed-calls) |
 | `references` | Symbol edit set. See [references](#references) |
 | `metrics` | PageRank, betweenness, percentiles |
 | `decisions` | The three decision lanes |
@@ -351,6 +353,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 |-------|---------|
 | `results` | Ranked symbol, file and concept rows |
 | `candidates` | Up to `limit` distinct openable file paths, best first. Read these before a Read |
+| `mode` | `symbol`, `path` or `hybrid`, and `concept` with `fallback: true` when a plain word had no symbol hits and concept search answered instead. Absent on a plain concept search |
+| `exact_match`, `note` | Whether an indexed symbol has the name asked for. When none has, `note` says so and what the results are instead |
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
@@ -365,8 +369,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | Document section | A concept row with `page_type: "document_section"`, `path` (the document), `section_id` (`path#section`) and `heading_trail` |
 
 - **Rows:** `path` is the openable repo-relative file (there is no `file` key). `symbols` lists other matches in the file as `name:line`. `matched_lines` gives up to 3 live lines on the first three page rows. `sources` is `fts`, `vector`, `symbol` or a mix.
-- **`source`** on a symbol row is the live body of a uniquely named symbol of at most 20 lines. It sets `_meta.complete`, so no `get_symbol` call is needed.
-- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. A quoted token (`"cls"`) matches as a string in any quote style, or as a whole word when no string holds it. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
+- **`source`** on a symbol row is the live body of a uniquely named symbol of at most 20 lines and 4,000 characters. It sets `_meta.complete`, so no `get_symbol` call is needed.
+- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. A quoted token (`"cls"`) matches as a string in any quote style, or as a whole word when no string holds it. `in` names the symbol a row sits in. `lines` match case and `results` do not, so a name spelled in another case returns the symbol, no lines and `complete: false`. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
 - Outside `mode="symbol"`, `limit` counts distinct files. Non-test symbols rank first unless `kind="test"`.
 - **Document sections** are the heading sections of Markdown files and extracted documents (PDF, Office), written at index time with no model call. When code rows are present, a section never ranks above the first three code rows and at most two are served. `kind="doc"` lifts both limits.
 
@@ -579,7 +583,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 
 Opt-in blocks, computed only when named: `outline` (page tree), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).
 
-**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows, measured first: `change_id`, `component`, `symbol_id`, `change`, `reason`, and `uncertain: true` when the effect on callers is not measured; `might_break_total` when there are more), `shape` (`files` counts, `dependencies`, `links` count), and `coverage` (`api_checked` of `api_eligible` production changes had their interfaces compared, `complete`; `structure_pending` and `structure_failed` when above 0, pending counting changes still being read when the 5-second wait ran out). No prose: the model's write-up is for people, on the dashboard and CLI.
+**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `stories` (up to 3 areas the changes worked on, largest first, by the scope their titles declare, else by folder: `title`, `change_count`, `change_ids` for 5 of them, those whose titles share a phrase first, `paths`, the folders; empty when none stands out or the window has under 10 changes), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows, measured first: `change_id`, `component`, `symbol_id`, `change`, `reason`, and `uncertain: true` when the effect on callers is not measured; `might_break_total` and, for the 5 components with most, `might_break_groups` when there are more), `shape` (`files` counts, `dependencies`, `links` count), and `coverage` (`api_checked` of `api_eligible` production changes had their interfaces compared, `complete`; `structure_pending` and `structure_failed` when above 0, pending counting changes still being read when the 5-second wait ran out). No prose: the model's write-up is for people, on the dashboard and CLI.
 
 ---
 
@@ -630,7 +634,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `kpis` | Averages and worst-file pointers |
 | `kpis.band`, `kpis.analysed_share` | Band (`null` under half analysed). Scored share when some are left out |
 | `unanalysed_file_count` | Files with no health dialect, unscored and excluded |
-| `import_cycles` | Stored import cycles in scope (`total`) and `static_only`, Python cycles unlikely to fail at import |
+| `import_cycles` | Stored import cycles of production files in scope (`total`) |
 | `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points`. `target_met: true` once the average reaches 8.0 |
 | `worst_files`, `test_worst_files` | Lowest raw scores, production and test |
 | `high_leverage_files` | By `weighted_deficit`, with `share_of_repo_gap_pct` |
@@ -638,7 +642,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | metric row | One file's scores and deductions |
 
 - **`kpis`:** hotspot health, `average_health` (NLOC-weighted), `average_health_unweighted`, `average_health_weighting`, pillar averages, `production_average`, `worst_performer_path`, `worst_test_path`, `performance_causes` (`now`, `production`, `all`, `per_10k_loc`, see [PERFORMANCE.md](../layers/PERFORMANCE.md#the-default-queue)).
-- **Metric row:** `score` (defect, headline), `maintainability_score`, `performance_score`, `weighted_deficit` = (8 - score) x NLOC, `is_test`, `has_test_file`, `primary_biomarker`, `total_deduction`, `structure_deduction`, `history_deduction`, `withheld_deduction`, `history: "short"` (under 5 commits).
+- **Metric row:** `score` (defect, headline), `maintainability_score`, `performance_score`, `weighted_deficit` = (8 - score) x NLOC, `is_test`, `has_test_file`, `primary_biomarker`, `total_deduction`, `structure_deduction`, `history_deduction`, `withheld_deduction`, `history: "short"` (under 5 commits). The primary marker is the main reason for the lost points. It can be a held-back finding that `findings` does not list, and is null when no finding cost points or only a withheld type did.
 - Score = 10 minus structure and history deductions, floored at 1.0. History is 0.0 under `counts="code_shape"`.
 - `details.actions` (agent prompt, silencing rule) appear only with `finding_id=...`.
 - Each finding has a `dimension`. `advisory` findings never deduct and need `include=["advisory"]`.
@@ -652,7 +656,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 - **Vendored and generated files:** findings held back, counted in `_meta.gated.health` under `vendored` and `generated`. Scores still count them.
 - **History markers** (ownership, churn, co-change and other git kinds): held from finding lists, though they order hotspots and Fix first and `get_risk` lists them.
 - **`findings`** (targeted mode): the five highest-impact open findings unless `limit` is passed. `findings_total` and `recovery.findings` name the rest.
-- **`findings_hidden`** (targeted mode): one line counting findings held off a file, by hold, and the points they still deduct.
+- **`findings_hidden`** (targeted mode): one line counting what `findings` leaves out: held-back findings, by hold, with the points they still deduct, and findings that cost no points, by dimension, with the `include` that lists them.
 
 ### Opt-in blocks
 
@@ -742,7 +746,7 @@ Counts of different windows are listed side by side, never summed. No message, u
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
 | `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
-| `summary.withheld_types` | Provisional types. Ask with `kind=` to see them, marked unverified |
+| `summary.withheld_types` | Finding types held back, with their count. `kind=` shows a provisional one, marked unverified; a hidden one (`unused_internal`) stays out |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |
 | `summary.not_judged` | Production files per language no pass judges (`dead_code_exempt`, such as COBOL), when there are any. Their zero is no clean bill |
 | `summary.call_resolution_basis` | Resolved call edges and guessed share per language where the share is 0.1 or more |

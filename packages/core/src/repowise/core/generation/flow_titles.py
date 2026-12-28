@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.entries.model import API, CLI, PROGRAM, ROUTE, TOOL, Entry
 
+from .flow_entries import route_path
 from .flow_trace import FlowStep
 
 if TYPE_CHECKING:
@@ -28,6 +29,15 @@ _TITLE_CHARS = 72
 _NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|\b_\w+_\b|^\W|^\w+:")
 
 
+def joined_route(names: Sequence[str]) -> str:
+    """One name for a path under every method: ``GET or POST /orders``."""
+    methods = [name.rpartition(" ")[0] for name in names]
+    path = route_path(names[0])
+    if not all(methods):  # a name without a method is the path under all of them
+        return path
+    return f"{' or '.join(filter(None, (', '.join(methods[:-1]), methods[-1])))} {path}"
+
+
 _ROUTE_PREFIX = "How a request to "
 
 
@@ -38,13 +48,16 @@ def changed_route_pages(entries: Iterable[Entry], kept: Mapping[str, str]) -> se
         for pid, title in kept.items()
         if pid.startswith("flow_page:") and title.startswith(_ROUTE_PREFIX)
     }
+    routes: dict[tuple[str, str], list[str]] = {}
     for entry in entries:
-        if entry.kind == ROUTE:
-            pid = f"flow_page:{entry.node}"
-            title = previous.get(pid, "")
-            current = public_title(entry)
-            if current and (title == current or title.startswith(current + " (")):
-                del previous[pid]
+        pid = f"flow_page:{entry.node}"
+        if entry.kind == ROUTE and pid in previous:
+            routes.setdefault((pid, route_path(entry.name)), []).append(entry.name)
+    for (pid, _), names in routes.items():
+        current = f"{_ROUTE_PREFIX}{joined_route(tuple(dict.fromkeys(names)))} is handled"
+        title = previous.get(pid, "")
+        if title == current or title.startswith(current + " ("):
+            del previous[pid]
     return set(previous)
 
 

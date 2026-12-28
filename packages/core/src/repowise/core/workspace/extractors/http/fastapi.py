@@ -1,8 +1,8 @@
 """FastAPI / Python HTTP provider dialect — ``@app.get('/path')``.
 
 Resolves the real route path by stitching three segments where present:
-a cross-file ``include_router(prefix=...)`` mount, the in-file
-``APIRouter(prefix=...)`` binding, and the decorator path itself.
+a cross-file ``include_router(prefix=...)`` (or sub-application ``mount(path, app)``)
+mount, the in-file ``APIRouter(prefix=...)`` binding, and the decorator path itself.
 """
 
 from __future__ import annotations
@@ -15,15 +15,16 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ....ingestion.framework_routes import HTTP_METHODS
 from ....ingestion.source_mask import mask_source
 from ....pyparse import parse_python
 from ..base import line_at
-from ..calls import FileStrings
+from ..calls import FileStrings, code_matches
 from ..langs import PYTHON
 from ..strings import PYTHON_SYNTAX, match_paren
 from .dialect import METHODS, build_provider_contract
 from .flask import flask_file
-from .mounts import add_mounts, compose_prefix, declare_module_mount, module_prefix
+from .mounts import add_mounts, balanced_args, compose_prefix, declare_module_mount, module_prefix
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -41,8 +42,23 @@ _FASTAPI_RE = re.compile(rf"@(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
 # A complete, unescaped first argument is independent of the syntax that follows.
 _LITERAL_PATH = re.compile(r"""\(\s*(?P<q>['"])(?P<path>[^'"\\\r\n]*)(?P=q)\s*(?=[,)])""")
 
+# @<var>.api_route("/path", methods=["GET", "POST"]): one route, several verbs.
+# The call often spans lines with `methods=` after the path, so only its opening
+# is matched here and the arguments are read whole by `_api_route`.
+_API_ROUTE_RE = re.compile(r"@(\w+)\.api_route\s*\(")
+
 # <receiver>.include_router(...): a router mounted on an app or a parent router.
 _INCLUDE_ROUTER_RE = re.compile(r"""\b(?:(\w+)\s*\.\s*)?include_router\s*\(""")
+# <receiver>.mount("/path", sub_app): a sub-application served under a path.
+# Only a name is followed; `StaticFiles(...)` and other inline apps are not.
+_MOUNT_RE = re.compile(r"""(\w+)\s*\.\s*mount\s*\(""")
+_MOUNT_ARGS_RE = re.compile(
+    r"""\s*(?:path\s*=\s*)?['"](?P<path>[^'"]*)['"]\s*,\s*(?:app\s*=\s*)?(?P<app>[\w.]+)\s*(?:,|$)"""
+)
+# The same call with the keywords the other way round: `mount(app=sub, path="/v2")`.
+_MOUNT_KW_REVERSED_RE = re.compile(
+    r"""\s*app\s*=\s*(?P<app>[\w.]+)\s*,\s*path\s*=\s*['"](?P<path>[^'"]*)['"]\s*(?:,|$)"""
+)
 
 _DEFAULT_ROUTER_NAMES = frozenset({"app", "router"})
 
@@ -129,7 +145,8 @@ class FastApiDialect:
     # A route's receiver is `app`, `router` or a name bound to one of the two
     # classes; a mount is an `include_router`.
     requires = ("@app.", "@router.", "Router", "FastAPI", "include_router")
-    mount_requires = ("include_router",)
+    # A file that only mounts a sub-application it imports names none of those.
+    mount_requires = (*requires, ".mount(")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         """Find ``include_router(target, prefix=...)`` mounts declared in the file.
@@ -172,6 +189,32 @@ class FastApiDialect:
                 # lives in its file and is not composed here.
                 parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
+        # A sub-application mounts on an app as well as on a router, so the
+        # in-file parents here include `FastAPI()` bindings.
+        apps: RouterBindings | None = None
+        for m in code_matches(ctx, _MOUNT_RE):
+            args = balanced_args(ctx.content, m.end() - 1)
+            args_m = _MOUNT_ARGS_RE.match(args) or _MOUNT_KW_REVERSED_RE.match(args)
+            if not args_m:
+                continue
+            if imports is None:
+                imports = _python_imports(ctx.content)
+            if apps is None:
+                apps = router_bindings(ctx, imports, "APIRouter|FastAPI")
+            line = line_at(code, m.start())
+            target = _router_identity(ctx, apps.key(args_m.group("app"), line), imports)
+            if target is None:
+                continue
+            receiver = apps.key(m.group(1), line)
+            if receiver in apps.prefixes:
+                parent = _router_key(ctx.rel_path, receiver)
+            elif receiver in imports:
+                # Mounted on an app another module defines: that app's own
+                # mount comes first, as for an imported include_router parent.
+                parent = _router_identity(ctx, receiver, imports) or ""
+            else:
+                parent = ""
+            add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group("path"), parent))
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
@@ -181,28 +224,22 @@ class FastApiDialect:
         prefixes = route_prefixes(ctx)
 
         out: list[Contract] = []
-        # Source contracts historically skip comments but read decorator examples
-        # in docstrings. Only live code can supply router bindings and mounts.
-        code = mask_source(ctx.content, ".py", strings=False)
-        for m in _FASTAPI_RE.finditer(code):
-            var, method = m.groups()
-            line = line_at(code, m.start())
+        for start, var, methods, path_raw in _decorated_routes(ctx):
+            line = line_at(ctx.content, start)
             prefix = prefixes.prefix_at(var, line)
             if prefix is None:
                 continue
-            path_raw = route_literal(ctx.content, m.end() - 1, code)
-            if path_raw is None:
-                continue
             path = compose_prefix(prefix, path_raw)
-            c = build_provider_contract(
-                ctx,
-                method=method.upper(),
-                path_raw=path,
-                framework="fastapi",
-                line=line,
-            )
-            if c is not None:
-                out.append(c)
+            for method in methods:
+                c = build_provider_contract(
+                    ctx,
+                    method=method,
+                    path_raw=path,
+                    framework="fastapi",
+                    line=line,
+                )
+                if c is not None:
+                    out.append(c)
         return out
 
 
@@ -212,6 +249,66 @@ def route_prefixes(ctx: ScanContext) -> RouterBindings:
     for var in bindings.prefixes.keys() | _DEFAULT_ROUTER_NAMES:
         bindings.prefixes[var] = compose_prefix(mount_prefix(ctx, var), bindings.prefixes.get(var, ""))
     return bindings
+
+
+def _decorated_routes(ctx: ScanContext) -> list[tuple[int, str, list[str], str]]:
+    """``(offset, router variable, verbs, path)`` of every route decorator, in file order."""
+    code = mask_source(ctx.content, ".py", strings=False)
+    routes = []
+    for m in _FASTAPI_RE.finditer(code):
+        path = route_literal(ctx.content, m.end() - 1, code)
+        if path is not None:
+            routes.append((m.start(), m.group(1), [m.group(2).upper()], path))
+    for m in code_matches(ctx, _API_ROUTE_RE):
+        route = _api_route(balanced_args(ctx.content, m.end() - 1))
+        if route is not None:
+            routes.append((m.start(), m.group(1), route[1], route[0]))
+    return sorted(routes, key=lambda r: r[0])
+
+
+def _api_route(args: str) -> tuple[str, list[str]] | None:
+    """The path and verbs of an ``api_route(...)`` call, from its argument text.
+
+    None when the path or ``methods=`` is anything but string literals (a
+    variable, a call, ``**kwargs``): the route is then served at a path, or
+    answers verbs, this file does not spell, and guessing would publish a wrong
+    endpoint.
+    """
+    try:
+        call = parse_python(f"_({args})", mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+    if not isinstance(call, ast.Call) or any(k.arg is None for k in call.keywords):
+        return None
+    keywords = {k.arg: k.value for k in call.keywords}
+    path = _str_value(call.args[0] if call.args else keywords.get("path"))
+    verbs = _literal_verbs(keywords.get("methods"))
+    return None if path is None or verbs is None else (path, verbs)
+
+
+def _literal_verbs(listed: ast.expr | None) -> list[str] | None:
+    """The verbs a ``methods=`` value names, upper-cased and deduplicated.
+
+    GET when there is no ``methods=`` or it is ``None``, as in FastAPI; None
+    unless it is a list, tuple or set of string literals. Verbs outside ``HTTP_METHODS`` (HEAD,
+    OPTIONS) are dropped, as for every other dialect.
+    """
+    if listed is None or (isinstance(listed, ast.Constant) and listed.value is None):
+        return ["GET"]
+    if not isinstance(listed, (ast.List, ast.Tuple, ast.Set)):
+        return None
+    verbs = [_str_value(e) for e in listed.elts]
+    if None in verbs:
+        return None
+    upper = dict.fromkeys(v.upper() for v in verbs if v is not None)
+    return [v for v in upper if v in HTTP_METHODS]
+
+
+def _str_value(node: ast.expr | None) -> str | None:
+    """*node*'s text when it is a string literal, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
 
 
 def _router_key(rel_path: str, var: str) -> str:

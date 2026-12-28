@@ -20,6 +20,8 @@ from repowise.core.generation.architecture_map import (
     MapEdge,
     MapNode,
     SystemMap,
+    _areas,
+    _unit_node,
     build_system_map,
 )
 from repowise.core.generation.architecture_mermaid import system_map_data, system_map_section
@@ -323,3 +325,106 @@ async def test_a_keyless_render_keeps_the_stored_names(sample_config, sample_rep
     gen = PageGenerator(MockProvider(), ContextAssembler(cfg), cfg, prior_pages=prior)
     page = await _overview(gen, sample_repo_structure, _map())
     assert page.metadata[SYSTEM_MAP_NAMES] == names
+
+
+def test_a_fallback_page_must_cover_a_clear_majority():
+    files = {
+        "cli/main.py": "python",
+        "core/engine.py": "python",
+        "core/store.py": "python",
+        "core/model.py": "python",
+        "core/util.py": "python",
+    }
+    edges = [
+        ("cli/main.py", "core/engine.py", "imports"),
+        ("core/engine.py", "core/store.py", "imports"),
+    ]
+
+    def core_node(pages):
+        sm = build_system_map(files, edges, repo_name="demo", pages=pages)
+        return next(n for n in sm.nodes if n.path == "core")
+
+    assert core_node([("other", {"core/engine.py"})]).page_id == ""
+    assert core_node([("other", {"core/engine.py", "core/store.py"})]).page_id == ""
+    assert (
+        core_node([("other", {"core/engine.py", "core/store.py", "core/model.py"})]).page_id
+        == "other"
+    )
+
+
+def test_only_generated_pages_get_a_click_line():
+    from types import SimpleNamespace
+
+    import networkx as nx
+
+    from repowise.core.generation.page_generator.system_map import build_run_system_map
+
+    graph = nx.DiGraph()
+    graph.add_edge("cli/main.py", "core/engine.py", edge_type="imports")
+    parsed = [
+        SimpleNamespace(
+            file_info=SimpleNamespace(path=path, language=language, is_test=False),
+            symbols=[object()],
+        )
+        for path, language in [
+            ("cli/main.py", "python"),
+            ("core/engine.py", "python"),
+            ("cli/pyproject.toml", "toml"),
+            ("core/pyproject.toml", "toml"),
+        ]
+    ]
+    groups = [
+        SimpleNamespace(key="cli", context_paths=("cli/main.py",), file_paths=("cli/main.py",)),
+        SimpleNamespace(key="core", context_paths=("core/engine.py",), file_paths=("core/engine.py",)),
+    ]
+    run = SimpleNamespace(
+        parsed_files=parsed,
+        graph_builder=SimpleNamespace(graph=lambda: graph, build_units=None),
+        external_systems=[],
+        repo_path=None,
+        repo_name="demo",
+        pagerank={},
+        kg_ctx=SimpleNamespace(get_entry_points=lambda: ["cli/main.py"]),
+        source_map={},
+        sel_module_groups=groups,
+        completed_page_summaries={"cli": "summary"},
+        module_page_content={},
+    )
+    sm = build_run_system_map(run)
+    body = system_map_section(sm, "demo")
+    assert 'click n_cli "?page=module_page%3Acli"' in body
+    assert 'click n_core "?page=module_page%3Acore"' not in body
+
+    # A resumed run skips the pages it finished before it stopped: they still exist.
+    run.completed_ids = {"module_page:core"}
+    body = system_map_section(build_run_system_map(run), "demo")
+    assert 'click n_core "?page=module_page%3Acore"' in body
+
+
+def test_a_big_part_is_described_by_its_largest_directories_not_its_first():
+    src = "app/src/main/java/acme"
+    sizes = {"alpha/one": 1, "alpha/two": 1, "beta": 2, "security": 40, "theme/finders": 25}
+    members = [f"{src}/{d}/F{n}.java" for d, size in sizes.items() for n in range(size)]
+    members.append(f"{src}/App.java")
+    assert _areas(members) == [
+        f"{src}/security (40)",
+        f"{src}/theme/finders (25)",
+        f"{src}/beta (2)",
+        f"{src} (1 directly in it)",
+        f"{src}/alpha/one (1)",
+        f"{src}/alpha/two (1)",
+    ]
+
+
+def test_a_directory_with_many_small_children_stays_whole_beside_others():
+    members = [f"a/C{n}/x.py" for n in range(200)] + ["b/y.py", "b/z.py"]
+    assert _areas(members) == ["a (200)", "b (2)"]
+    # Alone it is opened: its own name would say nothing about the part.
+    assert len(_areas(members[:200])) == 200
+
+
+def test_a_part_in_one_directory_says_how_many_files_it_does_not_name():
+    files = {f"lib/f{n:02}.py": "python" for n in range(11)}
+    node = _unit_node("lib", "n_lib", "engine", "lib", list(files), files, (), ())
+    assert node.facts[-1].endswith("f07.py and 3 more")
+    assert not any(fact.startswith("largest directories") for fact in node.facts)

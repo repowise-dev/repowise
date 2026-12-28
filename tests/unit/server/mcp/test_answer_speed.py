@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -151,6 +152,23 @@ def test_a_kept_reply_is_dropped_once_the_index_moves(monkeypatch):
 
     assert served is None
     assert not cache._KEYLESS_REPLIES
+
+
+def test_a_kept_reply_is_dropped_once_a_run_rewrites_pages_at_the_same_commit(
+    monkeypatch, tmp_path
+):
+    """``generate`` writes pages and state.json, and leaves the indexed commit alone."""
+    monkeypatch.setattr(cache, "_KEYLESS_REPLIES", cache.OrderedDict())
+    state = tmp_path / ".repowise" / "state.json"
+    state.parent.mkdir()
+    state.write_text("{}", encoding="utf-8")
+    os.utime(state, ns=(1, 1))
+    repository = SimpleNamespace(head_commit="abc", name="demo", local_path=str(tmp_path))
+    ask = {"repository": repository, "repo_id": "r1", "qhash": "q1"}
+    cache.remember_keyless_reply({"answer": "x"}, **ask)
+    os.utime(state, ns=(2_000_000_000, 2_000_000_000))
+
+    assert cache.serve_keyless_reply(**ask, exclude_spec=None, t0=time.perf_counter()) is None
 
 
 def test_a_kept_reply_naming_a_newly_excluded_file_is_dropped(monkeypatch):

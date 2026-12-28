@@ -4,7 +4,7 @@ One answer for the web Setup page and ``repowise doctor``: both compare the
 commit the index records with the HEAD read from the ref files, so a quick
 doctor run and every Setup request stay free of git subprocesses while the two
 agree. Only once they differ is git asked whether the indexed commit is still
-in the history, since plain ``repowise update`` refuses one that is not.
+in the history, since ``repowise update`` rebuilds the index of one that is not.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def indexed_commit_missing(repo_path: str | Path, indexed: str | None, live: str
     """Whether HEAD moved off *indexed* and git says this history no longer has it.
 
     A rebase or reset leaves the index naming such a commit; ``update`` then has
-    no base to diff from and needs ``--since``. ``False`` while the commits
+    no base to diff from and rebuilds the index. ``False`` while the commits
     agree (git is not asked) and whenever git cannot answer.
     """
     from repowise.core.git_refs import commit_exists

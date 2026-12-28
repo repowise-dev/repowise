@@ -145,7 +145,6 @@ _PAGE_TYPE_LABELS: tuple[tuple[str, str, str], ...] = (
     ("file_page", "File pages", "file"),
     ("api_contract", "API contract pages", "API"),
     ("symbol_spotlight", "Symbol spotlights", "symbol"),
-    ("scc_page", "Dependency cycle pages", "cycle"),
     ("infra_page", "Infrastructure pages", "infra"),
 )
 
@@ -462,7 +461,7 @@ def run_repo_generation(
     # No cost column on a deterministic run: it would sit at $0.000 for the
     # whole run, which reads as an unanswered question rather than an answer.
     # ``total_phases`` comes only from single-repo init, whose resume this is.
-    from ._ingest import RESUME_COMMAND
+    from ._exit import RESUME_COMMAND
 
     with progress_steps(
         console,

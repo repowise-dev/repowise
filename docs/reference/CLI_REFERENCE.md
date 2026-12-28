@@ -13,7 +13,7 @@ Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `b
 
 **Do you need an LLM key?** Usually not. Most commands only read the index.
 
-- `init` never needs one. It calls an LLM only with a resolvable provider or `--prose`, else it renders from structure.
+- `init` never needs one. It calls an LLM only when you chose one (on the plan screen, with `--provider`, `--model` or `--prose`, or in the config), else it renders from structure.
 - LLM callers: `update` (unless `--index-only` or `--no-docs`), `generate`, `restyle`, `watch` (when it regenerates a page), `health --generate-code`, `workspace add --docs`.
 - Index-only, no provider: everything else (`search`, `dead-code`, `doc-drift`, `health`, `risk`, `impacted-tests`, `decision`, `coverage`, `security`, `export`, `mcp`, `reindex`, `doctor`, ...).
 
@@ -98,16 +98,17 @@ repowise init . --yes --repos api,web                # workspace dir, two of its
 `init` parses the code, reads git history, runs the analyses (dead code, decisions, communities, execution flows),
 writes the wiki pages and stores everything in `.repowise/`, then wires your editor, MCP server and hooks. In a
 folder of repos it also runs the cross-repo analysis. The finish panel gives the result, one **Next** step (the one
-`repowise next` opens on) and one **Also** line for `repowise serve`.
+`repowise next` opens on) and one **Also** line for `repowise serve`. On a terminal, the question about the Claude Code
+hooks (`--distill-hook`) comes after it.
 
 **Model, content and scope**
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
+| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | configured provider, else none |
 | `--model` | Model (e.g. `claude-sonnet-5-6`). | provider default |
 | `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
-| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
+| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, API and infra pages always come from structure, free. `--prose` uses the configured provider, or the key it finds. `--no-prose` makes no model calls even with a key. | prose when a provider is chosen or configured |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
 | `--mode` | `standard`, or `fast` for very large repos (graph and essential git only, no model docs). Upgrade later with `update --full`. | `standard` |
@@ -143,7 +144,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook. Undo with `repowise hook uninstall`. | on |
 | `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. A run with no terminal writes the user-level entry and hooks only with `--yes`. | on |
 | `--save-key` / `--no-save-key` | Save the run's key to `.repowise/.env` (git-ignored, owner-only), so the MCP server, `serve` and `update` can call the model later. Off with `REPOWISE_NO_SAVE_KEY=1`. It adds a `.gitignore` line, so pair `--no-editor-setup` with `--no-save-key` to leave the repo untouched. | on |
-| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with a configured provider (a signed-in Claude Code, Codex or OpenCode needs `--provider`). With `--no-prose` it replaces model-written docs unasked. | off |
+| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with `--provider`, `--model`, `--prose` or a configured provider. A key or login it only finds is named, not used. With `--no-prose` it replaces model-written docs unasked. | off |
 | `--all` | Folder of repos: index all (as do `--yes` and piped stdin). | picker |
 | `--repos` | Folder of repos: only these (`api,web`), by alias, directory name or relative path. The first is a new workspace's primary. | picker |
 | `--no-workspace` | Index only PATH from a workspace root. | auto-detect |
@@ -158,18 +159,34 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 **Plan screen.** A terminal run without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` shows the scan, ETA, plan and an
 opt-in model line. Keys:
 
+- On a finished index, the plan screen and the run header say "Already indexed" and name `repowise update`. Going on indexes it again. `--force` and `--resume` leave the line out. A workspace says it when every picked repo is a finished member.
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files).
 - `r`: folder of repos: pick repos and primary.
 
 Piped stdin takes the defaults.
 
+**A found key is not a choice.** A run that cannot ask (`--yes`, no terminal, `--progress json`, `--resume`) uses a model
+only with `--provider`, `--model` or `--prose`, or when a provider is configured: in the repo's `config.yaml`, as the
+global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one line with the command that uses it.
+`update --full` follows the same rule with `--yes` or no terminal.
+
+**Written pages stay.** Documentation a model already wrote is left as it is by every run that ends up without a model:
+a key that is only found, no provider, a declined cost. `--no-prose` asks before it replaces them, in a workspace once for all its repos. A run that cannot
+ask stops there and changes nothing: pass `--yes` or `--force` to confirm. It does not ask in a new linked worktree, which gets its own copy of the
+base checkout's index: the base keeps its pages.
+
+**In a workspace** both are decided per repo. A repo whose `config.yaml` names a provider is written with it. One beside
+it with no provider keeps the pages a model already wrote, or gets documentation built from code. `--provider`, `--model`
+and the choice on the first screen count for every repo. With `--prose` each repo uses its own provider, or else the key
+it finds.
+
 **Page volume.** File pages cost no tokens. Over **2,000** documentable files the `e` step offers the top 2,000 by
 importance. Over **4,500** file pages every run caps at 4,500 and says so. `--max-file-pages` sets `max_file_pages` in
 `config.yaml`, which `update --full` and `generate` honour.
 
 **Cost gate.** Confirms the estimate before spending (Yes up to $25, No above). With no terminal it declines, keeps
-the index and renders the structural wiki.
+the index and renders the structural wiki, unless a model already wrote one.
 
 **Exit codes.**
 
@@ -183,7 +200,8 @@ the index and renders the structural wiki.
 - Each line has `v` (schema, `1`) and `event` (`stage`, `phase`, `warning`, and a last `summary`).
 - `summary.status` is `ready`, `degraded`, `interrupted` or `failed` (exit `0`, `2`, `130`, other). It also carries
   `restart_required` and `restart_hosts`, `spend`, `warnings`, `files_written`, `next` and `long_running` (run those in
-  the background), `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
+  the background). `files_written` holds the repo's editor files and git hooks, and client config in the home folder with
+  its full path. Also `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
   `onboarding` (the step the finish panel leads with), and `steps`, the hand-off in order (`restart`, `run`, `ask`).
 
 </details>
@@ -231,6 +249,9 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 - It refreshes the graph, git metadata, health, dead code and, when the graph changes shape, the knowledge graph.
 - A failed best-effort step (git metadata, decisions, dead code, ...) still exits 0. It is listed in the completion panel and the JSON `done` event's `degraded` array, and the next update retries it.
+- When the embedder fails, the pages and the sync are stored and the run exits 1. The next update embeds what is missing, also when no file changed. A page whose text the embedder refuses is named in a warning, stays in full-text search, and is sent again only when its text or the embedder changes, or by `repowise reindex`.
+- When the embedder cannot be set up (its key or its package is missing), the update still refreshes the index and exits 0. The stored vectors stay as they are and one line says so. Full-text search finds the new text at once; a semantic search that can reach the embedder ranks those pages by their old text until the next update with a working embedder embeds them. When the config names another embedding model that is out of reach, the pages of a model-written wiki wait for it too. An index-only update whose `REPOWISE_EMBEDDER` names another model than the stored vectors' leaves them alone as well, and names `repowise reindex` to switch.
+- When the commit the index was built at is no longer in the git history (a rebase, a force push, a shallow or new clone), the update rebuilds the index from the current files and says so. It makes no model or embedding call and never fetches. Pages written by a model are kept: the ones whose code changed are marked stale, and the next update catches up. Decisions, coverage and triage stay. `--dry-run` only says that it would rebuild. A `--since` ref that git does not have still stops the run.
 - In a workspace, a repo that fails to update does not stop the others. It is named with the reason, the run exits `2`, and the JSON `done` event has `ok: false` and `outcome: "members_failed"`.
 - After a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured plugin sources. A failing source prints one line and the update still exits 0.
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
@@ -244,7 +265,7 @@ on your machine, and the model you configured gets short quotes from them ([deta
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.
 `--dry-run` prints the plan and the priced rewrite.
 
-**`--full` on a fast index.** Upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
+**`--full` on a fast index.** Indexes the commits since the last sync, then upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
 missing docs, rebuilds search, embeds pages and recomputes health. A failure leaves the index truthful and retryable. No
 key is needed: without a model the docs come from code.
 
@@ -280,6 +301,9 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 - Selection flags combine as a union. With none on a terminal, a chooser shows written, unwritten and stale pages, then confirms cost.
 - It writes only model pages (concept tree, overview, architecture diagram, onboarding). Structural pages refresh on `repowise update`.
 - The first `generate` on a keyless or `--no-prose` index also reads decisions from PRs, git history and comments, priced on its own line.
+- Once there is something to write and the cost is accepted, one tiny model call checks the key, as `init` does. A refused key stops the run before any page is touched.
+- When every page fails, the run exits 1, records no model and `status` keeps saying "Built from code".
+- It writes from the files as they are and reuses the stored graph. Commits made since the last sync stay for the next `repowise update`.
 - Over `embedder: mock` it picks a real embedder from the environment and re-embeds the whole wiki (no LLM).
 
 ---
@@ -304,6 +328,7 @@ repowise restyle tutorial
 | `--yes` / `-y` | Skip the confirmation. | off |
 
 - Needs a provider and a wiki.
+- Commits made since the last sync stay for the next `repowise update`, as with `generate`.
 - On an `--index-only` (template) repo it upgrades every page after a spend warning. For part of the wiki, use [`repowise generate`](#repowise-generate-path).
 - Styles change voice and density, not headings, so search and cross-links keep working. See [WIKI.md](../layers/WIKI.md#styles).
 
@@ -386,7 +411,7 @@ repowise search "rate limit" --all              # workspace, fan-out
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. | `auto` |
+| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. A plain word with no symbol hits is answered from concept search. | `auto` |
 | `--limit` | Max results. | `5` |
 | `--all` | Every workspace repo, merged. | off |
 
@@ -513,6 +538,7 @@ repowise status --workspace --format json
 
 - **Workspace:** a **Docs** column and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and the fix command.
 - **Single repo:** a **Next** block (JSON `next_actions`), whether an agent has called the index yet, a **Running system** line, and an **Update lock** row (JSON `stuck_update_lock`) when an update has held the lock for over 30 minutes.
+- **Pages:** the same number `init` and `doctor` give. Document sections (headings of Markdown files and extracted documents) serve search only and are named on their own line (JSON `document_sections`).
 - **JSON `evidence_freshness`:** for `coverage` and `runtime`, whether evidence is `present`, the commit it measured, its age and `freshness` (`current`, `stale` or `unknown`). `doctor` reads the same block.
 
 ---
@@ -539,6 +565,7 @@ repowise next --horizon quarter --all
 | `--format` | `table` or `json` (the whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
+- Within a group, the work on the file bug fixes land in hardest leads (bug fixes, changes, importers and health score), then the Fix first lead, then value and confidence per unit of effort.
 - While a setup step is left, the list opens with **Finish setup first**: connect your agent (or restart it and ask about the repo), then the docs step (`repowise update --full` or `repowise generate --dry-run`).
 - Setup rows follow one ladder on every surface: 1 the map (sync), 2 your agent, 3 written answers (docs with a model), 4 coverage, 5 the running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load, distill, decisions). The setup count (`setup.open`) counts rungs 1-5 with a step left. A keyless index is set up. The model rows (`docs_model_ready`, `provider_missing`, `provider_none`) and the onboarding `write_docs` stage stand on the depth rung, so they never hold the count open or lead the list. Rung 3 keeps `build_docs`: an index with no pages yet builds them from code, with no key.
 - Groups: **Now**, **Worth planning**, **Improve what Repowise can see**. Each row gives impact, facts, done-when and a command. Depth rows fold into one line that `--all` expands.
@@ -730,7 +757,7 @@ repowise security scan --history --since v1.0.0 --to HEAD
 | `--all-patterns` | Also code smells (`eval`, `os.system`, weak hashes, …), besides leaked secrets. | off |
 | `--format` | `table` or `json`. Deprecated alias `--output` wins. | `table` |
 
-Findings land in the index (shown by the local server's security view). The command prints counts.
+Findings land in the index (shown by the local server's security view). The command prints counts. A revision git does not have, or a folder outside git, exits 2 and scans nothing.
 
 #### `repowise security check [REVSPEC]`
 
@@ -1666,7 +1693,7 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 ```
 
 - JSON items (`sections[].items[]`) carry `id`, `section`, `rule`, `status` (`open`, `done`, `acknowledged`, `false_positive`, `snoozed`), `status_reason`, `status_until`, `change` (`new`, `changed`, `resolved` or null), `locations`, `effort` and `confidence`. `baseline.resolved[]` lists items the index no longer finds.
-- Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene, Ownership. Each shows 12 items (Decisions 5), then a count of the rest. "Do these first" picks at most one open item per section.
+- Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene, Ownership. Each shows 12 items (Decisions 5), then a count of the rest. "Do these first" follows Do next's order (`repowise next`), at most one open item per section and per file. Code health lists the files bug fixes keep landing in, then Fix first, then the lowest-scoring files, and a row that names a function shows that function's CCN and lines.
 - A secret shows its place only, never its value. Links point into the app while `repowise serve` runs.
 - `init` writes it once (`report.first_look.enabled`). With a provider and prose on, one model call writes its prose (`report.first_look.llm`, `report.first_look.model`), priced in the plan. Model text is checked against the facts.
 
@@ -1674,7 +1701,7 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 
 ### `repowise report estate [PATH]`
 
-One document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
+The written Workspace report: one document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
 
 ```bash
 repowise report estate --format html --out estate.html
@@ -1749,7 +1776,7 @@ repowise saved --missed
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--by` | `operation`, `surface`, `agent`, `model`, `day`. | `operation` |
-| `--since` | ISO date, that day included. | |
+| `--since` | Include events at or after this ISO date or timestamp. Dates start at local midnight. A timestamp without an offset uses local time. | |
 | `--model` | Prices `--missed` estimates only. | latest agent session model, else `claude-sonnet-4-6` |
 | `--missed` | Distillable-looking commands that were not rewritten. | off |
 | `--missed-days` | `--missed` window. | `7.0` |
@@ -1925,6 +1952,8 @@ repowise workspace diagnostics --repo api --format json
 | `--repo` | One repo alias. | all |
 | `--format` | `table` or `json` (`--json` deprecated alias). | `table` |
 
+An alias the workspace does not have exits 1.
+
 ### `repowise workspace check`
 
 Architecture lint: declared `conformance:` rules and dependency cycles over the system graph. Exits 1 on any finding (CI gate).
@@ -1970,6 +1999,8 @@ repowise workspace impacted-tests backend:app/routers/users.py --target-repo fro
 | `--min-confidence` | Min contract link confidence, 0.0-1.0. | `0.0` |
 | `--target-repo` | Consumer aliases. Repeatable. | all |
 | `--format` | `table`, `json`, or `list` (`repo:test-file` lines). `--json` deprecated alias. | `table` |
+
+An alias the workspace does not have, in a changed file or `--target-repo`, exits 1.
 
 Each consumer call site is measured, inferred, none or unresolved. See [Cross-repo test impact](../scale/WORKSPACES.md#cross-repo-test-impact).
 
@@ -2159,7 +2190,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet. `json`: with target, scope, repo, docs URL. | `table` |
 
-- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask (JSON `restart_hosts`, `first_prompt`).
+- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask, the one a single-repo `init` asks (JSON `restart_hosts`, `first_prompt`).
 - `refresh` only repoints wired agents (after an upgrade or a repo move) and never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry and writes nothing, for hosts like Cline, Zed and Gemini CLI.
 
@@ -2199,7 +2230,7 @@ repowise reindex --embedder gemini --batch-size 50
 
 Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
 sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
-(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1. A `warn` does not.
+(started once unless `--quick`, and again when `--repair` moved its entry) and each agent's MCP entry. A `fail` exits 1. A `warn` does not. After `--repair`, doctor checks again, shows the rows that changed or still fail, and exits by that result.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2207,7 +2238,7 @@ repowise doctor --workspace --repair
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--repair` | Reset `config.yaml` values repowise cannot use, rebuild full-text search, re-embed missing pages, sync workspace drift, drop dead workspace entries. | off |
+| `--repair` | Reset `config.yaml` values repowise cannot use, bring an index behind HEAD up to date, rebuild full-text search, re-embed missing pages, sync workspace drift, drop dead workspace entries. | off |
 | `--workspace` / `-w`, `--no-workspace` | Workspace table (dir exists, git repo, state and config drift) then per-repo checks / single repo. | auto-detect |
 | `--format` | `table` or `json`. | `table` |
 | `--quick` | Skip the slow checks: starting the MCP server (`mcp-responds`) and reconciling the vector and full-text stores (`vector-store-sync`, `fts-index-sync`, `coordinator-drift`). Not with `--repair`. | off |
@@ -2215,7 +2246,8 @@ repowise doctor --workspace --repair
 - **`--format json`** prints `{"ok": bool, "checks": [...]}`. Each check has a stable `id` (such as `post-commit-hook`), a `name`, a `level` (`ok`, `warn` or `fail`), `ok`, a `detail` and a `fix` (the command that resolves it, or `null`). Match on `id`. With `--workspace`, `name` starts with the repo's alias.
 - **Settings** (`settings`, or one `setting-<key>` row per finding): an unusable value fails with the fix (`repowise config reset <key>` or `repowise config set <key> <value>`), an unknown key warns with the closest real one, and a retired key is safe to remove (`--repair` removes it). `--repair` never touches the environment, `decisions.*` or the provider selection.
 - **Index data** (`index-data`) warns when the index is incomplete or the next update would redo stored work, with one fix: `repowise init`, `repowise update`, or `repowise update --index-only`.
-- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes.
+- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on or the indexed commit left the history. `--repair` runs `repowise update --index-only` for it, before it compares the search stores, and exits 1 if that update does not finish or another run holds the index and it stays behind. It calls no model and no paid embedder: with a paid embedder the pages wait for the next `repowise update`. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes.
+- **Stale pages** (`stale-pages`) warns with the count and the command that rewrites them. An update leaves some pages stale by design, so this is never a failure.
 - **Evidence** (`coverage-evidence`, `runtime-evidence`) reports what is stored and whether it is `current` or `stale`. It never warns, and its fix is `repowise coverage setup` or `repowise evidence setup`.
 - **Plugins** (`plugin-<id>`) gives one row per first-party plugin the repo gives a reason for or has installed, with its state and next command. Only an installed plugin that did not load warns.
 - **Vector store** fails when `.repowise/vectors` won't open, and for an index whose vectors are only in an old `.repowise/lancedb` folder (fix `repowise reindex`). `--repair` removes that folder once it is replaced. It never re-embeds with a paid embedder.
@@ -2518,7 +2550,7 @@ repowise uninstall --all --dry-run --format json
 | Group | What it covers |
 |------|-------------|
 | `agents` | Every wired agent, both scopes, via each target's uninstall |
-| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md` |
+| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md`; the auto-sync and security git hooks |
 | `index` | The repo's `.repowise/` |
 | `global` | `~/.repowise/`: login, caches, telemetry preference |
 
@@ -2531,6 +2563,7 @@ repowise uninstall --all --dry-run --format json
 
 - **No `--yes`:** a partial uninstall has no safe default. With no terminal and no scope it prints the inventory, removes nothing and exits non-zero.
 - **Never pre-selected:** the index (costly to rebuild) and `~/.repowise/` (shared by every repo). **Never touched:** the package (pip, uv, pipx) and the Claude Code plugin (`/plugin uninstall`). It prints each command.
+- **Background jobs:** before it removes the index it stops this repo's own background scan and change summaries. If one does not stop in 20 seconds, the index stays and the row says so.
 - One agent only: [`repowise agents remove --target=<id>`](../agent/INTEGRATIONS.md).
 
 **Exit codes** (each refusal prints its reason on the row):

@@ -116,6 +116,231 @@ def test_save_vscode_mcp_config_rejects_jsonc_without_writing(tmp_path: Path) ->
     assert config_path.read_text(encoding="utf-8") == original
 
 
+def test_save_vscode_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    config_path = repo / ".vscode" / "mcp.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "repowise": {"type": "stdio", "command": "repowise", "args": ["mcp", "old"]}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_vscode_mcp_config(repo)
+
+    entry = json.loads(config_path.read_text(encoding="utf-8"))["servers"]["repowise"]
+    assert entry["command"] == "repowise"
+    assert entry["args"] == _repowise_server_args(repo)
+
+
+def test_save_vscode_mcp_config_keeps_a_live_absolute_command(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    config_path = repo / ".vscode" / "mcp.json"
+    config_path.parent.mkdir(parents=True)
+    live = tmp_path / "user-install" / "repowise"
+    live.parent.mkdir(parents=True)
+    live.write_text("", encoding="utf-8")
+    config_path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "repowise": {
+                        "type": "stdio",
+                        "command": live.as_posix(),
+                        "args": ["mcp"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_vscode_mcp_config(repo)
+
+    entry = json.loads(config_path.read_text(encoding="utf-8"))["servers"]["repowise"]
+    assert entry["command"] == live.as_posix()
+
+
+def test_save_vscode_mcp_config_replaces_a_dead_absolute_command(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    config_path = repo / ".vscode" / "mcp.json"
+    config_path.parent.mkdir(parents=True)
+    dead = (tmp_path / "gone" / "repowise").as_posix()
+    config_path.write_text(
+        json.dumps({"servers": {"repowise": {"type": "stdio", "command": dead, "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_vscode_mcp_config(repo)
+
+    entry = json.loads(config_path.read_text(encoding="utf-8"))["servers"]["repowise"]
+    assert entry["command"] == generated
+
+
+def test_save_vscode_mcp_config_replaces_a_live_wrapper_or_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    config_path = repo / ".vscode" / "mcp.json"
+    config_path.parent.mkdir(parents=True)
+    wrapper = tmp_path / "bin" / "uv.exe"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("", encoding="utf-8")
+    directory = tmp_path / "repowise"
+    directory.mkdir()
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    for command in (wrapper.as_posix(), directory.as_posix()):
+        config_path.write_text(
+            json.dumps(
+                {
+                    "servers": {
+                        "repowise": {
+                            "type": "stdio",
+                            "command": command,
+                            "args": ["run", "repowise", "mcp"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        mcp_config.save_vscode_mcp_config(repo)
+        entry = json.loads(config_path.read_text(encoding="utf-8"))["servers"]["repowise"]
+        assert entry["command"] == generated
+        assert entry["args"] == _repowise_server_args(repo)
+
+
+def test_vscode_setup_warns_when_it_writes_a_venv_command(tmp_path: Path, monkeypatch) -> None:
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+    output = StringIO()
+    console = Console(file=output, force_terminal=False, width=200)
+
+    VSCodeSetup().write_project_files(console, tmp_path, EditorSetupOptions())
+
+    text = output.getvalue()
+    assert "absolute path into a virtualenv" in text
+    assert generated in text
+
+
+def test_vscode_setup_does_not_warn_for_a_bare_or_non_venv_command(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bare_output = StringIO()
+    bare_console = Console(file=bare_output, force_terminal=False, width=200)
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": "repowise"
+    )
+    VSCodeSetup().write_project_files(bare_console, tmp_path / "bare", EditorSetupOptions())
+    assert "virtualenv" not in bare_output.getvalue()
+
+    other = (tmp_path / "opt" / "venv-tools" / "repowise").as_posix()
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", lambda script="repowise": other)
+    other_output = StringIO()
+    other_console = Console(file=other_output, force_terminal=False, width=200)
+    VSCodeSetup().write_project_files(other_console, tmp_path / "other", EditorSetupOptions())
+    assert "virtualenv" not in other_output.getvalue()
+
+
+def test_vscode_setup_refresh_warns_when_it_replaces_a_dead_command(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    config_path = repo / ".vscode" / "mcp.json"
+    config_path.parent.mkdir(parents=True)
+    dead = (tmp_path / "gone" / "repowise").as_posix()
+    config_path.write_text(
+        json.dumps({"servers": {"repowise": {"type": "stdio", "command": dead, "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+    output = StringIO()
+    console = Console(file=output, force_terminal=False, width=200)
+
+    VSCodeSetup().refresh_project_files(console, repo, EditorSetupOptions())
+
+    assert "absolute path into a virtualenv" in output.getvalue()
+    entry = json.loads(config_path.read_text(encoding="utf-8"))["servers"]["repowise"]
+    assert entry["command"] == generated
+
+
+def test_vscode_install_notes_a_venv_pinned_command(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.targets.vscode import TARGET
+    from repowise.cli.agent_targets.types import Scope
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    result = TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    assert any("virtualenv" in note for note in result.notes)
+
+
+def test_pinned_in_venv_recognizes_an_active_virtualenv(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.formats.server_entry import pinned_in_venv
+
+    install = tmp_path / "toolchain" / "bin" / "repowise"
+    install.parent.mkdir(parents=True)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "toolchain"))
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+
+    assert pinned_in_venv(install.as_posix())
+
+
+def test_pinned_in_venv_recognizes_an_active_conda_env(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.formats.server_entry import pinned_in_venv
+
+    install = tmp_path / "conda" / "bin" / "repowise"
+    install.parent.mkdir(parents=True)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "conda"))
+
+    assert pinned_in_venv(install.as_posix())
+
+
+def test_pinned_in_venv_ignores_an_unrelated_active_env(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.formats.server_entry import pinned_in_venv
+
+    install = tmp_path / "standalone" / "bin" / "repowise"
+    install.parent.mkdir(parents=True)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+
+    assert not pinned_in_venv(install.as_posix())
+
+
 # ---------------------------------------------------------------------------
 # .vscode/extensions.json writer
 # ---------------------------------------------------------------------------

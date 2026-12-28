@@ -41,6 +41,7 @@ from typing import Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml
 from repowise.core.empty_matchers import Matcher, MatcherCheck, Renaming, check_matchers
 
 POLICIES_FILE = ".repowise/policies.yaml"
@@ -140,7 +141,7 @@ def load_policy(repo_root: Path | str, path: Path | str | None = None) -> Policy
 def parse_policy(text: str, source: str = POLICIES_FILE) -> Policy:
     """Validate *text*; raises :class:`PolicyError` with every problem found."""
     try:
-        doc = yaml.safe_load(text)
+        doc = load_yaml(text, source)
     except yaml.YAMLError as exc:
         raise PolicyError(source, [f"invalid YAML: {exc}"]) from exc
     problems: list[str] = []

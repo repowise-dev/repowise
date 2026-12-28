@@ -326,22 +326,15 @@ def config_fingerprint(repo_path: Path | str) -> str:
     return h.hexdigest()
 
 
-def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
-    """Move state.json's config fingerprints past a config.yaml write that changes nothing.
+def move_config_fingerprints(
+    state: dict[str, Any], repo_path: Path | str, before: tuple[str, dict[str, str]]
+) -> bool:
+    """Move *state*'s config fingerprints past a config.yaml write that changes nothing.
 
     *before* is ``(config_fingerprint, config_dependency_fingerprints)`` read
     ahead of the write. Only a fingerprint that still matched it moves, so a
-    real config change waiting for the next update is still seen.
+    real config change waiting for the next update is still seen. True when one moved.
     """
-    from repowise.core.fsutils import atomic_write_text
-
-    state_path = get_repowise_dir(repo_path) / "state.json"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(state, dict):
-        return
     old_fp, old_deps = before
     changed = False
     if state.get("config_fingerprint") == old_fp:
@@ -353,7 +346,19 @@ def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str
             if stored.get(bucket) == old_deps.get(bucket) and value != old_deps.get(bucket):
                 stored[bucket] = value
                 changed = True
-    if changed:
+    return changed
+
+
+def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
+    """:func:`move_config_fingerprints` on the saved state.json."""
+    from repowise.core.fsutils import atomic_write_text
+
+    state_path = get_repowise_dir(repo_path) / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(state, dict) and move_config_fingerprints(state, repo_path, before):
         atomic_write_text(state_path, json.dumps(state, indent=2))
 
 
@@ -408,6 +413,13 @@ def config_dependency_fingerprints(
             hashlib.sha256(rules_path.read_bytes()).hexdigest() if rules_path.exists() else None
         ),
     }
+    # They decide the code origin every file is judged by, and an edit to them
+    # touches none of the files they name. Added only when there are some, as above.
+    from repowise.core.code_origin import linguist_marks
+
+    marks = linguist_marks(repo_path)
+    if marks:
+        grouped["health"][".gitattributes"] = marks
 
     return {
         name: hashlib.sha256(
@@ -441,6 +453,23 @@ def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[s
     return {
         name for name in set(previous) | set(current) if previous.get(name) != current.get(name)
     }
+
+
+def health_scores_outdated(repo_path: Path | str, state: dict[str, Any]) -> bool:
+    """Whether the health bucket moved since the update that wrote *state*.
+
+    Linguist marks in ``.gitattributes`` move it without a config edit. A state
+    without the grouped hashes cannot tell, and a config that does not parse is
+    the update's to report.
+    """
+    stored = state.get("config_dependency_fingerprints")
+    if not isinstance(stored, dict):
+        return False
+    try:
+        current = config_dependency_fingerprints(repo_path)
+    except RepoConfigError:
+        return False
+    return stored.get("health") != current["health"]
 
 
 def _read_flat_scalar(text: str, key: str) -> str | None:
@@ -648,6 +677,101 @@ def ensure_manifest_tracked(repo_path: Path | str) -> bool:
     ]
     atomic_write_text(gitignore, newline.join([*lines, *addition]) + newline, newline="")
     return True
+
+
+#: What a team writes under ``.repowise/`` and commits. The ignore file is not one:
+#: every clone with an index has its own, and a pull would not write over it.
+SHARED_FILES = (
+    "components.yaml",
+    CONFIG_FILENAME,
+    MANIFEST_BASENAME,
+    "health-rules.json",
+    "policies.yaml",
+    "security-dismissals.yaml",
+    "teams.yaml",
+)
+
+_INDEX_IGNORE = "\n".join(
+    [
+        "# Written by repowise: the index stays out of git, the files a team shares do not.",
+        "# Edit it as you like; repowise does not write over a changed file.",
+        "*",
+        *(f"!/{name}" for name in SHARED_FILES),
+        "!/styles/",
+        "!/styles/**",
+        "",
+    ]
+)
+
+#: Every line :func:`write_private_file` has put in a ``.repowise/.gitignore`` of its own.
+_PRIVATE_FILE_LINES = frozenset(
+    {
+        "# repowise API keys (local)",
+        "/.env",
+        "# repowise owner-digest key (local)",
+        "/events.key",
+    }
+)
+
+
+def create_repowise_dir(repo_path: Path | str) -> Path:
+    """Create ``.repowise/`` with the ignore file that keeps the index out of git.
+
+    A repository that already ignores the index gets no file: the exceptions in it
+    would win over the user's own rules. Best effort: an index in a folder that
+    refuses the file still works.
+    """
+    from repowise.core.fsutils import atomic_write_text
+
+    index_dir = get_repowise_dir(repo_path)
+    index_dir.mkdir(parents=True, exist_ok=True)
+    gitignore = index_dir / ".gitignore"
+    try:
+        if gitignore.exists():
+            lines = {line.strip() for line in gitignore.read_text(encoding="utf-8").splitlines()}
+            lines.discard("")
+            if not lines or not lines <= _PRIVATE_FILE_LINES:
+                return index_dir  # current, or the user's own
+        if not is_user_config_dir(index_dir) and not _index_ignored(index_dir.parent):
+            atomic_write_text(gitignore, _INDEX_IGNORE, newline="\n")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return index_dir
+
+
+def remove_unused_repowise_dir(repo_path: Path | str) -> None:
+    """Remove a ``.repowise/`` that holds nothing but the ignore file written with it."""
+    index_dir = get_repowise_dir(repo_path)
+    gitignore = index_dir / ".gitignore"
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        if [entry.name for entry in index_dir.iterdir()] == [".gitignore"] and (
+            gitignore.read_text(encoding="utf-8") == _INDEX_IGNORE
+        ):
+            gitignore.unlink()
+        index_dir.rmdir()
+
+
+def _index_ignored(repo_path: Path | str) -> bool:
+    """Whether git already leaves the index out, by any rule.
+
+    Asked for a name of no kind, so a rule such as ``*.db``, which leaves only a
+    part of the index out, does not count.
+    """
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                ["git", "check-ignore", "-q", "--no-index", ".repowise/index"],
+                cwd=repo_path,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _ensure_gitignored(repo_path: Path | str, name: str, comment: str) -> None:

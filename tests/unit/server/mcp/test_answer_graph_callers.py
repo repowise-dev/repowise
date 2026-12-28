@@ -7,7 +7,10 @@ answered exactly as before.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
+import subprocess
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -17,6 +20,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server.tool_answer import callers
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
+from repowise.server.mcp_server.tool_answer.symbols import _extract_question_identifiers
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -89,9 +93,166 @@ def test_other_questions_are_not(question, ids):
     assert not callers.is_caller_question(question, ids)
 
 
+@pytest.mark.parametrize(
+    ("question", "named"),
+    [
+        ("Who calls Daemon::copyText?", ["Daemon.copyText"]),
+        ("Who calls Daemon::copyText(QString, notification)?", ["Daemon.copyText"]),
+        ("Who calls src/history.rs::HistoryStore::push_all?", ["src.history.HistoryStore.push_all"]),
+        ("Who calls src/history.rs::push_all?", ["src.history.push_all"]),
+        ("Who calls crate::push_all?", ["push_all"]),
+        ("Who calls App\\Models\\UserModel::getName?", ["UserModel.getName"]),
+        ("Who calls TagCache.get?", ["TagCache.get"]),
+        ("Who calls Daemon::copyText(models.UserId, std::string_view)?", ["Daemon.copyText"]),
+        ("Who calls parseToken (and Cache::get)?", ["Cache.get", "parseToken"]),
+        # Asked about on its own too.
+        ("Who calls TagCache.get, and who builds a TagCache?", ["TagCache", "TagCache.get"]),
+        ("Who calls load_config in store.py?", ["load_config"]),
+        ("Who calls Config or parseToken?", ["parseToken"]),
+    ],
+)
+def test_a_qualified_name_is_the_name_asked_about(question, named):
+    ids = _extract_question_identifiers(question)
+    assert callers._named_ids(ids, question) == named
+
+
+def test_a_written_name_is_tried_once_per_run_of_punctuation():
+    """A try from each dash of a long run would read the rest of the run every time."""
+    run = "-./\\" * 5
+    text = f"{run}run"
+    starts = [i for i in range(len(run)) if callers._WRITTEN_NAME.match(text, i)]
+    assert starts == [0]
+    # A name after a slash still starts where the one before it ends.
+    both = callers._WRITTEN_NAME.findall("Foo::run/Foo::stop")
+    assert both == ["Foo::run", "/Foo::stop"]
+
+
+# ---------------------------------------------------------------------------
+# The sentence
+# ---------------------------------------------------------------------------
+
+
+def _row(caller, target, *, test=False):
+    row = callers.caller_row(caller, caller.split("::")[0], 5, target, "calls")
+    return row | ({"test": True} if test else {})
+
+
+def test_the_sentence_says_which_of_two_same_named_methods_each_row_calls():
+    storage, client = "store/category.go::Storage::Create", "client/client.go::Client::Create"
+    rows = [
+        _row("api/handlers.go::save", storage),
+        _row("client/a_test.go::TestA", client, test=True),
+        _row("client/b_test.go::TestB", client, test=True),
+        _row("store/c_test.go::TestC", storage, test=True),
+    ]
+    assert callers.caller_sentence(rows) == (
+        "From the call graph: save (api/handlers.go:5) calls Storage.Create; "
+        "2 test callers of Client.Create; 1 test caller of Storage.Create."
+    )
+    # Alone, a name needs no owner.
+    assert callers.caller_sentence(rows[:1]) == (
+        "From the call graph: save (api/handlers.go:5) calls Create."
+    )
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "said"),
+    [
+        ("a/handler.go::Refresh", "b/client.go::Client::Refresh", "Refresh in handler.go"),
+        ("a/user.go::Repo::Refresh", "b/feed.go::Repo::Refresh", "Refresh in user.go"),
+        ("a/user.go::Repo::Refresh", "b/user.go::Repo::Refresh", "Refresh in a/user.go"),
+    ],
+)
+def test_a_name_its_class_cannot_tell_apart_takes_its_file(one, other, said):
+    lines = callers.caller_lines([_row("m.go::main", one), _row("n.go::run", other)])
+    assert lines[0] == f"main (m.go:5) calls {said}"
+
+
+def test_the_sentence_counts_the_callers_it_leaves_out():
+    rows = [_row(f"m{i}.go::run{i}", "a.go::Refresh") for i in range(10)]
+    assert callers.caller_sentence(rows).endswith("calls Refresh; 2 more not listed.")
+    rows = [_row(f"m{i}.go::run{i}", "a.go::Refresh") for i in range(callers._MAX_DIRECT)]
+    assert callers.caller_sentence(rows).endswith("; at least 42 more not listed.")
+
+
+def test_the_sentence_tells_two_classes_of_one_name_apart_and_counts_a_test_once():
+    built = [
+        _row(f"{f}.py::make", f"{f}.py::Client") | {"via": "constructs Client"} for f in ("a", "b")
+    ]
+    assert callers.caller_lines(built) == [
+        "make (a.py:5) constructs Client in a.py",
+        "make (b.py:5) constructs Client in b.py",
+    ]
+    queued = [
+        _row("t.py::test_it", f"{f}.py::Job::run", test=True) | {"edge_type": "starts_job"}
+        for f in ("a", "b")
+    ]
+    assert callers.caller_sentence(queued) == "From the call graph: 1 test that queues the job."
+
+
 # ---------------------------------------------------------------------------
 # caller_evidence
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "ext"), [("cpp", "cpp"), ("rust", "rs"), ("php", "php")]
+)
+async def test_a_question_about_a_scoped_method_gets_its_callers_only(
+    session, populated_db, language, ext
+):
+    rid = populated_db
+    kw = {"language": language}
+    target = f"src/clipboard.{ext}::Daemon::copyText"
+    method = _sym(rid, target, kind="method", **kw)
+    method.name = "copyText"
+    rows = [method, _sym(rid, f"src/daemon.{ext}::DaemonApp", kind="class", **kw)]
+    # More same-named methods than a bare name may have.
+    for i in range(5):
+        other = _sym(rid, f"src/w{i}.{ext}::Widget{i}::copyText", kind="method", **kw)
+        other.name = "copyText"
+        rows += [other, _edge(rid, f"src/main.{ext}::start", other.node_id)]
+    rows += [
+        _sym(rid, f"src/upload.{ext}::finish", **kw),
+        _sym(rid, f"src/main.{ext}::start", **kw),
+        _edge(rid, f"src/upload.{ext}::finish", target),
+        _edge(rid, f"src/main.{ext}::start", f"src/daemon.{ext}::DaemonApp"),
+    ]
+    session.add_all(rows)
+    await session.flush()
+    question = "Who calls Daemon::copyText(DaemonApp, title)?"
+    ev = await callers.caller_evidence(
+        session, rid, question, _extract_question_identifiers(question), []
+    )
+    assert ev.named
+    assert [(r["caller"], r["target"]) for r in ev.rows] == [(f"src/upload.{ext}::finish", target)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "file"),
+    [
+        ("billing::Client::sendAll", "src/billing.rs"),
+        ("src/analytics.rs::Client::sendAll", "src/analytics.rs"),
+    ],
+)
+async def test_a_longer_scope_or_a_file_picks_one_of_two_same_named_owners(
+    session, populated_db, asked, file
+):
+    rid = populated_db
+    rows = []
+    for stem in ("billing", "analytics"):
+        method = _sym(rid, f"src/{stem}.rs::Client::sendAll", kind="method", language="rust")
+        method.name = "sendAll"
+        rows += [method, _edge(rid, f"src/main.rs::{stem}_job", method.node_id)]
+    session.add_all(rows)
+    await session.flush()
+    question = f"Who calls {asked}?"
+    ev = await callers.caller_evidence(
+        session, rid, question, _extract_question_identifiers(question), []
+    )
+    assert [r["target"] for r in ev.rows] == [f"{file}::Client::sendAll"]
 
 
 @pytest.mark.asyncio
@@ -723,3 +884,118 @@ async def test_a_guessed_caller_is_marked_in_its_row_and_its_sentence(session, p
     assert f"run (src/job.ts:10) calls flushAll ({GUESS_PHRASE})" in said
     # The synthesis prompt reads the same words.
     assert "\n".join(callers.caller_lines(rows)).count(GUESS_PHRASE) == 1
+
+
+@pytest.fixture
+def unresolved_repo(tmp_path):
+    """A git repository whose untyped callers of ``Store.flush_rows`` have no edge."""
+    files = {
+        "pkg/store.py": "class Store:\n    def flush_rows(self):\n        pass\n",
+        "pkg/typed.py": "def sync(store):\n    store.flush_rows()\n",
+        "pkg/untyped.py": "from pkg.typed import sync\n\n\ndef run(app):\n    app.db().flush_rows()\n",
+        "pkg/own.py": "class Other:\n    def flush_rows(self):\n        self.x.flush_rows()\n",
+        "pkg/elsewhere.py": "def go(other):\n    other.flush_rows()\n",
+        "pkg/words.py": "ready = 1  # db.flush_rows()\nNAME = 'db.flush_rows()'\ndef flush_rows(): ...\n",
+        "pkg/store.go": "type Store interface {\n\tflush_rows() error\n}\n",
+        "src/store.cpp": "void Store::flush_rows() {}\n",
+        "web/run.ts": "export const run = (flush_rows) => [...flush_rows()]\n",
+        "deploy.yaml": "run: app.flush_rows()\n",
+        "tests/test_store.py": "def test_it(store):\n    store.flush_rows()\n",
+        "docs/store.md": "Call `store.flush_rows()`.\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+async def _unresolved_reply(session, rid, root, question="Who calls flush_rows?", tests=0) -> dict:
+    target, other = "pkg/store.py::Store.flush_rows", "pkg/own.py::Other.flush_rows"
+    session.add_all(
+        [
+            _sym(rid, target, lines=(2, 3), kind="method", language="python"),
+            # A kind the question cannot mean, so the target stays the only one.
+            _sym(rid, other, lines=(2, 3), kind="variable", language="python"),
+            _sym(rid, "pkg/typed.py::sync", lines=(1, 2), language="python"),
+            _edge(rid, "pkg/typed.py::sync", target),
+            _edge(rid, "pkg/elsewhere.py::go", other),
+            *(_edge(rid, f"tests/test_store.py::test_{i}", target) for i in range(tests)),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, question, {"flush_rows"}, [], repo_root=root)
+    return callers.attach_graph_callers({}, ev)
+
+
+@pytest.mark.asyncio
+async def test_calls_the_graph_could_not_resolve_are_counted_never_listed(
+    session, populated_db, unresolved_repo
+):
+    """Only ``pkg/untyped.py`` counts: importing a caller does not make its own call resolved."""
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo)
+    assert reply["_graph_callers_answer"].startswith("From the call graph: sync (pkg/typed.py:")
+    assert reply["_graph_callers_answer"].endswith(
+        " 1 more production file calls this name, unresolved by the graph: "
+        'search_codebase("flush_rows").'
+    )
+    assert "pkg/untyped.py" not in {
+        r["file"] for r in reply["graph_callers"] if r["edge_type"] == "calls"
+    }
+
+
+@pytest.mark.asyncio
+async def test_unresolved_calls_take_the_place_of_test_rows(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "5 test callers" in reply["_graph_callers_answer"]
+    assert sum(bool(r.get("test")) for r in reply["graph_callers"]) == 2
+    assert reply["graph_callers_omitted"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["pkg/untyped.py", ".git"])
+async def test_nothing_unresolved_changes_nothing(session, populated_db, unresolved_repo, gone):
+    """No such call, or no git to list the files with: the reply is the graph's alone."""
+    path = unresolved_repo / gone
+    path.rename(unresolved_repo.parent / f"{unresolved_repo.name}-gone")
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "unresolved" not in reply["_graph_callers_answer"]
+    assert "graph_callers_omitted" not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_failed_graph_query_leaves_no_unread_error(
+    session, populated_db, unresolved_repo, monkeypatch, caplog
+):
+    """Both the search beside the queries and a query fail: the query's error comes out,
+    the search's is a debug line that does not claim to be the cause."""
+    caplog.set_level("DEBUG", logger="repowise.mcp.answer")
+
+    def broken_search(*_args, **_kwargs):
+        raise MemoryError
+
+    async def broken_query(*_args, **_kwargs):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(callers, "_files_holding", broken_search)
+    monkeypatch.setattr(callers, "_construction_edges", broken_query)
+    unread: list[dict] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+    with pytest.raises(RuntimeError, match="no graph"):
+        await _unresolved_reply(session, populated_db, unresolved_repo)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unread == []
+    (line,) = [r for r in caplog.records if "file search beside" in r.message]
+    assert line.levelname == "DEBUG" and line.exc_info[0] is MemoryError
+    assert "has another cause" in line.message
+
+
+@pytest.mark.asyncio
+async def test_an_import_question_gets_no_count_of_calls(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(
+        session, populated_db, unresolved_repo, "Which files import flush_rows?"
+    )
+    assert "unresolved" not in reply.get("_graph_callers_answer", "")

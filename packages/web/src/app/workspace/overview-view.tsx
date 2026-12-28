@@ -3,10 +3,9 @@
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Layers } from "lucide-react";
 import type { WorkspaceBriefingResponse } from "@repowise-dev/api-client/workspace";
-import type { RepoRow } from "@repowise-dev/ui/overview";
-import { NAME_LINK, PageSection } from "@repowise-dev/ui/workspace/page-section";
+import { OverviewSection, RepoIdentityHeader, type RepoRow } from "@repowise-dev/ui/overview";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { WorkspaceRepoRows } from "@repowise-dev/ui/workspace/workspace-repo-rows";
 import { repoRowsCopy } from "@/components/repos/repo-rows-copy";
 import { byChangeHref } from "@/lib/changes";
@@ -14,11 +13,19 @@ import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
 import { useWorkspaceBriefing } from "@/lib/hooks/use-workspace-briefing";
 import { ConnectionsPicture, dependents, mapHref, useConnections } from "./repo-connections";
 import { SincePanel } from "./since-panel";
-import { firstSentence, pastEnd, repoHref, splitNames, type RepoIds } from "./work-items";
+import { OVERVIEW_ROWS, firstSentence, pastEnd, repoHref, splitNames, type RepoIds } from "./work-items";
 
 /** Repositories the opening names when there is no written text; the picture has the rest. */
 const SENTENCES = 4;
+const LINK = `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 const NO_LINKS: WorkspaceBriefingResponse["links"] = [];
+
+interface OverviewRow {
+  repo: RepoRow;
+  repoId: string | null;
+  /** Stands in for a purpose nobody wrote. */
+  size?: string | undefined;
+}
 
 /**
  * The workspace Overview's body. One window, chosen in "What changed",
@@ -31,7 +38,9 @@ export function WorkspaceOverviewView({
   status,
   notice,
   rows,
+  first,
   actions,
+  actNow = false,
   next,
   sync,
   footer,
@@ -41,10 +50,13 @@ export function WorkspaceOverviewView({
   seenId: string;
   status: string;
   notice?: ReactNode;
-  /** `size` stands in for a purpose nobody wrote. */
-  rows: { repo: RepoRow; repoId: string | null; size?: string | undefined }[];
+  rows: OverviewRow[];
+  /** The repositories a large workspace opens on, by alias; the first rows when not given. */
+  first?: readonly string[] | undefined;
   /** What a row needs done, by alias. */
   actions: Record<string, ReactNode>;
+  /** "Do next" holds something that cannot wait: it then comes before what changed, as on a repository's page. */
+  actNow?: boolean;
   next: ReactNode;
   sync: ReactNode;
   footer: ReactNode;
@@ -63,40 +75,35 @@ export function WorkspaceOverviewView({
   const aliases = useMemo(() => key.split("\n"), [key]);
   const connections = useConnections(shown?.links ?? NO_LINKS, aliases);
   const facts = new Map((shown?.repos ?? []).map((r) => [r.alias, r]));
+  // Only the first sentence is on screen until the text is opened.
+  const described = new Set(splitNames(firstSentence(shown?.overview ?? ""), aliases).map((p) => p.repo));
 
+  const list = useRepoList(rows, first);
+
+  // The slots come from the server page. React cannot mark a streamed element as a
+  // fixed child and asks it for a key, so each one stands alone in a fragment.
   return (
     <>
-      <header className="grid items-start gap-x-14 gap-y-7 lg:grid-cols-[1.35fr_1fr]">
-        <div className="min-w-0">
-          <h1 className="text-[28px] font-semibold leading-tight text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-            {name}
-          </h1>
-          <About briefing={shown} connections={connections} aliases={aliases} ids={ids} />
-          <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">{status}</p>
-          {notice}
-        </div>
-        {/* Holds the picture's room until the first answer, so the page does not jump. */}
-        <div className={shown || error ? "min-w-0" : "min-h-56 min-w-0"}>
-          <ConnectionsPicture connections={connections} repos={aliases} ids={ids} />
-        </div>
-      </header>
+      <RepoIdentityHeader
+        name={name}
+        avatar={false}
+        actions={<>{sync}</>}
+        notice={
+          <div className="grid items-start gap-x-14 gap-y-7 lg:grid-cols-[1.35fr_1fr]">
+            <div className="flex min-w-0 flex-col gap-3">
+              <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{status}</p>
+              <About briefing={shown} connections={connections} aliases={aliases} ids={ids} />
+              <>{notice}</>
+            </div>
+            {/* Holds the picture's room until the first answer, so the page does not jump. */}
+            <div className={shown || error ? "min-w-0" : "min-h-56 min-w-0"}>
+              <ConnectionsPicture connections={connections} repos={aliases} ids={ids} linkClass={`${LINK} text-xs`} />
+            </div>
+          </div>
+        }
+      />
 
-      <div className="grid gap-x-14 gap-y-9 lg:grid-cols-[1.45fr_1fr]">
-        <SincePanel
-          briefing={shown}
-          loading={!briefing && !error}
-          failed={!!error && !briefing}
-          stalled={stalled}
-          kind={kind}
-          marker={marker ?? null}
-          ids={ids}
-          onKind={setKind}
-          onRetry={reload}
-        />
-        {next}
-      </div>
-
-      <PageSection icon={Layers} title={t("reposTitle")} action={sync}>
+      <OverviewSection title={t("reposTitle")} action={list.search}>
         <WorkspaceRepoRows
           LinkComponent={Link}
           copy={{
@@ -107,12 +114,13 @@ export function WorkspaceOverviewView({
             connected: t("rowsConnected"),
             rows: { ...repoRowsCopy(tr), lineMissing: t("lineMissingWorkspace") },
           }}
-          rows={rows.map(({ repo, repoId, size }) => {
+          rows={list.rows.map(({ repo, repoId, size }) => {
             const fact = facts.get(repo.id);
             const line = connections.line(repo.id);
             return {
               repo,
-              purpose: size ?? firstSentence(fact?.purpose ?? ""),
+              // The text above already says what it names; a size stands in for a text nobody wrote.
+              purpose: size ?? (described.has(repo.id) ? "" : firstSentence(fact?.purpose ?? "")),
               healthHref: repoId ? `/repos/${repoId}/code-health` : null,
               changes: fact ? fact.changes : null,
               changesHref: repoId ? byChangeHref(repoId) : null,
@@ -122,8 +130,23 @@ export function WorkspaceOverviewView({
             };
           })}
         />
-        {footer}
-      </PageSection>
+        {list.foot}
+      </OverviewSection>
+
+      {actNow && <>{next}</>}
+      <SincePanel
+        briefing={shown}
+        loading={!briefing && !error}
+        failed={!!error && !briefing}
+        stalled={stalled}
+        kind={kind}
+        marker={marker ?? null}
+        ids={ids}
+        onKind={setKind}
+        onRetry={reload}
+      />
+      {!actNow && <>{next}</>}
+      <>{footer}</>
     </>
   );
 }
@@ -140,7 +163,47 @@ function windowTitle(
   return old ? t("since.rowDaysTo", { days, date: old }) : t("since.rowDays", { days });
 }
 
-/** What the repositories are together: the written text, else what depends on what. */
+/**
+ * The repositories listed: all of them, or in a large workspace the first few
+ * with a search over the rest. A search shows its matches in the rows' order.
+ */
+function useRepoList(rows: readonly OverviewRow[], first: readonly string[] | undefined) {
+  const t = useTranslations("views.workspace");
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  if (rows.length <= OVERVIEW_ROWS) return { rows, search: null, foot: null };
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = rows.filter((r) => terms.every((term) => r.repo.name.toLowerCase().includes(term)));
+  const lead = new Set(first ?? rows.slice(0, OVERVIEW_ROWS).map((r) => r.repo.id));
+  const short = terms.length > 0 ? found.slice(0, OVERVIEW_ROWS) : rows.filter((r) => lead.has(r.repo.id));
+  return {
+    rows: all ? found : short,
+    search: (
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={t("rowsFind")}
+        aria-label={t("rowsFind")}
+        className="w-52 max-w-full rounded-md border border-[var(--color-border-default)] bg-transparent px-2.5 py-1.5 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] max-sm:min-h-10 max-sm:w-full"
+      />
+    ),
+    foot: (
+      <>
+        <p role="status" className={found.length > 0 ? "sr-only" : "m-0 text-sm text-[var(--color-text-secondary)]"}>
+          {terms.length === 0 ? "" : found.length > 0 ? t("rowsFound", { count: found.length }) : t("rowsNoMatch", { query: query.trim() })}
+        </p>
+        {found.length > OVERVIEW_ROWS && (
+          <button type="button" onClick={() => setAll((v) => !v)} className={`self-start text-xs ${LINK}`}>
+            {all ? t("rowsShowFewer") : t("rowsShowAll", { count: found.length })}
+          </button>
+        )}
+      </>
+    ),
+  };
+}
+
+/** What the repositories are together: the written text, else what depends on what. One sentence, the rest on request. */
 function About({
   briefing,
   connections,
@@ -153,23 +216,27 @@ function About({
   ids: RepoIds;
 }) {
   const t = useTranslations("views.workspace");
+  const [open, setOpen] = useState(false);
   const link = (alias: string) => {
     const href = repoHref(ids, alias);
-    const cls = "font-semibold text-[var(--color-text-primary)]";
     return href ? (
-      <Link href={href} className={`${NAME_LINK} ${cls}`}>
+      <Link href={href} className={LINK}>
         {alias}
       </Link>
     ) : (
-      <span className={cls}>{alias}</span>
+      alias
     );
   };
   if (!briefing) return null;
-  const sentences = dependents(connections, aliases).slice(0, SENTENCES);
+  const { overview } = briefing;
+  const lead = firstSentence(overview ?? "");
+  const all = dependents(connections, aliases).slice(0, SENTENCES);
+  const sentences = open ? all : all.slice(0, 1);
+  const more = overview ? lead.length < overview.trim().length : all.length > 1;
   return (
-    <p className="mt-2 max-w-[38em] text-[15.5px] leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
-      {briefing.overview
-        ? splitNames(briefing.overview, aliases).map((p, i) => <span key={i}>{p.repo ? link(p.repo) : p.text}</span>)
+    <p className="m-0 max-w-[64ch] text-sm leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+      {overview
+        ? splitNames(open ? overview : lead, aliases).map((p, i) => <span key={i}>{p.repo ? link(p.repo) : p.text}</span>)
         : sentences.length > 0
           ? sentences.map((alias) => (
               <span key={alias}>
@@ -177,6 +244,14 @@ function About({
               </span>
             ))
           : t("noConnections")}
+      {more && (
+        <>
+          {" "}
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={`text-xs ${LINK}`}>
+            {t(open ? "less" : "more")}
+          </button>
+        </>
+      )}
     </p>
   );
 }

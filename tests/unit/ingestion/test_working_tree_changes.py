@@ -8,6 +8,9 @@ question — what is on disk that ``HEAD`` does not have.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import git as gitpython
@@ -16,6 +19,7 @@ import pytest
 from repowise.core.ingestion.change_detector import (
     ChangeDetector,
     FileDiff,
+    _diff_items,
     has_working_tree_changes,
     merge_file_diffs,
 )
@@ -44,6 +48,18 @@ def _by_path(diffs: list[FileDiff]) -> dict[str, FileDiff]:
 class TestGetWorkingTreeChanges:
     def test_clean_tree_reports_nothing(self, repo: Path) -> None:
         assert ChangeDetector(repo).get_working_tree_changes() == []
+
+    @pytest.mark.parametrize("name", ["with space.py", "café.py", "café menu.py"])
+    def test_an_untracked_file_is_named_as_it_is(self, repo: Path, name: str) -> None:
+        (repo / name).write_text("def new():\n    return 3\n", encoding="utf-8")
+        assert [d.path for d in ChangeDetector(repo).get_working_tree_changes()] == [name]
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+    def test_an_untracked_name_that_is_not_utf8_is_left_out(self, repo: Path) -> None:
+        for name in (b"caf\xe9.py", b"new.py"):
+            with open(os.path.join(os.fsencode(repo), name), "w") as f:
+                f.write("x = 1\n")
+        assert [d.path for d in ChangeDetector(repo).get_working_tree_changes()] == ["new.py"]
 
     def test_unstaged_edit_is_a_modification(self, repo: Path) -> None:
         (repo / "main.py").write_text(
@@ -268,6 +284,56 @@ class TestStaleWorkingTreeDiffs:
 
     def test_paths_still_dirty_are_left_alone(self, repo: Path) -> None:
         assert ChangeDetector(repo).stale_working_tree_diffs(["main.py"], {"main.py"}) == []
+
+
+class TestUnsettledWorkingTreePaths:
+    @staticmethod
+    def _modified(path: str) -> FileDiff:
+        return FileDiff(path, "modified", path, None, None, None)
+
+    def test_a_re_read_file_that_matches_head_is_settled(self, repo: Path) -> None:
+        detector = ChangeDetector(repo)
+        assert detector.unsettled_working_tree_paths(["main.py"], [self._modified("main.py")]) == []
+
+    def test_a_file_this_run_does_not_re_read_stays(self, repo: Path) -> None:
+        # Reverted without a commit: it matches HEAD, the index does not.
+        kept = ChangeDetector(repo).unsettled_working_tree_paths(
+            ["main.py", "util.py"], [self._modified("main.py")]
+        )
+        assert kept == ["util.py"]
+
+    def test_a_file_edited_again_after_its_commit_stays(self, repo: Path) -> None:
+        (repo / "main.py").write_text("def alpha():\n    return 3\n", encoding="utf-8")
+        (repo / "new name.py").write_text("X = 1\n", encoding="utf-8")
+        paths = ["main.py", "new name.py"]
+        diffs = [self._modified(path) for path in paths]
+        assert ChangeDetector(repo).unsettled_working_tree_paths(paths, diffs) == paths
+
+    def test_both_sides_of_a_committed_rename_are_settled(self, repo: Path) -> None:
+        with gitpython.Repo(repo) as r:
+            r.git.mv("main.py", "renamed.py")
+            r.git.commit("-m", "rename")
+        diff = FileDiff("renamed.py", "renamed", "main.py", None, None, None)
+        detector = ChangeDetector(repo)
+        assert detector.unsettled_working_tree_paths(["main.py", "renamed.py"], [diff]) == []
+
+    def test_paths_of_a_nested_index_are_matched_from_the_git_root(self, repo: Path) -> None:
+        module = repo / "module"
+        module.mkdir()
+        (module / "a.py").write_text("A = 1\n", encoding="utf-8")
+        with gitpython.Repo(repo) as r:
+            r.git.add("module")
+            r.git.commit("-m", "module")
+        diffs = [self._modified("a.py")]
+        assert ChangeDetector(module).unsettled_working_tree_paths(["a.py"], diffs) == []
+        (module / "a.py").write_text("A = 2\n", encoding="utf-8")
+        assert ChangeDetector(module).unsettled_working_tree_paths(["a.py"], diffs) == ["a.py"]
+
+    def test_everything_stays_when_git_cannot_answer(self, repo: Path, monkeypatch) -> None:
+        detector = ChangeDetector(repo)
+        monkeypatch.setattr(detector, "_get_repo", lambda: None)
+        diffs = [self._modified("main.py")]
+        assert detector.unsettled_working_tree_paths(["main.py"], diffs) == ["main.py"]
 
 
 class TestIsCandidateSourcePath:
@@ -495,3 +561,39 @@ class TestExtensionlessShebangScripts:
         paths = {d.path for d in ChangeDetector(script_repo).get_working_tree_changes()}
 
         assert "bin/notes" not in paths
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+class TestANameThatIsNotUtf8:
+    """It is in no index; the changes beside it still are."""
+
+    @staticmethod
+    def _change(repo: Path) -> None:
+        with open(os.path.join(os.fsencode(repo), b"caf\xe9.py"), "w") as f:
+            f.write("x = 1\n")
+        (repo / "main.py").write_text("def beta():\n    return 1\n", encoding="utf-8")
+        (repo / "util.py").rename(repo / "helpers.py")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+
+    def test_a_commit_range_keeps_the_other_changes(self, repo: Path) -> None:
+        self._change(repo)
+        subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=repo, check=True)
+        diffs = _by_path(ChangeDetector(repo).get_changed_files("HEAD~1", "HEAD"))
+        assert {path: d.status for path, d in diffs.items()} == {
+            "main.py": "modified",
+            "helpers.py": "added",
+            "util.py": "deleted",
+        }
+
+    def test_the_working_tree_keeps_the_other_changes(self, repo: Path) -> None:
+        self._change(repo)
+        diffs = ChangeDetector(repo).get_working_tree_changes()
+        assert {d.path for d in diffs} == {"main.py", "helpers.py", "util.py"}
+        assert has_working_tree_changes(repo)
+
+    def test_one_that_starts_with_a_colon_leaves_nothing_behind(self, repo: Path) -> None:
+        with open(os.path.join(os.fsencode(repo), b":\xe9.py"), "w") as f:
+            f.write("x = 1\n")
+        self._change(repo)
+        items = _diff_items(gitpython.Repo(repo), "", "HEAD")
+        assert [i.b_path for i in items] == ["helpers.py", "main.py", "util.py"]

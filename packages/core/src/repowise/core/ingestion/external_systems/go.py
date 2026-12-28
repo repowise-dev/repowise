@@ -21,6 +21,14 @@ ecosystem: str = "go"
 
 _REQ_LINE = re.compile(r"^\s*([^\s]+)\s+([^\s]+)(?:\s*//\s*(indirect))?\s*$")
 _REPLACE_LINE = re.compile(r"^\s*([^\s]+)(?:\s+[^\s]+)?\s*=>\s*(\S+)")
+# The major version that ends a module path: ``pgx/v5``, ``gopkg.in/yaml.v3``.
+_MAJOR_VERSION = re.compile(r"[/.]v\d+$")
+# Kinds whose tables name no Go module, only other ecosystems' packages: Python's
+# ``sh`` runs commands, while Go's ``mvdan.cc/sh/v3`` parses shell scripts.
+_FOREIGN_IO_KINDS = frozenset({"filesystem", "subprocess"})
+# Names in those tables that are npm, Python or Dart packages. A Go module whose
+# last word happens to match one is not typed by it.
+_FOREIGN_NAMES = frozenset({"ws", "request", "databases", "drift"})
 
 
 def _single_line_form(
@@ -38,6 +46,14 @@ def _single_line_form(
         _handle_replace(line[len("replace ") :].strip(), replaced_by_local)
         return True
     return False
+
+
+def _io_kind(short_name: str) -> str | None:
+    """The boundary kind of a Go module, ignoring names seeded for other ecosystems."""
+    if short_name.lower() in _FOREIGN_NAMES:
+        return None
+    kind = classify_io_kind(short_name)
+    return None if kind in _FOREIGN_IO_KINDS else kind
 
 
 def scan_go_mod(text: str) -> tuple[list[tuple[str, str, bool]], set[str]]:
@@ -92,15 +108,16 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
         if name in replaced_by_local or name in seen:
             continue
         seen.add(name)
+        short_name = _MAJOR_VERSION.sub("", name).split("/")[-1]
         records.append(
             ExternalSystemRecord(
                 name=name,
                 ecosystem=ecosystem,
                 declared_in=declared_in,
                 version=version,
-                display_name=display_name_for(name.split("/")[-1]),
-                category=classify(name.split("/")[-1]),
-                io_kind=classify_io_kind(name.split("/")[-1]),
+                display_name=display_name_for(short_name),
+                category=classify(short_name),
+                io_kind=_io_kind(short_name),
                 is_dev_dep=indirect,
             )
         )

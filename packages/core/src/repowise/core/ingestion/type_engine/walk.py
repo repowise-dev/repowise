@@ -98,7 +98,7 @@ class Walker(Evaluator):
         self, lambda_: Deferred, params: tuple[Value, ...], returns: Type
     ) -> tuple[Type, bool]:
         """What the body gives with parameters of these types, and whether any value."""
-        _, names, body, block, waits, ends = lambda_.expr
+        _, names, body, block, waits, ends, *_ = lambda_.expr
         env = lambda_.env
         assert isinstance(env, Env)
         count = len(names or ())

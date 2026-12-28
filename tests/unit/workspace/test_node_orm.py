@@ -270,6 +270,79 @@ class TestKnex:
             ("consumer", "users", "update"),
         ]
 
+    def test_joined_tables_are_read_as_join(self, tmp_path: Path) -> None:
+        text = (
+            "import knex from 'knex';\n"
+            "await knex('orders').join('users', 'users.id', 'orders.user_id');\n"
+            "await knex('a').innerJoin('b');\n"
+            "await knex('c').leftJoin('d');\n"
+            "await knex('e').leftOuterJoin('f');\n"
+            "await knex('g').rightJoin('h');\n"
+            "await knex('i').rightOuterJoin('j');\n"
+            "await knex('k').fullOuterJoin('l');\n"
+            "await knex('m').crossJoin('n');\n"
+        )
+        rows = _rows(_write(tmp_path, {"repo.ts": text}), "knex")
+        assert [table for _role, table, verb in rows if verb == "join"] == [
+            "b",
+            "d",
+            "f",
+            "h",
+            "j",
+            "l",
+            "n",
+            "users",
+        ]
+
+    def test_join_alias_is_stripped(self, tmp_path: Path) -> None:
+        text = (
+            "import knex from 'knex';\n"
+            "await knex('orders').leftJoin('invoices as i', 'i.order_id', 'orders.id');\n"
+        )
+        assert _rows(_write(tmp_path, {"repo.ts": text}), "knex") == [
+            ("consumer", "invoices", "join"),
+            ("consumer", "orders", "select"),
+        ]
+
+    def test_join_in_an_update_writes_only_the_first_table(self, tmp_path: Path) -> None:
+        text = (
+            "import knex from 'knex';\n"
+            "await knex('users')\n"
+            "  .join('orders', 'orders.user_id', 'users.id')\n"
+            "  .update({ active: false });\n"
+            "await knex('accounts').join('billing').del();\n"
+        )
+        assert _rows(_write(tmp_path, {"repo.ts": text}), "knex") == [
+            ("consumer", "accounts", "delete"),
+            ("consumer", "billing", "join"),
+            ("consumer", "orders", "join"),
+            ("consumer", "users", "update"),
+        ]
+
+    def test_table_name_imported_from_another_module(self, tmp_path: Path) -> None:
+        files = {
+            "names.js": "export const TABLES = { grants: 'grants' };\n",
+            "queries.js": (
+                "import knex from 'knex';\n"
+                "import { TABLES } from './names.js';\n"
+                "await knex(TABLES.grants).where({ id }).first();\n"
+            ),
+        }
+        assert _rows(_write(tmp_path, files), "knex") == [("consumer", "grants", "select")]
+
+    def test_join_refusals_give_nothing(self, tmp_path: Path) -> None:
+        text = (
+            "import knex from 'knex';\n"
+            "await knex('orders').join(function () {});\n"
+            "await knex('orders').join(knex.raw('users'));\n"
+            "await knex('orders').joinRaw('raw join');\n"
+            "await knex('orders').join(getTable());\n"
+            "await knex('orders').join(',');\n"
+        )
+        assert _rows(_write(tmp_path, {"repo.ts": text}), "knex") == [
+            ("consumer", "orders", "select")
+        ]
+
 
 def test_a_knex_query_links_to_a_prisma_model(tmp_path: Path) -> None:
     owner = _write(tmp_path / "api", {"prisma/schema.prisma": 'model Order {\n  id Int @id\n  @@map("orders")\n}\n'})

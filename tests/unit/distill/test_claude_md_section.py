@@ -27,7 +27,6 @@ def rendered() -> str:
     data = EditorFileData(
         repo_name="test",
         indexed_at="2026-06-05",
-        indexed_commit="abc123",
         architecture_summary="",
     )
     return env.get_template("claude_md.j2").render(data=data)

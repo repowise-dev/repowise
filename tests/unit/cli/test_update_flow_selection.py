@@ -246,7 +246,7 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     # The dropped page went stale with its step file, so the update asks for it.
     wanted = structure_ids_to_render(_run(repo, index, stale={_flow_id("charlie")}), stored)
     # The server sync renders these ids with a model client: no flow id there.
-    shared = structure_ids_for_incremental_run(index.parsed_files, index.graph_builder, stored, [])
+    shared = structure_ids_for_incremental_run(index.parsed_files, stored, [])
     assert _flow_id("echo") in wanted
     assert _flow_id("echo") not in shared
     degraded: list[str] = []
@@ -410,6 +410,31 @@ def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None
     (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
     assert "**Alpha, as a model told it**" in page.content
     assert alpha in {link["target_page_id"] for link in page.metadata["wiki_links"]}
+
+
+def test_a_method_registered_in_another_file_renames_the_page(repo: Path) -> None:
+    """The page's own files say nothing of the file that registers its route."""
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    register = "\napp.add_url_rule('/orders', view_func=run_alpha, methods=['{}'])\n"
+    routes = repo / "routes.py"
+    routes.write_text(
+        "from flask import Flask\n\nfrom alpha.entry import run_alpha\n\napp = Flask(__name__)\n"
+        + register.format("GET")
+    )
+    before, alpha = _index(repo), _flow_id("alpha")
+    (page,) = _render(repo, before, {alpha}, [])
+    assert "GET /orders" in page.title and "POST" not in page.title
+    asyncio.run(_store(repo, before, [page]))
+
+    routes.write_text(routes.read_text() + register.format("POST"))
+    after = _index(repo)
+    run = _run(repo, after)
+    run.file_diffs = [SimpleNamespace(path="routes.py", old_path=None)]
+    stale_flow_pages(run)
+    assert run.degraded == [] and alpha in run.stale_deterministic_ids
+    (page,) = _render(repo, after, {alpha}, [])
+    assert "GET or POST /orders" in page.title
 
 
 def test_how_it_works_after_an_update_knows_the_declared_dependencies(repo: Path) -> None:

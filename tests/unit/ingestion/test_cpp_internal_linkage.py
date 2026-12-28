@@ -69,7 +69,7 @@ def test_non_static_function_in_another_file_still_binds(tmp_path: Path) -> None
 def test_static_inline_in_a_header_still_binds(tmp_path: Path) -> None:
     # A header's static copy is compiled into every includer.
     (tmp_path / "atomic.hpp").write_text("static inline int load(int *p) { return *p; }\n")
-    (tmp_path / "app.cpp").write_text("int run(int *p) { return load(p); }\n")
+    (tmp_path / "app.cpp").write_text('#include "atomic.hpp"\nint run(int *p) { return load(p); }\n')
     graph = _build(tmp_path)
     assert _callees_of(graph, "app.cpp::run") == {"atomic.hpp::load"}
 

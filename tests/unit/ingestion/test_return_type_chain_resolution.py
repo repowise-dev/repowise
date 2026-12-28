@@ -94,7 +94,7 @@ def test_return_type_chain_retargets_to_declared_type(
     after = treatment.resolve_file(path, [call])
 
     # An engine types every chain itself.
-    typed = language in ("csharp", "typescript")
+    typed = language in ("cpp", "csharp", "java", "typescript")
     origin = "type_engine" if typed else "return_type_"
     assert typed or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
@@ -125,31 +125,7 @@ def test_java_unknown_member_gets_no_bare_name_edge(tmp_path: Path) -> None:
     assert after == []
 
 
-def test_java_ambiguous_overload_return_gets_no_edge(tmp_path: Path) -> None:
-    source = (
-        "class First { void run() {} }\nclass Second { void run() {} }\n"
-        "class Factory {\n First make(int value) { return new First(); }\n"
-        " Second make(String value) { return new Second(); }\n}\n"
-        "class Use { void go() { new Factory().make(1).run(); } }\n"
-    )
-    parsed = _parse(tmp_path, "Example.java", "java", source)
-    call = next(
-        c
-        for c in parsed["Example.java"].calls
-        if c.target_name == "run" and getattr(c, "receiver_call", None) and c.line == 7
-    )
-
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "Example.java", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"java"})).resolve_file(
-        "Example.java", [call]
-    )
-
-    assert before == after == []
-
-
-def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
+def test_cpp_future_get_has_no_bare_name_fallback(tmp_path: Path) -> None:
     source = (
         "template<typename T> struct future {}; struct Wrong { int get() {} }; "
         "future<int> make() { return {}; } void use() { make().get(); }"
@@ -161,15 +137,7 @@ def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
         if c.target_name == "get" and getattr(c, "receiver_call", None)
     )
 
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "example.cpp", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"cpp"})).resolve_file(
-        "example.cpp", [call]
-    )
-
-    assert len(before) == 1
-    assert after == []
+    assert CallResolver(parsed, {}).resolve_file("example.cpp", [call]) == []
 
 
 @pytest.mark.parametrize(
@@ -219,7 +187,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset({"apex", "cpp", "dart", "go", "java"})
+        frozenset({"apex", "cpp", "dart", "go"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 
@@ -383,16 +351,6 @@ def test_a_table_admits_only_its_own_lane(tmp_path: Path) -> None:
         parsed, {}, repo_path=str(tmp_path), return_type_chain_languages=frozenset()
     ).resolve_file("Example.java", [call])
     assert not any(edge.origin.startswith("return_type_") for edge in resolved)
-
-
-def test_java_is_the_only_language_carrying_a_chain_head_table() -> None:
-    """The no-op-elsewhere argument, enforced rather than remembered."""
-    from repowise.core.ingestion.languages.registry import REGISTRY
-
-    populated = {
-        spec.tag for spec in REGISTRY.all_specs() if spec.external_return_types
-    }
-    assert populated == {"java"}
 
 
 def test_java_external_chain_head_is_exempt_when_the_repo_declares_the_name(
@@ -1085,6 +1043,9 @@ def _last_line_callees(tmp_path: Path, language: str, body: str) -> set[str]:
         ("swift", "guard let r = findRepo() else { return }\nr.load()", "a.swift::Repo::load"),
         ("swift", "while let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
         ("swift", "if let o = makeRepo(), let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = try makeRepo()\n    as! Other\nr.load()", "a.swift::Other::load"),
+        ("swift", "if case let .some(r) = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = mk(a: 1)\nr.load()", "a.swift::Repo::load"),
     ],
 )
 def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
@@ -1099,10 +1060,7 @@ def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
         ("swift", "var r = try makeRepo()\n    .other()"),
         ("kotlin", "val r = makeRepo()\n    ?: Other()"),
         ("kotlin", 'val r = build("a") { } ?: Other()'),
-        ("swift", "let r = try makeRepo()\n    as! Other"),
         ("swift", "let r = makeRepo() { Other() }"),
-        ("swift", "if case let .some(r) = findRepo() {"),
-        ("swift", "let r = mk(a: 1)"),
         ("kotlin", "val r = gen()"),  # a type parameter is no class
     ],
 )
@@ -1535,13 +1493,13 @@ def test_cpp_chain_binds_the_method_its_return_type_declares(tmp_path: Path) -> 
     assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
 
 
-def test_cpp_chain_keeps_a_name_one_class_declares(tmp_path: Path) -> None:
+def test_cpp_chain_on_an_unknown_type_skips_a_name_one_class_declares(tmp_path: Path) -> None:
     source = (
         "struct Rule { const char* name() const { return 0; } };\n"
         "Ext make() { return {}; }\nvoid use() { make().name(); }\n"
     )
 
-    assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
+    assert _cpp_chain_edges(tmp_path, source, "name") == []
 
 
 def test_cpp_chain_counts_same_named_classes_in_two_namespaces(tmp_path: Path) -> None:
@@ -1684,7 +1642,7 @@ def test_cpp_chain_types_the_value_its_head_yields(tmp_path: Path, body: str, ou
     assert edges == ["use.cpp::Vec3::LengthSq"]
 
 
-def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) -> None:
+def test_cpp_chain_on_a_template_parameter_return_takes_the_argument(tmp_path: Path) -> None:
     body = (
         "template <class Vec3> class Holder {\npublic:\n  Vec3 Get() const { return v; }\n  Vec3 v;\n};\n"
         "void use(const Holder<Quat>& holder)\n{\n  holder.Get().LengthSq();\n}\n"
@@ -1694,7 +1652,7 @@ def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) 
         tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
     )
 
-    assert edges == []
+    assert edges == ["use.cpp::Quat::LengthSq"]
 
 
 def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path) -> None:

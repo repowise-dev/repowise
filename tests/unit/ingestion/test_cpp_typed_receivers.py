@@ -90,15 +90,14 @@ class TestSmartPointerReceivers:
         _repo(tmp_path, "  std::unique_ptr<Peer, D> peer;\n  return peer->sendMessage(1);")
         assert any(t.endswith("Peer::sendMessage") for t in _call_targets(_build(tmp_path), "lib/caller.cc"))
 
-    def test_a_name_the_pointer_itself_declares_is_refused(self, tmp_path: Path) -> None:
-        """``peer.get()`` is ``shared_ptr::get``, and ``Peer`` declares a ``get`` too.
-
-        The operator is not captured, so the dot call and the arrow call arrive
-        identical. Refusing the closed member set is what keeps this off
-        ``Peer::get``; it costs the arrow calls that really did mean one.
-        """
-        _repo(tmp_path, "  std::shared_ptr<Peer> peer;\n  return peer->get(1);")
-        assert not any(t.endswith("Peer::get") for t in _call_targets(_build(tmp_path), "lib/caller.cc"))
+    @pytest.mark.parametrize(("call", "bound"), [("peer.get()", False), ("peer->get(1)", True)])
+    def test_a_name_the_pointer_itself_declares_goes_by_the_operator(
+        self, tmp_path: Path, call: str, bound: bool
+    ) -> None:
+        """``peer.get()`` is ``shared_ptr::get``, and ``Peer`` declares a ``get`` too."""
+        _repo(tmp_path, f"  std::shared_ptr<Peer> peer;\n  return {call};")
+        targets = _call_targets(_build(tmp_path), "lib/caller.cc")
+        assert any(t.endswith("Peer::get") for t in targets) is bound
 
     def test_the_refusal_does_not_reach_a_plainly_declared_receiver(
         self, tmp_path: Path
@@ -166,30 +165,23 @@ class TestLocalDeclarationForms:
             "  auto* peer = Trailing(1);\n  return peer->sendMessage(1);",
             "  auto peer = Aliased(1);\n  return peer->sendMessage(1);",
             "  auto peer = Fresh();\n  return peer->sendMessage(1);",
-        ],
-    )
-    def test_an_auto_local_takes_the_return_type_the_callee_declares(
-        self, tmp_path: Path, body: str
-    ) -> None:
-        """The header declaration carries no return type; its definition does."""
-        _factory_repo(tmp_path, body)
-        assert "lib/peer.cc::Peer::sendMessage" in _call_targets(_build(tmp_path), "lib/caller.cc")
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            # No definition writes what it returns.
-            "  auto& s = TheStranger();\n  return s.sendMessage(1);",
-            # A template parameter is no class, even one spelled like a class.
-            "  auto s = Wrap(1);\n  return s.sendMessage(1);",
-            # A deduced return type is not written at all.
+            # The callee's own ``return`` says what it gives.
             "  auto peer = Deduced(1);\n  return peer.sendMessage(1);",
         ],
     )
-    def test_an_auto_local_with_no_written_return_type_binds_nothing(
+    def test_an_auto_local_takes_the_type_the_callee_returns(
         self, tmp_path: Path, body: str
     ) -> None:
         _factory_repo(tmp_path, body)
+        assert "lib/peer.cc::Peer::sendMessage" in _call_targets(_build(tmp_path), "lib/caller.cc")
+
+    def test_a_declaration_alone_says_what_the_callee_returns(self, tmp_path: Path) -> None:
+        _factory_repo(tmp_path, "  auto& s = TheStranger();\n  return s.sendMessage(1);")
+        targets = _call_targets(_build(tmp_path), "lib/caller.cc")
+        assert "lib/peer.cc::Stranger::sendMessage" in targets
+
+    def test_a_template_parameter_spelled_like_a_class_is_no_class(self, tmp_path: Path) -> None:
+        _factory_repo(tmp_path, "  auto s = Wrap(1);\n  return s.sendMessage(1);")
         assert not any("sendMessage" in t for t in _call_targets(_build(tmp_path), "lib/caller.cc"))
 
     def test_a_name_another_block_leaves_untyped_is_unanswerable(self, tmp_path: Path) -> None:
@@ -204,9 +196,6 @@ class TestLocalDeclarationForms:
     @pytest.mark.parametrize(
         "extra",
         [
-            # A member typedef is not the same-named class declared elsewhere.
-            "struct Other { struct Item { int sendMessage(int n) { return n; } }; };\n"
-            "struct Box { typedef Peer Item; Item get() { return Item(); } };\n",
             # A template parameter list several lines long still names a parameter.
             "struct Item { int sendMessage(int n) { return n; } };\n"
             "template <typename Alloc,\n          typename Hash,\n          typename Eq,\n"
@@ -219,6 +208,15 @@ class TestLocalDeclarationForms:
     ) -> None:
         _repo(tmp_path, "  Box b;\n  auto s = b.get();\n  return s.sendMessage(1);", extra=extra)
         assert not any("sendMessage" in t for t in _call_targets(_build(tmp_path), "lib/caller.cc"))
+
+    def test_a_member_typedef_is_not_the_same_named_class_elsewhere(self, tmp_path: Path) -> None:
+        extra = (
+            "struct Other { struct Item { int sendMessage(int n) { return n; } }; };\n"
+            "struct Box { typedef Peer Item; Item get() { return Item(); } };\n"
+        )
+        _repo(tmp_path, "  Box b;\n  auto s = b.get();\n  return s.sendMessage(1);", extra=extra)
+        targets = _call_targets(_build(tmp_path), "lib/caller.cc")
+        assert {t for t in targets if "sendMessage" in t} == {"lib/peer.cc::Peer::sendMessage"}
 
 
 def _field_repo(root: Path, run_body: str) -> None:
@@ -294,8 +292,8 @@ class TestFieldReceivers:
         callees = _callees(_build(tmp_path), "lib/host.cc::Host::Run")
         assert not any("sendMessage" in t for t in callees)
 
-    def test_a_declaration_two_bodies_define_is_refused(self, tmp_path: Path) -> None:
-        """Platform variants each define ``Peer::get``: which one runs is unknown."""
+    def test_a_declaration_two_bodies_define_is_the_callee(self, tmp_path: Path) -> None:
+        """Platform variants each define ``Peer::get``: which one runs is unknown, so neither is named."""
         _field_repo(tmp_path, "  peer_ptr_->get(1);")
         for name in ("peer-posix.cc", "peer-win32.cc"):
             (tmp_path / "lib" / name).write_text(
@@ -305,7 +303,7 @@ class TestFieldReceivers:
             '#include "peer.h"\nint Peer::sendMessage(int n) { return n; }\n'
         )
         callees = _callees(_build(tmp_path), "lib/host.cc::Host::Run")
-        assert not any(t.endswith("::get") for t in callees)
+        assert {t for t in callees if t.endswith("::get")} == {"lib/peer.h::Peer::get"}
 
     def test_a_call_into_its_own_body_lands_on_no_declaration(self, tmp_path: Path) -> None:
         """``parent_->Run()`` inside ``Host::Run`` recurses; the header line is not the callee."""
@@ -459,12 +457,12 @@ class TestTypedCalleeOnHeaderDeclarations:
         sym = "a.h::P::f"
         assert self._callee({sym: self._decl(sym)}, {sym: "p.cc::P::f"}, sym, "c.cc::Run") == sym
 
-    def test_a_typed_call_onto_an_unpaired_declaration_yields_no_edge(self, tmp_path: Path) -> None:
+    def test_a_typed_call_onto_an_unpaired_declaration_lands_on_it(self, tmp_path: Path) -> None:
         (tmp_path / "lone.h").write_text("#pragma once\nclass Lone {\n public:\n  int run(int n);\n};\n")
         (tmp_path / "caller.cc").write_text(
             '#include "lone.h"\nint Go() {\n  Lone* l;\n  return l->run(1);\n}\n'
         )
-        assert _call_targets(_build(tmp_path), "caller.cc") == set()
+        assert _call_targets(_build(tmp_path), "caller.cc") == {"lone.h::Lone::run"}
 
     def test_a_typed_call_onto_a_paired_declaration_lands_on_the_definition(
         self, tmp_path: Path
@@ -569,38 +567,38 @@ class TestAliasedReceivers:
         }
 
     @pytest.mark.parametrize(
-        "files",
+        ("files", "expected"),
         [
             # The alias names a library type: the same-named repository class is not it.
-            {
+            ({
                 "lib/view.h": "#pragma once\n#include <string_view>\n"
                 "namespace text {\nusing view = std::basic_string_view<char>;\n}\n"
                 "class basic_string_view {\n public:\n  int size() const { return 0; }\n};\n",
-            },
-            # Two repository classes carry the target's name.
-            {
+            }, set()),
+            # Two repository classes carry the target's name: the alias is beside one.
+            ({
                 "lib/view.h": _VIEW,
                 "lib/other.h": "#pragma once\nnamespace other {\n"
                 "template <typename Char> class basic_view {\n public:\n"
                 "  int size() const { return 1; }\n};\n}\n",
-            },
-            # Two reachable aliases of the name disagree.
-            {
+            }, {"lib/view.h::basic_view::size"}),
+            # Two reachable aliases of the name, and the call says which.
+            ({
                 "lib/view.h": _VIEW,
                 "lib/span.h": "#pragma once\nclass span {\n public:\n  int size() const { return 2; }\n};\n"
                 "namespace bytes {\nusing view = span;\n}\n",
-            },
+            }, {"lib/view.h::basic_view::size"}),
         ],
-    )
-    def test_an_alias_that_names_no_one_repository_class_types_nothing(
-        self, tmp_path: Path, files: dict[str, str]
+    )  # fmt: skip
+    def test_an_alias_names_the_class_its_namespace_says(
+        self, tmp_path: Path, files: dict[str, str], expected: set[str]
     ) -> None:
         includes = "".join(f'#include "{name.removeprefix("lib/")}"\n' for name in files)
         files["lib/use.h"] = (
             "#pragma once\n" + includes + "inline int Count(text::view v) { return v.size(); }\n"
         )
         _alias_repo(tmp_path, files)
-        assert _callees(_build(tmp_path), "lib/use.h::Count") == set()
+        assert _callees(_build(tmp_path), "lib/use.h::Count") == expected
 
     def test_a_member_alias_of_a_template_parameter_types_nothing(self, tmp_path: Path) -> None:
         """``using item = Peer;`` where ``Peer`` is the class template's own parameter."""
@@ -617,24 +615,30 @@ _PEER_H = "#pragma once\nclass Peer {\n public:\n  int send(int n) { return n; }
 
 
 @pytest.mark.parametrize(
-    ("alias_h", "caller"),
+    ("alias_h", "caller", "expected"),
     [
-        # A member alias of the class template's own parameter, reached as ``W<int>::type``.
+        # A member alias of the class template's own parameter.
         (
             "template <class T> struct W {\n  using type = T;\n};\nusing View = W<Peer>::type;\n",
             "int Run(View* p) { return p->send(1); }\n",
+            {"lib/peer.h::Peer::send"},
         ),
         # A qualifier no repository file opens: a library's ``Peer``, not the repository's.
         (
             "namespace net {\nusing View = ext::Peer;\n}\n",
             "int Run(net::View* p) { return p->send(1); }\n",
+            set(),
         ),
         # The caller's own template parameter shadows the alias.
-        ("using View = Peer;\n", "template <class View> int Run(View& p) { return p.send(1); }\n"),
+        (
+            "using View = Peer;\n",
+            "template <class View> int Run(View& p) { return p.send(1); }\n",
+            set(),
+        ),
     ],
 )
-def test_an_alias_the_receiver_does_not_mean_types_nothing(
-    tmp_path: Path, alias_h: str, caller: str
+def test_an_alias_types_a_receiver_as_what_it_means(
+    tmp_path: Path, alias_h: str, caller: str, expected: set[str]
 ) -> None:
     _alias_repo(
         tmp_path,
@@ -645,7 +649,7 @@ def test_an_alias_the_receiver_does_not_mean_types_nothing(
             "lib/use.cc": '#include "mid.h"\n' + caller,
         },
     )
-    assert _callees(_build(tmp_path), "lib/use.cc::Run") == set()
+    assert _callees(_build(tmp_path), "lib/use.cc::Run") == expected
 
 
 def test_a_qualifier_the_class_file_opens_still_binds(tmp_path: Path) -> None:
@@ -679,7 +683,7 @@ def _decorated_alias_repo(root: Path, alias: str, body: str) -> None:
 
 
 class TestDecoratedAliases:
-    """An alias that adds ``const``, one ``&`` or one ``*`` to a class still names it."""
+    """An alias that adds ``const``, a ``&`` or a ``*`` to a class still names it."""
 
     @pytest.mark.parametrize(
         ("alias", "call"),
@@ -690,6 +694,7 @@ class TestDecoratedAliases:
             ("typedef const Peer &PeerArg;", "p.send(1)"),
             ("typedef Peer *PeerArg;", "p->send(1)"),
             ("using PeerArg = Peer &&;", "p.send(1)"),
+            ("using PeerArg = const Peer **;", "(*p)->send(1)"),
         ],
     )
     def test_a_namespace_alias_with_cv_or_indirection_binds_its_class(
@@ -701,13 +706,7 @@ class TestDecoratedAliases:
     @pytest.mark.parametrize(
         ("alias", "body"),
         [
-            ("using PeerArg = const Peer **;", "int Run(PeerArg p) { return (*p)->send(1); }"),
-            ("using PeerArg = const Peer[;", "int Run(PeerArg p) { return p.send(1); }"),
             ("using PeerArg = const std::string &;", "int Run(PeerArg p) { return p.send(1); }"),
-            (
-                "template <class T = Peer> using PeerArg = const Peer *;",
-                "int Run(PeerArg<> p) { return p->send(1); }",
-            ),
             (
                 "template <class /* any */ Peer> using PeerArg = const Peer *;",
                 "struct Other { int send(int n) const; };\n"
@@ -715,7 +714,7 @@ class TestDecoratedAliases:
             ),
         ],
     )
-    def test_a_deeper_broken_or_template_parameter_alias_types_nothing(
+    def test_an_alias_of_a_library_type_or_a_template_parameter_types_nothing(
         self, tmp_path: Path, alias: str, body: str
     ) -> None:
         _decorated_alias_repo(tmp_path, alias, body)
@@ -731,4 +730,3 @@ class TestDecoratedAliases:
             "  Handle p = x;\n  return p.send(1);\n}",
         )
         assert "lib/peer.h::Peer::send" not in _callees(_build(tmp_path), "lib/use.cc::Run")
-

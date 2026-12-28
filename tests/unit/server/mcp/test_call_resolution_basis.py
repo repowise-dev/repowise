@@ -241,6 +241,58 @@ async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setu
     assert "No undecided call" not in basis["note"]
 
 
+async def _read_every_call(session, repo_id: str) -> None:
+    """Record every file's calls as read, with none left undecided."""
+    import networkx as nx
+
+    from repowise.core.ingestion.open_calls import stamp_open_calls
+    from repowise.core.persistence.crud import replace_open_calls
+
+    graph = nx.DiGraph()
+    for file in await session.scalars(
+        select(GraphNode.node_id).where(GraphNode.node_type == "file")
+    ):
+        graph.add_node(file)
+        stamp_open_calls(graph, file, ())
+    await replace_open_calls(session, repo_id, graph)
+    await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "caller_language", "said"),
+    [
+        ("method", "python", "were bound to src/ports.py::Port::lonely"),
+        # A function is nobody's stand-in, and TypeScript cannot call Python.
+        ("function", "python", "No undecided call could run this symbol"),
+        ("method", "typescript", "No undecided call could run this symbol"),
+    ],
+)
+async def test_the_calls_of_a_namesake_method_take_back_the_sure_note(
+    setup_mcp, session, kind, caller_language, said
+):
+    """An implementation whose interface link is missing has its callers on the interface."""
+    await _seed(session, setup_mcp)
+    port = _sym("src/ports.py::Port::lonely", "b_port", setup_mcp)
+    port.name, port.kind = "lonely", kind
+    caller = _sym("src/use.py::use", "b_use", setup_mcp, language=caller_language)
+    lonely = await session.scalar(select(GraphNode).where(GraphNode.node_id == _LONELY))
+    lonely.kind = kind
+    session.add_all([port, caller])
+    session.add(
+        GraphEdge(
+            id="b_edge_port", repository_id=setup_mcp, source_node_id=caller.node_id,
+            target_node_id=port.node_id, edge_type="calls", confidence=0.93, created_at=_NOW,
+        )
+    )  # fmt: skip
+    await _read_every_call(session, setup_mcp)
+
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] == 0
+    assert said in basis["note"]
+    assert ("not proof" in basis["note"]) == ("bound to" in said)
+
+
 @pytest.mark.asyncio
 async def test_dead_code_summary_carries_the_basis(setup_mcp, session):
     """Reachability findings say how much of the graph they rest on."""

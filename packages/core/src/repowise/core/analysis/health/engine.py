@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -30,10 +30,7 @@ import structlog
 from ...code_origin import CodeOrigin, code_origin
 from ...git_refs import project_name
 from ...ingestion.git_indexer.enrich import count_active_contributors
-from ...ingestion.git_indexer.function_blame import (
-    BlameIndex,
-    distinct_commits_in_range,
-)
+from ...ingestion.git_indexer.function_blame import BlameIndex
 
 # Package attribution lives in one place, shared with the traverser and with
 # the `repowise update` backfill, so all three agree on what a package is.
@@ -48,23 +45,27 @@ from ..execution_roles import ExecutionRoles
 from ..graph_view import ImportEdgeView
 from .asserts.lexicon import AssertVocabulary
 from .asserts.oracle_reach import collect_cross_file_oracles
-from .complexity import FileComplexity, FunctionComplexity, walk_file
+from .complexity import FileComplexity, FunctionComplexity
 from .coverage_actions import paired_test_index
 from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
+from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
-from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, run_extract_method_job
+from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, _stamp_symbol_lines
 from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
+from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
 from .models import HealthFileMetricData, HealthFindingData, HealthReport
+from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
 from .perf import (
     CallGraphIndex,
     build_performance_opportunities,
     link_performance_findings,
 )
+from .pool_jobs import WalkJob, run_extract_method_job, run_walk_job
 from .ranking import deduction_by_path
 from .refactoring import (
     PerformancePlanPolicy,
@@ -84,57 +85,15 @@ from .scope import scores_language
 from .scoring import compute_kpis
 from .source_reader import SourceReader, disk_source_reader
 from .sql_complexity import configured_sql_dialect, walks_statements
+
+# The version moved to its own module and is still importable from here.
+from .version import HEALTH_ANALYZER_VERSION  # noqa: F401 (re-export)
 from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from ..function_test_map import FunctionTests
 
 log = structlog.get_logger(__name__)
-
-# Bump when a change to this analyzer makes already-persisted health rows wrong
-# — a new or removed biomarker, a changed attribution rule, a different finding
-# shape. ``repowise update`` compares it against the value stored in state.json
-# and re-scores on mismatch (see ``update_cmd.persistence.full_rescore_due``),
-# instead of waiting out the 7-day decay timer. Cached walks and token streams
-# do not read it: they key on their own code (``walk_cache.WALK_INPUTS``).
-#
-# Reach: a single-repo ``repowise update`` checks it before the "already up to
-# date" return, so a checkout with no new commits re-scores on its next update
-# too, from the graph it re-parses, with no model call. Workspace members and
-# the hosted indexer do not run this path at all.
-#
-# Deliberately *not* folded into ``config_fingerprint``: that fingerprint means
-# "this repo's config content changed", and a workspace update answers drift in
-# it by full-re-indexing every member repo. An analyzer change invalidates the
-# scores, not the parse or the git index, so it routes to the re-score alone.
-#
-# Not a licence to move a calibrated scoring weight — those are frozen
-# independently of this stamp.
-#
-# v48 (0.64): a file's health_impact is summed with ``math.fsum`` (#7116), a
-# COBOL handler's body nests one level like a WHEN arm (#4607), an F# function's
-# span and NLOC leave out trailing comments and xml docs (#6721), and a JSX
-# attribute on its own line is no assignment (#6554). A Python comprehension
-# that reads per item is an ``io_in_loop`` (#7024); a measured hotspot with no
-# next step is stored ``investigate`` (#6954, #6968); a production statement
-# row's N+1 step confirms its database loop (#6912). Same-symbol
-# ``canonical_order`` ties break by line (#7064). Code origin reads Go
-# build-ignore tools as tooling (#7178), BMS copybooks as generated (#4493) and
-# copied libraries as vendored (#7180). Perf ids name the same causes, so
-# ``PERFORMANCE_MODEL_VERSION`` stays.
-#
-# v49 (0.65): code origin reads a copied library from its folder's README and
-# from notices checked against the repository's own, WSDL-generated Apex and
-# unminified bundles as generated, a build included for its Gradle plugins as
-# tooling, and shared JVM and Robot Framework test helpers as test.
-#
-# v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
-# at any depth, and a component's ``demo`` folder, as examples, and a Rust
-# ``*_tests.rs`` file as test.
-#
-# Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
-# on this file.
-HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -194,30 +153,6 @@ def _full_repo_p80(
     return value
 
 
-def _compute_repo_function_mod_p80(
-    walked: list[tuple[Any, FileComplexity]],
-    git_meta_map: dict[str, dict],
-) -> int | None:
-    """Compute the repo-wide 80th percentile of per-function modification counts.
-
-    Uses the per-file ``BlameIndex`` produced by the FULL git tier. Returns
-    ``None`` when blame is unavailable on every file (ESSENTIAL tier, or
-    git indexing skipped entirely) — biomarkers treat ``None`` as the
-    "no signal" outcome.
-    """
-    counts: list[int] = []
-    for pf, fcx in walked:
-        meta = git_meta_map.get(pf.file_info.path) or {}
-        idx = meta.get("blame_index")
-        if not isinstance(idx, BlameIndex) or not idx.lines:
-            continue
-        for fc in fcx.functions:
-            mod_count = len(distinct_commits_in_range(idx, fc.start_line, fc.end_line))
-            if mod_count > 0:
-                counts.append(mod_count)
-    return percentile(counts, 0.8)
-
-
 def _dependents_count(graph: Any, path: str) -> int:
     """Distinct files that use *path* in code: co-change is history, and a Go
     package sibling or a synthetic header pair edge uses nothing."""
@@ -263,32 +198,9 @@ def _compute_repo_active_contributors(git_meta_map: dict[str, dict]) -> int | No
 _POOL_MIN_JOBS = 200
 
 
-@dataclass(frozen=True)
-class _WalkJob:
-    """Everything one file's walk reads, so a worker process can run it."""
-
-    abs_path: str
-    language: str
-    source: bytes
-    assert_names: frozenset[str]
-    sql_dialect: str | None
-    sql_statements: bool
-
-
-def run_walk_job(job: _WalkJob) -> FileComplexity:
-    """Walk one file: a pure function of the job, so it runs in any process."""
-    if job.language == "sql":
-        # SQL has no tree-sitter grammar here; the sqlglot-backed walker
-        # produces routine CCN + the sql_* smell hits instead.
-        from .sql_complexity import walk_sql_file
-
-        return walk_sql_file(job.source, job.sql_dialect, statements=job.sql_statements)
-    return walk_file(job.abs_path, job.language, job.source, job.assert_names)
-
-
 def _walk_request(
     analyzer: Any, pf: Any, vocab: AssertVocabulary
-) -> FileComplexity | tuple[str | None, _WalkJob]:
+) -> FileComplexity | tuple[str | None, WalkJob]:
     """*pf*'s cached or empty walk, else its cache key and the job to run.
 
     Records the file's origin on *analyzer* as a side effect.
@@ -301,7 +213,7 @@ def _walk_request(
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
-    job = _WalkJob(path, language, source, vocab.names, sql_dialect, sql_statements)
+    job = WalkJob(path, language, source, vocab.names, sql_dialect, sql_statements)
     if analyzer._walk_cache is None:
         return None, job
     from repowise.core.ingestion import compute_content_hash
@@ -322,7 +234,7 @@ def _walk_request(
 
 def _walk_request_or_empty(
     analyzer: Any, pf: Any, vocab: AssertVocabulary
-) -> FileComplexity | tuple[str | None, _WalkJob]:
+) -> FileComplexity | tuple[str | None, WalkJob]:
     try:
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
@@ -352,11 +264,13 @@ class HealthAnalyzer:
         repo_root: Any | None = None,
         source_reader: SourceReader | None = None,
         stored_blame_findings: dict[str, list[Any]] | None = None,
+        stored_function_churn: Mapping[str, FileChurn] | None = None,
         file_dependents: dict[str, int] | None = None,
         tested_files: set[str] | frozenset[str] | None = None,
         walk_cache: HealthWalkCache | None = None,
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
+        clone_scan: CloneScanAhead | None = None,
     ) -> None:
         self.graph = graph
         self.git_meta_map = git_meta_map or {}
@@ -379,6 +293,8 @@ class HealthAnalyzer:
         # repo's ``.repowise``). None disables caching — the duplication
         # pass then re-tokenizes everything, exactly as before.
         self.duplication_cache_dir = duplication_cache_dir
+        # A full scan of these same files the caller already started.
+        self.clone_scan = clone_scan
         # The walk result for a file is a function of its bytes, its language
         # and the walker's code, so it is kept beside the index like the
         # parse trees and the clone windows are. Absent without a cache dir.
@@ -407,6 +323,9 @@ class HealthAnalyzer:
         # without a blame index (a re-score from stored git metadata) so the
         # pass does not delete what it cannot recompute.
         self.stored_blame_findings = stored_blame_findings or {}
+        # The index's function changes by path, for the files scored without a
+        # blame index. ``None`` when the index has none.
+        self.stored_function_churn = stored_function_churn
         # An index's ``.repowise`` for a pass over a few files: their clones
         # are spliced against the index's pair state (read-only) so partners
         # this pass never reads still count. ``clone_source`` says where the
@@ -494,6 +413,7 @@ class HealthAnalyzer:
         repo_function_mod_p80: int | None = None,
         timings: Any | None = None,
         duplication_files: set[str] | None = None,
+        stored: StoredSignals | None = None,
     ) -> HealthReport:
         """Analyze the configured parsed files.
 
@@ -521,6 +441,9 @@ class HealthAnalyzer:
         an update also carries the performance closure: files re-walked for
         their call paths, whose tokens did not move and whose clone pairs are
         already in the persisted index.
+
+        *stored* is what the index holds of the other files. With it, the report
+        names the ones this run's changes moved (:mod:`.neighbours`).
         """
         from repowise.core.pipeline.phase_timing import timed
 
@@ -530,6 +453,7 @@ class HealthAnalyzer:
             run,
             set(duplication_files) if duplication_files is not None else changed_set,
             timings,
+            stored.git_meta if stored is not None else None,
         )
         with timed(timings, "analysis.health.walk"):
             walked = self._walk_files(
@@ -543,6 +467,7 @@ class HealthAnalyzer:
             repo_function_mod_p80=repo_function_mod_p80,
             on_step=on_step,
             timings=timings,
+            stored=stored,
         )
 
     async def analyze_async(
@@ -607,14 +532,19 @@ class HealthAnalyzer:
         )
 
     def _duplication(
-        self, run: _RunConfig, changed: set[str] | None, timings: Any | None
+        self,
+        run: _RunConfig,
+        changed: set[str] | None,
+        timings: Any | None,
+        idle_git_meta: Mapping[str, dict] | None = None,
     ) -> DuplicationReport:
         """Clone pairs for the pass, found once up front so each file's
         biomarkers see their clone list; empty when disabled or on failure.
 
         Repo-wide even for an incremental run, since a changed file's clone
         partners may be unchanged files: *changed* lets the detector splice
-        its persisted pair index instead of recomputing it all.
+        its persisted pair index instead of recomputing it all, and
+        *idle_git_meta* weighs a pair by the history of its unchanged side.
         """
         from repowise.core.pipeline.phase_timing import timed
 
@@ -632,17 +562,20 @@ class HealthAnalyzer:
         self.clone_source = "analyzed_files"
         try:
             with timed(timings, "analysis.health.duplication"):
-                report = detect_clones(
-                    self.parsed_files,
-                    self.git_meta_map,
-                    cache_dir=self.duplication_cache_dir,
-                    source_reader=self.read_source,
-                    changed_files=changed,
-                )
+                if self.clone_scan is not None and changed is None:
+                    report = self.clone_scan.report()
+                else:
+                    report = detect_clones(
+                        self.parsed_files,
+                        {**(idle_git_meta or {}), **self.git_meta_map},
+                        cache_dir=self.duplication_cache_dir,
+                        source_reader=self.read_source,
+                        changed_files=changed,
+                    )
             _log_duplication_diagnostics(report)
             return report
         except Exception as exc:
-            log.debug("health_duplication_failed", error=str(exc))
+            log.warning("health_duplication_failed", error=str(exc))
             return DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:
@@ -657,6 +590,8 @@ class HealthAnalyzer:
         """
         if "dry_violation" not in run.disabled:
             return False
+        if self.clone_scan is not None:
+            self.clone_scan.stop()  # it would write the caches again
         if not run.duplication_enabled and self.duplication_cache_dir is not None:
             drop_clone_caches(Path(self.duplication_cache_dir))
         return True
@@ -754,7 +689,7 @@ class HealthAnalyzer:
             if on_step:
                 on_step(pf.file_info.path)
 
-        async def _request(pf: Any) -> FileComplexity | tuple[str | None, _WalkJob]:
+        async def _request(pf: Any) -> FileComplexity | tuple[str | None, WalkJob]:
             async with semaphore:
                 return await asyncio.to_thread(_walk_request_or_empty, self, pf, vocab)
 
@@ -819,7 +754,12 @@ class HealthAnalyzer:
         except Exception as exc:
             log.warning("health_walk_pool_unavailable", error=str(exc))
 
-    def _finish_walk(self, pf: Any, request: tuple[str | None, _WalkJob]) -> FileComplexity:
+    def _walk_file(self, pf: Any, vocab: AssertVocabulary) -> FileComplexity:
+        """One more file's walk after :meth:`_walk_files`, whose loaded cache serves it."""
+        request = _walk_request_or_empty(self, pf, vocab)
+        return request if isinstance(request, FileComplexity) else self._finish_walk(pf, request)
+
+    def _finish_walk(self, pf: Any, request: tuple[str | None, WalkJob]) -> FileComplexity:
         key, job = request
         try:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
@@ -837,16 +777,18 @@ class HealthAnalyzer:
         repo_function_mod_p80: int | None,
         on_step: Any | None,
         timings: Any | None,
+        stored: StoredSignals | None = None,
     ) -> HealthReport:
         """Everything after the walk, shared by :meth:`analyze` and
         :meth:`analyze_async` so the two paths cannot drift apart."""
         from repowise.core.pipeline.phase_timing import timed
 
         with timed(timings, "analysis.health.repo_stats"):
+            function_churn = self._function_churn(walked)
             fn_mod_p80 = (
                 repo_function_mod_p80
                 if repo_function_mod_p80 is not None
-                else _compute_repo_function_mod_p80(walked, self.git_meta_map)
+                else function_mod_p80(function_churn or {})
             )
             full_repo_fn_mod_p80 = _full_repo_p80(
                 fn_mod_p80, changed_files, repo_function_mod_p80
@@ -864,10 +806,14 @@ class HealthAnalyzer:
             function_tests = self.test_index.function_tests()
         with timed(timings, "analysis.health.repo_stats"):
             evaluator = self._file_evaluator(
-                run, dup_report, fn_mod_p80, dataflow_cache, function_tests
+                run, dup_report, fn_mod_p80, dataflow_cache, function_tests, function_churn
             )
         with timed(timings, "analysis.health.evaluate"):
             metrics, findings, suggestions = self._evaluate_all(evaluator, walked, on_step)
+        neighbours: list[NeighbourFile] = []
+        if stored is not None:
+            with timed(timings, "analysis.health.neighbours"):
+                neighbours = evaluate_neighbours(self, evaluator, stored)
         # KPIs are repo-wide; on an incremental run they would be biased
         # by the changed-files subset. Skip them in that case — the
         # ``persist`` step recomputes KPIs from the merged DB rows.
@@ -883,9 +829,11 @@ class HealthAnalyzer:
             kpis=kpis,
             function_blame_rows=self._function_blame_rows(walked),
             execution_roles=execution_roles,
+            neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
             repo_function_mod_p80=full_repo_fn_mod_p80,
+            function_churn=function_churn,
             refactoring_suggestions=suggestions,
             performance_plan_policy=PerformancePlanPolicy(
                 enabled=run.performance_fix,
@@ -900,6 +848,7 @@ class HealthAnalyzer:
         fn_mod_p80: int | None,
         dataflow_cache: FileDataflowCache,
         function_tests: FunctionTests | None = None,
+        function_churn: Mapping[str, FileChurn] | None = None,
     ) -> FileEvaluator:
         """The repo-wide inputs every file's evaluation reads, built once per pass."""
         analyzed_paths = {pf.file_info.path for pf in self.parsed_files}
@@ -912,6 +861,7 @@ class HealthAnalyzer:
             run=run,
             graph_view=ImportEdgeView(self.graph) if self.graph is not None else None,
             function_mod_p80=fn_mod_p80,
+            function_churn=function_churn or {},
             dependents_p80=_compute_repo_dependents_p80(self.file_dependents()),
             active_contributors=_compute_repo_active_contributors(self.git_meta_map),
             file_scc_index=build_file_scc_index(self.graph),
@@ -1127,6 +1077,36 @@ class HealthAnalyzer:
                     continue
                 rows.append(fc.fact_row(symbol))
         return rows
+
+    def _function_churn(
+        self, walked: list[tuple[Any, FileComplexity]]
+    ) -> dict[str, FileChurn] | None:
+        """Each walked file's function changes, from its blame or else as stored.
+
+        None when the pass has neither. A file under the commit floor has only a
+        ``history_blame_index``, which still says that this git tier blames.
+        """
+        if self.stored_function_churn is None and not any(
+            meta.get("blame_index") or meta.get("history_blame_index")
+            for meta in self.git_meta_map.values()
+        ):
+            return None
+        out: dict[str, FileChurn] = {}
+        for pf, fcx in walked:
+            path = pf.file_info.path
+            judged = walked_functions(fcx.functions, pf.file_info.language)
+            idx = (self.git_meta_map.get(path) or {}).get("blame_index")
+            if isinstance(idx, BlameIndex) and idx.lines:
+                counts, candidates = measure(fcx.functions, judged, idx)
+            elif stored := (self.stored_function_churn or {}).get(path):
+                counts, candidates = remeasure(stored, judged)
+            else:
+                continue
+            _mark_function_facts(candidates, fcx.functions)
+            _stamp_symbol_lines(candidates, fcx)
+            if rows := as_rows(counts, candidates):
+                out[path] = rows
+        return out
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:
         """Build the per-function blame rollup from the walked files + the

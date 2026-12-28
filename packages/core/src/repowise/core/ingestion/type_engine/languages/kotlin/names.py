@@ -272,7 +272,7 @@ class Names:
             return at.params[name]
         if name.startswith("kotlin."):
             key = library_key(name)
-            info = index.types.get(key)
+            info = index.types.get(f"{key}`{len(targs)}" if targs else key)
             return applied(info, targs, index) if info is not None else ("x", name, targs)
         around = self._around(name, at, index)
         if around is not None:

@@ -78,6 +78,13 @@ _CONTAINER_KINDS = frozenset({"module", "namespace", "package"})
 # the char budget holds the prompt's growth near 2k tokens.
 _GROUNDING_MAX_BODIES = 3
 _GROUNDING_CHAR_BUDGET = 8000
+# Room for the other definitions of the shown files that share words with the
+# question, about 2.5k tokens. On 78 questions of seven repositories the
+# deciding function was shown in 43 without it, 64 at 5,000 characters, 70 at
+# 10,000 and 71 at 20,000.
+_RELATED_CHAR_BUDGET = 10_000
+# Bounds the live-file checks when a file is full of one-line definitions.
+_RELATED_MAX_BODIES = 25
 
 # Answer-by-union: when a question names a symbol with N>=2 undisambiguated defs,
 # inline the union of their bodies rather than a pointer list that triggers a
@@ -397,7 +404,10 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 #     (weighty unserved words, or an admission naming one), not one stray word.
 # 38: retrieval fuses a name-document leg (each production file's path and
 #     defined names), so cached citations and candidates rank differently.
-_ANSWER_SCHEMA_VERSION = 38
+# 39 (0.66): the prompt carries the functions of the found files that fit the
+#     question and whole short constants, files added from the graph rank below
+#     found ones, and confidence rules changed.
+_ANSWER_SCHEMA_VERSION = 39
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.
