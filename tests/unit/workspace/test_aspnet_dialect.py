@@ -6,7 +6,7 @@ from pathlib import Path
 
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.http import HttpExtractor
-from repowise.core.workspace.extractors.http.aspnet import AspNetDialect
+from repowise.core.workspace.extractors.http.aspnet import _MAP_GROUP_RE, AspNetDialect
 
 
 def _extract(content: str, rel_path: str = "Controllers/OrdersController.cs") -> dict[str, str]:
@@ -555,3 +555,11 @@ app.MapGet("/health", Health);
         "http::POST::/v1/users",
         "http::GET::/health",
     }
+
+
+def test_the_map_group_scan_starts_only_at_the_front_of_a_word():
+    # Starting at every letter makes a long word quadratic. Checked by where a
+    # match may start, not by the clock.
+    call = 'orders.MapGroup("/v1")'
+    starts = [i for i in range(len(call)) if _MAP_GROUP_RE.match(call, i)]
+    assert starts == [0]

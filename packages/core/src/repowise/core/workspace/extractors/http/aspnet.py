@@ -74,9 +74,10 @@ _ASPNET_ACTION_ROUTE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A minimal-API group, and a call chained on another.
+# A minimal-API group, and a call chained on another. The lookbehind keeps a long
+# word (an embedded base64 string) from being rescanned from each of its letters.
 _MAP_GROUP_RE = re.compile(
-    r"""(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*@?"(?P<prefix>[^"]*)\""""
+    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*@?"(?P<prefix>[^"]*)\""""
 )
 _CHAINED_CALL_RE = re.compile(r"\s*\.\s*(?P<name>\w+)\s*(?:<[^()]*>\s*)?(?P<paren>\()")
 
