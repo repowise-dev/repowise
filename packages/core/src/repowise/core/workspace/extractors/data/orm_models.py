@@ -321,10 +321,12 @@ class SqlAlchemyDjangoDialect:
         """``(readable, value)`` for a module-level ``name = "core"``.
 
         Only a plain assignment at column zero holding a string literal (or
-        ``None``) counts, and the last assignment in the file wins; a later
-        assignment to anything else makes the name unreadable. A name an
-        enclosing function takes as a parameter, or assigns locally before
-        the call, is not the module constant and is unreadable here.
+        ``None``) counts, and the last assignment before the call wins, so a
+        reassignment further down the file cannot rewrite an earlier table;
+        an assignment to anything else before the call makes the name
+        unreadable. A name an enclosing function takes as a parameter, or
+        assigns locally before the call, is not the module constant and is
+        unreadable here.
         """
         if self._enclosing_function(content, {name}, call_pos) is not None:
             return False, None
@@ -336,8 +338,14 @@ class SqlAlchemyDjangoDialect:
             re.MULTILINE,
         )
         augmented_re = re.compile(rf"^{re.escape(name)}[ \t]*\+=", re.MULTILINE)
-        events = [(m.start(), m.group("value").strip()) for m in assignment_re.finditer(content)]
-        events += [(m.start(), None) for m in augmented_re.finditer(content)]
+        events = [
+            (m.start(), m.group("value").strip())
+            for m in assignment_re.finditer(content)
+            if m.start() < call_pos
+        ]
+        events += [
+            (m.start(), None) for m in augmented_re.finditer(content) if m.start() < call_pos
+        ]
         if not events:
             return False, None
         value = max(events)[1]
