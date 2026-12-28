@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import os
 import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from alembic import command
 
 from repowise.core.evidence.statement_join import (
     Clauses,
     Columns,
+    SiteRelationship,
     StatementSite,
     match_statement,
     statement_shape,
@@ -22,6 +29,8 @@ from repowise.core.persistence.crud import (
     stored_sites_fingerprint,
 )
 from repowise.core.workspace.statement_sites import (
+    _parse,
+    _site_order,
     attach_functions,
     read_python_sites,
     read_schedule_sites,
@@ -712,7 +721,7 @@ def test_a_helper_named_like_another_modules_function_closes_on_its_callers() ->
 
 
 async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_path: Path) -> None:
-    from repowise.cli.commands.update_cmd.command import _reread_versioned_tables
+    from repowise.cli.commands._index_outcome import refresh_stale_tables
     from repowise.core.workspace.registry import open_repo_db
 
     repo = tmp_path / "svc"
@@ -726,7 +735,7 @@ async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_pat
     finally:
         await index.close()
 
-    await _reread_versioned_tables(repo)
+    await asyncio.to_thread(refresh_stale_tables, repo)
 
     engine, session_factory = await open_repo_db(repo)
     try:
@@ -845,3 +854,151 @@ def test_a_shared_import_name_another_package_star_imports_stays_unresolved() ->
         "api/job.py": "from queries import SQL\n\n\ndef run(conn):\n    return conn.execute(SQL)\n",
     }
     assert not [s for s in read_python_sites(texts) if s.file_path == "api/job.py"]
+
+
+_TWO_ON_A_LINE = """
+from repowise.core.workspace.statement_sites import read_sites
+
+SRC = '''from sqlalchemy import select
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+class Base(DeclarativeBase): pass
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+
+def both(s):
+    return s.scalars(select(User.id)).all(), s.scalars(select(User.name)).all()
+'''
+for s in read_sites({"app.py": SRC}):
+    if s.via == "model":
+        print("site", s.line, s.name, s.verb, sorted(s.columns.required | s.columns.optional))
+"""
+
+
+def _sites_under_seed(seed: str) -> list[str]:
+    out = subprocess.run(
+        [sys.executable, "-c", _TWO_ON_A_LINE],
+        env={**os.environ, "PYTHONHASHSEED": seed},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [line for line in out.stdout.splitlines() if line.startswith("site ")]
+
+
+def test_sites_on_one_line_do_not_depend_on_the_hash_seed() -> None:
+    first = _sites_under_seed("0")
+    assert len(first) == 2
+    assert _sites_under_seed("4") == first
+
+
+_LOAD = SiteRelationship("app.py::User::posts")
+
+
+@pytest.mark.parametrize(
+    ("base", "other"),
+    [
+        ({}, {"channel": "postgrest"}),
+        ({}, {"name": ""}),
+        ({}, {"verb": ""}),
+        ({}, {"symbol_id": "app.py::f"}),
+        ({}, {"schema": "app"}),
+        ({}, {"columns": Columns(frozenset({"id"}))}),
+        ({}, {"filters": Columns(frozenset({"id"}))}),
+        ({}, {"clauses": Clauses(star=True)}),
+        ({"relationship": _LOAD}, {"relationship": replace(_LOAD, loads=frozenset({"id"}))}),
+    ],
+)
+def test_only_equal_sites_tie(base: dict[str, object], other: dict[str, object]) -> None:
+    site = StatementSite("app.py", 1, "sql", "table", None, None, "model", **base)
+    changed = replace(site, **other)
+    assert sorted([site, changed], key=_site_order) == sorted([changed, site], key=_site_order)
+
+
+def test_a_label_is_no_statement_and_glued_sql_still_is() -> None:
+    source = """
+def label(router, name):
+    router.put(summary="Update an existing API")
+    log("update user " + name)
+    show("Select an item from the menu")
+
+
+def store(conn, order):
+    conn.execute("select u.id from users u " + "where u.name = %s")
+    conn.execute("select id from carts c " + "where c.total > 0")
+    conn.execute("SELECT id FROM items i " + order)
+    conn.execute("delete from roles " + order)
+"""
+    sites = read_python_sites({"app/api.py": source})
+    assert sorted((s.verb, s.name) for s in sites) == [
+        ("delete", "roles"),
+        ("select", "carts"),
+        ("select", "items"),
+        ("select", "users"),
+    ]
+
+
+def test_a_function_is_found_in_every_block_that_can_hold_one() -> None:
+    source = """
+if A:
+    def in_if(): pass
+else:
+    def in_else(): pass
+for _ in B:
+    async def in_for(): pass
+while C:
+    def in_while(): pass
+with D:
+    def in_with(): pass
+try:
+    def in_try(): pass
+except E:
+    def in_except(): pass
+finally:
+    def in_finally(): pass
+match F:
+    case 1:
+        def in_case(): pass
+class K:
+    if G:
+        def method(self):
+            def inner(): return lambda: 0
+"""
+    mod = _parse("app/blocks.py", source)
+    assert mod is not None
+    assert [(f.qualname, f.in_class) for f in mod.functions] == [
+        ("in_if", False),
+        ("in_else", False),
+        ("in_for", False),
+        ("in_while", False),
+        ("in_with", False),
+        ("in_try", False),
+        ("in_except", False),
+        ("in_finally", False),
+        ("in_case", False),
+        ("K.method", True),
+        ("K.method.inner", False),
+    ]
+    # Every node but the marks without a place (``ast.Load``, an operator).
+    marks = (ast.expr_context, ast.operator, ast.cmpop, ast.boolop, ast.unaryop)
+    pairs = [
+        (c, p)
+        for p in ast.walk(mod.tree)
+        for c in ast.iter_child_nodes(p)
+        if not isinstance(c, marks)
+    ]
+    assert list(mod.parents.items()) == list(dict(pairs).items())
+
+
+def test_a_file_with_a_long_module_value_keeps_its_own_sites() -> None:
+    text = "TOTAL = " + " + ".join(["x"] * 1100)
+    text += '\n\n\ndef purge(conn):\n    conn.execute("DELETE FROM carts")\n'
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)  # another test in this process may have raised it
+    try:
+        assert [s.name for s in read_python_sites({"app/long.py": text})] == ["carts"]
+    finally:
+        sys.setrecursionlimit(before)

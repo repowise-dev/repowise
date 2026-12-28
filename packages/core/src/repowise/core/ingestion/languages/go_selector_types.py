@@ -23,8 +23,8 @@ parsed files) and the route table (over the stored index) share one walk.
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 if TYPE_CHECKING:
@@ -50,10 +50,12 @@ GoType = tuple[str, str]
 
 @dataclass(frozen=True)
 class VarSpec:
-    """What a variable declaration says its type is: a written type or a chain."""
+    """What a variable declaration says its type is: a written type, a chain, or
+    the function (``New``, ``pkg.New``) whose first result it is."""
 
     written: WrittenType | None = None
     chain: tuple[str, ...] | None = None
+    call: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -76,17 +78,22 @@ class GoFileFacts:
     #: local names of unaliased imports, read off the path rather than declared
     guessed_imports: frozenset[str] = frozenset()
     package: str = ""  # the file's package clause
+    #: function name -> the type of its first result; None for one no hop can follow.
+    results: dict[str, WrittenType | None] = field(default_factory=dict)
 
 
 _NO_FACTS = GoFileFacts({}, {}, {}, frozenset())
 
 
-def go_file_facts(text: str) -> GoFileFacts:
-    """Read *text*'s imports, package variables and struct types."""
+def _source_tree(text: str | bytes) -> Node | None:
     from .go_interface_satisfaction import _parse_go
 
-    src = text.encode("utf-8")
-    root = _parse_go(src)
+    return _parse_go(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+
+def go_file_facts(text: str | bytes) -> GoFileFacts:
+    """Read *text*'s imports, package variables and struct types."""
+    root = _source_tree(text)
     if root is None:
         return _NO_FACTS
     imports: dict[str, str] = {}
@@ -96,6 +103,7 @@ def go_file_facts(text: str) -> GoFileFacts:
     structs: dict[str, tuple[Field, ...]] = {}
     types: set[str] = set()
     interfaces: set[str] = set()
+    results: dict[str, WrittenType | None] = {}
     for node in root.children:
         if node.type == "package_clause":
             package = next((_text(c) for c in node.named_children), "")
@@ -106,6 +114,10 @@ def go_file_facts(text: str) -> GoFileFacts:
             for spec in _specs(node, "var_spec", "var_spec_list"):
                 for name, value in var_spec_values(spec):
                     variables[name] = None if name in variables else value
+        elif node.type == "function_declaration":
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                results[_text(name_node)] = _first_result(node)
         elif node.type == "type_declaration":
             for spec in node.children:
                 if spec.type not in ("type_spec", "type_alias"):
@@ -128,7 +140,19 @@ def go_file_facts(text: str) -> GoFileFacts:
         frozenset(interfaces),
         frozenset(guessed),
         package,
+        results,
     )
+
+
+def _first_result(function: Node) -> WrittenType | None:
+    """The type *function* returns, the first of several (``(*Server, error)``)."""
+    if function.child_by_field_name("type_parameters") is not None:
+        return None  # may be one of them (``func First[T any](xs []T) T``)
+    result = function.child_by_field_name("result")
+    if result is not None and result.type == "parameter_list":
+        first = result.named_children[0] if result.named_children else None
+        result = None if first is None else first.child_by_field_name("type")
+    return written_type(result) if result is not None else None
 
 
 def package_variable_types(text: str) -> dict[str, str | None]:
@@ -192,71 +216,156 @@ _SCOPES = frozenset(
 
 @dataclass(frozen=True)
 class Binding:
-    """One binding of a name: its spec, its line, and the lines its scope spans."""
+    """One binding of a name: its spec, its line, and the lines its scope spans.
+
+    *declared* types a binding whose *spec* is None: a parameter's or receiver's
+    written type, or the call a local holds the first result of.
+    """
 
     spec: VarSpec | None
     line: int
     scope: tuple[int, int]
+    declared: VarSpec | None = None
+    byte_span: tuple[int, int] | None = None
 
-    def reaches(self, line: int) -> bool:
-        """Whether a use on *line* can see this binding: in its scope, at or after it."""
+    def reaches(self, line: int, byte: int = 0) -> bool:
+        """Whether a use can see this binding, down to the byte when known."""
+        if byte > 0 and self.byte_span is not None:
+            return self.byte_span[0] <= byte < self.byte_span[1]
         return self.line <= line and self.scope[0] <= line <= self.scope[1]
 
 
-#: ``(first line, last line, {name: [each binding]})`` of one top-level function.
+#: ``(first line, last line, {name: [each binding]})`` of one outermost function.
 FunctionBindings = tuple[int, int, dict[str, list[Binding]]]
 
 
-def function_bindings(text: str) -> tuple[FunctionBindings, ...]:
-    """Every name each top-level function of *text* binds, with each binding's spec.
+def function_bindings(text: str | bytes) -> tuple[FunctionBindings, ...]:
+    """The bindings of each outermost function, including nested literals.
 
-    Parameters, results and receivers (of the function and of any function
-    literal in it), ``:=``, ``var``, ``const``, ``range``, ``select`` and
-    type-switch bindings all count, in any block: a name bound anywhere in a
-    body is treated as maybe the one a selector in it names.
+    Each binding carries its scope, so a local type, a type parameter or a
+    variable hides a package name only where that binding is visible.
     """
-    from .go_interface_satisfaction import _parse_go
-
-    root = _parse_go(text.encode("utf-8"))
+    root = _source_tree(text)
     if root is None:
         return ()
     return tuple(
         (n.start_point[0] + 1, n.end_point[0] + 1, _bindings_in(n))
-        for n in root.children
-        if n.type in ("function_declaration", "method_declaration")
+        for n in _outer_functions(root)
     )
+
+
+def _outer_functions(root: Node) -> Iterator[Node]:
+    """Named functions and the outermost literals in package variable initializers."""
+    for node in root.named_children:
+        if node.type in ("function_declaration", "method_declaration"):
+            yield node
+            continue
+        # Skip large data initializers that cannot contain a function.
+        if node.type != "var_declaration" or b"func" not in (node.text or b""):
+            continue
+        stack = [node]
+        while stack:
+            part = stack.pop()
+            if part.type == "func_literal":
+                yield part  # _bindings_in handles any literals nested in it.
+            else:
+                stack.extend(reversed(part.named_children))
+
+
+def _type_parameters(function: Node) -> set[str]:
+    """The type names *function* or its receiver takes: ``T`` in ``func (s *Set[T]) Add(v T)``."""
+    listed = function.child_by_field_name("type_parameters")
+    found = {
+        _text(name)
+        for declaration in (listed.named_children if listed is not None else ())
+        for name in declaration.children_by_field_name("name")
+    }
+    stack = [function.child_by_field_name("receiver")]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node.type == "type_arguments":
+            found.update(_text(arg) for arg in node.named_children if arg.type != "comment")
+        stack.extend(node.named_children)
+    return found
 
 
 def _bindings_in(function: Node) -> dict[str, list[Binding]]:
     bound: dict[str, list[Binding]] = {}
+    parameters = _type_parameters(function)
 
-    def add(name: str, spec: VarSpec | None, node: Node) -> None:
+    def add(
+        name: str, spec: VarSpec | None, node: Node, declared: VarSpec | None = None
+    ) -> None:
         scope = node.parent
         while scope is not None and scope.type not in _SCOPES:
             scope = scope.parent
-        span = (scope or function).start_point[0] + 1, (scope or function).end_point[0] + 1
-        bound.setdefault(name, []).append(Binding(spec, node.start_point[0] + 1, span))
+        scope = scope or function
+        span = scope.start_point[0] + 1, scope.end_point[0] + 1
+        # A local starts after its declaration. In "f := f()", the call
+        # still sees the outer f, even on the same line as the new binding.
+        byte_span = node.end_byte, scope.end_byte
+        bound.setdefault(name, []).append(
+            Binding(spec, node.start_point[0] + 1, span, declared, byte_span)
+        )
+
+    # Function and receiver type parameters are in scope after the function name.
+    if parameters and (name_node := function.child_by_field_name("name")) is not None:
+        for name in parameters:
+            add(name, None, name_node)
 
     stack = [function]
     while stack:
         node = stack.pop()
-        stack.extend(node.children)
         kind = node.type
+        if kind in ("function_type", "method_elem"):
+            continue  # Names in a signature like var f func(x int) are not locals.
+        stack.extend(node.children)
         if kind in ("var_spec", "short_var_declaration"):
-            for name, spec in var_spec_values(node):
-                add(name, spec, node)
-        elif kind in ("parameter_declaration", "variadic_parameter_declaration", "const_spec"):
+            for i, (name, spec) in enumerate(var_spec_values(node)):
+                add(name, spec, node, _called(node) if spec is None and i == 0 else None)
+        elif kind in ("type_spec", "type_alias"):
+            # A local type starts at its name, so T(x) is a conversion.
             for name_node in node.children_by_field_name("name"):
-                add(_text(name_node), None, node)
+                add(_text(name_node), None, name_node)
+        elif kind in ("parameter_declaration", "variadic_parameter_declaration", "const_spec"):
+            type_node = node.child_by_field_name("type")
+            written = (
+                written_type(type_node)
+                if type_node is not None and kind == "parameter_declaration"
+                else None
+            )
+            if written is not None and written[0] is None and written[1] in parameters:
+                written = None
+            for name_node in node.children_by_field_name("name"):
+                add(_text(name_node), None, node, VarSpec(written=written) if written else None)
         elif kind in _BINDING_LEFT and any(c.type == ":=" for c in node.children):
             left = node.child_by_field_name(_BINDING_LEFT[kind])
             if left is None:
                 continue
             idents = [left] if left.type == "identifier" else left.named_children
+            # A type switch binds its alias after the guard, inside the switch.
+            guard = node.child_by_field_name("value") if kind == "type_switch_statement" else None
             for ident in idents:
                 if ident.type == "identifier":
-                    add(_text(ident), None, node)
+                    add(_text(ident), None, guard or node)
     return bound
+
+
+def _called(binding: Node) -> VarSpec | None:
+    """The call a ``x := pkg.New(...)`` or ``x, err := New(...)`` takes its values from."""
+    if binding.child_by_field_name("type") is not None:
+        return None
+    right = binding.child_by_field_name(
+        "right" if binding.type == "short_var_declaration" else "value"
+    )
+    values = right.named_children if right is not None else []
+    if len(values) != 1 or values[0].type != "call_expression":
+        return None
+    function = values[0].child_by_field_name("function")
+    chain = selector_chain(function) if function is not None else None
+    return VarSpec(call=chain) if chain is not None and len(chain) <= 2 else None
 
 
 def written_type(node: Node) -> WrittenType | None:
@@ -398,20 +507,25 @@ class GoSelectorTypes(Generic[T]):
     *imported_dir(path, local_name)* is the repository directory the file
     imports under that name (None for a package outside the repository), and
     *method_of(directory, type, method)* is the caller's handle for the method
-    the type declares itself, or None.
+    the type declares itself, or None. *declared* also reads
+    :attr:`Binding.declared`; the call resolver leaves those locals to its own
+    typed tiers.
     """
 
     def __init__(
         self,
         files_in: Callable[[str], Sequence[str]],
-        text: Callable[[str], str],
+        text: Callable[[str], str | bytes],
         imported_dir: Callable[[str, str], str | None],
         method_of: Callable[[str, str, str], T | None],
+        *,
+        declared: bool = False,
     ) -> None:
         self._files_in = files_in
         self._read = text
         self._imported_dir = imported_dir
         self._method_of = method_of
+        self._declared = declared
         # Unbounded: a file's facts are a few small tables, and the files a
         # chain reaches (another package's ``enter.go``) are asked again and again.
         self._facts: dict[str, GoFileFacts] = {}
@@ -454,16 +568,56 @@ class GoSelectorTypes(Generic[T]):
         visible = [b for b in bindings.get(chain[0], ()) if b.reaches(line)]
         if not visible:
             return self.chain_type(path, chain)
-        local = visible[0].spec if len(visible) == 1 else None
+        local = self._spec(visible[0]) if len(visible) == 1 else None
         if local is None or budget <= 0:
             return None
         if local.written is not None:
             owner = self.resolve_written(path, local.written)
+        elif local.call is not None:
+            owner = self._result_type(path, visible[0].line, local.call)
         else:
             # The chain is read where the local was bound, not where it is used:
             # a later binding of its head between the two is not what it names.
             owner = self.receiver_type(path, visible[0].line, local.chain or (), budget - 1)
         return self.walk_fields(owner, chain[1:])
+
+    def _spec(self, binding: Binding) -> VarSpec | None:
+        return binding.spec or (binding.declared if self._declared else None)
+
+    def _result_type(self, path: str, line: int, call: tuple[str, ...]) -> GoType | None:
+        """The type a call of the function *call* names on *line* returns first."""
+        if self.is_local(path, line - 1, call[0]):
+            return None  # a method, or a function held in a local
+        package = posixpath.dirname(path) if len(call) == 1 else self.imported_package(path, call[0])
+        if package is None:
+            return None
+        declared = [
+            (file, facts.results[call[-1]])
+            for file in self._files_in(package)
+            if call[-1] in (facts := self.facts(file)).results
+        ]
+        if len(declared) != 1 or declared[0][1] is None:
+            return None
+        return self.resolve_written(*declared[0])
+
+    def imported_package(self, path: str, local: str) -> str | None:
+        """The repository directory *path* imports as *local*; a name guessed from
+        the import path counts only when the package's own clause says it."""
+        facts = self.facts(path)
+        package = self._imported_dir(path, local) if local in facts.imports else None
+        if package is None or local not in facts.guessed_imports:
+            return package
+        return package if {self.facts(p).package for p in self._files_in(package)} == {local} else None
+
+    def is_local(self, path: str, line: int, name: str, *, byte: int = 0) -> bool:
+        """Whether a binding of *name* in the function holding *line* is visible there."""
+        # Two sibling literals can share a line. Only a binding whose byte
+        # range contains this call can shadow it.
+        return any(
+            binding.reaches(line, byte)
+            for bindings in self._functions_at(path, line)
+            for binding in bindings.get(name, ())
+        )
 
     def _local(self, path: str, line: int, name: str) -> VarSpec | None:
         """The spec of the one binding of *name* visible on *line*, or None."""
@@ -472,6 +626,9 @@ class GoSelectorTypes(Generic[T]):
         return visible[0].spec if len(visible) == 1 else None
 
     def _function_at(self, path: str, line: int) -> dict[str, list[Binding]] | None:
+        return next(self._functions_at(path, line), None)
+
+    def _functions_at(self, path: str, line: int) -> Iterator[dict[str, list[Binding]]]:
         functions = self._functions.get(path)
         if functions is None:
             if len(self._functions) >= _MAX_BINDING_FILES:
@@ -479,9 +636,10 @@ class GoSelectorTypes(Generic[T]):
             functions = function_bindings(self._read(path))
             self._functions[path] = functions
         for first, last, bindings in functions:
-            if first <= line <= last:
-                return bindings
-        return None
+            if first > line:
+                break
+            if line <= last:
+                yield bindings
 
     def chain_type(self, path: str, chain: Sequence[str], budget: int = _MAX_HOPS) -> GoType | None:
         """The type ``a.b.c`` written in *path* holds, with ``a`` a package variable
@@ -491,10 +649,7 @@ class GoSelectorTypes(Generic[T]):
             return None
         head, rest = chain[0], list(chain[1:])
         facts = self.facts(path)
-        imported = self._imported_dir(path, head) if head in facts.imports else None
-        if imported is not None and head in facts.guessed_imports:
-            names = {self.facts(p).package for p in self._files_in(imported)}
-            imported = imported if names == {head} else None
+        imported = self.imported_package(path, head)
         if imported is not None:
             if not rest:
                 return None
@@ -507,10 +662,10 @@ class GoSelectorTypes(Generic[T]):
 
     def walk_fields(self, owner: GoType | None, fields: Sequence[str]) -> GoType | None:
         """The type reached from *owner* through *fields*, one field per hop."""
-        for field in fields:
+        for name in fields:
             if owner is None:
                 return None
-            owner = self.field_type(owner, field)
+            owner = self.field_type(owner, name)
         return owner
 
     def variable_type(self, package: str, name: str, budget: int = _MAX_HOPS) -> GoType | None:
@@ -596,7 +751,9 @@ class GoSelectorTypes(Generic[T]):
     def _embedded_in(self, level: list[GoType], seen: set[GoType]) -> list[GoType] | None:
         """The repository structs *level*'s structs embed, unseen yet; None when
         one of *level* is not a struct or embeds a type outside the repository."""
-        deeper: list[GoType] = []
+        # A diamond reaches one type twice at the same depth. Preserve
+        # multiplicity up to two (ambiguous), without expanding every path.
+        counts: dict[GoType, int] = {}
         for t in level:
             path = self._declaring_file(*t)
             fields = self.facts(path).structs.get(t[1]) if path else None
@@ -609,9 +766,9 @@ class GoSelectorTypes(Generic[T]):
                 if embedded is None:
                     return None
                 if embedded not in seen:
-                    seen.add(embedded)
-                    deeper.append(embedded)
-        return deeper
+                    counts[embedded] = min(2, counts.get(embedded, 0) + 1)
+        seen.update(counts)
+        return [t for t, count in counts.items() for _ in range(count)]
 
     def _declaring_file(self, package: str, type_name: str) -> str | None:
         """The one file of *package* declaring *type_name*, or None."""

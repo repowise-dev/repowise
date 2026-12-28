@@ -98,7 +98,7 @@ class TestJavaChainedFieldCalls:
         assert call.receiver_name == "".join(receiver.split())
         edges = _edges(tmp_path, {"A.java": ("java", source)})
         assert [e for e in edges if e[0] == "A.java::U::u" and e[1].endswith("::get")] == [
-            ("A.java::U::u", "A.java::Attrs::get", 0.93, "receiver_chain_same_file")
+            ("A.java::U::u", "A.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_each_hop_reads_the_imports_of_its_declaring_file(self, tmp_path: Path) -> None:
@@ -125,7 +125,7 @@ class TestJavaChainedFieldCalls:
         }
         edges = _edges(tmp_path, files, links)
         assert [e for e in edges if e[0] == "use/U.java::U::u"] == [
-            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_same_package_hops_resolve_without_imports(self, tmp_path: Path) -> None:
@@ -145,7 +145,7 @@ class TestJavaChainedFieldCalls:
         }
         edges = _edges(tmp_path, files)
         assert [e for e in edges if e[0] == "p/U.java::U::u"] == [
-            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.93, "type_engine")
         ]
 
     def test_an_unresolved_qualified_type_does_not_fall_back_to_a_bare_class(

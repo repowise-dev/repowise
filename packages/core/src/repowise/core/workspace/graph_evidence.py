@@ -121,6 +121,7 @@ class _Facts:
     called: set[str]  # the part of ``connected`` a runtime edge reaches
     walked_repos: list[str]
     node_repos: set[str]
+    routes_left_out: dict[str, int]
 
 
 def _count(n: int, noun: str) -> str:
@@ -224,6 +225,21 @@ def _repos_without_contracts(facts: _Facts) -> EvidenceReason | None:
     )
 
 
+def _routes_left_out(facts: _Facts) -> EvidenceReason | None:
+    if not facts.routes_left_out:
+        return None
+    by_repo = [f"{repo} {n}" for repo, n in sorted(facts.routes_left_out.items())]
+    return EvidenceReason(
+        code="routes_left_out",
+        state=EVIDENCE_PARTIAL,
+        message=(
+            f"{sum(facts.routes_left_out.values())} route(s) were found but left out, because "
+            f"the code does not settle the path they are served at: {_named(by_repo)}"
+        ),
+        subjects=sorted(facts.routes_left_out),
+    )
+
+
 #: Every rule, in reporting order. A rule returns a reason or None.
 _RULES: tuple[Callable[[_Facts], EvidenceReason | None], ...] = (
     _too_few_services,
@@ -232,6 +248,7 @@ _RULES: tuple[Callable[[_Facts], EvidenceReason | None], ...] = (
     _services_without_runtime_edge,
     _isolated_services,
     _repos_without_contracts,
+    _routes_left_out,
 )
 
 
@@ -261,6 +278,7 @@ def _facts(graph: SystemGraph) -> _Facts:
         called=called,
         walked_repos=sorted(graph.repo_provenance),
         node_repos={n.repo for n in graph.nodes},
+        routes_left_out=diagnostics.http_routes_unresolved,
     )
 
 

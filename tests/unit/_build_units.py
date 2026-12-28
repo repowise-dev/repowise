@@ -12,15 +12,16 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence.crud.build_units import replace_build_units
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def units_at(paths: Iterable[str]) -> list[BuildUnit]:
-    """A build unit for each package manifest among *paths*."""
+def units_at(paths: Iterable[str], names: Mapping[str, str] | None = None) -> list[BuildUnit]:
+    """A build unit for each package manifest among *paths*, *names* by manifest."""
+    names = names or {}
     return [
-        BuildUnit(f"test:{p}", "test", posixpath.basename(root) or ".", root, p, p)
+        BuildUnit(f"test:{p}", "test", names.get(p) or posixpath.basename(root) or ".", root, p, p)
         for p in paths
         if REGISTRY.is_package_manifest(p)
         for root in (posixpath.dirname(p),)
@@ -32,9 +33,14 @@ def services_at(paths: Iterable[str]) -> RepoServices:
     return services_from_units(units_at(paths), {}, ())
 
 
-async def store_units_at(session: AsyncSession, repository_id: str, paths: Iterable[str]) -> None:
+async def store_units_at(
+    session: AsyncSession,
+    repository_id: str,
+    paths: Iterable[str],
+    names: Mapping[str, str] | None = None,
+) -> None:
     """Store the build units of a repository holding *paths*."""
     paths = list(paths)
     await replace_build_units(
-        session, repository_id, BuildUnitIndex.from_units(units_at(paths), paths)
+        session, repository_id, BuildUnitIndex.from_units(units_at(paths, names), paths)
     )

@@ -432,5 +432,5 @@ def test_an_update_of_one_file_of_a_module_with_two(
         plan, wrong, moved = repo.update(files)
         assert wrong == []
         assert ("src/run.rs" in moved) == woken
-        # Rust has no patch for a changed surface: only a body edit is patched.
-        assert plan.eligible is not woken
+        # An edit that moves a module rebuilds.
+        assert plan.eligible is (path != "src/main.rs")

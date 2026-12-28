@@ -963,6 +963,35 @@ class TestFileTraverser:
         assert files["acceptance/Authentication/AuthenticationTests.cs"] is True
         assert files["src/App/Program.cs"] is False
 
+    def test_a_js_test_config_promotes_only_files_that_hold_a_case(self, tmp_path: Path) -> None:
+        texts = {
+            "vitest.config.ts": 'export default { test: { include: ["src/**/*.ts"] } };',
+            "src/cart.vitest.ts": 'import { it } from "vitest";\nit("adds", () => {});\n',
+            "src/cart.ts": "export const add = (a, b) => a + b;\n",
+            "src/inline.ts": 'export const a = 1;\nif (import.meta.vitest) {\n  it("a", f);\n}\n',
+        }
+        (tmp_path / "src").mkdir()
+        for path, text in texts.items():
+            (tmp_path / path).write_text(text)
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert [p for p in files if p.startswith("src/") and files[p]] == ["src/cart.vitest.ts"]
+
+    def test_a_script_running_nodes_runner_promotes_only_files_that_hold_a_case(
+        self, tmp_path: Path
+    ) -> None:
+        texts = {
+            "package.json": '{"scripts": {"test": "node --test"}}',
+            "index.js": "export const add = (a, b) => a + b;\n",
+            "test.js": 'import test from "node:test";\ntest("adds", () => {});\n',
+            # A ``test`` command of a CLI has the name and no case.
+            "commands/test.js": "export function run(args) {\n  return spawn(args);\n}\n",
+        }
+        (tmp_path / "commands").mkdir()
+        for path, text in texts.items():
+            (tmp_path / path).write_text(text)
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert [p for p in files if files[p]] == ["test.js"]
+
     def test_file_info_fields(self, tmp_path: Path) -> None:
         (tmp_path / "calc.py").write_text("class Calc: pass")
         traverser = FileTraverser(tmp_path)
@@ -1899,6 +1928,18 @@ class TestEntryPointFlag:
         assert "src/demo/cli/hook.py" in flagged
         assert "src/demo/plugins/__init__.py" in flagged
         assert "src/demo/cli/other.py" not in flagged
+
+    def test_pyproject_saved_with_a_bom_still_flags_console_scripts(self, tmp_path: Path) -> None:
+        # ``plugins`` is not a conventional entry stem, so the module is
+        # flagged only through ``[project.scripts]`` and not by its filename.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\n[project.scripts]\ndemo = "demo.plugins:main"\n',
+            encoding="utf-8-sig",
+        )
+        p = tmp_path / "src" / "demo" / "plugins.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("def main(): pass")
+        assert "src/demo/plugins.py" in self._flagged(tmp_path)
 
     def test_a_console_script_target_outranks_the_candidacy_rule(self, tmp_path: Path) -> None:
         # ``pyproject.toml`` *names* the module a launcher imports, so it is

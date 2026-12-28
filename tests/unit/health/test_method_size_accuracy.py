@@ -70,7 +70,7 @@ def test_brain_method_prints_the_judged_ccn_beside_the_raw_one() -> None:
     assert finding.severity == "high"
     assert finding.reason == (
         "Brain Method: tokenize is 80 lines, CCN 15 "
-        "(30 counting every arm of its dispatch), in a file imported by 10 others"
+        "(30 counting every arm of its dispatch), in a file used by 10 others"
     )
     assert finding.details["ccn"] == 30
     assert finding.details["judged_ccn"] == 15
@@ -79,7 +79,7 @@ def test_brain_method_prints_the_judged_ccn_beside_the_raw_one() -> None:
 def test_brain_method_reason_is_unchanged_without_a_dominant_dispatch() -> None:
     [finding] = BrainMethodDetector().detect(_central(_fn(ccn=12)))
     assert finding.reason == (
-        "Brain Method: tokenize is 80 lines, CCN 12, in a file imported by 10 others"
+        "Brain Method: tokenize is 80 lines, CCN 12, in a file used by 10 others"
     )
     assert "judged_ccn" not in finding.details
 
@@ -233,7 +233,7 @@ def test_brain_method_does_not_count_jsx_markup_lines() -> None:
     [finding] = BrainMethodDetector().detect(_central(_fn(nloc=120, ccn=12, markup_nloc=40)))
     assert finding.reason == (
         "Brain Method: tokenize is 80 lines besides 40 of markup and data, CCN 12, "
-        "in a file imported by 10 others"
+        "in a file used by 10 others"
     )
     assert finding.details["markup_nloc"] == 40
 

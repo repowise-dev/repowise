@@ -93,6 +93,35 @@ def test_export_only_rows_add_no_deletable_lines():
     assert not any(f.safe_to_delete for f in g_findings.values() if f.export_only)
 
 
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("src/links.mts", "typescript"),
+        ("src/links.cts", "typescript"),
+        ("src/links.cjs", "javascript"),
+    ],
+)
+def test_js_module_suffix_export_read_in_its_own_file_is_export_only(path: str, language: str):
+    source = (
+        'export const SITE_URL = "https://x.dev";\n'
+        "export const UNUSED_URL = 1;\n"
+        "export function other(m) {\n"
+        "  return `${SITE_URL}/a#${m}`;\n"
+        "}\n"
+    )
+    found = _exports_over(
+        path,
+        source,
+        [_const("SITE_URL", 1), _const("UNUSED_URL", 2), {**_const("other", 3), "end_line": 5}],
+        language,
+    )
+    used = found["SITE_URL"]
+    assert used.export_only is True
+    assert used.safe_to_delete is False
+    assert used.confidence < RISK_CAP_CONFIDENCE
+    assert found["UNUSED_URL"].export_only is False
+
+
 def test_ts_mention_in_a_comment_or_string_is_not_a_use():
     source = (
         "export const LIMIT = 5;\n"  # 1

@@ -15,7 +15,9 @@ store. Structure alone picks them, so the same index always draws the same map:
   server; an entry point, an HTTP call to another box, or nothing depending on
   it makes it a way in; everything else is engine. A package only ways in
   import is a library of theirs: folded into its one consumer, or into one
-  shared box. A library larger than its one consumer keeps its own box, so a
+  shared box. Shared libraries that call the server get a box of their own,
+  so the others never look like the caller. A library larger than its one
+  consumer keeps its own box, so a
   small tool that imports the main app never draws the app under its name.
 * Actors come from the entry points: one person for every human way in (a
   terminal, an app, a web page the framework routes to), and one box per
@@ -58,6 +60,9 @@ MAX_NODES_OPENED = 7
 _MIN_UNITS = 5
 _MAX_EDGES = 10
 _MAX_EDGES_PER_BOX = 2
+# What the model that names a box reads about it.
+_MAX_AREAS = 8
+_MAX_FILES = 8
 # An arrow carrying this share of the dependency weight is always drawn, and
 # drawn thick when it also stands out from a typical arrow.
 _HEAVY_SHARE = 0.1
@@ -190,13 +195,15 @@ def build_system_map(
     tiers = _tiers(units, kinds, graph, route_files)
     labels: dict[str, str] = {}
     if not opened:
-        units, shared = _fold_libraries(units, kinds, tiers, graph)
+        before = units
+        units, shared, clients = _fold_libraries(units, kinds, tiers, graph)
         if shared:
             labels[shared] = "Shared libraries"
+        if clients and len(units[clients]) > len(before[clients]):
+            labels[clients] = "Shared clients"
         graph = _graph(units, edges, store_of, links)
         tiers = _tiers(units, kinds, graph, route_files)
-        if shared:
-            tiers[shared] = "shared"
+        tiers.update({box: "shared" for box in (shared, clients) if box})
     anchored = set(kinds) | {u for pair in graph.runtime for u in pair}
     # The repository-root catch-all of a multi-package repo holds leftovers
     # (scripts, loose tooling), not a part of the system.
@@ -376,12 +383,15 @@ def _tiers(units, kinds, graph: _Graph, route_files: Collection[str]) -> dict[st
     return tiers
 
 
-def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[str]], str]:
+def _fold_libraries(
+    units, kinds, tiers, graph: _Graph
+) -> tuple[dict[str, list[str]], str, str]:
     """Fold packages only the ways in import into them.
 
     A library with one consuming way in joins that box, unless it is the
-    larger of the two; libraries shared by several join one shared box.
-    Returns the new units and the shared box key.
+    larger of the two; libraries shared by several join one shared box, those
+    of them that make HTTP calls a second one. Returns the new units and the
+    keys of the two boxes, ``""`` for none.
     """
     surfaces = {u for u, t in tiers.items() if t == "surface" and u in kinds}
     surfaces |= {u for u, t in tiers.items() if t == "surface" and u not in graph.has_in}
@@ -437,7 +447,7 @@ def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[
         settle()
     # Folding every part behind the ways in would leave a map with no engine.
     if not libs or not set(tiers) - libs - surfaces:
-        return units, ""
+        return units, "", ""
 
     merged = {u: list(members) for u, members in units.items()}
     shared = [u for u in sorted(libs) if len(roots(u)) != 1]
@@ -445,13 +455,20 @@ def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[
         if u not in shared:
             (owner,) = roots(u)
             merged[owner] += merged.pop(u)
-    if not shared:
-        return merged, ""
-    key = max(shared, key=lambda u: (len(units[u]), u))
-    for u in shared:
-        if u != key:
-            merged[key] += merged.pop(u)
-    return merged, key
+    callers = {c for c, _ in graph.runtime}
+
+    def join(group: list[str]) -> str:
+        key = max(group, key=lambda u: (len(units[u]), u), default="")
+        for u in group:
+            if u != key:
+                merged[key] += merged.pop(u)
+        return key
+
+    return (
+        merged,
+        join([u for u in shared if u not in callers]),
+        join([u for u in shared if u in callers]),
+    )
 
 
 def _actors(kinds: Mapping[str, set[str]], unreached: set[str]):
@@ -553,6 +570,47 @@ def _node_ids(units: Iterable[str]) -> dict[str, str]:
     return ids
 
 
+def _child_dirs(path: str, held: Iterable[str]) -> dict[str, list[str]]:
+    """The files of directory *path* below each of its child directories."""
+    cut = len(path) + 1 if path else 0
+    inside: dict[str, list[str]] = {}
+    for member in held:
+        head, below, _ = member[cut:].partition("/")
+        if below:
+            inside.setdefault(f"{path}/{head}" if path else head, []).append(member)
+    return inside
+
+
+def _areas(members: Sequence[str]) -> list[str]:
+    """``directory (files)`` for the directories *members* sit in, largest first.
+
+    The largest one is opened into its children while the list has room for
+    them; a list in path order showed one corner of a big part as if it were
+    all of it.
+    """
+    areas = {"": list(members)}
+    rows: list[tuple[int, str, str]] = []
+    while areas:
+        path = max(sorted(areas), key=lambda a: len(areas[a]))
+        held = areas.pop(path)
+        inside = _child_dirs(path, held)
+        direct = len(held) - sum(map(len, inside.values()))
+        others = len(areas) + len(rows)
+        name = path or "(root)"
+        if inside and (not others or others + len(inside) + bool(direct) <= _MAX_AREAS):
+            areas |= inside
+            if direct:
+                rows.append((direct, name, f"{name} ({direct} directly in it)"))
+        else:
+            rows.append((len(held), name, f"{name} ({len(held)})"))
+    return [label for _, _, label in sorted(rows, key=lambda row: (-row[0], row[1]))]
+
+
+def _listed(items: Sequence[str], limit: int, total: int | None = None) -> str:
+    more = (len(items) if total is None else total) - limit
+    return ", ".join(items[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
 def _unit_node(
     unit: str,
     node_id: str,
@@ -572,14 +630,16 @@ def _unit_node(
     shown = spec.display_name if spec else language
     role = f"{count} {shown} file{'s' if count != 1 else ''}"
     facts = [f"path: {unit or '(repository root)'}", f"current name: {name}", role]
-    dirs = sorted({m.rsplit("/", 1)[0] for m in members if "/" in m})
-    if len(dirs) > 1:
-        facts.append("directories: " + ", ".join(dirs[:6]))
+    areas = _areas(members)
+    if len(areas) > 1:
+        facts.append("largest directories (files): " + _listed(areas, _MAX_AREAS))
     held = set(members)
-    starts = [e for e in entry_points if e in held]
+    starts = [e for e in dict.fromkeys(entry_points) if e in held]
     if starts:
-        facts.append("entry points: " + ", ".join(starts[:3]))
-    facts.append("files: " + ", ".join(m.rsplit("/", 1)[-1] for m in members[:8]))
+        facts.append("entry points: " + _listed(starts, 3))
+    if len(areas) == 1 or len(members) <= _MAX_FILES:
+        names = [m.rsplit("/", 1)[-1] for m in members[:_MAX_FILES]]
+        facts.append("files: " + _listed(names, _MAX_FILES, len(members)))
     return MapNode(
         id=node_id,
         tier=tier,

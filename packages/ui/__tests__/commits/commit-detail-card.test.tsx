@@ -75,6 +75,12 @@ describe("commit detail card", () => {
     expect(screen.queryByText(/Supporting diff-size score/)).toBeNull();
   });
 
+  it("marks a bug fix with the host's word", () => {
+    render(<CommitDetailCard commit={commit} fixLabel="缺陷修复" />);
+    expect(screen.getByText("缺陷修复")).toBeTruthy();
+    expect(screen.queryByText("bug fix")).toBeNull();
+  });
+
   it("names the files and their bug-fix record from the stored index", () => {
     render(<CommitDetailCard commit={{ ...commit, files }} />);
 

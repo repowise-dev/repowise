@@ -26,11 +26,12 @@ from repowise.cli.commands._report_ingest import (
     open_ingest_target,
     refuse_partial,
     report_stored_partial,
+    say_no_index,
 )
 from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
-    ensure_repowise_dir,
     get_db_url_for_repo,
+    open_index,
     reconcile_schema_best_effort,
     resolve_command_target,
     run_async,
@@ -359,7 +360,6 @@ def add_run(
     *workload* None takes the one an error file names (:func:`_file_workload`)."""
     named_environment = environment
     environment = environment or detect_environment()
-    ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
         raise with_reason(
@@ -508,7 +508,11 @@ def _option_reason(option: str, *, missing: bool = False) -> str:
 async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
     """Open the index at *repo_path* and store the run (:func:`_store`)."""
     from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import has_db_store
 
+    if not has_db_store(repo_path):
+        say_no_index("evidence", ingest["notices"])
+        return {"stored": False, "reason": "no_index"}
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
     engine = create_engine(url)
@@ -1367,20 +1371,17 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
     """``await read(session, repo_row)`` on the repository's store, with ``repo`` and
     ``indexed``; *empty* in its place when the repository is not indexed, so a
     JSON reader never meets a missing key."""
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo_row = await get_repository_by_path(session, str(repo_path))
-            if repo_row is None:
-                return {"repo": str(repo_path), "indexed": False, **empty}
-            return {"repo": str(repo_path), "indexed": True, **await read(session, repo_row)}
-    finally:
-        await engine.dispose()
+    async with open_index(repo_path) as sessions:
+        if sessions is not None:
+            async with get_session(sessions) as session:
+                repo_row = await get_repository_by_path(session, str(repo_path))
+                if repo_row is not None:
+                    found = await read(session, repo_row)
+                    return {"repo": str(repo_path), "indexed": True, **found}
+    return {"repo": str(repo_path), "indexed": False, **empty}
 
 
 async def _add_error_tallies(session: Any, workloads: list[dict[str, Any]]) -> None:

@@ -347,6 +347,29 @@ class CSharpPerfDialect(IterableSources):
             return False  # invocation / element access / this -> not a type path
         return False
 
+    def zero_timeout_wait(self, node: Node) -> bool:
+        """``Wait(0)`` / ``Wait(TimeSpan.Zero)`` is a poll, not a block.
+
+        A zero timeout makes ``Wait`` return at once with "is it done yet", the
+        drain-what-is-ready loop over a ``SemaphoreSlim`` /
+        ``ManualResetEventSlim`` that then awaits the rest. ``Wait()``,
+        ``Wait(50)``, ``Wait(token)`` and ``Wait(timeout)`` with a variable keep
+        the caller on the thread, so they still fire.
+        """
+        parts = self.call_parts(node)
+        if parts is None:
+            return False
+        method, _, args = parts
+        if method != "Wait" or len(args) != 1:
+            return False
+        arg = args[0]
+        if arg.type == "integer_literal":
+            return _int_literal_value(_text(arg)) == 0
+        if arg.type == "member_access_expression":
+            # ``TimeSpan.Zero``, and the same value written fully qualified.
+            return _text(arg).split(".")[-2:] == ["TimeSpan", "Zero"]
+        return False
+
     def task_already_complete(self, node: Node) -> bool:
         """True if the ``.Result`` / ``.Wait()`` / ``.GetAwaiter().GetResult()``
         receiver is a local task already awaited earlier in the method.
@@ -355,7 +378,8 @@ class CSharpPerfDialect(IterableSources):
         read results after a fan-out: the task is complete, so nothing blocks.
         Counted as awaited: ``await t``, ``await Task.WhenAll(..t..)``, a
         ``WhenAll`` over a collection ``t`` was added to (``c.Add(t)``) or built
-        from (``c = new[] { t }``), and ``var t = await Task.WhenAny(...)``.
+        from (``c = new[] { t }``), and a local initialized from an await
+        (``var t = await F()``), which holds the awaited value, not the task.
         Only an ``await`` in an earlier plain statement of the same or an
         enclosing block counts, so one inside an ``if`` / loop / ``try`` that
         may not run does not suppress the hit.
@@ -547,6 +571,15 @@ def _member_object(node: Node | None) -> Node | None:
     return node.child_by_field_name("expression") if node is not None else None
 
 
+def _int_literal_value(text: str) -> int | None:
+    """The integer a C# literal spells, in any radix and with or without a suffix."""
+    raw = text.replace("_", "").rstrip("uUlL")
+    try:
+        return int(raw, 0)
+    except ValueError:
+        return None
+
+
 def _plain_name(node: Node | None) -> str:
     """``Select`` of ``Select`` and of ``Select<T>``."""
     if node is not None and node.type == "generic_name":
@@ -657,15 +690,15 @@ def _awaited_operand(node: Node | None) -> Node | None:
 def _stmt_awaits(stmt: Node, name: str, scope: Node) -> bool:
     """True if plain statement *stmt* completes task ``name`` by awaiting it."""
     for n in _iter_scope(stmt):
-        if n.type == "variable_declarator" and _text(n.child_by_field_name("name")) == name:
-            # ``var t = await Task.WhenAny(...)``: the returned task is complete.
-            op = _awaited_operand(n.named_children[-1])
-            if (
-                op is not None
-                and op.type == "invocation_expression"
-                and _member_name(op.child_by_field_name("function")) == "WhenAny"
-            ):
-                return True
+        # ``var d = await F()``: the local holds what the await returned (a
+        # response, a DTO, the completed task of ``Task.WhenAny``), not a
+        # pending task.
+        if (
+            n.type == "variable_declarator"
+            and _text(n.child_by_field_name("name")) == name
+            and _awaited_operand(n.named_children[-1]) is not None
+        ):
+            return True
         target = _awaited_operand(n)
         if target is None:
             continue

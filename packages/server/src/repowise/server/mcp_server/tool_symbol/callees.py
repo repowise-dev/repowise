@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
 # Patchable names are read off the package at call time so patches reach them.
@@ -59,6 +61,8 @@ class _CalleeHop(NamedTuple):
     number: int
     rows: list[WikiSymbol]
     over_cap: int
+    #: Symbol ids reached only by a chain with a guessed call in it.
+    guessed: frozenset[str]
 
 
 class _CalleeBody(NamedTuple):
@@ -104,8 +108,10 @@ async def _unseen_callees_of(
     frontier: list[str],
     seen: set[str],
     exclude_spec: Any = None,
-) -> tuple[list[str], dict[str, float]]:
-    """Call targets of *frontier* not already in *seen*, with their confidence.
+    guessed: Collection[str] = (),
+) -> tuple[list[str], dict[str, float], set[str]]:
+    """Call targets of *frontier* not already in *seen*, their confidence, and those
+    reached only by a guess or from a node in *guessed*.
 
     Mutates *seen*, which is what keeps a diamond from being walked twice.
     Edges below the confidence floor are dropped here: tier-3 resolution
@@ -121,10 +127,16 @@ async def _unseen_callees_of(
 
     next_ids: list[str] = []
     confidence_of: dict[str, float] = {}
+    guesses: set[str] = set()
     for node_id in frontier:
         # The ranking ``get_graph_edges_for_node`` gives callees.
         stmt = (
-            select(GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.confidence)
+            select(
+                GraphEdge.source_node_id,
+                GraphEdge.target_node_id,
+                GraphEdge.confidence,
+                GraphEdge.resolution_origin,
+            )
             .where(
                 GraphEdge.repository_id == repo_id,
                 GraphEdge.source_node_id == node_id,
@@ -134,12 +146,19 @@ async def _unseen_callees_of(
         )
         edges = await fetch_allowed_edges(session, stmt, exclude_spec, limit=_MAX_CALLEES_PER_HOP)
         for e in edges:
-            if (e.confidence or 0) < _MIN_CALL_CONFIDENCE or e.target_node_id in seen:
+            if (e.confidence or 0) < _MIN_CALL_CONFIDENCE:
+                continue
+            guess = node_id in guessed or is_guess(e.resolution_origin, node_id)
+            if e.target_node_id in seen:
+                if not guess:
+                    guesses.discard(e.target_node_id)
                 continue
             seen.add(e.target_node_id)
+            if guess:
+                guesses.add(e.target_node_id)
             next_ids.append(e.target_node_id)
             confidence_of[e.target_node_id] = e.confidence or 0
-    return next_ids, confidence_of
+    return next_ids, confidence_of, guesses
 
 
 async def _discover_callee_hops(
@@ -167,12 +186,13 @@ async def _discover_callee_hops(
     seen: set[str] = {root_row.symbol_id}
     frontier = [root_row.symbol_id]
     hops: list[_CalleeHop] = []
+    guesses: set[str] = set()
 
     for hop_number in range(1, depth):
         if not frontier:
             break
-        next_ids, confidence_of = await _unseen_callees_of(
-            session, repo_id, frontier, seen, exclude_spec
+        next_ids, confidence_of, guesses = await _unseen_callees_of(
+            session, repo_id, frontier, seen, exclude_spec, guesses
         )
         if not next_ids:
             break
@@ -197,7 +217,7 @@ async def _discover_callee_hops(
             # list: a hop whose rows were all excluded or all dangling would
             # otherwise renumber every hop behind it, and a grandchild would be
             # served claiming to be a direct callee.
-            hops.append(_CalleeHop(number=hop_number, rows=rows, over_cap=over_cap))
+            hops.append(_CalleeHop(hop_number, rows, over_cap, frozenset(guesses)))
         frontier = next_ids
 
     return hops
@@ -225,6 +245,8 @@ def _prepare_callee_entries(
                 "signature": clean_signature(row.signature),
                 "depth": hop.number,
             }
+            if row.symbol_id in hop.guessed:
+                entry["guess"] = True
             if row.file_path not in text_cache:
                 text_cache[row.file_path] = _read_file_text(repo_root, row.file_path)
             text = text_cache[row.file_path]

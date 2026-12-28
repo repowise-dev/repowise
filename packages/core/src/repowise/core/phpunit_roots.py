@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_xml
+
 PHPUNIT_CONFIG_FILES: tuple[str, ...] = (
     "phpunit.xml",
     "phpunit.dist.xml",
@@ -162,12 +164,12 @@ def phpunit_options(text: str) -> _PhpunitCollection | None:
         return None
 
 
-def parse_phpunit_options(text: str) -> _PhpunitCollection | None:
+def parse_phpunit_options(text: str, source: str = "phpunit.xml") -> _PhpunitCollection | None:
     """:func:`phpunit_options`, raising :class:`PhpunitConfigUnreadableError` on malformed XML."""
     if not text.strip():
         return None
     try:
-        root = ET.fromstring(text)
+        root = load_xml(text, source)
     except ET.ParseError as exc:
         raise PhpunitConfigUnreadableError(f"Malformed XML: {exc}") from exc
 
@@ -276,7 +278,7 @@ def read_phpunit_roots(texts: Iterable[tuple[str, str]]) -> PhpunitRoots:
     unreadable: list[str] = []
     for path, text in texts:
         try:
-            options = parse_phpunit_options(text)
+            options = parse_phpunit_options(text, path)
             if options is not None:
                 configs.append((path, options))
             else:

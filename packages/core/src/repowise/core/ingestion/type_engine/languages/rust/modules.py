@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from ....symbol_identity import file_of_symbol
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo
+from ...reads import PAIRED
 
 Scope = tuple[str, str | None]
 Item = tuple[Any, ...] | None
@@ -71,6 +72,8 @@ class Modules:
     def __init__(self, index: Index, crates: Crates) -> None:
         self._index = index
         self._crates = crates
+        # Kept without who asked: an update after an edit that moves a module reads all
+        # Rust files again (``rust_module_reason``).
         self._parents: dict[str, Scope | None] = {}
         self._twins: dict[str, tuple[str, ...]] = {}
 
@@ -111,6 +114,16 @@ class Modules:
         if path not in self._parents:
             self._parents[path] = self._declaring(path) if path != LIBRARY else None
         return self._parents[path]
+
+    def _outward(self, scope: Scope) -> Iterator[Scope]:
+        """*scope* and every block and module around it, the nearest first. The one walk up:
+        it ends where files that ``include!`` each other are each other's parent."""
+        seen: set[Scope] = set()
+        at: Scope | None = scope
+        while at is not None and at not in seen:
+            seen.add(at)
+            yield at
+            at = self._around(at) or self._parent(at)
 
     def _declaring(self, path: str) -> Scope | None:
         """The module that declares the one *path* is."""
@@ -161,6 +174,7 @@ class Modules:
             twins = self.twins(path) if path != at[0] else ()
             if twins and all(path != around[0] for around in self._ancestors(at)):
                 named = ((twin, twin + symbol[len(path) :]) for twin in twins)
+                self._index.log.ask(PAIRED)
                 found |= dict.fromkeys(s for twin, s in named if self._crates.has_symbol(twin, s))
         return tuple(found)
 
@@ -170,11 +184,8 @@ class Modules:
 
     def _root(self, path: str) -> Scope:
         """The root module of the crate *path* belongs to."""
-        seen = {path}
-        while (above := self._parent((path, None))) is not None and above[0] not in seen:
-            path = above[0]
-            seen.add(path)
-        return path, None
+        *_, (root, _) = self._outward((path, None))
+        return root, None
 
     # -- Names -------------------------------------------------------------
 
@@ -333,16 +344,14 @@ class Modules:
 
     def _ancestors(self, scope: Scope) -> Iterator[Scope]:
         """The modules around *scope*, whose private names it sees."""
-        seen: set[Scope] = set()
-        at: Scope | None = self._module(scope)
-        while at is not None and at not in seen:
-            seen.add(at)
-            yield at
-            at = self._parent(at)
+        return (at for at in self._outward(scope) if not self._is_block(at))
 
     def _variant(self, key: str, name: str) -> Item:
         info = self._index.types.get(key)
-        if info is None or info.kind != "enum":
+        if info is None:
+            return None
+        self._index.log.ask(info.asked)
+        if info.kind != "enum":
             return None
         held = next((m for m in self._index.own(info, name) if m.decl.kind == "variant"), None)
         return ("variant", held.id) if held is not None else None
@@ -473,12 +482,10 @@ class Modules:
             if held is None:
                 return self.path(path, scope, MACROS)
             return self._exported_macro(held[1:], name)  # type: ignore[arg-type]
-        at: Scope | None = scope
-        while at is not None:
+        for at in self._outward(scope):
             found = self._declared(at, name, MACROS)
             if found is not None:
                 return found
-            at = self._around(at) or self._parent(at)
         return self._exported_macro(self._root(scope[0]), name)
 
     def _exported_macro(self, root: Scope, name: str) -> Item:

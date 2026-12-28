@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ...definitions import Definitions, Frame, arms, join
+from ...definitions import Frame, arms, join
 from ...facts import REST, Expr
-from ...types import NULL, Type
+from ...library_values import LibraryValues
+from ...types import NO_IMPORT, NULL, Type
 from .operations import Argument, Operations
 from .program import Program
 from .values import (
@@ -31,7 +32,7 @@ _SAME = frozenset(
 _BASES = {"string": STRING, "number": PRIMITIVES["number"], "boolean": BOOLEAN}
 
 
-class WrittenTypes(Definitions):
+class WrittenTypes(LibraryValues):
     """Evaluates the forms of :mod:`~.....parser.flow.typescript_types`."""
 
     _program: Program
@@ -82,7 +83,7 @@ class WrittenTypes(Definitions):
         if info is not None:
             return self._program.of(info, args)
         held = self._program.global_value(self._path, head[1])
-        return ("x", place, args) if held is not None and held[0] == "x" else None
+        return ("x", f"{NO_IMPORT}{place}", args) if held is not None and held[0] == "x" else None
 
     def _utility(self, name: str, found: Type, args: tuple[Type, ...]) -> Type:
         first = args[0] if args else None

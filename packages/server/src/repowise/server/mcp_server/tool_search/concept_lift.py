@@ -28,6 +28,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.persistence.database import get_session
 from repowise.server.mcp_server import tool_search as _pkg
 from repowise.server.mcp_server._answer_pipeline import _RRF_K, _RRF_SCORE_SCALE
+from repowise.server.mcp_server._answer_pipeline.leg_record import _record_leg
 from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._prose_symbols import _file_pages, _fold, _pageless_row
 from repowise.server.mcp_server._query_terms import QUESTION_FRAME_VERBS, STOPWORDS
@@ -100,7 +101,7 @@ def definition_lifts(query: str, symbol_hits: list[Any]) -> dict[str, float]:
     lifts: dict[str, float] = {}
     for hit in symbol_hits:
         path = hit.page_id.partition(":")[2]
-        if path_origin(path) != "production":
+        if path_origin(path, is_test=getattr(hit, "is_test", None)) != "production":
             continue
         if any(_defines(name, asked, concept) for name in getattr(hit, "symbol_names", ()) or ()):
             lifts[hit.page_id] = _lift(len(lifts))
@@ -141,6 +142,7 @@ async def entry_point_rows(ctx: Any, query: str) -> list[dict]:
             ids = ids[:_MAX_LIFTED]
             pages = await _file_pages(session, repository.id, ids) if ids else {}
     except Exception:
+        _record_leg("entry_points", "error")
         _log.debug("search_codebase: entry point lookup failed", exc_info=True)
         return []
     rows = [pages.get(p) or _pageless_row(p, "") for p in ids]

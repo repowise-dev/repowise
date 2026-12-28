@@ -29,11 +29,11 @@ export function WebhookSection() {
   return (
     <SettingsRows>
         <SettingsRow label="GitHub" hint={t("webhook.githubHint")}>
-          <CopyLine value={`${serverUrl}/api/webhooks/github`} />
+          <CopyLine plain value={`${serverUrl}/api/webhooks/github`} />
         </SettingsRow>
 
         <SettingsRow label="GitLab" hint={t("webhook.gitlabHint")}>
-          <CopyLine value={`${serverUrl}/api/webhooks/gitlab`} />
+          <CopyLine plain value={`${serverUrl}/api/webhooks/gitlab`} />
         </SettingsRow>
 
         <SettingsRow
@@ -44,11 +44,11 @@ export function WebhookSection() {
               hand over the names (never a placeholder value that would work as
               a secret), or a prompt that has an agent generate and set one. */}
           <div className="flex flex-col items-start gap-2">
-            <CopyLine value="REPOWISE_GITHUB_WEBHOOK_SECRET" copyLabel="REPOWISE_GITHUB_WEBHOOK_SECRET" className="w-full" />
-            <CopyLine value="REPOWISE_GITLAB_WEBHOOK_TOKEN" copyLabel="REPOWISE_GITLAB_WEBHOOK_TOKEN" className="w-full" />
+            <CopyLine plain value="REPOWISE_GITHUB_WEBHOOK_SECRET" copyLabel="REPOWISE_GITHUB_WEBHOOK_SECRET" className="w-full" />
+            <CopyLine plain value="REPOWISE_GITLAB_WEBHOOK_TOKEN" copyLabel="REPOWISE_GITLAB_WEBHOOK_TOKEN" className="w-full" />
             <p className="text-xs text-[var(--color-text-tertiary)]">{t("webhook.serverOnly")}</p>
             <AiPromptButton
-              variant="ghost"
+              variant="link"
               label={tr("copyPrompt")}
               ariaLabel={`${tr("copyPrompt")}: ${t("webhook.signatureLabel")}`}
               copyText={() => t("webhook.signaturePrompt")}

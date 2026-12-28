@@ -12,8 +12,8 @@ from repowise.cli.commands.security_cmd import security_command
 from repowise.core.components import read_catalog
 from repowise.core.policy import component_matchers, evaluate, parse_policy
 from repowise.core.policy.interim_evidence import _known_components
+from tests.unit._cli_runner import split_runner
 from tests.unit.analysis.test_security_gate_extras import KEY, _git, _write, init_repo
-from tests.unit.cli.test_format_json_rollout import _split_runner
 
 CATALOG = """\
 apiVersion: backstage.io/v1alpha1
@@ -56,7 +56,7 @@ def _policy(repo, text: str) -> None:
 
 
 def _check(repo, *args: str):
-    return _split_runner().invoke(check_command, ["main...HEAD", "--path", str(repo), *args])
+    return split_runner().invoke(check_command, ["main...HEAD", "--path", str(repo), *args])
 
 
 def _agent_change(repo) -> None:
@@ -79,9 +79,9 @@ def test_no_policy_file_has_nothing_to_evaluate(repo):
 def test_existing_gates_are_unchanged_with_or_without_a_policy(repo):
     _commit(repo, "cfg.py", f"AWS = '{KEY}'\n")
     args = ["check", "main...HEAD", "--path", str(repo), "--format", "json"]
-    before = _split_runner().invoke(security_command, args)
+    before = split_runner().invoke(security_command, args)
     _policy(repo, "rules: [{name: sec, gate: security, action: warn}]")
-    after = _split_runner().invoke(security_command, args)
+    after = split_runner().invoke(security_command, args)
     assert before.exit_code == after.exit_code == 1
     assert before.stdout == after.stdout
 
@@ -273,6 +273,110 @@ def test_a_component_nobody_has_is_told_from_one_nobody_touched():
         "Rule typo, match.names: 'paymets' matches no component. Did you mean 'payments'?",
         "Rule no-overlap, match: 'names and tags' matches no component.",
     ]
+
+
+def test_a_rule_under_an_earlier_name_still_covers_the_component():
+    policy = parse_policy(
+        "rules:\n- name: guard\n  match: {components: {names: [SRC]}}\n"
+        "  when: {attribution: unknown}\n  action: fail\n"
+    )
+    row = {"name": "Cart", "former": ["src", "github.com-acme-cart"], "tags": [], "files": ["a.go"]}
+    evidence = _evidence(touched=[row])
+    known = evidence["items"][1]["details"]
+    known += [row, {"name": "web", "former": ["ui"], "tags": []}]
+    assert evaluate(policy, evidence)[0].message != "No component matches this rule."
+    check = component_matchers(policy, evidence)
+    assert check.empty == ()
+    assert check.lines() == [
+        "Rule guard, match.names: 'src' is now called 'Cart'. "
+        "It still covers that. Write the new name."
+    ]
+    # Two components had it: the rule says neither.
+    known[1]["former"] = ["src"]
+    assert evaluate(policy, evidence)[0].message == "No component matches this rule."
+    # Another has the name now and nothing says which one is meant: the rule covers both.
+    known[1] = {"name": "src", "tags": []}
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+
+
+def _moved(**stored):
+    """`api` was the component in apps/api; the SDK's package has that name now."""
+    api = {"name": "api-service", "root": "apps/api", "former": ["api"], "tags": [], **stored}
+    sdk = {"name": "api", "root": "libs/internal-sdk", "former": ["internal-sdk"], "tags": []}
+    evidence = _evidence(touched=[{**sdk, "files": ["libs/internal-sdk/a.ts"]}])
+    evidence["items"][1]["details"] += [api, sdk]
+    return evidence
+
+
+def _guard(name):
+    return parse_policy(
+        f"rules:\n- name: guard\n  match: {{components: {{names: ['{name}']}}}}\n"
+        "  when: {attribution: unknown}\n  action: fail\n"
+    )
+
+
+def test_a_rule_does_not_move_to_the_component_that_took_its_name():
+    policy, evidence = _guard("api"), _moved(meant_by=["api"])
+    assert evaluate(policy, evidence)[0].message == "No touched component matches this rule."
+    [said] = component_matchers(policy, evidence).lines()
+    assert "'api' meant 'api-service' (apps/api) before" in said
+    assert "or 'libs/internal-sdk' for the other" in said
+
+
+def test_a_name_that_moved_could_be_either_when_no_snapshot_says():
+    policy, evidence = _guard("api"), _moved()
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api)" in said
+
+
+def test_every_component_that_had_a_moved_name_is_listed():
+    policy, evidence = _guard("api"), _moved()
+    also = {"name": "ee-api", "root": "enterprise/api", "former": ["api"], "tags": []}
+    evidence["items"][1]["details"].append(also)
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api), 'ee-api' (enterprise/api)" in said
+    assert "It covers all of them until you write which one." in said
+
+
+@pytest.mark.parametrize("touched", ["api-service", "api"])
+def test_a_policy_reads_a_name_that_could_be_either_strictly(touched):
+    def outcome(selectors, **stored):
+        evidence = _moved(**stored)
+        known = evidence["items"][1]["details"]
+        row = next(r for r in known if r["name"] == touched)
+        evidence["items"][0]["details"][:] = [{**row, "files": ["a.ts"]}]
+        policy = parse_policy(
+            f"rules:\n- name: guard\n  {selectors}\n"
+            "  when: {attribution: unknown}\n  action: fail\n"
+        )
+        [result] = evaluate(policy, evidence)
+        lines = component_matchers(policy, evidence).lines()
+        return result.message != "No touched component matches this rule.", lines
+
+    applies, [said] = outcome("match: {components: {names: [api]}}")
+    assert applies
+    assert "It covers both until" in said
+    applies, [said] = outcome("exclude: {components: {names: [api]}}")
+    assert applies
+    assert "It covers neither until" in said
+    # A snapshot that says which one it meant settles it.
+    applies, _ = outcome("exclude: {components: {names: [api]}}", meant_by=["api"])
+    assert applies == (touched == "api")
+
+
+def test_a_rule_warns_when_a_catalog_entry_could_be_either():
+    policy, evidence = _guard("api"), _moved()
+    renaming = {"was": [["api-service", "apps/api"]], "now": ["internal-sdk"], "covers": "current"}
+    evidence["items"][1]["details"][-1].update(declared=True, renaming=renaming)
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api)" in said
+
+
+def test_a_folder_names_one_component():
+    policy, evidence = _guard("libs/internal-sdk"), _moved(meant_by=["api"])
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+    assert component_matchers(policy, evidence).lines() == []
 
 
 def test_components_that_were_not_loaded_make_no_name_missing():

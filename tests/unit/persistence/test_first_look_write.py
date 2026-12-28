@@ -12,7 +12,7 @@ from repowise.core.providers.llm.base import GeneratedResponse
 from repowise.core.report.first_look.config import FirstLookSettings
 from repowise.core.report.first_look.model import FirstLookReport
 from repowise.core.report.first_look.store import report_path
-from repowise.core.report.first_look.write import rendered_path, write_first_look
+from repowise.core.report.first_look.write import rendered_path, write_files, write_first_look
 from tests.unit.persistence.test_first_look_collect import SECRET, _seed
 
 
@@ -115,6 +115,29 @@ async def test_the_setting_off_writes_nothing(async_session, tmp_path) -> None:
     assert report.items()
     assert not (tmp_path / ".repowise").exists()
     assert (await async_session.execute(select(StoredReport))).first() is None
+
+
+async def test_the_facts_are_read_once_for_the_items_and_their_prompts(
+    async_session, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import actions
+
+    rid = await _seed(async_session)
+    load, reads = actions.load_repo_facts, []
+
+    async def counted(*args, **kwargs):
+        reads.append(args)
+        return await load(*args, **kwargs)
+
+    monkeypatch.setattr(actions, "load_repo_facts", counted)
+    report = await write_first_look(async_session, rid, tmp_path)
+    assert len(reads) == 1
+
+    files = [rendered_path(tmp_path, suffix) for suffix in (".md", ".html")]
+    written = [path.read_bytes() for path in files]
+    await write_files(async_session, rid, tmp_path, report)
+    assert len(reads) == 2, "a caller without facts still reads them"
+    assert [path.read_bytes() for path in files] == written
 
 
 async def test_links_point_into_a_running_app(async_session, tmp_path) -> None:

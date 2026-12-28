@@ -1,25 +1,12 @@
 "use client";
 
 /**
- * The opportunity list, as hairline rows. One row is one file's refactoring.
+ * The opportunity list, as hairline rows. One row is one file's refactoring:
+ * the file, what it leads with, and how many steps, mechanical or not.
  *
- * This replaced a grid of `RefactoringPlanCard`s, and then replaced the plan
- * rows that replaced them. Each card carried a type-coloured rail, a tinted
- * type chip, a bordered metric footer and a second bordered strip holding its
- * own AI-prompt button - four borders and two click targets per plan, sixty at
- * a time - and forced three truncations each, which is a layout decision
- * reported to the reader as missing content.
- *
- * The unit change is the bigger one. A row used to be a detector output, so a
- * file with fifteen of them filled the screen fifteen times and the reader had
- * to reassemble "this file needs work" themselves. A row is now the composed
- * opportunity: the file, what it leads with, how many steps, and how many of
- * those are mechanical.
- *
- * Marks stay conditional rather than universal, per "mark only what needs
- * attention": confidence renders only when it is not high, recovered health
- * only when there is any, and lifecycle only once a person has moved it off
- * `open`.
+ * Marks are conditional: confidence shows only when it is not high, recovered
+ * health only when there is any, and triage only once a person moved the row
+ * off `open`.
  */
 
 import * as React from "react";
@@ -29,6 +16,7 @@ import { FilePath } from "../shared/file-path";
 import { typeMeta } from "./meta";
 import { PreviewBadge } from "../health/preview-badge";
 import { AiPromptButton } from "../health/ai-prompt-button";
+import { AGENT_PROMPT_LABEL } from "../health/ai-prompt-action";
 import {
   STATUS_LABEL,
   TRIAGE_STATUSES,
@@ -69,20 +57,13 @@ const EFFORT_WORD: Record<string, string> = {
 };
 
 /**
- * One grid, named once.
- *
- * The header and the rows have to share a template or they drift the first time
- * a column is resized, and a header that does not line up with its column is
- * worse than no header. The file column is the flexible one because it is the
- * only cell whose content has no natural width.
+ * One template for the header and the rows. Each is its own grid, so every
+ * track but the file's has a fixed width: an `auto` track would size to its own
+ * row and put the header out of line with the columns.
  */
 const GRID =
-  // Below `lg` the first track is fixed rather than `1fr` against an `auto`
-  // sibling: each row is its own grid, so an `auto` second track sized to its
-  // own row and left the labels on a ragged edge, wrapping the type mid-phrase
-  // on the wider rows only.
   "grid grid-cols-[8.5rem_minmax(0,1fr)] gap-x-5 gap-y-2 px-3 " +
-  "lg:grid-cols-[116px_minmax(0,1fr)_150px_104px_96px_auto]";
+  "lg:grid-cols-[116px_minmax(0,1fr)_170px_104px_7.5rem]";
 
 export function OpportunityRows({
   opportunities,
@@ -105,7 +86,6 @@ export function OpportunityRows({
         <span>File</span>
         <span>Work</span>
         <span>Health</span>
-        <span>Status</span>
         <span className="sr-only">Actions</span>
       </div>
       {opportunities.map((opportunity) => (
@@ -205,12 +185,10 @@ function OpportunityRow({
         onBlur={() => onHighlight?.(null)}
         className="group order-1 col-span-2 min-w-0 text-left lg:order-none lg:col-span-1"
       >
-        {/* One line: the file name never clips, the directory gives way
-            first, and the tooltip carries the whole path. */}
         <FilePath
           path={opportunity.file_path}
           fold
-          className="flex text-sm text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]"
+          className="flex text-sm text-[var(--color-text-primary)] group-hover:underline underline-offset-2"
         />
         <span className="mt-1 block text-xs text-[var(--color-text-secondary)]">
           {opportunityLede(opportunity)}
@@ -219,24 +197,36 @@ function OpportunityRow({
 
       <div className="order-3 text-xs text-[var(--color-text-secondary)] lg:order-none lg:pt-px">
         {stepSummary(opportunity)}
-        <br />
-        <span className="text-xs text-[var(--color-text-tertiary)]">
+        <span className="block text-[var(--color-text-tertiary)]">
           {effort} effort
           {opportunity.affected_files_total > 1
             ? `, ${formatNumber(opportunity.affected_files_total)} files`
             : ""}
         </span>
         {opportunity.confidence !== "high" ? (
-          <span className="ml-2 inline-flex items-center gap-1.5 text-xs text-[var(--color-caution)]">
-            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
+          <span className="block text-[var(--color-text-tertiary)] first-letter:uppercase">
             {opportunity.confidence} confidence
           </span>
         ) : null}
+        {status !== "open" ? (
+          <span className="block font-medium text-[var(--color-text-primary)]">
+            {STATUS_LABEL[status]}
+          </span>
+        ) : null}
+        {/* Rendered whether or not it has anything to say: several screen
+            readers announce a text change inside a live region but not the
+            arrival of the region itself. */}
+        <span
+          role="status"
+          className={failed ? "block text-[var(--color-error)]" : "sr-only"}
+        >
+          {failed ? "Could not save" : ""}
+        </span>
       </div>
 
       <div className="order-4 space-y-1 text-xs tabular-nums lg:order-none lg:pt-px">
         {gain > 0 ? (
-          <span className="block font-medium text-[var(--color-success)]">
+          <span className="block font-medium text-[var(--color-text-primary)]">
             +{gain.toFixed(1)} health
           </span>
         ) : (
@@ -256,42 +246,14 @@ function OpportunityRow({
         </span>
       </div>
 
-      {/* Its own column. Triage was a line that appeared inside the health cell
-          only once a row left `open`, so the list had no column a reader could
-          scan down to see what they had already dealt with - and the row's
-          height changed when they marked one. */}
-      <div className="order-5 text-xs lg:order-none lg:pt-px">
-        <span
-          className={
-            status === "open"
-              ? "text-[var(--color-text-tertiary)]"
-              : "font-medium text-[var(--color-accent-primary)]"
-          }
-        >
-          {STATUS_LABEL[status]}
-        </span>
-        {/* Rendered whether or not it has anything to say: several screen
-            readers announce a text change inside a live region but not the
-            arrival of the region itself. */}
-        <span
-          role="status"
-          className={
-            failed ? "mt-0.5 block text-xs text-[var(--color-error)]" : "sr-only"
-          }
-        >
-          {failed ? "Could not save" : ""}
-        </span>
-      </div>
-
-      {/* The agent prompt is the row's one primary verb, so it sits on the
-          row rather than in the overflow: handing the change to an agent is
-          what most readers came to do. */}
-      <div className="order-6 flex items-center gap-1 justify-self-end lg:order-none lg:-mt-1">
+      {/* The prompt is the row's one primary verb, so it sits on the row. */}
+      <div className="order-6 flex items-center gap-1 lg:order-none lg:-mt-1 lg:justify-self-end">
         {onAiPrompt ? (
           <AiPromptButton
             onClick={() => onAiPrompt(opportunity)}
-            ariaLabel={`Agent prompt: ${opportunity.file_path}`}
-            className="whitespace-nowrap"
+            variant="link"
+            label={AGENT_PROMPT_LABEL}
+            ariaLabel={`${AGENT_PROMPT_LABEL}: ${opportunity.file_path}`}
           />
         ) : null}
         <RowOverflow
@@ -308,11 +270,8 @@ function OpportunityRow({
 /**
  * The row's second-order verbs.
  *
- * Opening the opportunity is the row itself and the agent prompt sits beside
- * it. Everything else lives here so a
- * 580-row list is not 580 clusters of controls the reader has to parse before
- * they can read a row - and so each verb can have its real name rather than an
- * abbreviation that only expands for someone who already knows the model.
+ * Opening the opportunity is the row itself and the prompt sits beside it;
+ * the rest lives here, under its real name.
  */
 function RowOverflow({
   opportunity,

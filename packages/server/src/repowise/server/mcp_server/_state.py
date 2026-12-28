@@ -106,6 +106,11 @@ _request_answer_provider: ContextVar[Any] = ContextVar(
 _request_on_usage: ContextVar[Callable[[dict[str, Any]], Any] | None] = ContextVar(
     "repowise_mcp_request_on_usage", default=None
 )
+# The served repository's own contracts, set by a host that stores them itself.
+# ``None`` reads ``.repowise/contracts.json`` of the served checkout.
+_request_contracts: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "repowise_mcp_request_contracts", default=None
+)
 
 
 def request_context() -> Any:
@@ -122,6 +127,7 @@ def serving(
     on_usage: Callable[[dict[str, Any]], Any] | None = None,
     finding_status: Mapping[str, Mapping[str, str]] | None = None,
     decision_authority: DecisionAuthority | None = None,
+    contracts: Mapping[str, Any] | None = None,
 ) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
@@ -141,7 +147,12 @@ def serving(
     the calls read decision authority, pins and status from it instead of the
     store's own log, so a nested block serving another repository passes its
     own; its statuses reach the reads through the same overlay as
-    ``finding_status``. For each, ``None`` keeps whatever an enclosing
+    ``finding_status``. ``contracts`` is the served repository's own contracts,
+    parsed, in the shape of ``.repowise/contracts.json`` (``repo_provenance``
+    too, which says the rows were read with an index): get_execution_flows
+    reads its requests and messages from them instead of that file. A nested
+    block serving another repository passes its own here too, ``{}`` for none.
+    For each, ``None`` keeps whatever an enclosing
     ``serving`` block set.
     """
     token = _request_context.set(ctx)
@@ -150,6 +161,9 @@ def serving(
     )
     provider_token = _request_answer_provider.set(
         _request_answer_provider.get() if answer_provider is None else answer_provider
+    )
+    contracts_token = _request_contracts.set(
+        _request_contracts.get() if contracts is None else contracts
     )
     usage_token = _request_on_usage.set(_request_on_usage.get() if on_usage is None else on_usage)
     try:
@@ -165,6 +179,7 @@ def serving(
             yield ctx
     finally:
         _request_on_usage.reset(usage_token)
+        _request_contracts.reset(contracts_token)
         _request_answer_provider.reset(provider_token)
         _request_telemetry.reset(telemetry_token)
         _request_context.reset(token)
@@ -178,6 +193,11 @@ def answer_provider() -> Any:
 def usage_hook() -> Callable[[dict[str, Any]], Any] | None:
     """The host's synthesis usage callback for this request, or ``None``."""
     return _request_on_usage.get()
+
+
+def served_contracts() -> Mapping[str, Any] | None:
+    """The served repository's contracts as the host passed them, or ``None``."""
+    return _request_contracts.get()
 
 
 def telemetry_allowed() -> bool:

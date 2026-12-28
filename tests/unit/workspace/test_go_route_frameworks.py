@@ -173,6 +173,27 @@ class TestGorilla:
         ]
         assert _provided(src) == [("http::GET::/api/v1/items", 4, "items")]
 
+    def test_a_chain_that_opens_on_host_is_read(self) -> None:
+        # `r.Host(...)` starts a chain like any other matcher, both for a route
+        # and for a subrouter, as in the gorilla/mux README.
+        src = (
+            'import "github.com/gorilla/mux"\n'
+            'api := r.Host("api.example.com").PathPrefix("/v2").Subrouter()\n'
+            'api.HandleFunc("/users", users).Methods("GET")\n'
+            'r.Host("www.example.com").Path("/about").HandlerFunc(about)\n'
+            'site := r.Host("{sub}.example.com").Subrouter()\n'
+            'site.HandleFunc("/home", home).Methods("GET")\n'
+        )
+        assert [(g.var, g.parent, g.prefix) for g in gorilla_groups(src)] == [
+            ("api", "r", "/v2"),
+            ("site", "r", ""),
+        ]
+        assert _provided(src) == [
+            ("http::*::/about", 4, "about"),
+            ("http::GET::/home", 6, "home"),
+            ("http::GET::/v2/users", 3, "users"),
+        ]
+
     def test_an_unreadable_methods_list_leaves_the_route_verbless(self) -> None:
         src = 'import "github.com/gorilla/mux"\nr.Path("/x").Methods(verbs...).HandlerFunc(h)\n'
         assert _provided(src) == [("http::*::/x", 2, "h")]
@@ -276,3 +297,98 @@ class TestGo122Patterns:
             ScanContext("svc", "m.go", ".go", 'mux.HandleFunc("GET /a", h)\n'),
         )
         assert contract.origin == ContractOrigin.ROUTE_REGISTRATION
+
+
+GIN_CHAINS = """\
+package main
+
+import "github.com/gin-gonic/gin"
+
+func routes(r *gin.Engine, base string) {
+	g := r.Group("/bound")
+	g.POST("/w", h)
+	r.Group("/z").POST("/w", h)
+	api := r.Group("/api")
+	api.Group("/x").Use(mw).POST("/y", h)
+	r.Group("/a", auth()).
+		Group("/b").
+		GET("/c", h)
+	api.GET("/one", h).POST("/two", h)
+	r.Group(base).POST("/unread", h)
+}
+"""
+
+
+def test_gin_routes_on_a_chain_keep_the_chain_prefix() -> None:
+    assert [cid for cid, _line, _handler in _provided(GIN_CHAINS)] == [
+        "http::GET::/a/b/c",
+        "http::GET::/api/one",
+        "http::POST::/api/two",
+        "http::POST::/api/x/y",
+        "http::POST::/bound/w",
+        "http::POST::/z/w",
+    ]
+
+
+CHI_CHAINS = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.Get("/a", h)
+	r.With(mw).Post("/b", h)
+	r.Route("/api", func(r chi.Router) {
+		r.With(mw, other(x)).Use(mw).Delete("/c", h)
+	})
+	cache.With(opts).Get("/not-a-route", h)
+}
+"""
+
+
+def test_chi_routes_on_a_with_chain_are_read() -> None:
+    assert [cid for cid, _line, _handler in _provided(CHI_CHAINS)] == [
+        "http::DELETE::/api/c",
+        "http::GET::/a",
+        "http::POST::/b",
+    ]
+
+
+def test_chi_route_closure_opened_on_a_with_chain_keeps_its_prefix() -> None:
+    src = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.With(auth(cfg.Get(key("k"))), mw).Route("/api", func(r chi.Router) {
+		r.Get("/a", h)
+		r.With(mw).Get("/b", h)
+	})
+}
+"""
+    assert [cid for cid, _line, _handler in _provided(src)] == [
+        "http::GET::/api/a",
+        "http::GET::/api/b",
+    ]
+
+
+def test_chi_route_chained_after_a_route_closure_is_under_its_prefix() -> None:
+    src = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.Route("/api", func(r chi.Router) {
+		r.Get("/a", h)
+	}).Get("/x", h)
+}
+"""
+    assert [cid for cid, _line, _handler in _provided(src)] == [
+        "http::GET::/api/a",
+        "http::GET::/api/x",
+    ]

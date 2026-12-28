@@ -25,8 +25,13 @@ from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _WALK_STEPS = 6
 
-#: Edits that move what a C or C++ include reaches, which no patch absorbs.
-_REACH_CHECKED = {"imports", "move_file"}
+#: Edits no patch absorbs: those that move what a C or C++ include reaches, or which
+#: files make up a Rust crate.
+_REBUILT = {
+    "c": {"imports", "move_file"},
+    "cpp": {"imports", "move_file"},
+    "rust": {"add_file", "remove_file", "move_file"},
+}
 
 #: Declaration changes the planner does not see, because no resolver reads them
 #: across files. One that starts to must also make the planner see it.
@@ -74,7 +79,7 @@ def test_every_kind_of_edit_updates_to_the_full_graph(name: str, tmp_path: Path)
     assert len(reaching) >= 4, reaching
     # A patch that refuses everything it can handle would pass too.
     if name in SURFACE_PATCH_LANGUAGES:
-        assert set(rebuilt) <= _REACH_CHECKED
+        assert set(rebuilt) <= _REBUILT.get(name, set())
 
 
 @pytest.mark.parametrize("name", LANGUAGES)

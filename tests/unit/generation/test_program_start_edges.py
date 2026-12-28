@@ -31,6 +31,17 @@ def test_a_python_module_defining_its_runners_target_keeps_its_name():
     assert declared_program_start("python", "server.py", schema, whole=True, named=True) is False
 
 
+def test_type_variables_do_not_make_a_librarys_app_module_a_start():
+    library = (
+        "import typing as t\nfrom typing import ParamSpec\n\n"
+        "T = t.TypeVar('T', bound=t.Callable[..., t.Any])\nP = ParamSpec('P')\n\n\n"
+        "class Flask:\n    def run(self):\n        pass\n"
+    )
+    assert declared_program_start("python", "app.py", library, whole=True, named=True) is False
+    served = "from fastapi import FastAPI\n\napp = FastAPI()\n"
+    assert declared_program_start("python", "app.py", served, whole=True, named=True) is None
+
+
 def test_rust_targets_off_the_bin_layout_keep_their_names():
     for path in ("cmd/main.rs", "examples/main.rs", "build.rs", "benches/run.rs"):
         assert declared_program_start("rust", path, None, whole=False, named=True) is None

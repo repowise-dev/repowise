@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     Contract,
@@ -80,6 +82,13 @@ class TestNormalizeHttpPath:
     def test_param_constraint_with_braces_is_stripped_whole(self) -> None:
         assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
         assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
+
+    def test_express_5_optional_group_reads_as_its_parameter(self) -> None:
+        # Express 5 writes an optional segment as a brace group (`/users{/:id}`).
+        assert normalize_http_path("/users{/:id}") == "/users/{param}"
+        assert normalize_http_path("/posts{/:page}/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name{.:ext}") == "/files/{param}.{param}"
+        assert normalize_http_path("/assets{/*path}") == "/assets/{param}"
 
     def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
         # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
@@ -230,6 +239,82 @@ class TestHttpExtractor:
         """)
         providers = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
         assert providers == []
+
+    def test_fastapi_api_route_one_contract_per_method(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.get("/logout")
+            def logout(): ...
+
+            @router.api_route("/login", methods=["GET", "POST"])
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/auth/logout", "http::GET::/auth/login", "http::POST::/auth/login"}
+
+    def test_fastapi_api_route_without_methods_serves_get(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            @app.api_route("/health")
+            def health(): ...
+
+            @app.api_route("/ready", methods=None)
+            def ready(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/health", "http::GET::/ready"}
+
+    def test_fastapi_api_route_multi_line_call(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/oauth")
+
+            @router.api_route(
+                "/consent",
+                name="consent",  # shown in the docs
+                dependencies=[Depends(get_user)],
+                methods=("GET", "post", "HEAD"),
+            )
+            def consent(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/oauth/consent", "http::POST::/oauth/consent"}
+
+    def test_fastapi_api_route_unreadable_methods_or_path_is_skipped(self, tmp_path: Path) -> None:
+        # Verbs or a path spelled elsewhere: skip the route rather than guess.
+        self._write_file(tmp_path, "api.py", """
+            VERBS = ["GET", "POST"]
+
+            @app.api_route("/a", methods=VERBS)
+            def a(): ...
+
+            @app.api_route("/b", methods=["GET", verb()])
+            def b(): ...
+
+            @app.api_route(PATH, methods=["GET"])
+            def c(): ...
+
+            @app.api_route("/d", **route_options)
+            def d(): ...
+
+            @cache.api_route("/e")
+            def e(): ...
+        """)
+        assert [c for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"] == []
+
+    def test_fastapi_api_route_on_a_mounted_router(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "app/main.py", """
+            from .auth import router
+            app = FastAPI()
+            app.include_router(router, prefix="/api")
+        """)
+        self._write_file(tmp_path, "app/auth.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.api_route(path="/login", methods={"POST"})
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::POST::/api/auth/login"}
 
     def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
         # include_router(items_router, prefix="/api") in main.py mounts a router
@@ -672,6 +757,22 @@ async def me(): ...
         providers = [c for c in contracts if c.role == "provider"]
         assert len(providers) == 1
         assert providers[0].contract_id == "http::GET::/systems/nearby"
+
+    @pytest.mark.parametrize(
+        ("source", "framework"),
+        [
+            ('use actix_web::get;\n#[get("/x")]', "actix"),
+            ('use rocket::State;\n#[get("/x")]', "rocket"),
+            ('#[rocket::get("/x", data = "<form>")]', "rocket"),
+            ('// not rocket\n#[get("/x")]', "rust-attr"),
+        ],
+    )
+    def test_a_rust_route_macro_is_named_by_its_crate(
+        self, tmp_path: Path, source: str, framework: str
+    ) -> None:
+        self._write_file(tmp_path, "src/handlers.rs", source + "\nasync fn x() {}\n")
+        (route,) = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert (route.contract_id, route.meta["framework"]) == ("http::GET::/x", framework)
 
     def test_rust_reqwest_literal_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/client.rs", """

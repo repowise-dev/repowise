@@ -17,6 +17,7 @@ it holds — see :func:`.extractors.from_index.symbols_for_content`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -39,7 +40,9 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from repowise.core.build_units.model import BuildUnit
     from repowise.core.build_units.services import RepoServices
+    from repowise.core.entries.by_service import ServiceStarts
     from repowise.core.workspace.contracts import Contract
 
 _log = logging.getLogger("repowise.workspace.repo_index")
@@ -119,6 +122,7 @@ class RepoIndex:
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
         self._origins: Mapping[str, str] | None = None
+        self._graph: Any = None
 
     @classmethod
     def from_symbols(
@@ -130,6 +134,8 @@ class RepoIndex:
         session: Any = None,
         names: Mapping[str, Sequence[IndexedSymbol]] | None = None,
         origins: Mapping[str, str] | None = None,
+        externals: Iterable[ExternalImport] = (),
+        graph: Any = None,
     ) -> RepoIndex:
         """An index over *symbols* the caller already holds, with no database.
 
@@ -140,6 +146,11 @@ class RepoIndex:
         *origins* maps a path to its stored ``code_origin``, for a caller whose
         *session* cannot read the health rows; contract extraction judges an
         end's origin by it in place of the session (see :attr:`origins`).
+        *externals* are the ``imports`` edges leaving the repo
+        (:meth:`external_import_edges`). *graph* is the repo's whole built graph,
+        for a caller whose graph is not stored yet. It wins over *session* where
+        both are given, and needs *origins*: without them a test's calls count as
+        production ones.
         """
         index = cls(alias, Path(), session, None, repo_id=repo_id)
         index._index(symbols)
@@ -147,6 +158,8 @@ class RepoIndex:
             index._by_name = names  # type: ignore[assignment]
         if origins is not None:
             index._origins = origins
+        index._externals = list(externals)
+        index._graph = graph
         return index
 
     # -- Loading -----------------------------------------------------------
@@ -226,6 +239,26 @@ class RepoIndex:
 
     # -- Public API --------------------------------------------------------
 
+    def fingerprint(self) -> str:
+        """Equal for two indexes with the same symbols and the same imports leaving the repo."""
+        symbols = sorted(
+            (
+                s.symbol_id,
+                s.name,
+                s.qualified_name,
+                s.kind,
+                s.signature,
+                s.start_line,
+                s.end_line,
+            )
+            for held in self._by_file.values()
+            for s in held
+        )
+        externals = sorted(
+            (e.source_file, e.external_name, sorted(e.imported_names)) for e in self._externals
+        )
+        return hashlib.sha256(repr((symbols, externals)).encode()).hexdigest()
+
     @property
     def session(self) -> AsyncSession | Any:
         """The connection the index holds; reachability queries run on it too."""
@@ -235,6 +268,11 @@ class RepoIndex:
     def origins(self) -> Mapping[str, str] | None:
         """Stored ``code_origin`` by path the caller handed in, or ``None`` (read the session)."""
         return self._origins
+
+    @property
+    def graph(self) -> Any:
+        """The repo's built graph the caller handed in, or ``None`` (read the session)."""
+        return self._graph
 
     def files(self) -> Collection[str]:
         """Every file with parsed symbols (POSIX, repo-relative)."""
@@ -300,9 +338,7 @@ class RepoIndex:
         found = self._by_name.get(parts[-1], ())
         if len(found) > 1 and len(parts) > 1:
             tail = parts[-2:]
-            found = [
-                s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail
-            ]
+            found = [s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail]
         return found[0] if len(found) == 1 else None
 
     def external_import_edges(self) -> list[ExternalImport]:
@@ -328,7 +364,9 @@ class WorkspaceIndex:
     reads two repos does not load the symbols of two hundred.
     """
 
-    def __init__(self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None) -> None:
+    def __init__(
+        self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None
+    ) -> None:
         self._repos = repos
         self._openable = dict(openable or {})
 
@@ -470,7 +508,7 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
             _log.info("'%s' keeps its services until it is indexed again", alias)
         return services
 
-    return await _read_each(repo_paths, load, no_index=NO_SERVICES)
+    return await read_each_index(repo_paths, load, no_index=NO_SERVICES)
 
 
 async def load_libraries_by_repo(
@@ -491,14 +529,49 @@ async def load_libraries_by_repo(
         for alias, path in repo_paths.items()
         if alias in services_by_repo and services_by_repo[alias].paths
     }
-    return await _read_each(split, load, no_index=None)
+    return await read_each_index(split, load, no_index=None)
 
 
-async def _read_each(
+async def load_package_dependencies_by_repo(
+    repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
+) -> dict[str, dict[tuple[str, str], BuildUnit]]:
+    """What the services of each repo declare of each other
+    (:func:`..build_units.services.load_package_dependencies`).
+
+    A repo that is not in it could not be read, or has no index.
+    """
+    from repowise.core.build_units.services import load_package_dependencies
+
+    async def load(alias: str, session: Any, repo_id: str) -> dict[tuple[str, str], BuildUnit]:
+        services = services_by_repo[alias]
+        return await load_package_dependencies(session, repo_id, services) if services.paths else {}
+
+    known = {alias: path for alias, path in repo_paths.items() if alias in services_by_repo}
+    return await read_each_index(known, load, no_index=None)
+
+
+async def load_starts_by_repo(
+    repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
+) -> dict[str, dict[str, ServiceStarts]]:
+    """What starts each service of each repo (:mod:`repowise.core.entries.by_service`).
+
+    A repo whose index does not say is left out.
+    """
+    from repowise.core.build_units.services import NO_SERVICES
+    from repowise.core.entries.by_service import load_service_starts
+
+    async def load(alias: str, session: Any, repo_id: str) -> dict[str, ServiceStarts] | None:
+        services = services_by_repo.get(alias, NO_SERVICES)
+        return await load_service_starts(session, repo_id, repo_paths[alias], services)
+
+    return await read_each_index(repo_paths, load, no_index=None)
+
+
+async def read_each_index(
     repo_paths: Mapping[str, Path],
     load: Callable[[str, Any, str], Awaitable[_T | None]],
     *,
-    no_index: _T | None,
+    no_index: _T | None = None,
 ) -> dict[str, _T]:
     """*load* over each repo's index, at once. One that failed or gave None is left out."""
     from .registry import open_repo_db, repo_db_path
@@ -515,7 +588,7 @@ async def _read_each(
             finally:
                 await _close_index_db(session, engine)
         except Exception:
-            _log.warning("Could not read the build units of '%s'", alias, exc_info=True)
+            _log.warning("Could not read the index of '%s'", alias, exc_info=True)
             return None
 
     found = await asyncio.gather(*[read(a, p) for a, p in repo_paths.items()])

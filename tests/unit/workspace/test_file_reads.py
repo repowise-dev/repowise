@@ -13,20 +13,25 @@ import pytest
 import repowise.core
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace import repo_contracts, repo_routes
-from repowise.core.workspace.contracts import Contract
+from repowise.core.workspace.contracts import Contract, _run_extractor
+from repowise.core.workspace.extractors.base import ScanContext, select_files
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
+from repowise.core.workspace.extractors.http.express import ExpressDialect
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
     ROUTE_READS_FILENAME,
     ROUTE_SOURCES,
     CallReads,
+    MountsOnly,
     RouteReads,
     World,
     _Asked,
     _Path,
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
+from repowise.core.workspace.extractors.http.js_clients import JsClientsDialect
 from repowise.core.workspace.extractors.http.python_clients import PythonClientsDialect
+from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
 _CORE = Path(repowise.core.__file__).parent
@@ -75,6 +80,28 @@ _FILES = {
         'class Items(CrudView):\n    def delete(self):\n        return ""\n\n\n'
         'bp.add_url_rule("/things", view_func=Items.as_view("items"))\n'
     ),
+    # NestJS: the bootstrap's prefix and the controller's path are other files' constants,
+    # one of them behind a re-export.
+    "nest/src/main.ts": (
+        "import { NestFactory } from '@nestjs/core';\nimport { API_PREFIX } from './config';\n"
+        "const app = await NestFactory.create(AppModule);\napp.setGlobalPrefix(API_PREFIX);\n"
+    ),
+    "nest/src/config/index.ts": "export * from './prefix';\n",
+    "nest/src/config/prefix.ts": "export const API_PREFIX = 'nest';\n",
+    "nest/src/cats.controller.ts": (
+        "import { Controller, Get } from '@nestjs/common';\nimport { PATHS } from './paths';\n"
+        "@Controller(PATHS.cats)\nexport class Cats {\n  @Get()\n  all() {}\n}\n"
+    ),
+    "nest/src/paths.ts": "export const PATHS = { cats: 'cats' };\n",
+    # Axum: a router nested by name, behind another file's `pub use`.
+    "rs/src/main.rs": (
+        'mod api;\nmod tags;\nfn app() -> Router { Router::new().nest("/rs", api::router()) }\n'
+    ),
+    "rs/src/api/mod.rs": "mod posts;\npub use posts::router;\n",
+    "rs/src/api/posts.rs": (
+        'pub fn router() -> Router { Router::new().route("/posts", get(list)) }\n'
+    ),
+    "rs/src/tags.rs": ('pub fn router() -> Router { Router::new().route("/tags", get(list)) }\n'),
     # Clients: a call on its own, one through another file's instance, and one
     # through another file's URL builder.
     "web/client.js": "fetch('/api/users');\n",
@@ -85,6 +112,26 @@ _FILES = {
     "web/endpoints.ts": "export const ping = () => `/v1/ping`;\n",
     "web/ping.ts": (
         "import axios from 'axios';\nimport { ping } from './endpoints';\naxios.get(ping());\n"
+    ),
+    "web/Orders.vue": (
+        "<template><a @click=\"fetch('/open')\">é</a></template>\n"
+        "<script setup>\nimport { API } from '@/config';\nfetch(`${API}/list`);\n</script>\n"
+    ),
+    # A base imported through a path alias and a re-export.
+    "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./web/*"]}}}',
+    "web/env.ts": "export const API = '/base/v1';\n",
+    "web/config.ts": "export { API } from './env';\n",
+    "other/config.ts": "export const API = '/other';\n",
+    "web/orders.ts": (
+        "import axios from 'axios';\nimport { API } from '@/config';\naxios.get(`${API}/orders`);\n"
+    ),
+    # A wrapper on that base, and a file that calls it beside a `fetch` of its own.
+    "web/send.ts": (
+        "import { API } from '@/config';\n"
+        "export const send = (path, options) => fetch(`${API}${path}`, { method: 'PUT', ...options });\n"
+    ),
+    "web/save.ts": (
+        "import { send } from './send';\nsend('/carts');\nfetch('/health');\n"
     ),
 }
 
@@ -173,6 +220,9 @@ def test_kept_routes_give_the_contracts_a_fresh_read_gives(repo: Path) -> None:
         "http::GET::/shop/items",
         "http::GET::/things",
         "http::DELETE::/things",
+        "http::GET::/nest/cats",
+        "http::GET::/rs/posts",
+        "http::GET::/tags",
     }
     _keep(repo)
     kept = _kept(repo)
@@ -215,12 +265,39 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _swap("web/endpoints.ts", "/v1/ping", "/v2/ping"),
         _drop("web/http.ts"),
         _move("web/endpoints.ts", "web/urls.ts"),
+        # A wrapper other files call: its method, its path, its own base.
+        _swap("web/send.ts", "'PUT'", "'PATCH'"),
+        _swap("web/send.ts", "${API}${path}", "${API}/shop${path}"),
+        _swap("web/send.ts", "{ method: 'PUT', ...options }", "build(path)"),
+        _swap("web/send.ts", "@/config", "../other/config"),
+        _drop("web/send.ts"),
+        # A base two files away, and what the import of it leads to.
+        _swap("web/env.ts", "/base/v1", "/base/v2"),
+        _swap("web/Orders.vue", "/list", "/all"),
+        _drop("web/Orders.vue"),
+        _swap("web/config.ts", "./env", "../other/config"),
+        _swap("tsconfig.json", "./web/*", "./other/*"),
+        _drop("tsconfig.json"),
+        _drop("web/env.ts"),
+        _move("web/config.ts", "web/settings.ts"),
         # A second mount of the same router: neither prefix stands.
         _add(
             "web/other.js",
             "const express = require('express');\nconst shop = require('./shop');\n"
             "const app = express();\napp.use('/outlet', shop);\n",
         ),
+        # The constants a NestJS bootstrap and controller import.
+        _swap("nest/src/config/prefix.ts", "'nest'", "'v2'"),
+        _swap("nest/src/config/prefix.ts", "'nest'", "process.env.PREFIX"),
+        _swap("nest/src/config/index.ts", "./prefix", "./gone"),
+        _swap("nest/src/paths.ts", "'cats'", "'dogs'"),
+        _add("nest/src/config.ts", "export const API_PREFIX = 'nearer';\n"),
+        _drop("nest/src/paths.ts"),
+        # The Rust router a mount names, and the re-export it goes through.
+        _swap("rs/src/main.rs", "/rs", "/v2"),
+        _swap("rs/src/api/mod.rs", "posts::router", "crate::tags::router"),
+        _swap("rs/src/api/posts.rs", "fn router", "fn posts"),
+        _drop("rs/src/api/mod.rs"),
         # The class the index places elsewhere gains a verb.
         _swap("flask_app/base.py", "    def get(self)", "    def post(self)"),
         # Files the extraction asked the disk about, there or not.
@@ -333,6 +410,78 @@ def test_a_full_read_takes_nothing_from_the_store(repo: Path) -> None:
     assert routes.read
 
 
+@pytest.mark.parametrize("left_out", ["web/http.ts", "nest/src/config/prefix.ts"])
+def test_a_second_reader_shares_the_mounts_and_changes_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    index = _index(repo)
+    cold = _read(repo, index)
+    routes, calls = RouteReads(repo / ".repowise", reuse=False), CallReads(repo / ".repowise")
+    HttpRouteExtractor().extract(repo, "r", repo_index=index, route_reads=routes)
+    held = dict(routes._fresh)
+    extensions = HttpExtractor.source_extensions()
+    files = [f for f in select_files(repo, extensions, None, None) if f[0] != left_out]
+    alone = [c.to_dict() for c in HttpExtractor().extract(repo, "r", files=files)]
+
+    def spy_on(dialect: type) -> list[str]:
+        collected: list[str] = []
+        collect = dialect.collect_mounts
+        monkeypatch.setattr(
+            dialect,
+            "collect_mounts",
+            lambda self, ctx: collected.append(ctx.rel_path) or collect(self, ctx),
+        )
+        return collected
+
+    of_routes, of_calls = spy_on(ExpressDialect), spy_on(JsClientsDialect)
+    shared = HttpExtractor().extract(
+        repo, "r", files=files, route_reads=MountsOnly(routes), call_reads=MountsOnly(calls)
+    )
+
+    assert [c.to_dict() for c in shared] == alone
+    assert "web/app.js" not in of_routes  # as the route table's read left it
+    assert routes._fresh == held
+    # Its call mounts serve the contracts, which still read each file's calls.
+    routes.save(), calls.save()
+    assert "web/ping.ts" in of_calls  # a file only the map had read yet
+    of_calls.clear()
+    kept = _kept(repo)
+    assert _read(repo, index, kept) == cold
+    assert (kept[0].read, kept[1].reused) == (0, 0)
+    assert set(of_calls) <= {left_out}
+
+
+def test_mounts_that_rest_on_another_answer_are_collected_again(tmp_path: Path) -> None:
+    """The second reader's world: another file, or none, behind the same import."""
+    reads = RouteReads(tmp_path)
+
+    def ask(reader: RouteReads | MountsOnly, *targets: str, collect=None) -> list[dict[str, str]]:
+        world = World(tmp_path, None, lambda: lambda *_import: targets)
+        ctx = ScanContext("r", "a.ts", ".ts", "x", imports=world.imported_file)
+        return reader.mounts(ctx, world, collect or _mounts_an_import)
+
+    assert ask(reads, "b.ts") == [{"a": "b.ts"}]
+    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
+    assert ask(MountsOnly(reads)) == [{"a": "None"}]
+    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
+
+
+def test_a_component_read_as_a_script_and_as_itself_is_kept_twice(tmp_path: Path) -> None:
+    reads = RouteReads(tmp_path)
+    world = World(tmp_path, None)
+    for suffix in (".vue", ".ts"):
+        ctx = ScanContext("r", "a.vue", suffix, "x")
+        assert reads.mounts(ctx, world, lambda ctx: [{"a": ctx.suffix}]) == [{"a": suffix}]
+
+
+def _mounts_an_import(ctx: ScanContext) -> list[dict[str, str]]:
+    return [{"a": str(ctx.imports("a.ts", "./b"))}]
+
+
+def _unasked(_ctx: ScanContext) -> list[dict[str, str]]:
+    raise AssertionError("collected again")
+
+
 def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     """A file written between two questions: the rows and the digest are of one version."""
     (tmp_path / "a.rb").write_bytes(b"old")
@@ -347,16 +496,45 @@ def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     assert not World(tmp_path, None).still_says(asked, "all")
 
 
+@pytest.mark.parametrize(
+    ("dialect", "read"), [(FlaskDialect, "extract"), (RustAxumDialect, "collect_mounts")]
+)
 def test_a_file_a_dialect_failed_on_is_read_again(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch, dialect: type, read: str
 ) -> None:
     with monkeypatch.context() as broken:
-        broken.setattr(FlaskDialect, "extract", lambda _self, _ctx: 1 / 0)
+        broken.setattr(dialect, read, lambda _self, _ctx: 1 / 0)
         _keep(repo)
         short = _read(repo, _index(repo))
     whole = _read(repo, _index(repo))
     assert short != whole
     assert _read(repo, _index(repo), _kept(repo)) == whole
+
+
+def test_a_file_whose_read_raised_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".repowise").mkdir()
+    files = [(f"{name}.js", ".js", f"app.get('/{name}', h);\n") for name in ("a", "b")]
+    real = HttpExtractor._file_routes
+
+    def read() -> set[str]:
+        reads = RouteReads(tmp_path / ".repowise"), CallReads(tmp_path / ".repowise")
+        kwargs = {"stats": {}, "route_reads": reads[0], "call_reads": reads[1]}
+        found = _run_extractor(HttpExtractor(), tmp_path, "app", None, files, kwargs)
+        for kept in reads:
+            kept.save()
+        return {c.contract_id for c in found}
+
+    def fails_on_b(self: HttpExtractor, ctx: ScanContext) -> object:
+        if ctx.rel_path == "b.js":
+            raise ValueError
+        return real(self, ctx)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HttpExtractor, "_file_routes", fails_on_b)
+        assert read() == {"http::GET::/a"}
+    assert read() == {"http::GET::/a", "http::GET::/b"}
 
 
 def test_a_mount_a_client_dialect_contradicts_leaves_the_listing(
@@ -445,7 +623,10 @@ def test_a_question_that_cannot_be_asked_again_keeps_nothing(
 #: Modules that read the disk. Each must reach it through the ``repo_root`` of
 #: the context it was handed (or a root derived from it), and be covered by an
 #: edit above; a file ``apex_callouts`` finds by a glob is read each time.
-_DISK_READERS = {"apex_callouts", "fastapi", "flask_views", "go_register", "rails_routes"}
+_DISK_READERS = {
+    "apex_callouts", "fastapi", "flask_views", "go_register", "js_constants", "rails_routes",
+    "rust_mounts",
+}  # fmt: skip
 _DISK_CALLS = {
     "exists", "glob", "is_dir", "is_file", "isdir", "isfile", "iter_glob", "iterdir",
     "listdir", "open", "read_bytes", "read_text", "rglob", "scandir", "stat",
@@ -465,7 +646,7 @@ def _calls(tree: ast.AST) -> set[str]:
 def test_no_other_dialect_reads_the_disk() -> None:
     """A dialect that starts to must join ``_DISK_READERS`` with an edit test of
     its own: the store hears only what goes through the context."""
-    modules = [p for p in _HTTP.glob("*.py") if p.stem not in ("__init__", "file_reads")]
+    modules = [p for p in _HTTP.glob("*.py") if p.stem not in ("__init__", "extractor", "file_reads")]
     readers = {p.stem for p in modules if _calls(_tree(p)) & _DISK_CALLS}
     assert readers == _DISK_READERS
     for path in modules:
@@ -511,8 +692,13 @@ def test_the_store_is_dropped_when_code_behind_a_route_changes() -> None:
     imported = set().union(*(_imports(p) for p in read))
     imported |= {p.relative_to(_CORE).as_posix() for p in read}
     #: The walk, its settings and a file listing: they decide which files are
-    #: read, never what one says.
-    elsewhere = {"fs_walk.py", "ingestion/traverser.py", "workspace/config.py"}
+    #: read, never what one says. An import is compared as the file it leads to, and a
+    #: component as the script taken out of it. A package's name table says nothing.
+    elsewhere = {
+        "fs_walk.py", "ingestion/traverser.py", "workspace/config.py",
+        "analysis/import_drift.py", "ingestion/models.py", "ingestion/sfc_source.py",
+        "lazy_exports.py",
+    }  # fmt: skip
     missing = {
         m
         for m in imported - elsewhere
@@ -582,6 +768,15 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 
 
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
-    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
-    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: true\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
+    assert repo_routes._calls_for_contracts(repo) is not None
+    assert None not in repo_routes.shared_mounts(repo, None)
+    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
+    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
+    assert repo_routes._calls_for_contracts(repo) is None
+    assert repo_routes.shared_mounts(repo, None) == (None, None)
+
+
+def test_calls_an_earlier_run_kept_are_not_replaced_by_mounts(repo: Path) -> None:
+    _keep(repo)
+    assert repo_routes._calls_for_contracts(repo) is None
