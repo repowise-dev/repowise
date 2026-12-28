@@ -16,6 +16,46 @@ from ._shared import _TYPE_KINDS
 class GoReturnTypes:
     """Go return types and package-scoped method lookup."""
 
+    def _scoped_go_method(self, path: str, call: CallSite, caller_id: str) -> ResolvedCall | None:
+        from ..languages.go_scoped_receivers import PackageSites
+
+        if not call.receiver_name or call.target_name not in self._method_names():
+            return None
+        package = posixpath.dirname(path)
+        key = package, path.endswith("_test.go")
+        if key not in self._go_sites:
+            self._go_sites[key] = PackageSites(
+                self._go_package_files(package), self._raw_source, include_tests=key[1]
+            )
+        owner = self._go_sites[key].owner(path, call.start_byte)
+        if not owner:
+            return None
+        hit = self._local_go_method(path, owner, call.target_name)
+        if hit is None:
+            return None
+        source, symbol = hit
+        if self._refuses_recursion(symbol, caller_id, call):
+            return None
+        if source == path:
+            return ResolvedCall(caller_id, symbol, 0.93, call.line, "receiver_typed_same_file")
+        return ResolvedCall(caller_id, symbol, 0.90, call.line, "receiver_typed_same_package")
+
+    def _local_go_method(self, path: str, owner: str, method: str) -> tuple[str, str] | None:
+        package = posixpath.dirname(path)
+        # Go permits methods on defined slices, maps and scalars. Those
+        # declarations need not have a class-like symbol.
+        walker = self._go_selectors()
+        clause = walker.facts(path).package
+        candidates = [
+            (source, symbol)
+            for source, symbol in self._global_methods.get((owner, method), ())
+            if posixpath.dirname(source) == package
+            and source.endswith(".go")
+            and (path.endswith("_test.go") or not source.endswith("_test.go"))
+            and walker.facts(source).package == clause
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
     def _go_returned_type_id(self, symbol: Symbol, path: str) -> str | None:
         """``_returned_type_id`` for a go function or method *symbol* declared in *path*."""
         raw = declared_return_type(symbol.signature or "")

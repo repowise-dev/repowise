@@ -133,7 +133,7 @@
 ; change and must not route the composed text to the bare-name lookup.
 (call_expression
   function: (selector_expression
-    operand: (selector_expression) @call.receiver
+    operand: [(selector_expression) (index_expression)] @call.receiver
     field: (field_identifier) @call.target
   )
   arguments: (argument_list) @call.arguments

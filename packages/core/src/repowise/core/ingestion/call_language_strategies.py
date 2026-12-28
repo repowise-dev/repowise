@@ -279,7 +279,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "go": _LanguageCallStrategies(
         free=("_resolve_go_same_package",),
         member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
-        member_fallback=_TYPED_RECEIVER,
+        member_fallback=(*_TYPED_RECEIVER, "_scoped_go_method"),
     ),
     "java": _LanguageCallStrategies(inherited_fields=True, engine="_java_engine"),
     "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),

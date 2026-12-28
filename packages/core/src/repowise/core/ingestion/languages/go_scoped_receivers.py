@@ -1,0 +1,256 @@
+"""Package-local Go receiver types keyed by the method token's byte offset.
+
+Read declarations before bodies so file order never affects a result. Unknown
+bindings hide outer ones. Only a value with a known local type can add an edge.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+
+from tree_sitter import Node
+
+from .go_selector_types import _SCOPES, _source_tree, _text, _type_parameters
+
+_FUNCTIONS = {"function_declaration", "method_declaration", "func_literal"}
+
+
+def _name(node: Node | None) -> str:
+    return _text(node) if node else ""
+
+
+def _type(node: Node | None, depth: int = 0) -> str:
+    if node is None or depth > 12:
+        return ""
+    if node.type == "type_identifier":
+        return _text(node)
+    if node.type == "pointer_type" and node.named_children:
+        return _type(node.named_children[0], depth + 1)
+    if node.type in {"array_type", "slice_type", "map_type"}:
+        key = "value" if node.type == "map_type" else "element"
+        item = _type(node.child_by_field_name(key), depth + 1)
+        return "[]" + item if item else ""
+    return ""
+
+
+def _visible_type(node: Node | None, env: dict[str, str]) -> str:
+    """A local declaration may shadow the same spelling in the package."""
+    typ = _type(node)
+    return "" if typ.lstrip("[]") in env else typ
+
+
+def _arguments(node: Node | None) -> Iterator[tuple[str, str]]:
+    for arg in node.named_children if node else ():
+        if arg.type in {"parameter_declaration", "variadic_parameter_declaration"}:
+            typ = (
+                _type(arg.child_by_field_name("type"))
+                if arg.type == "parameter_declaration"
+                else ""
+            )
+            for name in arg.children_by_field_name("name") or [None]:
+                yield _name(name), typ
+
+
+@dataclass
+class _Package:
+    elements: dict[str, str] = field(default_factory=dict)
+    fields: dict[tuple[str, str], str] = field(default_factory=dict)
+    results: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
+    declared: set[str] = field(default_factory=set)
+    ambiguous: set[str] = field(default_factory=set)
+
+    def declare(self, node: Node) -> None:
+        if node.type == "type_declaration":
+            for spec in node.named_children:
+                if spec.type == "type_spec":
+                    self._declare_type(spec)
+        elif node.type in _FUNCTIONS and not _type_parameters(node):
+            owner = next(_arguments(node.child_by_field_name("receiver")), ("", ""))[1]
+            key = owner, _name(node.child_by_field_name("name"))
+            result = node.child_by_field_name("result")
+            self.results[key] = () if key in self.results else _returns(result)
+
+    def _declare_type(self, spec: Node) -> None:
+        name = _name(spec.child_by_field_name("name"))
+        if name in self.declared or spec.child_by_field_name("type_parameters"):
+            self.ambiguous.add(name)
+        self.declared.add(name)
+        body = spec.child_by_field_name("type")
+        if body is None:
+            return
+        self.elements[name] = _type(body)
+        if body.type != "struct_type":
+            return
+        for group in body.named_children:
+            for member in group.named_children:
+                typ = _type(member.child_by_field_name("type"))
+                for label in member.children_by_field_name("name"):
+                    self.fields[name, _text(label)] = typ
+
+    def element(self, typ: str) -> str:
+        value = self.elements.get(typ, typ)
+        return value[2:] if typ not in self.ambiguous and value.startswith("[]") else ""
+
+
+def _returns(node: Node | None) -> tuple[str, ...]:
+    if node is not None and node.type == "parameter_list":
+        return tuple(typ for _, typ in _arguments(node))
+    return (_type(node),)
+
+
+def _declares_range(node: Node) -> bool:
+    # An assignment to existing variables retains their declared types.
+    return any(c.type == ":=" for c in node.children)
+
+
+@dataclass
+class _Body:
+    package: _Package
+    sites: dict[int, str]
+
+    def value(self, node: Node | None, env: dict[str, str], depth: int = 0) -> str:
+        if node is None or depth > 12:
+            return ""
+        if node.type == "identifier":
+            return env.get(_text(node), "")
+        if node.type == "type_assertion_expression":
+            return _visible_type(node.child_by_field_name("type"), env)
+        if node.type == "index_expression":
+            return self.package.element(
+                self.value(node.child_by_field_name("operand"), env, depth + 1)
+            )
+        if node.type == "selector_expression":
+            owner = self.value(node.child_by_field_name("operand"), env, depth + 1)
+            if owner not in self.package.ambiguous:
+                return self.package.fields.get(
+                    (owner, _name(node.child_by_field_name("field"))), ""
+                )
+        if node.type == "call_expression" and depth == 0:
+            results = self.call_results(node, env, depth + 1)
+            return results[0] if len(results) == 1 else ""
+        return ""
+
+    def call_results(self, node: Node, env: dict[str, str], depth: int) -> tuple[str, ...]:
+        fn = node.child_by_field_name("function")
+        if fn is None:
+            return ()
+        if fn.type == "identifier" and _text(fn) not in env:
+            return self.package.results.get(("", _text(fn)), ())
+        if fn.type == "selector_expression":
+            owner = self.value(fn.child_by_field_name("operand"), env, depth)
+            if owner and owner not in self.package.ambiguous:
+                return self.package.results.get((owner, _name(fn.child_by_field_name("field"))), ())
+        return ()
+
+    def bind(self, node: Node, env: dict[str, str]) -> None:
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is None or right is None:
+            return
+        if node.type == "range_clause":
+            if not _declares_range(node):
+                return
+            values = ("", self.package.element(self.value(right, env)))
+        else:
+            values = self.values(right, env)
+        names = (n for n in left.named_children if n.type == "identifier")
+        for i, name in enumerate(names):
+            env[_text(name)] = values[i] if i < len(values) else ""
+
+    def values(self, right: Node, env: dict[str, str]) -> tuple[str, ...]:
+        expressions = [n for n in right.named_children if n.type != "comment"]
+        if len(expressions) == 1 and expressions[0].type == "call_expression":
+            return self.call_results(expressions[0], env, 0)
+        return tuple(self.value(n, env) for n in expressions)
+
+    def visit(self, node: Node, env: dict[str, str], depth: int = 0) -> None:
+        if depth > 100:
+            return
+        if node.type in _SCOPES:
+            env = env.copy()
+        if node.type in _FUNCTIONS:
+            if _type_parameters(node):
+                return
+            for key in ("receiver", "parameters", "result"):
+                env.update(_arguments(node.child_by_field_name(key)))
+        if node.type == "type_case":
+            self.case(node, env)
+        if node.type == "call_expression":
+            self.record(node, env)
+        for child in node.named_children:
+            if child.named_child_count:
+                self.visit(child, env, depth + 1)
+        self.declaration(node, env)
+
+    def declaration(self, node: Node, env: dict[str, str]) -> None:
+        if node.type in {"range_clause", "short_var_declaration"}:
+            self.bind(node, env)
+        elif node.type in {"var_spec", "const_spec", "type_spec", "type_alias"}:
+            for name in node.children_by_field_name("name"):
+                env[_text(name)] = ""
+        elif (
+            node.type == "expression_list"
+            and node.parent.type == "type_switch_statement"
+            and node == node.parent.child_by_field_name("alias")
+        ):
+            env[_text(node)] = ""
+
+    def case(self, node: Node, env: dict[str, str]) -> None:
+        alias = node.parent.child_by_field_name("alias")
+        types = node.children_by_field_name("type")
+        if alias:
+            env[_text(alias)] = _visible_type(types[0], env) if len(types) == 1 else ""
+
+    def record(self, node: Node, env: dict[str, str]) -> None:
+        fn = node.child_by_field_name("function")
+        if fn is None or fn.type != "selector_expression":
+            return
+        method = fn.child_by_field_name("field")
+        typ = self.value(fn.child_by_field_name("operand"), env)
+        if method and typ in self.package.declared and typ not in self.package.ambiguous:
+            self.sites[method.start_byte] = typ
+
+
+def _clause(root: Node) -> str:
+    for node in root.named_children:
+        if node.type == "package_clause" and node.named_children:
+            return _text(node.named_children[-1])
+    return ""
+
+
+class PackageSites:
+    """Retain compact declarations and offsets, never a package of syntax trees."""
+
+    def __init__(
+        self, files: tuple[str, ...], read: Callable[[str], bytes], *, include_tests: bool
+    ) -> None:
+        self.read = read
+        self.packages: dict[str, _Package] = {}
+        self.sites: dict[str, dict[int, str]] = {}
+        for path in files:
+            if not include_tests and path.endswith("_test.go"):
+                continue
+            root = _source_tree(read(path))
+            if root is None:
+                continue
+            package = self.packages.setdefault(_clause(root), _Package())
+            for node in root.named_children:
+                package.declare(node)
+
+    def owner(self, path: str, offset: int) -> str | None:
+        if path not in self.sites:
+            self.sites[path] = self._scan(path)
+        return self.sites[path].get(offset)
+
+    def _scan(self, path: str) -> dict[int, str]:
+        root = _source_tree(self.read(path))
+        if root is None:
+            return {}
+        package = self.packages.get(_clause(root))
+        if package is None:
+            return {}
+        body = _Body(package, {})
+        for fn in root.named_children:
+            if fn.type in _FUNCTIONS:
+                body.visit(fn, {})
+        return body.sites
