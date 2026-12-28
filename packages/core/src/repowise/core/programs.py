@@ -11,8 +11,8 @@ _LOOKUP_ENV = {"PYTHONSAFEPATH": "1"}
 if os.name == "nt":
     _LOOKUP_ENV["NoDefaultCurrentDirectoryInExePath"] = "1"
 
-#: What :func:`look_outside_the_working_folder` set, and the user had not.
-_added: set[str] = set()
+#: What :func:`look_outside_the_working_folder` set, with the value the user had, if any.
+_users: dict[str, str | None] = {}
 
 
 def look_outside_the_working_folder() -> None:
@@ -23,14 +23,14 @@ def look_outside_the_working_folder() -> None:
     """
     for name, value in _LOOKUP_ENV.items():
         if not os.environ.get(name):
+            _users[os.path.normcase(name)] = os.environ.get(name)
             os.environ[name] = value
-            _added.add(name)
 
 
 def user_environ() -> dict[str, str]:
-    """The environment for a command the user typed: theirs, without what was added here."""
-    added = {os.path.normcase(name) for name in _added}
-    return {k: v for k, v in os.environ.items() if os.path.normcase(k) not in added}
+    """The environment for a command the user typed: theirs, without what was set here."""
+    env = {k: _users.get(os.path.normcase(k), v) for k, v in os.environ.items()}
+    return {k: v for k, v in env.items() if v is not None}
 
 
 def find_program(name: str) -> str | None:
@@ -49,7 +49,7 @@ def find_program(name: str) -> str | None:
         for suffix in suffixes:
             candidate = os.path.join(folder, name + suffix)
             if (
-                os.path.isabs(folder)
+                os.path.realpath(folder) != os.path.realpath(os.curdir)
                 and os.path.isfile(candidate)
                 and os.access(candidate, os.X_OK)
             ):

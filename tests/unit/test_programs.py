@@ -38,6 +38,14 @@ def test_a_program_only_in_the_working_folder_is_not_found(folders, monkeypatch,
     assert find_program("sometool") is None
 
 
+def test_a_relative_folder_on_path_counts(folders, monkeypatch) -> None:
+    here, _tools = folders
+    (here / "bin").mkdir()
+    (here / "bin" / _NAME).touch(mode=0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "bin"]))
+    assert os.path.samefile(find_program("sometool"), here / "bin" / _NAME)
+
+
 def test_a_missing_program_is_none(folders) -> None:
     assert find_program("no-such-tool") is None
 
@@ -50,7 +58,7 @@ def test_the_answer_of_which_is_kept(monkeypatch) -> None:
 @pytest.fixture
 def lookups(monkeypatch):
     """The lookup variables as a user has them: unset, and put back afterwards."""
-    monkeypatch.setattr(programs, "_added", set())
+    monkeypatch.setattr(programs, "_users", {})
     for name in ("PYTHONSAFEPATH", "NoDefaultCurrentDirectoryInExePath"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
@@ -69,6 +77,14 @@ def test_a_setting_of_the_user_stays_theirs(lookups, monkeypatch) -> None:
     monkeypatch.setenv("PYTHONSAFEPATH", "yes")
     programs.look_outside_the_working_folder()
     assert programs.user_environ()["PYTHONSAFEPATH"] == "yes"
+
+
+def test_an_empty_setting_of_the_user_is_handed_back(lookups, monkeypatch) -> None:
+    environ = {"PYTHONSAFEPATH": ""}  # Windows drops an empty variable from os.environ itself
+    monkeypatch.setattr(os, "environ", environ)
+    programs.look_outside_the_working_folder()
+    assert environ["PYTHONSAFEPATH"] == "1"
+    assert programs.user_environ() == {"PYTHONSAFEPATH": ""}
 
 
 _IN_A_CHECKOUT = """
