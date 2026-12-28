@@ -205,6 +205,25 @@ def test_the_total_counts_work_rows_not_setup_rows():
         assert block["setup"]["open"] == 2
 
 
+def test_the_lead_is_the_horizon_with_work_not_a_week_of_setup_rows():
+    def row(i, tier):
+        return {"id": f"act_{i}", "tier": tier, "title": f"T{i}", "impact": "x",
+                "done_when": "d", "target": {"kind": "file", "path": f"a{i}.py"}}
+
+    setup, plan = row(0, "improve_signal"), row(1, "plan")
+    week = {"actions": [setup], "total": 1, "by_tier": {"improve_signal": 1}}
+    quarter = {"actions": [plan, setup], "total": 2, "by_tier": {"plan": 1, "improve_signal": 1}}
+
+    block = compact_actions_view({"horizons": {"week": week, "quarter": quarter}}, full=False)
+    assert block["week"] == {"total": 0}
+    assert block["quarter"]["total"] == 1
+    assert [a["id"] for a in block["quarter"]["actions"]] == ["act_1", "act_0"]
+
+    # No work anywhere: the setup rows still show.
+    block = compact_actions_view({"horizons": {"week": week, "quarter": week}}, full=False)
+    assert [a["id"] for a in block["week"]["actions"]] == ["act_0"]
+
+
 def test_a_repository_wide_target_sends_no_empty_path():
     row = {"id": "act_0", "tier": "improve_signal", "title": "Add a coverage report",
            "impact": "x", "target": {"kind": "repo", "path": "", "symbol": None}}

@@ -130,9 +130,9 @@ def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any
 def _horizon_block(horizon: dict[str, Any], *, full: bool, lead: bool) -> dict[str, Any]:
     """One horizon's total, and its rows when it leads or with ``full``.
 
-    The total counts work rows only, as ``summary.work`` and every CLI
-    surface do; setup and tuning rows sit in ``by_tier`` (and setup steps
-    in ``setup.open``), not in the number an agent quotes as things to do.
+    The total counts work rows only (``summary.work``); setup and tuning rows
+    sit in ``by_tier`` (and setup steps in ``setup.open``), not in the number
+    an agent quotes as things to do.
     """
     row: dict[str, Any] = {"total": work(horizon)}
     if full:
@@ -148,13 +148,15 @@ def _horizon_block(horizon: dict[str, Any], *, full: bool, lead: bool) -> dict[s
 def compact_actions_view(view: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
     """The head of each horizon plus its totals, from a ``load_actions_view`` result.
 
-    ``full=False`` is the default overview's cut: rows for the nearest
-    non-empty horizon only (the week, else the quarter, as ``repowise next``
-    picks), and a bare total for the other.
+    ``full=False`` is the default overview's cut: rows for the lead horizon
+    only, and a bare total for the other. The lead is the nearest horizon with
+    work, as ``repowise next`` picks, else the nearest with any row.
     """
     horizons = view.get("horizons") or {}
     block: dict[str, Any] = {"anchor": view.get("anchor")} if full else {}
-    lead = next((n for n, h in horizons.items() if h.get("actions")), None)
+    lead = next((n for n, h in horizons.items() if work(h)), None) or next(
+        (n for n, h in horizons.items() if h.get("actions")), None
+    )
     for name, horizon in horizons.items():
         block[name] = _horizon_block(horizon, full=full, lead=name == lead)
     # ``unavailable`` stays the sorted name list older readers expect;
