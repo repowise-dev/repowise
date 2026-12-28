@@ -167,13 +167,22 @@ function useLoadPage(adapter: ImpactAdapter, analysis: Analysis | null): LoadPag
   }, [changeId, depth, adapter]);
 }
 
+/** A first read of a large index takes far longer than the next ones, so a wait this long says why. */
+const SLOW_READ_MS = 8_000;
+
 function AnalyzingNote({ name, files }: { name: string; files: number | null }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_READ_MS);
+    return () => clearTimeout(timer);
+  }, []);
   return (
     <p className="flex min-w-0 items-center gap-2 text-xs text-[var(--color-text-secondary)]">
       <Spinner size="xs" />
       <span className="min-w-0 [overflow-wrap:anywhere]">
         Reading what depends on {name}
         {files != null ? ` (${count(files, "file")})` : ""}...
+        {slow && " The first read of a large repository can take a minute."}
       </span>
     </p>
   );
@@ -187,7 +196,7 @@ function AnalyzingNote({ name, files }: { name: string; files: number | null }) 
 function PickStatus({ reading, files, ready }: { reading: string; files: number | null; ready: boolean }) {
   return (
     <div role="status" className={reading ? undefined : "sr-only"}>
-      {reading ? <AnalyzingNote name={reading} files={files} /> : ready ? "Review ready." : null}
+      {reading ? <AnalyzingNote key={reading} name={reading} files={files} /> : ready ? "Review ready." : null}
     </div>
   );
 }
