@@ -1,16 +1,44 @@
-"""Java type visibility for typed receivers: member types, access and type parameters."""
+"""Java type visibility for typed receivers: member types, access and type parameters.
+
+Ceilings, each a missing type unless it says wrong:
+
+- A member type of a member type (``Outer.Mid.Leaf``), also by ``import q.Outer.Mid.*;``, and
+  one of two member types of one simple name in a file, seen from a method of a nested class.
+- A member record whose declaration follows a ``{`` (an annotation that holds ``{``, or its
+  class's body on its line) is not static for ``import static p.Outer.*;``.
+- A builder class written by hand inside a class with Lombok's ``@Builder``: the file then
+  declares two types of the name.
+- A type that only a one-segment wildcard import (``import m.*;``) brings in.
+- A name that only a wildcard import brings in, other than a top-level type's supertype, in a file
+  where a type, or a repo parent of one, extends a type outside the repository: a member type of
+  that outside type may be the name.
+- A top-level type's supertype named like a member type that a type of its file declares.
+- A name that wildcard imports of two packages bring in, where one declares it package-private
+  and the file cannot use it.
+- Wrong: a name that ``import q.Outer.Mid.*;``, or a wildcard import of a class two files
+  declare, brings in is read as one of the one wildcard import of a package outside the repository.
+- Wrong: a name that a one-segment wildcard import (``import m.*;``) may bring in, beside one other
+  wildcard import, is read as the other's.
+- Wrong: a ``protected`` member type counts as accessible from a file of another package.
+- Wrong: ``Holder.Item`` in a file that imports ``p.Holder`` by a single, wildcard or static
+  wildcard import of its class while its own package holds a ``Holder``.
+- Wrong: a type parameter declared after an annotation that holds ``{`` or a nested ``(`` reads
+  as a type, also where a call gives it a type argument.
+- Wrong: a chain on an object of a type outside the repository whose inner call is linked to the
+  one repository method of its name (``new BigDecimal(a).multiply(b).divide(c)``) is typed by
+  that method's return type.
+"""
 
 from __future__ import annotations
 
-import posixpath
 import re
 from collections.abc import Iterator
 
 from ..external_calls import BoundType
 from ..language_data import get_builtin_parents
 from ..models import CallSite, Symbol
-from ..resolvers.java import JavaImports, bind_java_type_name, java_imports
-from ..return_types import declared_return_type
+from ..resolvers.java import JavaImports, _is_static, bind_java_type_name, java_imports
+from ..resolvers.jvm_workspace import JvmWorkspaceIndex
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
 from ..type_names import bare_type_name, dotted_type_segments, strip_type_arguments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
@@ -53,12 +81,6 @@ def _header_type_parameters(header: str) -> set[str]:
     return names
 
 
-def _self_bounded(header: str, parameter: str, owner: str) -> bool:
-    """Is *parameter* declared in *header* as ``parameter extends owner<...>``?"""
-    bound = rf"[<,]\s*{re.escape(parameter)}\s+extends\s+{re.escape(owner)}\s*<"
-    return re.search(bound, header) is not None
-
-
 class JavaTypeVisibility:
     """Which type a Java spelling names from a given scope."""
 
@@ -75,7 +97,7 @@ class JavaTypeVisibility:
         """
         if bare in self._externally_bound_names(file_path):
             return None
-        declared = self._kotlin_platform_declaration(file_path, self._declared_types_named(bare))
+        declared = self._declared_types_named(bare)
         if len(declared) != 1 or bare in self._java_type_parameters(file_path, caller_id):
             return None
         type_file, (type_id, *_), _ = declared[0]
@@ -84,57 +106,7 @@ class JavaTypeVisibility:
         if self._declares(type_id, call.target_name) is not None:
             return None
         hit = self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
-        if hit is not None and self._is_expect(hit):
-            hit = self._kotlin_platform_member(file_path, hit)
         return None if hit is None else (hit, "global")
-
-    def _kotlin_platform_declaration(
-        self, file_path: str, declared: list[tuple[str, tuple[str, ...], int]]
-    ) -> list[tuple[str, tuple[str, ...], int]]:
-        """*declared*, narrowed to the one a Kotlin Multiplatform caller compiles against.
-
-        An ``expect`` type and its ``actual`` twins are one type to the compiler,
-        so the caller's source set picks among them (see ``_most_visible``).
-        Any other set of same-named types is left as it is.
-        """
-        if len(declared) < 2 or self._language_of(file_path) != "kotlin":
-            return declared
-        expect = [ident[0] for _, ident, _ in declared if self._is_expect(ident[0])]
-        if len(expect) != 1 or not all(
-            self._platform_twin(expect[0], ident[0]) for _, ident, _ in declared
-        ):
-            return declared
-        chosen = self._most_visible(file_path, ((path, ident[0]) for path, ident, _ in declared))
-        return [entry for entry in declared if entry[1][0] == chosen]
-
-    def _kotlin_platform_member(self, file_path: str, expect_id: str) -> str | None:
-        """The twin of the ``expect`` member *expect_id* that *file_path*'s source set sees.
-
-        Twins share the id past the file path; the caller's own platform's
-        ``actual`` outranks the ``expect`` (see ``_most_visible``).
-        """
-        path = file_of_symbol(expect_id)
-        scoped = expect_id[len(path) :]
-        name = self._symbols_by_id[expect_id].name
-        twins = (
-            (file_of_symbol(sym_id), sym_id)
-            for sym_id in self._global_symbols.get(name, ())
-            if sym_id[len(file_of_symbol(sym_id)) :] == scoped
-            and self._platform_twin(expect_id, sym_id)
-        )
-        return self._most_visible(file_path, twins)
-
-    def _platform_twin(self, expect_id: str, sym_id: str) -> bool:
-        """Is *sym_id* *expect_id* itself, or an ``actual`` of it in the same package?"""
-        if sym_id == expect_id:
-            return True
-        symbol = self._symbols_by_id[sym_id]
-        owner = self._symbols_by_id.get(self._caller_class_id(sym_id)) if symbol.parent_name else None
-        if "actual" not in symbol.modifiers and (owner is None or "actual" not in owner.modifiers):
-            return False
-        index = self._get_jvm_index()
-        expect_path = file_of_symbol(expect_id)
-        return index is not None and file_of_symbol(sym_id) in index.same_package_files(expect_path)
 
     def _visible_java_type(
         self, file_path: str, bare: str, type_file: str, *, wildcard: bool = True
@@ -163,14 +135,9 @@ class JavaTypeVisibility:
             return False
         return any(imp.module_path == f"{package}.*" for imp in parsed.imports)
 
-    def _read_java_type(self, file_path: str, scope_id: str, spelled: str) -> str:
-        """*spelled* as Java reads it in *scope_id*: a member type's id, else its bare name.
-
-        A type id passes through, already read where it was written.
-        """
-        if "::" in spelled:
-            return spelled
-        return self._java_written_type(file_path, scope_id, spelled) or bare_type_name(spelled)
+    def _same_jvm_package(self, one: str, other: str) -> bool:
+        index = self._get_jvm_index() or JvmWorkspaceIndex()  # with no index, no file has a package
+        return one == other or other in index.same_package_files(one, (other,))
 
     def _java_class_named(
         self, file_path: str, scope_id: str, type_name: str
@@ -191,9 +158,42 @@ class JavaTypeVisibility:
         if not bare.isidentifier() or bare in self._java_type_parameters(file_path, scope_id):
             return None
         top_level = self._visible_top_level_type(file_path, bare)
+        if top_level is None and bare not in self._externally_bound_names(file_path):
+            members = self._wildcard_member_types(file_path, bare)
+            top_level = next(iter(members)) if len(members) == 1 else None
         if top_level is None or not self._accessible_type(top_level, file_path):
             return None
         return self._located(file_path, top_level)
+
+    def _wildcard_member_types(self, file_path: str, name: str) -> set[str]:
+        parsed = self._parsed_files.get(file_path)
+        owners = {
+            (self._java_written_type(file_path, file_path, imp.module_path[:-2]), _is_static(imp))
+            for imp in (parsed.imports if parsed else ())
+            if imp.module_path.endswith(".*")
+        }
+        # JLS 7.5.2, 7.5.4: ``import p.Outer.*;`` brings in the member types Outer declares,
+        # ``import static p.Outer.*;`` the static ones it declares or inherits.
+        return {
+            m
+            for owner, static in owners
+            if owner
+            and (m := self._member_type(owner, name, file_path))
+            and (self._static_member_type(m) if static else m == f"{owner}::{name}")
+        }
+
+    def _static_member_type(self, type_id: str) -> bool:
+        # JLS 8.5.1, 9.5: a member enum, record or interface, and a member of an interface, is
+        # static without the word; Lombok writes its builder static.
+        symbol = self._symbols_by_id.get(type_id)
+        outer = self._symbols_by_id.get(outer_scope(type_id))
+        return symbol is not None and (
+            "static" in symbol.modifiers
+            or symbol.kind in ("interface", "enum")
+            or symbol.is_synthesized
+            or getattr(outer, "kind", None) == "interface"
+            or f"record {symbol.name}" in self._java_type_header(file_of_symbol(type_id), symbol)
+        )
 
     def _java_written_type(self, file_path: str, scope_id: str, spelled: str) -> str | None:
         """The type id a Java spelling names as a member type, written in *scope_id*.
@@ -291,7 +291,7 @@ class JavaTypeVisibility:
         if symbol.visibility == "private":
             return type_file == from_file
         if symbol.visibility == "internal":
-            return posixpath.dirname(type_file) == posixpath.dirname(from_file)
+            return self._same_jvm_package(type_file, from_file)
         return True
 
     def _visible_top_level_type(self, file_path: str, name: str) -> str | None:
@@ -300,6 +300,15 @@ class JavaTypeVisibility:
         A type of the file, of its package or of a single-type import shadows a type of
         the same name that a wildcard import brings in, so the wildcard is asked last.
         """
+        cache = getattr(self, "_visible_top_level_cache", None)
+        if cache is None:
+            cache = self._visible_top_level_cache = {}
+        key = (file_path, name)
+        if key not in cache:
+            cache[key] = self._seen_top_level_type(file_path, name)
+        return cache[key]
+
+    def _seen_top_level_type(self, file_path: str, name: str) -> str | None:
         found = self._class_named(file_path, name)
         if found is not None:
             return found[1]
@@ -319,22 +328,6 @@ class JavaTypeVisibility:
             if ids:
                 return next(iter(ids)) if len(ids) == 1 else None
         return None
-
-    def _java_member_target(
-        self, file_path: str, call: CallSite, caller_id: str, type_id: str
-    ) -> tuple[str, str] | None:
-        """The method *call* names on the member type *type_id*, and its scope."""
-        sym_id = self._declares(type_id, call.target_name) or self._ancestor_method(
-            type_id, call.target_name, caller_id, class_chain_first=True
-        )
-        if sym_id is None:
-            return None
-        type_file = file_of_symbol(type_id)
-        if type_file == file_path:
-            return sym_id, "same_file"
-        if posixpath.dirname(type_file) == posixpath.dirname(file_path):
-            return sym_id, "same_package"
-        return sym_id, "import"
 
     def _java_type_parameters(self, file_path: str, caller_id: str) -> frozenset[str]:
         """Type parameters the caller and its enclosing types declare.
@@ -366,24 +359,6 @@ class JavaTypeVisibility:
         frozen = frozenset(names)
         cache[key] = frozen
         return frozen
-
-    def _returns_java_self_type(self, callee_id: str) -> bool:
-        """Does *callee_id* return its class's self-bounded type parameter?
-
-        ``B`` of ``class Builder<B extends Builder<B>>`` is the receiver's own
-        type, a subclass included, which is how a fluent builder hierarchy
-        keeps chaining through a method it inherits. Ceiling: a method's own
-        ``<B>`` shadowing the class's is not read.
-        """
-        symbol = self._symbols_by_id.get(callee_id)
-        if symbol is None or not symbol.parent_name:
-            return False
-        returned = declared_return_type(symbol.signature or "") or ""
-        path = file_of_symbol(callee_id)
-        owner = self._symbols_by_id.get(self._only_type_in(path, symbol.parent_name) or "")
-        if owner is None or not returned.isidentifier():
-            return False
-        return _self_bounded(self._java_type_header(path, owner), returned, symbol.parent_name)
 
     def _java_type_header(self, file_path: str, symbol: Symbol) -> str:
         """A type's declaration up to its body, or the signature a synthesised one carries."""
@@ -447,8 +422,9 @@ class JavaTypeVisibility:
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
         # A member type a non-repo superclass declares (``Thread.State``) is
-        # in scope by name, ahead of any on-demand import.
-        if found.binding == "wildcard" and self._java_extends_outside_repo(file_path):
+        # in scope by name, ahead of any on-demand import, in a type's body only.
+        in_body = scope_id in self._symbols_by_id
+        if found.binding == "wildcard" and in_body and self._java_extends_outside_repo(file_path):
             return None
         return found
 
@@ -495,31 +471,22 @@ class JavaTypeVisibility:
         The lookup runs only when the repo declares a type of the name.
         """
         return (
-            scope_id in self._symbols_by_id
-            and bool(self._declared_types_named(name))
+            bool(self._declared_types_named(name))
             and self._java_class_named(file_path, scope_id, name) is not None
         )
 
     def _repo_type_visible(self, file_path: str, name: str) -> bool:
         """Whether a repo type *name* is visible in *file_path* without a
         single-type import: a top-level one of its own, its package or a wildcard
-        import, or a member of a type imported with ``Outer.*``. Files of the
-        default package, which no index lists, share a directory."""
-        here = posixpath.dirname(file_path)
-        parsed = self._parsed_files.get(file_path)
-        starred = {
-            imp.resolved_file
-            for imp in (parsed.imports if parsed else ())
-            if imp.module_path.endswith(".*")
-        }
-        for path, identity, _ in self._declared_types_named(name):
-            if path in starred:
-                return True
-            if identity[0] == make_symbol_id(path, name) and (
-                posixpath.dirname(path) == here or self._visible_java_type(file_path, name, path)
-            ):
-                return True
-        return False
+        import, or a member of a type imported with ``Outer.*``."""
+        return bool(self._wildcard_member_types(file_path, name)) or any(
+            identity[0] == make_symbol_id(path, name)
+            and (
+                self._same_jvm_package(path, file_path)
+                or self._visible_java_type(file_path, name, path)
+            )
+            for path, identity, _ in self._declared_types_named(name)
+        )
 
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""

@@ -26,8 +26,12 @@ from __future__ import annotations
 from typing import Any
 
 from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialect
+from repowise.core.ingestion.languages import REGISTRY
 
-JS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+from .mock_facts import UnreadTestError
+
+_TS_SUFFIXES = tuple(REGISTRY.extensions_for(("typescript",)))
+JS_SUFFIXES = (*_TS_SUFFIXES, *REGISTRY.extensions_for(("javascript",)))
 
 # Nodes a closed factory may hold beyond calls, functions and ``undefined``:
 # literals and the containers that only arrange them.
@@ -70,8 +74,6 @@ def replaced_specifiers(path: str, text: str | bytes) -> frozenset[str]:
     if not any(f".{m}(".encode() in data for m in methods):
         return frozenset()
     root = _parse(path, data)
-    if root is None:
-        return frozenset()
     runners, namespaces = _runner_bindings(root, dialect)
     if not runners and not namespaces:
         return frozenset()
@@ -98,14 +100,14 @@ def _parse(path: str, data: bytes) -> Any:
     from repowise.core.ingestion.parser import _get_language
     from repowise.core.ingestion.parser.grammars import grammar_tag_for
 
-    tag = "typescript" if path.lower().endswith((".ts", ".tsx", ".mts", ".cts")) else "javascript"
+    tag = "typescript" if path.lower().endswith(_TS_SUFFIXES) else "javascript"
     language = _get_language(grammar_tag_for(tag, path))
     if language is None:
-        return None
+        raise UnreadTestError(path)
     try:
         return Parser(language).parse(data).root_node
-    except (ValueError, RecursionError, MemoryError):
-        return None
+    except (ValueError, RecursionError, MemoryError) as exc:
+        raise UnreadTestError(path) from exc
 
 
 def _calls(root: Any) -> list[Any]:

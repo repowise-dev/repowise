@@ -114,6 +114,7 @@ def delete_command(repo_id: str | None, force: bool, path: str | None) -> None:
             create_session_factory,
             delete_repository,
             get_session,
+            init_db,
             list_page_ids,
         )
         from repowise.core.persistence.models import Page
@@ -121,6 +122,7 @@ def delete_command(repo_id: str | None, force: bool, path: str | None) -> None:
 
         url = get_db_url_for_repo(repo_path)
         engine = create_engine(url)
+        await init_db(engine)
         sf = create_session_factory(engine)
 
         # List all repos with page counts
@@ -211,7 +213,7 @@ def delete_command(repo_id: str | None, force: bool, path: str | None) -> None:
         async with get_session(sf) as session:
             page_ids = await list_page_ids(session, rid)
 
-            fts = FullTextSearch(engine)
+            fts = FullTextSearch(engine, repository_id=rid)
             await fts.delete_many(page_ids)
 
             await delete_repository(session, rid)

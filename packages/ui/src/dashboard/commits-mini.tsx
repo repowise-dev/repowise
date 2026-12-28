@@ -1,7 +1,8 @@
-import { GitCommit as GitCommitIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { EmptyState } from "../shared/empty-state";
 import { RelativeTime } from "../shared/relative-time";
+import { ACTION_LINK } from "../shared/link-styles";
+import { VIEW_ICONS } from "../view-icons";
 
 export interface CommitsMiniEntry {
   sha: string;
@@ -38,7 +39,7 @@ export function CommitsMini({ commits, repoId, linkPrefix, previewCount = 8 }: C
       <Card>
         <CardContent className="p-0">
           <EmptyState
-            icon={<GitCommitIcon className="h-8 w-8" />}
+            icon={<VIEW_ICONS.commits className="h-8 w-8" />}
             title="No commit history"
             description="Commit activity appears once git history is indexed."
           />
@@ -52,12 +53,12 @@ export function CommitsMini({ commits, repoId, linkPrefix, previewCount = 8 }: C
       <CardHeader className="pb-2">
         <CardTitle className="text-sm flex items-center justify-between">
           <span className="flex items-center gap-2">
-            <GitCommitIcon className="h-4 w-4 text-[var(--color-text-secondary)]" />
+            <VIEW_ICONS.commits className="h-4 w-4 text-[var(--color-text-secondary)]" />
             Recent Commits
           </span>
           <a
             href={`${prefix}/commits`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             View all
           </a>

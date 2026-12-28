@@ -21,7 +21,7 @@ _GRAMMAR_CACHE = _real_grammar_cache()
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path_factory, monkeypatch):
+def _isolated_home(new_temp_dir, monkeypatch):
     """Point "home" at a per-test temp directory for every unit test.
 
     Code under test writes user-level state as a side effect: ``repowise init``
@@ -49,7 +49,7 @@ def _isolated_home(tmp_path_factory, monkeypatch):
     """
     if _GRAMMAR_CACHE and not os.environ.get("REPOWISE_GRAMMAR_DIR"):
         monkeypatch.setenv("REPOWISE_GRAMMAR_DIR", _GRAMMAR_CACHE)
-    fake_home = tmp_path_factory.mktemp("home")
+    fake_home = new_temp_dir("home")
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -62,7 +62,7 @@ def _isolated_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def cursor_hooks_json(tmp_path_factory, monkeypatch):
+def cursor_hooks_json(new_temp_dir, monkeypatch):
     """Keep every test off the developer's real ``~/.cursor/hooks.json``.
 
     Rewrite-hook install paths run wherever ``~/.cursor`` exists, and not every
@@ -70,7 +70,7 @@ def cursor_hooks_json(tmp_path_factory, monkeypatch):
     """
     from repowise.cli.agent_adapters import cursor
 
-    hooks = tmp_path_factory.mktemp("cursor") / "hooks.json"
+    hooks = new_temp_dir("cursor") / "hooks.json"
     monkeypatch.setattr(cursor, "user_hooks_path", lambda: hooks)
     monkeypatch.setattr(cursor.CursorAdapter, "detect", lambda self: False)
     return hooks
@@ -130,7 +130,6 @@ def fresh_test_map_cache():
     from repowise.server.routers.code_health.refactoring_routes import (
         clear_queue_target_cache,
     )
-    from repowise.server.routers.graph.full_graph import clear_flow_cache
     from repowise.server.services.areas import clear_area_cache
     from repowise.server.services.coupling import clear_coupling_cache
     from repowise.server.services.file_edges import clear_file_edge_cache
@@ -144,7 +143,6 @@ def fresh_test_map_cache():
     clear_queue_target_cache()
     clear_file_edge_cache()
     clear_projected_calls_cache()
-    clear_flow_cache()
     yield
     clear_test_map_cache()
     clear_area_cache()
@@ -153,7 +151,6 @@ def fresh_test_map_cache():
     clear_queue_target_cache()
     clear_file_edge_cache()
     clear_projected_calls_cache()
-    clear_flow_cache()
 
 
 @pytest.fixture

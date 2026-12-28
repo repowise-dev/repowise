@@ -12,14 +12,15 @@ import { DecisionAgentHero } from "@repowise-dev/ui/decisions/decision-agent-pro
 import { buildFinishSetupPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { setActionState } from "@/lib/api/actions";
 import { tourHref } from "@/lib/tour";
-import { SETTINGS_LINK, SettingsGroup, repoSettingsHref, type SettingsGroupId } from "@/components/settings/settings-groups";
+import { SettingsGroup, repoSettingsHref, type SettingsGroupId } from "@/components/settings/settings-groups";
 import type { SetupResponse } from "@/lib/api/setup";
 import { CopyQuestion } from "@/components/welcome/welcome-step-agent";
 import { HostedTeamLine } from "./hosted-setup-card";
-import { SetupRowView, useLinkedRow, useSetupText } from "./setup-row";
+import { SETUP_ACTION, SetupRowView, useLinkedRow, useSetupText } from "./setup-row";
 import { firstCallerName, type RungGroup, type SetupRow, type SetupView } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
 import { setupKey, useEvidenceStatus, useSetupData, useSetupView } from "./use-setup";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]";
 
@@ -40,7 +41,7 @@ function SettingsLink({ repoId, group }: { repoId: string; group: SettingsGroupI
   const t = useTranslations("setup");
   const tg = useTranslations("settings.groups");
   return (
-    <Link href={repoSettingsHref(repoId, group)} className={SETTINGS_LINK}>
+    <Link href={repoSettingsHref(repoId, group)} className={SETUP_ACTION}>
       {t("changeIn", { group: tg(`${group}.title`) })}
     </Link>
   );
@@ -55,7 +56,7 @@ export function SetupPage({ repoId, repoName }: { repoId: string; repoName: stri
 
   if (!data || !view) {
     return (
-      <SettingsGroup title={t("title")} description={t("loading")}>
+      <SettingsGroup className="gap-6" title={t("title")} description={t("loading")}>
         {error && !isLoading ? (
           <Callout tone="error" label={t("loadFailedLabel")} action={<Button size="sm" variant="outline" onClick={() => void mutate()}>{t("retry")}</Button>}>
             {t("loadFailed")}
@@ -106,7 +107,7 @@ function SetupLoaded({
   if (view.allDone) {
     description = t("doneLede", {
       agent: firstCallerName(setup) ?? t("yourAgent"),
-      when: format.relativeTime(new Date(setup.calls.first_call_at ?? setup.setup?.first_call_at ?? Date.now())),
+      when: format.relativeTime(new Date(setup.calls.first_call_at ?? setup.setup?.first_call_at ?? Date.now()), new Date()),
     });
   } else if (view.progress) {
     description = t("progress", { done: view.progress.done, total: view.progress.total });
@@ -136,7 +137,7 @@ function SetupLoaded({
     ));
 
   return (
-    <SettingsGroup title={view.allDone ? t("doneTitle") : t("title")} description={description}>
+    <SettingsGroup className="gap-6" title={view.allDone ? t("doneTitle") : t("title")} description={description}>
       {!setup.writes_allowed && (
         <Callout tone="info" label={t("writesOffLabel")}>
           {t("writesOff")}
@@ -169,7 +170,7 @@ function SetupLoaded({
 }
 
 const ASIDE_LINK =
-  "text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]";
+  `text-xs font-medium ${INLINE_LINK}`;
 
 /** A rung's heading aside: done, the tour on the map, every plugin on the running system. */
 function RungAside({ repoId, group }: { repoId: string; group: RungGroup }) {
@@ -248,7 +249,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         firstCall
           ? t("eyebrow", {
               agent: agent ?? ts("yourAgent"),
-              when: format.relativeTime(new Date(firstCall)),
+              when: format.relativeTime(new Date(firstCall), new Date()),
             })
           : t("eyebrowNoCall")
       }
@@ -263,7 +264,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         <button
           type="button"
           onClick={() => void dismiss()}
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
         >
           {t("notNow")}
         </button>
@@ -277,8 +278,8 @@ function FirstQuestion({ repoName }: { repoName: string }) {
   const t = useTranslations("setup");
   const [prompt] = firstPrompts(repoName);
   return (
-    <div className="mt-2 flex items-center justify-between gap-3 rounded-md border border-[var(--color-border-default)] py-1 pl-3 pr-1">
-      <p className="min-w-0 py-1.5 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+    <div className="mt-1 flex items-center gap-3">
+      <p className="min-w-0 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
         <span className="font-medium text-[var(--color-text-primary)]">{t("askOne")}</span> {prompt}
       </p>
       <CopyQuestion text={prompt!} />
@@ -295,7 +296,7 @@ function SkippedFiles({ files }: { files: string[] }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px]"
+        className={`text-xs font-medium ${INLINE_LINK}`}
       >
         {open ? t("hideFiles") : t("showFiles")}
       </button>

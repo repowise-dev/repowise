@@ -4,10 +4,6 @@ Index your repository, have your coding agent answer from that index, then
 open the dashboard and add what pays off next. The default run indexes your
 code locally, needs no API key and makes no model calls.
 
-Anonymous usage telemetry is enabled by default. To opt out before indexing,
-run `repowise telemetry disable`. See [Telemetry](../reference/TELEMETRY.md)
-for what's collected and how to opt out through an environment variable.
-
 > Looking for one command's flags? See the
 > [CLI Reference](../reference/CLI_REFERENCE.md). For how the pieces fit
 > together, see the [User Guide](USER_GUIDE.md).
@@ -55,16 +51,21 @@ no key and no model calls. `m` picks a model, `e` edits the plan (agents, the
 post-commit hook, keeping machine-specific files out of git), `s` connects
 only this repo when the global MCP entry would move, and `q` quits. A detected
 API key or logged-in agent CLI is used only after `m`. When Claude Code is
-installed, init also asks whether to turn on the hooks that compact what your
-agent reads (default Yes, `--no-distill-hook` leaves them off).
+installed, init ends by asking whether to turn on the hooks that compact what
+your agent reads (default Yes, `--no-distill-hook` leaves them off).
 
 `init` ends on one **Next** step, the first one not done yet, and
 `repowise next` opens on the same step.
 
 `repowise init --yes --no-prose` does the free run with no questions. Without
-`--no-prose`, `--yes` uses a model when an API key is configured, with the
-cost pre-approved. A logged-in Claude Code, Codex, GitHub Copilot CLI or
-OpenCode is used only with `--provider`.
+`--no-prose`, `--yes` uses a model only when you chose one, with the cost
+pre-approved: `--provider <id>`, `--prose` (uses the API key it finds) or a
+provider in the config. A key or a logged-in Claude Code, Codex, GitHub
+Copilot CLI or OpenCode that it only finds is named, not used.
+
+Anonymous usage telemetry is on by default. `repowise telemetry disable` turns
+it off, and you can run it before `init`. [Telemetry](../reference/TELEMETRY.md)
+lists what is collected and the environment variables that turn it off.
 
 ### 3. Connect your agent
 
@@ -113,13 +114,18 @@ Code, the plugin adds slash commands and skills:
 ```
 
 Then restart the host, or run `/mcp` in Claude Code. Most agents read MCP
-config only at startup.
+config only at startup. Codex also ignores the project's `.codex/config.toml`
+until you trust the folder, so run `codex` once in the repo and accept.
+
+To check that it worked, run `repowise doctor`. It should show the MCP server
+responding, and `/mcp` in the agent should list `repowise`.
 
 ### 4. First questions
 
 `init` ends by printing a first question built from your repository (under
-**Next**, after the restart line). Paste that, or ask in plain language. The
-agent picks the tool.
+**Next**, after the restart line). Paste that, it names the tool to call: if the
+agent calls it, the connection works. Or ask in plain language and the agent
+picks the tool.
 
 | Ask | Tool it reaches for |
 |---|---|
@@ -224,8 +230,8 @@ directly.
    `repowise agents add --target=<id> --yes` afterwards). Add
    `--no-editor-setup` in CI, in a sandbox, or on a repo the person only wants
    to try, and only `.repowise/` is written.
-3. **Run it in the background.** A few thousand files can take several
-   minutes, longer than many tool timeouts. Wait for the process to exit, and
+3. **Run it in the background.** A first index can outlast your tool's
+   timeout. Wait for the process to exit, and
    read `repowise status` only after that.
 4. **Read the exit code.**
 
@@ -245,8 +251,9 @@ directly.
 6. **Verify.** `repowise doctor` checks that the MCP server starts (the `MCP
    server responds` row). MCP tools appear only after the host restarts, or
    after `/mcp` in Claude Code, so ask once for a restart of the hosts in
-   `restart_hosts`. Then call `get_answer` with the summary's `first_prompt`
-   (every client lists `get_answer`). Any answer means the setup works.
+   `restart_hosts`. Then do what the summary's `first_prompt` asks: it names the
+   tool, and what to use when the host does not list that tool. A reply from
+   the tool means the setup works.
 7. **Documentation from a model, never spend unasked.** Show the estimate
    first: `repowise generate --provider claude_cli --dry-run` for a signed-in
    CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate
@@ -271,10 +278,9 @@ directly.
     prompt for any step left. If the person declines it, run `repowise next
     --dismiss setup` (`repowise next --undismiss setup` offers it again).
     Then run `repowise doctor` again and report.
-    `.repowise/` (the local index) and the coverage report show as untracked;
-    to keep the index out of git, add `/.repowise/*` and
-    `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
-    be committed).
+    The index keeps itself out of git. The coverage report and the
+    `.repowise/` files a team shares (`config.yaml`, `decisions.yaml`) show as
+    untracked: commit them or not, as the team prefers.
 
 ## Modes and upgrades
 
@@ -316,6 +322,10 @@ A new `git worktree` seeds its index from the main checkout
 | Every setting and environment variable | [Config](../reference/CONFIG.md) |
 | Connect production errors, database time and your issue tracker | [Plugins](../reference/PLUGINS.md) |
 
+To put the repository on repowise.dev, run `repowise publish`. It indexes your
+GitHub remote, so nothing is uploaded from your machine
+([flags](../reference/CLI_REFERENCE.md#repowise-publish-path)).
+
 ## Troubleshooting
 
 Start with `repowise doctor`. It checks the install, API keys, index drift,
@@ -323,7 +333,8 @@ store health and each wired agent's MCP entry.
 
 - **`repowise: command not found`.** Run `uv tool update-shell` or `pipx
   ensurepath`, open a new shell, and restart the agent host.
-- **The agent does not see the tools.** Restart the host or run `/mcp`. Then
+- **The agent does not see the tools.** Restart the host or run `/mcp`. On
+  Codex, check that the folder is trusted. Then
   `repowise doctor --repair`, or `repowise agents add --target=<id> --yes`.
 - **The dashboard does not open.** Check that `node --version` is 20 or newer,
   then run `repowise serve --refresh-ui`.

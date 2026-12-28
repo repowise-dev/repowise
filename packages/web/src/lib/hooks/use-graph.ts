@@ -3,13 +3,11 @@
 import type { ZoomMap } from "@repowise-dev/ui/zoom";
 import useSWR from "swr";
 import {
-  getArchitecture,
   getCallersCallees,
   getCommunities,
   getCommunityDetail,
   getCommunitySlice,
   getDeadCodeGraph,
-  getExecutionFlows,
   getGraph,
   getGraphMetrics,
   getHotFilesGraph,
@@ -17,13 +15,11 @@ import {
 } from "@/lib/api/graph";
 import type { GraphPopulation } from "@repowise-dev/types/graph";
 import type {
-  ArchitectureGraphResponse,
   CallersCalleesResponse,
   CommunityDetailResponse,
   CommunitySliceResponse,
   CommunitySummaryItem,
   DeadCodeGraphResponse,
-  ExecutionFlowsResponse,
   GraphExportResponse,
   GraphMetricsResponse,
   HotFilesGraphResponse,
@@ -51,7 +47,8 @@ export function useZoomMap(
   const { data, error, isLoading, mutate } = useSWR<ZoomMap>(
     key,
     () => getZoomMap(repoId!, params),
-    SWR_OPTS,
+    // The Knowledge Graph may ask before the view that draws it is there; megabytes are not loaded twice for that.
+    { ...SWR_OPTS, dedupingInterval: 15_000 },
   );
   return { zoomMap: data, error, isLoading, retry: mutate };
 }
@@ -63,23 +60,6 @@ export function useGraph(repoId: string | null, limit?: number) {
     SWR_OPTS,
   );
   return { graph: data, error, isLoading, mutate };
-}
-
-/**
- * Community super-graph for the constellation (radial Knowledge Graph) scope.
- * Conditional SWR: only fetched when a repoId is given (the wrapper gates it
- * to the constellation scope).
- */
-export function useArchitectureCommunityGraph(
-  repoId: string | null,
-  population?: GraphPopulation,
-) {
-  const { data, error, isLoading } = useSWR<ArchitectureGraphResponse>(
-    repoId ? `arch-community:${repoId}:${populationKey(population)}` : null,
-    () => getArchitecture(repoId!, 2, populationParams(population)),
-    SWR_OPTS,
-  );
-  return { graph: data, error, isLoading };
 }
 
 export function useDeadCodeGraph(repoId: string | null) {
@@ -170,16 +150,4 @@ export function useCallersCallees(
     SWR_OPTS,
   );
   return { data, error, isLoading };
-}
-
-export function useExecutionFlows(
-  repoId: string | null,
-  params?: { top_n?: number; max_depth?: number },
-) {
-  const { data, error, isLoading } = useSWR<ExecutionFlowsResponse>(
-    repoId ? `flows:${repoId}:${params?.top_n ?? 5}` : null,
-    () => getExecutionFlows(repoId!, params),
-    SWR_OPTS,
-  );
-  return { flows: data, error, isLoading };
 }

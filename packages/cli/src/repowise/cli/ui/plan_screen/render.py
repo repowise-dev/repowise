@@ -11,6 +11,7 @@ from repowise.cli.ui.brand import BRAND, WARN, key_value_table
 from repowise.cli.ui.mode_names import BUILT_FROM_CODE, INDEX_ONLY, written_by
 from repowise.cli.ui.mode_selection import LARGE_REPO_FILE_THRESHOLD
 from repowise.cli.ui.plan_screen.state import (
+    ALREADY_INDEXED,
     PlanState,
     eta_phrase,
     eta_seconds,
@@ -189,6 +190,8 @@ def _key_line(state: PlanState, extra_keys: tuple[tuple[str, str], ...]) -> str:
 def render_plan(console: Console, state: PlanState) -> None:
     """Print the plan screen for *state*."""
     _say(console, _scan_line(state).strip(), indent=2)
+    if state.already_indexed:
+        _say(console, ALREADY_INDEXED, indent=2)
     _say(console, _eta_line(state).strip(), indent=2)
     if state.large_repo and state.run_mode != "fast":
         _say(

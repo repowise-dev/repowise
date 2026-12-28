@@ -333,6 +333,14 @@ def test_a_reply_that_only_admits_the_gap_is_off_topic_too():
     assert off_topic_words("What is the capital of France?", answer, _STRAY_HITS) == ["france"]
 
 
+def test_a_number_in_a_related_body_does_not_put_an_answer_on_topic():
+    """The body was picked for the question's stray word, not for answering it."""
+    body = {"name": "capital_loss", "source": "limit = 42", "for": "related"}
+    hits = [{**_STRAY_HITS[0], "_grounding": [body]}, _STRAY_HITS[1]]
+    answer = "The capital of France is Paris, with 42 districts."
+    assert off_topic_words("What is the capital of France?", answer, hits) == ["france"]
+
+
 @pytest.mark.asyncio
 async def test_get_answer_serves_not_found_for_an_off_topic_question(setup_mcp, monkeypatch):
     import repowise.server.mcp_server.tool_answer.answer as answer_mod

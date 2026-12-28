@@ -307,7 +307,7 @@ function ChangeFindingCard({ finding }: { finding: ChangeFindingRow }) {
         {finding.reason}
       </p>
       <p className="mt-0.5 truncate font-mono text-xs text-[var(--color-text-secondary)]">
-        {finding.symbol ? `${finding.symbol} — ` : ""}
+        {finding.symbol ? `${finding.symbol}, ` : ""}
         <span title={finding.path}>
           {finding.path}
           {lines}

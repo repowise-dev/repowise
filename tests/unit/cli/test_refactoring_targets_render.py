@@ -244,12 +244,12 @@ def test_an_advisory_finding_beside_a_real_one_keeps_the_real_lead(capsys):
     assert [t["primary_biomarker"] for t in out["targets"]] == ["complex_method"]
 
 
-def test_an_idiomatic_cycle_is_marked_optional_in_the_detail(capsys):
+def test_a_cycle_inside_one_folder_is_marked_optional_in_the_detail(capsys):
     cycle = _break_cycle()
-    cycle.plan["idiom"] = "same_directory"
+    cycle.plan["inside_folder"] = True
     _render_refactoring_targets([], [], [cycle], fmt="md")
     text = capsys.readouterr().out
-    assert "(same directory, idiomatic; optional)" in text
+    assert "(inside one folder; optional)" in text
 
 
 def test_an_unattached_split_with_an_unnamed_group_says_it_needs_design(capsys):

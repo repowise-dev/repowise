@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 
 from repowise.core.analysis.health.refactoring.graph_signals import build_file_scc_index
+from repowise.core.ingestion.cycles import cycle_graph
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
@@ -72,7 +73,7 @@ def test_ts_mutually_type_only_cycle_suppressed() -> None:
     assert graph["b.ts"]["a.ts"]["type_only"] is True
 
     # Cycle subgraph and SCC index suppress the cycle
-    assert builder.cycle_subgraph().number_of_edges() == 0
+    assert cycle_graph(builder.graph()).number_of_edges() == 0
     assert build_file_scc_index(graph) == {}
 
 
@@ -88,7 +89,7 @@ def test_ts_mixed_runtime_and_type_cycle_detected() -> None:
     builder.add_file(parser.parse_file(_file_info("b.ts"), b_src.encode("utf-8")))
     graph = builder.build()
 
-    assert builder.cycle_subgraph().number_of_edges() == 2
+    assert cycle_graph(builder.graph()).number_of_edges() == 2
     scc = build_file_scc_index(graph)
     assert "a.ts" in scc and "b.ts" in scc
 

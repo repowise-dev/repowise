@@ -28,6 +28,7 @@ from repowise.core.persistence.database import (
     init_db,
     resolve_db_url,
 )
+from repowise.core.persistence.page_key import PageKeyError
 from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
@@ -82,6 +83,10 @@ class StoreUnavailableError(RuntimeError):
 _NO_INDEX_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 
+#: What opening a store raises when it cannot be served as it stands.
+STORE_OPEN_ERRORS = (OSError, OperationalError, PageKeyError)
+
+
 def _store_unavailable(
     where: str | None,
     repo_path: str | None,
@@ -91,6 +96,8 @@ def _store_unavailable(
 ) -> StoreUnavailableError:
     """``where`` is the repo-local directory, or None when an env URL is in use;
     a configured database gets its own remedy, not the directory one."""
+    if isinstance(exc, PageKeyError):  # its message holds the remedy
+        return StoreUnavailableError(f"repowise MCP: {exc}", reason=reason)
     if where is None:
         return StoreUnavailableError(
             f"repowise MCP: cannot open the configured database: {exc}. "
@@ -264,6 +271,8 @@ def _share_lifespan(server: Any) -> None:
     while the state it publishes is process-wide. Share one underlying
     lifespan per event loop so one session cannot tear down another's state.
     """
+    from repowise.server.mcp_server import _tool_loading
+
     original = server.lifespan
     managers: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 
@@ -304,6 +313,9 @@ def _share_lifespan(server: Any) -> None:
                 async with manager["lock"]:
                     manager["active"] -= 1
                     if manager["active"] == 0:
+                        # Here, not in the lifespan: that skips its own
+                        # teardown when a broken pipe ends the session.
+                        _tool_loading.stop()
                         context = manager["context"]
                         manager["context"] = None
                         manager["state"] = None
@@ -381,7 +393,7 @@ async def _open_store(db_url: str) -> Any:
     engine = create_engine(db_url, short_lived=False)
     try:
         await init_db(engine)
-    except (OSError, OperationalError):
+    except STORE_OPEN_ERRORS:
         await engine.dispose()
         raise
     return engine
@@ -419,7 +431,7 @@ async def _open_single_repo_store(
                     repowise_dir,
                 )
         return await _open_store(db_url or resolve_db_url(_state._repo_path)), None
-    except (OSError, OperationalError) as exc:
+    except STORE_OPEN_ERRORS as exc:
         # A read-only or missing directory, or a .repowise that is a file.
         return None, _store_unavailable(store_location, _state._repo_path, exc)
 
@@ -650,7 +662,7 @@ async def _lifespan(server: FastMCP):
         # cancelled by hand or they outlive the loop.
         try:
             default_ctx = await registry.get_default()
-        except (OSError, OperationalError, LookupError) as exc:
+        except (*STORE_OPEN_ERRORS, LookupError) as exc:
             # LookupError: the shared store has no row for the default repo.
             store_error = _store_unavailable(
                 None if shared_db_url else str(ws_root),
@@ -817,33 +829,57 @@ class _RepowiseMCP(FastMCP):
         info = getattr(getattr(session, "client_params", None), "clientInfo", None)
         return resolve_client_identity(getattr(info, "name", None))
 
+    def _listing(self, principal: Any) -> Callable[[str], bool]:
+        """Whether this request's session lists a tool: its client's profile
+        (:func:`session_tool_names`), then *principal*'s tool scope.
+
+        One test for ``tools/list`` and for the tools a response may name
+        (``_tool_selection.tool_listed``). The profile resolves on first use.
+        """
+        from repowise.server.mcp_server._tool_selection import session_tool_names
+
+        client = self._client_slug()
+        resolved: list[frozenset[str] | None] = []
+        authorizer = None
+        if principal is not None:
+            from repowise.server.auth import get_authorizer
+
+            authorizer = get_authorizer()
+
+        def listed(name: str) -> bool:
+            if client is not None:
+                if not resolved:
+                    resolved.append(session_tool_names(client))
+                if resolved[0] is not None and name not in resolved[0]:
+                    return False
+            if principal is None:
+                return True
+            from repowise.server.mcp_server._http_auth import tool_allowed
+
+            return tool_allowed(principal, name, authorizer)
+
+        return listed
+
     async def list_tools(self):  # type: ignore[override]
         from repowise.server.mcp_server._tool_selection import (
             mark_always_loaded,
-            session_tool_names,
             single_repo_schemas,
         )
 
         tools = single_repo_schemas(mark_always_loaded(await super().list_tools()))
-        client = self._client_slug()
-        if client is not None:
-            names = session_tool_names(client)
-            if names is not None:
-                tools = [t for t in tools if t.name in names]
-        principal = self._request_principal()
-        if principal is None:
-            return tools
-        from repowise.server.auth import get_authorizer
-        from repowise.server.mcp_server._http_auth import tool_allowed
-
-        authorizer = get_authorizer()
-        return [t for t in tools if tool_allowed(principal, t.name, authorizer)]
+        listed = self._listing(self._request_principal())
+        return [t for t in tools if listed(t.name)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import _argument_shapes, _warmup
-        from repowise.server.mcp_server._enrichment import reload_if_changed
+        from repowise.server.mcp_server import _tool_loading, _warmup
 
         _warmup.call_started()
+        # Before the imports below: one the worker is running would hold this thread.
+        await _tool_loading.ready()
+
+        from repowise.server.mcp_server import _argument_shapes, _tool_selection
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
         tool = self._tool_manager.get_tool(name)
         if tool is not None and isinstance(arguments, dict):
             arguments = _argument_shapes.normalize(
@@ -859,7 +895,7 @@ class _RepowiseMCP(FastMCP):
             # here. Unreadable, an id stays unknown and its check refuses.
             try:
                 await _state._registry.ensure_repo_ids()
-            except (OSError, OperationalError):
+            except STORE_OPEN_ERRORS:
                 _log.warning("repowise MCP: could not read repository ids", exc_info=True)
         binding = None
         if "repo" in arguments and not arguments["repo"]:
@@ -877,9 +913,12 @@ class _RepowiseMCP(FastMCP):
                 binding = _caller_repo.Binding(binding.alias)
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
+        # Hints in the response name only tools this session is listed (tool_listed).
+        listing = _tool_selection.call_listing.set(self._listing(principal))
         try:
             return await self._authorized_call(principal, name, arguments, tool)
         finally:
+            _tool_selection.call_listing.reset(listing)
             _caller_repo.unbind(tokens)
             _argument_shapes.clear()
 
@@ -949,17 +988,22 @@ _client_instructions: Callable[[str], str] | None = None
 _PER_TOOL_INSTRUCTION_CLIENTS = frozenset({"codex"})
 
 
-def _select_surface(repo_path: str | None, tools: str | list[str] | None) -> set[str]:
+def _select_surface(
+    repo_path: str | None, tools: str | list[str] | None, *, defer: bool = False
+) -> set[str]:
     """Trim *mcp* to the selected surface and set the instructions it sends.
 
     The boot text names the boot surface. A session's own text names only the
     tools its client is listed (:func:`session_tool_names`), so a client given
-    the core profile is not told to call a tool it never sees.
+    the core profile is not told to call a tool it never sees. *defer* is
+    ``ensure_surface``'s.
     """
     global _client_instructions
     from repowise.server.mcp_server import _tool_selection
 
-    enabled = _tool_selection.apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    enabled = _tool_selection.apply_tool_selection(
+        mcp, repo_path=repo_path, override=tools, defer=defer
+    )
     workspace = bool(_tool_selection._selected_surface and _tool_selection._selected_surface[0])
     repo_line = decisions_line(repo_path)
     indexed = _has_index(repo_path, workspace=workspace)
@@ -1122,9 +1166,10 @@ class _ClientSession(ServerSession):
             isinstance(notification.root, mcp_types.InitializedNotification)
             and self._init_options.server_name == mcp.name
         ):
-            from repowise.server.mcp_server import _warmup
+            from repowise.server.mcp_server import _tool_loading, _warmup
 
             _warmup.start()
+            _tool_loading.start()
 
 
 # The low-level server builds each session from this module name; there is no
@@ -1408,8 +1453,10 @@ def run_mcp(
     try:
         _state._repo_path = repo_path
         _state._force_single_repo = not workspace_mode
-        # Selection imports and attaches only the tools it can enable.
-        _select_surface(repo_path, tools)
+        # Selection imports and attaches only the tools it can enable. A stdio
+        # client may not wait for a slow start, so there the code that answers
+        # the default tools loads once the client is initialized.
+        _select_surface(repo_path, tools, defer=transport not in ("sse", "streamable-http"))
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)
 

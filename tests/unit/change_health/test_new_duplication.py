@@ -10,6 +10,7 @@ on one side.
 
 from __future__ import annotations
 
+from dataclasses import fields
 from pathlib import Path
 
 from repowise.core.analysis.change_health.analyzer import RevisionAnalysis, RevisionHealthAnalyzer
@@ -399,3 +400,21 @@ def test_an_unavailable_block_is_left_out_of_the_payload(make_repo, monkeypatch)
     result = _change_risk_payload(repo, monkeypatch)
 
     assert "new_duplication" not in result
+
+
+def test_a_comparison_without_the_clone_search_differs_in_nothing_else(make_repo):
+    repo = make_repo()
+    _seed_with_index(repo, {_ORIGINAL: python_helper("load_env")})
+    repo.commit("copy", {_COPY: python_helper("read_env") + python_complex("copied", 6)})
+    service = ChangeHealthDeltaService(repo_path=str(repo.path))
+
+    without = service.compare(DeltaRequest(str(repo.path), "HEAD", find_clones=False))
+    # The same service: the two requests must not share a cached answer.
+    full = service.compare(DeltaRequest(str(repo.path), "HEAD"))
+
+    assert without.new_duplication is None
+    assert full.new_duplication.pairs
+    assert without.findings
+    skip = {"new_duplication", "timing_ms", "cache_hit"}
+    names = [f.name for f in fields(full) if f.name not in skip]
+    assert [getattr(without, n) for n in names] == [getattr(full, n) for n in names]

@@ -70,6 +70,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
     for d in ctx.facts.dead:
         if ctx.is_production(d.file_path) and not _standalone(d.file_path):
             by_file[d.file_path].append(d)
+    batch = next((a.action_id for a in dead_code_batch(ctx.facts, ctx.rules).actions), "")
     kinds = await _kinds(ctx, [d.finding_id for found in by_file.values() for d in found])
     items = []
     for path, found in sorted(by_file.items()):
@@ -95,6 +96,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
                 origin=ctx.origin(path),
                 priority=_priority(),
                 weight=float(lines),
+                place=ctx.places.get(batch),
                 members=tuple(
                     Member("dead_code", dead_code_ref(kinds.get(d.finding_id, ""), d.symbol, path))
                     for d in found

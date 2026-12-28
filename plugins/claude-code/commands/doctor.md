@@ -17,8 +17,8 @@ whether the index and stores are consistent with the repo.
 
 ## Flags from `$ARGUMENTS`
 
-- "repair" / "fix" → `repowise doctor --repair` (attempts to fix detected
-  mismatches). Tell the user what it changed.
+- "repair" / "fix" → `repowise doctor --repair` (updates an index
+  behind HEAD without paid calls and fixes detected mismatches). Tell the user what it changed.
 - "workspace" → `repowise doctor --workspace` (check every repo in the workspace);
   `--no-workspace` to force single-repo.
 - a path → `repowise doctor <path>`

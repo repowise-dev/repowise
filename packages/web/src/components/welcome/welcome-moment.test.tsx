@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   search: "",
   welcomeSeen: {} as Record<string, string>,
   getRepoSetup: vi.fn(),
+  getOnboardingState: vi.fn(),
   updateOnboardingState: vi.fn(),
   isWorkspace: false,
 }));
@@ -19,6 +20,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/api/setup", () => ({
   getRepoSetup: mocks.getRepoSetup,
+  getOnboardingState: mocks.getOnboardingState,
   updateOnboardingState: mocks.updateOnboardingState,
 }));
 vi.mock("@/lib/api/workspace", () => ({ getWorkspace: async () => ({ is_workspace: mocks.isWorkspace }) }));
@@ -49,9 +51,11 @@ beforeEach(() => {
   mocks.search = "";
   mocks.welcomeSeen = {};
   mocks.isWorkspace = false;
-  mocks.getRepoSetup.mockImplementation(async () => ({
-    onboarding: { welcome_seen: mocks.welcomeSeen, hints_enabled: true, signed_in: false },
+  mocks.getOnboardingState.mockImplementation(async () => ({
+    welcome_seen: mocks.welcomeSeen, hints_enabled: true, signed_in: false,
   }));
+  // A cold Setup read that has not answered: the welcome never waits for it.
+  mocks.getRepoSetup.mockReturnValue(new Promise(() => {}));
   mocks.updateOnboardingState.mockResolvedValue({});
 });
 afterEach(() => {
@@ -72,7 +76,7 @@ describe("WelcomeMoment", () => {
   it("stays shut for an existing user", async () => {
     window.localStorage.setItem("repowise:last-seen-server-version", "0.58.0");
     renderMoment();
-    await waitFor(() => expect(mocks.getRepoSetup).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.getOnboardingState).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(mocks.updateOnboardingState).not.toHaveBeenCalled();
@@ -98,7 +102,7 @@ describe("WelcomeMoment", () => {
   it("leaves a workspace member to the workspace's own welcome, but still replays on request", async () => {
     mocks.isWorkspace = true;
     renderMoment();
-    await waitFor(() => expect(mocks.getRepoSetup).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.getOnboardingState).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(mocks.updateOnboardingState).not.toHaveBeenCalled();

@@ -29,6 +29,7 @@
  * their care avoiding.
  */
 
+import { formatScore } from "@repowise-dev/types/health";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
   HealthCoverageResponse,
@@ -55,15 +56,17 @@ const AT_RISK_SCORE = 6;
 export const UNREACHED_TITLE = "No test reaches these through the graph";
 
 /** A file no test reaches that owes one: generated, vendored, build, tooling,
- * example and migration code never does. */
-function isGap(f: ReachedFileRow): boolean {
-  return !f.reached && !f.not_applicable;
+ * example and migration code never does, and a file the graph cannot answer for
+ * is no gap either. */
+export function isGap(f: ReachedFileRow): boolean {
+  return !f.reached && !f.not_applicable && !f.cannot_tell;
 }
 
 /** Says how many files owe no test, so the two counts above read as the whole. */
 /** The one line under the figure: where the counts come from and what they leave out. */
 function ReachLine({ map }: { map: InferredTestMap }) {
   const left = map.files_not_applicable ?? 0;
+  const unknown = map.files_cannot_tell ?? 0;
   return (
     <p>
       Inferred from the dependency graph. A test reaches{" "}
@@ -73,6 +76,9 @@ function ReachLine({ map }: { map: InferredTestMap }) {
       {left > 0
         ? `, and ${formatNumber(left)} ${left === 1 ? "file that owes no test is" : "files that owe no test are"} left out.`
         : "."}
+      {unknown > 0
+        ? ` For ${formatNumber(unknown)} more it cannot tell: only a longer chain of imports links a test to ${unknown === 1 ? "it" : "them"}.`
+        : null}
     </p>
   );
 }
@@ -114,7 +120,7 @@ export function InferredTestsView({
   const points = useMemo(
     () =>
       map.files
-        .filter((f) => f.health_score != null && !f.not_applicable)
+        .filter((f) => f.health_score != null && (f.reached || isGap(f)))
         .map((f) => ({
           file_path: f.file_path,
           health_score: f.health_score!,
@@ -191,7 +197,7 @@ export function InferredTestsView({
           <span
             className={`inline-block rounded px-1.5 py-0.5 text-xs font-semibold ${scoreBadgeClass(f.health_score)}`}
           >
-            {f.health_score.toFixed(1)}
+            {formatScore(f.health_score)}
           </span>
         ),
     },
@@ -210,10 +216,13 @@ export function InferredTestsView({
           <ReachLine map={map} />
           <HowCounted>
             <p>
-              A file is reached when a test calls into it or imports it, directly or
-              through a chain of imports. Your {formatNumber(map.test_file_count)} test
+              A file is reached when a test calls into it, imports it directly or
+              through a test helper or its own package, or is named for it. A longer chain
+              of imports loads a file without showing that a test runs it, so those files
+              read as &ldquo;cannot tell&rdquo;, except in Java, which loads a class only
+              when something uses it. Your {formatNumber(map.test_file_count)} test
               files reach {formatNumber(map.files_reached)} files, and the graph finds no
-              test for the other {formatNumber(map.files_not_reached)}. Generated,
+              test for {formatNumber(map.files_not_reached)}. Generated,
               vendored, build, tooling, example and migration code owes no test, so it is
               not counted as unreached.
             </p>
@@ -259,7 +268,6 @@ export function InferredTestsView({
             rowKey={(f) => f.file_path}
             onRowClick={(f) => onOpenFile(f.file_path)}
             stacked="sm"
-            bare
           />
           {ranked.length > 0 ? (
             <ResultsFooter

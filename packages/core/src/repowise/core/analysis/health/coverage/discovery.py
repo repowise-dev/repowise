@@ -35,6 +35,7 @@ from typing import Any
 
 import pathspec
 
+from repowise.core.config_text import load_json
 from repowise.core.fs_walk import PRUNED_DIRS, WalkSnapshot, iter_glob
 from repowise.core.settings.model import flag, parse_flag
 from repowise.core.test_paths import dotted_module_paths, nodeid_test_file
@@ -1427,7 +1428,8 @@ def build_coverage_map(
 def _salesforce_package_dirs(repo_root: Path) -> tuple[str, ...]:
     """Package directory priority from ``sfdx-project.json``, if usable."""
     try:
-        manifest = json.loads((repo_root / "sfdx-project.json").read_text(encoding="utf-8"))
+        path = repo_root / "sfdx-project.json"
+        manifest = load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return ()
     directories = manifest.get("packageDirectories") if isinstance(manifest, dict) else None

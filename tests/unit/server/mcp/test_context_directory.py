@@ -178,7 +178,7 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
     # middleware.py has a graph node and no git row; it is listed all the same.
     assert files["total"] == 3 and files["complete"] is True
     assert "omitted" not in files and "note" not in files
-    assert files["listed_counts"] == {"tested": 1, "untested": 2}
+    assert files["listed_counts"] == {"tested": 1, "cannot_tell": 1, "untested": 1}
     assert files["rows"] == [
         {"path": "src/auth/middleware.py", "has_test": False},
         {
@@ -186,8 +186,19 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
             "has_test": True,
             "named_tests": ["tests/test_service.py"],
         },
-        {"path": "src/db/models.py", "has_test": False},
+        {"path": "src/db/models.py", "cannot_tell": True},
     ]
+
+
+@pytest.mark.asyncio
+async def test_two_directories_at_once_read_the_tests_from_a_cold_start(setup_mcp):
+    """Both cards ask on one session at the same time."""
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+    from repowise.server.mcp_server import get_context
+
+    clear_test_map_cache()
+    targets = (await get_context(["src/auth/", "src/db/"], include=["files"]))["targets"]
+    assert [targets[t]["files"]["total"] for t in ("src/auth/", "src/db/")] == [2, 1]
 
 
 @pytest.mark.asyncio

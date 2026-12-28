@@ -31,7 +31,7 @@ def test_nano_models_priced_at_nano_rate_not_fallback() -> None:
 
 
 def test_luna_priced_from_its_own_row_not_the_gpt5_flagship_tier() -> None:
-    """The default model's failure mode is over-pricing, not the fallback.
+    """This model's failure mode is over-pricing, not the fallback.
 
     ``gpt-5.6-luna`` carries no "nano"/"mini" qualifier, so with no exact row
     ``_family_pricing``'s gpt-5 branch prices it at the flagship $2.50/$15,

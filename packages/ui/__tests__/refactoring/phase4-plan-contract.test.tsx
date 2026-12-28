@@ -135,7 +135,7 @@ describe("Phase 4 structured plan contract", () => {
       />,
     );
 
-    expect(screen.getByRole("link", { name: /src\/shared.py::load/ }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: /^load\s*:12$/ }).getAttribute("href")).toBe(
       "/files/src/shared.py?line=12",
     );
     expect(screen.getByText(/1 resolved path shown; additional observations remain/)).toBeTruthy();

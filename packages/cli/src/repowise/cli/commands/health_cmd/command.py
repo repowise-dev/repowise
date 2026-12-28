@@ -18,7 +18,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import no_index_error, reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -484,11 +484,8 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
         )
     stored = _load_stored_report(repo_path)
     if stored is None:
-        raise reasoned_error(
-            f"{repo_path} has no repowise index, here or in a folder above it. Run "
-            "`repowise init` at the repository root, or pass --recompute to analyze "
-            "without an index.",
-            reason="no_index",
+        raise no_index_error(
+            repo_path, otherwise="pass --recompute to analyze without an index"
         )
     return stored
 

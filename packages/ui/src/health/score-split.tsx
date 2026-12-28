@@ -1,6 +1,7 @@
 import type { FileSignals } from "@repowise-dev/types/health";
 import { InfoTip } from "../shared/info-tip";
 import { HISTORY_CATEGORY } from "./biomarker-glossary";
+import { formatHealthImpact } from "./tokens";
 
 /** The fields of a breakdown category the split reads. */
 export interface SplitCategory {
@@ -74,7 +75,7 @@ export function ScoreSplit({ categories, signals }: ScoreSplitProps) {
                 <InfoTip content={p.tip} label={`About ${p.label.toLowerCase()}`} />
               </dt>
               <dd className="tabular-nums text-[var(--color-text-primary)]">
-                −{parts[p.key].toFixed(2)}
+                {formatHealthImpact(parts[p.key]) ?? "0"}
               </dd>
             </div>
           ))}

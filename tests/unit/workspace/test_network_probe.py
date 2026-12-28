@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,7 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.workspace.network_probe import (
     MESSAGE_PROBE_ROWS,
     PROBE_ROWS,
+    ProbeHits,
     count_unrecognised_call_files,
 )
 
@@ -134,10 +136,31 @@ def test_the_extraction_counts_both_probes_and_only_messaging_when_topics_are_re
         ("sub.py", ".py", "from kafka import KafkaConsumer\n"),
         ("api.py", ".py", "import requests\nrequests.get(url)\n"),
     ]
-    topic = Contract(repo="r", contract_id="topic::orders", contract_type="topic",
-                     role="provider", file_path="pub.py", symbol_name="f", confidence=0.8)
+    topic = Contract(
+        repo="r",
+        contract_id="topic::orders",
+        contract_type="topic",
+        role="provider",
+        file_path="pub.py",
+        symbol_name="f",
+        confidence=0.8,
+    )
     assert _probe_misses(files, [topic], True) == {
         "call_files_unrecognised": 1,
         "message_files_unrecognised": 1,
     }
     assert _probe_misses(files, [topic], False) == {"call_files_unrecognised": 1}
+
+
+def test_kept_answers_count_as_a_fresh_probe_does(tmp_path: Path) -> None:
+    """An answer stands for one path and text under one probe, and no longer."""
+    call, prose = "import axios from 'axios';\naxios.get(url);\n", "// axios.get(url)\n"
+    before = [("a.ts", ".ts", call), ("b.ts", ".ts", prose)]
+    after = [("a.ts", ".ts", prose), ("b.ts", ".ts", prose), ("c.ts", ".ts", call)]
+    for files in (before, after, after):
+        hits = ProbeHits(tmp_path)
+        for rows in (PROBE_ROWS, MESSAGE_PROBE_ROWS):
+            fresh = count_unrecognised_call_files(files, set(), rows)
+            assert count_unrecognised_call_files(files, set(), rows, hits) == fresh
+        hits.save()
+    assert (tmp_path / "probe_hits.pkl").is_file()

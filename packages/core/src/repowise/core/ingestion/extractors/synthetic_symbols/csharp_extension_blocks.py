@@ -44,6 +44,8 @@ def _modifiers(node: Node, src: str) -> list[str]:
 
 def _extension_blocks(root: Node, src: str) -> Iterator[tuple[Node, str]]:
     """``(block, holder class name)`` for each extension block in the file."""
+    if _EXTENSION not in src:
+        return
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()

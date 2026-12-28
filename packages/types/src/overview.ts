@@ -32,6 +32,11 @@ export interface OverviewRepoMeta {
    *  only to resolve a repo avatar, so a null (no remote, or a host we do not
    *  recognise) simply falls back to initials. */
   remote_url?: string | null;
+  /** The checkout's HEAD, short. Absent where there is no checkout (hosted). */
+  live_head?: string | null;
+  /** Whether the index is behind the checkout's HEAD. `null` (or absent)
+   *  when the comparison could not run, so "current" and "unknown" differ. */
+  index_behind?: boolean | null;
 }
 
 export interface OverviewStatDeltas {
@@ -79,10 +84,15 @@ export interface OverviewHealthHistoryPoint {
   average_health: number;
   /** Null on a snapshot whose repo had no scored hotspot file. */
   hotspot_health: number | null;
+  /** The health analyzer version that wrote the point; null when not recorded,
+   *  absent from an older server. */
+  analyzer_version?: number | null;
 }
 
 export interface OverviewHealth {
   average_health: number | null;
+  /** The health analyzer version behind the headline scores; absent from an older server. */
+  analyzer_version?: number | null;
   /** Files health has no dialect for, left out of every figure. */
   unanalysed_file_count?: number;
   /** Scored files over all code files, 0-1; `null` with no code files. */
@@ -280,6 +290,26 @@ export interface OverviewExploreCounts {
   coverage: { line_coverage_pct: number; ingested_at: string | null } | null;
 }
 
+/** A kind of entry point, as the index stores it. */
+export type EntryKind =
+  | "program"
+  | "route"
+  | "command"
+  | "tool"
+  | "job"
+  | "consumer"
+  | "ui_page"
+  | "engine_callback"
+  | "public_api";
+
+/** What starts the code. */
+export interface OverviewStarts {
+  /** The programs' names; empty with more than three, or none. */
+  programs: string[];
+  /** The two largest kinds, in reading order, with all there are of each. */
+  kinds: { kind: EntryKind; count: number }[];
+}
+
 export interface OverviewSummaryResponse {
   repo: OverviewRepoMeta;
   stats: OverviewStats;
@@ -299,4 +329,7 @@ export interface OverviewSummaryResponse {
   sync: OverviewSyncStatus;
   /** Optional: a server predating it omits the block. */
   explore?: OverviewExploreCounts;
+  /** The How It Works page; `null` without one. `starts` is `null` when the
+   *  index does not know what starts the code, which is not "nothing". */
+  how_it_works?: { page_id: string; starts: OverviewStarts | null } | null;
 }

@@ -1,6 +1,6 @@
 """CRUD for the statement-site index (``statement_sites``), see :mod:`repowise.core.workspace.statement_sites`.
 
-Written whole by every read, with the fingerprint of that read in
+Holds one whole read, with the fingerprint of that read in
 ``statement_sites_stamp``, and read back as
 :class:`~repowise.core.evidence.statement_join.StatementSite`.
 """
@@ -9,26 +9,30 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Mapping, Sequence
+from functools import cache
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...evidence.statement_join import Clauses, Columns, SiteRelationship, StatementSite
+from ..batches import chunked
 from ..models import StatementSiteRow, StatementSitesStamp
-from ._shared import _BATCH_SIZE
+from ._shared import _bulk_insert
+
+#: What a row says besides its repository, in the order :func:`replace_statement_sites` builds it.
+_ROW = (
+    "ordinal", "file_path", "line", "channel", "target", "name", "schema_name", "verb", "via",
+    "symbol_id", "columns_json", "filters_json", "clauses_json", "relationship_json",
+)  # fmt: skip
 
 
-def _columns_json(columns: Columns | None) -> str | None:
-    return json.dumps(columns.as_json(), sort_keys=True) if columns is not None else None
+def _json(said: Columns | Clauses | SiteRelationship) -> str:
+    return json.dumps(said.as_json(), sort_keys=True)
 
 
 def _columns(raw: str | None) -> Columns | None:
     return Columns.from_json(json.loads(raw)) if raw else None
-
-
-def _clauses_json(clauses: Clauses | None) -> str | None:
-    return json.dumps(clauses.as_json(), sort_keys=True) if clauses is not None else None
 
 
 def _clauses(raw: str | None) -> Clauses | None:
@@ -43,34 +47,57 @@ async def replace_statement_sites(
     inputs: Mapping[str, Any] | None = None,
 ) -> int:
     """Replace the repository's sites with *sites* and stamp *fingerprint* and the
-    read's *inputs* (the files and names it used); returns rows written."""
+    read's *inputs* (the files and names it used); returns how many there are.
+
+    With as many sites as before, and at most half of them changed, only the rows
+    that differ are written."""
+    spelled = cache(_json)  # many sites say the same columns
     rows = [
-        {
-            "repository_id": repository_id,
-            "ordinal": i,
-            "file_path": s.file_path,
-            "line": s.line,
-            "channel": s.channel,
-            "target": s.target,
-            "name": s.name,
-            "schema_name": s.schema,
-            "verb": s.verb,
-            "via": s.via,
-            "symbol_id": s.symbol_id,
-            "columns_json": _columns_json(s.columns),
-            "filters_json": _columns_json(s.filters),
-            "clauses_json": _clauses_json(s.clauses),
-            "relationship_json": (
-                json.dumps(s.relationship.as_json(), sort_keys=True) if s.relationship else None
+        (
+            i,
+            s.file_path,
+            s.line,
+            s.channel,
+            s.target,
+            s.name,
+            s.schema,
+            s.verb,
+            s.via,
+            s.symbol_id,
+            *(
+                spelled(said) if said is not None else None
+                for said in (s.columns, s.filters, s.clauses, s.relationship)
             ),
-        }
+        )
         for i, s in enumerate(sites)
     ]
+    # Two writers in turn: the rows compared below must be the last one's.
     await session.execute(
-        delete(StatementSiteRow).where(StatementSiteRow.repository_id == repository_id)
+        select(StatementSitesStamp.repository_id)
+        .where(StatementSitesStamp.repository_id == repository_id)
+        .with_for_update()
     )
-    for i in range(0, len(rows), _BATCH_SIZE):
-        await session.execute(insert(StatementSiteRow), rows[i : i + _BATCH_SIZE])
+    ours = StatementSiteRow.repository_id == repository_id
+    order = StatementSiteRow.ordinal
+    # A row's place is its key: a site more or less moves every row after it.
+    count = await session.scalar(select(func.count()).select_from(StatementSiteRow).where(ours))
+    stored: Sequence[Any] = ()
+    if count == len(rows):
+        columns = (getattr(StatementSiteRow, name) for name in _ROW)
+        stored = (await session.execute(select(*columns).where(ours).order_by(order))).all()
+    in_place = count == len(rows) and all(was.ordinal == i for i, was in enumerate(stored))
+    moved = [row for row, was in zip(rows, stored, strict=False) if row != tuple(was)]
+    if not in_place or 2 * len(moved) > len(rows):
+        moved = rows
+        await session.execute(delete(StatementSiteRow).where(ours))
+    else:
+        for some in chunked([row[0] for row in moved]):
+            await session.execute(delete(StatementSiteRow).where(ours, order.in_(some)))
+    await _bulk_insert(
+        session,
+        StatementSiteRow,
+        [{"repository_id": repository_id, **dict(zip(_ROW, row, strict=True))} for row in moved],
+    )
     await stamp_sites_fingerprint(session, repository_id, fingerprint, inputs)
     return len(rows)
 
@@ -92,13 +119,15 @@ async def stamp_sites_fingerprint(
     await session.flush()
 
 
-async def list_statement_sites(session: AsyncSession, repository_id: str) -> list[StatementSite]:
-    """The repository's stored statement sites, in the order they were read."""
-    result = await session.execute(
-        select(StatementSiteRow)
-        .where(StatementSiteRow.repository_id == repository_id)
-        .order_by(StatementSiteRow.ordinal)
-    )
+async def list_statement_sites(
+    session: AsyncSession, repository_id: str, files: Collection[str] | None = None
+) -> list[StatementSite]:
+    """The repository's stored statement sites (only those in *files*, when given),
+    in the order they were read."""
+    rows = select(StatementSiteRow).where(StatementSiteRow.repository_id == repository_id)
+    if files is not None:
+        rows = rows.where(StatementSiteRow.file_path.in_(files))
+    result = await session.execute(rows.order_by(StatementSiteRow.ordinal))
     return [
         StatementSite(
             file_path=row.file_path,

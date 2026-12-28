@@ -8,8 +8,9 @@ import type {
 import { getTranslations } from "next-intl/server";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede, LedeLink } from "@repowise-dev/ui/shared/page-lede";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
+import { OverviewSection } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import { buildDsm, DsmMatrixView } from "@repowise-dev/ui/workspace/dsm";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
@@ -18,7 +19,9 @@ import {
   getWorkspaceConformance,
   getWorkspaceArchitecture,
 } from "@/lib/api/workspace";
+import { folderBeside } from "@repowise-dev/ui/workspace/system-map";
 import { ConformanceAiPrompt } from "./conformance-ai-prompt";
+import { RuleNames, emptyRules } from "./rule-names";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("conformance");
@@ -46,6 +49,13 @@ function reportState(
   if (!report.generated_at) return "never_ran";
   if ((report.rules_evaluated ?? 0) === 0) return "no_rules";
   return "checked";
+}
+
+/** A service's name, with its folder when the name does not say it. The id is `repo::folder`. */
+function nameAndFolder(name: string, id: string): string {
+  if (!name) return id;
+  const folder = folderBeside({ name, path: id.split("::")[1] ?? null });
+  return folder ? `${name} (${folder})` : name;
 }
 
 export default async function ConformancePage() {
@@ -126,7 +136,7 @@ export default async function ConformancePage() {
       <PageLede
         label={t("ledeLabel")}
         value={fixed(metrics?.score, 1)}
-        unit={t("ledeUnit")}
+        unit={metrics?.score != null ? t("ledeUnit") : undefined}
         {...(metrics?.architecture_type
           ? {
               band: {
@@ -154,6 +164,13 @@ export default async function ConformancePage() {
         ) : (
           <p>{t("ledeNoGraph")}</p>
         )}
+        {metrics?.score != null && metrics.evidence?.coverage && (
+          <p>
+            {t(metrics.evidence.state === "partial" ? "ledeCoveragePartial" : "ledeCoverage", {
+              coverage: metrics.evidence.coverage,
+            })}
+          </p>
+        )}
         <RuleSentence state={state} report={report} />
       </PageLede>
 
@@ -170,14 +187,11 @@ export default async function ConformancePage() {
       <OverviewSection
         title={t("dsmTitle")}
         description={t("dsmDescription")}
-        action={
-          <SectionLink href="/workspace/system-map" LinkComponent={Link}>
-            {t("dsmSystemMapLink")}
-          </SectionLink>
-        }
       >
         <DsmMatrixView matrix={matrix} {...(metrics ? { metrics } : {})} />
       </OverviewSection>
+
+      {state === "checked" && report && <RuleNames report={report} />}
 
       <OverviewSection
         title={
@@ -191,7 +205,7 @@ export default async function ConformancePage() {
           : {})}
       >
         {violations.length === 0 ? (
-          <ViolationsEmptyState state={state} />
+          <ViolationsEmptyState state={state} report={report} />
         ) : (
           <ul className="m-0 list-none divide-y divide-[var(--color-border-default)] border-t border-[var(--color-border-default)] p-0">
             {violations.map((v) => (
@@ -201,13 +215,13 @@ export default async function ConformancePage() {
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                   <span className="font-medium text-[var(--color-text-primary)]">
-                    {v.source_name || v.source}
+                    {nameAndFolder(v.source_name, v.source)}
                   </span>
                   <span aria-hidden className="text-[var(--color-text-tertiary)]">
                     →
                   </span>
                   <span className="font-medium text-[var(--color-text-primary)]">
-                    {v.target_name || v.target}
+                    {nameAndFolder(v.target_name, v.target)}
                   </span>
                   <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">
                     {v.edge_kind}
@@ -218,7 +232,7 @@ export default async function ConformancePage() {
                   <span className="font-mono text-[var(--color-warning)]">
                     {v.rule_source} !&gt; {v.rule_target}
                   </span>
-                  {v.rule_description ? ` — ${v.rule_description}` : ""}
+                  {v.rule_description ? <>: {withInlineCode(v.rule_description)}</> : null}
                 </p>
               </li>
             ))}
@@ -290,11 +304,14 @@ async function RuleSentence({
   if (state === "checked") {
     const n = report?.rules_evaluated ?? 0;
     const v = report?.violations?.length ?? 0;
+    const empty = emptyRules(report);
     return (
       <p>
         {v === 0
           ? t("ruleCheckedClean", { rules: n })
           : t("ruleCheckedViolations", { rules: n, violations: v })}
+        {empty > 0 && <> {t("ruleNames.lede", { count: empty })}</>}
+        {report?.matchers_not_checked && <> {t("ruleNames.ledeNotChecked")}</>}
       </p>
     );
   }
@@ -337,11 +354,23 @@ async function RuleSentence({
  */
 async function ViolationsEmptyState({
   state,
+  report,
 }: {
   state: ReturnType<typeof reportState>;
+  report: ConformanceReport | null;
 }) {
   const t = await getTranslations("conformance");
   if (state === "checked") {
+    // A rule that matched nothing has not passed, so this is no clean result.
+    if (emptyRules(report) > 0 || report?.matchers_not_checked) {
+      return (
+        <EmptyState
+          className="p-6"
+          title={t("emptyNoRulesBrokenTitle")}
+          description={t("emptySomeNamesDescription")}
+        />
+      );
+    }
     return (
       <EmptyState
         tone="positive"
@@ -356,7 +385,7 @@ async function ViolationsEmptyState({
       <EmptyState
         className="p-6"
         title={t("emptyNoRulesDeclaredTitle")}
-        description={t("emptyNoRulesDeclaredDescription")}
+        description={withInlineCode(t("emptyNoRulesDeclaredDescription"))}
       />
     );
   }
@@ -365,7 +394,7 @@ async function ViolationsEmptyState({
       <EmptyState
         className="p-6"
         title={t("emptyNotCheckedTitle")}
-        description={t("emptyNotCheckedDescription")}
+        description={withInlineCode(t("emptyNotCheckedDescription"))}
       />
     );
   }

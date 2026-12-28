@@ -53,18 +53,17 @@ def _razor_name(path: PurePosixPath) -> str:
 _NAMERS = {"svelte": _svelte_name, "vue": _vue_name, "razor": _razor_name, "astro": _vue_name}
 
 
+def component_name(file_path: str, language: str) -> str | None:
+    """The name of the component that *file_path* is, None where it is none."""
+    path, namer = PurePosixPath(file_path), _NAMERS.get(language)
+    name = namer(path) if path.stem and namer is not None else ""
+    return name if name and (name[0].isalpha() or name[0] == "_") else None
+
+
 def sfc_component_symbols(root: Node, src: str, file_info: FileInfo) -> list[Symbol]:
     """Return the single component symbol for a ``.svelte`` / ``.vue`` / ``.razor`` / ``.astro`` file."""
-    path = PurePosixPath(file_info.path)
-    if not path.stem:
-        return []
-
-    namer = _NAMERS.get(file_info.language)
-    if namer is None:
-        return []
-
-    name = namer(path)
-    if not name or not (name[0].isalpha() or name[0] == "_"):
+    name = component_name(file_info.path, file_info.language)
+    if name is None:
         return []
 
     end_line = root.end_point[0] + 1

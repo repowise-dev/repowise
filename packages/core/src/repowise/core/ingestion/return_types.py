@@ -12,40 +12,23 @@ _CPP_PREFIX = re.compile(r"^(?:(?:const|volatile|typename|class|struct)\s+)+")
 _CPP_SUFFIX = re.compile(r"\s*(?:\*|&|&&)\s*$")
 
 
-def _matching_angle(signature: str, start: int) -> int | None:
-    """Index of the ``>`` that closes the ``<`` at ``start``, ignoring arrows."""
+def _group_close(
+    signature: str, start: int, opener: str, closer: str, *, arrows: bool = False
+) -> int | None:
+    """Index of the *closer* that balances the *opener* at *start*, else None."""
     depth = 0
     previous = ""
     for index in range(start, len(signature)):
         char = signature[index]
-        arrow = char == ">" and previous in ("-", "=")
-        if char == "<" and not arrow:
+        arrow = arrows and char == closer and previous in ("-", "=")
+        if char == opener and not arrow:
             depth += 1
-        elif char == ">" and not arrow:
+        elif char == closer and not arrow:
             depth -= 1
             if depth == 0:
                 return index
         previous = char
     return None
-
-
-def _parameter_list_start(signature: str, start: int = 0) -> int:
-    """The first ``(`` of the parameter list, skipping a generic ``<...>`` group."""
-    index = start
-    previous = signature[start - 1] if start else ""
-    while index < len(signature):
-        char = signature[index]
-        if char == "<" and previous not in ("-", "="):
-            close = _matching_angle(signature, index)
-            if close is not None:
-                index = close + 1
-                previous = ">"
-                continue
-        if char == "(":
-            return index
-        previous = char
-        index += 1
-    return -1
 
 
 def declared_return_type(signature: str) -> str | None:
@@ -56,9 +39,9 @@ def declared_return_type(signature: str) -> str | None:
     (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
-    opened = _parameter_list_start(signature)
+    opened = parameter_list_start(signature)
+    arrow = -1
     if opened >= 0:
-        arrow = -1
         depth = 0
         for index in range(opened, len(signature)):
             depth += {"(": 1, ")": -1}.get(signature[index], 0)
@@ -74,6 +57,34 @@ def declared_return_type(signature: str) -> str | None:
 _PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 
 
+def parameter_list_start(signature: str, search_from: int = 0) -> int:
+    """Index of the ``(`` that opens the parameter list, -1 when there is none.
+
+    A bracketed type-parameter group sits before it and can hold parentheses:
+    ``<F: Fn(i32) -> i32>``, ``<F extends (x: number) => void>``, Go's
+    ``[T any, F func(T) bool]`` or a PEP 695 tuple constraint
+    (``def first[T: (int, str)](items)``). Groups that open before the first
+    ``(`` are skipped.
+    """
+    index = search_from
+    while index < len(signature):
+        char = signature[index]
+        if char == "<" and (index == 0 or signature[index - 1] not in ("-", "=")):
+            close = _group_close(signature, index, "<", ">", arrows=True)
+            if close is not None:
+                index = close + 1
+                continue
+        if char == "[":
+            close = _group_close(signature, index, "[", "]")
+            if close is not None:
+                index = close + 1
+                continue
+        if char == "(":
+            return index
+        index += 1
+    return -1
+
+
 def signature_parameters(signature: str) -> list[str] | None:
     """The top-level parameter texts of a stored callable signature.
 
@@ -82,7 +93,7 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    start = _parameter_list_start(signature, 0 if operator < 0 else operator + len("operator()"))
+    start = parameter_list_start(signature, 0 if operator < 0 else operator + len("operator()"))
     if start < 0:
         return None
     pieces: list[str] = []

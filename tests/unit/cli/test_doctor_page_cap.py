@@ -110,7 +110,7 @@ async def _build_repo(tmp_path: Path) -> Path:
     # Every page is indexed, so a healthy repository reports no drift in either
     # direction. That isolates what this test is about: the canary's FTS row has
     # a page behind it, and is only an "orphan" if the check cannot see it.
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index_many(
         [(r["id"], r["title"], r["content"], "", r["target_path"], "") for r in rows]
