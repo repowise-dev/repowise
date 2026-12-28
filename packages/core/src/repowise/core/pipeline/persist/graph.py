@@ -10,6 +10,7 @@ from typing import Any
 import structlog
 
 from repowise.core.entry_candidacy import is_reachability_root
+from repowise.core.ingestion.call_overload_selection import C_LINKAGE_LANGUAGES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from .prune import _PRUNE_CHUNK
@@ -210,9 +211,10 @@ async def persist_graph_nodes(
         _stamp_betweenness_commit(node_dict, node_type, bc, sym_bc, bt_commits)
 
         community_meta = _community_meta(node_id, node_type, cd, sc, ci, ep_scores)
-        if body := data.get("defined_by"):
-            # The body of a C or C++ prototype. Readers must not pair the two by name again.
-            community_meta["defined_by"] = body
+        if data.get("language") in C_LINKAGE_LANGUAGES and data.get("kind") in ("function", "method"):
+            # The body of a prototype, for readers not to pair the two by name again. None is
+            # written too: an index without the key is from before.
+            community_meta["defined_by"] = data.get("defined_by")
         node_dict["community_meta_json"] = json.dumps(community_meta)
 
         if node_type == "symbol":

@@ -7,13 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
     batch_upsert_symbols,
 )
-from repowise.core.persistence.models import Repository
+from repowise.core.persistence.models import GraphNode, Repository
 from repowise.core.pipeline.persist.graph import _edge_row, persist_graph_nodes
 from repowise.server.mcp_server import tool_search_symbols
 from repowise.server.mcp_server._symbol_lookup import resolve_symbol_rows
@@ -24,6 +25,8 @@ FILES = {
     "net/send.cpp": '#include "send.h"\nint net::Send(int n) { return n; }\n',
     "net/relay.cpp": "class Relay { int Send(int n); };\nint Relay::Send(int n) { return n; }\n",
     "app/main.cpp": '#include "../net/send.h"\nint run() { return net::Send(1); }\n',
+    "plain.h": "int plain();\n",
+    "plain.cpp": '#include "plain.h"\nint plain() { return 1; }\n',
     # Two functions of one name, one of them only declared.
     "a.h": "namespace a { int Probe(); }\n",
     "b.h": "namespace b { int Probe(); }\n",
@@ -78,13 +81,28 @@ async def test_a_declaration_without_a_body_has_no_other_functions_callers(sessi
     assert [row["symbol_id"] for row in card["callers"]] == ["b.cpp::use_b"]
 
 
+async def test_an_index_from_before_the_pairing_links_a_lone_body_by_name(session, repository) -> None:
+    for node in await session.scalars(select(GraphNode)):
+        node.community_meta_json = "{}"
+    await session.flush()
+    # Of one parent, as ever; the body outside its namespace waits for the next update.
+    card = await _card(session, repository, "plain.h::plain")
+    assert card["docs"]["definition"] == "plain.cpp::plain"
+    card = await _card(session, repository, "net/send.h::Send")
+    assert "definition" not in card["docs"]
+    assert not card["callers"]
+    assert (await _card(session, repository, "Send"))["docs"]["file_path"] == "net/send.h"
+
+
 async def test_a_path_still_names_the_declaration(session, repository) -> None:
     rows = await resolve_symbol_rows(session, repository.id, "send.h::Send")
     assert [r.symbol_id for r in rows] == ["net/send.h::Send"]
 
 
-@pytest.mark.parametrize("symbol_kind", [None, "function"])
-async def test_a_search_leads_with_the_body(session, repository, monkeypatch, symbol_kind) -> None:
+@pytest.fixture
+def search(session, repository, monkeypatch):
+    """A symbol search of the indexed files."""
+
     class Held:
         async def __aenter__(self):
             return session
@@ -98,8 +116,25 @@ async def test_a_search_leads_with_the_body(session, repository, monkeypatch, sy
     monkeypatch.setattr(tool_search_symbols, "get_session", lambda _factory: Held())
     monkeypatch.setattr(tool_search_symbols, "_get_repo", held)
     ctx = SimpleNamespace(session_factory=None, path=None)
-    found = await tool_search_symbols.search_symbols_single(ctx, "Send", 5, symbol_kind=symbol_kind)
-    assert (found[0]["symbol_id"], found[0]["kind"]) == ("net/send.cpp::net::Send", "function")
-    others = {r["symbol_id"] for r in found[1:]}
+
+    async def run(symbol_kind: str | None) -> list[tuple[str, str]]:
+        found = await tool_search_symbols.search_symbols_single(ctx, "Send", 5, symbol_kind=symbol_kind)
+        return [(r["symbol_id"], r["kind"]) for r in found]
+
+    return run
+
+
+@pytest.mark.parametrize("symbol_kind", [None, "function"])
+async def test_a_search_leads_with_the_body(search, symbol_kind) -> None:
+    found = await search(symbol_kind)
+    assert found[0] == ("net/send.cpp::net::Send", "function")
+    others = {symbol_id for symbol_id, _ in found[1:]}
     assert "net/send.h::Send" in others
     assert ("net/relay.cpp::Relay::Send" in others) is (symbol_kind is None)
+
+
+async def test_a_search_for_methods_leaves_the_body_out(search) -> None:
+    found = await search("method")
+    assert {kind for _, kind in found} == {"method"}
+    assert "net/relay.cpp::Relay::Send" in {symbol_id for symbol_id, _ in found}
+    assert "net/send.cpp::net::Send" not in {symbol_id for symbol_id, _ in found}
