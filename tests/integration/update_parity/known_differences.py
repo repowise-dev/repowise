@@ -212,11 +212,6 @@ TO_FIX = (
         ("cool_untouched_hotspots",),
     ),
     Known(
-        "the age of dead code stands still on a commit without code",
-        ("dead_code_findings.age_days",),
-        ("edit_docs_only",),
-    ),
-    Known(
         "a function whose last caller is gone keeps an empty list of tests",
         ("function_facts.tests_json",),
         ("delete_a_file",),
