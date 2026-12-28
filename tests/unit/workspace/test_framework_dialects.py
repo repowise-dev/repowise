@@ -390,6 +390,27 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    def test_a_hono_route_registered_with_on_is_read(self, tmp_path: Path) -> None:
+        (tmp_path / "index.ts").write_text(
+            "import { Hono } from 'hono';\n"
+            "const app = new Hono();\n"
+            "app.on('PUT', '/users/:id', save);\n"
+            "app.on(['GET', 'DELETE'], '/files/:name', file);\n"
+            "app.on('post', ['/orders', '/en/orders'], add);\n"
+            "app.on('PURGE', '/cache', purge);\n"
+            "const $admin = new Hono();\n$admin.on('PATCH', '/flags', flag);\n"
+            "emitter.on('GET', '/event', log);\n",
+            encoding="utf-8",
+        )
+        assert set(_providers(tmp_path)) == {
+            "http::PUT::/users/{param}",
+            "http::GET::/files/{param}",
+            "http::DELETE::/files/{param}",
+            "http::POST::/orders",
+            "http::POST::/en/orders",
+            "http::PATCH::/flags",
+        }
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.
