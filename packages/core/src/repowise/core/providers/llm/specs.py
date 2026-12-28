@@ -57,6 +57,8 @@ class ProviderSpec:
     public_hosts: tuple[str, ...] = ()
     #: Credentials the SDK reads from the environment and sends beside the key.
     extra_credential_envs: tuple[str, ...] = ()
+    #: Given no key, the SDK looks up the model vendor's own one in the environment.
+    finds_vendor_keys: bool = False
     #: Runs with no API key: out-of-band login, a local model, or a proxy.
     keyless: bool = False
     #: Runs with no key when ``base_url`` is a local server (LM Studio, vLLM).
@@ -283,6 +285,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("groq/openai/gpt-oss-120b",),
         api_key_envs=("LITELLM_API_KEY",),
         base_url_envs=("LITELLM_BASE_URL", "LITELLM_API_BASE"),
+        finds_vendor_keys=True,
         keyless=True,
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="litellm",

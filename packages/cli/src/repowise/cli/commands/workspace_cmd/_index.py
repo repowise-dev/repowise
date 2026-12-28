@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
+
 from repowise.cli.helpers import (
     console,
     find_workspace_root,
@@ -254,7 +256,8 @@ def _resolve_docs_provider(
         )
     except Exception as exc:
         console.print(
-            f"  [yellow]Provider unavailable ({exc}); building documentation from code.[/yellow]"
+            f"  [yellow]Provider unavailable ({escape(str(exc))}); building documentation from code.[/yellow]",
+            soft_wrap=True,
         )
         return None
     console.print(

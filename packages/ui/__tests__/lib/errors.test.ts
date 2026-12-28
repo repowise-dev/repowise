@@ -27,6 +27,12 @@ describe("toFriendlyMessage", () => {
     );
   });
 
+  it("shows a refusal's own words, without the status", () => {
+    expect(toFriendlyMessage(new Error("API error 403: This token can't change it."))).toBe(
+      "This token can't change it.",
+    );
+  });
+
   it("falls back for empty and object-ish errors", () => {
     expect(toFriendlyMessage(new Error(""))).toBe(DEFAULT_ERROR_MESSAGE);
     expect(toFriendlyMessage({})).toBe(DEFAULT_ERROR_MESSAGE);
