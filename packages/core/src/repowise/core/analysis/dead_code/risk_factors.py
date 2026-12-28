@@ -58,6 +58,7 @@ RISK_CAP_CONFIDENCE: float = 0.4
 # (``serving.split_listed``).
 LIST_FLOOR: float = 0.5
 
+
 class Doubt(Enum):
     """What can speak against a finding. Raised with ``DeadCodeFindingData.doubt``."""
 
