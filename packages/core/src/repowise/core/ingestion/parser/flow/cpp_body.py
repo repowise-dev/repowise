@@ -76,8 +76,8 @@ _MADE_RE = re.compile(r"(?:::)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\{.*\}", re.D
 
 def _number_type(written: str) -> str:
     written = written.lower().replace("'", "")
-    if not written.startswith("0x") and any(c in written for c in ".e"):
-        return "float" if written.endswith("f") else "double"
+    if "p" in written or (not written.startswith("0x") and any(c in written for c in ".e")):
+        return {"f": "float", "l": "long double"}.get(written[-1], "double")
     suffix = written[len(written.rstrip("ulz")) :]
     word = _INTEGERS.get(suffix.replace("u", ""), "int")
     return f"unsigned {word}" if "u" in suffix else word
