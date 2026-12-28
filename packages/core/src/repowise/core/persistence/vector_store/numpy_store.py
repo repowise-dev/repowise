@@ -231,6 +231,17 @@ def read_vector_manifest(store_dir: str | Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def holds_real_vectors(store_dir: str | Path) -> bool:
+    """Whether the store holds a real embedder's vectors, which a keyless run must not replace."""
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    manifest = read_vector_manifest(store_dir) or {}
+    return bool(manifest.get("segments")) and manifest.get("dim") not in (
+        None,
+        MockEmbedder.dimensions,
+    )
+
+
 def read_recorded_vector_dim(store_dir: str | Path) -> int | None:
     """The width the store's vectors have, or ``None`` when it holds none."""
     manifest = read_vector_manifest(store_dir)
@@ -1203,6 +1214,21 @@ class NumpyVectorStore(VectorStore):
             ordered = list(self._ordered)
         live = _live_rows([seg.meta for seg in ordered])
         return {page_id for page_id in page_ids if page_id in live}
+
+    async def stored_texts(self, page_ids: set[str]) -> dict[str, tuple[str, str]]:
+        """The ``(title, snippet)`` each stored id was embedded with; no vector is read."""
+        await self.open()
+        with self._state_lock:
+            ordered = list(self._ordered)
+
+        def read() -> dict[str, tuple[str, str]]:
+            return {
+                page_id: (ordered[si].meta.titles[row], ordered[si].snippet(row))
+                for page_id, (si, row) in _live_rows([seg.meta for seg in ordered]).items()
+                if page_id in page_ids
+            }
+
+        return await asyncio.to_thread(read)
 
     async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
         """Copy stored rows to new ids in one commit, without embedding.

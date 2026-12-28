@@ -4,6 +4,7 @@
  * host decides from the tab the page actually opens on.
  */
 
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FileDetailResponse } from "@repowise-dev/types/files";
@@ -11,12 +12,21 @@ import type { FileDetailResponse } from "@repowise-dev/types/files";
 const mocks = vi.hoisted(() => ({
   getFileDetail: vi.fn(),
   getFileContent: vi.fn(),
+  pages: [] as Array<{ id: string; target_path: string | null }>,
   panelArgs: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@/lib/api/files", () => ({
   getFileDetail: mocks.getFileDetail,
   getFileContent: mocks.getFileContent,
+}));
+vi.mock("@/lib/hooks/use-pages", () => ({
+  usePages: () => ({ pages: mocks.pages, error: undefined, isLoading: false, mutate: vi.fn() }),
+}));
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...rest }: { href: string; children?: React.ReactNode; [k: string]: unknown }) => (
+    <a href={href} {...rest}>{children}</a>
+  ),
 }));
 vi.mock("@repowise-dev/ui/files", async (importActual) => {
   const actual = await importActual<typeof import("@repowise-dev/ui/files")>();
@@ -208,5 +218,25 @@ describe("file page Markdown", () => {
     const page = await renderPage(undefined, undefined, path);
     expect(page.initialTab).toBe("overview");
     expect(page.docSlot.props.role).toBe("alert");
+  });
+
+  it("links backticked file and directory refs in a generated page via pageHref", async () => {
+    mocks.pages = [
+      { id: "file_page:src/utils.py", target_path: "src/utils.py" },
+      { id: "module:src/auth", target_path: "src/auth" },
+    ];
+    mocks.getFileDetail.mockResolvedValue(
+      makeDetail({
+        file_path: "src/app.py",
+        wiki_page: {
+          ...wiki,
+          content: "Calls `src/utils.py` and delegates to `src/auth`.",
+        },
+      }),
+    );
+    const page = await renderPage("doc", undefined, "src/app.py");
+    const html = renderToStaticMarkup(page.docSlot);
+    expect(html).toContain('href="/repos/repo-1/files/src/utils.py"');
+    expect(html).toContain('href="/repos/repo-1/docs?page=module%3Asrc%2Fauth"');
   });
 });

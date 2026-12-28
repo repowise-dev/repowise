@@ -131,6 +131,7 @@ def test_kimi_repo_config_passes_key_model_and_base_url(clean_env, tmp_path, mon
 
     monkeypatch.setattr("repowise.core.providers.llm.registry.get_provider", fake_get_provider)
 
+    pc.trust_base_url(repo, "https://kimi.example/v1")
     pc.get_chat_provider_instance(repo_path=str(repo), repo_id="kimi-repo")
 
     assert captured["provider_id"] == "kimi"

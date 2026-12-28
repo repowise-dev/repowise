@@ -1211,6 +1211,8 @@ export interface FileSignals {
   lines_added_90d: number | null;
   lines_deleted_90d: number | null;
   commit_count_90d: number | null;
+  /** On the Hotspots list. Absent on older servers. */
+  is_hotspot?: boolean | null;
   age_days: number | null;
   // People — who owns it recently vs over its whole life.
   primary_owner_name: string | null;

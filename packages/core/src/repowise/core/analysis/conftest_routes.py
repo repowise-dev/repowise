@@ -67,18 +67,20 @@ from __future__ import annotations
 
 import ast
 import builtins
+import os
 import re
 import symtable
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.pyparse import parse_python, symtable_python
 
@@ -551,10 +553,15 @@ def local_names(source: str) -> frozenset[str]:
     import-time side effect that patches the standard library.
     """
     try:
-        tree = parse_python(source)
-        table = symtable_python(source)
+        return _read_local_names(source)
     except (SyntaxError, ValueError):
         return frozenset()
+
+
+def _read_local_names(source: str) -> frozenset[str]:
+    """:func:`local_names`, raising for text that does not parse now."""
+    tree = parse_python(source)
+    table = symtable_python(source)
     counts: dict[str, int] = {}
     for node in ast.walk(tree):
         for n in _bound_names(node):
@@ -594,9 +601,16 @@ def _reexports(source: str, here: tuple[str, ...]) -> tuple[tuple[str, tuple[str
     """``(bound name, module, the name imported)`` for each name *source* binds once,
     by a top-level ``from`` import."""
     try:
-        tree = parse_python(source)
+        return _read_reexports(source, here)
     except (SyntaxError, ValueError):
         return ()
+
+
+def _read_reexports(
+    source: str, here: tuple[str, ...]
+) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """:func:`_reexports`, raising for text that does not parse now."""
+    tree = parse_python(source)
     counts = Counter(n for node in ast.walk(tree) for n in _bound_names(node))
     if "*" in counts:
         return ()
@@ -632,26 +646,77 @@ def _module_file(
     return found.pop() if len(found) == 1 else None
 
 
-def entry_names(path: str, read: Callable[[str], str | None]) -> EntryNames:
+_NAMES_FILENAME = "conftest_names_cache.pkl"
+# Every module whose code decides what a route entry's text says; the builtins
+# of this process decide it too, and a host can add to them.
+_NAMES_SOURCES = (
+    "analysis/conftest_routes.py",
+    "ingestion/languages/python_strings.py",
+    "pyparse.py",
+    "file_facts.py",
+)
+# Two searches of one index run judge different entries, so each keeps the other's.
+_SPARE_NAMES = 4096
+
+
+class NameFacts(FileFacts[Any]):
+    """What the texts of route entries say, by their digest, kept in *cache_dir* when given.
+
+    A text that does not parse is not kept: it may be memory that was short.
+    """
+
+    def __init__(self, cache_dir: Path | None = None) -> None:
+        keep = cache_dir is not None and os.path.isdir(cache_dir)
+        code = fact_fingerprint(*_NAMES_SOURCES) if keep else None
+        super().__init__(
+            cache_dir if keep else None,
+            _NAMES_FILENAME,
+            f"{code}|{' '.join(sorted(dir(builtins)))}" if code else None,
+        )
+
+    def local_names(self, source: str) -> frozenset[str]:
+        """:func:`local_names` of *source*."""
+        try:
+            return self.fact(("local", text_digest(source)), lambda: _read_local_names(source))
+        except (SyntaxError, ValueError):
+            return frozenset()
+
+    def reexports(
+        self, source: str, here: tuple[str, ...]
+    ) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """:func:`_reexports` of *source*."""
+        key = ("reexports", text_digest(source), here)
+        try:
+            return self.fact(key, lambda: _read_reexports(source, here))
+        except (SyntaxError, ValueError):
+            return ()
+
+
+def entry_names(
+    path: str, read: Callable[[str], str | None], facts: NameFacts | None = None
+) -> EntryNames:
     """The :func:`local_names` of the file at *path*, and those it re-exports.
 
     A name the module binds once by ``from X import N`` reads ``X.N``, so when
     ``N`` is a local name of ``X`` its use depends on ``X``'s text alone. One
-    hop: a name ``X`` itself re-exports stays unresolved.
+    hop: a name ``X`` itself re-exports stays unresolved. *facts* are the kept
+    readings; without them each text is read once per process.
     """
+    names_of = facts.local_names if facts else local_names
+    reexports_of = facts.reexports if facts else _reexports
     source = read(path) or ""
     parts = module_parts(path)
     here = parts if PurePosixPath(path).name == "__init__.py" else parts[:-1]
     borrowed: dict[str, set[str]] = {}
-    for bound, module, name in _reexports(source, here):
+    for bound, module, name in reexports_of(source, here):
         origin = _module_file(module, path, read)
         if origin is None or origin == path:
             continue
-        names = local_names(read(origin) or "")
+        names = names_of(read(origin) or "")
         mine = {bound + n[len(name) :] for n in names if n == name or n.startswith(f"{name}.")}
         if mine:
             borrowed.setdefault(origin, set()).update(mine)
-    return EntryNames(local_names(source), {o: frozenset(n) for o, n in borrowed.items()})
+    return EntryNames(names_of(source), {o: frozenset(n) for o, n in borrowed.items()})
 
 
 def _dotted_read(name: ast.Name, parents: Mapping[int, ast.AST]) -> tuple[ast.AST, list[str]]:
@@ -1091,6 +1156,7 @@ async def scoped_candidates(
     plugin_loader: str | None = None,
     local_plugin: Callable[[str], bool] | None = None,
     read_source: Callable[[str], str | None] | None = None,
+    cache_dir: Path | None = None,
 ) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
     """Each target's ``[(test file, via)]`` with conftest routes narrowed, and the notes.
 
@@ -1100,12 +1166,16 @@ async def scoped_candidates(
     a conftest's text and *read_source* any file's, for the local names a
     conftest reads (without it, every read counts as reaching); *local_plugin*
     (:meth:`ConftestFacts.parse`) lets a conftest loading only installed plugins
-    be narrowed. Every conftest
+    be narrowed; *cache_dir* keeps what the entries' texts say for the next run.
+    Every conftest
     on a route that this module cannot narrow keeps today's answer: every test
     under it.
     """
     routes = _conftest_routes(found, entries, parents, parent_entries)
-    _judge_routes(routes, read, plugin_loader, read_source, local_plugin)
+    names = NameFacts(cache_dir) if cache_dir and routes and read_source else None
+    _judge_routes(routes, read, plugin_loader, read_source, local_plugin, names)
+    if names:
+        names.save(spare=_SPARE_NAMES)
     scope = await _load_scope(session, repo_id, routes, parents, test_files)
     out: dict[str, list[tuple[str, str]]] = {}
     notes: dict[tuple[str, str], list[str]] = {}
@@ -1151,6 +1221,7 @@ def _judge_routes(
     plugin_loader: str | None,
     read_source: Callable[[str], str | None] | None = None,
     local_plugin: Callable[[str], bool] | None = None,
+    names: NameFacts | None = None,
 ) -> None:
     """Set each route's use and reason. One parse per conftest and per entry; each distinct
     route through it is matched against it once."""
@@ -1168,8 +1239,8 @@ def _judge_routes(
         # The changed file's own local names may be what changed.
         others = route.entries - {target}
         for e in others - set(consts) if source_of else ():
-            consts[e] = entry_names(e, source_of)
-        stable = {e: names for e in others if e in consts and (names := consts[e].stable(target))}
+            consts[e] = entry_names(e, source_of, names)
+        stable = {e: own for e in others if e in consts and (own := consts[e].stable(target))}
         _judge(conf, route, facts[conf], plugin_loader, uses, stable)
 
 

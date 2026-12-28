@@ -101,6 +101,37 @@ async def test_ts_direct_caller_row_carries_its_call_line(session, populated_db,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False])
+async def test_a_caller_with_several_call_lines_says_how_many(
+    session, populated_db, tmp_path, live
+):
+    """The count goes with the line: a file that moved under the index shows neither."""
+    rid = populated_db
+    body = ["  pruneOld(1);", "  pruneOld(2);", "  pruneOld(3);"] if live else ["  other();"] * 3
+    _write(tmp_path, "src/diag.ts", ["export function tick() {", *body, "}"])
+    session.add_all(
+        [
+            _sym(rid, "src/poll.ts::pruneOld", lines=(10, 40)),
+            _sym(rid, "src/diag.ts::tick", lines=(1, 5)),
+            _edge(rid, "src/diag.ts::tick", "src/poll.ts::pruneOld", call_lines=[3, 2, 4]),
+        ]
+    )
+    await session.flush()
+
+    (row,) = await _callers(session, rid, "src/poll.ts::pruneOld", tmp_path)
+    ev = await callers.caller_evidence(
+        session, rid, "Who calls pruneOld?", {"pruneOld"}, [], repo_root=tmp_path
+    )
+    said = callers.caller_sentence(ev.rows)
+    if live:
+        assert (row["call_line"], row["call_lines_total"]) == (2, 3)
+        assert "tick (src/diag.ts:2 and 2 more lines) calls pruneOld." in said
+    else:
+        assert "call_line" not in row and "call_lines_total" not in row
+        assert "tick (src/diag.ts:1) calls pruneOld." in said
+
+
+@pytest.mark.asyncio
 async def test_python_wrapper_hop_row_carries_its_call_line(session, populated_db, tmp_path):
     rid = populated_db
     py = {"language": "python"}
@@ -371,7 +402,7 @@ async def test_get_context_without_callers_is_byte_identical(
         return None
 
     monkeypatch.setattr(call_graph, "attach_call_text", _noop)
-    monkeypatch.setattr(call_graph, "first_call_line", lambda _raw: None)
+    monkeypatch.setattr(call_graph, "call_line_fields", lambda _raw: {})
     for include in (None, ["callees"]):
         without = await get_context(targets=["src/diag.ts::tick"], include=include)
         assert _strip(shown[str(include)]) == _strip(without)

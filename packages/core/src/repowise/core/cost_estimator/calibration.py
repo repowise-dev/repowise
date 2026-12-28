@@ -13,6 +13,7 @@ drift — any error short-circuits to ``{}`` so the heuristic path runs.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import structlog
@@ -33,7 +34,7 @@ def load_telemetry_averages(repo_path: Path | str) -> dict[str, tuple[float, flo
         return {}
 
     try:
-        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
             cur = conn.execute(
                 """
                 SELECT page_type, AVG(input_tokens), AVG(output_tokens), COUNT(*)

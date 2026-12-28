@@ -315,3 +315,82 @@ def test_a_pull_during_the_update_leaves_both_stamps_on_one_commit(
     state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
     assert state["last_sync_commit"] == started_at
     assert asyncio.run(_db_snapshot(repo))["head_commit"] == started_at
+
+
+async def _stored_pairing(repo: Path, *, forget: bool = False) -> dict:
+    """What the stored row of the declaration ``geo.h::area`` says of its body. *forget*
+    leaves the index as one of an older version, before pairings were stored."""
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GraphNode
+
+    engine = create_engine(resolve_db_url(repo))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            rows = (await session.execute(select(GraphNode))).scalars().all()
+            if forget:
+                for row in rows:
+                    meta = json.loads(row.community_meta_json or "{}")
+                    meta.pop("defined_by", None)
+                    row.community_meta_json = json.dumps(meta)
+                await session.commit()
+            (row,) = [r for r in rows if r.node_id == "geo.h::area"]
+            meta = json.loads(row.community_meta_json)
+            return {"defined_by": meta["defined_by"]} if "defined_by" in meta else {}
+    finally:
+        await engine.dispose()
+
+
+def test_an_update_keeps_the_stored_pairing_of_an_untouched_header(tmp_path: Path, monkeypatch) -> None:
+    """The row of a C++ declaration names its body, which only other files say."""
+    from repowise.cli.helpers import save_state
+
+    repo = _make_git_repo(tmp_path)
+    body = '#include "all.h"\nint geo::area() { return 1; }\n'
+    files = {
+        "geo.h": "#pragma once\nnamespace geo { int area(); }\n",
+        "all.h": '#pragma once\n#include "geo.h"\n',
+        "geo.cpp": body,
+        **{f"fill/n{i}.cpp": f"void fill{i}() {{}}\n" for i in range(20)},
+    }
+    (repo / "fill").mkdir()
+
+    def commit(changed: dict[str, str | None]) -> None:
+        for path, text in changed.items():
+            if text is None:
+                (repo / path).unlink()
+            else:
+                (repo / path).write_text(text)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "edit")
+
+    def updated() -> dict:
+        result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
+        assert result.exit_code == 0, result.output
+        return asyncio.run(_stored_pairing(repo))
+
+    commit(files)
+    _index_full(repo)
+    save_state(repo, {"last_sync_commit": _git(repo, "rev-parse", "HEAD"), "docs_enabled": False})
+    paired, unpaired = {"defined_by": "geo.cpp::geo::area"}, {"defined_by": None}
+    assert asyncio.run(_stored_pairing(repo)) == paired
+    for changed, expected in (
+        ({"geo.cpp": body.replace("1", "2")}, paired),
+        ({"geo.cpp": body.replace("geo::area", "geo::other")}, unpaired),
+        ({"geo.cpp": body}, paired),
+        ({"all.h": "#pragma once\n"}, unpaired),
+        ({"all.h": files["all.h"]}, paired),
+        ({"geo.cpp": None}, unpaired),
+        ({"src.cpp": body}, {"defined_by": "src.cpp::geo::area"}),
+    ):
+        commit(changed)
+        assert updated() == expected, changed
+
+    # An index from an older version: the next update rebuilds, without a new commit.
+    from repowise.core.ingestion import graph_fingerprint
+    from repowise.core.pipeline.incremental import graph_seed
+
+    assert asyncio.run(_stored_pairing(repo, forget=True)) == {}
+    monkeypatch.setattr(graph_fingerprint, "graph_fingerprint", lambda: "newer")
+    monkeypatch.setattr(graph_seed, "_metric_memo_code", lambda: "newer")
+    assert updated() == {"defined_by": "src.cpp::geo::area"}

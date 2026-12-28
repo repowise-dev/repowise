@@ -1,7 +1,6 @@
 """C# files: no importer edge is weak evidence, and reference-assembly API is never dead.
 
-From dotnet/runtime: 274 C# files reported unreachable at 1.0 on git age alone
-(a servicing branch leaves nearly every file untouched for a year), among them
+From dotnet/runtime: 274 C# files reported unreachable, among them
 ``FileConfigurationExtensions.cs``, whose public ``SetBasePath`` the library's
 ``ref/`` assembly lists.
 """
@@ -11,10 +10,8 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
-from tests.unit.dead_code._helpers import _build_graph, _old_date
-
-_STALE = {"commit_count_90d": 0, "last_commit_at": _old_date(800), "age_days": 900}
+from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE, WEAK_DOUBT_CONFIDENCE
+from tests.unit.dead_code._helpers import _build_graph
 
 
 def _cls(name: str, language: str) -> dict:
@@ -31,9 +28,7 @@ def _cls(name: str, language: str) -> dict:
 
 def _analyze(nodes: dict, source_map: dict[str, bytes]):
     graph = _build_graph(nodes)
-    analyzer = DeadCodeAnalyzer(
-        graph, git_meta_map={path: dict(_STALE) for path in nodes}, source_map=source_map
-    )
+    analyzer = DeadCodeAnalyzer(graph, source_map=source_map)
     return analyzer.analyze({"detect_zombie_packages": False, "min_confidence": 0.0})
 
 
@@ -44,14 +39,14 @@ def _file_finding(report, path):
     )
 
 
-def test_csharp_file_is_capped_to_the_review_tier_whatever_its_age():
+def test_a_namespace_import_is_said_and_is_a_weak_doubt():
     path = "src/Linq/ExceptQueryOperator.cs"
     report = _analyze(
         {path: {"language": "csharp", "symbols": [_cls("ExceptQueryOperator", "csharp")]}},
         {path: b"namespace Linq;\n\ninternal sealed class ExceptQueryOperator\n{\n}\n"},
     )
     finding = _file_finding(report, path)
-    assert finding.confidence == pytest.approx(RISK_CAP_CONFIDENCE)
+    assert finding.confidence == pytest.approx(WEAK_DOUBT_CONFIDENCE)
     assert any("Imported by namespace" in line for line in finding.evidence)
 
 
@@ -92,10 +87,10 @@ def test_file_whose_type_another_file_names_is_capped():
     assert any("FilterRef.kt" in line for line in finding.evidence)
 
 
-def test_file_whose_types_nothing_names_keeps_its_age_score():
+def test_file_whose_types_nothing_names_is_listed():
     path = "pkg/orphan.py"
     report = _analyze(
         {path: {"language": "python", "symbols": [_cls("Orphan", "python")]}},
         {path: b"\n\nclass Orphan:\n    pass\n", "pkg/other.py": b"x = 1\n"},
     )
-    assert _file_finding(report, path).confidence == pytest.approx(1.0)
+    assert _file_finding(report, path).confidence == pytest.approx(WEAK_DOUBT_CONFIDENCE)

@@ -52,7 +52,6 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
         replace_doc_drift_guarded,
         replace_git_function_blame_for_files,
         save_coverage_files,
-        set_repo_function_mod_p80,
     )
 
     await _persist_dead_code(result, session, repo_id)
@@ -116,13 +115,6 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
         fn_blame_rows = getattr(hr, "function_blame_rows", None)
         if fn_blame_rows:
             await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
-        # The hotspot gate an incremental update will score against. Written
-        # only by a run that walked the whole repo (the analyzer leaves it None
-        # otherwise), so an incremental run cannot publish its changed-files
-        # subset as the repo-wide percentile.
-        fn_mod_p80 = getattr(hr, "repo_function_mod_p80", None)
-        if fn_mod_p80:
-            await set_repo_function_mod_p80(session, repo_id, fn_mod_p80)
         # Snapshot the run for trend tracking (rolling delete inside). From
         # the rows just written, by the same writer the update path uses.
         if not await _persist.snapshot_health_from_store(session, repo_id):

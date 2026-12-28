@@ -204,6 +204,30 @@ async def test_validate_reports_probe_failure(client: AsyncClient, monkeypatch) 
     assert "401" in body["error"]
 
 
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("AI" + "za" + "Ab3dEf6hIj9kLm2nOp5q", "[redacted]"),
+        ("sk" + "-" + "Ab3d", "[redacted]"),
+        ("key_" + "sk" + "-" + "Ab3dEf", "key_[redacted]"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_validate_blanks_a_key_the_provider_quotes(
+    client: AsyncClient, monkeypatch, key: str, shown: str
+) -> None:
+    repo = await create_test_repo(client)
+    from repowise.server import provider_config as pc
+
+    def fail(**_k: object) -> None:
+        raise RuntimeError(f"API key not valid: {key}")
+
+    monkeypatch.setattr(pc, "get_chat_provider_instance", fail)
+
+    resp = await client.post(f"/api/providers/anthropic/validate?repo_id={repo['id']}")
+    assert resp.json()["error"] == f"API key not valid: {shown}"
+
+
 @pytest.mark.asyncio
 async def test_validate_reports_missing_key(client: AsyncClient, monkeypatch) -> None:
     repo = await create_test_repo(client)

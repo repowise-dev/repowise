@@ -22,7 +22,7 @@ from ...git_refs import tracked_paths
 from ...support_paths import DOC_EXTENSIONS
 from ..git_cli import untracked_paths
 from .constants import VIEW_SUFFIXES
-from .name_occurrences import file_identifiers
+from .mentions import words
 
 #: Files whose text names no C# member: prose, styles, artwork, translations, data tables, and
 #: browser code, which reaches C# through attributes and hubs that hold on their own.
@@ -125,7 +125,7 @@ class NameSearch:
     def files_with(self, names: AbstractSet[str]) -> Iterator[tuple[str, bytes, list[bytes]]]:
         wanted = frozenset(name.encode() for name in names)
         for path, blob in self._texts.items():
-            found = wanted & file_identifiers(blob, path)
+            found = wanted & words(blob, path).names
             if found:
                 yield path, blob, sorted(found)
 

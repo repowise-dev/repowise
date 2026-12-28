@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...ingestion.open_calls import (
@@ -19,7 +19,7 @@ from ...ingestion.open_calls import (
     OpenCalls,
 )
 from ..models import GraphEdge, GraphNode, OpenCallsRow
-from ._shared import _BATCH_SIZE
+from ._shared import _BATCH_SIZE, _bulk_insert
 
 
 async def replace_open_calls(session: AsyncSession, repository_id: str, graph: Any) -> int:
@@ -47,8 +47,7 @@ async def replace_open_calls(session: AsyncSession, repository_id: str, graph: A
         for path, (version, packed) in fresh.items()
         if stored.get(path) != (version, packed)
     ]
-    for i in range(0, len(rows), _BATCH_SIZE):
-        await session.execute(insert(OpenCallsRow), rows[i : i + _BATCH_SIZE])
+    await _bulk_insert(session, OpenCallsRow, rows)
     return len({*gone, *(row["file_path"] for row in rows)})
 
 

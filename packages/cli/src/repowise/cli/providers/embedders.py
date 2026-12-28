@@ -11,6 +11,7 @@ from repowise.cli.providers.keys import (
     embedder_key_env_vars,
     resolve_embedder_api_key,
 )
+from repowise.core.redaction import redact_secrets
 
 
 def _embedder_kwargs(embedder_name: str, repo_path: Any = None) -> dict[str, Any]:
@@ -242,6 +243,27 @@ def resolve_embedder_for_repo(repo_path: Any) -> str:
     return resolve_embedder_name(repo_path=repo_path)[0]
 
 
+def same_model_without_key(name: str, repo_path: Any, recorded: str) -> bool:
+    """Whether embedder *name* is the *recorded* one (``embedder_identity``), key or no key."""
+    from repowise.core.persistence.vector_store.numpy_store import embedder_identity
+    from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, get_embedder
+    from repowise.core.providers.embedding.resolve import embedder_model_kwargs
+
+    # Built to read its model name, never called, so it needs no address or key.
+    kwargs = embedder_model_kwargs(name, repo_path)
+    if embedder_key_env_vars(name):
+        kwargs["api_key"] = "unset"
+    try:
+        return embedder_identity(get_embedder(name, **kwargs)) == recorded
+    except Exception:
+        # Its package or service is gone, so only the provider can be compared.
+        return recorded.split(":", 1)[0] == _BUILTIN_EMBEDDERS.get(name, ("", ""))[1]
+
+
+#: Failed builds this process already explained: one run builds the embedder several times.
+_FALLBACKS_SAID: set[tuple[Any, str]] = set()
+
+
 def build_embedder(
     embedder_name_resolved: str, repo_path: Any = None, *, fallback: bool = True
 ) -> Any:
@@ -309,18 +331,21 @@ def build_embedder(
                 searched = f"\nNo API key was found in any of:\n{places}"
 
         # Escaped: an install hint such as "repowise[local-embed]" is not markup.
-        problem = f"{type(exc).__name__}: {escape(str(exc))}{searched}"
+        problem = f"{type(exc).__name__}: {escape(redact_secrets(str(exc)))}{searched}"
         if not fallback:
             err_console.print(
                 f"[red]Embedder '{embedder_name_resolved}' could not be built:[/red] {problem}"
             )
             return None
+        if (repo_path, problem) in _FALLBACKS_SAID:
+            return KeylessEmbedder()
+        _FALLBACKS_SAID.add((repo_path, problem))
         err_console.print(
             f"[yellow]Embedder '{embedder_name_resolved}' could not be built:[/yellow] "
             f"{problem}\n"
             "Falling back to keyless embeddings, which means [bold]no semantic search[/bold] "
             "for this run.\nFull-text and symbol search are unaffected. Fix the key or "
-            "endpoint and run [cyan]repowise reindex[/cyan]\nto restore semantic search."
+            "endpoint: the next [cyan]repowise update[/cyan]\nthen embeds the pages left out."
         )
         return KeylessEmbedder()
     if embedder_name_resolved == "fastembed" and not _model_loads(

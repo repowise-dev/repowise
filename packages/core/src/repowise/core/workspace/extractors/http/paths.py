@@ -22,6 +22,10 @@ _PARAM_CONSTRAINT_RE = re.compile(r"(\{[A-Za-z_]\w*):(?:[^{}]|\{(?:[^{}]|\{[^{}]
 # Express 4 `:id(\d+)`, `:slug([a-z-]+)`: a parameter's inline regex.
 _EXPRESS_PARAM_REGEX_RE = re.compile(r"(:\w+)\((?:[^()]|\([^()]*\))*\)")
 
+# Express 5 `/users{/:id}`, `/:file{.:ext}`, `/assets{/*path}`: an optional
+# group opens with a separator and holds a `:name` or `*name` parameter.
+_EXPRESS_OPTIONAL_GROUP_RE = re.compile(r"\{([/.-][^{}]*[:*][A-Za-z_][^{}]*)\}")
+
 
 def normalize_http_path(path: str) -> str:
     """Normalize an HTTP path for matching.
@@ -35,9 +39,12 @@ def normalize_http_path(path: str) -> str:
 
     An optional route parameter (ASP.NET and Laravel ``{id?}``,
     ``{id:int?}``) loses its ``?`` first, so the query-string cut does not
-    end the path inside the brace.
+    end the path inside the brace. An Express 5 optional group
+    (``/users{/:id}``) loses its braces the same way, so it reads as the
+    segment it wraps rather than leaving a stray ``}`` behind.
     """
-    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip())
+    s = _EXPRESS_OPTIONAL_GROUP_RE.sub(r"\1", path.strip())
+    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", s)
     # A parameter's pattern may hold `?` (`:id(\d?)`), so it is removed before
     # the query-string cut. ASP.NET route constraints: `{id:int}` /
     # `{slug:regex(\d+)}` — strip the ``:type`` portion so the next

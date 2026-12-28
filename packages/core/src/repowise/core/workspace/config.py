@@ -12,7 +12,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 
 from repowise.core.workspace.grouping import declared_group
+from repowise.core.workspace.members import LeftOutMember, why_left_out
 
 _log = logging.getLogger("repowise.workspace.config")
 
@@ -34,6 +35,14 @@ WORKSPACE_CONFIG_FILENAME = ".repowise-workspace.yaml"
 # their tmp_path (GIT_CEILING_DIRECTORIES-style).
 WORKSPACE_CEILING_ENV_VAR = "REPOWISE_WORKSPACE_CEILING"
 WORKSPACE_DATA_DIR = ".repowise-workspace"
+
+# The files an update writes there. Named here, so that a reader that only looks
+# for the files does not import the code that builds them.
+BREAKING_CHANGES_FILENAME = "breaking_changes.json"
+CONFORMANCE_FILENAME = "conformance.json"
+CONTRACTS_FILENAME = "contracts.json"
+SYSTEM_GRAPH_FILENAME = "system_graph.json"
+
 CURRENT_VERSION = 1
 # A ``Contracts`` directory name, with or without a dotted prefix (``Sample.Contracts``).
 DEFAULT_CONTRACT_PROJECT_PATTERN = r"(?:.+\.)?contracts"
@@ -284,6 +293,8 @@ class WorkspaceConfig:
     default_repo: str | None = None
     contracts: ContractConfig = field(default_factory=ContractConfig)
     conformance: ConformanceConfig = field(default_factory=ConformanceConfig)
+    #: Listed in the file, but not worked on here: not in ``repos``, kept on save.
+    left_out: list[LeftOutMember] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # Serialization
@@ -294,7 +305,7 @@ class WorkspaceConfig:
         d: dict[str, Any] = {
             "version": self.version,
             "default_repo": self.default_repo,
-            "repos": [r.to_dict() for r in self.repos],
+            "repos": [r.to_dict() for r in self.listed],
         }
         # Only include contracts section if non-default. Compared whole, so a
         # setting added later is never dropped from the file on save.
@@ -382,12 +393,13 @@ class WorkspaceConfig:
         except Exception:
             _log.warning("Could not read %s before overwriting it", config_path, exc_info=True)
             return
-        dropped = previous - {e.alias for e in self.repos}
+        kept = {e.alias for e in self.listed}
+        dropped = previous - kept
         if dropped:
             _log.warning(
                 "Writing %s with %d repo(s), down from %d, dropping: %s",
                 config_path,
-                len(self.repos),
+                len(kept),
                 len(previous),
                 ", ".join(sorted(dropped)),
             )
@@ -396,6 +408,9 @@ class WorkspaceConfig:
     def load(cls, workspace_root: Path) -> WorkspaceConfig:
         """Load from ``workspace_root / .repowise-workspace.yaml``.
 
+        ``repos`` holds the members to work on, ``left_out`` the others (see
+        :func:`why_left_out`).
+
         Raises :class:`FileNotFoundError` if the config file does not exist.
         """
         config_path = workspace_root / WORKSPACE_CONFIG_FILENAME
@@ -403,11 +418,27 @@ class WorkspaceConfig:
             raise FileNotFoundError(f"Workspace config not found: {config_path}")
         text = config_path.read_text(encoding="utf-8")
         data = yaml.safe_load(text) or {}
-        return cls.from_dict(data)
+        config = cls.from_dict(data)
+        listed, config.repos = config.repos, []
+        for position, entry in enumerate(listed):
+            reason = why_left_out(workspace_root, entry)
+            if reason is None:
+                config.repos.append(entry)
+            else:
+                config.left_out.append(LeftOutMember(entry, position, reason))
+        return config
 
     # ------------------------------------------------------------------
     # Query helpers
     # ------------------------------------------------------------------
+
+    @property
+    def listed(self) -> list[RepoEntry]:
+        """Every member the file lists, in its order, worked on here or not."""
+        listed = list(self.repos)
+        for member in self.left_out:
+            listed.insert(member.position, member.entry)
+        return listed
 
     def get_repo(self, alias: str) -> RepoEntry | None:
         """Find a repo by alias. Returns ``None`` if not found."""
@@ -415,6 +446,10 @@ class WorkspaceConfig:
             if repo.alias == alias:
                 return repo
         return None
+
+    def get_left_out(self, alias: str) -> LeftOutMember | None:
+        """The listed member *alias* that is not worked on here, or ``None``."""
+        return next((m for m in self.left_out if m.entry.alias == alias), None)
 
     def get_primary(self) -> RepoEntry | None:
         """Return the primary/default repo entry, or ``None``."""
@@ -450,18 +485,24 @@ class WorkspaceConfig:
 
     def add_repo(self, entry: RepoEntry) -> None:
         """Add a repo entry. Raises ``ValueError`` if alias already exists."""
-        if self.get_repo(entry.alias) is not None:
+        if self.get_repo(entry.alias) is not None or self.get_left_out(entry.alias) is not None:
             raise ValueError(f"Repo alias already exists: {entry.alias}")
         self.repos.append(entry)
 
     def remove_repo(self, alias: str) -> RepoEntry | None:
         """Remove a repo by alias. Returns the removed entry or ``None``."""
-        for i, repo in enumerate(self.repos):
-            if repo.alias == alias:
-                removed = self.repos.pop(i)
-                if self.default_repo == alias:
-                    self.default_repo = self.repos[0].alias if self.repos else None
-                return removed
+        for at, removed in enumerate(self.listed):
+            if removed.alias != alias:
+                continue
+            self.repos = [r for r in self.repos if r is not removed]
+            self.left_out = [
+                replace(m, position=m.position - (m.position > at))
+                for m in self.left_out
+                if m.entry is not removed
+            ]
+            if self.default_repo == alias:
+                self.default_repo = self.repos[0].alias if self.repos else None
+            return removed
         return None
 
 
@@ -523,7 +564,7 @@ def _member_paths(ws_root: Path) -> Mapping[Path, str]:
 
 @lru_cache(maxsize=16)
 def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> Mapping[Path, str]:
-    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).repos}
+    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).listed}
 
 
 def workspace_member(repo_path: Path | str) -> tuple[Path, str] | None:

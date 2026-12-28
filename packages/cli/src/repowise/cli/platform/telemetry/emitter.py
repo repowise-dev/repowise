@@ -124,7 +124,7 @@ def _spawn_flusher() -> bool:
     if not sys.executable:
         return False
     try:
-        spawn_detached([_flusher_executable(), "-m", _FLUSHER_MODULE], os.getcwd())
+        spawn_detached([_flusher_executable(), "-P", "-m", _FLUSHER_MODULE], os.getcwd())
     except Exception:
         return False
     return True

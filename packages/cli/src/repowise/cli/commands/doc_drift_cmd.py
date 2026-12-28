@@ -63,7 +63,7 @@ async def _read(root: Path, *, min_confidence: float | None, kinds: tuple[str, .
 
     from repowise.core.persistence.crud import get_doc_drift_findings, serialize_doc_drift_row
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return _NO_INDEX
         session, repo_id = opened

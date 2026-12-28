@@ -14,7 +14,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import type {
-  ArchitectureGraph,
   CommunitySlice,
   CommunitySummaryItem,
   GraphExport,
@@ -105,7 +104,6 @@ export interface ArchitectureDataInput {
 
 export interface ArchitectureData {
   fullGraph: QueryState<GraphExportResponse>;
-  constellationGraph: QueryState<ArchitectureGraph>;
   deadCodeGraph: QueryState<GraphExport>;
   hotFilesGraph: QueryState<GraphExport>;
   communitySlice: QueryState<CommunitySlice>;
@@ -127,13 +125,9 @@ export function sliceKeys(input: ArchitectureDataInput) {
       tree || viewMode === "full" || viewMode === "unified"
         ? `full:${graphLimit ?? "default"}`
         : null,
-    constellation: canvas(viewMode === "architecture", `constellation:${pop}`),
     dead: canvas(viewMode === "dead", "dead"),
     hot: canvas(viewMode === "hotfiles", "hot"),
-    slice: canvas(
-      viewMode !== "architecture" && activeCommunity != null,
-      `slice:${activeCommunity}:${pop}`,
-    ),
+    slice: canvas(activeCommunity != null, `slice:${activeCommunity}:${pop}`),
     communities: canvas(true, `communities:${pop}`),
     narrowing: canvas(true, `communities:${populationKey(narrowingPopulation)}`),
   };
@@ -154,11 +148,6 @@ export function useArchitectureData(
   const api = host.api;
 
   const fullGraph = useHostQuery(keys.full, () => api.fullGraph(graphLimit), refreshToken);
-  const constellationGraph = useHostQuery(
-    keys.constellation,
-    () => api.architectureCommunityGraph(population) as Promise<ArchitectureGraph>,
-    refreshToken,
-  );
   const deadCodeGraph = useHostQuery(
     keys.dead,
     () => api.deadCodeGraph() as Promise<GraphExport>,
@@ -187,12 +176,11 @@ export function useArchitectureData(
 
   return {
     fullGraph,
-    constellationGraph,
     deadCodeGraph,
     hotFilesGraph,
     communitySlice,
     communities,
     narrowingCommunities,
-    error: firstError(fullGraph, constellationGraph, deadCodeGraph, hotFilesGraph, communitySlice),
+    error: firstError(fullGraph, deadCodeGraph, hotFilesGraph, communitySlice),
   };
 }

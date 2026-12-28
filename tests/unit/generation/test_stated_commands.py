@@ -53,6 +53,15 @@ def test_tox_and_pyproject_give_their_named_tasks(tmp_path: Path) -> None:
     assert _commands(tmp_path, files) == ["tox", "tox -e lint", "poe test", "hatch run lint"]
 
 
+def test_a_pyproject_saved_with_a_bom_states_the_same_tasks(tmp_path: Path) -> None:
+    text = '[tool.poe.tasks]\ntest = "pytest"\n'
+    assert _commands(tmp_path / "plain", {"pyproject.toml": text}) == ["poe test"]
+    bom = tmp_path / "bom"
+    bom.mkdir()
+    (bom / "pyproject.toml").write_text(text, encoding="utf-8-sig")
+    assert [c.command for c in stated_commands(bom)] == ["poe test"]
+
+
 def test_a_task_is_cited_at_its_own_declaration(tmp_path: Path) -> None:
     files = {
         "tox.ini": "# configure [testenv]\n[testenv]\n",
@@ -184,6 +193,13 @@ def test_a_malformed_ci_file_states_nothing(tmp_path: Path, text: str) -> None:
 def test_a_pyproject_that_cannot_be_read_states_nothing(tmp_path: Path, value: str) -> None:
     text = f"[tool.poe.tasks]\ntest = 'pytest'\n[tool.x]\na = {value}\n"
     assert _commands(tmp_path, {"pyproject.toml": text}) == []
+
+
+def test_a_malformed_pyproject_with_a_bom_states_nothing(tmp_path: Path) -> None:
+    bom = tmp_path / "bom"
+    bom.mkdir()
+    (bom / "pyproject.toml").write_text("[tool.poe.tasks\ntest = 'pytest'\n", encoding="utf-8-sig")
+    assert stated_commands(bom) == []
 
 
 def test_a_gitlab_job_that_does_not_check_a_change_is_left_out(tmp_path: Path) -> None:

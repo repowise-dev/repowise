@@ -51,7 +51,8 @@ async def test_overview_carries_the_stored_actions(setup_mcp, session):
     assert "next_actions_reason" not in result
     block = result["next_actions"]
     for horizon in ("week", "quarter"):
-        assert block[horizon]["total"] == view["horizons"][horizon]["total"]
+        by_tier = view["horizons"][horizon]["by_tier"]
+        assert block[horizon]["total"] == by_tier.get("act_now", 0) + by_tier.get("plan", 0)
     # Rows for the nearest horizon only, in the order the UI reads them.
     assert [a["id"] for a in block[lead]["actions"]] == [
         a["id"] for a in view["horizons"][lead]["actions"][:3]
@@ -183,6 +184,44 @@ def test_the_default_cut_is_one_horizon_with_one_line_impacts():
     assert set(first) == {"id", "tier", "title", "impact", "target"}
     assert first["impact"] == "First."
     assert len(second["impact"]) <= 140 and second["impact"].endswith("…")
+
+
+def test_the_total_counts_work_rows_not_setup_rows():
+    # The CLI counts act_now + plan; the overview said 14 where `repowise
+    # next` said 9 because setup and tuning rows were in its total too.
+    def row(i, tier):
+        return {"id": f"act_{i}", "tier": tier, "title": f"T{i}", "impact": "x",
+                "done_when": "d", "target": {"kind": "file", "path": f"a{i}.py"}}
+
+    rows = [row(i, "plan") for i in range(3)] + [row(i, "improve_signal") for i in range(3, 5)]
+    horizon = {"actions": rows, "total": 5, "by_tier": {"plan": 3, "improve_signal": 2}}
+    view = {"horizons": {"week": horizon, "quarter": dict(horizon)},
+            "setup": {"open": 2}}  # fmt: skip
+
+    for full in (False, True):
+        block = compact_actions_view(view, full=full)
+        assert block["week"]["total"] == 3
+        assert block["quarter"]["total"] == 3
+        assert block["setup"]["open"] == 2
+
+
+def test_the_lead_is_the_horizon_with_work_not_a_week_of_setup_rows():
+    def row(i, tier):
+        return {"id": f"act_{i}", "tier": tier, "title": f"T{i}", "impact": "x",
+                "done_when": "d", "target": {"kind": "file", "path": f"a{i}.py"}}
+
+    setup, plan = row(0, "improve_signal"), row(1, "plan")
+    week = {"actions": [setup], "total": 1, "by_tier": {"improve_signal": 1}}
+    quarter = {"actions": [plan, setup], "total": 2, "by_tier": {"plan": 1, "improve_signal": 1}}
+
+    block = compact_actions_view({"horizons": {"week": week, "quarter": quarter}}, full=False)
+    assert block["week"] == {"total": 0}
+    assert block["quarter"]["total"] == 1
+    assert [a["id"] for a in block["quarter"]["actions"]] == ["act_1", "act_0"]
+
+    # No work anywhere: the setup rows still show.
+    block = compact_actions_view({"horizons": {"week": week, "quarter": week}}, full=False)
+    assert [a["id"] for a in block["week"]["actions"]] == ["act_0"]
 
 
 def test_a_repository_wide_target_sends_no_empty_path():

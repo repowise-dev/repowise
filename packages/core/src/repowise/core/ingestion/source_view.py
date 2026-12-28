@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
+from repowise.core.private_paths import is_private_path, servable_path
+
 #: How long one :meth:`DiskSource.grep` may run before it answers with nothing.
 GREP_SECONDS = 5.0
 
@@ -46,14 +48,16 @@ class DiskSource:
         self.root = Path(str(root))
 
     def read(self, rel: str, *, allow_extracted: bool = False) -> str | None:
-        """Refuses any path that resolves outside the root: an index row is not
-        a trust boundary. Decoding is lossy on purpose (``errors="replace"``),
+        """Refuses a private file and any path that resolves outside the root: an
+        index row is not a trust boundary. Decoding is lossy on purpose (``errors="replace"``),
         so a latin-1 file degrades one field instead of failing the call.
         Extraction failures read as unavailable.
         """
         from .document_extractors import DocumentExtractionError
         from .source_reader import read_source
 
+        if servable_path(self.root, rel) is None:
+            return None
         try:
             source = read_source(self.root, rel, allow_extracted=allow_extracted)
             if source is None:
@@ -70,7 +74,7 @@ class DiskSource:
         ignore_case: bool = False,
         limit: int,
     ) -> list[tuple[str, int, str]]:
-        """Tracked text files only (``-I``), bounded by :data:`GREP_SECONDS`."""
+        """Tracked text files only (``-I``), private ones left out, bounded by :data:`GREP_SECONDS`."""
         # A path with a non-ASCII byte prints quoted by default, a name no file has.
         args = ["git", "--no-pager", "-c", "core.quotepath=off", "grep", "--no-color", "-n", "-I"]
         if ignore_case:
@@ -91,9 +95,11 @@ class DiskSource:
         except (OSError, ValueError, subprocess.SubprocessError):
             return []
         out: list[tuple[str, int, str]] = []
-        for raw in proc.stdout.split("\n")[:limit]:
+        for raw in proc.stdout.split("\n"):
+            if len(out) == limit:
+                break
             path, _, rest = raw.partition(":")
             num, _, text = rest.partition(":")
-            if num.isdigit():
+            if num.isdigit() and not is_private_path(path):
                 out.append((path, int(num), text))
         return out

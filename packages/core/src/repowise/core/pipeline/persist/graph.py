@@ -10,6 +10,7 @@ from typing import Any
 import structlog
 
 from repowise.core.entry_candidacy import is_reachability_root
+from repowise.core.ingestion.languages.families import C_LINKAGE_LANGUAGES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from .prune import _PRUNE_CHUNK
@@ -210,6 +211,10 @@ async def persist_graph_nodes(
         _stamp_betweenness_commit(node_dict, node_type, bc, sym_bc, bt_commits)
 
         community_meta = _community_meta(node_id, node_type, cd, sc, ci, ep_scores)
+        if data.get("language") in C_LINKAGE_LANGUAGES and data.get("kind") in ("function", "method"):
+            # The body of a prototype, for readers not to pair the two by name again. None is
+            # written too: an index without the key is from before.
+            community_meta["defined_by"] = data.get("defined_by")
         node_dict["community_meta_json"] = json.dumps(community_meta)
 
         if node_type == "symbol":
@@ -446,7 +451,6 @@ def _edge_row(source: str, target: str, data: dict) -> dict:
         "type_only": bool(data.get("type_only", False)),
         "deferred": bool(data.get("deferred", False)),
         "guarded": bool(data.get("guarded", False)),
-        "module_form": bool(data.get("module_form", False)),
     }
 
 
@@ -861,7 +865,6 @@ _EDGE_ROW_FIELDS = (
     "type_only",
     "deferred",
     "guarded",
-    "module_form",
 )
 
 

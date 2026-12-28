@@ -7,7 +7,7 @@ import { PageLede } from "@repowise-dev/ui/shared/page-lede";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import type { RepoPairSummary } from "@repowise-dev/ui/workspace/repo-pair-table";
-import { formatNumber } from "@repowise-dev/ui/lib/format";
+import { formatDate, formatNumber } from "@repowise-dev/ui/lib/format";
 import { repoPairId, STRENGTH_DEFINITION } from "@repowise-dev/ui/workspace/co-change-facts";
 import { getWorkspace, getWorkspaceCoChanges } from "@/lib/api/workspace";
 import { CoChangesExplorer } from "./co-changes-explorer";
@@ -109,7 +109,7 @@ export default async function CoChangesPage({ searchParams }: Props) {
     },
     {
       label: t("ribbon.mostRecent"),
-      value: mostRecent ? mostRecent.slice(0, 10) : "",
+      value: mostRecent ? formatDate(mostRecent) : "",
       sub: t("ribbon.mostRecentSub"),
     },
   ];

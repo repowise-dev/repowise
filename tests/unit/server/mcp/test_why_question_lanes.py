@@ -250,6 +250,8 @@ async def test_a_refusal_names_where_the_code_it_asks_about_is_defined(setup_mcp
     assert result["next_call"] == (
         f'get_why(query="{query}", targets=["src/auth/service.py"])'
     )
+    named = await get_why(query, repo="test-repo")
+    assert named["next_call"].endswith('targets=["src/auth/service.py"], repo="test-repo")')
 
 
 @pytest.mark.asyncio

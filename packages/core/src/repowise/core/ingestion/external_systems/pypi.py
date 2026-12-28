@@ -14,8 +14,11 @@ or path dependency) are skipped — they are containers, not external systems.
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
+
+from repowise.core.config_text import load_toml
 
 try:
     import tomllib  # type: ignore[import-not-found]
@@ -41,6 +44,8 @@ _REQ_LINE = re.compile(
     re.VERBOSE,
 )
 
+# ``git+https://…``, ``https://…/pkg.whl`` or ``vendor/pkg.whl``: a source, not a package name.
+_SOURCE_LINE = re.compile(r"[\w.+\-]*:?/")
 
 #: Optional-dependency groups that hold development tools, not what the project runs with.
 DEV_GROUPS = frozenset({"dev", "test", "tests", "lint", "docs", "typing"})
@@ -63,7 +68,9 @@ def parse(
     if name == "pyproject.toml":
         return _parse_pyproject(manifest_path, repo_root, dependency_groups=dependency_groups)
     if name.startswith("requirements") and name.endswith(".txt"):
-        return _parse_requirements(manifest_path, repo_root, is_dev="dev" in name.lower())
+        parts = re.split(r"[-_.]", requirements_group(name) or "")
+        is_dev = "dev" in name.lower() or not DEV_GROUPS.isdisjoint(parts)
+        return _parse_requirements(manifest_path, repo_root, is_dev=is_dev)
     return []
 
 
@@ -71,7 +78,7 @@ def _parse_pyproject(
     manifest_path: Path, repo_root: Path, *, dependency_groups: bool = False
 ) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
@@ -138,22 +145,61 @@ def _add_dependency_groups(
                 _add_pep508(records, seen, entry, declared_in, is_dev=True)
 
 
+def _requirements_text(manifest_path: Path) -> str:
+    """The text of a requirements file, ``""`` when it cannot be read."""
+    try:
+        data = manifest_path.read_bytes()
+        # Windows PowerShell 5.1's ``>`` writes UTF-16; pip goes by the BOM too.
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        return data.decode("utf-16" if utf16 else "utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def _parse_requirements(
     manifest_path: Path, repo_root: Path, *, is_dev: bool
 ) -> list[ExternalSystemRecord]:
-    try:
-        text = manifest_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return []
+    text = _requirements_text(manifest_path)
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
-        if not line or line.startswith("-"):
+        if not line or line.startswith("-") or _SOURCE_LINE.match(line):
             continue
         _add_pep508(records, seen, line, declared_in, is_dev=is_dev)
     return records
+
+
+_EDITABLE_LINE = re.compile(r"^(?:-e|--editable)[= ]\s*(?P<arg>\S.*)$")
+# What may follow the path: extras, an environment marker, a per-line option.
+_AFTER_PATH = re.compile(r"\[|;|\s--")
+
+
+def requirements_path_refs(manifest_path: Path, repo_root: Path) -> list[tuple[str, str]]:
+    """``(declared_in, ref)`` for every local path a requirements file installs.
+
+    ``-e ../api``, ``--editable ../api`` and a bare ``../api`` all install a
+    sibling from disk, so the workspace pass can link the two repos by that
+    path alone. Extras (``../api[dev]``) and environment markers
+    (``../api ; python_version >= "3.9"``) are ignored, and options that merely
+    name a file or an index (``-r``, ``-c``, ``--index-url``), URL and VCS
+    arguments included, install nothing from a local path.
+    """
+    text = _requirements_text(manifest_path)
+    declared_in = manifest_path.relative_to(repo_root).as_posix()
+    refs: list[tuple[str, str]] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        match = _EDITABLE_LINE.match(line)
+        arg = match.group("arg").strip() if match else line
+        # Only a relative path can name a sibling repo; every other argument
+        # (a package name, a URL, a VCS spec) reads as a distribution.
+        if arg.startswith("."):
+            refs.append((declared_in, _AFTER_PATH.split(arg, maxsplit=1)[0].rstrip()))
+    return refs
 
 
 def _add_pep508(
@@ -231,7 +277,7 @@ def declared_requires_python(manifest_path: Path, repo_root: Path) -> DeclaredVe
     """
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = tomllib.loads(text)
+        data = load_toml(text, manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     file = manifest_path.relative_to(repo_root).as_posix()

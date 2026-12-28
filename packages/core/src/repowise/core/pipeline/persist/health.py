@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,13 +51,59 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
-async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
+async def leave_out_false_positives(session: Any, repo_id: str) -> None:
+    """Score each file with a marked false positive again, without that finding.
+
+    An analysis scores a file before its findings meet the marks people left on
+    them, so every writer of an analysis runs this over the rows it wrote. Files
+    without such a mark are not touched.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.analysis.health.history_refresh import replace_markers
+    from repowise.core.analysis.health.scoring import SCORE_FIELDS
+    from repowise.core.persistence.crud import (
+        get_detected_findings,
+        get_file_language_map,
+        get_health_metrics,
+    )
+    from repowise.core.persistence.models import HealthFinding
+
+    marked = select(HealthFinding.file_path).where(
+        HealthFinding.repository_id == repo_id, HealthFinding.status == "false_positive"
+    )
+    paths = sorted(set((await session.execute(marked)).scalars()))
+    if not paths:
+        return
+    by_path: dict[str, list[Any]] = {}
+    for finding in await get_detected_findings(session, repo_id, file_paths=paths):
+        if finding.biomarker_type not in GOVERNANCE_BIOMARKERS:
+            by_path.setdefault(finding.file_path, []).append(finding)
+    languages = await get_file_language_map(session, repo_id)
+    for metric in await get_health_metrics(session, repo_id, file_paths=paths):
+        rows = by_path.get(metric.file_path, [])
+        if not any(row.status == "false_positive" for row in rows):
+            continue
+        language = languages.get(metric.file_path, "")
+        rescored = replace_markers(metric, rows, frozenset(), [], language)
+        for name in SCORE_FIELDS:
+            setattr(metric, name, getattr(rescored, name))
+        for row, finding in zip(rows, rescored.findings, strict=True):
+            row.health_impact = finding.health_impact
+    await session.flush()
+
+
+async def snapshot_health_from_store(
+    session: Any, repo_id: str, *, rewrite_since: datetime | None = None
+) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
     One writer for the full index and the incremental update. A partial report
     cannot be snapshotted directly, because it holds only the changed files and
     a snapshot has to describe the whole repository; the store after the write
-    holds exactly that, on both paths.
+    holds exactly that, on both paths. *rewrite_since* is what
+    ``save_health_snapshot`` says of it.
 
     Best-effort: a snapshot that fails to write is logged and never fails the
     run that produced the rows it describes. Returns False only for that failure.
@@ -100,7 +147,9 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
         )
         fields = snapshot_fields(kpis, metrics, findings)
         if fields is not None:
-            await save_health_snapshot(session, repo_id, **fields)
+            await save_health_snapshot(
+                session, repo_id, **fields, rewrite_since=rewrite_since
+            )
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
         return False
@@ -128,22 +177,9 @@ def _read_skipped_head(repo_path: Any, rel_path: str) -> bytes | None:
 
 def _read_skipped_manifest_paths(repo_path: Any) -> list[str]:
     """Read paths marked as 'generated' in .repowise/skipped_files.txt."""
-    if repo_path is None:
-        return []
-    skipped_file = Path(repo_path) / ".repowise" / "skipped_files.txt"
-    if not skipped_file.is_file():
-        return []
-    paths: list[str] = []
-    try:
-        for line in skipped_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[2].strip() == "generated":
-                paths.append(parts[0].strip())
-    except OSError as exc:
-        logger.warning("skipped_files_manifest_read_failed", error=str(exc))
-    return paths
+    from repowise.core.ingestion.skipped_files import read_skipped_files
+
+    return [row.path for row in read_skipped_files(repo_path) if row.reason == "generated"]
 
 
 def _collect_skipped_generated_paths(
@@ -298,6 +334,7 @@ async def _persist_health_subsystems(
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
             repo_id,
@@ -343,6 +380,62 @@ async def _persist_health_subsystems(
             )
 
 
+def _scored_nothing(report: Any) -> bool:
+    """Whether *report* comes from a broken pass: one that scored nothing is that,
+    not a clean repository, and must not replace the stored rows."""
+    return not getattr(report, "metrics", None) and not getattr(report, "findings", None)
+
+
+async def _save_function_churn(session: Any, repo_id: str, report: Any) -> None:
+    """The bar function hotspots were judged by, and the changes it comes from.
+
+    An index run without blame has no changes: the older ones go, since its rows do
+    not follow from them, and the bar stays for the next update to score against.
+    """
+    from repowise.core.persistence.crud import set_repo_function_churn
+
+    await set_repo_function_churn(
+        session,
+        repo_id,
+        getattr(report, "function_churn", None),
+        getattr(report, "repo_function_mod_p80", None),
+    )
+
+
+async def save_scores_and_findings(
+    session: Any, repo_id: str, report: Any, *, analyzed_commit: str | None, repo_path: Any
+) -> bool:
+    """Store a rescore of every file in an index whose decisions are already
+    stored, and add a snapshot. False when a broken pass left all as it was.
+
+    The findings replace deletes every open finding, so all that an index derives
+    from them (governance findings, plans, both queues) is written again too.
+    """
+    from repowise.core.persistence.crud import save_health_metrics
+
+    if _scored_nothing(report):
+        return False
+    await save_health_metrics(
+        session, repo_id, list(report.metrics or []), analyzed_commit=analyzed_commit
+    )
+    # A pass that could not read git says nothing about the index's own counts.
+    if getattr(report, "function_churn", None) is not None:
+        await _save_function_churn(session, repo_id, report)
+    await persist_skipped_generated_placeholders(
+        session, repo_id, repo_path=repo_path, analyzed_commit=analyzed_commit
+    )
+    await _persist_health_subsystems(
+        session,
+        repo_id,
+        report,
+        analyzed_commit=analyzed_commit,
+        repo_path=repo_path,
+        refresh_governance=True,
+    )
+    await snapshot_health_from_store(session, repo_id)
+    return True
+
+
 async def save_full_health_report(
     session: Any,
     repo_id: str,
@@ -379,15 +472,13 @@ async def save_full_health_report(
 
     hr = health_report
     metrics = list(getattr(hr, "metrics", None) or [])
-    findings = list(getattr(hr, "findings", None) or [])
     # Store origin for skipped generated files so origin_clause holds them out (#6303).
     skipped_paths = _collect_skipped_generated_paths(
         skipped_generated_files, traversal_stats, repo_path
     )
     existing_paths = {p for m in metrics if (p := _metric_file_path(m)) is not None}
     gen_metrics = _build_skipped_generated_metrics(skipped_paths, existing_paths, repo_path)
-    if not metrics and not findings:
-        # A pass that scored nothing is a broken pass, not a clean repository.
+    if _scored_nothing(hr):
         # Every write below replaces the repository's rows wholesale, so
         # honouring an empty report would delete every metric, resolve every
         # open plan a person has triaged, and empty both queues on the strength
@@ -403,6 +494,7 @@ async def save_full_health_report(
         metrics.extend(gen_metrics)
 
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)
+    await _save_function_churn(session, repo_id, hr)
     await _persist_health_subsystems(
         session,
         repo_id,
@@ -477,6 +569,7 @@ async def refresh_governance_findings(
         get_scored_file_paths,
         replace_governance_findings,
     )
+    from repowise.core.persistence.crud.decision_private import servable_rows
     from repowise.core.persistence.models import DecisionRecord
 
     # One savepoint: the replace deletes before it inserts, and the queue
@@ -485,7 +578,9 @@ async def refresh_governance_findings(
         decisions = list(
             (
                 await session.execute(
-                    select(DecisionRecord).where(DecisionRecord.repository_id == repo_id)
+                    select(DecisionRecord).where(
+                        DecisionRecord.repository_id == repo_id, await servable_rows(session)
+                    )
                 )
             )
             .scalars()

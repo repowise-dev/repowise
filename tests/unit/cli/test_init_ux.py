@@ -155,14 +155,14 @@ def test_the_cli_entry_point_does_not_drag_in_the_pipeline_package() -> None:
 def test_ollama_is_ready_when_the_endpoint_answers(monkeypatch: Any) -> None:
     """It takes no API key, so reachability is the only question worth asking."""
     monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
-    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda: True)
+    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda *_a: True)
     monkeypatch.setattr("repowise.cli.ui.subscription.agent_cli_auth", lambda _name: None)
 
     assert provider_selection._detect_provider_status()["ollama"] == "http://localhost:11434"
 
 
 def test_ollama_is_not_ready_when_nothing_is_listening(monkeypatch: Any) -> None:
-    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda *_a: False)
     monkeypatch.setattr("repowise.cli.ui.subscription.agent_cli_auth", lambda _name: None)
 
     assert "ollama" not in provider_selection._detect_provider_status()
@@ -214,6 +214,29 @@ def test_an_unusable_ollama_url_is_rejected_rather_than_probing_localhost(
     assert provider_selection._detect_ollama_status() is False
 
 
+def test_provider_import_failure_names_the_broken_import(monkeypatch: Any, tmp_path: Any) -> None:
+    import importlib
+
+    import click
+
+    from repowise.cli.helpers import resolve_provider
+
+    original = importlib.import_module
+
+    def load(name: str, package: str | None = None) -> Any:
+        if name == "repowise.core.providers.llm.openai":
+            raise ImportError("cannot import name 'AsyncOpenAI' from 'openai'")
+        return original(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", load)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    with pytest.raises(click.ClickException) as caught:
+        resolve_provider("openai", None, tmp_path)
+
+    assert "AsyncOpenAI" in str(caught.value)
+    assert "pip install" not in str(caught.value)
+
+
 def test_a_broken_provider_config_is_a_click_error_not_a_traceback(
     monkeypatch: Any, tmp_path: Any
 ) -> None:
@@ -263,7 +286,7 @@ def test_the_keyless_providers_get_setup_help_instead_of_a_key_prompt() -> None:
 
 def test_selecting_an_unreachable_ollama_never_prompts_for_a_key(monkeypatch: Any) -> None:
     console, buf = _console()
-    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda *_a: False)
     monkeypatch.setattr("repowise.cli.ui.subscription.agent_cli_auth", lambda _name: None)
 
     def boom(*_args: object, **_kwargs: object) -> str:
@@ -356,7 +379,7 @@ def test_provider_status_separates_official_and_custom_openai(monkeypatch: Any) 
     monkeypatch.setenv("OPENAI_API_KEY", "router-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:20128/v1")
     monkeypatch.setattr("repowise.cli.ui.subscription.agent_cli_auth", lambda _name: None)
-    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda *_a: False)
 
     custom_status = provider_selection._detect_provider_status()
     assert provider_selection._OPENAI_COMPATIBLE_CHOICE in custom_status
@@ -374,7 +397,7 @@ def test_official_openai_reuses_key_from_previous_custom_setup(
     monkeypatch.setenv("OPENAI_API_KEY", "existing-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:20128/v1")
     monkeypatch.setattr("repowise.cli.ui.subscription.agent_cli_auth", lambda _name: None)
-    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(provider_selection, "_detect_ollama_status", lambda *_a: False)
     openai_idx = str(provider_selection._PROVIDER_CHOICES.index("openai") + 1)
     monkeypatch.setattr(provider_selection.Prompt, "ask", lambda *_a, **_k: openai_idx)
     monkeypatch.setattr(

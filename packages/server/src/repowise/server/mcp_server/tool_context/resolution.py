@@ -7,6 +7,7 @@ finished error/degrade payload) or returns None to fall through. They run in
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from repowise.server.mcp_server._helpers import (
     filter_path_list,
     filter_rows_by_attr,
     is_excluded,
+    private_file_error,
 )
 from repowise.server.mcp_server._references import symbol_identity
 from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
@@ -43,6 +45,7 @@ from repowise.server.mcp_server._symbol_lookup import (
     symbol_id_variants,
 )
 from repowise.server.mcp_server.tool_context.preview import _file_preview_async
+from repowise.server.repo_paths import missing_path_hint, normalize_target_path
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,11 @@ def _size_exclusion_note(repo_root: Any, target: str) -> str | None:
         f"({size_bytes // 1024:,} KB). It has no page and no symbols, and "
         "`repowise update` will not create them. Read the file directly."
     )
+
+
+async def _private(q: TargetQuery) -> Resolution | None:
+    error = private_file_error(q.target)
+    return {"target": q.target, "error": error} if error else None
 
 
 async def _excluded(q: TargetQuery) -> Resolution | None:
@@ -475,12 +483,22 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     if suggestions:
         miss["suggestions"] = suggestions
     miss.update(await _did_you_mean(q.session, q.repo_id, target, exclude_spec=q.exclude_spec))
+    repo_root = str(q.repo_root) if q.repo_root else None
+    if repo_root and "::" not in target:
+        lookup_path = normalize_target_path(q.clean_target, repo_root)
+        # A bare word is a symbol that missed, not worth asking git about.
+        if lookup_path and ("/" in lookup_path or "." in lookup_path):
+            hint = await asyncio.to_thread(missing_path_hint, repo_root, lookup_path)
+            if hint:
+                miss.update(hint)
     return miss
 
 
-#: The ladder, in precedence order. The first four are the indexed kinds; the
-#: rest are fallbacks for targets with no page and no symbol row.
+#: The ladder, in precedence order. The first two refuse a path, the next three
+#: are the indexed kinds, and the rest are fallbacks for targets with no page
+#: and no symbol row.
 _RESOLVERS: tuple[Resolver, ...] = (
+    _private,
     _excluded,
     _file_page,
     _module_page,

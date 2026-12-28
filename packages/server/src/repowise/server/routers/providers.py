@@ -10,25 +10,26 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
-from repowise.core.providers.llm.resolve import validate_base_url
+from repowise.core.providers.llm.resolve import UNSET, validate_base_url
 from repowise.server.deps import (
     RoutingRepoId,
     enforce_body_repo_scope,
+    enforce_every_repo_scope,
     resolve_session_factory,
     verify_api_key,
 )
 from repowise.server.provider_config import (
     PROVIDER_CATALOG,
-    _redact_key,
     list_provider_status,
     resolve_for_repo,
     set_active_provider,
     set_api_key,
 )
-from repowise.server.provider_models import list_provider_models
+from repowise.server.provider_models import list_provider_models, redact_provider_error
 from repowise.server.provider_security import (
+    checked_base_url,
     enforce_base_url_ssrf,
-    enforce_key_isolation,
+    is_local_caller,
     refuse_scoped_server_write,
 )
 from repowise.server.schemas import (
@@ -181,26 +182,26 @@ async def set_active(
     With ``repo_id`` the choice is written to that repo's
     ``.repowise/config.yaml``, which the CLI reads too; without it, the
     server-wide default is set. ``base_url`` left out of the body keeps the
-    current endpoint; ``""`` or ``null`` clears it.
+    current endpoint; ``""`` or ``null`` clears it. Who may set one is
+    ``checked_base_url``'s rule, shared with the repo settings route.
     """
     await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     if body.repo_id and repo_path is None:
         raise HTTPException(404, f"Repository {body.repo_id} has no local checkout.")
-    extra: dict[str, str | None] = {}
-    if "base_url" in body.model_fields_set:
-        try:
-            validated_url = validate_base_url(body.base_url)
-            if validated_url is not None:
-                await enforce_base_url_ssrf(request, validated_url)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        if validated_url is not None:
-            enforce_key_isolation(request, body.provider, validated_url, body.repo_id, repo_path)
-        extra["base_url"] = validated_url
+    base_url = UNSET
     try:
+        if "base_url" in body.model_fields_set:
+            base_url = await checked_base_url(
+                request, body.provider, body.base_url, body.repo_id, repo_path
+            )
         set_active_provider(
-            body.provider, body.model, repo_id=body.repo_id, repo_path=repo_path, **extra
+            body.provider,
+            body.model,
+            repo_id=body.repo_id,
+            repo_path=repo_path,
+            base_url=base_url,
+            confirmed=is_local_caller(request),
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -238,6 +239,7 @@ async def remove_provider_key(
     ``.repowise/.env`` (the mirror written when it was added).
     """
     refuse_scoped_server_write(request)
+    await enforce_every_repo_scope(request)
     repo_path = await _repo_path_for(request, repo_id)
     try:
         set_api_key(provider_id, None, repo_path=repo_path)
@@ -279,7 +281,8 @@ async def validate_provider(
         provider_name = getattr(llm_client, "provider_name", None)
         model_name = getattr(llm_client, "model_name", None)
     except Exception as exc:
-        return {"ok": False, "provider": provider_id, "model": None, "error": _redact_key(str(exc))}
+        error = redact_provider_error(str(exc))
+        return {"ok": False, "provider": provider_id, "model": None, "error": error}
 
     try:
         await llm_client.generate("You are a test.", "Reply with OK.", max_tokens=50)
@@ -288,7 +291,7 @@ async def validate_provider(
             "ok": False,
             "provider": provider_name,
             "model": model_name,
-            "error": _redact_key(str(exc)),
+            "error": redact_provider_error(str(exc)),
         }
 
     return {"ok": True, "provider": provider_name, "model": model_name, "error": None}
